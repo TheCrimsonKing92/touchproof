@@ -119,7 +119,7 @@ internal static class BacklogIntakeContinuation
     internal static bool TryExecute(
         CliExecutionContext context, BacklogIntakeItem item, BacklogItem backlogItem, GoalObjectivePlan plan,
         GoalIntakePipelineRequest? pipeline, SourceBacklogCoverage? coverage, bool forceReclaim, out bool created,
-        Func<GoalObjectivePlan> buildScoutPlan)
+        Func<GoalObjectivePlan> buildScoutPlan, PortfolioEpic? requestedEpic, string? plannedEpicId = null)
     {
         created = false;
         if (!forceReclaim)
@@ -133,12 +133,10 @@ internal static class BacklogIntakeContinuation
         if (host is { RequestReplay: true } && snapshot.Reservation?.RequestKey != host.Request?.RequestKey)
             return true; // Preserve the ordinary in-progress receipt when this key owns no continuation.
 
-        var owner = context.Kernel.Goals.FirstOrDefault(goal => goal.Id.Value == snapshot.Claim?.OwnerGoalId);
-        var hasMismatch = owner is not null && !snapshot.OwnerLanded && pipeline is not null &&
-            BacklogIntakeGoalReuse.HasPipelineMismatch(plan, owner);
-        var correctionReplay = !snapshot.OwnerTerminal && !hasMismatch && snapshot.IntakeReplacementPath.Count != 0;
-        var decision = BacklogIntakeContinuationDecision.Evaluate(
-            snapshot, forceReclaim, hasMismatch, correctionReplay, pipeline, coverage);
+        var decision = Decide(context, snapshot, plan, pipeline, coverage);
+        var epicId = decision.Action == BacklogIntakeContinuationAction.Continue
+            ? plannedEpicId ?? EpicAtCreation.RequireGoalEpic(workspace, requestedEpic, item.Id, snapshot.Claim!.OwnerGoalId)
+            : null;
         if (decision.Action == BacklogIntakeContinuationAction.OrdinaryIntake)
             return false;
         if (decision.Refusal is { } refusal && refusal != BacklogIntakeContinuationRefusal.StaleIntake)
@@ -156,24 +154,40 @@ internal static class BacklogIntakeContinuation
         }
 
         var (successor, lineage) = CommitPhases(context, host, item, backlogItem, snapshot, scout,
-            decision.Refusal, claims, intake);
+            decision.Refusal, claims, intake, epicId);
 
         context.Kernel.ReplaceGoalWithSnapshot(successor);
         context.RecordDurableGoalBaseline(successor);
         context.CurrentGoal = context.Kernel.GetGoal(new GoalId(successor.Id));
         CliPersistentStateRunner.DeliverGoalCreationSideEffects(host.Repository, workspace, context.Kernel, context.CurrentGoal.Id);
-        if (decision.Action != BacklogIntakeContinuationAction.Replay)
-            EpicAtCreation.InheritAfterCommit(context, context.CurrentGoal, requested: null, item.Id);
         PrintBacklogContinuationLineage(lineage);
         GoalTextView.PrintGoal(context.CurrentGoal);
         created = scout is not null;
         return true;
     }
 
+    internal static BacklogIntakeContinuationSnapshot Inspect(
+        CliExecutionContext context, BacklogItem item) =>
+        CaptureBacklogContinuation(context.Workspace, context.Kernel, item.Id, item.Status,
+            new SourceBacklogClaimStore(context.Workspace.SqliteStatePath),
+            new BacklogIntakeRecordStore(context.Workspace.SqliteStatePath));
+
+    internal static BacklogIntakeContinuationDecision Decide(
+        CliExecutionContext context, BacklogIntakeContinuationSnapshot snapshot, GoalObjectivePlan plan,
+        GoalIntakePipelineRequest? pipeline, SourceBacklogCoverage? coverage)
+    {
+        var owner = context.Kernel.Goals.FirstOrDefault(goal => goal.Id.Value == snapshot.Claim?.OwnerGoalId);
+        var hasMismatch = owner is not null && !snapshot.OwnerLanded && pipeline is not null &&
+            BacklogIntakeGoalReuse.HasPipelineMismatch(plan, owner);
+        var correctionReplay = !snapshot.OwnerTerminal && !hasMismatch && snapshot.IntakeReplacementPath.Count != 0;
+        return BacklogIntakeContinuationDecision.Evaluate(snapshot, forceReclaim: true,
+            hasMismatch, correctionReplay, pipeline, coverage);
+    }
+
     private static (GoalSnapshot Successor, SourceBacklogContinuationLineage Lineage) CommitPhases(
         CliExecutionContext context, BacklogIntakeContinuationHost host, BacklogIntakeItem item, BacklogItem backlogItem,
         BacklogIntakeContinuationSnapshot snapshot, GoalObjectivePlan? scout, BacklogIntakeContinuationRefusal? refusal,
-        SourceBacklogClaimStore claims, BacklogIntakeRecordStore intake)
+        SourceBacklogClaimStore claims, BacklogIntakeRecordStore intake, string? epicId)
     {
         var workspace = context.Workspace;
         var backlog = new BacklogStore(workspace.BacklogStorePath);
@@ -283,9 +297,13 @@ internal static class BacklogIntakeContinuation
                 return Task.FromResult((goalChanged,
                     CaptureBacklogContinuation(workspace, current, item.Id, itemStatus, claims, intake), messages));
             }).GetAwaiter().GetResult();
-            scout = null;
             if (snapshot.Reservation is { } committedPhase)
+            {
+                if (scout is not null && epicId is not null)
+                    EpicAtCreation.AssignAfterCommit(workspace, PortfolioMemberKind.Goal, committedPhase.SuccessorId, epicId);
                 host.Hooks?.AfterPhaseCommit?.Invoke(committedPhase);
+            }
+            scout = null;
         }
         return (successor, lineage ?? throw InvalidBacklogIntakeReservation(item.Id));
     }

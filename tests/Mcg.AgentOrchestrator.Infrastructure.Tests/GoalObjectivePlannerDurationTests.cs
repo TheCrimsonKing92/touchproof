@@ -143,7 +143,8 @@ public sealed class GoalObjectivePlannerDurationTests
         }
 
         var output = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Design and implement production architecture across src/Mcg.AgentOrchestrator.App/Reports.cs tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReportsTests.cs with integration tests"],
+            ["simple-goal", "Design and implement production architecture across src/Mcg.AgentOrchestrator.App/Reports.cs tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReportsTests.cs with integration tests",
+                "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -174,7 +175,8 @@ public sealed class GoalObjectivePlannerDurationTests
         AddSuccessfulHistorySample(kernel, clock);
 
         var output = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Design and implement production architecture across src/Mcg.AgentOrchestrator.App/Reports.cs tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReportsTests.cs with integration tests"],
+            ["simple-goal", "Design and implement production architecture across src/Mcg.AgentOrchestrator.App/Reports.cs tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReportsTests.cs with integration tests",
+                "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,

@@ -178,7 +178,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         var parts = Parts(command);
         parts.AddRange(["--epic", ambiguous ? "Duplicate board" : "Missing board"]);
 
-        CaptureConsole(() => Assert.Throws<InvalidOperationException>(() =>
+        CaptureConsole(() => Assert.Throws<GoalEpicRequiredException>(() =>
             CliCommandHandlers.Execute(parts, fixture.Context)));
 
         Assert.Empty(fixture.Context.Kernel.Goals);
@@ -190,7 +190,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
     [InlineData("lifecycle-simple-goal", false)]
     [InlineData("lifecycle-goal", true)]
     [InlineData("lifecycle-simple-goal", true)]
-    public void NoEpic_DoesNotRegisterOrCreatePortfolio(string command, bool linked)
+    public void NoEpic_RefusesWithoutCreatingGoalOrPortfolio(string command, bool linked)
     {
         using var fixture = new Fixture(command);
         var item = linked
@@ -198,16 +198,15 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
             : null;
         Assert.False(File.Exists(fixture.Context.Workspace.PortfolioStorePath));
 
-        var output = CaptureConsole(() => Assert.True(CliCommandHandlers.Execute(
-            Parts(command, item?.Id), fixture.Context)));
+        var refusal = Assert.Throws<GoalEpicRequiredException>(() => CliCommandHandlers.Execute(
+            Parts(command, item?.Id), fixture.Context));
 
-        var goal = Assert.Single(fixture.Context.Kernel.Goals);
-        Assert.Equal(item?.Id, goal.SourceBacklogItemId);
+        Assert.StartsWith("GOAL_EPIC_REQUIRED ", refusal.Message);
+        Assert.Empty(fixture.Context.Kernel.Goals);
         Assert.Empty(fixture.Actions);
         // No membership can exist without its store; constructing PortfolioStore here
         // would create that file and invalidate the absent-store control.
         Assert.False(File.Exists(fixture.Context.Workspace.PortfolioStorePath));
-        Assert.DoesNotContain("Assigned goal", output);
     }
 
     [Theory]
@@ -258,7 +257,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
 
         var invalid = Parts(command);
         invalid.AddRange(["--epic", "Missing board"]);
-        CaptureConsole(() => Assert.Throws<InvalidOperationException>(() =>
+        CaptureConsole(() => Assert.Throws<GoalEpicRequiredException>(() =>
             CliCommandHandlers.Execute(invalid, fixture.Context)));
         Assert.Same(goal, Assert.Single(fixture.Context.Kernel.Goals));
         Assert.Empty(fixture.Actions);

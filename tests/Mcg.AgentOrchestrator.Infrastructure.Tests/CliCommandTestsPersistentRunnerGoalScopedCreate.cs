@@ -39,7 +39,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
             before = ReadUnrelatedRows(conn, unrelated.Id, request.Id.Value);
         GoalId? created = null;
 
-        _ = CaptureConsole(() => created = ExecuteGoal(repository, workspace, ["goal", "Create independent goal"]));
+        _ = CaptureConsole(() => created = ExecuteGoal(repository, workspace, ["goal", "Create independent goal", "--epic", SeedCreationEpic(workspace)]));
 
         Assert.NotNull(created);
         var restored = await repository.LoadAsync();
@@ -76,7 +76,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
             try
             {
                 ExecuteGoal(repository, workspace,
-                    ["goal", objective, "--backlog-item", item.Id, "--backlog-coverage", "full"]);
+                    ["goal", objective, "--backlog-item", item.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)]);
                 return null;
             }
             catch (Exception ex) { return ex; }
@@ -171,10 +171,10 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
         GoalId? prerequisiteGoal = null;
         GoalId? dependentGoal = null;
         _ = CaptureConsole(() => prerequisiteGoal = ExecuteGoal(repository, workspace,
-            ["goal", "Implement prerequisite", "--backlog-item", prerequisite.Id, "--backlog-coverage", "full"]));
+            ["goal", "Implement prerequisite", "--backlog-item", prerequisite.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)]));
 
         _ = CaptureConsole(() => dependentGoal = ExecuteGoal(repository, workspace,
-            ["goal", "Implement dependent", "--backlog-item", source.Id, "--backlog-coverage", "full"]));
+            ["goal", "Implement dependent", "--backlog-item", source.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)]));
 
         Assert.NotNull(prerequisiteGoal);
         Assert.NotNull(dependentGoal);

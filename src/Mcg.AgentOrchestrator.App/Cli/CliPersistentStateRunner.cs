@@ -1830,7 +1830,7 @@ internal static partial class CliPersistentStateRunner
 
         var kernel = stateRepository.LoadAsync().GetAwaiter().GetResult();
         currentGoal = ResolveCurrentGoal(kernel, currentGoal?.Id.Value);
-        var intake = new GoalIntakeCommandReceipt(args, workspace, agents);
+        var intake = new GoalIntakeCommandReceipt(args, workspace, agents, kernel);
         if (intake.TryReplay(outboxRepository, kernel, ref currentGoal))
             return false;
         GoalSnapshot? committedSnapshot = null;
@@ -1838,7 +1838,7 @@ internal static partial class CliPersistentStateRunner
         var deferredCollaborationWriter = new DeferredGoalCreationCollaborationWriter(
             CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory));
 
-        void FinalizeGoalCreation(Goal goal, IReadOnlyCollection<string>? preparedSourceBacklogDependencies)
+        void FinalizeGoalCreation(Goal goal, string epicId, IReadOnlyCollection<string>? preparedSourceBacklogDependencies)
         {
             GoalRefinementWorkCoordinator.RecordPending(kernel, goal.Id);
             var preparedSnapshot = kernel.ExportGoalSnapshot(goal.Id);
@@ -1846,7 +1846,7 @@ internal static partial class CliPersistentStateRunner
             var deliveryMessage = GoalCreationSideEffectDelivery.CreateMessage(
                 goal.Id,
                 deferredCollaborationWriter.SnapshotEffects(),
-                deferredEventWriter.SnapshotEffects());
+                deferredEventWriter.SnapshotEffects(), epicId);
             var refinementMessage = GoalRefinementWorkCoordinator.CreateMessage(goal.Id);
             CommitGoalCreationAsync(outboxRepository, workspace, preparedSnapshot,
                     (currentKernel, _) =>
@@ -1887,7 +1887,7 @@ internal static partial class CliPersistentStateRunner
         try
         {
             shouldSave = CliCommandDispatcher.ExecuteCommand(
-                intake.Request?.RequestedEpicId is { } epicId ? EpicAtCreation.UseResolvedArgument(args, epicId) : args,
+                intake.SelectedEpicId is { } epicId ? EpicAtCreation.UseResolvedArgument(args, epicId) : args,
                 kernel,
                 workspace,
                 ref agents,

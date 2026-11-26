@@ -178,7 +178,7 @@ public sealed class GoalReplaceProtectedReasonTests : CliCommandTestBase
         return (workspace, predecessor,
             ["goal-replace", predecessor.Id.Value, "--brief-file", brief, "--reason-file", reason,
                 "--request-id", requestId.ToString(), "--disposition", "supersede-unlanded-attempt",
-                "--confirm-goal-replace", "--pipeline", "scout"], requestId);
+                "--confirm-goal-replace", "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)], requestId);
     }
 
     private static void ExecuteReplacement(OrchestratorWorkspace workspace, string[] command)

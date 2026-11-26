@@ -142,13 +142,18 @@ public sealed class GoalIntakeRequestMapperTests : CliCommandTestBase
         Goal? currentGoal = null;
         var args = new[] { "goal", "Implement historical epic intake", "--request-key", requestKey };
 
-        // Historical intake stored the epic-free fingerprint even when it assigned an epic.
-        _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            args, repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
-        KeyedGoalCreationIntentTests.ApplyWorkspace(workspace);
-        var original = Xunit.Assert.Single((await repository.LoadAsync()).Goals);
-        await portfolio.AssignGoalToEpicAsync(original.Id.Value, epic.Id);
+        // Seed the historical fingerprint and goal directly so the fixture exercises
+        // replay of a request filed before the creation requirement.
+        var request = GoalIntakeRequestMapper.Map(args, workspace, agents)!;
         var requestStore = new GoalIntakeRequestStore(workspace.SqliteStatePath);
+        request.Reserve(requestStore);
+        var original = await repository.TransactAsync<Goal>((kernel, _) =>
+        {
+            var goal = kernel.CreateGoal(request.Objective);
+            requestStore.MarkCreated(requestKey, request.Fingerprint, goal.Id.Value);
+            return Task.FromResult((ShouldSave: true, Result: goal));
+        });
+        await portfolio.AssignGoalToEpicAsync(original.Id.Value, epic.Id);
         var historicalRecord = requestStore.Get(requestKey);
         Xunit.Assert.Equal(original.Id.Value, historicalRecord!.GoalId);
 
@@ -180,9 +185,10 @@ public sealed class GoalIntakeRequestMapperTests : CliCommandTestBase
         bool Execute(string epicReference) => CliPersistentStateRunner.ExecuteCommand(
             [..args, "--epic", epicReference], repository, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
-        var error = Xunit.Assert.Throws<InvalidOperationException>(() => Execute("missing-epic"));
+        var error = Xunit.Assert.Throws<GoalEpicRequiredException>(() => Execute("missing-epic"));
 
-        Xunit.Assert.Equal("--epic 'missing-epic': No epic matched; nothing was created.", error.Message);
+        Xunit.Assert.StartsWith("GOAL_EPIC_REQUIRED The epic 'missing-epic' was not found.", error.Message);
+        Xunit.Assert.Contains("--epic <id-or-title>", error.Message);
         var requestStore = new GoalIntakeRequestStore(workspace.SqliteStatePath);
         Xunit.Assert.Null(requestStore.Get(requestKey));
         Xunit.Assert.Empty((await repository.LoadAsync()).Goals);

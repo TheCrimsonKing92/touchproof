@@ -14,9 +14,6 @@ internal static partial class CliCommandHandlers
 private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyList<string> parts, bool simple)
 {
     var commandName = simple ? "lifecycle-simple-goal" : "lifecycle-goal";
-    var requestedEpic = EpicAtCreation.HasArgument(parts)
-        ? EpicAtCreation.ResolveRequested(context.Workspace, GetFlagValue(parts, "--epic"))
-        : null;
     var policy = ResolveCliAutonomyPolicy(parts);
     Console.WriteLine($"Autonomy policy: {policy.Name}");
     policy.ThrowIfDisallowed(AutonomyAction.DispatchStart, commandName);
@@ -40,6 +37,7 @@ private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyLi
             $"Usage: {commandName} <objective> --confirm-batch-start [{SubscriptionPromptCostGuard.CliConfirmationFlag}]");
     }
 
+    var requestedEpic = EpicAtCreation.ResolveGoalArgument(context.Workspace, parts);
     var objectivePlan = BuildGoalObjectivePlan(context, objective, simple);
     GoalObjectivePlanner.ThrowIfBlocked(objectivePlan);
     GoalObjectivePlanTextView.PrintGoalObjectivePlan(objectivePlan);
@@ -48,6 +46,9 @@ private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyLi
 
     var existingGoalId = GoalOperationJournal.TryFindLifecycleGoal(context.Workspace.ExecutionDirectory, commandName, objective);
     var existingGoal = context.Kernel.Goals.FirstOrDefault(goal => goal.Id == existingGoalId);
+    var epicId = existingGoal is null
+        ? EpicAtCreation.RequireGoalEpic(context.Workspace, requestedEpic, sourceBacklogLink?.Item.Id)
+        : null;
     context.CurrentGoal = existingGoal is not null
         ? existingGoal
         : simple
@@ -65,8 +66,8 @@ private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyLi
     context.PersistCheckpoint(context.Kernel);
     goal = context.Kernel.GetGoal(goal.Id);
     context.CurrentGoal = goal;
-    if (existingGoal is null)
-        EpicAtCreation.InheritAfterCommit(context, goal, requestedEpic, sourceBacklogLink?.Item.Id);
+    if (epicId is not null)
+        EpicAtCreation.AssignGoalAfterCommit(context, goal, epicId);
     var goalPrefix = goal.Id.Value[..8];
     Console.WriteLine($"Lifecycle goal: {goal.Id.Value}");
     if (existingGoal is not null)

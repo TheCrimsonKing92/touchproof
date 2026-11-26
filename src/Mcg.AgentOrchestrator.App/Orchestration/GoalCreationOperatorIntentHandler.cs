@@ -13,7 +13,7 @@ internal interface IGoalIntentConstruction
         OrchestratorWorkspace workspace,
         IGoalLifecycleEventWriter eventWriter,
         CollaborationItemRaise raiseCollaborationItem,
-        Action<Goal, IReadOnlyCollection<string>?> finalize);
+        Action<Goal, string, IReadOnlyCollection<string>?> finalize);
 
     void ValidatePrepared(
         AgentOrchestratorKernel currentKernel,
@@ -63,6 +63,9 @@ internal sealed class GoalCreationOperatorIntentHandler(
         {
             // The state transaction has rolled back all goal and source-claim changes.
             var cause = ex.InnerException!;
+            if (cause is GoalEpicRequiredException)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cause).Throw();
+
             try
             {
                 receipt = _requests.MarkFailed(payload.RequestKey, payload.Fingerprint,
@@ -128,6 +131,7 @@ internal sealed class GoalCreationOperatorIntentHandler(
         var events = new DeferredGoalLifecycleEventWriter();
         var collaboration = new DeferredGoalCreationCollaborationWriter(CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory));
         GoalSnapshot? prepared = null;
+        string? epicId = null;
         try
         {
             // Prepare on a detached kernel so preconditions see the pre-creation state and
@@ -136,10 +140,11 @@ internal sealed class GoalCreationOperatorIntentHandler(
             try
             {
                 construction.Build(payload, constructionKernel, workspace, events, collaboration.RaiseAsync,
-                    (goal, sourceDependencies) =>
+                    (goal, selectedEpicId, sourceDependencies) =>
                     {
                         GoalRefinementWorkCoordinator.RecordPending(constructionKernel, goal.Id);
                         prepared = constructionKernel.ExportGoalSnapshot(goal.Id);
+                        epicId = selectedEpicId;
                         construction.ValidatePrepared(kernel, prepared, workspace, sourceDependencies,
                             payload.AllowTerminalSourceClaimTakeover);
                         GoalCreationSideEffectDelivery.BeforeStateCommit(goal.Id);
@@ -162,7 +167,7 @@ internal sealed class GoalCreationOperatorIntentHandler(
         var receipt = _requests.MarkCreated(payload.RequestKey, payload.Fingerprint, prepared.Id);
         return (true, (receipt, false),
         [
-            GoalCreationSideEffectDelivery.CreateMessage(goalId, collaboration.SnapshotEffects(), events.SnapshotEffects()),
+            GoalCreationSideEffectDelivery.CreateMessage(goalId, collaboration.SnapshotEffects(), events.SnapshotEffects(), epicId),
             GoalRefinementWorkCoordinator.CreateMessage(goalId)
         ]);
     }

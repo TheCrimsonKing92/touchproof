@@ -1,8 +1,12 @@
-using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
+
+internal sealed class GoalEpicRequiredException(string reason, Exception? inner = null)
+    : InvalidOperationException(
+        $"GOAL_EPIC_REQUIRED {reason} Supply --epic <id-or-title> or assign the source backlog item with epic-assign <backlog-id> <epic>.",
+        inner);
 
 // Portfolio membership is a separate-store side effect of an already committed creation.
 internal static class EpicAtCreation
@@ -18,6 +22,8 @@ internal static class EpicAtCreation
         // Dispatch creation with the same epic identity used to reserve the request.
         var resolvedParts = parts.ToArray();
         var index = Array.FindIndex(resolvedParts, 1, IsArgument);
+        if (index < 0)
+            return [..parts, "--epic", epicId];
         if (resolvedParts[index].Equals("--epic", StringComparison.OrdinalIgnoreCase))
             resolvedParts[index + 1] = epicId;
         else
@@ -44,37 +50,62 @@ internal static class EpicAtCreation
         }
     }
 
-    public static string? ResolveGoalEpic(
-        OrchestratorWorkspace workspace, PortfolioEpic? requested, string? backlogItemId)
+    public static PortfolioEpic? ResolveGoalArgument(OrchestratorWorkspace workspace, IReadOnlyList<string> parts)
     {
-        PortfolioMembership? inherited = null;
-        if (backlogItemId is not null && File.Exists(workspace.PortfolioStorePath))
+        if (!HasArgument(parts))
+            return null;
+
+        var reference = CliCommandHandlers.GetFlagValue(parts, "--epic");
+        if (string.IsNullOrWhiteSpace(reference) || reference.StartsWith("--", StringComparison.Ordinal))
+            throw new GoalEpicRequiredException("--epic requires an epic id or title.");
+
+        PortfolioEpic? epic;
+        try
         {
-            try
-            {
-                inherited = new PortfolioStore(workspace.PortfolioStorePath)
-                    .GetBacklogMembershipAsync(backlogItemId).GetAwaiter().GetResult();
-            }
-            catch (Exception ex)
-            {
-                var reason = ex.Message.Replace('\r', ' ').Replace('\n', ' ');
-                Console.WriteLine($"Warning: backlog item {backlogItemId} epic inheritance unavailable: {reason}");
-            }
+            epic = OpenExisting(workspace)?.ResolveEpicAsync(reference).GetAwaiter().GetResult();
         }
-        if (requested is not null && inherited is not null && requested.Id != inherited.EpicId)
+        catch (InvalidOperationException ex)
         {
-            Console.WriteLine($"Explicit epic {requested.Id[..8]} overrides backlog item {backlogItemId} epic {inherited.EpicId[..8]}.");
+            throw new GoalEpicRequiredException($"--epic '{reference}': {ex.Message}", ex);
         }
-        return requested?.Id ?? inherited?.EpicId;
+        return epic ?? throw new GoalEpicRequiredException($"The epic '{reference}' was not found.");
     }
 
-    public static void InheritAfterCommit(
-        CliExecutionContext context, Goal goal, PortfolioEpic? requested, string? backlogItemId)
+    public static string RequireGoalEpic(
+        OrchestratorWorkspace workspace, PortfolioEpic? requested, string? backlogItemId,
+        string? parentGoalId = null)
     {
-        var epicId = ResolveGoalEpic(context.Workspace, requested, backlogItemId);
-        if (epicId is not null)
-            context.RunAfterCommit(() => AssignAfterCommit(
-                context.Workspace, PortfolioMemberKind.Goal, goal.Id.Value, epicId));
+        if (requested is not null && backlogItemId is null)
+            return requested.Id;
+
+        var store = OpenExisting(workspace);
+        if (requested is null && parentGoalId is not null &&
+            store?.GetGoalMembershipAsync(parentGoalId).GetAwaiter().GetResult() is { } parent)
+            return parent.EpicId;
+
+        var backlog = backlogItemId is null
+            ? null
+            : store?.GetBacklogMembershipAsync(backlogItemId).GetAwaiter().GetResult();
+        if (requested is not null && backlog is not null && requested.Id != backlog.EpicId)
+            Console.WriteLine($"Explicit epic {requested.Id[..8]} overrides backlog item {backlogItemId} epic {backlog.EpicId[..8]}.");
+
+        return requested?.Id ?? backlog?.EpicId
+            ?? throw new GoalEpicRequiredException(backlogItemId is null
+                ? "This goal has no epic."
+                : $"Source backlog item '{backlogItemId}' has no epic.");
+    }
+
+    private static PortfolioStore? OpenExisting(OrchestratorWorkspace workspace) =>
+        File.Exists(workspace.PortfolioStorePath) ? PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath) : null;
+
+    public static void AssignGoalAfterCommit(CliExecutionContext context, Goal goal, string epicId) =>
+        context.RunAfterCommit(() => AssignAfterCommit(
+            context.Workspace, PortfolioMemberKind.Goal, goal.Id.Value, epicId));
+
+    public static void AssignGoalIfMissing(OrchestratorWorkspace workspace, string goalId, string epicId)
+    {
+        if (OpenExisting(workspace)?.GetGoalMembershipAsync(goalId).GetAwaiter().GetResult() is null)
+            AssignAfterCommit(workspace, PortfolioMemberKind.Goal, goalId, epicId);
     }
 
     public static void AssignAfterCommit(

@@ -341,11 +341,12 @@ internal sealed class CliGoalIntentConstruction : IGoalIntentConstruction
         OrchestratorWorkspace workspace,
         IGoalLifecycleEventWriter eventWriter,
         CollaborationItemRaise raiseCollaborationItem,
-        Action<Goal, IReadOnlyCollection<string>?> finalize)
+        Action<Goal, string, IReadOnlyCollection<string>?> finalize)
     {
         // Pending intents from before submission validation can still carry a follow-up flag.
         CliKeyedGoalCreationSubmission.ValidateCreationOnly(payload.CreationArguments);
-        var arguments = payload.CreationArguments.ToArray();
+        var arguments = EpicAtCreation.UseResolvedArgument(
+            payload.CreationArguments, ResolveIntentEpic(payload, workspace)).ToArray();
         string? briefPath = null;
         try
         {
@@ -370,6 +371,11 @@ internal sealed class CliGoalIntentConstruction : IGoalIntentConstruction
         }
     }
 
+    private static string ResolveIntentEpic(GoalCreationOperatorIntentPayload payload, OrchestratorWorkspace workspace) =>
+        payload.RequestedEpicId ?? EpicAtCreation.RequireGoalEpic(workspace,
+            EpicAtCreation.ResolveGoalArgument(workspace, payload.CreationArguments),
+            CliCommandHandlers.ResolveSourceBacklogItem(workspace, payload.CreationArguments, payload.Objective)?.Id);
+
     public void ValidatePrepared(
         AgentOrchestratorKernel currentKernel,
         GoalSnapshot prepared,
@@ -387,16 +393,6 @@ internal sealed class CliGoalIntentConstruction : IGoalIntentConstruction
         Goal goal,
         bool replayed)
     {
-        if (payload.RequestedEpicId is not null || goal.SourceBacklogItemId is not null)
-        {
-            var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
-            if (portfolio.GetGoalMembershipAsync(goal.Id.Value).GetAwaiter().GetResult() is null)
-            {
-                var epicId = payload.RequestedEpicId ?? EpicAtCreation.ResolveGoalEpic(workspace, null, goal.SourceBacklogItemId);
-                EpicAtCreation.AssignAfterCommit(workspace, PortfolioMemberKind.Goal, goal.Id.Value, epicId);
-            }
-        }
-
         if (replayed)
             return;
 

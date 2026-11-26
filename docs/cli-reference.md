@@ -148,9 +148,9 @@ The acceptance gate remains the safety boundary: a goal lands only after its tas
 ## Core Loop (manual verbs — fallback; prefer `conduct --loop`)
 
 ```text
-simple-goal "Build feature X"          # create a single-Developer goal
-  (or: goal "Build feature X" --simple)
-  (or: goal --brief-file brief.md)
+simple-goal "Build feature X" --epic "Feature X"
+  (or: goal "Build feature X" --simple --epic "Feature X")
+  (or: goal --brief-file brief.md --epic "Feature X")
 subscription-dispatch 1                # prepare dispatch for the first task
 start-dispatch 1 --confirm-dispatch-start
 refresh-dispatch 1                     # collect result once the worker exits
@@ -188,6 +188,12 @@ Pass `--summary` for a compact text receipt after standalone creation commits: o
 Pass `--simple` to create a single-Developer goal (equivalent to `simple-goal`). `simple-goal <objective>` and `simple-goal --brief-file <path>` are the direct single-task forms.
 
 Before creation, `goal` with an inline objective, `--brief-file` or `--text-file` prints early brief diagnostics as `BRIEF-LINT <severity> <kind>: <message> remedy: <remedy>`, one line per finding. `revise <goal-id> --brief-file <path>` and `revise <goal-id> --text-file <path>` print the same diagnostics before recording the revision. Clean briefs add no output. The severity is `blocks-dispatch` for Git-directory references or unscoped skill definition filenames, `blocks-cli-start` for readiness high-risk words, or `advisory` for inline heading splits and missing test-removal declarations. These lines never block creation or revision and do not change exit codes; existing dispatch and start checks still apply. Diagnostics inspect the brief only, so later task text can introduce additional dispatch risks.
+
+### Epic membership at goal creation
+
+Pass `--epic <id-or-title>` to select an existing epic. When you omit this option, a replacement or retry uses its predecessor's recorded epic. Other new goals, and successors of older goals without a recorded epic, use the source backlog item's epic. This applies to CLI creation, backlog intake, and board fill.
+
+If creation cannot resolve one epic, the command returns `GOAL_EPIC_REQUIRED` before creating the goal or reserving intake. Pass an existing epic or use `epic-assign <backlog-id> <epic>`. For batch intake, every new goal needs an epic before the batch starts creating goals.
 
 ### Goal dependencies
 

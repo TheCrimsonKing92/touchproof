@@ -277,6 +277,7 @@ private static bool IsCliValueFlag(string part)
         part.Equals("--autonomy-policy", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--backlog-coverage", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--backlog-item", StringComparison.OrdinalIgnoreCase) ||
+        part.Equals("--epic", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--brief-file", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--request-key", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--repositories", StringComparison.OrdinalIgnoreCase) ||

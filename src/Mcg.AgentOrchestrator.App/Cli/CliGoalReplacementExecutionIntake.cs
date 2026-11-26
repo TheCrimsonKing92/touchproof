@@ -59,7 +59,7 @@ internal static partial class CliGoalReplacementExecution
         }
         catch (Exception ex)
         {
-            if (ex is not GoalReplacementRetryableTimeoutException &&
+            if (ex is not (GoalReplacementRetryableTimeoutException or GoalEpicRequiredException) &&
                 (!Guid.TryParse(TryGetGoalReplacementFlag(args, "--request-id"), out var failedRequestId) ||
                  claimStore.FindAudit(failedRequestId) is null))
             {

@@ -92,7 +92,7 @@ public sealed class SourceBacklogClaimTests
         var profiles = WorkerProfileCatalog.Default();
         Goal? sibling = null;
         _ = CliPersistentStateRunner.ExecuteCommand(
-            ["simple-goal", $"Sibling after terminal {terminalShape} owner", "--backlog-item", item.Id, "--backlog-coverage", "full"],
+            ["simple-goal", $"Sibling after terminal {terminalShape} owner", "--backlog-item", item.Id, "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,

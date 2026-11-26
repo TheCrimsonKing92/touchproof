@@ -237,7 +237,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
                 "--tester",
                 "tester-alt",
                 "--reviewer",
-                "reviewer-alt"
+                "reviewer-alt", "--epic", SeedCreationEpic(workspace)
             ],
             kernel,
             workspace,
@@ -269,7 +269,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["goal", "Use planner override only", "--planner", "planner-alt"],
+            ["goal", "Use planner override only", "--planner", "planner-alt", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -296,7 +296,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         Goal? currentGoal = null;
 
         var ex = Xunit.Assert.ThrowsAny<ArgumentException>(() => CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["goal", "Fail unknown agent", "--developer", "missing-agent"],
+            ["goal", "Fail unknown agent", "--developer", "missing-agent", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -323,7 +323,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Implement one task", "--developer", "developer-alt"],
+            ["simple-goal", "Implement one task", "--developer", "developer-alt", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -351,7 +351,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["goal", "Implement one task through alias", "--simple", "--developer", "developer-alt"],
+            ["goal", "Implement one task through alias", "--simple", "--developer", "developer-alt", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -380,7 +380,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "--brief-file", briefPath],
+            ["simple-goal", "--brief-file", briefPath, "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -439,7 +439,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "--text-file", briefPath],
+            ["simple-goal", "--text-file", briefPath, "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -466,7 +466,7 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["goal", "--text-file", briefPath, "--simple"],
+            ["goal", "--text-file", briefPath, "--simple", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,

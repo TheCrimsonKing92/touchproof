@@ -8,14 +8,14 @@ internal static class CliCommandHelp
 {
     public const string ConductUsage = "Usage: conduct <goal-id-prefix> [--policy <Conservative|Permissive|Manual>] [--watch [--poll-seconds <n>]], or conduct --loop [--no-dispatch] [--max-iterations <n>] [--max-duration <seconds>] [--watch|--daemon] [--poll-seconds <n>] [--unscoped-stall-ticks <n>]";
     public const string GoalUsage = "Usage: goal <objective> [--pipeline <auto|scout|developer-reviewer|developer-only>] [--epic <id-or-title>] [--simple] [--from-backlog] [--run --confirm-batch-start] [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--request-key <key>] [--depends-on <goal-prefix>] [--repositories default,<key>[,<key>...]] | goal --text-file <path> [--override-draft-checks <reason>] [--pipeline <auto|scout|developer-reviewer|developer-only>] [--epic <id-or-title>] [--request-key <key>] [--depends-on <goal-prefix>] [--repositories default,<key>[,<key>...]] | goal --brief-file <path> [--override-draft-checks <reason>] [--pipeline <auto|scout|developer-reviewer|developer-only>] [--epic <id-or-title>] [--request-key <key>] [--depends-on <goal-prefix>] [--repositories default,<key>[,<key>...]] (--depends-on is repeatable, combines with --backlog-item and cannot be combined with --simple, --run or --from-backlog)";
-    public const string SimpleGoalUsage = "Usage: simple-goal <objective> [--dispatch --confirm-dispatch-start] [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--request-key <key>] | simple-goal --text-file <path> | simple-goal --brief-file <path>";
-    public const string BacklogIntakeUsage = "Usage: backlog-intake [filter...] [--create-goal|--create-simple-goal] [--force-reclaim] [--pipeline <auto|scout|developer-reviewer|developer-only>] [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--request-key <key>]";
+    public const string SimpleGoalUsage = "Usage: simple-goal <objective> [--epic <id-or-title>] [--dispatch --confirm-dispatch-start] [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--request-key <key>] | simple-goal --text-file <path> | simple-goal --brief-file <path>";
+    public const string BacklogIntakeUsage = "Usage: backlog-intake [filter...] [--create-goal|--create-simple-goal] [--epic <id-or-title>] [--force-reclaim] [--pipeline <auto|scout|developer-reviewer|developer-only>] [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--request-key <key>]";
     public const string AcceptanceUsage = "Usage: acceptance [goal-id-prefix] [--skip-verify] [--keep-workspace] [--no-record] [--autonomy <policy>]";
     public const string RunGoalUsage = "Usage: run-goal [goal-id-prefix] --confirm-batch-start [--confirm-large-paid-subscription-start] [--confirm-readiness-risk] [--autonomy <policy>]";
     public const string GoalIntakeStatusUsage = "Usage: goal-intake-status <request-key>";
     public const string OperatorIntentStatusUsage = "Usage: operator-intent-status <intent-id> [<intent-id> ...] [--json] [--wait [seconds]] (with --json: exactly one id, mcg.operator-intent envelope; default 300 seconds; with --wait: exit 0 all Applied, 2 any Rejected, 3 any Pending/Claimed at shared deadline; Rejected takes precedence; without --wait: one read per id, exit 0)";
     public const string GoalBoardUsage = GoalBoardOptions.Usage;
-    public const string GoalReplaceUsage = "Usage: goal-replace <predecessor-goal-id> --brief-file <path> --reason-file <path> --request-id <guid> --disposition <zero-work-correction|abandon-failed-attempt|supersede-unlanded-attempt> --confirm-goal-replace [--pipeline <auto|scout|developer-reviewer|developer-only>] [--ideation <agent>|--researcher <agent>|--planner <agent>|--developer <agent>|--tester <agent>|--reviewer <agent>]";
+    public const string GoalReplaceUsage = "Usage: goal-replace <predecessor-goal-id> --brief-file <path> --reason-file <path> --request-id <guid> --disposition <zero-work-correction|abandon-failed-attempt|supersede-unlanded-attempt> --confirm-goal-replace [--epic <id-or-title>] [--pipeline <auto|scout|developer-reviewer|developer-only>] [--ideation <agent>|--researcher <agent>|--planner <agent>|--developer <agent>|--tester <agent>|--reviewer <agent>]";
     public const string AddTaskUsage = "Usage: add-task [--goal <goal-prefix>] <role> <description> [--before-role <role>] | add-task [--goal <goal-prefix>] <role> --text-file <path> [--before-role <role>]";
     public const string RetryUsage = "Usage: retry [--goal <goal-prefix>] <task-number> <message> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--json] | retry [--goal <goal-prefix>] <task-number> --text-file <path> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--json]";
     public const string NoteUsage = "Usage: note <task-number> <message> [--gate-deliverable <id>...] | note <goal-prefix> <task-number> <message> [--gate-deliverable <id>...] | note --goal <goal-prefix> <task-number> <message> [--gate-deliverable <id>...] | note <task-number> --text-file <path> [--gate-deliverable <id>...]";
@@ -174,7 +174,7 @@ internal static class CliCommandHelp
     private static readonly string[] SimpleGoalOwnFlags =
     [
         "--pipeline", "--brief-file", "--text-file", "--backlog-item", "--backlog-coverage",
-        "--request-key", "--dispatch", "--confirm-dispatch-start",
+        "--request-key", "--dispatch", "--confirm-dispatch-start", "--epic",
         ..GoalRoleOverrideFlags,
         ..HelpFlags
     ];
@@ -182,7 +182,7 @@ internal static class CliCommandHelp
     private static readonly string[] BacklogIntakeOwnFlags =
     [
         "--create-goal", "--create-simple-goal", "--force-reclaim", "--pipeline",
-        "--backlog-item", "--backlog-coverage", "--request-key",
+        "--backlog-item", "--backlog-coverage", "--request-key", "--epic",
         ..HelpFlags
     ];
 
@@ -201,7 +201,7 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry SimpleGoal = new(
         SimpleGoalUsage,
-        "Create a developer-only goal.",
+        "Create a developer-only goal. Supply an epic id or title or link a source backlog item assigned to an epic.",
         SimpleGoalOwnFlags);
 
     private static readonly CommandHelpEntry BacklogIntake = new(
@@ -238,7 +238,7 @@ internal static class CliCommandHelp
         GoalReplaceUsage,
         "Atomically replace an eligible terminal goal while preserving source history.",
         [
-            "--brief-file", "--reason-file", "--request-id", "--disposition", "--confirm-goal-replace", "--pipeline",
+            "--brief-file", "--reason-file", "--request-id", "--disposition", "--confirm-goal-replace", "--pipeline", "--epic",
             "--ideation", "--researcher", "--planner", "--developer", "--tester", "--reviewer", "--profile", "--help", "-h"
         ]);
 
@@ -899,10 +899,10 @@ internal static class CliCommandHelp
             ["lifecycle-simple-goal"] = LifecycleGoalFlags(),
             ["lifecycle-goal"] = LifecycleGoalFlags(),
             ["goal-depends"] = Flags("--clear", "--on", "--remove"),
-            ["goal-plan"] = Flags("--backlog-coverage", "--create-goals", "--create-simple-goals"),
-            ["plan"] = Flags("--brief-file", "--confirm-plan", "--slice-batch", "--text-file"),
+            ["goal-plan"] = Flags("--backlog-coverage", "--create-goals", "--create-simple-goals", "--epic"),
+            ["plan"] = Flags("--backlog-item", "--brief-file", "--confirm-plan", "--epic", "--slice-batch", "--text-file"),
             ["ideate"] = Flags("--append-backlog"),
-            ["intent-template"] = Flags("--create-goal", "--create-simple-goal"),
+            ["intent-template"] = Flags("--backlog-item", "--create-goal", "--create-simple-goal", "--epic"),
             ["goal-mark-landed"] = Flags("--confirm-goal-mark-landed", "--force"),
             ["acceptance-repair"] = Flags("--confirm-acceptance-repair"),
             ["rollback-goal"] = Flags("--confirm-goal-rollback", "--text-file"),

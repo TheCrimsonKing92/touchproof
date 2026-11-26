@@ -222,7 +222,8 @@ public sealed class GoalWorktreeTestsRemoveCleanupWorkspaceCommands : GoalWorktr
             var providers = SeedSpecRefiner(workspace);
             var profiles = WorkerProfileCatalog.Default();
             Goal? currentGoal = null;
-            var intake = new[] { "simple-goal", "Keyed workspace goal", "--request-key", "workspace-key" };
+            var intake = new[] { "simple-goal", "Keyed workspace goal", "--request-key", "workspace-key",
+                "--epic", CliCommandTestBase.SeedCreationEpic(workspace) };
 
             var queued = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
                 intake, repository, workspace, ref agents, providers, ref profiles, ref currentGoal));

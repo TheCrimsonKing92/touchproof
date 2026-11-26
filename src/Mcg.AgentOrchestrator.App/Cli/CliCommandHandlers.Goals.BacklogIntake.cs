@@ -78,46 +78,29 @@ private static SourceBacklogItemLink? ResolveSourceBacklogItemLink(
     IReadOnlyList<string> parts,
     string objective)
 {
+    var item = ResolveSourceBacklogItem(context.Workspace, parts, objective);
+    var coverage = ResolveSourceBacklogCoverage(parts, sourceLinkDeclared: item is not null);
+    if (item is null)
+        return null;
+
+    ValidateBacklogPromotionPrerequisites(context, item);
+    ValidateSourceBacklogItemAvailable(context, item);
+    return new SourceBacklogItemLink(item, FromExplicitFlag: !string.IsNullOrWhiteSpace(GetFlagValue(parts, "--backlog-item")),
+        coverage!.Value);
+}
+
+internal static BacklogItem? ResolveSourceBacklogItem(
+    OrchestratorWorkspace workspace, IReadOnlyList<string> parts, string objective)
+{
     var explicitPrefix = GetFlagValue(parts, "--backlog-item");
     if (explicitPrefix is null && HasCliConfirmation(parts, "--backlog-item"))
-    {
         throw new ArgumentException("--backlog-item requires an id prefix.");
-    }
 
     if (!string.IsNullOrWhiteSpace(explicitPrefix))
-    {
-        var explicitItem = ResolveBacklogItemIdPrefix(context.Workspace.BacklogStorePath, explicitPrefix, explicitFlag: true)!;
-        ValidateBacklogPromotionPrerequisites(context, explicitItem);
-        ValidateSourceBacklogItemAvailable(context, explicitItem);
-        return new SourceBacklogItemLink(
-            explicitItem,
-            FromExplicitFlag: true,
-            ResolveSourceBacklogCoverage(parts, sourceLinkDeclared: true)!.Value);
-    }
+        return ResolveBacklogItemIdPrefix(workspace.BacklogStorePath, explicitPrefix, explicitFlag: true);
 
     var match = OpeningBacklogObjectiveReferenceRegex.Match(objective);
-    if (!match.Success)
-    {
-        ResolveSourceBacklogCoverage(parts, sourceLinkDeclared: false);
-        return null;
-    }
-
-    var item = ResolveBacklogItemIdPrefix(context.Workspace.BacklogStorePath, match.Groups[1].Value, explicitFlag: false);
-    if (item is not null)
-    {
-        ValidateBacklogPromotionPrerequisites(context, item);
-        ValidateSourceBacklogItemAvailable(context, item);
-    }
-    if (item is null)
-    {
-        ResolveSourceBacklogCoverage(parts, sourceLinkDeclared: false);
-        return null;
-    }
-
-    return new SourceBacklogItemLink(
-        item,
-        FromExplicitFlag: false,
-        ResolveSourceBacklogCoverage(parts, sourceLinkDeclared: true)!.Value);
+    return match.Success ? ResolveBacklogItemIdPrefix(workspace.BacklogStorePath, match.Groups[1].Value, explicitFlag: false) : null;
 }
 
 private static void ValidateSourceBacklogItemAvailable(CliExecutionContext context, BacklogItem item)
@@ -304,6 +287,7 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
     var createGoal = HasCliConfirmation(parts, "--create-goal");
     var createSimpleGoal = HasCliConfirmation(parts, "--create-simple-goal");
     var forceReclaim = HasCliConfirmation(parts, "--force-reclaim");
+    var requestedEpic = createGoal || createSimpleGoal ? EpicAtCreation.ResolveGoalArgument(context.Workspace, parts) : null;
     var pipelineRequest = ResolveGoalIntakePipelineRequest(parts);
     if (createGoal && createSimpleGoal)
     {
@@ -327,44 +311,44 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
     var batchFilters = GetBacklogIntakeFilters(context, parts);
     if (batchFilters.Count > 1 && (createGoal || createSimpleGoal))
     {
-        var batchPlans = new List<(string Filter, BacklogIntakePlan Plan, GoalObjectivePlan? GoalPlan)>();
+        var batchPlans = new List<(string Filter, BacklogIntakeItem? Item, BacklogItem? BacklogItem, GoalObjectivePlan? GoalPlan, string? EpicId)>();
         foreach (var filter in batchFilters)
         {
             var itemPlan = BacklogIntakePlanner.Build(context.Workspace.BacklogStorePath, filter, 2);
             ThrowIfAmbiguousBacklogIntakeMatch(filter, itemPlan);
+            var plannedItem = itemPlan.Items.SingleOrDefault();
             GoalObjectivePlan? goalPlan = null;
-            if (createGoal && itemPlan.Items.Count == 1)
+            if (createGoal && plannedItem is not null)
             {
                 goalPlan = BuildGoalObjectivePlan(
                     context,
-                    itemPlan.Items.Single().SuggestedObjective,
+                    plannedItem.SuggestedObjective,
                     simple: false,
                     pipelineRequest);
                 GoalObjectivePlanner.ThrowIfBlocked(goalPlan);
                 GoalLifecycleCommands.EnsureRequestedPipelineCanBeSatisfied(goalPlan, context.Agents);
             }
 
-            batchPlans.Add((filter, itemPlan, goalPlan));
+            var backlogItem = plannedItem is null ? null : ReadIntakeBacklogItem(context.Workspace, plannedItem.Id);
+            var epicId = plannedItem is null ? null : BacklogIntakeGoalReuse.SelectBatchEpic(context, plannedItem, backlogItem!, goalPlan,
+                pipelineRequest, sourceBacklogCoverage, forceReclaim, requestedEpic);
+            batchPlans.Add((filter, plannedItem, backlogItem, goalPlan, epicId));
         }
 
         var created = 0;
         var matched = 0;
-        foreach (var (filter, itemPlan, batchGoalPlan) in batchPlans)
+        foreach (var (filter, batchItem, batchBacklogItem, batchGoalPlan, plannedEpicId) in batchPlans)
         {
-            if (itemPlan.Items.Count == 0)
+            if (batchItem is null || batchBacklogItem is null)
             {
                 Console.WriteLine($"No backlog item matched '{filter}'; skipping.");
                 continue;
             }
 
-            var batchItem = itemPlan.Items.Single();
             matched++;
-            var batchBacklogItem = new BacklogStore(context.Workspace.BacklogStorePath)
-                .GetByExactIdAsync(batchItem.Id).GetAwaiter().GetResult()
-                ?? throw new InvalidOperationException($"Backlog item '{batchItem.Id}' disappeared during intake.");
             if (createGoal && BacklogIntakeContinuation.TryExecute(context, batchItem, batchBacklogItem, batchGoalPlan!,
                     pipelineRequest, sourceBacklogCoverage, forceReclaim, out var createdSuccessor,
-                    () => BuildGoalObjectivePlan(context, batchItem.SuggestedObjective, simple: false, GoalIntakePipelineRequest.Scout)))
+                    () => BuildGoalObjectivePlan(context, batchItem.SuggestedObjective, simple: false, GoalIntakePipelineRequest.Scout), requestedEpic, plannedEpicId))
             {
                 if (createdSuccessor)
                     created++;
@@ -376,14 +360,14 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
             {
                 if (reusedBatchGoal is not null && BacklogIntakeGoalReuse.Execute(
                         context, batchItem, batchBacklogItem, reusedBatchGoal, batchGoalPlan,
-                        pipelineRequest, forceReclaim, batch: true,
+                        pipelineRequest, forceReclaim, batch: true, requestedEpic, plannedEpicId,
                         backlog => ValidateBacklogPromotionPrerequisites(context, backlog),
                         (goal, backlog) => ApplyBacklogPromotionDependencies(context, goal, backlog)))
                     created++;
                 continue;
             }
             ValidateBacklogPromotionPrerequisites(context, batchBacklogItem);
-            var batchEpicId = EpicAtCreation.ResolveGoalEpic(context.Workspace, null, batchBacklogItem.Id);
+            var batchEpicId = plannedEpicId ?? EpicAtCreation.RequireGoalEpic(context.Workspace, requestedEpic, batchBacklogItem.Id);
 
             var batchReservation = ReserveBacklogIntake(context, batchItem, forceReclaim);
             if (batchReservation.Kind != BacklogIntakeReservationKind.Acquired)
@@ -403,8 +387,7 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
             }
 
             context.CurrentGoal = batchGoal;
-            PersistBacklogIntakeGoal(context, batchItem, batchGoal);
-            EpicAtCreation.AssignAfterCommit(context.Workspace, PortfolioMemberKind.Goal, batchGoal.Id.Value, batchEpicId);
+            PersistBacklogIntakeGoal(context, batchItem, batchGoal, batchEpicId);
             created++;
             Console.WriteLine(createSimpleGoal
                 ? $"Created simple goal from backlog slice '{batchItem.Heading}'."
@@ -468,13 +451,10 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
         GoalObjectivePlanner.ThrowIfBlocked(goalObjectivePlan);
         GoalLifecycleCommands.EnsureRequestedPipelineCanBeSatisfied(goalObjectivePlan, context.Agents);
     }
-    var backlogItemId = item.Id;
-    var sourceBacklogItem = new BacklogStore(context.Workspace.BacklogStorePath)
-        .GetByExactIdAsync(backlogItemId).GetAwaiter().GetResult()
-        ?? throw new InvalidOperationException($"Backlog item '{backlogItemId}' disappeared during intake.");
+    var sourceBacklogItem = ReadIntakeBacklogItem(context.Workspace, item.Id);
     if (createGoal && BacklogIntakeContinuation.TryExecute(context, item, sourceBacklogItem, goalObjectivePlan!,
             pipelineRequest, sourceBacklogCoverage, forceReclaim, out _,
-            () => BuildGoalObjectivePlan(context, item.SuggestedObjective, simple: false, GoalIntakePipelineRequest.Scout)))
+            () => BuildGoalObjectivePlan(context, item.SuggestedObjective, simple: false, GoalIntakePipelineRequest.Scout), requestedEpic))
         return false;
     RequireOrdinaryIntakeCoverage(sourceBacklogCoverage);
     if (BacklogIntakeGoalReuse.TryResolveClaimOwner(context, item, out var existingGoal) ||
@@ -482,7 +462,7 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
     {
         if (existingGoal is not null && BacklogIntakeGoalReuse.Execute(
                 context, item, sourceBacklogItem, existingGoal, goalObjectivePlan,
-                pipelineRequest, forceReclaim, batch: false,
+                pipelineRequest, forceReclaim, batch: false, requestedEpic, plannedEpicId: null,
                 backlog => ValidateBacklogPromotionPrerequisites(context, backlog),
                 (goal, backlog) => ApplyBacklogPromotionDependencies(context, goal, backlog)))
             return false; // The replacement transaction already committed the correction.
@@ -494,7 +474,7 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
         return false;
     }
     ValidateBacklogPromotionPrerequisites(context, sourceBacklogItem);
-    var sourceEpicId = EpicAtCreation.ResolveGoalEpic(context.Workspace, null, sourceBacklogItem.Id);
+    var sourceEpicId = EpicAtCreation.RequireGoalEpic(context.Workspace, requestedEpic, sourceBacklogItem.Id);
 
     var reservation = ReserveBacklogIntake(context, item, forceReclaim);
     if (reservation.Kind != BacklogIntakeReservationKind.Acquired)
@@ -515,14 +495,13 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
         ? GoalLifecycleCommands.CreateAndActivateSimpleGoal(context.Kernel, context.Agents, item.SuggestedObjective, context.Workspace, context.Providers, context.EventWriter)
         : GoalLifecycleCommands.CreateAndActivateGoal(context.Kernel, context.Agents, goalObjectivePlan!, context.Workspace, context.Providers, context.EventWriter);
 
-    if (!string.IsNullOrEmpty(backlogItemId))
+    if (!string.IsNullOrEmpty(item.Id))
     {
-        context.Kernel.SetGoalSourceBacklogItemLink(context.CurrentGoal.Id, backlogItemId, sourceBacklogCoverage!.Value);
+        context.Kernel.SetGoalSourceBacklogItemLink(context.CurrentGoal.Id, item.Id, sourceBacklogCoverage!.Value);
         ApplyBacklogPromotionDependencies(context, context.CurrentGoal, sourceBacklogItem);
     }
 
-    PersistBacklogIntakeGoal(context, item, context.CurrentGoal);
-    EpicAtCreation.AssignAfterCommit(context.Workspace, PortfolioMemberKind.Goal, context.CurrentGoal.Id.Value, sourceEpicId);
+    PersistBacklogIntakeGoal(context, item, context.CurrentGoal, sourceEpicId);
     Console.WriteLine(createSimpleGoal ? "Created simple goal from backlog slice." : "Created goal from backlog slice.");
     if (goalObjectivePlan is not null)
     {
@@ -531,6 +510,10 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
     GoalTextView.PrintGoal(context.CurrentGoal);
     return true;
 }
+
+private static BacklogItem ReadIntakeBacklogItem(OrchestratorWorkspace workspace, string itemId) =>
+    BacklogStore.OpenReadOnly(workspace.BacklogStorePath).GetByExactIdAsync(itemId).GetAwaiter().GetResult()
+    ?? throw new InvalidOperationException($"Backlog item '{itemId}' disappeared during intake.");
 
 private static void RequireOrdinaryIntakeCoverage(SourceBacklogCoverage? coverage)
 {
@@ -615,19 +598,20 @@ private static BacklogIntakeReservation ReserveBacklogIntake(
         .Reserve(item.Id, item.Heading, forceReclaim);
 }
 
-private static void PersistBacklogIntakeGoal(CliExecutionContext context, BacklogIntakeItem item, Goal goal)
+private static void PersistBacklogIntakeGoal(CliExecutionContext context, BacklogIntakeItem item, Goal goal, string epicId)
 {
     if (string.IsNullOrWhiteSpace(item.Id))
         return;
 
     if (context.HasGoalCreationFinalizer)
     {
-        context.FinalizeGoalCreation(goal);
+        context.FinalizeGoalCreation(goal, epicId);
         return;
     }
 
     context.PersistCheckpoint(context.Kernel);
     new BacklogIntakeRecordStore(context.Workspace.SqliteStatePath).MarkGoalCreated(item.Id, goal.Id.Value);
+    EpicAtCreation.AssignGoalAfterCommit(context, goal, epicId);
 }
 
 private static void PrintBacklogIntakeRecord(BacklogIntakeRecord record, AgentOrchestratorKernel kernel)

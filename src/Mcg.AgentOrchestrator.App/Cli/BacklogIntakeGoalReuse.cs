@@ -6,6 +6,29 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class BacklogIntakeGoalReuse
 {
+    internal static string? SelectBatchEpic(
+        CliExecutionContext context, BacklogIntakeItem item, BacklogItem backlogItem, GoalObjectivePlan? plan,
+        GoalIntakePipelineRequest? pipeline, SourceBacklogCoverage? coverage, bool forceReclaim, PortfolioEpic? requested)
+    {
+        if (forceReclaim && plan is not null)
+        {
+            var snapshot = BacklogIntakeContinuation.Inspect(context, backlogItem);
+            var decision = BacklogIntakeContinuation.Decide(context, snapshot, plan, pipeline, coverage);
+            if (decision.Action == BacklogIntakeContinuationAction.Continue)
+                return EpicAtCreation.RequireGoalEpic(context.Workspace, requested, item.Id, snapshot.Claim!.OwnerGoalId);
+            if (decision.Action != BacklogIntakeContinuationAction.OrdinaryIntake)
+                return null;
+        }
+
+        if (TryResolveClaimOwner(context, item, out var owner) ||
+            TryResolveIntakeOwner(context, item, out owner))
+        {
+            if (!forceReclaim || plan is null || !HasPipelineMismatch(plan, owner))
+                return null;
+        }
+        return EpicAtCreation.RequireGoalEpic(context.Workspace, requested, item.Id, owner?.Id.Value);
+    }
+
     internal static bool Execute(
         CliExecutionContext context,
         BacklogIntakeItem item,
@@ -15,13 +38,15 @@ internal static class BacklogIntakeGoalReuse
         GoalIntakePipelineRequest? pipelineRequest,
         bool forceReclaim,
         bool batch,
+        PortfolioEpic? requestedEpic,
+        string? plannedEpicId,
         Action<BacklogItem> validatePromotion,
         Action<Goal, BacklogItem> applyDependencies)
     {
         if (plan is not null)
         {
             if (TryCorrectPipeline(context, item, backlogItem, owner, plan, pipelineRequest,
-                    forceReclaim, validatePromotion, applyDependencies))
+                    forceReclaim, requestedEpic, plannedEpicId, validatePromotion, applyDependencies))
             {
                 if (!batch)
                     GoalTextView.PrintGoal(context.CurrentGoal!);
@@ -48,6 +73,8 @@ internal static class BacklogIntakeGoalReuse
         GoalObjectivePlan plan,
         GoalIntakePipelineRequest? pipelineRequest,
         bool forceReclaim,
+        PortfolioEpic? requestedEpic,
+        string? plannedEpicId,
         Action<BacklogItem> validatePromotion,
         Action<Goal, BacklogItem> applyDependencies)
     {
@@ -70,7 +97,7 @@ internal static class BacklogIntakeGoalReuse
                 $"BACKLOG_INTAKE_FORCE_RECLAIM_REFUSED backlogItem={item.Id} owner={owner.Id.Value} reason=correction-finalizer-unavailable");
 
         validatePromotion(backlogItem);
-        var epicId = EpicAtCreation.ResolveGoalEpic(context.Workspace, null, backlogItem.Id);
+        var epicId = plannedEpicId ?? EpicAtCreation.RequireGoalEpic(context.Workspace, requestedEpic, backlogItem.Id, owner.Id.Value);
         var successor = GoalLifecycleCommands.CreateAndActivateGoal(
             context.Kernel, context.Agents, plan, context.Workspace, context.Providers, context.EventWriter);
         context.Kernel.SetGoalSourceBacklogItemLink(successor.Id, item.Id, claim.Coverage);
@@ -81,7 +108,7 @@ internal static class BacklogIntakeGoalReuse
             item.SuggestedObjective, claim.OwnerGoalId, claim.Version,
             (pipelineRequest ?? GoalIntakePipelineRequest.Auto).ToCanonicalValue(), ""));
         context.CurrentGoal = context.Kernel.GetGoal(successor.Id);
-        EpicAtCreation.AssignAfterCommit(context.Workspace, PortfolioMemberKind.Goal, successor.Id.Value, epicId);
+        EpicAtCreation.AssignGoalAfterCommit(context, successor, epicId);
         Console.WriteLine($"Created goal from backlog slice '{item.Heading}'.");
         GoalObjectivePlanTextView.PrintGoalObjectivePlan(plan);
         return true;

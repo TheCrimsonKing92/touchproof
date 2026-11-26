@@ -15,7 +15,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         const string key = "empty-workspace";
 
-        var output = Execute(workspace, "goal", "Implement leased workspace intake", "--request-key", key);
+        var output = Execute(workspace, "goal", "Implement leased workspace intake", "--request-key", key, "--epic", SeedCreationEpic(workspace));
         Assert.Contains("\"state\":\"still-committing\"", output);
         Assert.Contains("conductor apply-intents --workspace", output);
         Assert.Empty(await repository.ListGoalMetadataAsync());
@@ -56,7 +56,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         const string key = "offline-scope";
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace,
-            "goal", "Add scoped offline goal intake", "--request-key", key));
+            "goal", "Add scoped offline goal intake", "--request-key", key, "--epic", SeedCreationEpic(workspace)));
 
         var inbox = OpenInbox(workspace);
         var queued = Assert.Single(await inbox.ListForGoalAsync(OperatorIntentScopes.Workspace));
@@ -81,7 +81,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         const string key = "restart";
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace,
-            "goal", "Add a durable restart receipt", "--pipeline", "scout", "--request-key", key));
+            "goal", "Add a durable restart receipt", "--pipeline", "scout", "--request-key", key, "--epic", SeedCreationEpic(workspace)));
 
         // Simulate interruption after claiming but before application starts.
         var claimed = await OpenInbox(workspace).ClaimNextAsync(OperatorIntentScopes.Workspace, OperatorIntentCoordinator.ClaimOwner);
@@ -128,6 +128,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         const string key = "failed-construction";
         var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Add durable status rendering");
+        SeedCreationEpic(workspace, item.Id);
         string[] args = ["simple-goal", "Add durable status rendering", "--backlog-item", item.Id,
             "--backlog-coverage", "full", "--request-key", key];
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace, args));
@@ -215,7 +216,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
             ready.Signal();
             release.Wait();
             return CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                ["simple-goal", "Concurrent keyed task", "--request-key", "concurrent-goal-key"],
+                ["simple-goal", "Concurrent keyed task", "--request-key", "concurrent-goal-key", "--epic", SeedCreationEpic(workspace)],
                 new SqliteOrchestratorStateRepository(workspace.SqliteStatePath),
                 workspace,
                 ref localAgents,

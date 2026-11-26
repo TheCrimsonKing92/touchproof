@@ -120,7 +120,7 @@ public sealed class GoalDagPlanTests
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["plan", "Implement data model then service layer", "--confirm-plan"],
+            ["plan", "Implement data model then service layer", "--confirm-plan", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -152,7 +152,7 @@ public sealed class GoalDagPlanTests
 
         var ex = Assert.ThrowsAny<InvalidOperationException>(() =>
             CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-                ["plan", "Implement data model then service layer", "--confirm-plan"],
+                ["plan", "Implement data model then service layer", "--confirm-plan", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -173,7 +173,7 @@ public sealed class GoalDagPlanTests
         Goal? currentGoal = null;
 
         var output = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["plan", "Implement three disjoint feature slices", "--slice-batch", "--confirm-plan"],
+            ["plan", "Implement three disjoint feature slices", "--slice-batch", "--confirm-plan", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,
@@ -246,7 +246,7 @@ public sealed class GoalDagPlanTests
 
         var exception = Assert.Throws<InvalidOperationException>(() =>
             CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-                ["plan", "Implement three disjoint feature slices", "--slice-batch", "--confirm-plan"],
+                ["plan", "Implement three disjoint feature slices", "--slice-batch", "--confirm-plan", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -687,6 +687,8 @@ public sealed class GoalDagPlanTests
         var (kernel, workspace, agents, providers) = sliceBatch
             ? BuildSliceBatchTestContext(ThreeSliceBatchJson, provider)
             : BuildTestContext(TwoNodeJson, provider);
+        if (parts.Contains("--confirm-plan", StringComparer.Ordinal))
+            parts = [..parts, "--epic", CliCommandTestBase.SeedCreationEpic(workspace)];
         using var samples = PlanSampleProviderBridge.Use(providers);
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
@@ -740,7 +742,7 @@ public sealed class GoalDagPlanTests
         Goal? currentGoal = null;
         var exception = Assert.Throws<InvalidOperationException>(() =>
             CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-                ["plan", "Implement file-disjoint slices", "--slice-batch", "--confirm-plan"],
+                ["plan", "Implement file-disjoint slices", "--slice-batch", "--confirm-plan", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,

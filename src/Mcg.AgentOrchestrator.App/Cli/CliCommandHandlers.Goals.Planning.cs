@@ -33,6 +33,9 @@ private static bool HandleOperatorIntentTemplate(CliExecutionContext context, IR
         return false;
     }
 
+    var epicId = EpicAtCreation.RequireGoalEpic(context.Workspace,
+        EpicAtCreation.ResolveGoalArgument(context.Workspace, parts),
+        ResolveSourceBacklogItem(context.Workspace, parts, plan.ReadyObjective)?.Id);
     GoalObjectivePlan? goalObjectivePlan = null;
     if (createGoal)
     {
@@ -43,6 +46,7 @@ private static bool HandleOperatorIntentTemplate(CliExecutionContext context, IR
     context.CurrentGoal = createSimpleGoal
         ? GoalLifecycleCommands.CreateAndActivateSimpleGoal(context.Kernel, context.Agents, plan.ReadyObjective, context.Workspace, context.Providers, context.EventWriter)
         : GoalLifecycleCommands.CreateAndActivateGoal(context.Kernel, context.Agents, goalObjectivePlan!, context.Workspace, context.Providers, context.EventWriter);
+    EpicAtCreation.AssignGoalAfterCommit(context, context.CurrentGoal, epicId);
     Console.WriteLine(createSimpleGoal ? "Created simple goal from intent template." : "Created goal from intent template.");
     if (goalObjectivePlan is not null)
     {
@@ -60,7 +64,7 @@ private static bool TryParseIntentTemplateRequest(
     templateName = string.Empty;
     request = string.Empty;
     var values = parts.Skip(1)
-        .Where(part => !part.StartsWith("--", StringComparison.Ordinal))
+        .Where((part, index) => !IsCliValueFlag(parts[index]) && !part.StartsWith("--", StringComparison.Ordinal))
         .ToArray();
     if (values.Length == 0 ||
         values[0].Equals("list", StringComparison.OrdinalIgnoreCase) ||
@@ -141,6 +145,9 @@ private static bool HandleGoalPlan(CliExecutionContext context, IReadOnlyList<st
         throw new InvalidOperationException("goal-plan compiled graph has validation errors; inspect the printed findings before creating goals.");
     }
 
+    var requestedEpic = EpicAtCreation.ResolveGoalArgument(context.Workspace, parts);
+    var epicIds = plan.Nodes.ToDictionary(node => node.Id,
+        node => EpicAtCreation.RequireGoalEpic(context.Workspace, requestedEpic, node.Intake.Id));
     var goalObjectivePlans = createGoals
         ? plan.Nodes.ToDictionary(
             node => node.Id,
@@ -158,6 +165,7 @@ private static bool HandleGoalPlan(CliExecutionContext context, IReadOnlyList<st
             ? GoalLifecycleCommands.CreateAndActivateSimpleGoal(context.Kernel, context.Agents, node.ReadyObjective, context.Workspace, context.Providers, context.EventWriter)
             : GoalLifecycleCommands.CreateAndActivateGoal(context.Kernel, context.Agents, nodeObjectivePlan!, context.Workspace, context.Providers, context.EventWriter);
         context.Kernel.SetGoalSourceBacklogItemLink(context.CurrentGoal.Id, node.Intake.Id, sourceBacklogCoverage!.Value);
+        EpicAtCreation.AssignGoalAfterCommit(context, context.CurrentGoal, epicIds[node.Id]);
         Console.WriteLine(createSimpleGoals
             ? $"Created simple goal {context.CurrentGoal.Id.Value[..8]} from plan node {node.Id}."
             : $"Created goal {context.CurrentGoal.Id.Value[..8]} from plan node {node.Id}.");
@@ -242,6 +250,10 @@ private static bool HandlePlan(CliExecutionContext context, IReadOnlyList<string
 {
     var (direction, decompositionPrompt) = BuildPlanDecompositionInput(context, parts);
     var confirmPlan = HasCliConfirmation(parts, "--confirm-plan");
+    var epicId = confirmPlan
+        ? EpicAtCreation.RequireGoalEpic(context.Workspace, EpicAtCreation.ResolveGoalArgument(context.Workspace, parts),
+            ResolveSourceBacklogItem(context.Workspace, parts, direction)?.Id)
+        : null;
     var sliceBatch = HasCliConfirmation(parts, "--slice-batch");
 
     var objPlan = sliceBatch
@@ -310,6 +322,7 @@ private static bool HandlePlan(CliExecutionContext context, IReadOnlyList<string
             context.Providers,
             context.EventWriter);
         context.CurrentGoal = parent;
+        EpicAtCreation.AssignGoalAfterCommit(context, parent, epicId!);
         Console.WriteLine($"Created dormant slice-batch parent {parent.Id.Value}.");
 
         var childIds = new Dictionary<string, GoalId>(StringComparer.OrdinalIgnoreCase);
@@ -324,6 +337,7 @@ private static bool HandlePlan(CliExecutionContext context, IReadOnlyList<string
                 context.EventWriter,
                 parent.Id);
             childIds[node.Id] = child.Id;
+            EpicAtCreation.AssignGoalAfterCommit(context, child, epicId!);
         }
 
         foreach (var node in dagPlan.Nodes)
@@ -351,6 +365,7 @@ private static bool HandlePlan(CliExecutionContext context, IReadOnlyList<string
         context.CurrentGoal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(
             context.Kernel, context.Agents, node.Objective);
         goalIds[node.Id] = context.CurrentGoal.Id;
+        EpicAtCreation.AssignGoalAfterCommit(context, context.CurrentGoal, epicId!);
         Console.WriteLine($"Created goal {context.CurrentGoal.Id.Value[..8]} for plan node {node.Id}.");
     }
 
