@@ -358,6 +358,7 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
     [InlineData("correction", "insert-failure")]
     [InlineData("continuation", "none")]
     [InlineData("continuation", "parent")]
+    [InlineData("continuation", "insert-failure")]
     public async Task Successor_RequiresEpicAndResolvesPrecedence(string path, string source)
     {
         var root = CreateAcceptanceRepository();
@@ -440,6 +441,8 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
             Assert.Equal(predecessor.Id, Assert.Single(after.Goals).Id);
             Assert.Equal(before, claims.ResolveClaim(after, item.Id));
             Assert.Empty(claims.ListLineage(item.Id));
+            Assert.Empty(claims.ListContinuationLineage(item.Id));
+            Assert.Null(requests.GetContinuation(item.Id));
             Assert.Equal(parentEpic.Id, (await portfolio.GetGoalMembershipAsync(predecessor.Id.Value))?.EpicId);
             return;
         }

@@ -284,6 +284,7 @@ internal static class BacklogIntakeContinuation
                     var draft = GoalLifecycleCommands.CreateGoalFromPlan(current, scout);
                     current.SetGoalSourceBacklogItemLink(draft.Id, item.Id, SourceBacklogCoverage.Slice);
                     CliCommandHandlers.ApplyBacklogPromotionDependencies(scoped, draft, backlogItem);
+                    EpicAtCreation.AssignInStateTransaction(workspace, draft.Id.Value, epicId!);
                     intake.PrepareContinuation(new(item.Id, existing.OwnerGoalId, existing.Version, draft.Id.Value,
                         BacklogContinuationPhase.Prepared, expected.Intake, host.Request?.RequestKey, host.Request?.Fingerprint));
                     goalChanged = true;
@@ -300,7 +301,7 @@ internal static class BacklogIntakeContinuation
             if (snapshot.Reservation is { } committedPhase)
             {
                 if (scout is not null && epicId is not null)
-                    EpicAtCreation.AssignAfterCommit(workspace, PortfolioMemberKind.Goal, committedPhase.SuccessorId, epicId);
+                    EpicAtCreation.PrintGoalAssignment(committedPhase.SuccessorId, epicId);
                 host.Hooks?.AfterPhaseCommit?.Invoke(committedPhase);
             }
             scout = null;
