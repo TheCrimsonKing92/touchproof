@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
 
 public sealed class GoalIntakeRequestMapperTests : CliCommandTestBase
 {
@@ -207,6 +208,7 @@ public sealed class GoalIntakeRequestMapperTests : CliCommandTestBase
     public async Task GoalIntake_created_replay_repairs_only_missing_epic_membership(bool alreadyAssigned)
     {
         const string requestKey = "interrupted-epic";
+        const string interruption = "Injected interruption during goal creation side-effect delivery.";
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
@@ -222,22 +224,39 @@ public sealed class GoalIntakeRequestMapperTests : CliCommandTestBase
 
         var queued = CaptureConsole(() => Xunit.Assert.False(Execute()));
         Xunit.Assert.Contains("\"state\":\"still-committing\"", queued);
-        using (GoalCreationSideEffectDelivery.UseBeforeEffectDelivery(_ =>
-            throw new IOException("Injected interruption before epic assignment.")))
+        using (GoalCreationSideEffectDelivery.UseBeforeEffectDelivery(_ => throw new IOException(interruption)))
         {
             var application = KeyedGoalCreationIntentTests.ApplyWorkspace(workspace, expectedExitCode: 1);
             Xunit.Assert.Contains("GOAL_CREATE_DELIVERY_INCOMPLETE ", application);
-            Xunit.Assert.Contains("Injected interruption before epic assignment.", application);
+            Xunit.Assert.Contains(interruption, application);
         }
 
         var created = Xunit.Assert.Single((await repository.LoadAsync()).Goals);
         var record = new GoalIntakeRequestStore(workspace.SqliteStatePath).Get(requestKey);
         Xunit.Assert.Equal(GoalIntakeRequestStates.Created, record!.State);
         Xunit.Assert.Equal(created.Id.Value, record.GoalId);
-        Xunit.Assert.Null(await portfolio.GetGoalMembershipAsync(created.Id.Value));
+        Xunit.Assert.Equal(epic.Id, (await portfolio.GetGoalMembershipAsync(created.Id.Value))?.EpicId);
 
         if (alreadyAssigned)
+        {
             await portfolio.AssignGoalToEpicAsync(created.Id.Value, otherEpic.Id);
+        }
+        else
+        {
+            // Recreate the legacy state where the goal committed before its epic membership.
+            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = workspace.PortfolioStorePath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false
+            }.ToString());
+            await connection.OpenAsync();
+            await using var deleteMembership = connection.CreateCommand();
+            deleteMembership.CommandText = "DELETE FROM goal_epic_memberships WHERE goal_id = $goalId";
+            deleteMembership.Parameters.AddWithValue("$goalId", created.Id.Value);
+            Xunit.Assert.Equal(1, await deleteMembership.ExecuteNonQueryAsync());
+        }
+
         var expectedEpic = alreadyAssigned ? otherEpic : epic;
         var firstReplay = CaptureConsole(() => Xunit.Assert.False(Execute()));
         var membership = await portfolio.GetGoalMembershipAsync(created.Id.Value);
