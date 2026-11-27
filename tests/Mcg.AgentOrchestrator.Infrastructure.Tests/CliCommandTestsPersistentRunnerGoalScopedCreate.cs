@@ -129,6 +129,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
         var workspace = CreateWorkspace();
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Legacy ambiguous source");
+        var epicId = SeedCreationEpic(workspace);
         var legacy = new AgentOrchestratorKernel();
         var first = legacy.CreateGoal("First legacy owner");
         var second = legacy.CreateGoal("Second legacy owner");
@@ -144,7 +145,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
         {
             error = Assert.Throws<InvalidOperationException>(() => CaptureConsole(() => ExecuteGoal(
                 repository, workspace,
-                ["goal", "Reject ambiguous legacy owners", "--backlog-item", item.Id, "--backlog-coverage", "full"])));
+                ["goal", "Reject ambiguous legacy owners", "--backlog-item", item.Id, "--backlog-coverage", "full", "--epic", epicId])));
         }
 
         Assert.True(hookRan);
