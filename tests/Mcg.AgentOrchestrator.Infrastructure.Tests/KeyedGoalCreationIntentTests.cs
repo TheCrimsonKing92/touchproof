@@ -256,6 +256,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Track scoped intent creation");
+        SeedCreationEpic(workspace, item.Id);
         var stored = new AgentOrchestratorKernel();
         var dependency = stored.CreateGoal("Explicit dependency");
         var owner = stored.CreateGoal("Existing source claim owner");
@@ -348,9 +349,10 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         await repository.SaveAsync(stored);
         var working = new AgentOrchestratorKernel();
 
+        var epicId = SeedCreationEpic(workspace);
         const string key = "stored-dependency-prefix";
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace, "goal", "Create a goal with a stored dependency",
-            "--depends-on", dependency.Id.Value[..12].ToUpperInvariant(), "--request-key", key));
+            "--depends-on", dependency.Id.Value[..12].ToUpperInvariant(), "--request-key", key, "--epic", epicId));
         var coordinator = OperatorIntentCoordinator.CreateDefault(workspace,
             new GoalCreationOperatorIntentHandler(workspace, new CliGoalIntentConstruction(), repository));
         using (ConductorLoopLease.Acquire(workspace.OrchestratorDirectory))
