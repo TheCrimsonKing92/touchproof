@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -28,7 +29,9 @@ internal static class EpicAtCreation
 
     public static void ValidateDirectCreationBeforeStartup(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
     {
-        if (!CliPersistentStateRunner.IsGoalCreateCommand(args) || CliCommandHelp.IsCommandSpecificHelp(args))
+        var lifecycle = CliLifecycleGoalExecution.IsCommand(args);
+        if ((!lifecycle && !CliPersistentStateRunner.IsGoalCreateCommand(args)) ||
+            CliCommandHelp.IsCommandSpecificHelp(args))
             return;
 
         if (ResolveGoalArgument(workspace, args) is not null)
@@ -36,10 +39,18 @@ internal static class EpicAtCreation
 
         // An existing keyed request may replay without consulting current backlog membership.
         // Its submission path owns the receipt lookup and validates new reservations before writing.
-        if (CliPersistentStateRunner.HasRequestKey(args) && File.Exists(workspace.SqliteStatePath))
+        if (!lifecycle && CliPersistentStateRunner.HasRequestKey(args) && File.Exists(workspace.SqliteStatePath))
             return;
 
-        var objective = CliCommandHandlers.ResolveBriefObjective(args, $"{args[0]} <objective> | {args[0]} --brief-file <path> | {args[0]} --text-file <path>");
+        var objective = lifecycle
+            ? CliLifecycleGoalExecution.ResolveObjective(args, args[0])
+            : CliCommandHandlers.ResolveBriefObjective(args, $"{args[0]} <objective> | {args[0]} --brief-file <path> | {args[0]} --text-file <path>");
+        if (lifecycle && File.Exists(workspace.SqliteStatePath) &&
+            GoalOperationJournal.TryFindLifecycleGoal(workspace.ExecutionDirectory, args[0], objective) is { } replayId &&
+            SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
+                .LoadGoalAsync(replayId).GetAwaiter().GetResult() is not null)
+            return;
+
         var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, args, objective);
         _ = RequireGoalEpic(workspace, null, backlogItem?.Id);
     }

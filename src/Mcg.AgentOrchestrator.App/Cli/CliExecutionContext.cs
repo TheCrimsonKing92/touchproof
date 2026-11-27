@@ -76,6 +76,21 @@ public void PersistCheckpoint(AgentOrchestratorKernel checkpointKernel) => persi
 
 public bool HasCheckpointPersistence => persistKernel is not null;
 
+internal Action<Goal, string?>? CommitLifecycleCreation { private get; init; }
+
+internal void PersistLifecycleCreation(Goal goal, string? epicId)
+{
+    if (CommitLifecycleCreation is { } commit)
+    {
+        commit(goal, epicId);
+        return;
+    }
+
+    PersistCheckpoint(Kernel);
+    if (epicId is not null)
+        EpicAtCreation.AssignGoalAfterCommit(this, goal, epicId);
+}
+
 public void PersistGoalCheckpoint(AgentOrchestratorKernel checkpointKernel, IReadOnlyCollection<GoalId> changedGoalIds) =>
     persistGoalKernel?.Invoke(checkpointKernel, changedGoalIds);
 

@@ -17,25 +17,7 @@ private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyLi
     var policy = ResolveCliAutonomyPolicy(parts);
     Console.WriteLine($"Autonomy policy: {policy.Name}");
     policy.ThrowIfDisallowed(AutonomyAction.DispatchStart, commandName);
-    CliArgumentParser.RequirePartCount(
-        parts,
-        2,
-        $"{commandName} <objective> --confirm-batch-start [{SubscriptionPromptCostGuard.CliConfirmationFlag}]");
-    EnsureCliConfirmation(
-        parts,
-        "--confirm-batch-start",
-        $"{commandName} requires --confirm-batch-start because it starts worker processes.");
-    EnsureCliConfirmation(
-        parts,
-        SubscriptionPromptCostGuard.CliConfirmationFlag,
-        $"{commandName} requires {SubscriptionPromptCostGuard.CliConfirmationFlag} because it can start large paid subscription prompts.");
-
-    var objective = parts[1].Trim();
-    if (string.IsNullOrWhiteSpace(objective))
-    {
-        throw new ArgumentException(
-            $"Usage: {commandName} <objective> --confirm-batch-start [{SubscriptionPromptCostGuard.CliConfirmationFlag}]");
-    }
+    var objective = CliLifecycleGoalExecution.ResolveObjective(parts, commandName);
 
     var requestedEpic = EpicAtCreation.ResolveGoalArgument(context.Workspace, parts);
     var objectivePlan = BuildGoalObjectivePlan(context, objective, simple);
@@ -63,11 +45,9 @@ private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyLi
         CliLifecycleReadiness.EnsureBeforeCreation(context, goal, HasCliConfirmation(parts, "--confirm-readiness-risk"));
     // The persistent lifecycle route runs outside a wrapping write transaction.
     // Commit creation before publishing success, recording the replay journal or starting work.
-    context.PersistCheckpoint(context.Kernel);
+    context.PersistLifecycleCreation(goal, epicId);
     goal = context.Kernel.GetGoal(goal.Id);
     context.CurrentGoal = goal;
-    if (epicId is not null)
-        EpicAtCreation.AssignGoalAfterCommit(context, goal, epicId);
     var goalPrefix = goal.Id.Value[..8];
     Console.WriteLine($"Lifecycle goal: {goal.Id.Value}");
     if (existingGoal is not null)

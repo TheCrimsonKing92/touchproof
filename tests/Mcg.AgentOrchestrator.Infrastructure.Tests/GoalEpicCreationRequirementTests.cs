@@ -7,18 +7,55 @@ using Microsoft.Data.Sqlite;
 // Each test owns its SQLite stores, repository and console capture.
 public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
 {
-    [Fact]
-    public void StartupWithoutEpic_LeavesStateDatabaseAbsent()
+    [Theory]
+    [InlineData("simple-goal", null)]
+    [InlineData("lifecycle-goal", null)]
+    [InlineData("lifecycle-simple-goal", null)]
+    [InlineData("lifecycle-goal", "absent-epic")]
+    [InlineData("lifecycle-simple-goal", "absent-epic")]
+    public void StartupWithoutEpic_LeavesStateDatabaseAbsent(string command, string? requestedEpic)
     {
         var root = CreateTempDirectory();
         var statePath = Path.Combine(root, ".orchestrator", "state.db");
         Assert.False(File.Exists(statePath));
 
-        var result = RunAppCommand(root, "simple-goal", "Update docs/settings.md");
+        string[] args = [command, "Update docs/settings.md"];
+        if (command != "simple-goal")
+            args = [.. args, "--confirm-batch-start", "--confirm-large-paid-subscription-start"];
+        if (requestedEpic is not null)
+            args = [.. args, "--epic", requestedEpic];
+
+        var result = RunAppCommand(root, args);
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("GOAL_EPIC_REQUIRED", result.Stderr, StringComparison.Ordinal);
+        if (requestedEpic is not null)
+            Assert.Contains($"The epic '{requestedEpic}' was not found.", result.Stderr, StringComparison.Ordinal);
         Assert.False(File.Exists(statePath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LifecycleStartup_RequiresEpicUnlessJournalPointsToStoredGoal(bool persistGoal)
+    {
+        const string command = "lifecycle-simple-goal";
+        const string objective = "Update docs/settings.md";
+        var workspace = CreateRefinedWorkspace(CreateTempDirectory());
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal(objective);
+        GoalOperationJournal.RecordLifecycleGoal(workspace.ExecutionDirectory, goal, command, objective);
+        if (persistGoal)
+            await repository.SaveAsync(kernel);
+        string[] args = [command, objective, "--confirm-batch-start", "--confirm-large-paid-subscription-start"];
+
+        if (persistGoal)
+            EpicAtCreation.ValidateDirectCreationBeforeStartup(args, workspace);
+        else
+            AssertRefused(() => EpicAtCreation.ValidateDirectCreationBeforeStartup(args, workspace));
+
+        Assert.False(File.Exists(workspace.PortfolioStorePath));
     }
 
     [Fact]
@@ -39,8 +76,11 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
         Assert.Empty((await repository.LoadAsync()).Goals);
     }
 
-    [Fact]
-    public async Task MembershipInsertFailure_RollsBackGoalCreation()
+    [Theory]
+    [InlineData("simple-goal")]
+    [InlineData("lifecycle-goal")]
+    [InlineData("lifecycle-simple-goal")]
+    public async Task MembershipInsertFailure_RollsBackGoalCreation(string command)
     {
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
@@ -63,13 +103,19 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
             await trigger.ExecuteNonQueryAsync();
         }
 
-        var error = Assert.Throws<InvalidOperationException>(() => Execute(workspace, repository,
-            ["simple-goal", "Update docs/settings.md", "--epic", epicId]));
+        const string objective = "Update docs/settings.md";
+        string[] args = [command, objective, "--epic", epicId];
+        if (command != "simple-goal")
+            args = [.. args, "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--confirm-readiness-risk"];
+
+        var error = Assert.Throws<InvalidOperationException>(() => Execute(workspace, repository, args));
 
         Assert.Contains("EPIC_ASSIGN_FAILED", error.Message, StringComparison.Ordinal);
         Assert.Contains("membership insert rejected", error.Message, StringComparison.Ordinal);
         Assert.Empty((await repository.LoadAsync()).Goals);
         Assert.Empty(await PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath).ListEpicMembersAsync(epicId));
+        Assert.Null(GoalOperationJournal.TryFindLifecycleGoal(workspace.ExecutionDirectory, command, objective));
+        Assert.False(Directory.Exists(workspace.GoalLifecycleEventsDirectory));
     }
 
     [Theory]

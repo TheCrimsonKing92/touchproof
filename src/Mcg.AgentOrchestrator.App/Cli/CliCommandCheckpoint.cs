@@ -16,12 +16,27 @@ internal static class CliCommandCheckpoint
         IDictionary<string, GoalSnapshot> baselines,
         Action<GoalSnapshot>? recordDurableBaseline = null)
     {
+        var save = CreateSave(repository, workspace, loaded, baselines, recordDurableBaseline);
+        return checkpoint => save(checkpoint);
+    }
+
+    internal delegate void Save(
+        AgentOrchestratorKernel checkpoint,
+        (GoalId GoalId, string EpicId, OrchestratorStateOutboxMessage Delivery)? creation = null);
+
+    internal static Save CreateSave(
+        ITransactionalOrchestratorStateRepository repository,
+        OrchestratorWorkspace workspace,
+        AgentOrchestratorKernel loaded,
+        IDictionary<string, GoalSnapshot> baselines,
+        Action<GoalSnapshot>? recordDurableBaseline = null)
+    {
         var humanBaselines = loaded.ExportSnapshot().HumanInputRequests
             .GroupBy(request => request.GoalId)
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
         var committed = new HashSet<string>(StringComparer.Ordinal);
 
-        return checkpoint =>
+        return (checkpoint, creation) =>
         {
             var snapshot = checkpoint.ExportSnapshot();
             foreach (var goal in snapshot.Goals)
@@ -44,12 +59,17 @@ internal static class CliCommandCheckpoint
                         CliPersistentStateRunner.CommitGoalCreationAsync(outboxRepository, workspace, goal, (current, _) =>
                         {
                             GoalCreationPreconditionValidator.Validate(current, goal, workspace);
+                            IReadOnlyList<OrchestratorStateOutboxMessage> messages =
+                                GoalRefinementWorkCoordinator.HasPendingWork(checkpoint.GetGoal(new GoalId(goal.Id)))
+                                    ? [GoalRefinementWorkCoordinator.CreateMessage(new GoalId(goal.Id))]
+                                    : [];
+                            if (creation is { } newGoal && newGoal.GoalId.Value == goal.Id)
+                            {
+                                EpicAtCreation.AssignInStateTransaction(workspace, goal.Id, newGoal.EpicId);
+                                messages = [.. messages, newGoal.Delivery];
+                            }
                             current.ReplaceGoalStateWithSnapshot(goal, humans);
-                            return Task.FromResult((true, true,
-                                (IReadOnlyList<OrchestratorStateOutboxMessage>)(
-                                    GoalRefinementWorkCoordinator.HasPendingWork(checkpoint.GetGoal(new GoalId(goal.Id)))
-                                        ? [GoalRefinementWorkCoordinator.CreateMessage(new GoalId(goal.Id))]
-                                        : [])));
+                            return Task.FromResult((true, true, messages));
                         }).GetAwaiter().GetResult();
                         result = new GoalSnapshotSaveResult(goal.Id, GoalSnapshotSaveDisposition.Saved,
                             goal, "goal creation committed", humans);
