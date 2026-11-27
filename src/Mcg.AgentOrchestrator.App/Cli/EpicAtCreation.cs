@@ -259,16 +259,7 @@ internal static class EpicAtCreation
     }
 
     public static void PrintGoalAssignment(string goalId, string epicId) =>
-        Console.WriteLine($"Assigned goal {goalId[..8]} to epic {epicId[..8]}");
-
-    public static void AssignGoalIfMissing(OrchestratorWorkspace workspace, string goalId, string epicId, bool reportExisting = false)
-    {
-        var membership = OpenExisting(workspace)?.GetGoalMembershipAsync(goalId).GetAwaiter().GetResult();
-        if (membership is null)
-            AssignAfterCommit(workspace, PortfolioMemberKind.Goal, goalId, epicId);
-        else if (reportExisting && membership.EpicId == epicId)
-            PrintGoalAssignment(goalId, epicId);
-    }
+        EpicMembershipAssignment.PrintGoalAssignment(goalId, epicId);
 
     public static bool AssignInStateTransaction(OrchestratorWorkspace workspace, string goalId, string epicId)
     {
@@ -279,38 +270,11 @@ internal static class EpicAtCreation
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex)
         {
-            throw AssignmentFailure("goal", goalId, epicId, ex);
+            throw EpicMembershipAssignment.AssignmentFailure("goal", goalId, epicId, ex);
         }
     }
 
     public static void AssignAfterCommit(
-        OrchestratorWorkspace workspace, PortfolioMemberKind kind, string memberId, string? epicId)
-    {
-        if (epicId is null)
-            return;
-        var memberKind = kind == PortfolioMemberKind.Goal ? "goal" : "backlog";
-        try
-        {
-            var store = new PortfolioStore(workspace.PortfolioStorePath);
-            if (kind == PortfolioMemberKind.Goal)
-                store.AssignGoalToEpicAsync(memberId, epicId).GetAwaiter().GetResult();
-            else
-                store.AssignBacklogItemToEpicAsync(memberId, epicId).GetAwaiter().GetResult();
-            var label = kind == PortfolioMemberKind.Goal ? "goal" : "backlog item";
-            Console.WriteLine($"Assigned {label} {memberId[..8]} to epic {epicId[..8]}");
-        }
-        catch (Exception ex)
-        {
-            var failure = AssignmentFailure(memberKind, memberId, epicId, ex);
-            if (kind == PortfolioMemberKind.Goal)
-                throw failure;
-            Console.WriteLine($"{failure.Message} recover: epic-assign {memberId} {epicId}");
-        }
-    }
-
-    private static InvalidOperationException AssignmentFailure(string kind, string memberId, string epicId, Exception failure)
-    {
-        var reason = failure.Message.Replace('\r', ' ').Replace('\n', ' ');
-        return new InvalidOperationException($"EPIC_ASSIGN_FAILED {kind} {memberId} epic={epicId} reason={reason}", failure);
-    }
+        OrchestratorWorkspace workspace, PortfolioMemberKind kind, string memberId, string? epicId) =>
+        EpicMembershipAssignment.AssignAfterCommit(workspace, kind, memberId, epicId);
 }

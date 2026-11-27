@@ -201,7 +201,7 @@ internal static class GoalCreationSideEffectDelivery
         if (delivery is { Status: not OrchestratorStateOutboxStatus.Quarantined } &&
             Deserialize(delivery.Message).EpicId is { } epicId)
         {
-            EpicAtCreation.AssignGoalIfMissing(workspace, goalId, epicId);
+            EpicMembershipAssignment.AssignGoalIfMissing(workspace, goalId, epicId);
         }
     }
 
@@ -283,7 +283,7 @@ internal static class GoalCreationSideEffectDelivery
         }
 
         if (receipt.EpicId is { } epicId)
-            EpicAtCreation.AssignGoalIfMissing(workspace, receipt.GoalId, epicId, reportExisting: true);
+            EpicMembershipAssignment.AssignGoalIfMissing(workspace, receipt.GoalId, epicId, reportExisting: true);
     }
 
     internal static string SerializePayload<T>(T payload) => JsonSerializer.Serialize(payload, JsonOptions);
