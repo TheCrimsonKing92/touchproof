@@ -68,11 +68,13 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
     [InlineData("goal-plan simple")]
     [InlineData("intent-template full")]
     [InlineData("intent-template simple")]
+    [InlineData("goal-replace")]
     public async Task StartupWithoutEpic_PreservesPendingStateMigration(string command)
     {
         var root = CreateTempDirectory();
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         CreateMigratedStateRepository(workspace.SqliteStatePath);
+        var args = await PrepareCreationCommand(workspace, command);
         await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = workspace.SqliteStatePath,
@@ -90,7 +92,6 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
         }
         var before = StateDbMigrations.Plan(workspace.SqliteStatePath);
         Assert.True(before.RequiresMigration);
-        var args = await PrepareCreationCommand(workspace, command);
 
         var result = RunAppCommand(root, args);
 
@@ -462,6 +463,28 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
             return ["intent-template", "feature", direction, "--create-goal"];
         if (command == "intent-template simple")
             return ["intent-template", "test-hardening", direction, "--create-simple-goal"];
+        if (command == "goal-replace")
+        {
+            var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+            var backlog = new BacklogStore(workspace.BacklogStorePath);
+            var item = await backlog.AddAsync(direction);
+            var kernel = new AgentOrchestratorKernel();
+            var plan = GoalObjectivePlanner.Build(direction, pipelineOverride: GoalIntakePipeline.DeveloperReviewer);
+            var predecessor = GoalLifecycleCommands.CreateAndActivateGoal(kernel, AgentCatalog.Default().Agents, plan);
+            kernel.SetGoalSourceBacklogItemLink(predecessor.Id, item.Id, SourceBacklogCoverage.Slice);
+            kernel.CancelGoal(predecessor.Id, "Fixture cancelled before work.");
+            await repository.SaveAsync(kernel);
+            Assert.Equal(predecessor.Id.Value,
+                new SourceBacklogClaimStore(workspace.SqliteStatePath).ResolveClaim(kernel, item.Id)?.OwnerGoalId);
+
+            var brief = Path.Combine(workspace.OrchestratorDirectory, "replacement-brief.md");
+            var reason = Path.Combine(workspace.OrchestratorDirectory, "replacement-reason.md");
+            await File.WriteAllTextAsync(brief, "Correct the cancelled intake pipeline.");
+            await File.WriteAllTextAsync(reason, "Use the requested successor pipeline.");
+            return ["goal-replace", predecessor.Id.Value[..8], "--brief-file", brief, "--reason-file", reason,
+                "--request-id", Guid.NewGuid().ToString(), "--disposition", "zero-work-correction",
+                "--confirm-goal-replace", "--pipeline", "scout"];
+        }
 
         Directory.CreateDirectory(Path.Combine(workspace.ExecutionDirectory, "docs"));
         await File.WriteAllTextAsync(Path.Combine(workspace.ExecutionDirectory, "docs", "settings.md"), "# Settings");

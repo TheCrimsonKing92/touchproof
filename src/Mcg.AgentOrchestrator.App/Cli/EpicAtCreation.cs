@@ -69,16 +69,14 @@ internal static class EpicAtCreation
             return args;
 
         var requested = ResolveGoalArgument(workspace, args);
-        var replacement = CliPersistentStateRunner.IsGoalReplacementCommand(args);
-        // Intake and replacement use existing state to distinguish reuse from creation and find the parent.
-        if ((backlogIntake || replacement) && File.Exists(workspace.SqliteStatePath))
-            return args;
-
-        if (replacement)
+        if (CliPersistentStateRunner.IsGoalReplacementCommand(args))
         {
-            _ = RequireGoalEpic(workspace, requested, null);
-            throw new InvalidOperationException("GOAL_REPLACE_VALIDATION_REJECTED reason=predecessor-missing");
+            ValidateReplacementBeforeStateSetup(args, workspace, requested);
+            return args;
         }
+        // Intake uses existing state to distinguish reuse from creation.
+        if (backlogIntake && File.Exists(workspace.SqliteStatePath))
+            return args;
         if (requested is not null)
             return args;
 
@@ -119,6 +117,28 @@ internal static class EpicAtCreation
         return textOption > 0 && args[textOption + 1] == "-"
             ? [args[0], direction, .. args.Skip(1).Take(textOption - 1), .. args.Skip(textOption + 2)]
             : args;
+    }
+
+    private static void ValidateReplacementBeforeStateSetup(
+        IReadOnlyList<string> args, OrchestratorWorkspace workspace, PortfolioEpic? requested)
+    {
+        if (!File.Exists(workspace.SqliteStatePath))
+        {
+            _ = RequireGoalEpic(workspace, requested, null);
+            throw new InvalidOperationException("GOAL_REPLACE_VALIDATION_REJECTED reason=predecessor-missing");
+        }
+
+        if (requested is not null || args.Count < 2 || string.IsNullOrWhiteSpace(args[1]) ||
+            !CliCommandHandlers.HasCliConfirmation(args, "--confirm-goal-replace") ||
+            !Guid.TryParse(CliCommandHandlers.GetFlagValue(args, "--request-id"), out _))
+            return;
+
+        var replayRequestId = Guid.TryParse(
+            CliGoalReplacementExecution.TryGetGoalReplacementFlag(args, "--request-id"), out var requestId)
+            ? requestId : (Guid?)null;
+        var claims = new SourceBacklogClaimStore(workspace.SqliteStatePath);
+        if (claims.FindNewReplacementSource(args[1], replayRequestId) is { } source)
+            _ = RequireGoalEpic(workspace, null, source.BacklogItemId, source.PredecessorGoalId);
     }
 
     private static IEnumerable<BacklogIntakeItem> ResolveStartupIntakeItems(

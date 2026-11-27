@@ -1230,7 +1230,7 @@ internal static partial class CliGoalReplacementExecution
         }
     }
 
-    private static string? TryGetGoalReplacementFlag(IReadOnlyList<string> args, string flag)
+    internal static string? TryGetGoalReplacementFlag(IReadOnlyList<string> args, string flag)
     {
         for (var index = 0; index < args.Count - 1; index++)
         {
