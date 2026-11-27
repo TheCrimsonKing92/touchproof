@@ -184,9 +184,21 @@ internal static class GoalCreationSideEffectDelivery
     internal static void ReplayPendingEpic(
         IOrchestratorStateRepository repository, OrchestratorWorkspace workspace, string goalId)
     {
-        if (repository is IOrchestratorStateOutboxRepository outbox &&
-            outbox.GetOutboxStateAsync(MessageId(goalId)).GetAwaiter().GetResult() is
-                { Status: not OrchestratorStateOutboxStatus.Quarantined } delivery &&
+        if (repository is not IOrchestratorStateOutboxRepository outbox)
+            return;
+
+        OrchestratorStateOutboxState? delivery;
+        try
+        {
+            delivery = outbox.GetOutboxStateAsync(MessageId(goalId)).GetAwaiter().GetResult();
+        }
+        catch (NotSupportedException)
+        {
+            // Exact outbox reads are optional. The created-goal receipt is still available.
+            return;
+        }
+
+        if (delivery is { Status: not OrchestratorStateOutboxStatus.Quarantined } &&
             Deserialize(delivery.Message).EpicId is { } epicId)
         {
             EpicAtCreation.AssignGoalIfMissing(workspace, goalId, epicId);
