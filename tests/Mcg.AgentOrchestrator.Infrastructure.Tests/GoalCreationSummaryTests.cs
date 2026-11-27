@@ -257,7 +257,7 @@ public sealed class GoalCreationSummaryTests : CliCommandTestBase
     }
 
     [Fact]
-    public async Task FailedEpicAssignmentReportsOnlyConfirmedLinks()
+    public async Task FailedEpicAssignmentPrintsNoCreatedSummary()
     {
         using var fixture = new Fixture(this);
         var portfolio = new PortfolioStore(fixture.Workspace.PortfolioStorePath);
@@ -269,14 +269,15 @@ public sealed class GoalCreationSummaryTests : CliCommandTestBase
             trigger.CommandText = "CREATE TRIGGER reject_summary_membership BEFORE INSERT ON goal_epic_memberships BEGIN SELECT RAISE(ABORT, 'fixture membership rejected'); END;";
             trigger.ExecuteNonQuery();
         }
-        var output = Execute(fixture, ["goal", "Update receipt formatting.", "--summary", "--pipeline", "scout", "--epic", epic.Id]);
-        var goal = Assert.Single((await fixture.Repository.LoadAsync()).Goals);
-        Assert.Contains("Outcome: created", output);
-        Assert.Contains($"Goal: {goal.Id.Value}", output);
-        Assert.Contains("EPIC_ASSIGN_FAILED", output);
-        Assert.Contains("fixture membership rejected", output);
-        Assert.DoesNotContain($"Epic: {epic.Id}", output);
-        Assert.Null(await portfolio.GetGoalMembershipAsync(goal.Id.Value));
+        using var output = new StringWriter();
+        var error = Assert.Throws<InvalidOperationException>(() => AsyncLocalConsoleRouter.Out.CaptureLocal(() =>
+            Execute(fixture, ["goal", "Update receipt formatting.", "--summary", "--pipeline", "scout", "--epic", epic.Id], capture: false), output));
+        Assert.Contains("EPIC_ASSIGN_FAILED", error.Message);
+        Assert.Contains("fixture membership rejected", error.Message);
+        Assert.DoesNotContain("Outcome: created", output.ToString());
+        Assert.DoesNotContain("Goal:", output.ToString());
+        Assert.Empty((await fixture.Repository.LoadAsync()).Goals);
+        Assert.Empty(await portfolio.ListEpicMembersAsync(epic.Id));
     }
 
     [Fact]

@@ -72,11 +72,7 @@ internal static partial class CliPersistentStateRunner
                 ref workerProfiles, ref currentGoal);
         using var writeOperationTag = SqliteOrchestratorStateRepository.UseWriteOperationTag(
             $"cli:{(args.Count == 0 ? "repl" : args[0].Trim().ToLowerInvariant())}");
-        if (!CliShadowStartCommand.IsNoDispatch(args))
-        {
-            DrainAcceptanceRetryAuditOutbox(stateRepository, workspace);
-            DrainGoalLifecycleEventOutbox(stateRepository, workspace);
-        }
+        var outboxDrain = new CliStartupOutboxDrain(args, stateRepository, workspace);
 
         if (IsGoalRefinementWorkCommand(args))
         {
@@ -191,13 +187,13 @@ internal static partial class CliPersistentStateRunner
         if (IsGoalCreateCommand(args) ||
             (IsBacklogIntakeGoalCreationCommand(args) && HasRequestKey(args)))
         {
-            return ExecuteGoalCreateOutsideTransaction(args, stateRepository, workspace, ref agents, providers,
-                ref workerProfiles, ref currentGoal, allowTerminalSourceClaimTakeover);
+            return outboxDrain.AfterCreation(ExecuteGoalCreateOutsideTransaction(args, stateRepository, workspace, ref agents, providers,
+                ref workerProfiles, ref currentGoal, allowTerminalSourceClaimTakeover));
         }
 
         if (IsBacklogIntakeCommand(args))
         {
-            return CliBacklogIntakeExecution.Execute(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);
+            return outboxDrain.AfterCreation(CliBacklogIntakeExecution.Execute(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal));
         }
 
         if (IsGoalCreateDeliveryRetryCommand(args))
@@ -207,13 +203,13 @@ internal static partial class CliPersistentStateRunner
 
         if (IsGoalReplacementCommand(args))
         {
-            return CliGoalReplacementExecution.ExecuteGoalReplacementOutsideTransaction(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);
+            return outboxDrain.AfterCreation(CliGoalReplacementExecution.ExecuteGoalReplacementOutsideTransaction(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal));
         }
 
         if (CliLifecycleGoalExecution.IsCommand(args))
         {
-            return CliLifecycleGoalExecution.Execute(args, stateRepository, workspace, ref agents, providers,
-                ref workerProfiles, ref currentGoal, createLifecycleContext);
+            return outboxDrain.AfterCreation(CliLifecycleGoalExecution.Execute(args, stateRepository, workspace, ref agents, providers,
+                ref workerProfiles, ref currentGoal, createLifecycleContext));
         }
 
         if (args.Count > 0 && args[0].Equals("run-goal", StringComparison.OrdinalIgnoreCase))
@@ -286,7 +282,7 @@ internal static partial class CliPersistentStateRunner
 
         if (args.Count > 0 && !ShouldRunInStateTransaction(args[0]))
         {
-            return ExecuteCommandWithoutTransaction(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);
+            return outboxDrain.AfterCreation(ExecuteCommandWithoutTransaction(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal));
         }
 
         if (IsIntentOnlyAttentionCommand(args))
@@ -400,10 +396,10 @@ internal static partial class CliPersistentStateRunner
         foreach (var goalId in pendingRefinementGoalIds)
             _ = GoalRefinementWorkCoordinator.TryLaunch(workspace, goalId);
 
-        return changed;
+        return outboxDrain.AfterCreation(changed);
     }
 
-    private static void DrainAcceptanceRetryAuditOutbox(
+    internal static void DrainAcceptanceRetryAuditOutbox(
         ITransactionalOrchestratorStateRepository stateRepository,
         OrchestratorWorkspace workspace)
     {
@@ -1854,6 +1850,7 @@ internal static partial class CliPersistentStateRunner
                             currentKernel, preparedSnapshot, workspace,
                             preparedSourceBacklogDependencies: preparedSourceBacklogDependencies,
                             allowTerminalSourceClaimTakeover: allowTerminalSourceClaimTakeover);
+                        EpicAtCreation.AssignInStateTransaction(workspace, preparedSnapshot.Id, epicId);
                         currentKernel.ReplaceGoalWithSnapshot(preparedSnapshot);
                         intake.MarkCreated(preparedSnapshot.Id);
                         if (intake.IsBacklogRequest &&

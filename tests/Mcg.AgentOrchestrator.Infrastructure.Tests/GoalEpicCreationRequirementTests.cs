@@ -2,10 +2,76 @@ using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
 
 // Each test owns its SQLite stores, repository and console capture.
 public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
 {
+    [Fact]
+    public void StartupWithoutEpic_LeavesStateDatabaseAbsent()
+    {
+        var root = CreateTempDirectory();
+        var statePath = Path.Combine(root, ".orchestrator", "state.db");
+        Assert.False(File.Exists(statePath));
+
+        var result = RunAppCommand(root, "simple-goal", "Update docs/settings.md");
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("GOAL_EPIC_REQUIRED", result.Stderr, StringComparison.Ordinal);
+        Assert.False(File.Exists(statePath));
+    }
+
+    [Fact]
+    public async Task CreationWithoutEpic_PreservesPendingLifecycleOutbox()
+    {
+        var workspace = CreateRefinedWorkspace(CreateTempDirectory());
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        // A malformed lifecycle payload would be quarantined if startup drained the outbox.
+        var message = new OrchestratorStateOutboxMessage("pending-lifecycle", GoalLifecycleEventOutbox.Kind, "{", DateTimeOffset.UtcNow);
+        await repository.EnsureOutboxMessageAsync(message);
+        var original = await repository.GetOutboxStateAsync(message.Id);
+        Assert.NotNull(original);
+        Assert.Equal(OrchestratorStateOutboxStatus.Pending, original.Status);
+
+        AssertRefused(() => Execute(workspace, repository, ["simple-goal", "Update docs/settings.md"]));
+
+        Assert.Equal(original, await repository.GetOutboxStateAsync(message.Id));
+        Assert.Empty((await repository.LoadAsync()).Goals);
+    }
+
+    [Fact]
+    public async Task MembershipInsertFailure_RollsBackGoalCreation()
+    {
+        var workspace = CreateRefinedWorkspace(CreateTempDirectory());
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        var epicId = SeedCreationEpic(workspace);
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = workspace.PortfolioStorePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var trigger = connection.CreateCommand();
+            trigger.CommandText = """
+                CREATE TRIGGER reject_goal_membership BEFORE INSERT ON goal_epic_memberships
+                BEGIN
+                    SELECT RAISE(ABORT, 'membership insert rejected');
+                END;
+                """;
+            await trigger.ExecuteNonQueryAsync();
+        }
+
+        var error = Assert.Throws<InvalidOperationException>(() => Execute(workspace, repository,
+            ["simple-goal", "Update docs/settings.md", "--epic", epicId]));
+
+        Assert.Contains("EPIC_ASSIGN_FAILED", error.Message, StringComparison.Ordinal);
+        Assert.Contains("membership insert rejected", error.Message, StringComparison.Ordinal);
+        Assert.Empty((await repository.LoadAsync()).Goals);
+        Assert.Empty(await PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath).ListEpicMembersAsync(epicId));
+    }
+
     [Theory]
     [InlineData("goal")]
     [InlineData("simple-goal")]

@@ -8,9 +8,42 @@ internal sealed class GoalEpicRequiredException(string reason, Exception? inner 
         $"GOAL_EPIC_REQUIRED {reason} Supply --epic <id-or-title> or assign the source backlog item with epic-assign <backlog-id> <epic>.",
         inner);
 
-// Portfolio membership is a separate-store side effect of an already committed creation.
 internal static class EpicAtCreation
 {
+    public static bool IsCreationCommand(IReadOnlyList<string> args) =>
+        args.Count > 0 && !CliCommandHelp.IsCommandSpecificHelp(args) &&
+        (CliPersistentStateRunner.IsGoalCreateCommand(args) ||
+         CliPersistentStateRunner.IsBacklogIntakeGoalCreationCommand(args) ||
+         CliPersistentStateRunner.IsGoalReplacementCommand(args) ||
+         CliLifecycleGoalExecution.IsCommand(args) ||
+         (args[0].ToLowerInvariant() switch
+         {
+             "goal-plan" => CliCommandHandlers.HasCliConfirmation(args, "--create-goals") ||
+                            CliCommandHandlers.HasCliConfirmation(args, "--create-simple-goals"),
+             "plan" => CliCommandHandlers.HasCliConfirmation(args, "--confirm-plan"),
+             "intent-template" => CliCommandHandlers.HasCliConfirmation(args, "--create-goal") ||
+                                  CliCommandHandlers.HasCliConfirmation(args, "--create-simple-goal"),
+             _ => false
+         }));
+
+    public static void ValidateDirectCreationBeforeStartup(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
+    {
+        if (!CliPersistentStateRunner.IsGoalCreateCommand(args) || CliCommandHelp.IsCommandSpecificHelp(args))
+            return;
+
+        if (ResolveGoalArgument(workspace, args) is not null)
+            return;
+
+        // An existing keyed request may replay without consulting current backlog membership.
+        // Its submission path owns the receipt lookup and validates new reservations before writing.
+        if (CliPersistentStateRunner.HasRequestKey(args) && File.Exists(workspace.SqliteStatePath))
+            return;
+
+        var objective = CliCommandHandlers.ResolveBriefObjective(args, $"{args[0]} <objective> | {args[0]} --brief-file <path> | {args[0]} --text-file <path>");
+        var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, args, objective);
+        _ = RequireGoalEpic(workspace, null, backlogItem?.Id);
+    }
+
     public static bool HasArgument(IReadOnlyList<string> parts) => parts.Skip(1).Any(IsArgument);
 
     private static bool IsArgument(string part) =>
@@ -102,10 +135,26 @@ internal static class EpicAtCreation
         context.RunAfterCommit(() => AssignAfterCommit(
             context.Workspace, PortfolioMemberKind.Goal, goal.Id.Value, epicId));
 
-    public static void AssignGoalIfMissing(OrchestratorWorkspace workspace, string goalId, string epicId)
+    public static void AssignGoalIfMissing(OrchestratorWorkspace workspace, string goalId, string epicId, bool reportExisting = false)
     {
-        if (OpenExisting(workspace)?.GetGoalMembershipAsync(goalId).GetAwaiter().GetResult() is null)
+        var membership = OpenExisting(workspace)?.GetGoalMembershipAsync(goalId).GetAwaiter().GetResult();
+        if (membership is null)
             AssignAfterCommit(workspace, PortfolioMemberKind.Goal, goalId, epicId);
+        else if (reportExisting && membership.EpicId == epicId)
+            Console.WriteLine($"Assigned goal {goalId[..8]} to epic {epicId[..8]}");
+    }
+
+    public static void AssignInStateTransaction(OrchestratorWorkspace workspace, string goalId, string epicId)
+    {
+        try
+        {
+            // Non-SQLite repositories still use the durable-delivery contract supplied by their adapter.
+            _ = PortfolioStore.TryAssignNewGoalInStateTransaction(workspace.SqliteStatePath, workspace.PortfolioStorePath, goalId, epicId);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            throw AssignmentFailure("goal", goalId, epicId, ex);
+        }
     }
 
     public static void AssignAfterCommit(
@@ -126,8 +175,16 @@ internal static class EpicAtCreation
         }
         catch (Exception ex)
         {
-            var reason = ex.Message.Replace('\r', ' ').Replace('\n', ' ');
-            Console.WriteLine($"EPIC_ASSIGN_FAILED {memberKind} {memberId} epic={epicId} reason={reason} recover: epic-assign {memberId} {epicId}");
+            var failure = AssignmentFailure(memberKind, memberId, epicId, ex);
+            if (kind == PortfolioMemberKind.Goal)
+                throw failure;
+            Console.WriteLine($"{failure.Message} recover: epic-assign {memberId} {epicId}");
         }
+    }
+
+    private static InvalidOperationException AssignmentFailure(string kind, string memberId, string epicId, Exception failure)
+    {
+        var reason = failure.Message.Replace('\r', ' ').Replace('\n', ' ');
+        return new InvalidOperationException($"EPIC_ASSIGN_FAILED {kind} {memberId} epic={epicId} reason={reason}", failure);
     }
 }

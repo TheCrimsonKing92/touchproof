@@ -223,7 +223,7 @@ public sealed class CliCommandTestsEpicAtCreation : CliCommandTestBase
     }
 
     [Fact]
-    public void Goal_PortfolioWriteFails_ExistsAndExitsZeroWithRecovery()
+    public void Goal_PortfolioWriteFails_ExitsNonzeroWithoutCreatingGoal()
     {
         var root = CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
@@ -242,14 +242,13 @@ public sealed class CliCommandTestsEpicAtCreation : CliCommandTestBase
 
         var result = RunAppCommand(root, "goal", "--text-file", WriteObjective(workspace), "--epic", epic.Title);
 
-        Assert.True(result.ExitCode == 0, $"exit={result.ExitCode} stdout={result.Stdout} stderr={result.Stderr}");
-        var goal = Assert.Single(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath)
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath)
             .LoadAsync().GetAwaiter().GetResult().Goals);
-        Assert.Null(portfolio.GetGoalMembershipAsync(goal.Id.Value).GetAwaiter().GetResult());
-        var line = Assert.Single(Lines(result.Stdout).Where(line => line.StartsWith("EPIC_ASSIGN_FAILED ", StringComparison.Ordinal)));
-        Assert.StartsWith($"EPIC_ASSIGN_FAILED goal {goal.Id.Value} epic={epic.Id} reason=", line);
-        Assert.Contains("test portfolio write rejected", line);
-        Assert.Contains($"recover: epic-assign {goal.Id.Value} {epic.Id}", line);
+        Assert.Empty(portfolio.ListEpicMembersAsync(epic.Id).GetAwaiter().GetResult());
+        Assert.Contains("EPIC_ASSIGN_FAILED goal ", result.Stderr);
+        Assert.Contains($"epic={epic.Id}", result.Stderr);
+        Assert.Contains("test portfolio write rejected", result.Stderr);
         Assert.DoesNotContain("Assigned goal", result.Stdout);
     }
 

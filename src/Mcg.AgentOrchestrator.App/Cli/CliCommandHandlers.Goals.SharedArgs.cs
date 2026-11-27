@@ -289,7 +289,7 @@ private static bool IsCliValueFlag(string part)
         part.Equals("--subscription-reasoning", StringComparison.OrdinalIgnoreCase);
 }
 
-private static string ResolveBriefObjective(IReadOnlyList<string> parts, string usage)
+internal static string ResolveBriefObjective(IReadOnlyList<string> parts, string usage)
 {
     return ResolveTextArgument(parts, inlineIndex: 1, usage, "--brief-file", "--text-file");
 }

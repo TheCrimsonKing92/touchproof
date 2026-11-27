@@ -283,7 +283,7 @@ internal static class GoalCreationSideEffectDelivery
         }
 
         if (receipt.EpicId is { } epicId)
-            EpicAtCreation.AssignGoalIfMissing(workspace, receipt.GoalId, epicId);
+            EpicAtCreation.AssignGoalIfMissing(workspace, receipt.GoalId, epicId, reportExisting: true);
     }
 
     internal static string SerializePayload<T>(T payload) => JsonSerializer.Serialize(payload, JsonOptions);
