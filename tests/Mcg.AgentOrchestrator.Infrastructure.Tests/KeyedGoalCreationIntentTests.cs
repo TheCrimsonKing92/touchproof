@@ -204,31 +204,29 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
-        using var ready = new CountdownEvent(2);
-        using var release = new ManualResetEventSlim(false);
-
+        var epicId = SeedCreationEpic(workspace);
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
-        Task<string> Start() => Task.Run(() =>
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task<string> SubmitAsync()
         {
             IReadOnlyList<AgentDefinition> localAgents = AgentCatalog.Default().Agents;
             var localProfiles = WorkerProfileCatalog.Default();
             Goal? localGoal = null;
-            ready.Signal();
-            release.Wait();
+            await release.Task.ConfigureAwait(false);
             return CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                ["simple-goal", "Concurrent keyed task", "--request-key", "concurrent-goal-key", "--epic", SeedCreationEpic(workspace)],
+                ["simple-goal", "Concurrent keyed task", "--request-key", "concurrent-goal-key", "--epic", epicId],
                 new SqliteOrchestratorStateRepository(workspace.SqliteStatePath),
                 workspace,
                 ref localAgents,
                 new InMemoryModelProviderRegistry([]),
                 ref localProfiles,
                 ref localGoal));
-        });
+        }
 
-        var first = Start();
-        var second = Start();
-        Assert.True(ready.Wait(TimeSpan.FromSeconds(15)), "Both goal attempts did not reach the event gate.");
-        release.Set();
+        var first = SubmitAsync();
+        var second = SubmitAsync();
+        release.SetResult();
         var receipts = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.All(receipts, receipt => Assert.Contains("\"state\":\"still-committing\"", receipt));
