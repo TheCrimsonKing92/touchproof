@@ -408,8 +408,9 @@ public sealed class CliCommandTestsGoalLifecycleCommandsCreation : CliCommandTes
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
 
+        var epicId = SeedCreationEpic(workspace);
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            CliArgumentParser.SplitCommand($"goal --brief-file {briefPath} --simple"),
+            CliArgumentParser.SplitCommand($"goal --brief-file {briefPath} --simple --epic {epicId}"),
             kernel,
             workspace,
             ref agents,
