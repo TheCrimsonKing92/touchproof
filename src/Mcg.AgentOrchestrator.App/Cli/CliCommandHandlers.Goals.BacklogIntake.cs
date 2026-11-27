@@ -235,9 +235,9 @@ private static void PrintClosedSourceBacklogWarning(SourceBacklogItemLink? link)
     }
 }
 
-private static List<string> GetBacklogIntakeFilters(CliExecutionContext context, IReadOnlyList<string> parts)
+internal static List<string> GetBacklogIntakeFilters(OrchestratorWorkspace workspace, IReadOnlyList<string> parts)
 {
-    if (ResolveBacklogIntakeExplicitItemId(context, parts) is { } explicitItemId)
+    if (ResolveBacklogIntakeExplicitItemId(workspace, parts) is { } explicitItemId)
     {
         return [explicitItemId];
     }
@@ -261,12 +261,12 @@ private static List<string> GetBacklogIntakeFilters(CliExecutionContext context,
     return filters;
 }
 
-private static string? ResolveBacklogIntakeFilter(CliExecutionContext context, IReadOnlyList<string> parts, params string[] ignoredFlags)
+internal static string? ResolveBacklogIntakeFilter(OrchestratorWorkspace workspace, IReadOnlyList<string> parts, params string[] ignoredFlags)
 {
-    return ResolveBacklogIntakeExplicitItemId(context, parts) ?? GetOptionalArgument(parts, ignoredFlags);
+    return ResolveBacklogIntakeExplicitItemId(workspace, parts) ?? GetOptionalArgument(parts, ignoredFlags);
 }
 
-private static string? ResolveBacklogIntakeExplicitItemId(CliExecutionContext context, IReadOnlyList<string> parts)
+private static string? ResolveBacklogIntakeExplicitItemId(OrchestratorWorkspace workspace, IReadOnlyList<string> parts)
 {
     var explicitPrefix = GetFlagValue(parts, "--backlog-item");
     if (explicitPrefix is null)
@@ -279,7 +279,7 @@ private static string? ResolveBacklogIntakeExplicitItemId(CliExecutionContext co
         return null;
     }
 
-    return ResolveBacklogItemIdPrefix(context.Workspace.BacklogStorePath, explicitPrefix, explicitFlag: true)!.Id;
+    return ResolveBacklogItemIdPrefix(workspace.BacklogStorePath, explicitPrefix, explicitFlag: true)!.Id;
 }
 
 private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyList<string> parts)
@@ -308,7 +308,7 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
 
     // Batch submission (a3f6b536): multiple positional filters each create one goal in a single command.
     // Single-filter behaviour below is unchanged; batch only engages with 2+ filters and a create flag.
-    var batchFilters = GetBacklogIntakeFilters(context, parts);
+    var batchFilters = GetBacklogIntakeFilters(context.Workspace, parts);
     if (batchFilters.Count > 1 && (createGoal || createSimpleGoal))
     {
         var batchPlans = new List<(string Filter, BacklogIntakeItem? Item, BacklogItem? BacklogItem, GoalObjectivePlan? GoalPlan, string? EpicId)>();
@@ -407,7 +407,7 @@ private static bool HandleBacklogIntake(CliExecutionContext context, IReadOnlyLi
         return created > 0;
     }
 
-    var headingFilter = ResolveBacklogIntakeFilter(context, parts);
+    var headingFilter = ResolveBacklogIntakeFilter(context.Workspace, parts);
     var plan = BacklogIntakePlanner.Build(
         context.Workspace.BacklogStorePath,
         string.IsNullOrWhiteSpace(headingFilter) ? null : headingFilter,
@@ -521,7 +521,7 @@ private static void RequireOrdinaryIntakeCoverage(SourceBacklogCoverage? coverag
         throw new ArgumentException("A source backlog item link requires --backlog-coverage full or slice.");
 }
 
-private static void ThrowIfAmbiguousBacklogIntakeMatch(string? filter, BacklogIntakePlan plan)
+internal static void ThrowIfAmbiguousBacklogIntakeMatch(string? filter, BacklogIntakePlan plan)
 {
     if (plan.Items.Count <= 1)
     {
@@ -606,6 +606,12 @@ private static void PersistBacklogIntakeGoal(CliExecutionContext context, Backlo
     if (context.HasGoalCreationFinalizer)
     {
         context.FinalizeGoalCreation(goal, epicId);
+        return;
+    }
+
+    if (context.CommitBacklogIntakeGoal is { } commit)
+    {
+        commit(goal, epicId);
         return;
     }
 

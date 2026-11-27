@@ -268,8 +268,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     claim.OwnerGoalId,
                     claim.Version,
                     (pipelineRequest ?? GoalIntakePipelineRequest.Auto).ToCanonicalValue(),
-                    requestedAgentOverrides));
-            EpicAtCreation.AssignGoalAfterCommit(context, context.CurrentGoal, replacementEpicId);
+                    requestedAgentOverrides),
+                replacementEpicId);
             return true;
         }
 
@@ -299,7 +299,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             // --from-backlog: delegate to backlog-intake (objective used as heading filter)
             if (HasCliConfirmation(parts, "--from-backlog"))
             {
-                var backlogFilter = ResolveBacklogIntakeFilter(context, parts, "--from-backlog");
+                var backlogFilter = ResolveBacklogIntakeFilter(context.Workspace, parts, "--from-backlog");
                 var backlogAliasParts = new List<string> { "backlog-intake" };
                 if (backlogFilter is not null)
                     backlogAliasParts.Add(backlogFilter);

@@ -106,9 +106,8 @@ internal static class BacklogIntakeGoalReuse
             owner.Id, Guid.NewGuid(), GoalReplacementDisposition.ZeroWorkCorrection,
             $"Correct backlog intake pipeline to {(pipelineRequest ?? GoalIntakePipelineRequest.Auto).ToCanonicalValue()}.",
             item.SuggestedObjective, claim.OwnerGoalId, claim.Version,
-            (pipelineRequest ?? GoalIntakePipelineRequest.Auto).ToCanonicalValue(), ""));
+            (pipelineRequest ?? GoalIntakePipelineRequest.Auto).ToCanonicalValue(), ""), epicId);
         context.CurrentGoal = context.Kernel.GetGoal(successor.Id);
-        EpicAtCreation.AssignGoalAfterCommit(context, successor, epicId);
         Console.WriteLine($"Created goal from backlog slice '{item.Heading}'.");
         GoalObjectivePlanTextView.PrintGoalObjectivePlan(plan);
         return true;

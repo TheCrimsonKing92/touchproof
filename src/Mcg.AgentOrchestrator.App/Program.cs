@@ -322,7 +322,7 @@ try
     // This command validates its own arguments without echoing possibly sensitive values.
     if (!CliProviderConnectionsCommand.IsCommand(startupArgs))
         CliCommandHelp.ThrowIfInvalidFlags(startupArgs);
-    EpicAtCreation.ValidateDirectCreationBeforeStartup(startupArgs, workspace);
+    startupArgs = EpicAtCreation.ValidateCreationBeforeStartup(startupArgs, workspace);
 }
 catch (ArgumentException ex)
 {

@@ -27,20 +27,22 @@ internal static class EpicAtCreation
              _ => false
          }));
 
-    public static void ValidateDirectCreationBeforeStartup(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
+    public static IReadOnlyList<string> ValidateCreationBeforeStartup(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
     {
+        if (!IsCreationCommand(args))
+            return args;
+
         var lifecycle = CliLifecycleGoalExecution.IsCommand(args);
-        if ((!lifecycle && !CliPersistentStateRunner.IsGoalCreateCommand(args)) ||
-            CliCommandHelp.IsCommandSpecificHelp(args))
-            return;
+        if (!lifecycle && !CliPersistentStateRunner.IsGoalCreateCommand(args))
+            return ValidateOtherCreationBeforeStateSetup(args, workspace);
 
         if (ResolveGoalArgument(workspace, args) is not null)
-            return;
+            return args;
 
         // An existing keyed request may replay without consulting current backlog membership.
         // Its submission path owns the receipt lookup and validates new reservations before writing.
         if (!lifecycle && CliPersistentStateRunner.HasRequestKey(args) && File.Exists(workspace.SqliteStatePath))
-            return;
+            return args;
 
         var objective = lifecycle
             ? CliLifecycleGoalExecution.ResolveObjective(args, args[0])
@@ -49,10 +51,91 @@ internal static class EpicAtCreation
             GoalOperationJournal.TryFindLifecycleGoal(workspace.ExecutionDirectory, args[0], objective) is { } replayId &&
             SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
                 .LoadGoalAsync(replayId).GetAwaiter().GetResult() is not null)
-            return;
+            return args;
 
         var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, args, objective);
         _ = RequireGoalEpic(workspace, null, backlogItem?.Id);
+        return args;
+    }
+
+    private static IReadOnlyList<string> ValidateOtherCreationBeforeStateSetup(
+        IReadOnlyList<string> args, OrchestratorWorkspace workspace)
+    {
+        // With existing state, the command owns replay, reuse and parent inheritance.
+        if (File.Exists(workspace.SqliteStatePath))
+            return args;
+
+        var command = args[0].ToLowerInvariant();
+        var backlogIntake = CliPersistentStateRunner.IsBacklogIntakeCommand(args);
+        if (backlogIntake && !CliPersistentStateRunner.HasRequestKey(args) &&
+            !CliCommandHandlers.HasCliConfirmation(args, "--create-goal") &&
+            !CliCommandHandlers.HasCliConfirmation(args, "--create-simple-goal"))
+            return args;
+
+        var requested = ResolveGoalArgument(workspace, args);
+        if (CliPersistentStateRunner.IsGoalReplacementCommand(args))
+        {
+            _ = RequireGoalEpic(workspace, requested, null);
+            throw new InvalidOperationException("GOAL_REPLACE_VALIDATION_REJECTED reason=predecessor-missing");
+        }
+        if (requested is not null)
+            return args;
+
+        if (backlogIntake || command == "goal-plan")
+        {
+            if (!File.Exists(workspace.BacklogStorePath))
+                _ = RequireGoalEpic(workspace, null, null);
+            var items = backlogIntake
+                ? ResolveStartupIntakeItems(workspace, args)
+                : CliCommandHandlers.BuildGoalPlanIntake(workspace, args).Items;
+            foreach (var item in items)
+                _ = RequireGoalEpic(workspace, null, item.Id);
+            return args;
+        }
+
+        if (command == "intent-template")
+        {
+            if (CliCommandHandlers.TryParseIntentTemplateRequest(args, out var template, out var request))
+            {
+                var objective = OperatorIntentTemplates.Build(template, request).ReadyObjective;
+                _ = RequireGoalEpic(workspace, null, CliCommandHandlers.ResolveSourceBacklogItem(workspace, args, objective)?.Id);
+            }
+            return args;
+        }
+
+        if (CliCommandHandlers.ResolveSourceBacklogItem(workspace, args, "") is { } explicitBacklog)
+        {
+            _ = RequireGoalEpic(workspace, null, explicitBacklog.Id);
+            return args;
+        }
+
+        var direction = CliCommandHandlers.ReadPlanDirection(args);
+        _ = RequireGoalEpic(workspace, null, CliCommandHandlers.ResolveSourceBacklogItem(workspace, args, direction)?.Id);
+        // The regular plan handler must see the direction already read from stdin.
+        var textOption = Enumerable.Range(1, args.Count - 1).FirstOrDefault(index =>
+            args[index].Equals("--text-file", StringComparison.OrdinalIgnoreCase) ||
+            args[index].Equals("--brief-file", StringComparison.OrdinalIgnoreCase));
+        return textOption > 0 && args[textOption + 1] == "-"
+            ? [args[0], direction, .. args.Skip(1).Take(textOption - 1), .. args.Skip(textOption + 2)]
+            : args;
+    }
+
+    private static IEnumerable<BacklogIntakeItem> ResolveStartupIntakeItems(
+        OrchestratorWorkspace workspace, IReadOnlyList<string> parts)
+    {
+        if (CliPersistentStateRunner.HasRequestKey(parts))
+            return [GoalIntakeRequestMapper.ResolveBacklogItem(parts, workspace)];
+
+        var batchFilters = CliCommandHandlers.GetBacklogIntakeFilters(workspace, parts);
+        IEnumerable<string?> filters = parts[0].Equals("goal", StringComparison.OrdinalIgnoreCase)
+            ? [CliCommandHandlers.ResolveBacklogIntakeFilter(workspace, parts, "--from-backlog")]
+            : batchFilters.Count > 1 ? batchFilters : [CliCommandHandlers.ResolveBacklogIntakeFilter(workspace, parts)];
+        return filters.SelectMany(filter =>
+        {
+            var plan = BacklogIntakePlanner.Build(workspace.BacklogStorePath, filter, 2);
+            CliCommandHandlers.ThrowIfAmbiguousBacklogIntakeMatch(filter, plan);
+            return plan.Items;
+        });
     }
 
     public static bool HasArgument(IReadOnlyList<string> parts) => parts.Skip(1).Any(IsArgument);
@@ -146,21 +229,32 @@ internal static class EpicAtCreation
         context.RunAfterCommit(() => AssignAfterCommit(
             context.Workspace, PortfolioMemberKind.Goal, goal.Id.Value, epicId));
 
+    public static void RecordPlannedGoal(CliExecutionContext context, Goal goal, string epicId)
+    {
+        if (AssignInStateTransaction(context.Workspace, goal.Id.Value, epicId))
+            context.RunAfterCommit(() => PrintGoalAssignment(goal.Id.Value, epicId));
+        else
+            AssignGoalAfterCommit(context, goal, epicId);
+    }
+
+    public static void PrintGoalAssignment(string goalId, string epicId) =>
+        Console.WriteLine($"Assigned goal {goalId[..8]} to epic {epicId[..8]}");
+
     public static void AssignGoalIfMissing(OrchestratorWorkspace workspace, string goalId, string epicId, bool reportExisting = false)
     {
         var membership = OpenExisting(workspace)?.GetGoalMembershipAsync(goalId).GetAwaiter().GetResult();
         if (membership is null)
             AssignAfterCommit(workspace, PortfolioMemberKind.Goal, goalId, epicId);
         else if (reportExisting && membership.EpicId == epicId)
-            Console.WriteLine($"Assigned goal {goalId[..8]} to epic {epicId[..8]}");
+            PrintGoalAssignment(goalId, epicId);
     }
 
-    public static void AssignInStateTransaction(OrchestratorWorkspace workspace, string goalId, string epicId)
+    public static bool AssignInStateTransaction(OrchestratorWorkspace workspace, string goalId, string epicId)
     {
         try
         {
             // Non-SQLite repositories still use the durable-delivery contract supplied by their adapter.
-            _ = PortfolioStore.TryAssignNewGoalInStateTransaction(workspace.SqliteStatePath, workspace.PortfolioStorePath, goalId, epicId);
+            return PortfolioStore.TryAssignNewGoalInStateTransaction(workspace.SqliteStatePath, workspace.PortfolioStorePath, goalId, epicId);
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex)
         {

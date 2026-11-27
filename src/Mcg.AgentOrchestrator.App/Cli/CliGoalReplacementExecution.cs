@@ -32,7 +32,8 @@ internal static partial class CliGoalReplacementExecution
         DeferredGoalLifecycleEventWriter deferredEventWriter,
         DeferredGoalCreationCollaborationWriter deferredCollaborationWriter,
         Goal preparedGoal,
-        GoalReplacementCommand command)
+        GoalReplacementCommand command,
+        string epicId)
     {
         var predecessorForLease = OrchestratorEntityResolver.ResolveGoal(kernel, null, command.PredecessorGoalId.Value);
         GoalRefinementWorkCoordinator.RecordPending(kernel, preparedGoal.Id);
@@ -195,7 +196,8 @@ internal static partial class CliGoalReplacementExecution
         var deliveryMessage = GoalCreationSideEffectDelivery.CreateMessage(
             preparedGoal.Id,
             deferredCollaborationWriter.SnapshotEffects(),
-            deferredEventWriter.SnapshotEffects());
+            deferredEventWriter.SnapshotEffects(),
+            epicId);
         var refinementMessage = GoalRefinementWorkCoordinator.CreateMessage(preparedGoal.Id);
 
         GoalReplacementReceipt receipt;
@@ -369,6 +371,7 @@ internal static partial class CliGoalReplacementExecution
                             OrderedRoles: fingerprintInputs.OrderedRoles,
                             AssignedAgents: fingerprintInputs.AssignedAgents);
 
+                        EpicAtCreation.AssignInStateTransaction(workspace, preparedSnapshot.Id, epicId);
                         var transferred = claimStore.CommitReplacement(
                             audit,
                             transferAuthority,

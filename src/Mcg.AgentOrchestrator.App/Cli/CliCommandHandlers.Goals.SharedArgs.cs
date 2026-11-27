@@ -323,7 +323,7 @@ private static string? ResolveTextArgumentOrDefault(IReadOnlyList<string> parts,
 }
 
 private static string ResolveTextArgumentAllowStandardInput(
-    CliExecutionContext context,
+    CliExecutionContext? context,
     IReadOnlyList<string> parts,
     int inlineIndex,
     string usage,
@@ -395,12 +395,12 @@ private static string? ResolveTextArgumentOrDefaultCore(
         ?? throw new ArgumentException($"{flag} requires <path>.");
     if (allowStandardInput && path.Equals("-", StringComparison.Ordinal))
     {
-        if (context is null || !context.IsStandardInputRedirected)
+        if (!(context?.IsStandardInputRedirected ?? Console.IsInputRedirected))
         {
             throw new InvalidOperationException("Standard input is not redirected; pipe content or provide a file.");
         }
 
-        return context.StandardInput.ReadToEnd();
+        return (context?.StandardInput ?? Console.In).ReadToEnd();
     }
 
     return CliTextArgumentFile.Read(flag, path);

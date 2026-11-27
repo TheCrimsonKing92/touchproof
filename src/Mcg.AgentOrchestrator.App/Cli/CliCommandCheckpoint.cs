@@ -22,7 +22,8 @@ internal static class CliCommandCheckpoint
 
     internal delegate void Save(
         AgentOrchestratorKernel checkpoint,
-        (GoalId GoalId, string EpicId, OrchestratorStateOutboxMessage Delivery)? creation = null);
+        (GoalId GoalId, string EpicId, OrchestratorStateOutboxMessage Delivery)? creation = null,
+        string? backlogIntakeItemId = null);
 
     internal static Save CreateSave(
         ITransactionalOrchestratorStateRepository repository,
@@ -36,7 +37,7 @@ internal static class CliCommandCheckpoint
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
         var committed = new HashSet<string>(StringComparer.Ordinal);
 
-        return (checkpoint, creation) =>
+        return (checkpoint, creation, backlogIntakeItemId) =>
         {
             var snapshot = checkpoint.ExportSnapshot();
             foreach (var goal in snapshot.Goals)
@@ -66,6 +67,8 @@ internal static class CliCommandCheckpoint
                             if (creation is { } newGoal && newGoal.GoalId.Value == goal.Id)
                             {
                                 EpicAtCreation.AssignInStateTransaction(workspace, goal.Id, newGoal.EpicId);
+                                if (backlogIntakeItemId is not null)
+                                    new BacklogIntakeRecordStore(workspace.SqliteStatePath).MarkGoalCreated(backlogIntakeItemId, goal.Id);
                                 messages = [.. messages, newGoal.Delivery];
                             }
                             current.ReplaceGoalStateWithSnapshot(goal, humans);

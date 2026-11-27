@@ -33,7 +33,7 @@ internal sealed class CliExecutionContext(
     CollaborationItemRaise? refinementCollaborationItemRaise = null,
     Func<AgentOrchestratorKernel, IReadOnlyCollection<GoalId>, IReadOnlyList<GoalSnapshotCheckpointResult>>? checkpointGoalKernel = null,
     TransientSqliteLoadHold? initialConductLoopLoadHold = null,
-    Action<Goal, GoalReplacementCommand>? finalizeGoalReplacement = null,
+    Action<Goal, GoalReplacementCommand, string>? finalizeGoalReplacement = null,
     Action? reportGoalCreationProgress = null,
     Action<AgentOrchestratorKernel, IReadOnlyCollection<GoalId>>? persistCriticalGoalKernel = null,
     Action<GoalSnapshot>? recordDurableGoalBaseline = null,
@@ -267,8 +267,10 @@ public bool HasGoalReplacementFinalizer => finalizeGoalReplacement is not null;
 
 public void ReportGoalCreationProgress() => reportGoalCreationProgress?.Invoke();
 
-public void FinalizeGoalReplacement(Goal goal, GoalReplacementCommand command) =>
-    (finalizeGoalReplacement ?? throw new InvalidOperationException("goal-replace requires durable replacement support."))(goal, command);
+internal Action<Goal, string>? CommitBacklogIntakeGoal { get; init; }
+
+public void FinalizeGoalReplacement(Goal goal, GoalReplacementCommand command, string epicId) =>
+    (finalizeGoalReplacement ?? throw new InvalidOperationException("goal-replace requires durable replacement support."))(goal, command, epicId);
 
 public AcceptanceHostStopResult StopAcceptanceHosts(AcceptanceHostStopRequest request) =>
     stopAcceptanceHosts?.Invoke(request) ?? AcceptanceHostStopper.Stop(request);

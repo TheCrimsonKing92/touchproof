@@ -317,10 +317,15 @@ public sealed class PortfolioStore
     public static bool TryAssignNewGoalInStateTransaction(string statePath, string portfolioPath, string goalId, string epicId) =>
         StateDbWriteSession.TryExecute(statePath, connection =>
         {
-            using var attach = connection.CreateCommand();
-            attach.CommandText = "ATTACH DATABASE $path AS goal_creation_portfolio";
-            attach.Parameters.AddWithValue("$path", new Uri(Path.GetFullPath(portfolioPath)).AbsoluteUri + "?mode=rw");
-            attach.ExecuteNonQuery();
+            using var attached = connection.CreateCommand();
+            attached.CommandText = "SELECT 1 FROM pragma_database_list WHERE name = 'goal_creation_portfolio'";
+            if (attached.ExecuteScalar() is null)
+            {
+                using var attach = connection.CreateCommand();
+                attach.CommandText = "ATTACH DATABASE $path AS goal_creation_portfolio";
+                attach.Parameters.AddWithValue("$path", new Uri(Path.GetFullPath(portfolioPath)).AbsoluteUri + "?mode=rw");
+                attach.ExecuteNonQuery();
+            }
 
             using var insert = connection.CreateCommand();
             insert.CommandText = """

@@ -13,17 +13,44 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
     [InlineData("lifecycle-simple-goal", null)]
     [InlineData("lifecycle-goal", "absent-epic")]
     [InlineData("lifecycle-simple-goal", "absent-epic")]
-    public void StartupWithoutEpic_LeavesStateDatabaseAbsent(string command, string? requestedEpic)
+    [InlineData("intent-template full", null)]
+    [InlineData("intent-template simple", null)]
+    [InlineData("goal-plan full", null)]
+    [InlineData("goal-plan simple", null)]
+    [InlineData("plan", null)]
+    [InlineData("plan slice-batch", null)]
+    [InlineData("backlog-intake full", null)]
+    [InlineData("backlog-intake simple", null)]
+    [InlineData("backlog-intake batch", null)]
+    [InlineData("backlog-intake keyed", null)]
+    [InlineData("goal --from-backlog", null)]
+    [InlineData("goal-replace", null)]
+    public async Task StartupWithoutEpic_LeavesStateDatabaseAbsent(string command, string? requestedEpic)
     {
         var root = CreateTempDirectory();
         var statePath = Path.Combine(root, ".orchestrator", "state.db");
         Assert.False(File.Exists(statePath));
 
-        string[] args = [command, "Update docs/settings.md"];
-        if (command != "simple-goal")
-            args = [.. args, "--confirm-batch-start", "--confirm-large-paid-subscription-start"];
+        const string objective = "Update docs/settings.md";
+        string[] args;
+        if (command is "simple-goal" or "lifecycle-goal" or "lifecycle-simple-goal")
+        {
+            args = command == "simple-goal"
+                ? [command, objective]
+                : [command, objective, "--confirm-batch-start", "--confirm-large-paid-subscription-start"];
+        }
+        else if (command == "goal-replace")
+        {
+            args = [command, "absent-goal", "--confirm-goal-replace"];
+        }
+        else
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            args = await PrepareCreationCommand(workspace, command);
+        }
         if (requestedEpic is not null)
             args = [.. args, "--epic", requestedEpic];
+        Assert.False(File.Exists(statePath));
 
         var result = RunAppCommand(root, args);
 
@@ -51,9 +78,9 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
         string[] args = [command, objective, "--confirm-batch-start", "--confirm-large-paid-subscription-start"];
 
         if (persistGoal)
-            EpicAtCreation.ValidateDirectCreationBeforeStartup(args, workspace);
+            EpicAtCreation.ValidateCreationBeforeStartup(args, workspace);
         else
-            AssertRefused(() => EpicAtCreation.ValidateDirectCreationBeforeStartup(args, workspace));
+            AssertRefused(() => EpicAtCreation.ValidateCreationBeforeStartup(args, workspace));
 
         Assert.False(File.Exists(workspace.PortfolioStorePath));
     }
@@ -80,42 +107,68 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
     [InlineData("simple-goal")]
     [InlineData("lifecycle-goal")]
     [InlineData("lifecycle-simple-goal")]
+    [InlineData("backlog-intake full")]
+    [InlineData("backlog-intake simple")]
+    [InlineData("backlog-intake batch")]
+    [InlineData("goal --from-backlog")]
+    [InlineData("intent-template full")]
+    [InlineData("intent-template simple")]
+    [InlineData("goal-plan full")]
+    [InlineData("goal-plan simple")]
+    [InlineData("plan")]
+    [InlineData("plan slice-batch")]
     public async Task MembershipInsertFailure_RollsBackGoalCreation(string command)
     {
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         var epicId = SeedCreationEpic(workspace);
-        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = workspace.PortfolioStorePath,
-            Mode = SqliteOpenMode.ReadWrite,
-            Pooling = false
-        }.ToString()))
-        {
-            await connection.OpenAsync();
-            await using var trigger = connection.CreateCommand();
-            trigger.CommandText = """
-                CREATE TRIGGER reject_goal_membership BEFORE INSERT ON goal_epic_memberships
-                BEGIN
-                    SELECT RAISE(ABORT, 'membership insert rejected');
-                END;
-                """;
-            await trigger.ExecuteNonQueryAsync();
-        }
-
+        var lifecycle = command is "lifecycle-goal" or "lifecycle-simple-goal";
+        var multiGoalPlan = command is "plan" or "plan slice-batch";
+        // Fail the second insert in an all-or-nothing plan, after the first succeeded.
+        await RejectMembershipInsert(workspace, afterFirst: multiGoalPlan);
         const string objective = "Update docs/settings.md";
-        string[] args = [command, objective, "--epic", epicId];
-        if (command != "simple-goal")
+        string[] args = command == "simple-goal" || lifecycle
+            ? [command, objective]
+            : await PrepareCreationCommand(workspace, command);
+        if (lifecycle)
             args = [.. args, "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--confirm-readiness-risk"];
+        args = [.. args, "--epic", epicId];
 
+        using var samples = multiGoalPlan ? UseTwoPlanNodes() : null;
         var error = Assert.Throws<InvalidOperationException>(() => Execute(workspace, repository, args));
 
         Assert.Contains("EPIC_ASSIGN_FAILED", error.Message, StringComparison.Ordinal);
         Assert.Contains("membership insert rejected", error.Message, StringComparison.Ordinal);
         Assert.Empty((await repository.LoadAsync()).Goals);
         Assert.Empty(await PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath).ListEpicMembersAsync(epicId));
-        Assert.Null(GoalOperationJournal.TryFindLifecycleGoal(workspace.ExecutionDirectory, command, objective));
-        Assert.False(Directory.Exists(workspace.GoalLifecycleEventsDirectory));
+        if (lifecycle || command == "simple-goal")
+        {
+            Assert.Null(GoalOperationJournal.TryFindLifecycleGoal(workspace.ExecutionDirectory, command, objective));
+            Assert.False(Directory.Exists(workspace.GoalLifecycleEventsDirectory));
+        }
+        if (CliPersistentStateRunner.IsBacklogIntakeCommand(args))
+        {
+            var records = new BacklogIntakeRecordStore(workspace.SqliteStatePath);
+            foreach (var item in await BacklogStore.OpenReadOnly(workspace.BacklogStorePath).ListAsync())
+                Assert.Null(records.Get(item.Id)?.GoalId);
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmedPlan_RecordsMembershipForEveryNode()
+    {
+        var workspace = CreateRefinedWorkspace(CreateTempDirectory());
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        var epicId = SeedCreationEpic(workspace);
+        using var samples = UseTwoPlanNodes();
+
+        Execute(workspace, repository, ["plan", "Update workspace documentation", "--confirm-plan", "--epic", epicId]);
+
+        var goals = (await repository.LoadAsync()).Goals;
+        Assert.Equal(2, goals.Count);
+        var portfolio = PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath);
+        foreach (var goal in goals)
+            Assert.Equal(epicId, (await portfolio.GetGoalMembershipAsync(goal.Id.Value))?.EpicId);
     }
 
     [Theory]
@@ -260,8 +313,10 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
     [InlineData("replace", "parent")]
     [InlineData("replace", "explicit")]
     [InlineData("replace", "backlog")]
+    [InlineData("replace", "insert-failure")]
     [InlineData("correction", "none")]
     [InlineData("correction", "parent")]
+    [InlineData("correction", "insert-failure")]
     [InlineData("continuation", "none")]
     [InlineData("continuation", "parent")]
     public async Task Successor_RequiresEpicAndResolvesPrecedence(string path, string source)
@@ -336,6 +391,20 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
             expectedEpicId = explicitEpic.Id;
         }
 
+        if (source == "insert-failure")
+        {
+            await RejectMembershipInsert(workspace);
+            var error = Assert.Throws<InvalidOperationException>(() => Execute(workspace, repository, args));
+            Assert.Contains("EPIC_ASSIGN_FAILED", error.Message, StringComparison.Ordinal);
+            Assert.Contains("membership insert rejected", error.Message, StringComparison.Ordinal);
+            var after = await repository.LoadAsync();
+            Assert.Equal(predecessor.Id, Assert.Single(after.Goals).Id);
+            Assert.Equal(before, claims.ResolveClaim(after, item.Id));
+            Assert.Empty(claims.ListLineage(item.Id));
+            Assert.Equal(parentEpic.Id, (await portfolio.GetGoalMembershipAsync(predecessor.Id.Value))?.EpicId);
+            return;
+        }
+
         Execute(workspace, repository, args);
 
         var successor = Assert.Single((await repository.LoadAsync()).Goals, goal => goal.Id != predecessor.Id);
@@ -343,6 +412,75 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
         Assert.Equal(source == "backlog" ? null : parentEpic.Id,
             (await portfolio.GetGoalMembershipAsync(predecessor.Id.Value))?.EpicId);
         Assert.Equal(backlogEpic.Id, (await portfolio.GetBacklogMembershipAsync(item.Id))?.EpicId);
+    }
+
+    private static async Task<string[]> PrepareCreationCommand(OrchestratorWorkspace workspace, string command)
+    {
+        const string direction = "Update docs/settings.md to explain workspace settings";
+        if (command is "plan" or "plan slice-batch")
+            return command == "plan" ? ["plan", direction, "--confirm-plan"] :
+                ["plan", direction, "--confirm-plan", "--slice-batch"];
+        if (command == "intent-template full")
+            return ["intent-template", "feature", direction, "--create-goal"];
+        if (command == "intent-template simple")
+            return ["intent-template", "test-hardening", direction, "--create-simple-goal"];
+
+        Directory.CreateDirectory(Path.Combine(workspace.ExecutionDirectory, "docs"));
+        await File.WriteAllTextAsync(Path.Combine(workspace.ExecutionDirectory, "docs", "settings.md"), "# Settings");
+        var backlog = new BacklogStore(workspace.BacklogStorePath);
+        var item = await backlog.AddAsync(direction, body: "Edit docs/settings.md and verify the documented defaults.");
+        if (command.StartsWith("goal-plan", StringComparison.Ordinal))
+        {
+            var plan = GoalDependencyPlanner.Build(BacklogIntakePlanner.Build(workspace.BacklogStorePath, item.Id));
+            Assert.True(plan.CompiledGraph.IsRunnable, "The fixture must reach epic selection and goal creation.");
+        }
+        if (command == "backlog-intake batch")
+        {
+            var other = await backlog.AddAsync("Add parser tests");
+            return ["backlog-intake", other.Id, item.Id, "--create-simple-goal", "--backlog-coverage", "full"];
+        }
+        return command switch
+        {
+            "backlog-intake full" => ["backlog-intake", item.Id, "--create-goal", "--backlog-coverage", "full"],
+            "backlog-intake simple" => ["backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "full"],
+            "backlog-intake keyed" => ["backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "full", "--request-key", "startup-missing-epic"],
+            "goal --from-backlog" => ["goal", item.Id, "--from-backlog", "--create-goal", "--backlog-coverage", "full"],
+            "goal-plan full" => ["goal-plan", item.Id, "--create-goals", "--backlog-coverage", "full"],
+            "goal-plan simple" => ["goal-plan", item.Id, "--create-simple-goals", "--backlog-coverage", "full"],
+            _ => throw new ArgumentOutOfRangeException(nameof(command))
+        };
+    }
+
+    private static async Task RejectMembershipInsert(OrchestratorWorkspace workspace, bool afterFirst = false)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = workspace.PortfolioStorePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false
+        }.ToString());
+        await connection.OpenAsync();
+        await using var trigger = connection.CreateCommand();
+        var condition = afterFirst ? "WHEN EXISTS (SELECT 1 FROM goal_epic_memberships)" : "";
+        trigger.CommandText = $"""
+            CREATE TRIGGER reject_goal_membership BEFORE INSERT ON goal_epic_memberships
+            {condition}
+            BEGIN
+                SELECT RAISE(ABORT, 'membership insert rejected');
+            END;
+            """;
+        await trigger.ExecuteNonQueryAsync();
+    }
+
+    private static IDisposable UseTwoPlanNodes()
+    {
+        const string output = """
+            ```json
+            [{"id":"settings","objective":"Update settings.\n\nTarget files/scopes:\nScope confidence: precise\nIncludes:\n- docs/settings.md","dependsOn":[]},{"id":"usage","objective":"Update usage.\n\nTarget files/scopes:\nScope confidence: precise\nIncludes:\n- docs/usage.md","dependsOn":[]}]
+            ```
+            """;
+        return PlanDecompositionSampleRound.PushProcessRunner((_, _) =>
+            Task.FromResult(new WorkerProcessRunResult(0, output, "")));
     }
 
     private string[] DurableFiles(string root) =>

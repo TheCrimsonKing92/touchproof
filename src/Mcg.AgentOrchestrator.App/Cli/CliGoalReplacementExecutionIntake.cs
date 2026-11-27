@@ -34,10 +34,10 @@ internal static partial class CliGoalReplacementExecution
         var deferredCollaborationWriter = new DeferredGoalCreationCollaborationWriter(workspace.OrchestratorDirectory);
         string? committedGoalId = null;
 
-        void FinalizeGoalReplacement(Goal preparedGoal, GoalReplacementCommand command) =>
+        void FinalizeGoalReplacement(Goal preparedGoal, GoalReplacementCommand command, string epicId) =>
             committedGoalId = CommitGoalReplacement(
                 stateRepository, outboxRepository, workspace, kernel, claimStore,
-                deferredEventWriter, deferredCollaborationWriter, preparedGoal, command);
+                deferredEventWriter, deferredCollaborationWriter, preparedGoal, command, epicId);
 
 
         bool shouldSave;
@@ -76,7 +76,7 @@ internal static partial class CliGoalReplacementExecution
         return shouldSave;
     }
 
-    internal static Action<Goal, GoalReplacementCommand> CreateBacklogIntakeCorrectionFinalizer(
+    internal static Action<Goal, GoalReplacementCommand, string> CreateBacklogIntakeCorrectionFinalizer(
         ITransactionalOrchestratorStateRepository stateRepository,
         OrchestratorWorkspace workspace,
         AgentOrchestratorKernel kernel,
@@ -85,14 +85,14 @@ internal static partial class CliGoalReplacementExecution
         if (stateRepository is not IOrchestratorStateOutboxRepository outboxRepository)
             throw new InvalidOperationException("backlog-intake correction requires durable outbox support.");
 
-        return (goal, command) =>
+        return (goal, command, epicId) =>
         {
             var eventWriter = new DeferredGoalLifecycleEventWriter();
             var collaborationWriter = new DeferredGoalCreationCollaborationWriter(workspace.OrchestratorDirectory);
             var successorId = CommitGoalReplacement(
                 stateRepository, outboxRepository, workspace, kernel,
                 new SourceBacklogClaimStore(workspace.SqliteStatePath),
-                eventWriter, collaborationWriter, goal, command);
+                eventWriter, collaborationWriter, goal, command, epicId);
             // A later batch checkpoint must retain the policy decisions written by the transfer.
             var committed = stateRepository.LoadAsync().GetAwaiter().GetResult();
             foreach (var id in new[] { command.PredecessorGoalId, new GoalId(successorId) })
