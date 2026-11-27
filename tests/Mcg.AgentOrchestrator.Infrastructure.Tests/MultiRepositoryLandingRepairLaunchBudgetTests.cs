@@ -1,11 +1,112 @@
+using System.Reflection;
 using System.Text.Json;
 using Xunit;
+using Xunit.v3;
 using static GoalRepositoryWorktreeProvisionerFixtureSeedTests;
 using Role = MultiRepositoryAcceptanceGateSeedTemplate.RepositoryRole;
 
 // Parallel-safe: each case owns its repositories; launch observation is AsyncLocal-filtered and chained.
 public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
 {
+    [Fact]
+    public void LandingRepairCases_WarmSeed_ReportsRealGitLaunches()
+    {
+        var cases = DiscoverLandingRepairCases().OrderBy(testCase => testCase.Name, StringComparer.Ordinal).ToArray();
+        var caseNames = cases.Select(testCase => testCase.Name).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(cases.Length, caseNames.Count);
+        Assert.All(BaselineCases, name => Assert.Contains(name, caseNames));
+
+        // Baseline and candidate use the same warm-seed, sequential, in-process replay.
+        // Each scope includes the case's own fixture setup and disposal.
+        var root = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            MultiRepositoryAcceptanceGateSeedTemplate.CopyTo(Path.Combine(root, "home"), Role.Home);
+            MultiRepositoryAcceptanceGateSeedTemplate.CopyTo(Path.Combine(root, "second"), Role.Second);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
+
+        var output = TestContext.Current.TestOutputHelper!;
+        var total = 0;
+        foreach (var (name, method, arguments) in cases)
+        {
+            var launches = new GitLaunches();
+            using (launches)
+                method.Invoke(new MultiRepositoryLandingRepairTests(), BindingFlags.DoNotWrapExceptions,
+                    binder: null, parameters: arguments, culture: null);
+
+            var count = launches.Commands.Length;
+            output.WriteLine($"GitLaunches {nameof(MultiRepositoryLandingRepairTests)}.{name} = {count}");
+            total += count;
+        }
+
+        output.WriteLine($"GitLaunches {nameof(MultiRepositoryLandingRepairTests)} total = {total}; cases = {cases.Length}");
+        Assert.True(total > 0, "The landing repair replay did not observe any real git launches.");
+    }
+
+    private static IEnumerable<(string Name, MethodInfo Method, object?[] Arguments)> DiscoverLandingRepairCases()
+    {
+        var methods = typeof(MultiRepositoryLandingRepairTests).GetMethods(BindingFlags.Public |
+            BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
+        foreach (var method in methods)
+        {
+            var fact = method.GetCustomAttribute<FactAttribute>();
+            if (fact is null)
+                continue;
+
+            Assert.False(fact.Explicit || fact.Skip is not null || fact.SkipUnless is not null || fact.SkipWhen is not null,
+                $"The launch replay requires an unconditional case for {method.Name}.");
+            Assert.True(!method.IsStatic && method.ReturnType == typeof(void),
+                $"The launch replay requires a synchronous instance test for {method.Name}.");
+
+            var rows = method.GetCustomAttributes().OfType<IDataAttribute>().ToArray();
+            if (fact is not TheoryAttribute)
+            {
+                Assert.Empty(rows);
+                Assert.Empty(method.GetParameters());
+                yield return (method.Name, method, []);
+                continue;
+            }
+
+            Assert.NotEmpty(rows);
+            foreach (var row in rows)
+            {
+                var inline = Assert.IsType<InlineDataAttribute>(row);
+                Assert.False(inline.Explicit == true || inline.Skip is not null,
+                    $"The launch replay requires unconditional inline data for {method.Name}.");
+                var arguments = inline.Data;
+                var values = string.Join(", ", arguments.Select(argument => JsonSerializer.Serialize(argument)));
+                yield return ($"{method.Name}({values})", method, arguments);
+            }
+        }
+    }
+
+    // Pin the independently executable cases at 828db2d1d so removing a row cannot lower the total.
+    private static readonly string[] BaselineCases =
+    [
+        "Run_CandidateMovesBeforePublication_RestartsWithItsNewWork",
+        "Run_CompensatedTuple_RebuildsCandidateAndRequiresRegating",
+        "Run_ConflictCleanupFails_RetainsNamedReasonAndCanRetry",
+        "Run_EmptyCompensation_ClearsRecoveryWithoutGitMutation",
+        "Run_InterruptedPreparation_RestartsFromUntouchedCandidate",
+        "Run_LaterRepositoryFails_RetainsEarlierRebuildForResume",
+        "Run_MandatoryRefusal_LeavesRefsWorktreesAndRecordsUnchanged(false, \"no-failure-record\")",
+        "Run_MandatoryRefusal_LeavesRefsWorktreesAndRecordsUnchanged(true, \"manual-repair-required\")",
+        "Run_MultipleCompensations_UndoesThemInReverseApplicationOrder",
+        "Run_PublicationInterrupted_ResumesWithoutDoubleRevert(false, false)",
+        "Run_PublicationInterrupted_ResumesWithoutDoubleRevert(false, true)",
+        "Run_PublicationInterrupted_ResumesWithoutDoubleRevert(true, false)",
+        "Run_PublicationInterrupted_ResumesWithoutDoubleRevert(true, true)",
+        "Run_RevertConflict_PreservesCandidateAndCanRetry",
+        "Run_RevertConflict_ResolvedCandidateCanRetry",
+        "Run_UnsafeInputs_RefusesBeforeMutation(\"branch\", \"repository-unavailable\")",
+        "Run_UnsafeInputs_RefusesBeforeMutation(\"commit\", \"repository-unavailable\")",
+        "Run_UnsafeInputs_RefusesBeforeMutation(\"dirty\", \"workspace-dirty\")"
+    ];
+
     [Fact]
     public void Constructor_WarmSeed_ReducesCompleteFixtureLaunches()
     {
