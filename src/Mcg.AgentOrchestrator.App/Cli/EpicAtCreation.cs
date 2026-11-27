@@ -4,11 +4,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
-internal sealed class GoalEpicRequiredException(string reason, Exception? inner = null)
-    : InvalidOperationException(
-        $"GOAL_EPIC_REQUIRED {reason} Supply --epic <id-or-title> or assign the source backlog item with epic-assign <backlog-id> <epic>.",
-        inner);
-
 internal static class EpicAtCreation
 {
     public static bool IsCreationCommand(IReadOnlyList<string> args) =>
@@ -261,18 +256,8 @@ internal static class EpicAtCreation
     public static void PrintGoalAssignment(string goalId, string epicId) =>
         EpicMembershipAssignment.PrintGoalAssignment(goalId, epicId);
 
-    public static bool AssignInStateTransaction(OrchestratorWorkspace workspace, string goalId, string epicId)
-    {
-        try
-        {
-            // Non-SQLite repositories still use the durable-delivery contract supplied by their adapter.
-            return PortfolioStore.TryAssignNewGoalInStateTransaction(workspace.SqliteStatePath, workspace.PortfolioStorePath, goalId, epicId);
-        }
-        catch (Microsoft.Data.Sqlite.SqliteException ex)
-        {
-            throw EpicMembershipAssignment.AssignmentFailure("goal", goalId, epicId, ex);
-        }
-    }
+    public static bool AssignInStateTransaction(OrchestratorWorkspace workspace, string goalId, string epicId) =>
+        EpicMembershipAssignment.AssignNewGoalInStateTransaction(workspace, goalId, epicId);
 
     public static void AssignAfterCommit(
         OrchestratorWorkspace workspace, PortfolioMemberKind kind, string memberId, string? epicId) =>

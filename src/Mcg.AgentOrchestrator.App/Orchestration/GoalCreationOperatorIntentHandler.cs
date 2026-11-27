@@ -163,7 +163,7 @@ internal sealed class GoalCreationOperatorIntentHandler(
         }
 
         var goalId = new GoalId(prepared.Id);
-        EpicAtCreation.AssignInStateTransaction(workspace, prepared.Id, epicId!);
+        EpicMembershipAssignment.AssignNewGoalInStateTransaction(workspace, prepared.Id, epicId!);
         kernel.ReplaceGoalWithSnapshot(prepared);
         var receipt = _requests.MarkCreated(payload.RequestKey, payload.Fingerprint, prepared.Id);
         return (true, (receipt, false),

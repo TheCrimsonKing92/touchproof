@@ -17,6 +17,19 @@ internal static class EpicMembershipAssignment
             PrintGoalAssignment(goalId, epicId);
     }
 
+    public static bool AssignNewGoalInStateTransaction(OrchestratorWorkspace workspace, string goalId, string epicId)
+    {
+        try
+        {
+            // Non-SQLite repositories still use the durable-delivery contract supplied by their adapter.
+            return PortfolioStore.TryAssignNewGoalInStateTransaction(workspace.SqliteStatePath, workspace.PortfolioStorePath, goalId, epicId);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            throw AssignmentFailure("goal", goalId, epicId, ex);
+        }
+    }
+
     public static void AssignAfterCommit(
         OrchestratorWorkspace workspace, PortfolioMemberKind kind, string memberId, string? epicId)
     {
@@ -55,3 +68,8 @@ internal static class EpicMembershipAssignment
         return new InvalidOperationException($"EPIC_ASSIGN_FAILED {kind} {memberId} epic={epicId} reason={reason}", failure);
     }
 }
+
+internal sealed class GoalEpicRequiredException(string reason, Exception? inner = null)
+    : InvalidOperationException(
+        $"GOAL_EPIC_REQUIRED {reason} Supply --epic <id-or-title> or assign the source backlog item with epic-assign <backlog-id> <epic>.",
+        inner);
