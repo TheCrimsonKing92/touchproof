@@ -22,7 +22,8 @@ internal static class StateDbConnectionFactory
         string dbPath,
         StateDbConnectionProfile profile,
         int? busyTimeoutMilliseconds = null,
-        Action<string>? statementObserver = null)
+        Action<string>? statementObserver = null,
+        bool allowUriAttachments = false)
     {
         if (string.IsNullOrWhiteSpace(dbPath))
             throw new ArgumentException("Value cannot be empty.", nameof(dbPath));
@@ -45,9 +46,10 @@ internal static class StateDbConnectionFactory
         var offlineCopy = profile == StateDbConnectionProfile.OfflineCopyRead;
         // With no concurrent writer, the no-lock VFS and exclusive locking mode let SQLite
         // read committed WAL frames using a private index, without opening or creating SHM.
-        var dataSource = offlineCopy
-            ? new Uri(Path.GetFullPath(dbPath)).AbsoluteUri + (OperatingSystem.IsWindows() ? "?vfs=win32-none" : "?vfs=unix-none")
-            : dbPath;
+        // SQLite interprets ATTACH filenames as URIs only when the main connection uses URI filenames.
+        var dataSource = offlineCopy || allowUriAttachments ? new Uri(Path.GetFullPath(dbPath)).AbsoluteUri : dbPath;
+        if (offlineCopy)
+            dataSource += OperatingSystem.IsWindows() ? "?vfs=win32-none" : "?vfs=unix-none";
         var builder = new SqliteConnectionStringBuilder
         {
             DataSource = dataSource,

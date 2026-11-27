@@ -45,7 +45,7 @@ public sealed class GraphRepairPersistenceTests : CliCommandTestBase
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
         var args = command == "backlog-intake"
-            ? new[] { command, item.Id, "--create-simple-goal", "--backlog-coverage", "slice" }
+            ? new[] { command, item.Id, "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace) }
             : new[] { command, "--apply", "--confirm-acceptance-queue" };
 
         Assert.True(AcceptanceStableSlotTestSupport.ExecuteWithIsolatedStableSlot(

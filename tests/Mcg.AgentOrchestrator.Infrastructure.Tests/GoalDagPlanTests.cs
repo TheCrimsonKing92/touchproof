@@ -663,6 +663,9 @@ public sealed class GoalDagPlanTests
     private static string PlanPreview(string output)
     {
         var end = output.IndexOf("Created ", StringComparison.Ordinal);
+        var assignment = output.IndexOf("\nAssigned goal ", StringComparison.Ordinal);
+        if (assignment >= 0 && (end < 0 || assignment < end))
+            end = assignment + 1;
         return end < 0 ? output : output[..end];
     }
 
