@@ -1251,7 +1251,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
     {
         var write = await BeginWriteAsync(
             ResolveOperationTag(nameof(TransactWithOutboxAsync)),
-            cancellationToken);
+            cancellationToken, allowUriAttachments: true);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
         T result = default!;

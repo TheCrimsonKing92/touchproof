@@ -62,6 +62,44 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
     }
 
     [Theory]
+    [InlineData("plan")]
+    [InlineData("plan slice-batch")]
+    [InlineData("goal-plan full")]
+    [InlineData("goal-plan simple")]
+    [InlineData("intent-template full")]
+    [InlineData("intent-template simple")]
+    public async Task StartupWithoutEpic_PreservesPendingStateMigration(string command)
+    {
+        var root = CreateTempDirectory();
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        CreateMigratedStateRepository(workspace.SqliteStatePath);
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = workspace.SqliteStatePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var removeLatest = connection.CreateCommand();
+            removeLatest.CommandText = """
+                DELETE FROM schema_migrations
+                WHERE migration_number = (SELECT MAX(migration_number) FROM schema_migrations);
+                """;
+            Assert.Equal(1, await removeLatest.ExecuteNonQueryAsync());
+        }
+        var before = StateDbMigrations.Plan(workspace.SqliteStatePath);
+        Assert.True(before.RequiresMigration);
+        var args = await PrepareCreationCommand(workspace, command);
+
+        var result = RunAppCommand(root, args);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("GOAL_EPIC_REQUIRED", result.Stderr, StringComparison.Ordinal);
+        Assert.Equal(before, StateDbMigrations.Plan(workspace.SqliteStatePath));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task LifecycleStartup_RequiresEpicUnlessJournalPointsToStoredGoal(bool persistGoal)

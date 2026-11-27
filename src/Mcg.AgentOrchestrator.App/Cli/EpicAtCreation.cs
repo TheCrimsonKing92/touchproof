@@ -61,10 +61,6 @@ internal static class EpicAtCreation
     private static IReadOnlyList<string> ValidateOtherCreationBeforeStateSetup(
         IReadOnlyList<string> args, OrchestratorWorkspace workspace)
     {
-        // With existing state, the command owns replay, reuse and parent inheritance.
-        if (File.Exists(workspace.SqliteStatePath))
-            return args;
-
         var command = args[0].ToLowerInvariant();
         var backlogIntake = CliPersistentStateRunner.IsBacklogIntakeCommand(args);
         if (backlogIntake && !CliPersistentStateRunner.HasRequestKey(args) &&
@@ -73,7 +69,12 @@ internal static class EpicAtCreation
             return args;
 
         var requested = ResolveGoalArgument(workspace, args);
-        if (CliPersistentStateRunner.IsGoalReplacementCommand(args))
+        var replacement = CliPersistentStateRunner.IsGoalReplacementCommand(args);
+        // Intake and replacement use existing state to distinguish reuse from creation and find the parent.
+        if ((backlogIntake || replacement) && File.Exists(workspace.SqliteStatePath))
+            return args;
+
+        if (replacement)
         {
             _ = RequireGoalEpic(workspace, requested, null);
             throw new InvalidOperationException("GOAL_REPLACE_VALIDATION_REJECTED reason=predecessor-missing");
