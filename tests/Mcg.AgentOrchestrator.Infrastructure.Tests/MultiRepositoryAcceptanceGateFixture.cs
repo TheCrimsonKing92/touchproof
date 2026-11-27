@@ -110,6 +110,31 @@ internal sealed class MultiRepositoryAcceptanceGateFixture : IDisposable
         return tuple!;
     }
 
+    internal void RecordCompensatedLandingFailure()
+    {
+        var tuple = Tuple().Canonical;
+        var crosswalk = Repositories.Crosswalk;
+        var crosswalkBase = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
+        var crosswalkCandidate = FixtureRefFileReader.Read(SecondaryWorktree, "HEAD");
+        var home = Repositories.Home;
+        var homeStep = new RepositoryLandingStep("default", home.CheckoutPath, "main",
+            FixtureRefFileReader.Read(home.CheckoutPath, "main"), FixtureRefFileReader.Read(HomeWorktree, "HEAD"));
+
+        // Match the topology left by tuple landing and compensation. A fast-forward
+        // would omit the two-parent landing commit that production reverts.
+        crosswalk.Git("merge", "--no-ff", "-m", "Fixture crosswalk landing", crosswalkCandidate);
+        var landed = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
+        crosswalk.Git("revert", "--no-edit", "-m", "1", landed);
+        var compensation = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
+
+        var store = new MultiRepositoryLandingRecordStore(Repositories.Workspace.OrchestratorDirectory);
+        var crosswalkStep = new RepositoryLandingStep("crosswalk", crosswalk.CheckoutPath, "main",
+            crosswalkBase, crosswalkCandidate, landed);
+        store.Write(new MultiRepositoryLandingAttempt(Goal.Id, tuple, [crosswalkStep, homeStep]));
+        store.Write(new MultiRepositoryLandingFailure(Goal.Id, tuple, "default", "IOException: fixture default landing failed",
+            new Dictionary<string, IReadOnlyList<string>> { ["crosswalk"] = [compensation] }, [], DateTimeOffset.UtcNow));
+    }
+
     internal AcceptanceVerificationSummary RunHome()
     {
         var result = AcceptanceExecutionRunner.RunAttempt(Verifier, HomeWorktree, Goal.Id, [], null, null,

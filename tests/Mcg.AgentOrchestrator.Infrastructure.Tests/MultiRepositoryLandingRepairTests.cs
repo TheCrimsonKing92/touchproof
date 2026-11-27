@@ -78,7 +78,7 @@ public sealed class MultiRepositoryLandingRepairTests
     [InlineData("branch", "repository-unavailable")]
     public void Run_UnsafeInputs_RefusesBeforeMutation(string input, string reason)
     {
-        using var f = FailedTuple();
+        using var f = CompensatedTuple();
         if (input == "dirty") File.WriteAllText(Path.Combine(f.SecondaryWorktree, "untracked.txt"), "preserve");
         if (input == "commit")
         {
@@ -105,7 +105,7 @@ public sealed class MultiRepositoryLandingRepairTests
     [Fact]
     public void Run_RevertConflict_PreservesCandidateAndCanRetry()
     {
-        using var f = FailedTuple();
+        using var f = CompensatedTuple();
         // A later integration edit conflicts with reversing the compensation.
         GoalRepositoryWorktreeProvisionerFixture.CommitChange(f.Repositories.Crosswalk.CheckoutPath, "unrelated edit\n");
         var before = Git(f.SecondaryWorktree, "rev-parse", "HEAD");
@@ -128,7 +128,7 @@ public sealed class MultiRepositoryLandingRepairTests
     [Fact]
     public void Run_RevertConflict_ResolvedCandidateCanRetry()
     {
-        using var f = FailedTuple();
+        using var f = CompensatedTuple();
         var crosswalk = f.Repositories.Crosswalk;
         GoalRepositoryWorktreeProvisionerFixture.CommitChange(crosswalk.CheckoutPath, "unrelated edit\n");
         var integration = crosswalk.Git("rev-parse", "main");
@@ -157,7 +157,7 @@ public sealed class MultiRepositoryLandingRepairTests
     [Fact]
     public void Run_CandidateMovesBeforePublication_RestartsWithItsNewWork()
     {
-        using var f = FailedTuple();
+        using var f = CompensatedTuple();
         var integration = f.Repositories.Crosswalk.Git("rev-parse", "main");
         var interrupted = 0;
         using (LandingExecutor.UseGitRunner((root, args) =>
@@ -204,7 +204,7 @@ public sealed class MultiRepositoryLandingRepairTests
     [Fact]
     public void Run_ConflictCleanupFails_RetainsNamedReasonAndCanRetry()
     {
-        using var f = FailedTuple();
+        using var f = CompensatedTuple();
         var candidate = Git(f.SecondaryWorktree, "rev-parse", "HEAD");
         var integration = f.Repositories.Crosswalk.Git("rev-parse", "main");
         var reverts = 0;
@@ -253,7 +253,7 @@ public sealed class MultiRepositoryLandingRepairTests
     [InlineData(true, true)]
     public void Run_PublicationInterrupted_ResumesWithoutDoubleRevert(bool published, bool legacyPath)
     {
-        using var f = FailedTuple();
+        using var f = CompensatedTuple();
         var ownedWorktrees = new List<string>();
         var originalWorktrees = WorktreePaths();
         try
@@ -392,7 +392,7 @@ public sealed class MultiRepositoryLandingRepairTests
     [Fact]
     public void Run_InterruptedPreparation_RestartsFromUntouchedCandidate()
     {
-        using var f = FailedTuple();
+        using var f = CompensatedTuple();
         var before = Git(f.SecondaryWorktree, "rev-parse", "HEAD");
         var interrupted = 0;
         using (LandingExecutor.UseGitRunner((root, args) =>
@@ -440,6 +440,83 @@ public sealed class MultiRepositoryLandingRepairTests
         Assert.Equal("second dependent edit", Git(f.SecondaryWorktree, "show", "HEAD:example.txt"));
         crosswalk.Git("merge", "--no-edit", Git(f.SecondaryWorktree, "rev-parse", "HEAD"));
         Assert.Equal("second dependent edit", crosswalk.Git("show", "main:example.txt"));
+    }
+
+    [Fact]
+    public void Setup_CompensatedTuple_MatchesConductorFailure()
+    {
+        using var dates = GoalRepositoryWorktreeProvisionerFixture.WithCommitDates("2026-01-02T03:04:05+00:00");
+        using var conductor = FailedTuple();
+        using var direct = CompensatedTuple();
+        var expected = AssertCompensatedState(conductor);
+        var actual = AssertCompensatedState(direct);
+        Assert.Equal(expected.TupleCanonical, actual.TupleCanonical);
+        Assert.Equal(expected.Steps.Select(step => (step.Key, step.Branch, step.PreTip, step.CandidateTip)),
+            actual.Steps.Select(step => (step.Key, step.Branch, step.PreTip, step.CandidateTip)));
+        Assert.Equal(conductor.Repositories.Crosswalk.Git("rev-parse", "main^{tree}"),
+            direct.Repositories.Crosswalk.Git("rev-parse", "main^{tree}"));
+
+        static MultiRepositoryLandingAttempt AssertCompensatedState(MultiRepositoryAcceptanceGateFixture fixture)
+        {
+            var store = Store(fixture);
+            var goalId = fixture.Goal.Id;
+            var failure = Assert.IsType<MultiRepositoryLandingFailure>(store.ReadFailure(goalId));
+            var attempt = Assert.IsType<MultiRepositoryLandingAttempt>(store.ReadAttempt(goalId));
+            Assert.Equal(goalId, failure.GoalId);
+            Assert.Equal(goalId, attempt.GoalId);
+            Assert.Equal("default", failure.FailingKey);
+            Assert.Empty(failure.ManualRepairKeys);
+            Assert.Equal(attempt.TupleCanonical, failure.TupleCanonical);
+            Assert.Null(attempt.RepairProgress);
+            Assert.Null(store.ReadLanding(goalId));
+            Assert.Null(fixture.Gate.Store.TryRead(goalId));
+
+            var crosswalk = fixture.Repositories.Crosswalk;
+            var home = fixture.Repositories.Home;
+            Assert.Collection(attempt.Steps,
+                step =>
+                {
+                    var compensated = Assert.Single(failure.CompensatingCommits);
+                    Assert.Equal("crosswalk", compensated.Key);
+                    Assert.Equal(crosswalk.Git("rev-parse", "main"), Assert.Single(compensated.Value));
+                    var landed = crosswalk.Git("rev-parse", "main^");
+                    var candidate = Git(fixture.SecondaryWorktree, "rev-parse", "HEAD");
+                    Assert.Equal(new RepositoryLandingStep("crosswalk", crosswalk.CheckoutPath, "main",
+                        step.PreTip, candidate, landed), step);
+                    Assert.Equal($"{landed} {step.PreTip} {candidate}",
+                        crosswalk.Git("rev-list", "--parents", "-n", "1", landed));
+                    Assert.Equal(crosswalk.Git("rev-parse", step.PreTip + "^{tree}"),
+                        crosswalk.Git("rev-parse", "main^{tree}"));
+                },
+                step => Assert.Equal(new RepositoryLandingStep("default", home.CheckoutPath, "main",
+                    home.Git("rev-parse", "main"), Git(fixture.HomeWorktree, "rev-parse", "HEAD")), step));
+            AssertWorktrees(crosswalk.CheckoutPath, fixture.SecondaryWorktree);
+            AssertWorktrees(home.CheckoutPath, fixture.HomeWorktree);
+            return attempt;
+        }
+
+        static void AssertWorktrees(string checkout, string candidate)
+        {
+            var paths = Git(checkout, "worktree", "list", "--porcelain", "-z").Split('\0')
+                .Where(field => field.StartsWith("worktree ", StringComparison.Ordinal))
+                .Select(field => Path.GetFullPath(field["worktree ".Length..]));
+            Assert.Equal(new[] { Path.GetFullPath(checkout), Path.GetFullPath(candidate) }, paths);
+        }
+    }
+
+    private static MultiRepositoryAcceptanceGateFixture CompensatedTuple()
+    {
+        var fixture = new MultiRepositoryAcceptanceGateFixture();
+        try
+        {
+            fixture.RecordCompensatedLandingFailure();
+            return fixture;
+        }
+        catch
+        {
+            fixture.Dispose();
+            throw;
+        }
     }
 
     private static MultiRepositoryAcceptanceGateFixture FailedTuple()
