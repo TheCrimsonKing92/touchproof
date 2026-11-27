@@ -575,10 +575,12 @@ internal sealed class DeferredGoalLifecycleEventWriter : IGoalLifecycleEventWrit
 /// Defers clarification raises while goal state is only prepared in memory. The durable outbox
 /// receipt carries these idempotent, correlation-keyed effects across process failure.
 /// </summary>
-internal sealed class DeferredGoalCreationCollaborationWriter(ICollaborationItemStore store)
+internal sealed class DeferredGoalCreationCollaborationWriter(string orchestratorDirectory)
 {
     private readonly object _gate = new();
     private readonly List<GoalCreationCollaborationEffect> _pending = [];
+    private readonly Lazy<CollaborationItemStore> _store = new(
+        () => CollaborationItemStore.ForDirectory(orchestratorDirectory));
     private bool _committed;
 
     public Task<CollaborationItem> RaiseAsync(
@@ -593,7 +595,7 @@ internal sealed class DeferredGoalCreationCollaborationWriter(ICollaborationItem
         lock (_gate)
         {
             if (_committed)
-                return store.RaiseAsync(type, goalId, subject, body, correlationKey, cancellationToken);
+                return _store.Value.RaiseAsync(type, goalId, subject, body, correlationKey, cancellationToken);
 
             if (string.IsNullOrWhiteSpace(correlationKey))
             {

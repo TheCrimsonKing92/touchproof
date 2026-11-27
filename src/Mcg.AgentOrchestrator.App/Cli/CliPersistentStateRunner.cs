@@ -1835,8 +1835,7 @@ internal static partial class CliPersistentStateRunner
             return false;
         GoalSnapshot? committedSnapshot = null;
         var deferredEventWriter = new DeferredGoalLifecycleEventWriter();
-        var deferredCollaborationWriter = new DeferredGoalCreationCollaborationWriter(
-            CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory));
+        var deferredCollaborationWriter = new DeferredGoalCreationCollaborationWriter(workspace.OrchestratorDirectory);
 
         void FinalizeGoalCreation(Goal goal, string epicId, IReadOnlyCollection<string>? preparedSourceBacklogDependencies)
         {

@@ -31,8 +31,7 @@ internal static partial class CliGoalReplacementExecution
             return replayResult;
         }
         var deferredEventWriter = new DeferredGoalLifecycleEventWriter();
-        var deferredCollaborationWriter = new DeferredGoalCreationCollaborationWriter(
-            CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory));
+        var deferredCollaborationWriter = new DeferredGoalCreationCollaborationWriter(workspace.OrchestratorDirectory);
         string? committedGoalId = null;
 
         void FinalizeGoalReplacement(Goal preparedGoal, GoalReplacementCommand command) =>
@@ -89,8 +88,7 @@ internal static partial class CliGoalReplacementExecution
         return (goal, command) =>
         {
             var eventWriter = new DeferredGoalLifecycleEventWriter();
-            var collaborationWriter = new DeferredGoalCreationCollaborationWriter(
-                CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory));
+            var collaborationWriter = new DeferredGoalCreationCollaborationWriter(workspace.OrchestratorDirectory);
             var successorId = CommitGoalReplacement(
                 stateRepository, outboxRepository, workspace, kernel,
                 new SourceBacklogClaimStore(workspace.SqliteStatePath),

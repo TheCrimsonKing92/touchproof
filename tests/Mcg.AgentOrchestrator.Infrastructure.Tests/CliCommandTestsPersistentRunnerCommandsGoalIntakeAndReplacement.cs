@@ -142,7 +142,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task GoalIntake_same_key_replays_one_goal_and_task_graph(bool withEpic)
+    public async Task GoalIntake_same_key_replays_one_goal_and_task_graph(bool fullGoal)
     {
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
@@ -150,12 +150,8 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         var providers = new InMemoryModelProviderRegistry([]);
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
-        var args = new[] { withEpic ? "goal" : "simple-goal", "Implement one keyed task", "--request-key", "sequential-key" };
-        if (withEpic)
-        {
-            var epic = await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("Replay epic");
-            args = [..args, "--epic", epic.Id];
-        }
+        string[] args = [fullGoal ? "goal" : "simple-goal", "Implement one keyed task",
+            "--request-key", "sequential-key", "--epic", SeedCreationEpic(workspace)];
 
         var firstOutput = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
             args, repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
@@ -2548,7 +2544,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
     {
         const string objective = "Create deterministic goal output for stdout compatibility";
 
-        (string Output, Goal Goal) Run(bool persistent)
+        (string Output, Goal Goal, string EpicId) Run(bool persistent)
         {
             var root = CreateTempDirectory();
             var workspace = CreateRefinedWorkspace(root);
@@ -2563,9 +2559,11 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             var profiles = WorkerProfileCatalog.Default();
             var providers = new InMemoryModelProviderRegistry([new DeterministicGoalRefinerProvider()]);
             Goal? currentGoal = null;
+            var epicId = SeedCreationEpic(workspace);
+            string[] args = ["goal", objective, "--epic", epicId];
             var output = persistent
                 ? CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", objective, "--epic", SeedCreationEpic(workspace)],
+                    args,
                     new InMemoryTransactionalStateRepository(new AgentOrchestratorKernel()),
                     workspace,
                     ref agents,
@@ -2573,22 +2571,24 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                     ref profiles,
                     ref currentGoal))
                 : CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-                    ["goal", objective, "--epic", SeedCreationEpic(workspace)],
+                    args,
                     new AgentOrchestratorKernel(),
                     workspace,
                     ref agents,
                     providers,
                     ref profiles,
                     ref currentGoal));
-            return (output, Xunit.Assert.IsType<Goal>(currentGoal));
+            return (output, Xunit.Assert.IsType<Goal>(currentGoal), epicId);
         }
 
-        static string PrecommitOutput((string Output, Goal Goal) result)
+        static string PrecommitOutput((string Output, Goal Goal, string EpicId) result)
         {
+            var assignment = $"Assigned goal {result.Goal.Id.Value[..8]} to epic {result.EpicId[..8]}{Environment.NewLine}";
+            var assignmentIndex = result.Output.IndexOf(assignment, StringComparison.Ordinal);
             var goalOutput = $"Goal {result.Goal.Id.Value}";
             var goalIndex = result.Output.IndexOf(goalOutput, StringComparison.Ordinal);
-            Xunit.Assert.True(goalIndex > 0, result.Output);
-            return result.Output[..goalIndex];
+            Xunit.Assert.True(assignmentIndex > 0 && goalIndex > assignmentIndex, result.Output);
+            return result.Output[..assignmentIndex];
         }
 
         var ambientTransactionBaseline = Run(persistent: false);

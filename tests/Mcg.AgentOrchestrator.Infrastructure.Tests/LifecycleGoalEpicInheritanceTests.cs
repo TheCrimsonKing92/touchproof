@@ -30,7 +30,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         var launchCalls = 0;
         var factoryCalls = 0;
         var args = Parts(command);
-        args.Add("--confirm-readiness-risk");
+        args.AddRange(["--confirm-readiness-risk", "--epic", SeedCreationEpic(workspace)]);
 
         CaptureConsole(() =>
         {
@@ -100,8 +100,10 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         var profiles = fixture.Context.WorkerProfiles;
         Goal? current = null;
         var saves = 0;
+        var args = Parts(command);
+        args.AddRange(["--epic", SeedCreationEpic(workspace)]);
         CaptureConsole(() => Assert.Throws<CreationRejected>(() => CliPersistentStateRunner.ExecuteCommand(
-            Parts(command), repository, workspace, ref agents, fixture.Context.Providers, ref profiles, ref current,
+            args, repository, workspace, ref agents, fixture.Context.Providers, ref profiles, ref current,
             createLifecycleContext: (loaded, _) => CreateLifecycleContext(fixture.Root,
                 new FakeGoalWorktreeService(fixture.Root), FakeAcceptanceVerifier.Passed(),
                 fiveRole: command == "lifecycle-goal", loadedKernel: loaded,
@@ -110,7 +112,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         Assert.Equal(1, saves);
         Assert.Empty(repository.LoadAsync().GetAwaiter().GetResult().Goals);
         Assert.Null(GoalOperationJournal.TryFindLifecycleGoal(
-            workspace.ExecutionDirectory, command, Parts(command)[1]));
+            workspace.ExecutionDirectory, command, args[1]));
     }
 
     private sealed class CreationRejected : Exception;

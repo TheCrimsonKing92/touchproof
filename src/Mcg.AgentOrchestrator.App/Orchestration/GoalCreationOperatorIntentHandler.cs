@@ -129,7 +129,7 @@ internal sealed class GoalCreationOperatorIntentHandler(
             throw new InvalidReceiptException($"GOAL_INTAKE_RECEIPT_INVALID requestKey={payload.RequestKey} reason=unknown-state");
 
         var events = new DeferredGoalLifecycleEventWriter();
-        var collaboration = new DeferredGoalCreationCollaborationWriter(CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory));
+        var collaboration = new DeferredGoalCreationCollaborationWriter(workspace.OrchestratorDirectory);
         GoalSnapshot? prepared = null;
         string? epicId = null;
         try

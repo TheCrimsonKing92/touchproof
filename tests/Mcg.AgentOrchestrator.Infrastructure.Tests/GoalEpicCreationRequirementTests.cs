@@ -28,7 +28,19 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
         var root = CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
         var backlog = new BacklogStore(workspace.BacklogStorePath);
-        var item = await backlog.AddAsync("Update docs/settings.md to explain workspace settings");
+        var fromPlan = surface is "goal-plan full" or "goal-plan simple";
+        if (fromPlan)
+        {
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            await File.WriteAllTextAsync(Path.Combine(root, "docs", "settings.md"), "# Settings");
+        }
+        var item = await backlog.AddAsync("Update docs/settings.md to explain workspace settings",
+            body: fromPlan ? "Edit docs/settings.md and verify the documented defaults." : "");
+        if (fromPlan)
+        {
+            var plan = GoalDependencyPlanner.Build(BacklogIntakePlanner.Build(workspace.BacklogStorePath, item.Id));
+            Assert.True(plan.CompiledGraph.IsRunnable, "The fixture must reach epic selection.");
+        }
         if (surface == "backlog-intake batch")
         {
             var first = await backlog.AddAsync("Add parser tests");
@@ -121,10 +133,10 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
         await portfolio.AssignBacklogItemToEpicAsync(item.Id, epic.Id);
 
         Execute(workspace, repository, ["goal", $"(backlog {item.Id[..8]}) Implement keyed settings",
-            "--request-key", "opening-reference"]);
+            "--backlog-coverage", "slice", "--request-key", "opening-reference"]);
         var newBacklogEpic = await portfolio.AddEpicAsync("Updated backlog board");
         await portfolio.AssignBacklogItemToEpicAsync(item.Id, newBacklogEpic.Id);
-        KeyedGoalCreationIntentTests.ApplyWorkspace(workspace);
+        Assert.Contains("result=applied", KeyedGoalCreationIntentTests.ApplyWorkspace(workspace));
 
         var goal = Assert.Single((await repository.LoadAsync()).Goals);
         Assert.Equal(item.Id, goal.SourceBacklogItemId);
@@ -182,7 +194,9 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
 
         if (source == "none")
         {
+            var files = DurableFiles(root);
             AssertRefused(() => Execute(workspace, repository, args));
+            Assert.Equal(files, DurableFiles(root));
 
             var after = await repository.LoadAsync();
             Assert.Equal(predecessor.Id, Assert.Single(after.Goals).Id);
