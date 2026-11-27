@@ -466,16 +466,16 @@ public sealed class GoalEpicCreationRequirementTests : CliCommandTestBase
         if (command == "goal-replace")
         {
             var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
-            var backlog = new BacklogStore(workspace.BacklogStorePath);
-            var item = await backlog.AddAsync(direction);
+            var predecessorBacklog = new BacklogStore(workspace.BacklogStorePath);
+            var predecessorItem = await predecessorBacklog.AddAsync(direction);
             var kernel = new AgentOrchestratorKernel();
             var plan = GoalObjectivePlanner.Build(direction, pipelineOverride: GoalIntakePipeline.DeveloperReviewer);
             var predecessor = GoalLifecycleCommands.CreateAndActivateGoal(kernel, AgentCatalog.Default().Agents, plan);
-            kernel.SetGoalSourceBacklogItemLink(predecessor.Id, item.Id, SourceBacklogCoverage.Slice);
+            kernel.SetGoalSourceBacklogItemLink(predecessor.Id, predecessorItem.Id, SourceBacklogCoverage.Slice);
             kernel.CancelGoal(predecessor.Id, "Fixture cancelled before work.");
             await repository.SaveAsync(kernel);
             Assert.Equal(predecessor.Id.Value,
-                new SourceBacklogClaimStore(workspace.SqliteStatePath).ResolveClaim(kernel, item.Id)?.OwnerGoalId);
+                new SourceBacklogClaimStore(workspace.SqliteStatePath).ResolveClaim(kernel, predecessorItem.Id)?.OwnerGoalId);
 
             var brief = Path.Combine(workspace.OrchestratorDirectory, "replacement-brief.md");
             var reason = Path.Combine(workspace.OrchestratorDirectory, "replacement-reason.md");
