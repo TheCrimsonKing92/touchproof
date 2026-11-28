@@ -131,10 +131,34 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     internal static IReadOnlyList<SoloRepairFinding> SoloRepairFindings(
-        SoloBaselineRepairStore store, Goal goal, string? candidate, string? main) =>
-        store.ReadFindings(goal.Id.Value).Select(finding => CheckRetainedProof(store, goal, finding))
-            .Concat(CurrentIntroduced(store, goal, store.ReadFindings(goal.Id.Value, introduced: true), candidate, main)
-                .Where(finding => finding.Reason is not null)).ToArray();
+        SoloBaselineRepairStore store, Goal goal, string? candidate, string? main)
+    {
+        var goalId = goal.Id.Value;
+        var retained = store.ReadFindings(goalId).Select(finding => CheckRetainedProof(store, goal, finding)).ToArray();
+        var findings = retained.Concat(CurrentIntroduced(store, goal, store.ReadFindings(goalId, introduced: true), candidate, main)
+            .Where(finding => finding.Reason is not null));
+        if (candidate is null || main is null) return findings.ToArray();
+
+        var unconfirmed = retained.Where(finding => HasUnconfirmedAttributionPass(store, goalId, finding, candidate, main))
+            .ToArray();
+        if (unconfirmed.Length == 0) return findings.ToArray();
+
+        // Without its exact replacement, a superseded check-only finding would block the fresh gate.
+        return findings.Where(finding => !unconfirmed.Contains(finding) &&
+            (finding.Inherited || finding.Identity.Length > 0 ||
+                !SoloBaselineRepairStore.HasExactReplacement(finding, unconfirmed, candidate, main))).ToArray();
+    }
+
+    private static bool HasUnconfirmedAttributionPass(SoloBaselineRepairStore store, string goalId,
+        SoloRepairFinding finding, string candidate, string main)
+    {
+        if (finding.Inherited || finding.Request is null || finding.HasConflictingProofs ||
+            finding.Candidate != candidate || finding.Main != main) return false;
+
+        var (key, allowCandidatePass) = store.ResolveAttributionRequest(goalId, finding, candidate, main);
+        return allowCandidatePass && store.ReadVerifiedCheck(key, SoloBaselineRepairStore.FocusedProofIdentity(
+            key, finding, candidate, main, runBaseline: true, allowCandidatePass: true))?.Outcome == "passed";
+    }
 
     private ConductorAdvanceResult? ReconcileSoloRepairs(Goal goal, string prefix, ConductorAutonomyPolicy policy,
         IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current, bool allowFreshGate)
@@ -145,6 +169,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         string? waiting = null;
         string? missing = null;
         string? repairOwnerAction = null;
+        var unconfirmed = new List<(SoloRepairFinding Finding, string AttributionKey)>();
         var mainIsMergeBase = new Lazy<bool>(() => GitCli.Run(workspace.ExecutionDirectory, "merge-base", candidate, main) is
             { Succeeded: true, DrainTimedOut: false } mergeBase && mergeBase.Output.Trim() == main);
         foreach (var original in findings)
@@ -178,12 +203,14 @@ internal sealed class SoloBaselineRepairCoordinator(
                     allowCandidatePass: allowCandidatePass);
                 if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
                 if (movedPair && result.Outcome == "passed") continue;
+                if (result.Outcome == "passed")
+                {
+                    unconfirmed.Add((finding, requestKey));
+                    continue;
+                }
                 if (result.Outcome is not ("inherited" or "introduced"))
                 {
-                    var detail = result.Outcome == "passed"
-                        ? "The focused candidate passed and did not confirm the recorded exact failure."
-                        : result.Detail;
-                    missing ??= $"{finding.Check}, {finding.Identity}, attribution {requestKey}: {detail}";
+                    missing ??= $"{finding.Check}, {finding.Identity}, attribution {requestKey}: {result.Detail}";
                     continue;
                 }
                 if (readCurrentRevisions(goal) != current)
@@ -262,8 +289,31 @@ internal sealed class SoloBaselineRepairCoordinator(
                 ? failureHandler().RouteIntroduced(goal, prefix, policy, standing, route)
                 : failureHandler().Hold(goal, prefix, policy, route.DeclineReason!);
         }
-        return SoloFreshGateAdmission.TryAdmit(kernel, goal, prefix, policy, new(candidate, main, "", ""), SoloHoldReasons.RepairValidated)
-            ?? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending, "Waiting for readiness to run normal acceptance.");
+        var admitted = SoloFreshGateAdmission.TryAdmit(kernel, goal, prefix, policy, new(candidate, main, "", ""), SoloHoldReasons.RepairValidated);
+        if (admitted is null)
+            return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending, "Waiting for readiness to run normal acceptance.");
+        if (unconfirmed.Count == 0 || admitted.Outcome is not ConductorAdvanceOutcome.Executed { Decision: { } decision } executed)
+            return admitted;
+
+        var detail = string.Join("; ", unconfirmed.Select(item =>
+            $"check {item.Finding.Check}, test {item.Finding.Identity}, attribution {item.AttributionKey}"));
+        var facts = new List<PolicyDecisionFact>(decision.Facts);
+        foreach (var (finding, _) in unconfirmed)
+        {
+            facts.Add(new("unconfirmedCheck", finding.Check));
+            facts.Add(new("unconfirmedTest", finding.Identity));
+        }
+        return admitted with
+        {
+            Outcome = executed with
+            {
+                Decision = decision with
+                {
+                    Reason = $"{decision.Reason}. Unconfirmed (flaky) focused re-check passed on the recorded pair for {detail}.",
+                    Facts = facts
+                }
+            }
+        };
     }
 
     private (Goal? Goal, bool Pending, string Detail) EnsureSoloRepair(Goal dependent, SoloRepairFinding finding, SoloRepairGroup? group)
