@@ -166,6 +166,17 @@ internal sealed class GateReadyCandidateProjector
                 mergeEvidence));
     }
 
+    internal static GateReadyCandidateProjectionResult ApplyBaselineRepairHold(
+        GateReadyCandidateProjectionResult result, Goal goal, SoloBaselineRepairCoordinator? repair)
+    {
+        // Repair evidence can change independently of the cached Git and lifecycle facts.
+        if (result is GateReadyCandidateProjectionResult.Ready ready &&
+            repair?.TryDeclineAdmission(goal, ready.Projection.BranchRevision, ready.Projection.MainRevision, out _) == true)
+            return Excluded(GateReadyCandidateExclusionReason.LandingHeld);
+
+        return result;
+    }
+
     private bool TryReadRevisions(
         GoalId goalId,
         out GateReadyCandidateRevisionPair normalizedRevisions)
