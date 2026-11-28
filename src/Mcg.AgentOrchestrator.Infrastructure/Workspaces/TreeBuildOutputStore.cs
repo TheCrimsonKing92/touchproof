@@ -27,6 +27,7 @@ internal readonly record struct TreeBuildOutputRestore(TreeBuildOutputRefusal? R
 internal sealed class TreeBuildOutputStore(
     string root, TimeProvider? clock = null, Func<string, string>? contentHash = null, long? maxBytes = null)
 {
+    internal const string DirectoryName = "tree-output-store";
     private const string ManifestName = "manifest.json";
     private const string OutputsName = "outputs";
     private const int EntryLimit = 48;
@@ -45,13 +46,19 @@ internal sealed class TreeBuildOutputStore(
     private sealed class RestoreRollbackException(string staging, Exception cause) :
         InvalidOperationException($"Could not roll back a build output restore. Backups remain at {staging}.", cause);
 
-    internal static TreeBuildOutputStore? ForRepository(string worktree)
+    internal static string StoreDirectory(string storageRoot) => Path.Combine(storageRoot, DirectoryName);
+
+    internal static TreeBuildOutputStore? ForRepository(string worktree) =>
+        ForRepository(worktree, Environment.GetEnvironmentVariable);
+
+    internal static TreeBuildOutputStore? ForRepository(string worktree, Func<string, string?> lookup)
     {
         var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
         var common = result.Output.Trim();
         if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
         var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
-        return new(Path.Combine(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath, "tree-output-store", repository));
+        var directory = StoreDirectory(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath);
+        return new(Path.Combine(directory, repository), maxBytes: TreeBuildOutputStoreBudget.Resolve(lookup));
     }
 
     internal static string HashKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

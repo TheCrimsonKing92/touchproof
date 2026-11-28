@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // Storage classes describe custody and current policy. Budgets are advisory.
@@ -137,6 +139,11 @@ internal static class OrchestratorArtifactRegistry
             "WorkerBuildScopeToolCacheRetention keeps the newest 8 digest entries and all entries written within 2 days.",
             WriterLiteral: "Get-WorkerBuildScopeToolCacheRoot")
         { ExternalRoot = WorkerBuildScopeToolCacheIdentity.Root },
+        new Entry(TreeBuildOutputStore.DirectoryName, nameof(TreeBuildOutputStore), WriterKind.Source,
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/TreeBuildOutputStore.cs",
+            RetentionKind.Unmanaged, null, TreeBuildOutputStoreBudget.DefaultMaxBytes,
+            "Publish and restore prune each repository store by 48 entries, 7 days and its resolved byte budget. The aggregate class budget is the shared default.")
+        { ExternalRoot = () => TreeBuildOutputStore.StoreDirectory(DotnetBuildStorageLayout.CaptureStorageRoot().RootPath) },
         Source("rollback", "App/Orchestration/GoalRollbackPlanner.cs",
             note: "Written only by the CLI accept fast-forward path; last write 2026-09-12; 215 per-goal JSON files."),
         Operator("operator-evidence", RetentionKind.KeepForever),
