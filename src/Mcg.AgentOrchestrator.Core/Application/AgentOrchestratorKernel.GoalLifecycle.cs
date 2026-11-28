@@ -480,12 +480,11 @@ public sealed partial class AgentOrchestratorKernel
     {
         var goal = GetGoal(goalId);
         var task = goal.FindTask(reviewerTaskId);
-        Append(
-            goal,
-            reviewerTaskId,
-            ProgressKind.PreReviewMappingEscalationSuppressed,
+        Append(goal, reviewerTaskId, ProgressKind.PreReviewMappingEscalationSuppressed,
             $"Pre-review mapping escalation suppressed: goal={goalId.Value}; candidate_sha={candidateSha}; " +
-            $"disposition={PreReviewEvidenceDisposition.MappingNeedsInput}; suppressed_count={suppressedCount}.");
+            $"disposition={PreReviewEvidenceDisposition.MappingNeedsInput}; suppressed_count={suppressedCount}.",
+            preReviewMappingSuppression: new(goalId.Value, reviewerTaskId.Value, candidateSha,
+                PreReviewEvidenceDisposition.MappingNeedsInput, suppressedCount));
         return task;
     }
 
@@ -527,10 +526,11 @@ public sealed partial class AgentOrchestratorKernel
         RetryCause retryCause,
         bool invalidateDownstream = true,
         RetryRoundKind? retryRoundKind = null,
-        bool authoritativeRetryFeedback = false, RetryCorrectionObligation? obligation = null) =>
+        bool authoritativeRetryFeedback = false, RetryCorrectionObligation? obligation = null,
+        TaskRetryCauseReceipt? retryCauseReceipt = null) =>
         RetryTaskCore(goalId, taskId, message, retryCause, invalidateDownstream, retryRoundKind,
             authoritativeRetryFeedback: authoritativeRetryFeedback, preserveEquivalentPendingRetry: true,
-            correctionSource: CriteriaCorrectionSource.Escalation, obligation: obligation);
+            correctionSource: CriteriaCorrectionSource.Escalation, obligation: obligation, retryCauseReceipt: retryCauseReceipt);
 
     private TaskSpec RetryTaskCore(
         GoalId goalId,
@@ -541,7 +541,8 @@ public sealed partial class AgentOrchestratorKernel
         RetryRoundKind? retryRoundKind,
         bool authoritativeRetryFeedback,
         bool preserveEquivalentPendingRetry = false,
-        CriteriaCorrectionSource correctionSource = CriteriaCorrectionSource.Operator, CriteriaCorrectionSource? retryFeedbackSource = null, RetryCorrectionObligation? obligation = null)
+        CriteriaCorrectionSource correctionSource = CriteriaCorrectionSource.Operator, CriteriaCorrectionSource? retryFeedbackSource = null,
+        RetryCorrectionObligation? obligation = null, TaskRetryCauseReceipt? retryCauseReceipt = null)
     {
         var goal = GetGoal(goalId);
         EnsureGoalCanResumeWork(goal);
@@ -598,7 +599,7 @@ public sealed partial class AgentOrchestratorKernel
             else if (!preserveFinding)
                 ReplaceEarlierRoundCriterionRetryFeedback(task, previousRetryAt, retryAt, retryMessage);
             RecordEffectiveAcceptanceCriteriaCorrections(goal, taskId, ProgressKind.TaskRetried, retryMessage, correctionSource);
-            Append(goal, taskId, ProgressKind.TaskRetried, retryMessage);
+            Append(goal, taskId, ProgressKind.TaskRetried, retryMessage, taskRetryCause: retryCauseReceipt);
             if (TerminalContractRepairStreak.OperatorRetryResetNote(task, correctionSource) is { } resetNote)
                 Append(goal, taskId, ProgressKind.TaskNote, resetNote);
         }

@@ -34,12 +34,9 @@ internal sealed partial class ConductorDriver
     internal static readonly TimeSpan EvidenceMutationLeaseDuration = TimeSpan.FromMinutes(30);
     private const string CleanBaselineRedCorrelationKeyPrefix = "clean-baseline-red:";
 
-    // Finding evidence retries deliver a Conductor-owned receipt or typed refusal to the role that
-    // requested it. Reviewer round accounting treats that mechanical delivery as part of the same
-    // round; requests from other roles use the same role-neutral marker without being relabelled.
-    private const string FindingEvidenceRetryMessagePrefix = "finding evidence-on-demand:";
+    private const string FindingEvidenceRetryMessagePrefix = TaskRetryCauseReceiptLegacyReader.FindingEvidenceOnDemandPrefix;
     private const int MaxReviewFindingContractRepairsPerRound = 2;
-    private const string ReviewContractRepairRetryMessagePrefix = "review-finding contract-repair:";
+    private const string ReviewContractRepairRetryMessagePrefix = TaskRetryCauseReceiptLegacyReader.ReviewFindingContractRepairPrefix;
     private static readonly string[] MechanicalReviewerRetryMessagePrefixes =
         [FindingEvidenceRetryMessagePrefix, ReviewContractRepairRetryMessagePrefix];
     private readonly Func<Goal, GoalLifecycleFacts> _getFacts;
@@ -68,6 +65,7 @@ internal sealed partial class ConductorDriver
     private readonly Action<GoalId, TaskId, PreReviewEvidenceReceipt> _recordPreReviewEvidence;
     private readonly Action<GoalId, TaskId, string, int> _recordPreReviewMappingEscalationSuppressed;
     internal readonly Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, TaskSpec> _retryTask;
+    private readonly Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, TaskRetryCauseReceipt, TaskSpec>? _retryTaskWithCauseReceipt;
     internal Func<GoalId, string, TaskSpec> AddPreReviewTester { get; set; } = PreReviewTesterInsertion.Unconfigured;
     private readonly Action<GoalId, TaskId, string> _recordTaskNote;
     private readonly AgentOrchestratorKernel? _findingStagnationKernel;
@@ -229,8 +227,7 @@ internal sealed partial class ConductorDriver
         _executionDirectory = dir;
         _readAcceptanceEngineHealth = () => PostLandingCanaryFactory.CreateCircuit(workspace).Read();
         _integrationBranch = workspace.IntegrationBranch;
-        _resolveAcceptanceHeads = goal =>
-            (TryResolveAcceptanceBranchHead(goal), TryResolveGitHead(dir));
+        _resolveAcceptanceHeads = goal => (TryResolveAcceptanceBranchHead(goal), TryResolveGitHead(dir));
         _getAcceptanceSlotCount = _ => ConductorBatchLoop.DefaultParallelAcceptanceCapacity;
         _getWorkerAdmissionCapacity = () => ConductorBatchLoop.WorkerAdmissionCapacity;
         _parallelAcceptanceEnabled = true;
@@ -253,6 +250,7 @@ internal sealed partial class ConductorDriver
         _cohortKernel = kernel;
         ConfigureCandidateIdentity(kernel, workspace);
         _cohortWorkspace = workspace;
+        PreTesterPlanningAttempts = runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreatePreTesterTestImpactPlan(workspace);
         _soloBaselineRepair = new(workspace, kernel, acceptanceVerifier, ReadCurrentCohortAttributionRevisions,
             ReadSoloAcceptanceContext, () => SoloAcceptanceFailure, GetFacts, WriteEscalation,
             (key, token) => CohortPartitionStableSlotLeaseSource?.Invoke(key, token) ?? _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(key, token),
@@ -709,6 +707,8 @@ internal sealed partial class ConductorDriver
 
         _retryTask = (goalId, taskId, message, retryRoundKind, cause) =>
             kernel.RetryTaskAutomatically(goalId, taskId, message, retryRoundKind: retryRoundKind, retryCause: cause);
+        _retryTaskWithCauseReceipt = (goalId, taskId, message, retryRoundKind, cause, receipt) =>
+            kernel.RetryTaskAutomatically(goalId, taskId, message, cause, retryRoundKind: retryRoundKind, retryCauseReceipt: receipt);
         AddPreReviewTester = (goalId, reason) => PreReviewTesterInsertion.Add(kernel, agents, goalId, reason);
         _findingStagnationKernel = kernel;
         _workerBuildRecoveryRetry = kernel.RetryTaskAfterWorkerBuildCheckRecovery;

@@ -383,7 +383,11 @@ public sealed record ProgressEventSnapshot(
     ProgressFailurePayload? Failure = null,
     DateTimeOffset? OperatorIntentCreatedAt = null,
     PreTesterEvidenceEntry? PreTesterEvidence = null,
-    FindingEvidenceRequestReceipt? FindingEvidenceRequest = null);
+    FindingEvidenceRequestReceipt? FindingEvidenceRequest = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    PreReviewMappingSuppressionReceipt? PreReviewMappingSuppression = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    TaskRetryCauseReceipt? TaskRetryCause = null);
 
 public sealed record HumanInputRequestSnapshot(
     string Id,
