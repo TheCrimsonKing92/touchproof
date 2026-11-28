@@ -16,7 +16,7 @@ Run `mcg-orchestrator.cmd conductor setup` for the selected project to prepare i
 
 Reports show direct usage and explicitly exclude delegated usage. Missing or incomparable counts remain unknown. Source changes, conflicting identities, missing baseline snapshots, uncertain model transitions, and records that span a bound can leave affected intervals unallocated. The report uses the precision expressed by each source timestamp, with a minimum representable precision of 100 ns. It does not estimate, prorate, or infer subscription depletion. An explicit historical association can include surviving evidence within its bounds. Availability before association is otherwise unknown.
 
-Accepted landings come from `GoalLanded` journal events within the window. Each goal counts once. Applied goal-scoped intents submitted before the landing provide session labels. Landings with several labels are shared, and goals without qualifying labels are unlinked. A session link records participation without assigning fractional credit or proving causation.
+Accepted landings come from `GoalLanded` journal events within the window. Each goal counts once. Applied goal-scoped intents submitted before the landing provide session labels. Landings with several confirmed labels are shared, and goals without confirmed labels are unlinked. A label registered to multiple source sessions is shown as ambiguous, including when the registrations are in different contexts. Ambiguous labels contribute no linked landings. A session link records participation without assigning fractional credit or proving causation.
 
 ## Surface coverage
 

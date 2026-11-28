@@ -37,4 +37,42 @@ public sealed class CodexSessionRolloutReaderTests
         Assert.Empty(foreignSurface.Observations);
         Assert.Contains("does not corroborate", Assert.Single(foreignSurface.Limitations));
     }
+
+    [Fact]
+    public void Read_ResumedSessionCountsOverlappingHistoryOnce()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var path = Path.Combine(fixture.Workspace.RootDirectory, "codex.jsonl");
+        const string header = """{"type":"session_meta","payload":{"id":"source","originator":"codex-tui","source":"cli"}}""";
+        const string context = """{"type":"turn_context","payload":{"model":"model-alias"}}""";
+        var baseline = Snapshot(0, 100, 20, 100, 20);
+        var beforeResume = Snapshot(1, 105, 22, 5, 2);
+        File.WriteAllLines(path, [header, context, baseline, beforeResume, header, context, baseline, beforeResume,
+            Snapshot(2, 112, 25, 7, 3)]);
+        var at = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);
+        var session = new DriverSessionAssociation("context", "driver", DriverSurface.CodexCli, "source", path, null,
+            new(at, at.AddSeconds(3)), null);
+        var collection = CodexSessionRolloutReader.Read(session);
+        Assert.Equal(5, collection.Observations.Count);
+        Assert.Empty(collection.Limitations);
+
+        var usage = DriverUsageReconciler.Reconcile("id", session, session.Interval, collection);
+        Assert.Equal("initial cumulative snapshot is unallocated", Assert.Single(usage.Gaps).Reason);
+        Assert.Collection(usage.Segments,
+            before =>
+            {
+                Assert.Equal(at, before.Span.From);
+                Assert.Equal(5, before.Tokens.Input);
+                Assert.Equal(2, before.Tokens.Output);
+            },
+            after =>
+            {
+                Assert.Equal(at.AddSeconds(1), after.Span.From);
+                Assert.Equal(7, after.Tokens.Input);
+                Assert.Equal(3, after.Tokens.Output);
+            });
+
+        static string Snapshot(int second, int input, int output, int lastInput, int lastOutput) =>
+            $$"""{"timestamp":"2026-11-26T12:00:0{{second}}Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":{{input}},"output_tokens":{{output}} },"last_token_usage":{"input_tokens":{{lastInput}},"output_tokens":{{lastOutput}} } } } }""";
+    }
 }

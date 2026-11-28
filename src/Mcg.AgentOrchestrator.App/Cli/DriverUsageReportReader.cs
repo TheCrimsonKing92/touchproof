@@ -40,7 +40,12 @@ internal static class DriverUsageReportReader
         var landings = ReadLandings(workspace.GoalLifecycleEventsDirectory, window, limitations);
         var links = landings.Count == 0 ? [] : SqliteOperatorIntentStore.OpenExisting(workspace.OrchestratorDirectory, workspace.LogDirectory)
             .ReadDriverLandingLinks(landings.Select(landing => landing.GoalId).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
-        return DriverUsageReportScope.Create(context, window, sessions, landings, links, limitations.ToArray());
+        var linkedLabels = links.Select(link => link.DriverSessionId).ToHashSet(StringComparer.Ordinal);
+        var ambiguousLabels = associations.Values.Where(association => linkedLabels.Contains(association.DriverSessionId))
+            .GroupBy(association => association.DriverSessionId, StringComparer.Ordinal)
+            .Where(group => group.Skip(1).Any(association => !group.First().HasSameSource(association)))
+            .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        return DriverUsageReportScope.Create(context, window, sessions, landings, links, limitations.ToArray(), ambiguousLabels);
     }
 
     private static HashSet<string>? ReadParentKeys(SqliteDriverUsageStore store,

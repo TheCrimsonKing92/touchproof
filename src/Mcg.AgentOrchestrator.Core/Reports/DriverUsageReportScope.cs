@@ -3,7 +3,8 @@ namespace Mcg.AgentOrchestrator.Core;
 public static class DriverUsageReportScope
 {
     public static DriverUsageReport Create(string context, DriverUsageInterval window, IReadOnlyList<DriverSessionUsage> sessions,
-        IEnumerable<DriverUsageLanding> landings, IReadOnlyList<DriverUsageLandingLink> links, IReadOnlyList<string> landingLimitations)
+        IEnumerable<DriverUsageLanding> landings, IReadOnlyList<DriverUsageLandingLink> links, IReadOnlyList<string> landingLimitations,
+        IReadOnlySet<string>? ambiguousLabels = null)
     {
         var registrationGaps = new List<DriverUsageGap>();
         var cursor = window.From;
@@ -20,10 +21,15 @@ public static class DriverUsageReportScope
             .GroupBy(landing => landing.GoalId, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderBy(landing => landing.LandedAt).First())
             .OrderBy(landing => landing.LandedAt).ThenBy(landing => landing.GoalId, StringComparer.Ordinal)
-            .Select(landing => landing with
+            .Select(landing =>
             {
-                DriverSessionIds = linksByGoal[landing.GoalId].Where(link => link.FirstIntentAt <= landing.LandedAt)
-                    .Select(link => link.DriverSessionId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+                var labels = linksByGoal[landing.GoalId].Where(link => link.FirstIntentAt <= landing.LandedAt)
+                    .Select(link => link.DriverSessionId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+                return landing with
+                {
+                    DriverSessionIds = labels.Where(label => ambiguousLabels?.Contains(label) != true).ToArray(),
+                    AmbiguousDriverSessionIds = labels.Where(label => ambiguousLabels?.Contains(label) == true).ToArray()
+                };
             }).ToArray();
         var coverage = sessions.All(session => session.Coverage == DriverUsageCoverage.Unavailable) ? DriverUsageCoverage.Unavailable :
             registrationGaps.Count > 0 || sessions.Any(session => session.Coverage != DriverUsageCoverage.Complete)

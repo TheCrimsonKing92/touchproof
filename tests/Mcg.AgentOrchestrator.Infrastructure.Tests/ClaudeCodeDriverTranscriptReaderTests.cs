@@ -25,4 +25,28 @@ public sealed class ClaudeCodeDriverTranscriptReaderTests
         Assert.Equal("test-version", collection.SourceVersion);
         Assert.Contains("excluded 2 assistant records", Assert.Single(collection.Limitations));
     }
+
+    [Theory]
+    [InlineData("2026-11-26T12:00:00.99999999Z")]
+    [InlineData("2026-11-26T13:00:00.999999999+01:00")]
+    public void Read_SubTickTimestampBelongsToEarlierWindow(string timestamp)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var path = Path.Combine(fixture.Workspace.RootDirectory, "claude.jsonl");
+        File.WriteAllText(path, $$"""{"type":"assistant","sessionId":"direct","isSidechain":false,"timestamp":"{{timestamp}}","message":{"model":"alias","id":"m1","usage":{"input_tokens":10} } }""");
+        var boundary = new DateTimeOffset(2026, 11, 26, 12, 0, 1, TimeSpan.Zero);
+        var earlier = new DriverUsageInterval(boundary.AddTicks(-1), boundary);
+        var later = new DriverUsageInterval(boundary, boundary.AddTicks(1));
+        var session = new DriverSessionAssociation("context", "driver", DriverSurface.ClaudeCode, "direct", path, null,
+            new(earlier.From, later.To), null);
+
+        var collection = ClaudeCodeDriverTranscriptReader.Read(session);
+        var record = Assert.Single(collection.Observations);
+        Assert.Equal(TimeSpan.FromTicks(1), record.Precision);
+        var before = DriverUsageReconciler.Reconcile("id", session, earlier, collection);
+        var after = DriverUsageReconciler.Reconcile("id", session, later, collection);
+        Assert.Empty(after.Segments);
+        Assert.Equal(DriverUsageCoverage.Unavailable, after.Coverage);
+        Assert.Equal(10, Assert.Single(before.Segments).Tokens.Input);
+    }
 }

@@ -76,7 +76,10 @@ public sealed record DriverSessionUsage(string AssociationId, DriverSessionAssoc
     string? Originator = null, string? SourceVersion = null, string? ObservedParent = null);
 
 public sealed record DriverUsageLandingLink(string DriverSessionId, string GoalId, DateTimeOffset FirstIntentAt);
-public sealed record DriverUsageLanding(string GoalId, DateTimeOffset LandedAt, string? Commit, IReadOnlyList<string> DriverSessionIds);
+public sealed record DriverUsageLanding(string GoalId, DateTimeOffset LandedAt, string? Commit, IReadOnlyList<string> DriverSessionIds)
+{
+    public IReadOnlyList<string> AmbiguousDriverSessionIds { get; init; } = [];
+}
 
 public sealed record DriverUsageReport(string Context, DriverUsageInterval Window, DriverUsageCoverage Coverage,
     IReadOnlyList<DriverSessionUsage> Sessions, IReadOnlyList<DriverUsageGap> RegistrationGaps,

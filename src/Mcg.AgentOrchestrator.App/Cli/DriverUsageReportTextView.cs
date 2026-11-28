@@ -49,7 +49,10 @@ internal static class DriverUsageReportTextView
                 1 => sessionsInContext.Contains(landing.DriverSessionIds[0]) ? "linked" : "linked outside report sessions",
                 _ => landing.DriverSessionIds.Any(sessionsInContext.Contains) ? "shared" : "shared outside report sessions"
             };
-            output.WriteLine($"  {landing.GoalId} {landing.LandedAt:O} commit={landing.Commit ?? "unknown"} {link} {string.Join(", ", landing.DriverSessionIds)}".TrimEnd());
+            var confirmedLabels = string.Join(", ", landing.DriverSessionIds);
+            var ambiguous = landing.AmbiguousDriverSessionIds.Count == 0 ? "" :
+                $" ambiguous labels (multiple source sessions): {string.Join(", ", landing.AmbiguousDriverSessionIds)}";
+            output.WriteLine($"  {landing.GoalId} {landing.LandedAt:O} commit={landing.Commit ?? "unknown"} {link} {confirmedLabels}".TrimEnd() + ambiguous);
         }
         foreach (var limitation in report.LandingLimitations) output.WriteLine($"  Landing evidence: {limitation}");
     }

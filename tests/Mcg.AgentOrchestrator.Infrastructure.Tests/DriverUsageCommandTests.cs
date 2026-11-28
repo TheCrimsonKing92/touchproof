@@ -65,11 +65,60 @@ public sealed class DriverUsageCommandTests
         Assert.Contains("Accepted landings linked to the report's sessions: 1", output.ToString());
 
         var conflictingRegistration = readOnly.ListAssociations()[pending.Id] with { Context = "other-context" };
-        Assert.True(new SqliteDriverUsageStore(workspace.DriverUsageStorePath).Register("overlap", conflictingRegistration));
+        var usageStore = new SqliteDriverUsageStore(workspace.DriverUsageStorePath);
+        Assert.True(usageStore.Register("overlap", conflictingRegistration));
         output.GetStringBuilder().Clear();
         Assert.Equal(0, CliDriverUsageCommand.Run(report, workspace, output, error));
         Assert.Contains("source session has overlapping registrations", output.ToString());
         Assert.DoesNotContain("combined=19", output.ToString());
+        Assert.Contains("Accepted landings linked to the report's sessions: 1", output.ToString());
+
+        Assert.True(usageStore.Register("label-collision", conflictingRegistration with { Context = "different-source-context",
+            SourceSessionId = "different-source", SourcePath = Path.Combine(workspace.RootDirectory, "different-source.jsonl") }));
+        report[3] = "different-source-context";
+        output.GetStringBuilder().Clear();
+        Assert.Equal(0, CliDriverUsageCommand.Run(report, workspace, output, error));
+        Assert.Contains("driver / ClaudeCode / different-source (label-collision)", output.ToString());
+        Assert.Contains("commit=abc123 unlinked (attribution uncertain) ambiguous labels (multiple source sessions): driver", output.ToString());
+        Assert.Contains("Accepted landings linked to the report's sessions: 0. Workspace events in interval: 1 observed.", output.ToString());
+    }
+
+    [Fact]
+    public void Report_PreservesTokensAcrossRegisteredSourceSessionSwitch()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
+        var store = new SqliteDriverUsageStore(workspace.DriverUsageStorePath);
+        Directory.CreateDirectory(workspace.GoalLifecycleEventsDirectory);
+        var start = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);
+        var first = new DriverSessionAssociation("ctx", "driver-one", DriverSurface.ClaudeCode, "source-one",
+            Path.Combine(workspace.RootDirectory, "first.jsonl"), null, new(start, start.AddSeconds(1)), null);
+        var second = first with { DriverSessionId = "driver-two", SourceSessionId = "source-two",
+            SourcePath = Path.Combine(workspace.RootDirectory, "second.jsonl"), Interval = new(start.AddSeconds(1), start.AddSeconds(2)) };
+        RegisterCollectedSession("first", first, "alias-one", 10);
+        RegisterCollectedSession("second", second, "alias-two", 20);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CliDriverUsageCommand.Run(["driver-usage", "report", "--context", "ctx", "--from", "2026-11-26T12:00:00Z",
+            "--to", "2026-11-26T12:00:02Z"], workspace, output, error));
+        Assert.Empty(error.ToString());
+        Assert.Contains("Direct coverage Complete", output.ToString());
+        var sessionLines = output.ToString().Split(Environment.NewLine).Where(line =>
+            line.StartsWith("driver-", StringComparison.Ordinal) || line.Contains("source-precision=", StringComparison.Ordinal));
+        Assert.Collection(sessionLines,
+            line => Assert.Equal("driver-one / ClaudeCode / source-one (first)", line),
+            line => Assert.Contains("model=alias-one source-precision=00:00:01 input=10 ", line),
+            line => Assert.Equal("driver-two / ClaudeCode / source-two (second)", line),
+            line => Assert.Contains("model=alias-two source-precision=00:00:01 input=20 ", line));
+
+        void RegisterCollectedSession(string id, DriverSessionAssociation association, string model, long input)
+        {
+            Assert.True(store.Register(id, association));
+            Assert.True(store.RecordCollection(id, "collect-" + id,
+                new([new(id, 1, association.Interval.From, TimeSpan.FromSeconds(1), model, new(input, 0, 0, 1, null))], [])));
+        }
     }
 
     [Fact]

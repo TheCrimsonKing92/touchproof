@@ -47,11 +47,20 @@ internal static class DriverUsageJsonLines
         timestamp = default;
         precision = default;
         if (value is null || value.Length < 20 || value[10] != 'T' || value[13] != ':' || value[16] != ':' ||
-            !(value.EndsWith('Z') || (value.Length >= 25 && value[^6] is '+' or '-' && value[^3] == ':')) ||
-            !DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out timestamp)) return false;
+            !(value.EndsWith('Z') || (value.Length >= 25 && value[^6] is '+' or '-' && value[^3] == ':'))) return false;
+        var zoneStart = value.EndsWith('Z') ? value.Length - 1 : value.Length - 6;
         var digits = 0;
-        if (value[19] == '.')
-            while (20 + digits < value.Length && char.IsAsciiDigit(value[20 + digits])) digits++;
+        if (zoneStart > 19)
+        {
+            digits = zoneStart - 20;
+            if (value[19] != '.' || digits == 0) return false;
+            for (var i = 20; i < zoneStart; i++)
+                if (!char.IsAsciiDigit(value[i])) return false;
+
+            // Store the start of the containing tick. Parsing excess digits can round into the next window.
+            if (digits > 7) value = string.Concat(value.AsSpan(0, 27), value.AsSpan(zoneStart));
+        }
+        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out timestamp)) return false;
         var ticks = TimeSpan.TicksPerSecond;
         for (var i = 0; i < Math.Min(digits, 7); i++) ticks /= 10;
         precision = TimeSpan.FromTicks(ticks);
