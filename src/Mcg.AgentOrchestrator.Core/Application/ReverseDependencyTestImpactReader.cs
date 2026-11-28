@@ -13,12 +13,8 @@ internal static class ReverseDependencyTestImpactReader
     // The Infrastructure test closure reached 4,012 tracked source files on 2026-10-18. Keep
     // bounded growth headroom; exceeding this cap abandons selection for the full suite.
     internal const int MaximumIndexedSourceFiles = 8_000;
-    private const int MaximumRetainedSnapshots = 4;
     private const string CacheSchema = "reverse-dependency-index-v1";
-    private static readonly object CacheLock = new();
-    private static readonly Dictionary<string, LinkedListNode<CachedIndex>> CacheByFingerprint =
-        new(StringComparer.Ordinal);
-    private static readonly LinkedList<CachedIndex> CacheRecency = new();
+    private static readonly ReverseDependencyIndexCache DefaultCache = new();
 
     internal static ReverseDependencyTestSelection Read(
         string repositoryRoot,
@@ -29,7 +25,8 @@ internal static class ReverseDependencyTestImpactReader
         Action<string, string>? shippingReachDiagnostics = null,
         SelectionSourceTexts? sourceTexts = null,
         IReadOnlyList<string>? additionalTargetTestProjects = null,
-        IReadOnlyDictionary<string, IReadOnlyList<(int StartLine, int EndLine)>>? changedLineRanges = null)
+        IReadOnlyDictionary<string, IReadOnlyList<(int StartLine, int EndLine)>>? changedLineRanges = null,
+        ReverseDependencyIndexCache? cache = null)
     {
         var headroom = new RepositoryTestImpactHeadroom(
             null, maximumIndexedSourceFiles, null,
@@ -95,12 +92,13 @@ internal static class ReverseDependencyTestImpactReader
                 return ReverseDependencyTestSelection.Unreadable(snapshotFailure!, headroom: headroom);
             }
 
+            var selectedCache = cache ?? DefaultCache;
             var disposition = bypassCache
                 ? ReverseDependencyCacheDisposition.Bypass
                 : ReverseDependencyCacheDisposition.Miss;
             var reparsedFileCount = 0;
             ReverseDependencyIndex index;
-            if (!bypassCache && TryGetCachedIndex(snapshot.Fingerprint, out var cachedIndex, out var hitCount))
+            if (!bypassCache && selectedCache.TryGet(snapshot.Fingerprint, out var cachedIndex, out var hitCount))
             {
                 index = cachedIndex;
                 disposition = ReverseDependencyCacheDisposition.Hit;
@@ -115,13 +113,13 @@ internal static class ReverseDependencyTestImpactReader
                     snapshot,
                     disposition,
                     reparsedFileCount,
-                    RetainedSnapshotCount());
+                    selectedCache.Count);
                 return ReverseDependencyTestSelection.Unreadable(parseFailure!, failedReceipt, headroom);
             }
 
             var retainedSnapshotCount = bypassCache
-                ? RetainedSnapshotCount()
-                : RetainIndex(snapshot.Fingerprint, index);
+                ? selectedCache.Count
+                : selectedCache.Retain(snapshot.Fingerprint, index);
             var receipt = CreateReceipt(snapshot, disposition, reparsedFileCount, retainedSnapshotCount);
             return Select(index, changedSourcePaths, repositoryRoot, receipt, headroom, propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
         }
@@ -343,6 +341,26 @@ internal static class ReverseDependencyTestImpactReader
                     }
                 }
 
+                HashSet<string>? helperPeers = null;
+                HashSet<string>? helpersWithMultipleParts = null;
+                if (propagateShippingSourceReach)
+                {
+                    var helperConsumers = consumers.Where(file => file.IsTargetTestProject)
+                        .SelectMany(file => file.Symbols!.DeclaredTypes.Where(declaration =>
+                            ReferencesFrontier(declaration) &&
+                            !file.Symbols.TestClassNames.Contains(declaration.Name, StringComparer.Ordinal)))
+                        .ToArray();
+                    helperPeers = helperConsumers.Select(declaration => declaration.Name)
+                        .ToHashSet(StringComparer.Ordinal);
+                    helperPeers.UnionWith(shippingFrontier!);
+                    helpersWithMultipleParts = helperConsumers
+                        .Where(declaration => declaration.IsPartial)
+                        .GroupBy(declaration => declaration.Name, StringComparer.Ordinal)
+                        .Where(parts => parts.Count() > 1)
+                        .Select(parts => parts.Key)
+                        .ToHashSet(StringComparer.Ordinal);
+                }
+
                 frontier = MergeFrontier(consumers
                     .SelectMany(file => file.Symbols!.DeclaredTypes
                         .Where(ReferencesFrontier)
@@ -355,8 +373,10 @@ internal static class ReverseDependencyTestImpactReader
                                 ? TestSelectionMode.AllReferencingClasses
                                 : TestSelectionMode.OwnedClassOnly,
                             ConsumerFilter(declaration, frontier, knownMembersByType,
-                                !file.IsTargetTestProject && propagateShippingSourceReach ? shippingFrontier : null,
-                                !file.IsTargetTestProject && shippingConsumersWithMultipleParts?.Contains(declaration.Name) == true)))));
+                                file.IsTargetTestProject ? helperPeers : propagateShippingSourceReach ? shippingFrontier : null,
+                                (file.IsTargetTestProject ? helpersWithMultipleParts : shippingConsumersWithMultipleParts)
+                                    ?.Contains(declaration.Name) == true,
+                                isTestHelper: file.IsTargetTestProject)))));
                 if (frontier.Length == 0)
                 {
                     break;
@@ -618,68 +638,7 @@ internal static class ReverseDependencyTestImpactReader
         return new ReverseDependencyIndex(files, knownMembersByType);
     }
 
-    private static bool TryGetCachedIndex(
-        string fingerprint,
-        out ReverseDependencyIndex index,
-        out int retainedSnapshotCount)
-    {
-        lock (CacheLock)
-        {
-            if (!CacheByFingerprint.TryGetValue(fingerprint, out var node))
-            {
-                index = null!;
-                retainedSnapshotCount = CacheByFingerprint.Count;
-                return false;
-            }
-
-            CacheRecency.Remove(node);
-            CacheRecency.AddFirst(node);
-            index = node.Value.Index;
-            retainedSnapshotCount = CacheByFingerprint.Count;
-            return true;
-        }
-    }
-
-    private static int RetainIndex(string fingerprint, ReverseDependencyIndex index)
-    {
-        lock (CacheLock)
-        {
-            if (CacheByFingerprint.TryGetValue(fingerprint, out var existing))
-            {
-                CacheRecency.Remove(existing);
-                CacheRecency.AddFirst(existing);
-                return CacheByFingerprint.Count;
-            }
-
-            var node = CacheRecency.AddFirst(new CachedIndex(fingerprint, index));
-            CacheByFingerprint.Add(fingerprint, node);
-            while (CacheByFingerprint.Count > MaximumRetainedSnapshots)
-            {
-                var expired = CacheRecency.Last!;
-                CacheRecency.RemoveLast();
-                CacheByFingerprint.Remove(expired.Value.Fingerprint);
-            }
-
-            return CacheByFingerprint.Count;
-        }
-    }
-
-    private static int RetainedSnapshotCount()
-    {
-        lock (CacheLock)
-        {
-            return CacheByFingerprint.Count;
-        }
-    }
-
-    internal static void ClearCacheForTests()
-    {
-        lock (CacheLock)
-        {
-            CacheByFingerprint.Clear();
-            CacheRecency.Clear();
-        }
-    }
+    internal static void ClearCacheForTests() => DefaultCache.Clear();
 
     private static ReverseDependencyCacheReceipt CreateReceipt(
         SourceSnapshot snapshot,
@@ -843,16 +802,14 @@ internal static class ReverseDependencyTestImpactReader
     private static string ToRepositoryPath(string repositoryRoot, string path) =>
         Path.GetRelativePath(repositoryRoot, path).Replace('\\', '/');
 
-    private sealed record IndexedSourceFile(
+    internal sealed record IndexedSourceFile(
         string Path,
         bool IsTargetTestProject,
         CSharpTestClassScanner.SourceSymbols? Symbols);
 
-    private sealed record ReverseDependencyIndex(
+    internal sealed record ReverseDependencyIndex(
         IReadOnlyDictionary<string, IndexedSourceFile> Files,
         IReadOnlyDictionary<string, HashSet<string>> KnownMembersByType);
-
-    private sealed record CachedIndex(string Fingerprint, ReverseDependencyIndex Index);
 
     private sealed record ProjectSnapshot(string Path, string ContentHash);
 
@@ -924,12 +881,13 @@ internal static class ReverseDependencyTestImpactReader
         return false;
     }
 
-    private static IReadOnlySet<string>? ConsumerFilter(
+    internal static IReadOnlySet<string>? ConsumerFilter(
         CSharpTestClassScanner.SourceTypeDeclaration declaration,
         IReadOnlyList<FrontierSymbol> frontier,
         IReadOnlyDictionary<string, HashSet<string>> knownMembersByType,
         IReadOnlySet<string>? shippingFrontier,
-        bool hasMultipleReachedParts)
+        bool hasMultipleReachedParts,
+        bool isTestHelper)
     {
         var fallback = declaration.IsPartial ? MemberNames(declaration.Members) : null;
         // Caller expansion is local to a declaration. Keep every member of each reached part
@@ -981,7 +939,12 @@ internal static class ReverseDependencyTestImpactReader
             if (HasShippingPeer(member.ReferencedIdentifiers!))
                 names.Add(member.Name);
 
-        return CompleteMemberFilter(declaration.Members, names, unattributed) ?? fallback;
+        var memberFilter = CompleteMemberFilter(declaration.Members, names, unattributed);
+        // Using statements and test fixture lifecycle hooks can invoke members without naming them.
+        if (isTestHelper && memberFilter?.Any(name => name is "Dispose" or "DisposeAsync" or "InitializeAsync") == true)
+            return fallback;
+
+        return memberFilter ?? fallback;
     }
 
     private static IReadOnlySet<string>? CompleteMemberFilter(
@@ -1034,12 +997,12 @@ internal static class ReverseDependencyTestImpactReader
             .OrderBy(symbol => symbol.Name, StringComparer.Ordinal)
             .ToArray();
 
-    private sealed record FrontierSymbol(
+    internal sealed record FrontierSymbol(
         string Name,
         TestSelectionMode TestSelectionMode,
         IReadOnlySet<string>? MemberFilter = null);
 
-    private enum TestSelectionMode
+    internal enum TestSelectionMode
     {
         AllReferencingClasses,
         OwnedClassOnly

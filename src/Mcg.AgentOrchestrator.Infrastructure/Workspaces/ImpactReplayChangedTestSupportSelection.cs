@@ -10,11 +10,12 @@ internal static class ImpactReplayChangedTestSupportSelection
 {
     internal static ImpactReplayChangedSupportSelection Read(
         string checkout, IReadOnlyList<string> changedFiles, ImpactReplayChangedSourceRouting routing,
-        int threshold = ImpactReplayChangedSupportReferenceScan.DefaultClosureThreshold)
+        int threshold = ImpactReplayChangedSupportReferenceScan.DefaultClosureThreshold,
+        ImpactReplayTestSourceIndex? sources = null)
     {
         return ImpactReplayChangedSupportReferenceScan.Select(checkout, changedFiles, routing.TestProjects,
             () => RunnableClasses(checkout, routing).Runnable, threshold: threshold,
-            deletedSourceProjects: routing.DeletedSourceProjects);
+            deletedSourceProjects: routing.DeletedSourceProjects, sources: sources);
     }
 
     internal static (HashSet<string> Runnable, IReadOnlyList<string> Excluded) RunnableClasses(
@@ -59,7 +60,7 @@ internal static class ImpactReplayChangedTestSupportSelection
                     var replaced = false;
                     for (var index = 0; index < files.Length; index++)
                     {
-                        var root = CSharpSyntaxTree.ParseText(File.ReadAllText(files[index])).GetRoot();
+                        var root = CSharpSourceFileRootReader.Read(files[index]);
                         var declarations = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
                             .Where(node => FullName(node) == name && node.AttributeLists.SelectMany(list => list.Attributes)
                                 .Any(IsCollection)).ToArray();
