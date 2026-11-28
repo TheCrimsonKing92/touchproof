@@ -1,0 +1,174 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Xunit;
+using static ConductorDriverTests;
+
+public sealed class TesterFindingOwnerRouteTests
+{
+    private const string WaiverFindingId = "waiver-projection-answer-index-contract";
+    private const string AmendmentFindingId = "amendment-inherited-ownership-sentence-boundary";
+
+    [Theory]
+    [InlineData(WaiverFindingId)]
+    [InlineData(AmendmentFindingId)]
+    public void SourceLocatedSpecDefectFixtureRoutesDeveloperWithNewSourceFinding(string stableId)
+    {
+        var scenario = new Scenario();
+        var finding = SourceFixture(stableId);
+        scenario.RecordTesterFindings(finding);
+        Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
+        Assert.Contains(scenario.Goal.Timeline, entry => entry.TaskId == scenario.Tester.Id &&
+            entry.Message.Contains("automatic ownership routing required", StringComparison.Ordinal));
+
+        var outcome = scenario.Advance();
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(outcome);
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
+        Assert.Contains($"- stable_id: {finding.StableId}", retry.Note);
+        Assert.Contains($"  location: {finding.Location}", retry.Note);
+        Assert.Contains($"  description: {finding.Description}", retry.Note);
+    }
+
+    [Fact]
+    public void SourceLocatedSpecDefectAtRetryCapEscalatesNamingStableId()
+    {
+        var scenario = new Scenario();
+        var waiver = SourceFixture(WaiverFindingId);
+        var companion = SourceFixture(AmendmentFindingId) with
+        {
+            Category = FindingCategory.TestCoverage,
+            Description = "Synthetic coverage gap. " + new string('x', 850)
+        };
+        var stopRound = ConductorAutonomyPolicy.Permissive.ReviewAutoRetryStopRound;
+        for (var round = 1; round < stopRound; round++)
+        {
+            scenario.RecordTesterFindings(companion, waiver);
+
+            Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+            Assert.Null(scenario.Escalation);
+            Assert.Equal(round, scenario.Retries.Count);
+            var retry = scenario.Retries[^1];
+            Assert.Equal(scenario.Developer.Id, retry.Task);
+            Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
+            Assert.Contains($"auto-review-retry round {round} ", retry.Note);
+            Assert.Single(retry.Note.Split(Environment.NewLine), line => line == $"- stable_id: {companion.StableId}");
+            scenario.PassDeveloper();
+        }
+
+        scenario.RecordTesterFindings(companion, waiver);
+
+        Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance());
+        Assert.Equal(stopRound - 1, scenario.Retries.Count);
+        Assert.Contains($"auto-review-retry stopped at review round {stopRound}/{stopRound}", scenario.Escalation);
+        Assert.Contains($"routed_stable_ids={companion.StableId},{waiver.StableId}", scenario.Escalation);
+    }
+
+    [Theory]
+    [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FixtureTests.cs")]
+    [InlineData("")]
+    public void TestFileOrMissingLocationFindingKeepsCurrentBehavior(string file)
+    {
+        var scenario = new Scenario();
+        var finding = SourceFixture(WaiverFindingId) with { Location = new(file, "Fixture:42") };
+        scenario.RecordTesterFindings(finding);
+
+        if (file.Length == 0)
+        {
+            Assert.Equal(ReviewFindingConvergence.FindingFormatViolationCode,
+                scenario.Tester.LastVerification!.ReviewFindingContractViolation?.Code);
+        }
+        else
+        {
+            Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
+        }
+
+        var outcome = Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance());
+        Assert.Equal("failed-terminal-fallthrough", outcome.Decision?.DiscriminatingEvidence);
+        Assert.Empty(scenario.Retries);
+    }
+
+    [Theory]
+    [InlineData("src/App/Worker.cs", true)]
+    [InlineData("src/App/Worker.cs:42", true)]
+    [InlineData(@" .\src\App\Worker.cs#L42 ", true)]
+    [InlineData("tests/App/Worker.cs", false)]
+    [InlineData("src/App/Tests/Worker.cs", false)]
+    [InlineData("src/App/WorkerTests.cs", false)]
+    [InlineData("src/App/obj/Worker.cs", false)]
+    [InlineData("src/../tests/Worker.cs", false)]
+    [InlineData("/src/App/Worker.cs", false)]
+    [InlineData("docs/worker.md", false)]
+    [InlineData("unknown", false)]
+    [InlineData("", false)]
+    public void SelectsOnlySourceFileLocations(string file, bool selected)
+    {
+        var finding = SourceFixture(WaiverFindingId) with { Location = new(file, "Fixture:42") };
+
+        Assert.Equal(selected ? [finding] : Array.Empty<ReviewFinding>(), TesterFindingOwnerRoute.Select([finding]));
+    }
+
+    // The IDs and finding shape come from the reported incidents. Locations and descriptions are fixture text.
+    private static ReviewFinding SourceFixture(string stableId) => stableId switch
+    {
+        WaiverFindingId => new(stableId, ReviewFindingState.Open,
+            new("src/Mcg.AgentOrchestrator.Core/Application/CriterionWaiverProjection.cs", "CriterionWaiverProjection:42"),
+            "Use the same answer index in the waiver projection and the delivered specification.",
+            FindingSeverity.Blocking, FindingCategory.SpecDefect, ClassId: FindingClass.None),
+        AmendmentFindingId => new(stableId, ReviewFindingState.Open,
+            new("src/Mcg.AgentOrchestrator.Core/Application/PlannerBriefAmendmentBriefEditor.cs", "Apply:31"),
+            "Preserve the sentence boundary of the inherited ownership instruction during amendment.",
+            FindingSeverity.Blocking, FindingCategory.SpecDefect, ClassId: FindingClass.None),
+        _ => throw new ArgumentOutOfRangeException(nameof(stableId), stableId, "Unknown Tester finding fixture.")
+    };
+
+    private sealed class Scenario
+    {
+        private readonly AgentOrchestratorKernel _kernel;
+        private readonly ConductorDriver _driver;
+
+        internal Goal Goal { get; }
+        internal TaskSpec Developer { get; }
+        internal TaskSpec Tester { get; }
+        internal List<(TaskId Task, RetryCause Cause, string Note)> Retries { get; } = [];
+        internal string? Escalation { get; private set; }
+
+        internal Scenario()
+        {
+            (_kernel, Goal) = SoftwareGoal();
+            Developer = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+            Tester = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
+            PassDeveloper();
+            _driver = MakeDriver(
+                retryTaskWithCause: (goalId, taskId, note, roundKind, cause) =>
+                {
+                    var task = _kernel.RetryTaskAutomatically(goalId, taskId, note, cause, retryRoundKind: roundKind);
+                    Retries.Add((taskId, cause, note));
+                    return task;
+                },
+                writeEscalation: (_, _, message) => Escalation = message);
+        }
+
+        internal void PassDeveloper() => PassVerification(_kernel, Goal, Developer, hasCommittedChanges: true);
+
+        internal void RecordTesterFindings(params ReviewFinding[] findings)
+        {
+            DispatchTask(_kernel, Goal, Tester, "test");
+            var stdout = string.Join(Environment.NewLine,
+                "WORKER_RESULT:", "files: none", "commands: test", "tests: pass - focused tests passed",
+                "commit: none", "blockers: none", $"findings: {JsonSerializer.Serialize(findings)}",
+                "touched_anchors: []", "verdict: needs-work", "model_fit: fixture/model - adequate - finding fixture",
+                "skills: none", "confidence: high", "END_WORKER_RESULT");
+            _kernel.RecordDispatchExecutionResult(Goal.Id, Tester.Id, new TaskVerificationRecord(
+                "test", @"C:\tmp", 0, stdout, "", DateTimeOffset.UtcNow,
+                StandardOutputPath: @"C:\tmp\tester.out.log", WorkerResultPresent: true));
+            Assert.Equal(WorkTaskStatus.Failed, Tester.Status);
+        }
+
+        internal ConductorAdvanceOutcome Advance() => _driver.AdvanceOnce(Goal, ConductorAutonomyPolicy.Permissive).Outcome;
+    }
+}
