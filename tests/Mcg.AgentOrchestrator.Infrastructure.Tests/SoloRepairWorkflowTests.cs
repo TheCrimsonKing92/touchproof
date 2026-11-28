@@ -1838,6 +1838,116 @@ public sealed class SoloRepairWorkflowTests
         Assert.Single(verifier.FocusedRuns);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnmovedPairFocusedPass_AdmitsFreshGateOnFirstTick(bool withCheckOnlyFinding)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (goal, finding, context) = await RecordUnmovedPairFailure(fixture);
+        var verifier = new ControlledVerifier(fixture.Root)
+        {
+            Finding = finding, AttributionCandidatePass = true, AttributionBaselinePass = false
+        };
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        if (withCheckOnlyFinding)
+        {
+            store.Retain(goal.Id.Value, [finding with { Identity = "", Request = null }]);
+            Assert.Empty(Assert.Single(store.ReadFindings(goal.Id.Value)).Identity);
+        }
+        var coordinator = UnmovedPairCoordinator(fixture, workspace, verifier, context);
+
+        var result = Assert.IsType<ConductorAdvanceResult>(coordinator.TryAdvance(goal, goal.Id.Value[..8], Policy));
+
+        Assert.Equal((finding.Request!, finding.Candidate), Assert.Single(verifier.FocusedRuns));
+        AssertFreshRepairGate(result, goal, finding.Main);
+        Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
+        Assert.False(coordinator.TryDeclineAdmission(goal, finding.Candidate, finding.Main, out _));
+        var decision = Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome).Decision!;
+        Assert.Contains("Unconfirmed (flaky)", decision.Reason);
+        Assert.Contains($"check {finding.Check}", decision.Reason);
+        Assert.Contains($"test {finding.Identity}", decision.Reason);
+        Assert.Contains(new PolicyDecisionFact("unconfirmedCheck", finding.Check), decision.Facts);
+        Assert.Contains(new PolicyDecisionFact("unconfirmedTest", finding.Identity), decision.Facts);
+    }
+
+    [Theory]
+    [InlineData("unresolved")]
+    [InlineData("failed")]
+    [InlineData("pending")]
+    public async Task UnmovedPairNonConfirmingFocusedResult_KeepsHoldOrWait(string outcome)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (goal, finding, context) = await RecordUnmovedPairFailure(fixture);
+        if (outcome == "failed")
+        {
+            await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+            await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        }
+        var verifier = new ControlledVerifier(fixture.Root)
+        {
+            Finding = finding,
+            AttributionBaselinePass = outcome == "failed" ? false : null,
+            UnresolvedAttributionRequests = outcome == "unresolved" ? [finding.Request!] : []
+        };
+        var slotRequests = 0;
+        var coordinator = UnmovedPairCoordinator(fixture, workspace, verifier, context, (_, _) =>
+        {
+            slotRequests++;
+            if (outcome == "pending") throw new DotnetBuildSlotsBusyException(new("fixture-stable-slot", []));
+            return AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory);
+        });
+
+        var result = Assert.IsType<ConductorAdvanceResult>(coordinator.TryAdvance(goal, goal.Id.Value[..8], Policy));
+
+        Assert.Equal(1, slotRequests);
+        Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
+        Assert.DoesNotContain(goal.Timeline, entry => entry.Message.StartsWith("SOLO_FRESH_GATE", StringComparison.Ordinal));
+        if (outcome == "unresolved") AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        else AssertHold(result, SoloHoldReasons.RepairPending);
+        if (outcome == "pending") Assert.Empty(verifier.FocusedRuns);
+        else Assert.Equal((finding.Request!, finding.Candidate), Assert.Single(verifier.FocusedRuns));
+    }
+
+    private static async Task<(Goal Goal, SoloRepairFinding Finding, SoloAcceptanceConsumptionContext Context)>
+        RecordUnmovedPairFailure(SoloAttributedFailureRouteFixture fixture)
+    {
+        fixture.Git("checkout", "main");
+        var kernel = fixture.Kernel;
+        var goal = NewCandidate(fixture, kernel);
+        await ProduceFailure(fixture, goal);
+        fixture.ReplaceProof(proof => proof with { Checks = proof.Checks.Select(item => item with { Artifacts = [] }).ToArray() });
+        var failure = fixture.Summary;
+        var receipt = failure.SoloFailureReceipt!;
+        var context = new SoloAcceptanceConsumptionContext(receipt.CandidateSha, receipt.MainSha,
+            receipt.CandidateTreeSha, receipt.BaselineSha);
+        kernel.RecordAcceptanceFailure(goal.Id, failure.FailedChecks!, failure.BranchHeadSha, failure.MainHeadSha,
+            failure.CheckAttributions, failure.BaselineAttestation, failure.AttemptId, receipt);
+        kernel.RouteRecordedAcceptanceFailure(goal.Id, "Hold the unresolved acceptance failure.");
+        var finding = Assert.Single(Assert.IsType<SoloRepairPartition>(
+            SoloAcceptanceFailureReceiptReader.ReadRepairPartition(goal, context, failure)).Findings);
+        Assert.False(finding.Inherited);
+        Assert.Equal(First, finding.Identity);
+        Assert.NotNull(finding.Request);
+        Assert.Equal(RunGit(Worktree(fixture, goal), "rev-parse", "HEAD"), finding.Candidate);
+        Assert.Equal(fixture.Git("rev-parse", "main"), finding.Main);
+        Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
+        return (goal, finding, context);
+    }
+
+    private static SoloBaselineRepairCoordinator UnmovedPairCoordinator(SoloAttributedFailureRouteFixture fixture,
+        OrchestratorWorkspace workspace, ControlledVerifier verifier, SoloAcceptanceConsumptionContext context,
+        Func<string, CancellationToken, DotnetBuildEnvironmentLease>? acquireStableSlot = null) =>
+        new(workspace, fixture.Kernel, verifier,
+            _ => new(context.CandidateSha, context.MainSha), _ => context,
+            () => throw new InvalidOperationException("Unmoved pair control unexpectedly routed an introduced failure."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            acquireStableSlot ?? ((_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory)),
+            repairIntake: new CliSoloBaselineRepairIntake(workspace));
+
     [Fact]
     public async Task AcknowledgedRepair_WithItsOwnFailureRequiresRepairOwnerAction()
     {
