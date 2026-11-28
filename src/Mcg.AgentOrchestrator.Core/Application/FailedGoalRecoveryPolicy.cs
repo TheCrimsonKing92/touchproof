@@ -139,29 +139,49 @@ public sealed class FailedGoalRecoveryFacts : IEquatable<FailedGoalRecoveryFacts
     public string ContextVersion { get; }
     public ImmutableArray<FailedGoalRecoveryTaskFacts> Tasks { get; }
     public string TerminalEscalationReason { get; }
-    public bool ReviewContractObservationCompleted { get; private set; }
-    public FailedGoalFindingObservation? ReviewContractObservation { get; private set; }
-    public bool VerifyingFindingObservationCompleted { get; private set; }
-    public FailedGoalFindingObservation? VerifyingFindingObservation { get; private set; }
+    public bool ReviewContractObservationCompleted { get; }
+    public FailedGoalFindingObservation? ReviewContractObservation { get; }
+    public bool VerifyingFindingObservationCompleted { get; }
+    public FailedGoalFindingObservation? VerifyingFindingObservation { get; }
     public int TransientAttemptsPerCycle { get; }
     public int TransientRecoveryCycles { get; }
     public ImmutableArray<string> DocsOnlyTesterCriteria { get; }
 
-    public FailedGoalRecoveryFacts WithReviewContractObservation(FailedGoalFindingObservation? observation)
-    {
-        var copy = (FailedGoalRecoveryFacts)MemberwiseClone();
-        copy.ReviewContractObservationCompleted = true;
-        copy.ReviewContractObservation = observation;
-        return copy;
-    }
+    public FailedGoalRecoveryFacts WithReviewContractObservation(FailedGoalFindingObservation? observation) =>
+        new(
+            GoalId,
+            State,
+            AutomaticAcceptanceRetryCount,
+            MaxCriterionRetries,
+            MaxTransientAttempts,
+            ContextVersion,
+            Tasks,
+            TerminalEscalationReason,
+            reviewContractObservationCompleted: true,
+            observation,
+            VerifyingFindingObservationCompleted,
+            VerifyingFindingObservation,
+            TransientAttemptsPerCycle,
+            TransientRecoveryCycles,
+            DocsOnlyTesterCriteria);
 
-    public FailedGoalRecoveryFacts WithVerifyingFindingObservation(FailedGoalFindingObservation? observation)
-    {
-        var copy = (FailedGoalRecoveryFacts)MemberwiseClone();
-        copy.VerifyingFindingObservationCompleted = true;
-        copy.VerifyingFindingObservation = observation;
-        return copy;
-    }
+    public FailedGoalRecoveryFacts WithVerifyingFindingObservation(FailedGoalFindingObservation? observation) =>
+        new(
+            GoalId,
+            State,
+            AutomaticAcceptanceRetryCount,
+            MaxCriterionRetries,
+            MaxTransientAttempts,
+            ContextVersion,
+            Tasks,
+            TerminalEscalationReason,
+            ReviewContractObservationCompleted,
+            ReviewContractObservation,
+            verifyingFindingObservationCompleted: true,
+            observation,
+            TransientAttemptsPerCycle,
+            TransientRecoveryCycles,
+            DocsOnlyTesterCriteria);
 
     public bool Equals(FailedGoalRecoveryFacts? other) =>
         other is not null &&
