@@ -6,6 +6,20 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (Environment.GetEnvironmentVariable("NATIVE_ARGUMENT_PROBE_READY") is { } readyName)
+        {
+            try
+            {
+                using var ready = EventWaitHandle.OpenExisting(readyName);
+                return ready.Set() ? 0 : 1;
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                Console.Error.WriteLine($"{readyName}: {error}");
+                return 1;
+            }
+        }
+
         using var release = Environment.GetEnvironmentVariable("NATIVE_ARGUMENT_PROBE_RELEASE") is { } name
             ? EventWaitHandle.OpenExisting(name) : null;
         var consolePids = new uint[256];
