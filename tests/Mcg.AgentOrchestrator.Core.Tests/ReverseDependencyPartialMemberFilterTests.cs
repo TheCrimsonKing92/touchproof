@@ -113,7 +113,7 @@ public sealed class ReverseDependencyPartialMemberFilterTests
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, baseline.Outcome);
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, selection.Outcome);
         Assert.Equal(["AlphaTests", "BetaTests"], baseline.TestClassNames);
-        Assert.Equal(baseline.TestClassNames, selection.TestClassNames);
+        Assert.Equal(scenario == "non-partial" ? ["AlphaTests"] : baseline.TestClassNames, selection.TestClassNames);
     }
 
     [Fact]
@@ -171,6 +171,7 @@ public sealed class ReverseDependencyPartialMemberFilterTests
     {
         private const string TestDirectory = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
         private string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-member-filter-{Guid.NewGuid():N}");
+        private ReverseDependencyIndexCache Cache { get; } = new();
         internal List<(string Type, string TestClass)> ShippingReach { get; } = [];
 
         internal Repository()
@@ -188,7 +189,8 @@ public sealed class ReverseDependencyPartialMemberFilterTests
             ShippingReach.Clear();
             return ReverseDependencyTestImpactReader.Read(Root, changedPaths,
                 bypassCache: bypassCache, changedLineRanges: ranges, propagateShippingSourceReach: true,
-                shippingReachDiagnostics: (type, testClass) => ShippingReach.Add((type, testClass)));
+                shippingReachDiagnostics: (type, testClass) => ShippingReach.Add((type, testClass)),
+                cache: Cache);
         }
 
         internal void WriteTest(string name, string expression, string attribute = "[Xunit.Fact]", string parameters = "") =>

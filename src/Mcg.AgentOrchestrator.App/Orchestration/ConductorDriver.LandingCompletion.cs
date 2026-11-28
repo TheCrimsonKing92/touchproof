@@ -8,7 +8,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
-    private readonly SoloBaselineRepairCoordinator? _soloBaselineRepair;
+    internal readonly SoloBaselineRepairCoordinator? _soloBaselineRepair;
 
     private SoloAcceptanceConsumptionContext? ReadSoloAcceptanceContext(Goal goal) =>
         SoloAcceptanceContextReader is { } reader ? reader(goal) :
@@ -504,7 +504,7 @@ internal sealed partial class ConductorDriver
                 if (readable && attributableFailures.Count > 0)
                 {
                     budget.AppendFailures(evidence, criterion.Name, receipt.Path, receiptLineIndex,
-                        attributableFailures, ref remainingEvidenceEntries);
+                        attributableFailures.Select(failure => (failure, AcceptanceRetryEvidenceBudget.ResolveDisposition(criterion, failure.TestName))).ToArray(), ref remainingEvidenceEntries);
                     continue;
                 }
 

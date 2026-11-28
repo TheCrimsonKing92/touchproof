@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Mcg.AgentOrchestrator.Core;
 
 public static class OperatorIntentVerbs
@@ -17,6 +19,7 @@ public static class OperatorIntentVerbs
     public const string Retry = "retry";
     public const string CancelDispatch = "cancel-dispatch";
     public const string Answer = "answer";
+    public const string HumanInputDismiss = "human-input-dismiss";
     public const string VerifyManual = "verify-manual";
     public const string Adjudicate = "adjudicate";
     public const string ApprovePolicyChange = "approve-policy-change";
@@ -52,7 +55,12 @@ public sealed record EpicOutcomeRecordOperatorIntentPayload(string EpicId, EpicO
 public sealed record ExecutorSetSlotsOperatorIntentPayload(string ExecutorId, int Slots);
 public sealed record ExecutorSetEnabledOperatorIntentPayload(string ExecutorId, bool? Enabled);
 public sealed record FocusedEvidenceSetOperatorIntentPayload(string? Mode, int? SampleEvery);
-public sealed record ProviderResetOperatorIntentPayload(string BindingKey, DateTimeOffset ResetAt, string Rationale);
+public sealed record ProviderResetOperatorIntentPayload(string BindingKey, DateTimeOffset ResetAt, string Rationale)
+{
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal SubscriptionLimitEvidence.ProviderBindingKey? BindingIdentity { get; init; }
+}
 public sealed record ClaudeUsageBackfillOperatorIntentPayload(IReadOnlyList<ClaudeUsageBackfillFill> Fills);
 public sealed record ClaudeUsageBackfillFill(
     string GoalId, DateTimeOffset DispatchedAt, long InputTokens, long CachedInputTokens, long OutputTokens);
@@ -70,6 +78,8 @@ public enum OperatorAnswerTargetKind
     Clarification = 1,
     HumanInput = 2
 }
+
+public sealed record HumanInputDismissOperatorIntentPayload(string RequestId);
 
 public sealed record AnswerOperatorIntentPayload(
     OperatorAnswerTargetKind TargetKind,

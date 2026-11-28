@@ -124,6 +124,7 @@ internal static partial class FocusedEvidenceRequestResolver
 
         validated = FocusedEvidenceTraitExcludedSelection.Apply(worktreePath, engineSettings, validated, out var dropped);
         validated = FocusedEvidenceTestlessClassSelection.Apply(worktreePath, validated, dropped, out dropped);
+        validated = FocusedEvidenceNestedProjectClassSelection.Apply(worktreePath, validated, dropped, out dropped);
         // Historical rule: more than four focused targets collapsed to one whole-project check per
         // project (and 18 Infrastructure lanes). It optimized process/check count and replaced the
         // earlier hard rejection of mappings over four targets; no filter-length or runner failure
@@ -269,7 +270,7 @@ internal static partial class FocusedEvidenceRequestResolver
             .Select(invocation => NormalizePath(invocation.Project))
             .Where(project => IsExtractedInfrastructureProject(project!))
             .Where(project => classNames.All(className =>
-                ProjectContainsFocusedEvidenceClass(worktreePath, project!, className)))
+                FocusedEvidenceNestedProjectClassSelection.ProjectContainsClass(worktreePath, project!, className)))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -313,7 +314,7 @@ internal static partial class FocusedEvidenceRequestResolver
         foreach (var token in positiveTokens)
         {
             var matchingProjects = extractedProjects
-                .Where(project => ProjectContainsFocusedEvidenceClass(
+                .Where(project => FocusedEvidenceNestedProjectClassSelection.ProjectContainsClass(
                     worktreePath,
                     project!,
                     token.ContainingClass))
@@ -356,23 +357,14 @@ internal static partial class FocusedEvidenceRequestResolver
         return true;
     }
 
-    private static bool ProjectContainsFocusedEvidenceClass(
-        string worktreePath,
-        string project,
-        string className) =>
-        FindFocusedEvidenceClassFiles(worktreePath, project, className).Count > 0;
-
     internal static IReadOnlyList<string> FindFocusedEvidenceClassFiles(
         string worktreePath,
         string project,
         string className)
     {
         return EnumerateFocusedEvidenceSourceFiles(worktreePath, project)
-            .Where(path =>
-            {
-                ParseCSharpRoot(path, out var names);
-                return names.Any(name => FocusedEvidenceParsedRootCache.FocusedEvidenceTypeMatches(name, className));
-            })
+            .Where(path => FocusedEvidenceDeclarationFactStore.Current.Read(path, worktreePath).Types
+                .Any(type => FocusedEvidenceParsedRootCache.FocusedEvidenceTypeMatches(type.Name, className)))
             .ToArray();
     }
 
@@ -385,16 +377,7 @@ internal static partial class FocusedEvidenceRequestResolver
             $"focused evidence source discovery failed: {exception.GetType().Name}: {exception.Message}");
 
     internal static CompilationUnitSyntax ParseCSharpRoot(string path) =>
-        ParseCSharpRoot(path, out _);
-
-    private static CompilationUnitSyntax ParseCSharpRoot(
-        string path,
-        out System.Collections.Immutable.ImmutableArray<FocusedEvidenceParsedRootCache.DeclaredTypeName> names)
-    {
-        var file = CSharpSourceFileRootReader.ReadFile(path);
-        names = file.Names;
-        return file.Root;
-    }
+        CSharpSourceFileRootReader.Read(path);
 
     internal static bool FocusedEvidenceTypeMatches(TypeDeclarationSyntax declaration, string className) =>
         FocusedEvidenceParsedRootCache.FocusedEvidenceTypeMatches(
@@ -586,7 +569,7 @@ internal static partial class FocusedEvidenceRequestResolver
             }
 
             var methodSelector = segments[^1];
-            if (FocusedEvidenceMethodResolver.FindTestMethodNames(classFiles, className).Any(methodName =>
+            if (FocusedEvidenceMethodResolver.FindTestMethodNames(classFiles, className, worktreePath).Any(methodName =>
                     methodName.StartsWith(methodSelector, StringComparison.OrdinalIgnoreCase)))
             {
                 candidates.Add(new FocusedEvidenceFilterToken(

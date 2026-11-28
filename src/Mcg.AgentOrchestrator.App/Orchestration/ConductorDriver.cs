@@ -21,8 +21,8 @@ internal sealed partial class ConductorDriver
 {
     internal static DispatchReadinessVerdict EvaluateConductorReadiness(
         AgentOrchestratorKernel kernel, Goal goal, IReadOnlyList<AgentDefinition> agents,
-        WorkerProfileCatalog profiles, DateTimeOffset now, ModelInventory? inventory = null) =>
-        DispatchReadinessAssessment.Evaluate(goal, kernel.ProviderHoldScope, agents, profiles, now, inventory).Verdict;
+        WorkerProfileCatalog profiles, DateTimeOffset now, ModelInventory? inventory = null, string? executionDirectory = null, Func<string, GoalId, string?>? resolveWorktree = null, string? integrationBranch = null) =>
+        GoalExecutionProjection.Build(goal, agents, executionDirectory, profiles, kernel.ProviderHoldScope, now, resolveWorktree, kernel, inventory, integrationBranch).Verdict;
 
     private sealed record JournalLifecycleFacts(bool IsMerged, bool IsRecorded, bool IsCleanedUp);
 
@@ -229,8 +229,7 @@ internal sealed partial class ConductorDriver
         _executionDirectory = dir;
         _readAcceptanceEngineHealth = () => PostLandingCanaryFactory.CreateCircuit(workspace).Read();
         _integrationBranch = workspace.IntegrationBranch;
-        _resolveAcceptanceHeads = goal =>
-            (TryResolveAcceptanceBranchHead(goal), TryResolveGitHead(dir));
+        _resolveAcceptanceHeads = goal => (TryResolveAcceptanceBranchHead(goal), TryResolveGitHead(dir));
         _getAcceptanceSlotCount = _ => ConductorBatchLoop.DefaultParallelAcceptanceCapacity;
         _getWorkerAdmissionCapacity = () => ConductorBatchLoop.WorkerAdmissionCapacity;
         _parallelAcceptanceEnabled = true;
@@ -253,10 +252,11 @@ internal sealed partial class ConductorDriver
         _cohortKernel = kernel;
         ConfigureCandidateIdentity(kernel, workspace);
         _cohortWorkspace = workspace;
+        PreTesterPlanningAttempts = runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreatePreTesterTestImpactPlan(workspace);
         _soloBaselineRepair = new(workspace, kernel, acceptanceVerifier, ReadCurrentCohortAttributionRevisions,
             ReadSoloAcceptanceContext, () => SoloAcceptanceFailure, GetFacts, WriteEscalation,
-            (key, token) => CohortPartitionStableSlotLeaseSource?.Invoke(key, token) ??
-                _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(key, token), PrepareSoloRepairAttribution, repairIntake);
+            (key, token) => CohortPartitionStableSlotLeaseSource?.Invoke(key, token) ?? _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(key, token),
+            PrepareSoloRepairAttribution, repairIntake, runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreateSoloRepairCheck(workspace, _cohortCleanupHooks.BuildStorageRoot));
         _runDeveloperCompletionStructuralPreflight = path =>
             DeveloperCompletionStructuralPreflight.Evaluate(path, workspace.ProjectHomeDirectoryOrNull, workspace.IntegrationBranch);
         _cohortAcceptanceVerifier = acceptanceVerifier;
@@ -871,7 +871,7 @@ internal sealed partial class ConductorDriver
         _classifyChangeRisk = goal => _changeRiskMemo.Classify(dir, workspace.IntegrationBranch, GoalWorktrees.BranchName(goal.Id));
         _emptyOutputBackoffDelay = Thread.Sleep;
         _recoverSandboxPrep = action => action.Execute();
-        _evaluateReadiness = goal => EvaluateConductorReadiness(kernel, goal, agents, profiles, DateTimeOffset.UtcNow, Application.InventoryAssignedDispatchAgents.LoadForGoal(workspace, goal));
+        _evaluateReadiness = goal => EvaluateConductorReadiness(kernel, goal, agents, profiles, DateTimeOffset.UtcNow, Application.InventoryAssignedDispatchAgents.LoadForGoal(workspace, goal), dir, integrationBranch: workspace.IntegrationBranch);
         _getLandingFileScopes = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-changed-files", () =>
         {
             var worktreePath = GoalWorktrees.TryResolve(dir, goal.Id);
@@ -897,7 +897,7 @@ internal sealed partial class ConductorDriver
         SliceBatchParentExecutionGuard = new SliceBatchParentExecutionGuard(() => kernel.Goals);
         _isVerificationGateSatisfied = goal => kernel.BuildVerificationGate(goal.Id).IsSatisfied;
         _gateReadyCandidateProjector = GateReadyCandidateProjector.CreateForRepository(dir, workspace.IntegrationBranch);
-        _getPreReviewEvidenceContext = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () => BuildPreReviewEvidenceContext(goal, dir, workspace.IntegrationBranch, WorkerTargetHomeFactory.For(OrchestratorHome.ResolveForLaunch(workspace.ExecutionDirectory), workspace), workspace.OrchestratorDirectory));
+        _getPreReviewEvidenceContext = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () => BuildPreReviewEvidenceContext(goal, dir, workspace.IntegrationBranch, WorkerTargetHomeFactory.For(OrchestratorHome.ResolveForLaunch(workspace.ExecutionDirectory), workspace), workspace.OrchestratorDirectory, _testImpactPlanMemo));
         RecoveryCandidateRevision = goal => GoalWorktrees.TryResolve(dir, goal.Id) is { } worktree ? TryResolveGitHead(worktree) : null;
         _getFindingEvidenceEngineSettings = goal => AcceptanceGateEngineSettings.Load(
             GoalWorktrees.TryResolve(dir, goal.Id) ?? dir, workspace.ProjectHomeDirectoryOrNull);
@@ -1215,13 +1215,13 @@ internal sealed partial class ConductorDriver
 
     internal void BeginTick(AgentOrchestratorKernel? kernel, int tick)
     {
-        _isConductorTick = true;
-        _conductorTickKernel = kernel;
-        _conductorTick = tick;
+        (_isConductorTick, _conductorTickKernel, _conductorTick) = (true, kernel, tick);
         _buildServerShutdownRanThisTick = false;
         SliceBatchParentExecutionGuard?.BeginTick();
         SliceBatchAdmissionEvaluator?.BeginTick();
     }
+
+    internal IDisposable BeginTestImpactPlanTick() => TickTestImpactPlanMemo.ActivateForTick(TestImpactPlanMemoFactory(), memo => _testImpactPlanMemo = memo);
 
     internal static DispatchStartOutcome ClassifySubscriptionStartForConductor(SubscriptionStartResult result)
     {
