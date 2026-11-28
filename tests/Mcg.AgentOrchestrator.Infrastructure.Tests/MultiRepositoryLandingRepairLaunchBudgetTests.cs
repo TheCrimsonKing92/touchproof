@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 using Xunit.v3;
 using static GoalRepositoryWorktreeProvisionerFixtureSeedTests;
@@ -29,13 +30,17 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
             SharedTestSupport.RemoveTempDirectory(root);
         }
 
+        // The fixture already substitutes gate commands. Keep OS relabeling out of the
+        // replay so the same Git work is measurable in a Low-integrity test process.
+        using var labels = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(new FixtureIntegrityLabeler());
+        var seed = new MultiRepositoryLandingRepairTests.RepositorySeed();
         var output = TestContext.Current.TestOutputHelper!;
         var total = 0;
         foreach (var (name, method, arguments) in cases)
         {
             var launches = new GitLaunches();
             using (launches)
-                method.Invoke(new MultiRepositoryLandingRepairTests(), BindingFlags.DoNotWrapExceptions,
+                method.Invoke(new MultiRepositoryLandingRepairTests(seed), BindingFlags.DoNotWrapExceptions,
                     binder: null, parameters: arguments, culture: null);
 
             var count = launches.Commands.Length;
@@ -44,7 +49,9 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         }
 
         output.WriteLine($"GitLaunches {nameof(MultiRepositoryLandingRepairTests)} total = {total}; cases = {cases.Length}");
-        Assert.True(total > 0, "The landing repair replay did not observe any real git launches.");
+        // The warm, sequential replay at a94b109a0dc4cdceb787bfdd97670568c896a3ff measured 18 cases.
+        const int baselineGitLaunches = 2717;
+        Assert.InRange(total, 1, baselineGitLaunches / 2);
     }
 
     private static IEnumerable<(string Name, MethodInfo Method, object?[] Arguments)> DiscoverLandingRepairCases()
@@ -75,7 +82,8 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
             foreach (var row in rows)
             {
                 var inline = Assert.IsType<InlineDataAttribute>(row);
-                Assert.False(inline.Explicit == true || inline.Skip is not null,
+                Assert.False(row.Explicit == true || row.Skip is not null ||
+                    row.SkipUnless is not null || row.SkipWhen is not null,
                     $"The launch replay requires unconditional inline data for {method.Name}.");
                 var arguments = inline.Data;
                 var values = string.Join(", ", arguments.Select(argument => JsonSerializer.Serialize(argument)));
@@ -106,6 +114,14 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         "Run_UnsafeInputs_RefusesBeforeMutation(\"commit\", \"repository-unavailable\")",
         "Run_UnsafeInputs_RefusesBeforeMutation(\"dirty\", \"workspace-dirty\")"
     ];
+
+    private sealed class FixtureIntegrityLabeler : IWorkerIntegrityLabeler
+    {
+        public bool SetIntegrity(string path, string level, bool recursive) => Path.Exists(path);
+
+        public IntegrityLabelState Query(string path) =>
+            new(Exists: Path.Exists(path), Low: false, Inheritable: Directory.Exists(path), Medium: true);
+    }
 
     [Fact]
     public void Constructor_WarmSeed_ReducesCompleteFixtureLaunches()

@@ -110,9 +110,22 @@ internal sealed class MultiRepositoryAcceptanceGateFixture : IDisposable
         return tuple!;
     }
 
-    internal void RecordCompensatedLandingFailure()
+    internal MultiRepositoryAcceptanceReceipt RecordPassingAcceptance(RepositoryCandidateTuple tuple)
     {
-        var tuple = Tuple().Canonical;
+        var declaration = Goal.Repositories!;
+        var attemptId = Guid.NewGuid().ToString("N");
+        var outcomes = declaration.Keys.Select(key => new RepositoryAcceptanceOutcome(key, true,
+            Gate.Store.WriteEvidence(Goal.Id, attemptId, key, new { Passed = true }), null)).ToArray();
+        var bases = new MultiRepositoryIntegrationBases(Repositories.Workspace, Repositories.Registry).Capture(Goal);
+        var receipt = new MultiRepositoryAcceptanceReceipt(Goal.Id, tuple.Canonical, outcomes,
+            DateTimeOffset.UtcNow, bases);
+        Gate.Store.Write(receipt, declaration.Repositories);
+        RecordHomePassingAcceptance();
+        return receipt;
+    }
+
+    internal void RecordCompensatedLandingFailure(RepositoryCandidateTuple tuple)
+    {
         var crosswalk = Repositories.Crosswalk;
         var crosswalkBase = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
         var crosswalkCandidate = FixtureRefFileReader.Read(SecondaryWorktree, "HEAD");
@@ -130,8 +143,8 @@ internal sealed class MultiRepositoryAcceptanceGateFixture : IDisposable
         var store = new MultiRepositoryLandingRecordStore(Repositories.Workspace.OrchestratorDirectory);
         var crosswalkStep = new RepositoryLandingStep("crosswalk", crosswalk.CheckoutPath, "main",
             crosswalkBase, crosswalkCandidate, landed);
-        store.Write(new MultiRepositoryLandingAttempt(Goal.Id, tuple, [crosswalkStep, homeStep]));
-        store.Write(new MultiRepositoryLandingFailure(Goal.Id, tuple, "default", "IOException: fixture default landing failed",
+        store.Write(new MultiRepositoryLandingAttempt(Goal.Id, tuple.Canonical, [crosswalkStep, homeStep]));
+        store.Write(new MultiRepositoryLandingFailure(Goal.Id, tuple.Canonical, "default", "IOException: fixture default landing failed",
             new Dictionary<string, IReadOnlyList<string>> { ["crosswalk"] = [compensation] }, [], DateTimeOffset.UtcNow));
     }
 
@@ -142,11 +155,14 @@ internal sealed class MultiRepositoryAcceptanceGateFixture : IDisposable
                 ProjectHomeDirectory: Repositories.Workspace.ProjectHomeDirectoryOrNull));
         var failed = result.Checks?.Where(check => !check.Passed).ToArray() ?? [];
         if (result.Passed)
-            GoalOperationJournal.AcceptancePassed(Repositories.Home.CheckoutPath, Goal, "fixture:acceptance",
-                FixtureRefFileReader.Read(HomeWorktree, "HEAD"), FixtureRefFileReader.Read(Repositories.Home.CheckoutPath, "main"));
+            RecordHomePassingAcceptance();
         return AcceptanceVerificationSummary.FromVerification(result, failed, failed.Select(check => check.Name).ToArray(),
             null, null, result.TestResultPaths, null, null);
     }
+
+    private void RecordHomePassingAcceptance() =>
+        GoalOperationJournal.AcceptancePassed(Repositories.Home.CheckoutPath, Goal, "fixture:acceptance",
+            FixtureRefFileReader.Read(HomeWorktree, "HEAD"), FixtureRefFileReader.Read(Repositories.Home.CheckoutPath, "main"));
 
     private static void CommitTrackedChange(string path, string content)
     {
