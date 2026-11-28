@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-public sealed class FocusedEvidenceNamedEventSignalTests : GoalAcceptanceVerifierDotnetBuildSlotTests
+public sealed class FocusedEvidenceNamedEventSignalTests : GoalAcceptanceVerifierTestBase
 {
     private const string ProbeProject = "Mcg.AgentOrchestrator.NativeArgumentProbe";
     private const string ProbeExe = ProbeProject + ".exe";
@@ -33,14 +33,22 @@ public sealed class FocusedEvidenceNamedEventSignalTests : GoalAcceptanceVerifie
             };
             var verifier = new GoalAcceptanceVerifier(options, async (args, worktree, token) =>
             {
-                if (IsMtpExecutableCall(args, "Mcg.AgentOrchestrator.Infrastructure.Tests"))
+                if (args.Length > 1 && args[0] == "dotnet" &&
+                    Path.GetFileName(args[1]) == "Mcg.AgentOrchestrator.Infrastructure.Tests.dll")
                 {
                     Assert.NotEmpty(probe);
                     var child = await RunProbeAsync(probe, worktree, eventName, token);
                     Assert.False(child.TimedOut, "The probe did not exit after opening the ready event.");
                     Assert.True(child.ExitCode == 0, child.Stderr);
                     Assert.True(ready.WaitOne(TimeSpan.FromSeconds(10)), "The child did not signal the ready event.");
-                    WriteMtpTrx(args, 1, ["SelectionProbeTests.Executed"]);
+                    var resultsIndex = Array.IndexOf(args, "--results-directory");
+                    var trxIndex = Array.IndexOf(args, "--report-trx-filename");
+                    Assert.InRange(resultsIndex, 0, args.Length - 2);
+                    Assert.InRange(trxIndex, 0, args.Length - 2);
+                    var resultsDirectory = Directory.CreateDirectory(args[resultsIndex + 1]);
+                    SoloAttributedFailureRouteFixture.WriteTrx(
+                        Path.Combine(resultsDirectory.FullName, args[trxIndex + 1]),
+                        passed: true, "SelectionProbeTests.Executed");
                     return child;
                 }
 
