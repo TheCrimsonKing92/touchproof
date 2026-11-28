@@ -183,6 +183,6 @@ public sealed class DocsOnlyTesterNotApplicableTests
             Xunit.Assert.Equal(WorkTaskStatus.Failed, Tester.Status);
         }
 
-        public void Dispose() => Directory.Delete(_root, recursive: true);
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(_root);
     }
 }
