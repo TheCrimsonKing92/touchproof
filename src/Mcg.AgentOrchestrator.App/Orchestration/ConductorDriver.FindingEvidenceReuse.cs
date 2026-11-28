@@ -158,7 +158,7 @@ internal sealed partial class ConductorDriver
     {
         observation = FailedGoalFindingObservation.None;
         if (trigger.TargetTask is not { } developer || HasUnconsumedRetry(developer) ||
-            trigger.DeveloperOwnedFindings is not { } findings || !TesterFindingOwnerRoute.Select(findings).Any())
+            trigger.DeveloperOwnedFindings is not { } findings || !TesterFindingOwnerRoute.NeedsOwnerRoute(findings))
         {
             return false;
         }

@@ -13,8 +13,7 @@ internal static class TesterFindingOwnerRoute
         var sourceFindings = Select(openBlocking).ToArray();
         var sourceFindingIds = sourceFindings.Select(finding => finding.StableId).ToHashSet(StringComparer.Ordinal);
         var developerOwnedFindings = ReviewFindingRouting.Project(openBlocking)
-            .Where(projection => projection.TargetRole == AgentRole.Developer && projection.Finding.Category is
-                FindingCategory.Correctness or FindingCategory.TestCoverage or FindingCategory.SpecCompliance or FindingCategory.CodeQuality)
+            .Where(IsLegacyDeveloperFinding)
             .Select(projection => projection.Finding)
             .Concat(sourceFindings)
             .DistinctBy(finding => finding.StableId, StringComparer.Ordinal)
@@ -32,6 +31,14 @@ internal static class TesterFindingOwnerRoute
 
     internal static IEnumerable<ReviewFinding> Select(IReadOnlyList<ReviewFinding> openBlocking) =>
         openBlocking.Where(finding => IsSourceFile(finding.Location?.File));
+
+    internal static bool NeedsOwnerRoute(IReadOnlyList<ReviewFinding> findings) =>
+        ReviewFindingRouting.Project(Select(findings).ToArray())
+            .Any(projection => !IsLegacyDeveloperFinding(projection));
+
+    private static bool IsLegacyDeveloperFinding(ReviewFindingOwnerProjection projection) =>
+        projection.TargetRole == AgentRole.Developer && projection.Finding.Category is
+            FindingCategory.Correctness or FindingCategory.TestCoverage or FindingCategory.SpecCompliance or FindingCategory.CodeQuality;
 
     private static bool IsSourceFile(string? file)
     {

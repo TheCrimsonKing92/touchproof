@@ -35,6 +35,29 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Fact]
+    public void SourceLocatedLegacyCorrectnessFindingKeepsStructuredConvergenceBrief()
+    {
+        var scenario = new Scenario();
+        var finding = new ReviewFinding("legacy-source-correctness", ReviewFindingState.Open,
+            new("src/Mcg.AgentOrchestrator.Core/Application/ReviewFindingRouting.cs", "Resolve:39"),
+            "Preserve Developer routing precedence for writable findings.",
+            FindingSeverity.Blocking, FindingCategory.Correctness);
+        scenario.RecordTesterFindings(finding);
+        Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
+        Assert.Contains($"- stable_id: {finding.StableId}", retry.Note);
+        Assert.Contains("## OUTSTANDING_NON_TARGET_OBLIGATIONS", retry.Note);
+        Assert.Contains("## PRESERVE_ACCEPTED", retry.Note);
+        Assert.Contains("## DEFERRED_NON_BLOCKING_ADVISORIES", retry.Note);
+    }
+
+    [Fact]
     public void SourceLocatedSpecDefectAtRetryCapEscalatesNamingStableId()
     {
         var scenario = new Scenario();
