@@ -135,14 +135,26 @@ public sealed class ConductorBatchLoopTestsParallelLandingAcceptanceEscalationDe
     [Xunit.Fact]
     public void ReconcileAdmission_UnsatisfiedVerificationGate_PersistsDecision()
     {
+        using var paths = new ConductorVerbStartTests.Fixture();
         var (kernel, goal, _) = SeedInconsistentVerifiedGoalWithHealthyNeighbor();
+        Assert.True(AcceptancePrecheck.HasCompletedPassedVerificationForAllTasks(goal));
         Assert.False(kernel.BuildVerificationGate(goal.Id).IsSatisfied);
+        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+            Path.Combine(paths.Workspace.OrchestratorDirectory, "acceptance-attempts"),
+            TrunkBranchName.Default,
+            launchOwnedProcess: _ => throw new InvalidOperationException("seed terminal attempt"));
+        var terminal = coordinator.Evaluate(Candidate(goal), Policy, PassingRun);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun, terminal.Kind);
+        Assert.Equal(terminal.Attempt.AttemptId,
+            Assert.Single(coordinator.GetUnreconciledAttempts([goal.Id.Value])).AttemptId);
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             dispatchAndStart: _ => DispatchStartOutcome.Started(),
-            runAcceptanceWithSlot: (_, _) => throw new InvalidOperationException("Unexpected acceptance run."));
+            runAcceptanceWithSlot: (_, _) => throw new InvalidOperationException("Unexpected acceptance run."),
+            parallelAcceptanceAttemptCoordinator: coordinator);
 
-        var summary = new ConductorBatchLoop().Run(kernel, driver, Policy, NoStopPath(), maxIterations: 1);
+        var summary = new ConductorBatchLoop().Run(
+            kernel, driver, Policy, paths.Workspace.ConductorStopFilePath, maxIterations: 1);
 
         Assert.Equal(1, summary.Escalated);
         var tickOutcome = Assert.Single(kernel.GetGoal(goal.Id).Timeline
