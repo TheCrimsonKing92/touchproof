@@ -142,7 +142,8 @@ public sealed class DriverUsageCommandTests
         var task = new TaskSnapshot(TaskId.New().Value, "Fixture task", AgentRole.Developer,
             archive ? WorkTaskStatus.Completed : WorkTaskStatus.Assigned, null, null, null, null,
             location is "live-inline-history" or "live-table-history" ? laterDispatch : dispatch, null,
-            DispatchHistory: location == "live-table-history" ? [dispatch, laterDispatch] : null);
+            DispatchHistory: location == "live-table-history" ? [dispatch, laterDispatch] : null,
+            WorkerBuildInvocations: []);
         TaskSnapshot[] tasks = archive
             ? [task, task with { Id = TaskId.New().Value, LastDispatch = laterDispatch }]
             : [task];
