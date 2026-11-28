@@ -244,11 +244,14 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         Assert.Single(f.Goal.Timeline.Where(item => item.Kind == ProgressKind.TaskRetried));
     }
 
-    private const string ProposedCriterion = "Preserve the existing behavior.";
+    private const string ProposedCriterion = "Preserve the existing behavior for every caller.";
     private const string OriginalCriterion = "Allow the existing behavior to change.\n   Keep the supporting check.";
+    private const string ExistingOwnership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string DeclaredCriteriaObjective = "Implement the current brief.\r\n\r\n## Acceptance criteria\r\n" +
         "1. " + OriginalCriterion + "\r\n\r\n2. Retain the regression tests.\r\n3. Keep the public API stable." +
         "\r\n\r\n## Scope\r\nPreserve the rest of the brief.";
+    private static readonly string OwnedCriterionObjective = DeclaredCriteriaObjective.Replace(
+        OriginalCriterion, OriginalCriterion + " " + ExistingOwnership, StringComparison.Ordinal);
 
     [Fact]
     public void TypedAccept_AppliesProposedTextAsBriefVersionTwoAndReplansOnce()
@@ -272,6 +275,75 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
         Assert.Null(f.Kernel.GetPlannerBriefAmendmentRevisionPending(f.Goal.Id));
         Assert.Single(f.Goal.Timeline.Where(item => item.Kind == ProgressKind.TaskRetried));
+    }
+
+    [Fact]
+    public void TypedAccept_ProposedTextWithoutOwnershipSuffixKeepsExistingSuffix()
+    {
+        using var f = new Fixture(objective: OwnedCriterionObjective);
+
+        f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
+            amendmentDisposition: PlannerBriefAmendmentDisposition.Accept);
+
+        var brief = f.Goal.AuthoritativeBrief;
+        Assert.Equal(2, brief.Version);
+        var criterion = AcceptanceCriteriaParser.ParseDeclared(brief.Text)[0];
+        Assert.Equal(ProposedCriterion + " " + ExistingOwnership, criterion);
+        Assert.Equal(ExistingOwnership, AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criterion));
+    }
+
+    [Theory]
+    [InlineData("Reviewer owns; Reviewer executes.  TEST-VERIFIABLE.")]
+    [InlineData("TEST-VERIFIABLE.")]
+    public void TypedAccept_ProposedTextWithOwnOwnershipSuffixIsAppliedAsWritten(string ownership)
+    {
+        var proposed = ProposedCriterion + " " + ownership;
+        using var f = new Fixture(objective: OwnedCriterionObjective, proposedText: proposed);
+
+        f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
+            amendmentDisposition: PlannerBriefAmendmentDisposition.Accept);
+
+        var brief = f.Goal.AuthoritativeBrief;
+        Assert.Equal(2, brief.Version);
+        Assert.Equal(proposed, AcceptanceCriteriaParser.ParseDeclared(brief.Text)[0]);
+        Assert.Equal(OwnedCriterionObjective.Replace(OriginalCriterion + " " + ExistingOwnership,
+            proposed, StringComparison.Ordinal), brief.Text);
+    }
+
+    [Theory]
+    [InlineData("...")]
+    [InlineData("  .... " + ProposedCriterion)]
+    [InlineData("\u2026 " + ProposedCriterion)]
+    [InlineData("[...] " + ProposedCriterion)]
+    [InlineData("[ \u2026 ] " + ProposedCriterion)]
+    [InlineData("( ... ) " + ProposedCriterion)]
+    [InlineData("(\u2026) " + ProposedCriterion)]
+    public void TypedAccept_ElidedProposedTextIsRejectedUnanswered(string proposed)
+    {
+        using var f = new Fixture(objective: OwnedCriterionObjective, proposedText: proposed);
+        var brief = f.Goal.AuthoritativeBrief;
+
+        var error = Assert.Throws<PlannerBriefAmendmentAcceptRejectedException>(() =>
+            f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
+                amendmentDisposition: PlannerBriefAmendmentDisposition.Accept));
+
+        Assert.Contains("elided", error.Message);
+        AssertAmendmentUnanswered(f, brief);
+    }
+
+    [Fact]
+    public void TypedAccept_IncompleteProposedTextIsRejectedUnanswered()
+    {
+        const string proposed = "Keep it. Developer owns; Acceptance executes.  TEST-VERIFIABLE.";
+        using var f = new Fixture(objective: OwnedCriterionObjective, proposedText: proposed);
+        var brief = f.Goal.AuthoritativeBrief;
+
+        var error = Assert.Throws<PlannerBriefAmendmentAcceptRejectedException>(() =>
+            f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
+                amendmentDisposition: PlannerBriefAmendmentDisposition.Accept));
+
+        Assert.Contains("incomplete", error.Message);
+        AssertAmendmentUnanswered(f, brief);
     }
 
     [Fact]
@@ -482,7 +554,7 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         internal int Dispatches { get; private set; }
         internal int Escalations { get; private set; }
 
-        internal Fixture(bool blocker = false, string? objective = null)
+        internal Fixture(bool blocker = false, string? objective = null, string proposedText = ProposedCriterion)
         {
             var planner = new TaskSpec(TaskId.New(), "Plan the implementation.", AgentRole.Planner);
             plannerId = planner.Id;
@@ -497,10 +569,16 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
             var exit = Path.Combine(Root, "planner.exit.txt");
             var plan = PlannerContractPlanFixture().Replace(PlannerContractAcceptanceMappingBody,
                 "1. disposition=planned; plan=obtain a ruling before implementation", StringComparison.Ordinal);
+            var amendment = JsonSerializer.Serialize(new
+            {
+                criterion_index = 1,
+                defect = "Contradicts the regression.",
+                evidence = "seed.txt:1",
+                proposed_text = proposedText
+            });
             File.WriteAllText(stdout, plan + Environment.NewLine +
-                """
-                PLANNER_BRIEF_AMENDMENT: {"criterion_index":1,"defect":"Contradicts the regression.","evidence":"seed.txt:1","proposed_text":"Preserve the existing behavior."}
-                """ + Environment.NewLine + WorkerResultBlock("none", "source inspection", "not-run - Planner role", commit: "none",
+                $"PLANNER_BRIEF_AMENDMENT: {amendment}" + Environment.NewLine +
+                WorkerResultBlock("none", "source inspection", "not-run - Planner role", commit: "none",
                     blockers: blocker ? "exact-blocker - brief amendment requested for criterion 1" : "none"));
             File.WriteAllText(stderr, string.Empty);
             File.WriteAllText(exit, "0");
