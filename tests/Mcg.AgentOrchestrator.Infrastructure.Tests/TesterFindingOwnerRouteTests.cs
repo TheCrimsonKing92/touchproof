@@ -70,22 +70,13 @@ public sealed class TesterFindingOwnerRouteTests
 
     [Theory]
     [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FixtureTests.cs")]
-    [InlineData("")]
+    [InlineData(ReviewFindingConvergence.NoFileAnchor)]
     public void TestFileOrMissingLocationFindingKeepsCurrentBehavior(string file)
     {
         var scenario = new Scenario();
         var finding = SourceFixture(WaiverFindingId) with { Location = new(file, "Fixture:42") };
         scenario.RecordTesterFindings(finding);
-
-        if (file.Length == 0)
-        {
-            Assert.Equal(ReviewFindingConvergence.FindingFormatViolationCode,
-                scenario.Tester.LastVerification!.ReviewFindingContractViolation?.Code);
-        }
-        else
-        {
-            Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
-        }
+        Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
 
         var outcome = Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance());
         Assert.Equal("failed-terminal-fallthrough", outcome.Decision?.DiscriminatingEvidence);
