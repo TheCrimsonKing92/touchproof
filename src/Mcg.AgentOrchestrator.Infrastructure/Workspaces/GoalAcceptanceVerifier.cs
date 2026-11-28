@@ -2515,7 +2515,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             attemptName,
             stableSlotIndex,
             stableSlotLease);
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext);
+        FocusedEvidenceArtifactPreparation.PrepareForLocalMtpLaunch(check, environment, _executionContext);
         ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
 
         var telemetry = GoalAcceptanceVerifierTestTelemetry.ResolveTestTelemetry(
