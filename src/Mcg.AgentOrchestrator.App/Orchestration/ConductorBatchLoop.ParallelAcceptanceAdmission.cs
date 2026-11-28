@@ -681,16 +681,4 @@ internal sealed partial class ConductorBatchLoop
             if (suppressNewAcceptanceAdmission()) break;
         }
     }
-    private void SummarizeAcceptanceDeferrals(
-        ParallelAcceptanceBatchState state,
-        int tick,
-        List<string> changedGoalLines)
-    {
-        if (state.DeferredByAdmission > 0)
-        {
-            RecordParallelAcceptanceProgress(
-                $"ADMISSION tick={tick} result=deferred reason=parallel-acceptance-slot-cap cap={state.ConfiguredAcceptanceWidth} deferred={state.DeferredByAdmission}",
-                changedGoalLines);
-        }
-    }
 }

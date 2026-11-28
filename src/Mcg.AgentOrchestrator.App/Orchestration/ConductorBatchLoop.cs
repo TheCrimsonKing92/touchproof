@@ -2079,7 +2079,7 @@ internal sealed partial class ConductorBatchLoop
             if (holds == SlotContentionAttentionHoldLimit)
             {
                 var detail = ex is DotnetBuildSlotsBusyException busy
-                    ? FormatSlotsBusy(busy.SlotsBusy)
+                    ? ConductorDiagnosticText.FormatSlotsBusy(busy.SlotsBusy)
                     : FormatBuildLockBlocked(((BuildLockBlockedException)ex).Attribution);
                 EmitProgress($"INFRASTRUCTURE_ATTENTION tick={totalTicks} kind=build-slot-contention goal={label} holds={holds} {detail}", tickLines);
             }
@@ -2398,7 +2398,14 @@ internal sealed partial class ConductorBatchLoop
             ConductorTickStepLedger.Measure("solo-admission", () => AdmitSoloAcceptance(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds,
                 suppressNewAcceptanceAdmission));
         ConductorTickStepLedger.Measure("priority-guard", () => _priorityStarvationGuard.ObserveGateTick(state.OrderedEligible, priorityBaseOrder, priorityOccupantsBefore, GoalPriorityStarvationGuard.GateOccupants(state.LiveAttempts.Select(attempt => attempt.GoalId), driver).Concat(state.Results.Where(pair => pair.Value.SlotIndex is not null && !priorityResultsBefore.Contains(pair.Key)).Select(pair => pair.Key)).ToHashSet(StringComparer.Ordinal), tick, changedGoalIds, changedGoalLines.Add));
-        ConductorTickStepLedger.Measure("deferral-summary", () => SummarizeAcceptanceDeferrals(state, tick, changedGoalLines));
+        ConductorTickStepLedger.Measure("deferral-summary", () =>
+        {
+            if (state.DeferredByAdmission > 0)
+            {
+                RecordParallelAcceptanceProgress(AcceptanceLifecycleEventFormatter.FormatAdmissionDeferrals(
+                    tick, state.ConfiguredAcceptanceWidth, state.DeferredByAdmission), changedGoalLines);
+            }
+        });
         if (_mainFullVerification is { } mainVerification && !suppressNewAcceptanceAdmission())
             RunJanitorialPhase("main-full-verification-admission", tick, () => mainVerification.Service(
                 Math.Max(state.DeferredByAdmission, state.Results.Values.Count(entry =>
@@ -2431,15 +2438,6 @@ internal sealed partial class ConductorBatchLoop
                 policy.Name,
                 new ConductorAdvanceOutcome.Escalated(GoalLifecycleState.Verified, fallbackReason));
         }
-    }
-
-    private static string FormatSlotsBusy(DotnetBuildLeaseAcquisition.SlotsBusy slotsBusy)
-    {
-        var slots = string.Join(
-            ",",
-            slotsBusy.BusySlots.Select(slot =>
-                $"slot-{slot.SlotIndex}:pid-{slot.OwnerProcessId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}"));
-        return $"wanted-by={slotsBusy.WantedBy}; busy={slots}";
     }
 
     private static string FormatBuildLockBlocked(BuildLockAttribution attribution)

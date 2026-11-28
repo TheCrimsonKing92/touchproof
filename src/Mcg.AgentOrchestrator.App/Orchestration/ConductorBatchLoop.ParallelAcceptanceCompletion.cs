@@ -231,7 +231,7 @@ internal sealed partial class ConductorBatchLoop
                     policy.Name,
                     new ConductorAdvanceOutcome.Held(
                         GoalLifecycleState.Verified,
-                        $"Stable dotnet build slots busy; retry on next conduct tick. {FormatSlotsBusy(slotsBusy.SlotsBusy)}"));
+                        $"Stable dotnet build slots busy; retry on next conduct tick. {ConductorDiagnosticText.FormatSlotsBusy(slotsBusy.SlotsBusy)}"));
             }
 
             if (run.Exception is OperationCanceledException cancelled)
@@ -462,23 +462,5 @@ internal sealed partial class ConductorBatchLoop
     }
 
     internal static string AcceptanceAttemptOutcomeToken(ConductorParallelAcceptanceAttemptOutcome outcome) =>
-        outcome switch
-        {
-            ConductorParallelAcceptanceAttemptOutcome.Running => "running",
-            ConductorParallelAcceptanceAttemptOutcome.Passed => "passed",
-            ConductorParallelAcceptanceAttemptOutcome.Failed => "failed",
-            ConductorParallelAcceptanceAttemptOutcome.StaleCandidate => "stale-candidate",
-            ConductorParallelAcceptanceAttemptOutcome.ProcessDied => "process-died",
-            ConductorParallelAcceptanceAttemptOutcome.CorruptArtifacts => "corrupt-artifacts",
-            ConductorParallelAcceptanceAttemptOutcome.Cancelled => "cancelled",
-            ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot => "blocked-build-slot",
-            ConductorParallelAcceptanceAttemptOutcome.BlockedBuildLock => "blocked-build-lock",
-            ConductorParallelAcceptanceAttemptOutcome.InfrastructureDeferred => "infrastructure-deferred",
-            ConductorParallelAcceptanceAttemptOutcome.StructuralCoveragePermitUnavailable => "structural-coverage-permit-unavailable",
-            ConductorParallelAcceptanceAttemptOutcome.GateEngineFault => "gate-engine-fault",
-            ConductorParallelAcceptanceAttemptOutcome.LaunchFailed => "launch-failed",
-            ConductorParallelAcceptanceAttemptOutcome.Faulted => "faulted",
-            ConductorParallelAcceptanceAttemptOutcome.Reconciled => "reconciled",
-            _ => "unknown"
-        };
+        AcceptanceLifecycleEventFormatter.FormatOutcomeToken(outcome);
 }
