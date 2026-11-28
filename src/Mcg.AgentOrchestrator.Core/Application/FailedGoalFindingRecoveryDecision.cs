@@ -12,8 +12,7 @@ internal static class FailedGoalFindingRecoveryDecision
             FailedGoalFindingObservationKind.FindingEvidencePending or
             FailedGoalFindingObservationKind.FindingStagnationDecisionRecorded =>
                 (FailedGoalRecoveryAction.Hold, (RetryCause?)null, (RetryRoundKind?)null),
-            FailedGoalFindingObservationKind.ReviewContractRepairEnvelopeAvailable =>
-                (FailedGoalRecoveryAction.FindingRetry, RetryCause.CriterionEvidenceOwnerMismatch, RetryRoundKind.Mechanical),
+            FailedGoalFindingObservationKind.ReviewContractRepairEnvelopeAvailable or
             FailedGoalFindingObservationKind.FindingEvidenceDeliveryRecorded =>
                 (FailedGoalRecoveryAction.FindingRetry, RetryCause.CriterionEvidenceOwnerMismatch, RetryRoundKind.Mechanical),
             FailedGoalFindingObservationKind.FindingResultMissing =>
@@ -47,6 +46,13 @@ internal static class FailedGoalFindingRecoveryDecision
                 "A finding retry observation must carry target attempt identity and a typed retry cause.");
         }
 
+        TaskRetryCauseReceipt? retryCauseReceipt = observation.Kind switch
+        {
+            FailedGoalFindingObservationKind.ReviewContractRepairEnvelopeAvailable => new(TaskRetryCauseKind.ReviewFindingContractRepair),
+            FailedGoalFindingObservationKind.FindingEvidenceDeliveryRecorded => new(TaskRetryCauseKind.FindingEvidenceOnDemand),
+            _ => null
+        };
+
         return new FailedGoalRecoveryDecision(
             action,
             new FailedGoalRecoveryIdentity(
@@ -59,6 +65,6 @@ internal static class FailedGoalFindingRecoveryDecision
             observation.Evidence,
             cause,
             roundKind,
-            WarningMessage: observation.WarningMessage, HoldOwner: observation.HoldOwner);
+            WarningMessage: observation.WarningMessage, HoldOwner: observation.HoldOwner, RetryCauseReceipt: retryCauseReceipt);
     }
 }

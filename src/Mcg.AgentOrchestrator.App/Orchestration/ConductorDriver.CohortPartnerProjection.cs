@@ -25,9 +25,10 @@ internal sealed partial class ConductorDriver
         if (MultiRepositoryGoal.Exclusion(goal) is { } repositoryHold) return repositoryHold;
         if (HasActiveOwnerReviewHold(goal, out _, out _)) return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.OwnerReviewHold);
         if (HasActiveApparatusHold(goal, out _)) return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.ApparatusHold);
-        return AdmissionFacts.Project(goal, policy, ProjectionCache, GetFacts, _isVerificationGateSatisfied,
-            () => ProjectGateReadyCandidate(goal, policy), GateReadyProjectionHeadsReader,
+        var result = AdmissionFacts.Project(goal, policy, ProjectionCache, GetFacts, _isVerificationGateSatisfied,
+            () => ProjectUncachedGateReadyCandidate(goal, policy), GateReadyProjectionHeadsReader,
             _cohortWorkspace, ExecutionDirectory, _integrationBranch);
+        return GateReadyCandidateProjector.ApplyBaselineRepairHold(result, goal, _soloBaselineRepair);
     }
 
     // This projection judges pair compatibility only. It never makes the in-review goal gate-ready.

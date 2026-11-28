@@ -153,6 +153,171 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         Assert.False(Directory.Exists(Target));
     }
 
+    [Fact]
+    public void SizeBudget_PublishOverBudget_EvictsLeastRecentlyUsedUntilUnderBudget()
+    {
+        var clock = new CacheClock();
+        var entryBytes = SeedEntry(clock);
+        var budget = 2 * entryBytes + entryBytes / 2;
+        var unbounded = new TreeBuildOutputStore(StoreRoot, clock);
+        foreach (var digest in new[] { OtherTree, Digest('c'), Digest('d') })
+        {
+            clock.Now = clock.Now.AddMinutes(1);
+            Assert.True(unbounded.Publish(digest, Identity, Source));
+        }
+        Assert.Equal(4 * entryBytes, StoredFileBytes());
+        var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(store.Publish(Digest('e'), Identity, Source));
+
+        Assert.Equal(2 * entryBytes, StoredFileBytes());
+        Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(Tree, Identity, Target).Refusal);
+        Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(OtherTree, Identity, Target).Refusal);
+        Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(Digest('c'), Identity, Target).Refusal);
+        Assert.True(store.TryRestore(Digest('e'), Identity, Target).Hit);
+    }
+
+    [Fact]
+    public void SizeBudget_RestoredEntrySurvivesNextPublish()
+    {
+        var clock = new CacheClock();
+        var budget = 2 * SeedEntry(clock);
+        var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(store.Publish(OtherTree, Identity, Source));
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(store.TryRestore(Tree, Identity, Target).Hit);
+        clock.Now = clock.Now.AddMinutes(1);
+        var reopened = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        Assert.True(reopened.Publish(Digest('c'), Identity, Source));
+
+        Assert.Equal(budget, StoredFileBytes());
+        Assert.Equal(TreeBuildOutputRefusal.NotFound, reopened.TryRestore(OtherTree, Identity, Target).Refusal);
+        Assert.True(reopened.TryRestore(Tree, Identity, Target).Hit);
+    }
+
+    [Fact]
+    public void SizeBudget_RestoreProtectsActiveEntryAndHoldsStoreLock()
+    {
+        var clock = new CacheClock();
+        var budget = 2 * SeedEntry(clock);
+        var unbounded = new TreeBuildOutputStore(StoreRoot, clock);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(unbounded.Publish(OtherTree, Identity, Source));
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(unbounded.Publish(Digest('c'), Identity, Source));
+        Assert.True(StoredFileBytes() > budget);
+
+        var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        var peer = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        // Keep the refreshed timestamp oldest so recency alone cannot protect this entry.
+        clock.Now = clock.Now.AddMinutes(-2);
+        var callbackRan = false;
+        var restored = store.TryRestore(Tree, Identity, Target, prepareStagedTarget: _ =>
+        {
+            callbackRan = true;
+            Assert.True(Directory.Exists(TreeDirectory(Tree)));
+            Assert.False(peer.Publish(Digest('d'), Identity, Source));
+        });
+
+        Assert.True(callbackRan);
+        Assert.True(restored.Hit);
+        Assert.Equal(budget, StoredFileBytes());
+        Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(OtherTree, Identity, Target).Refusal);
+        Assert.True(store.TryRestore(Tree, Identity, Target).Hit);
+        Assert.True(peer.Publish(Digest('d'), Identity, Source));
+    }
+
+    [Fact]
+    public void SizeBudget_PublishProtectsActiveEntryWhenClockMovesBackward()
+    {
+        var clock = new CacheClock();
+        var budget = SeedEntry(clock);
+        var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        clock.Now = clock.Now.AddMinutes(-1);
+        Assert.True(store.Publish(OtherTree, Identity, Source));
+
+        Assert.Equal(budget, StoredFileBytes());
+        Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(Tree, Identity, Target).Refusal);
+        Assert.True(store.TryRestore(OtherTree, Identity, Target).Hit);
+    }
+
+    [Fact]
+    public void SizeBudget_EvictedSoleTreeEntry_ReportsNotFoundThenRepublishHits()
+    {
+        var clock = new CacheClock();
+        var budget = SeedEntry(clock);
+        var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(store.Publish(OtherTree, Identity, Source));
+
+        Assert.False(Directory.Exists(TreeDirectory(Tree)));
+        Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(Tree, Identity, Target).Refusal);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(store.Publish(Tree, Identity, Source));
+        Assert.True(store.TryRestore(Tree, Identity, Target).Hit);
+    }
+
+    [Fact]
+    public void SizeBudget_ZeroRetainsOversizedActiveEntryUntilAnotherOperation()
+    {
+        var clock = new CacheClock();
+        SeedEntry(clock);
+        var unbounded = new TreeBuildOutputStore(StoreRoot, clock);
+        Assert.True(unbounded.Publish(OtherTree, Identity, Source));
+        var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: 0);
+
+        Assert.True(store.TryRestore(Tree, Identity, Target).Hit);
+        Assert.False(Directory.Exists(TreeDirectory(OtherTree)));
+        Assert.True(store.Publish(Digest('c'), Identity, Source));
+        Assert.False(Directory.Exists(TreeDirectory(Tree)));
+        Assert.True(store.TryRestore(Digest('c'), Identity, Target).Hit);
+    }
+
+    [Fact]
+    public void GetSizeReport_ReportsExactStoredBytesAndBudget()
+    {
+        var clock = new CacheClock();
+        var unbounded = new TreeBuildOutputStore(StoreRoot, clock);
+        Assert.Throws<ArgumentOutOfRangeException>("maxBytes",
+            () => new TreeBuildOutputStore(StoreRoot, clock, maxBytes: -1));
+        Assert.Equal("stored-bytes=0 size-budget-bytes=none", unbounded.GetSizeReport());
+        Assert.False(Directory.Exists(StoreRoot));
+
+        SeedEntry(clock);
+        Assert.True(unbounded.Publish(OtherTree, Identity, Source));
+        var expectedBytes = StoredFileBytes();
+        var entry = Assert.Single(Directory.GetDirectories(TreeDirectory(Tree)));
+        var publishedAt = Directory.GetLastWriteTimeUtc(entry);
+        clock.Now = clock.Now.AddMinutes(1);
+        File.WriteAllBytes(Path.Combine(StoreRoot, ".lock"), [11, 12]);
+        WriteFile(StoreRoot, Path.Combine("_staging", "partial"), [13, 14, 15]);
+        var budgeted = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: 1);
+
+        Assert.Equal($"stored-bytes={expectedBytes} size-budget-bytes=1", budgeted.GetSizeReport());
+        Assert.Equal($"stored-bytes={expectedBytes} size-budget-bytes=none", unbounded.GetSizeReport());
+        Assert.Equal(expectedBytes, StoredFileBytes());
+        Assert.Equal(publishedAt, Directory.GetLastWriteTimeUtc(entry));
+    }
+
+    [Fact]
+    public void NoBudget_NeverEvictsBySize()
+    {
+        var clock = new CacheClock();
+        var entryBytes = SeedEntry(clock);
+        var store = new TreeBuildOutputStore(StoreRoot, clock);
+        var digests = new[] { Tree, OtherTree, Digest('c'), Digest('d') };
+        foreach (var digest in digests.Skip(1))
+        {
+            clock.Now = clock.Now.AddMinutes(1);
+            Assert.True(store.Publish(digest, Identity, Source));
+        }
+
+        Assert.Equal(digests.Length * entryBytes, StoredFileBytes());
+        foreach (var digest in digests)
+            Assert.True(store.TryRestore(digest, Identity, Target).Hit);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -254,6 +419,23 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         Assert.True(BuildReceipt.TryParse(line, out var receipt));
         return Assert.IsType<BuildReceipt>(receipt);
     }
+
+    private static string Digest(char digit) => $"wbc1:git-tree:{new string(digit, 40)}";
+
+    private string TreeDirectory(string digest) => Path.Combine(StoreRoot, TreeBuildOutputStore.HashKey(digest));
+
+    private long SeedEntry(CacheClock clock)
+    {
+        WriteOutputs(Source);
+        var store = new TreeBuildOutputStore(StoreRoot, clock);
+        Assert.True(store.Publish(Tree, Identity, Source));
+        return StoredFileBytes();
+    }
+
+    private long StoredFileBytes() => Directory.EnumerateDirectories(StoreRoot)
+        .Where(path => Path.GetFileName(path) is { Length: 64 } name && name.All(Uri.IsHexDigit))
+        .SelectMany(path => Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        .Sum(path => new FileInfo(path).Length);
 
     private static void WriteOutputs(string directory)
     {
