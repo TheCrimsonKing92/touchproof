@@ -14,6 +14,12 @@ public sealed class MessageTextControlSiteLedgerTests
         "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.FindingEvidenceRouting.cs";
     private const string FindingEvidenceLegacyReaderPath =
         "src/Mcg.AgentOrchestrator.Core/Application/FindingEvidenceRequestReceiptLegacyReader.cs";
+    private const string PreReviewEvidenceRoutingPath =
+        "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.PreReviewEvidenceRouting.cs";
+    private const string PreReviewMappingLegacyReaderPath =
+        "src/Mcg.AgentOrchestrator.Core/Application/PreReviewMappingSuppressionReceiptLegacyReader.cs";
+    private const string TaskRetryCauseLegacyReaderPath =
+        "src/Mcg.AgentOrchestrator.Core/Application/TaskRetryCauseReceiptLegacyReader.cs";
     private const string LedgerHeader = "path\tcount\tclassification\ttyped_record\trequired_fields\tretirement_priority\tnotes";
     private const string DefinitionText =
         "Count each executable C# invocation of Contains, StartsWith, EndsWith or IndexOf whose immediate receiver is named Message. Include qualified or bare member access, conditional access, multiline formatting, parentheses and null-forgiving wrappers. Count all overloads. Exclude comments, string contents, inactive preprocessor regions, aliases and transformed receivers.";
@@ -33,6 +39,10 @@ public sealed class MessageTextControlSiteLedgerTests
         Assert.Empty(ledger.Violations.Concat(CompareMessageCounts(scan, ledger.Rows)));
         Assert.Equal(0, ledger.Rows[FindingEvidenceRoutingPath].Count);
         Assert.Equal(scan[FindingEvidenceLegacyReaderPath], ledger.Rows[FindingEvidenceLegacyReaderPath].Count);
+        Assert.Equal(0, ledger.Rows[PreReviewEvidenceRoutingPath].Count);
+        Assert.False(scan.ContainsKey(PreReviewEvidenceRoutingPath));
+        Assert.Equal(scan[PreReviewMappingLegacyReaderPath], ledger.Rows[PreReviewMappingLegacyReaderPath].Count);
+        Assert.Equal(scan[TaskRetryCauseLegacyReaderPath], ledger.Rows[TaskRetryCauseLegacyReaderPath].Count);
     }
 
     [Fact]

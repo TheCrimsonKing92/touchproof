@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -24,7 +25,8 @@ internal readonly record struct TreeBuildOutputRestore(TreeBuildOutputRefusal? R
     internal bool Hit => Refusal is null;
 }
 
-internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = null, Func<string, string>? contentHash = null)
+internal sealed class TreeBuildOutputStore(
+    string root, TimeProvider? clock = null, Func<string, string>? contentHash = null, long? maxBytes = null)
 {
     private const string ManifestName = "manifest.json";
     private const string OutputsName = "outputs";
@@ -34,6 +36,9 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private readonly long? byteBudget = maxBytes is < 0
+        ? throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "The byte budget must be zero or greater.")
+        : maxBytes;
 
     private sealed record Manifest(
         int Version, string TreeDigest, TreeBuildOutputIdentity Identity, Dictionary<string, string> Files);
@@ -45,6 +50,19 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
     internal static string IdentityKey(TreeBuildOutputIdentity identity) => HashKey(JsonSerializer.Serialize(identity, Json));
     internal static bool HasTreeDigest(string digest) => BuildReceipt.Digest(digest) != "unresolved";
 
+    public string GetSizeReport()
+    {
+        long bytes = 0;
+        if (Attributes(root) is not null)
+        {
+            using var gate = LockStore();
+            bytes = ListEntries(ListTrees()).Sum(EntryBytes);
+        }
+
+        return FormattableString.Invariant(
+            $"stored-bytes={bytes} size-budget-bytes={byteBudget?.ToString(CultureInfo.InvariantCulture) ?? "none"}");
+    }
+
     internal bool Publish(string treeDigest, TreeBuildOutputIdentity identity, string artifactsPath,
         CancellationToken cancellationToken = default)
     {
@@ -55,8 +73,8 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
             RejectOverlappingRoots(artifactsPath);
             Directory.CreateDirectory(root);
             using var gate = LockStore();
-            Prune();
             var entry = EntryPath(treeDigest, identity);
+            Prune(entry, UtcNow());
             var staging = Path.Combine(root, "_staging");
             DeleteDirectory(staging);
             try
@@ -83,9 +101,10 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
                 RequireDirectory(tree);
                 // The previous snapshot remains available until the replacement is complete.
                 DeleteDirectory(entry);
-                Directory.SetLastWriteTimeUtc(staging, (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime);
+                var publishedAt = UtcNow();
+                Directory.SetLastWriteTimeUtc(staging, publishedAt);
                 Directory.Move(staging, entry);
-                Prune();
+                Prune(entry, publishedAt);
                 return true;
             }
             finally
@@ -112,41 +131,69 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
             RejectOverlappingRoots(targetArtifactsPath);
             if (Attributes(root) is null) return new(TreeBuildOutputRefusal.NotFound);
             using var gate = LockStore();
-            Prune();
+            var now = UtcNow();
             var entry = EntryPath(treeDigest, identity);
             var tree = Path.GetDirectoryName(entry)!;
-            if (Attributes(tree) is null) return new(TreeBuildOutputRefusal.NotFound);
-            RequireDirectory(tree);
-            if (Attributes(entry) is null) return new(TreeBuildOutputRefusal.IdentityDiffers);
-            RequireDirectory(entry);
-
-            var manifestPath = Path.Combine(entry, ManifestName);
-            if ((Attributes(manifestPath) & FileAttributes.ReparsePoint) is not (null or 0))
-                return new(TreeBuildOutputRefusal.VerificationFailed);
-            var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifestPath), Json);
-            if (manifest is not { Version: ManifestVersion, Files.Count: > 0, Identity.IsComplete: true } ||
-                manifest.TreeDigest != treeDigest || IdentityKey(manifest.Identity) != IdentityKey(identity))
-                return new(TreeBuildOutputRefusal.VerificationFailed);
-
-            var outputs = ListFiles(Path.Combine(entry, OutputsName));
-            if (outputs.Count != manifest.Files.Count ||
-                outputs.Keys.Any(path => IsBuildMetadata(path.Split(Path.DirectorySeparatorChar, 2)[0])))
-                return new(TreeBuildOutputRefusal.VerificationFailed);
-            // Use only paths enumerated under the snapshot root. Prove every hash before the first copy.
-            foreach (var (relative, source) in outputs)
+            TreeBuildOutputRestore? result = null;
+            if (Attributes(tree) is not null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!manifest.Files.TryGetValue(relative, out var expected) || HashFile(source) != expected)
-                    return new(TreeBuildOutputRefusal.VerificationFailed);
+                RequireDirectory(tree);
+                if (Attributes(entry) is not null)
+                {
+                    RequireDirectory(entry);
+                    // An expired snapshot is ineligible for restore before it can become active.
+                    if (now - Directory.GetLastWriteTimeUtc(entry) <= MaxAge)
+                        result = RestoreEntry(entry, treeDigest, identity, targetArtifactsPath,
+                            cancellationToken, prepareStagedTarget);
+                }
             }
 
-            StageAndInstall(outputs, manifest.Files, targetArtifactsPath, cancellationToken, prepareStagedTarget);
-            return new(null, outputs.Count);
+            if (result is { Hit: true } hit)
+            {
+                // Once installed, the target is usable even if cache maintenance fails.
+                var restoredAt = UtcNow();
+                try { Directory.SetLastWriteTimeUtc(entry, restoredAt); }
+                catch (Exception error) when (IsCacheFailure(error)) { }
+                try { Prune(entry, restoredAt); }
+                catch (Exception error) when (IsCacheFailure(error)) { }
+                return hit;
+            }
+
+            Prune(result.HasValue ? entry : null, now);
+            return result ?? new(Attributes(tree) is null
+                ? TreeBuildOutputRefusal.NotFound : TreeBuildOutputRefusal.IdentityDiffers);
         }
         catch (Exception error) when (IsCacheFailure(error))
         {
             return new(TreeBuildOutputRefusal.VerificationFailed);
         }
+    }
+
+    private TreeBuildOutputRestore RestoreEntry(string entry, string treeDigest, TreeBuildOutputIdentity identity,
+        string targetArtifactsPath, CancellationToken cancellationToken, Action<string>? prepareStagedTarget)
+    {
+        var manifestPath = Path.Combine(entry, ManifestName);
+        if ((Attributes(manifestPath) & FileAttributes.ReparsePoint) is not (null or 0))
+            return new(TreeBuildOutputRefusal.VerificationFailed);
+        var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifestPath), Json);
+        if (manifest is not { Version: ManifestVersion, Files.Count: > 0, Identity.IsComplete: true } ||
+            manifest.TreeDigest != treeDigest || IdentityKey(manifest.Identity) != IdentityKey(identity))
+            return new(TreeBuildOutputRefusal.VerificationFailed);
+
+        var outputs = ListFiles(Path.Combine(entry, OutputsName));
+        if (outputs.Count != manifest.Files.Count ||
+            outputs.Keys.Any(path => IsBuildMetadata(path.Split(Path.DirectorySeparatorChar, 2)[0])))
+            return new(TreeBuildOutputRefusal.VerificationFailed);
+        // Use only paths enumerated under the snapshot root. Prove every hash before the first copy.
+        foreach (var (relative, source) in outputs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!manifest.Files.TryGetValue(relative, out var expected) || HashFile(source) != expected)
+                return new(TreeBuildOutputRefusal.VerificationFailed);
+        }
+
+        StageAndInstall(outputs, manifest.Files, targetArtifactsPath, cancellationToken, prepareStagedTarget);
+        return new(null, outputs.Count);
     }
 
     private void StageAndInstall(Dictionary<string, string> outputs, Dictionary<string, string> hashes,
@@ -286,25 +333,65 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
     }
 
     private string EntryPath(string treeDigest, TreeBuildOutputIdentity identity) =>
-        Path.Combine(root, HashKey(treeDigest), IdentityKey(identity));
+        Path.GetFullPath(Path.Combine(root, HashKey(treeDigest), IdentityKey(identity)));
 
-    private void Prune()
+    private IEnumerable<DirectoryInfo> ListTrees() => new DirectoryInfo(root).EnumerateDirectories()
+        .Where(directory => directory.Name.Length == 64 && directory.Name.All(Uri.IsHexDigit) &&
+            (directory.Attributes & FileAttributes.ReparsePoint) == 0);
+
+    private static IEnumerable<DirectoryInfo> ListEntries(IEnumerable<DirectoryInfo> trees)
     {
-        var now = (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
-        var trees = new DirectoryInfo(root).EnumerateDirectories()
-            .Where(directory => directory.Name.Length == 64 && directory.Name.All(Uri.IsHexDigit) &&
-                (directory.Attributes & FileAttributes.ReparsePoint) == 0).ToArray();
-        var entries = new List<DirectoryInfo>();
         foreach (var tree in trees)
         {
             RequireDirectory(tree.FullName);
-            entries.AddRange(tree.EnumerateDirectories()
-                .Where(entry => (entry.Attributes & FileAttributes.ReparsePoint) == 0));
+            foreach (var entry in tree.EnumerateDirectories())
+                if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                    yield return entry;
         }
-        foreach (var (index, entry) in entries.OrderByDescending(entry => entry.LastWriteTimeUtc)
-                     .ThenBy(entry => entry.FullName, StringComparer.Ordinal).Index())
-            if (index >= EntryLimit || now - entry.LastWriteTimeUtc > MaxAge)
+    }
+
+    private static long EntryBytes(DirectoryInfo entry) => entry.EnumerateFiles("*", new EnumerationOptions
+    {
+        RecurseSubdirectories = true,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false,
+    }).Sum(file => file.Length);
+
+    private DateTime UtcNow() => (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+
+    private void Prune(string? requestedEntry, DateTime now)
+    {
+        var trees = ListTrees().ToArray();
+        var entries = ListEntries(trees).OrderByDescending(entry => entry.LastWriteTimeUtc)
+            .ThenBy(entry => entry.FullName, StringComparer.Ordinal).ToArray();
+        var protectedEntry = entries.FirstOrDefault(entry => entry.FullName.Equals(requestedEntry, PathComparison));
+        var otherSlots = EntryLimit - (protectedEntry is null ? 0 : 1);
+        var retained = new List<DirectoryInfo>();
+        foreach (var entry in entries)
+        {
+            if (entry == protectedEntry) retained.Add(entry);
+            else if (otherSlots == 0 || now - entry.LastWriteTimeUtc > MaxAge) DeleteDirectory(entry.FullName);
+            else
+            {
+                retained.Add(entry);
+                otherSlots--;
+            }
+        }
+
+        if (byteBudget is { } budget)
+        {
+            var byLastUse = retained.OrderBy(entry => entry.LastWriteTimeUtc)
+                .ThenBy(entry => entry.FullName, StringComparer.Ordinal)
+                .Select(entry => (Entry: entry, Bytes: EntryBytes(entry))).ToArray();
+            var total = byLastUse.Sum(item => item.Bytes);
+            foreach (var (entry, bytes) in byLastUse)
+            {
+                if (total <= budget) break;
+                if (entry == protectedEntry) continue;
                 DeleteDirectory(entry.FullName);
+                total -= bytes;
+            }
+        }
         foreach (var tree in trees)
             if (!tree.EnumerateFileSystemInfos().Any()) tree.Delete();
     }
