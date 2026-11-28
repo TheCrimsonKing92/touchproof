@@ -125,8 +125,11 @@ internal sealed partial class ConductorBatchLoop
                 var reason = BoundSingleLine(
                     $"inconsistent {goal.Status} state: authoritative task verification gate unsatisfied ({blockingReasons}); " +
                     "apply verify-manual or retry before acceptance");
+                var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                    new(ParallelLandingAcceptanceEscalationCause.VerificationGateAdmission, null, AdmissionPath: "reconciliation"),
+                    reason).ToRecord();
                 state.Results[goal.Id.Value] = new ParallelLandingOutcome(
-                    EscalateParallelAcceptanceSafely(driver, goal, policy, reason),
+                    EscalateParallelAcceptanceSafely(driver, goal, policy, reason, decision),
                     null);
                 RecordParallelAcceptanceProgress(
                     $"ADMISSION tick={tick} result=escalated reason=authoritative-verification-gate-unsatisfied goal={goal.Id.Value[..8]} detail={SanitizeReason(reason)}",
@@ -229,8 +232,11 @@ internal sealed partial class ConductorBatchLoop
             {
                 var reason = BoundSingleLine(
                     $"persisted parallel acceptance reconciliation fault isolated: {ex.GetType().Name}: {ex.Message}");
+                var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                    new(ParallelLandingAcceptanceEscalationCause.PersistedReconciliationFault, null, FaultType: ex.GetType().Name),
+                    reason).ToRecord();
                 state.Results[goal.Id.Value] = new ParallelLandingOutcome(
-                    EscalateParallelAcceptanceSafely(driver, goal, policy, reason),
+                    EscalateParallelAcceptanceSafely(driver, goal, policy, reason, decision),
                     null);
                 RecordParallelAcceptanceProgress(
                     $"ADMISSION tick={tick} result=escalated reason=persisted-acceptance-reconciliation-fault goal={goal.Id.Value[..8]} detail={SanitizeReason(reason)}",
@@ -661,8 +667,11 @@ internal sealed partial class ConductorBatchLoop
             {
                 var reason = BoundSingleLine(
                     $"parallel acceptance fault isolated before goal advance: {ex.GetType().Name}: {ex.Message}");
+                var escalationDecision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                    new(ParallelLandingAcceptanceEscalationCause.PreAdvanceIsolatedFault, null, FaultType: ex.GetType().Name),
+                    reason).ToRecord();
                 state.Results[goal.Id.Value] = new ParallelLandingOutcome(
-                    EscalateParallelAcceptanceSafely(driver, goal, policy, reason),
+                    EscalateParallelAcceptanceSafely(driver, goal, policy, reason, escalationDecision),
                     null);
                 RecordParallelAcceptanceProgress(
                     $"ADMISSION tick={tick} result=escalated reason=parallel-acceptance-fault goal={goal.Id.Value[..8]} detail={SanitizeReason(reason)}",

@@ -2414,11 +2414,12 @@ internal sealed partial class ConductorBatchLoop
         ConductorDriver driver,
         Goal goal,
         ConductorAutonomyPolicy policy,
-        string reason)
+        string reason,
+        PolicyDecisionRecord decision)
     {
         try
         {
-            return driver.EscalateParallelLandingAcceptance(goal, policy, reason);
+            return driver.EscalateParallelLandingAcceptance(goal, policy, reason, decision);
         }
         catch (Exception escalationException)
         {
