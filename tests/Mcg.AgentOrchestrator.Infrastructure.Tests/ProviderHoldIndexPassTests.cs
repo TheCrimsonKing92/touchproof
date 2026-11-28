@@ -215,7 +215,7 @@ public sealed class ProviderHoldIndexPassTests
         using (var source = StateDbConnectionFactory.Open(fixture.Database, StateDbConnectionProfile.ReadWrite))
         using (var command = source.CreateCommand())
         {
-            command.CommandText = "DROP TABLE provider_hold_index_stamp";
+            command.CommandText = "DROP TABLE IF EXISTS provider_hold_index_stamp";
             await command.ExecuteNonQueryAsync(token);
         }
 
