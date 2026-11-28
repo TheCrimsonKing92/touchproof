@@ -287,12 +287,15 @@ internal sealed partial class ConductorDriver
                 var originalSelection = selection.Members.ToDictionary(member => member.GoalId);
                 foreach (var goal in goals)
                 {
-                    if (ProjectGateReadyCandidate(goal, policy) is GateReadyCandidateProjectionResult.Ready live &&
-                        live.Projection.Equals(originalSelection[goal.Id])) continue;
+                    var selected = originalSelection[goal.Id];
+                    var liveResult = ProjectGateReadyCandidate(goal, policy);
+                    if (liveResult is GateReadyCandidateProjectionResult.Ready live &&
+                        live.Projection.Equals(selected)) continue;
 
                     receipt = _mergeTrainAcceptanceStore.InvalidateLanding(identity.Value,
                         MergeTrainInvalidationReason.BindingChanged, $"Post-gate Ready projection changed for goal {goal.Id.Value}.");
-                    var detail = $"post-gate binding changed for goal {goal.Id.Value}; receipt {receipt.ReceiptId} invalidated (BindingChanged); " +
+                    var detail = $"{GateReadyCandidateProjectionDifference.DescribeHold(selected, liveResult)}; " +
+                        $"receipt {receipt.ReceiptId} invalidated (BindingChanged); " +
                         "owner: conductor; next: fresh gate on the current projection at the next admission";
                     return new ConductorMergeTrainRunResult(receipt, Hold(goals, detail), allEjections, detail);
                 }
