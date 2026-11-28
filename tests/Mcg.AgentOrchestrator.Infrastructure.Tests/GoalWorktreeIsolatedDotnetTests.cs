@@ -61,8 +61,8 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
             Assert.DoesNotContain("args=build-server shutdown", log, StringComparison.Ordinal);
             Assert.Contains($"args={fixture.AssemblyPath} ", log, StringComparison.OrdinalIgnoreCase);
             // SDK commands can bypass the managed probe. The native muxer traces every launch.
-            Assert.Single(File.ReadLines(fixture.HostTracePath)
-                .Where(line => line.StartsWith("--- Invoked dotnet [", StringComparison.Ordinal)));
+            // PowerShell can also write apphost entries to the same trace.
+            Assert.Single(ReadDotnetHostInvocations(fixture.HostTracePath));
 
             var source = File.ReadAllText(Path.Combine(FindCurrentSourceRoot(), "scripts", "Invoke-IsolatedDotnet.ps1"));
             Assert.Contains(".SYNOPSIS", source, StringComparison.Ordinal);
@@ -103,7 +103,7 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
             Assert.False(
                 File.Exists(fixture.DotnetLogPath),
                 "Artifact validation must fail before starting dotnet or shutting down session-global build servers.");
-            Assert.False(File.Exists(fixture.HostTracePath), "Artifact validation must not start the native dotnet host.");
+            Assert.Empty(ReadDotnetHostInvocations(fixture.HostTracePath));
         }
         finally
         {
@@ -442,6 +442,11 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
                 $"Real-process readiness files did not arrive within {hangGuard.TotalSeconds:0} seconds: {string.Join(", ", paths)}")));
         await ready.Task;
     }
+
+    private static IEnumerable<string> ReadDotnetHostInvocations(string tracePath)
+        => File.Exists(tracePath)
+            ? File.ReadLines(tracePath).Where(line => line.StartsWith("--- Invoked dotnet [", StringComparison.Ordinal))
+            : [];
 
     private static void CopyProbeOutput(string source, string destination)
     {
