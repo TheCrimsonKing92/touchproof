@@ -9,7 +9,7 @@ public sealed class SlotFixtureCollectionGuardTests
     private static readonly Type[] ScenarioUsers =
     [
         typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneResourceUsage), typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentation),
-        typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotSkippedLaneReoffer),
+        typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentationSkippedLaneReoffer),
         typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteTypedSlotClaims), typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorClassClaim),
         typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLanePolicyConductEvent), typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteShadowPreemption),
         typeof(GateLanePlacementReceiptTests)

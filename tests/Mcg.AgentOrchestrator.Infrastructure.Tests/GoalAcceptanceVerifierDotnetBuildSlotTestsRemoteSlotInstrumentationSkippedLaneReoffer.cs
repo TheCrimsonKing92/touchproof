@@ -4,7 +4,7 @@ using Scenario = global::GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotIns
 
 // Parallel safe: private roots and overrides, with a stable-slot lease for each scenario.
 [Xunit.Collection(TestCollections.JobAccounting)]
-public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotSkippedLaneReoffer
+public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentationSkippedLaneReoffer
 {
     [Fact]
     public async Task SkippedLaneReofferedIntoFreedSlotWhenAdmittedLaneReleasesFirst()
