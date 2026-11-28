@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -45,6 +44,15 @@ internal sealed class TreeBuildOutputStore(
 
     private sealed class RestoreRollbackException(string staging, Exception cause) :
         InvalidOperationException($"Could not roll back a build output restore. Backups remain at {staging}.", cause);
+
+    internal static TreeBuildOutputStore? ForRepository(string worktree)
+    {
+        var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
+        var common = result.Output.Trim();
+        if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
+        var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
+        return new(Path.Combine(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath, "tree-output-store", repository));
+    }
 
     internal static string HashKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     internal static string IdentityKey(TreeBuildOutputIdentity identity) => HashKey(JsonSerializer.Serialize(identity, Json));
@@ -462,8 +470,9 @@ internal sealed class TreeBuildOutputReuse(
         : this(() => store, resolveIdentity) { }
 
     internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context) =>
-        new(() => ResolveProductionStore(worktree),
-            (phase, environment) => ResolveProductionIdentityAsync(phase, environment, worktree, context),
+        new(() => TreeBuildOutputStore.ForRepository(worktree),
+            (phase, environment) => TreeBuildOutputIdentityResolver.ResolveAsync(phase.BuildArguments, environment, worktree,
+                context?.Settings.DeclaredToolHomes, context?.CancellationToken ?? CancellationToken.None),
             digest => WorktreeTreeDigest.TryCompute(worktree, out var live, out _) &&
                 string.Equals(live, BuildReceipt.Digest(digest), StringComparison.Ordinal),
             (environment, staged) => PrepareProductionTarget(environment, staged, context?.ArtifactCustody),
@@ -526,89 +535,6 @@ internal sealed class TreeBuildOutputReuse(
             Store.Publish(Digest, Identity, ArtifactsPath, CancellationToken);
         }
     }
-
-    private static TreeBuildOutputStore? ResolveProductionStore(string worktree)
-    {
-        var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
-        var common = result.Output.Trim();
-        if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
-        var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
-        return new(Path.Combine(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath, "tree-output-store", repository));
-    }
-
-    private static async Task<TreeBuildOutputIdentity?> ResolveProductionIdentityAsync(DotnetTestBuildPhase phase,
-        DotnetBuildEnvironment environment, string worktree, IAcceptanceRunExecutionContext? context)
-    {
-        var arguments = AcceptanceCheckCommandBuilder.WithBuildEnvironmentArguments(phase.BuildArguments, environment);
-        if (arguments.Length < 3 || arguments[0] != "dotnet" || arguments[1] != "build" ||
-            arguments[2].StartsWith('-') || arguments[2].StartsWith('@')) return null;
-        var target = Path.GetFullPath(arguments[2], worktree);
-        if (!File.Exists(target)) return null;
-        var properties = DotnetBaseBuildCacheIdentityResolver.EvaluationArguments(phase.BuildArguments, environment.Arguments);
-        if (properties is null) return null;
-
-        // Only relocate the output-root argument. All other effective values stay in their original order.
-        var artifactSwitch = Array.IndexOf(arguments, "--artifacts-path");
-        if (artifactSwitch < 3 || artifactSwitch >= arguments.Length - 1 ||
-            arguments[artifactSwitch + 1] != environment.ArtifactsPath ||
-            Array.LastIndexOf(arguments, "--artifacts-path") != artifactSwitch) return null;
-        arguments[2] = target;
-        arguments[artifactSwitch + 1] = "<artifacts>";
-
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var cancellationToken = context?.CancellationToken ?? CancellationToken.None;
-        using var probe = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
-        try
-        {
-            string[] projects = [target];
-            if (Path.GetExtension(target) is ".sln" or ".slnx")
-            {
-                // MSBuild's -getProperty accepts projects only. Use the solution's declared project inventory.
-                var listing = await RunProbeAsync(["sln", target, "list"]).ConfigureAwait(false);
-                var lines = listing?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                if (lines is not { Length: > 2 } || !lines[1].All(character => character == '-')) return null;
-                projects = lines.Skip(2).Select(project => Path.GetFullPath(
-                    project.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(target)!)).ToArray();
-            }
-
-            (string Configuration, string Sdk)? identity = null;
-            foreach (var project in projects)
-            {
-                if (!Path.GetExtension(project).EndsWith("proj", StringComparison.OrdinalIgnoreCase) ||
-                    !File.Exists(project)) return null;
-                var evaluated = await RunProbeAsync(["msbuild", project, .. properties,
-                    "-getProperty:Configuration,NETCoreSdkVersion", "-nologo"]).ConfigureAwait(false);
-                if (evaluated is null) return null;
-                using var json = JsonDocument.Parse(evaluated);
-                var configuration = ReadProperty(json.RootElement, "Configuration");
-                var sdk = ReadProperty(json.RootElement, "NETCoreSdkVersion");
-                if (string.IsNullOrWhiteSpace(configuration) || string.IsNullOrWhiteSpace(sdk)) return null;
-                if (identity is { } value && value != (configuration, sdk)) return null;
-                identity = (configuration, sdk);
-            }
-
-            return identity is { } selected ? new TreeBuildOutputIdentity(arguments, selected.Configuration, selected.Sdk,
-                RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString()) : null;
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
-
-        async Task<string?> RunProbeAsync(string[] command)
-        {
-            var result = await WorkerProcessRunner.RunBoundedDirectAsync(
-                new("dotnet", command, worktree, TimeSpan.FromSeconds(10)), 64 * 1024, probe.Token,
-                TimeProvider.System, null, null, start => AcceptanceHermeticEnvironment.ConfigureHermeticVerificationEnvironment(
-                    start.Environment, worktree, environment.RootPath, context?.Settings.DeclaredToolHomes)).ConfigureAwait(false);
-            return result is { ExitCode: 0, TimedOut: false, CaptureLimited: false } ? result.StandardOutput : null;
-        }
-    }
-
-    private static string? ReadProperty(JsonElement root, string name) =>
-        root.ValueKind == JsonValueKind.Object && root.TryGetProperty("Properties", out var properties) &&
-        properties.ValueKind == JsonValueKind.Object && properties.TryGetProperty(name, out var value) &&
-        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static void PrepareProductionTarget(DotnetBuildEnvironment environment, string staged,
         AcceptanceAttemptArtifactCustodyContext? custody)
