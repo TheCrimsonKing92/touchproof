@@ -244,7 +244,8 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         Assert.Single(f.Goal.Timeline.Where(item => item.Kind == ProgressKind.TaskRetried));
     }
 
-    private const string ProposedCriterion = "Preserve the existing behavior for every caller.";
+    private const string UnpunctuatedProposedCriterion = "Preserve the existing behavior for every caller";
+    private const string ProposedCriterion = UnpunctuatedProposedCriterion + ".";
     private const string OriginalCriterion = "Allow the existing behavior to change.\n   Keep the supporting check.";
     private const string ExistingOwnership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string DeclaredCriteriaObjective = "Implement the current brief.\r\n\r\n## Acceptance criteria\r\n" +
@@ -277,10 +278,17 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         Assert.Single(f.Goal.Timeline.Where(item => item.Kind == ProgressKind.TaskRetried));
     }
 
-    [Fact]
-    public void TypedAccept_ProposedTextWithoutOwnershipSuffixKeepsExistingSuffix()
+    [Theory]
+    [InlineData("", ".")]
+    [InlineData(".", ".")]
+    [InlineData("!", "!")]
+    [InlineData("?", "?")]
+    [InlineData("  ", ".")]
+    public void TypedAccept_ProposedTextWithoutOwnershipSuffixKeepsExistingSuffix(
+        string proposedEnding, string expectedEnding)
     {
-        using var f = new Fixture(objective: OwnedCriterionObjective);
+        using var f = new Fixture(objective: OwnedCriterionObjective,
+            proposedText: UnpunctuatedProposedCriterion + proposedEnding);
 
         f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
             amendmentDisposition: PlannerBriefAmendmentDisposition.Accept);
@@ -288,8 +296,11 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         var brief = f.Goal.AuthoritativeBrief;
         Assert.Equal(2, brief.Version);
         var criterion = AcceptanceCriteriaParser.ParseDeclared(brief.Text)[0];
-        Assert.Equal(ProposedCriterion + " " + ExistingOwnership, criterion);
-        Assert.Equal(ExistingOwnership, AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criterion));
+        Assert.Equal(UnpunctuatedProposedCriterion + expectedEnding + " " + ExistingOwnership, criterion);
+        var ownership = AcceptanceCriterionOwnershipMarker.Classify(criterion);
+        Assert.Equal(ExistingOwnership, ownership.TrailingRegion);
+        Assert.Equal(AcceptanceCriterionOwnershipClassification.NotOperatorOwned, ownership.Classification);
+        Assert.Equal("Developer", ownership.ConflictingDeclaredOwner);
     }
 
     [Theory]

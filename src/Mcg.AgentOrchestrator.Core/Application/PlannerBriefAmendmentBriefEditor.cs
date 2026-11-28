@@ -28,9 +28,13 @@ internal static class PlannerBriefAmendmentBriefEditor
                 proposed, proposedOwnership, existing, existingOwnership) is { } reason)
             throw new PlannerBriefAmendmentAcceptRejectedException(reason);
 
-        var replacement = proposedOwnership.Length == 0 && existingOwnership.Length > 0
-            ? proposed.TrimEnd() + " " + existingOwnership
-            : proposed;
+        var replacement = proposed;
+        if (proposedOwnership.Length == 0 && existingOwnership.Length > 0)
+        {
+            var body = proposed.TrimEnd();
+            var separator = body[^1] is '.' or '!' or '?' ? " " : ". ";
+            replacement = body + separator + existingOwnership;
+        }
 
         // Parse progressively to locate the criterion and its continuation lines
         // with the same rules used to count and read declared criteria.
