@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 using FocusedEvidenceFilterToken = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceFilterToken;
@@ -44,7 +43,7 @@ internal static class FocusedEvidenceBareSelectorResolution
 
             var classes = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(worktreePath, target)
                 .Where(path => stems.Contains(Path.GetFileNameWithoutExtension(path)))
-                .SelectMany(ReadDeclaredClasses).Distinct();
+                .SelectMany(path => ReadDeclaredClasses(path, worktreePath)).Distinct();
             var names = classes.GroupBy(item => item.SimpleName, StringComparer.Ordinal)
                 .SelectMany(group => group.Count() == 1 ? new[] { group.Key } : group.Select(item => item.QualifiedName))
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -57,14 +56,12 @@ internal static class FocusedEvidenceBareSelectorResolution
         return string.Empty;
     }
 
-    private static FocusedEvidenceParsedRootCache.DeclaredTypeName[] ReadDeclaredClasses(string path)
+    internal static FocusedEvidenceParsedRootCache.DeclaredTypeName[] ReadDeclaredClasses(string path, string worktreePath)
     {
         try
         {
-            return FocusedEvidenceRequestResolver.ParseCSharpRoot(path).DescendantNodes().OfType<TypeDeclarationSyntax>()
-                .Where(type => type is ClassDeclarationSyntax ||
-                    type is RecordDeclarationSyntax record && record.ClassOrStructKeyword.RawKind != (int)SyntaxKind.StructKeyword)
-                .Select(FocusedEvidenceParsedRootCache.GetDeclaredTypeName).ToArray();
+            return FocusedEvidenceDeclarationFactStore.Current.Read(path, worktreePath).Types
+                .Where(type => type.IsClassOrNonStructRecord).Select(type => type.Name).ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -103,8 +100,8 @@ internal static class FocusedEvidenceBareSelectorResolution
                     continue;
                 }
 
-                var declarations = CSharpSyntaxTree.ParseText(source, path: path)
-                    .GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>();
+                var declarations = CSharpSourceFileRootReader.Read(path)
+                    .DescendantNodes().OfType<TypeDeclarationSyntax>();
                 foreach (var declaration in declarations)
                 {
                     var simpleName = declaration.Identifier.ValueText;
