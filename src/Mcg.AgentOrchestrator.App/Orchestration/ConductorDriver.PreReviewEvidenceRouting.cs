@@ -44,13 +44,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        var suppressedCount = 1 + goal.Timeline.Count(evt =>
-            evt.Kind == ProgressKind.PreReviewMappingEscalationSuppressed &&
-            evt.TaskId == reviewerTask.Id &&
-            evt.Message.Contains($"candidate_sha={context.CandidateSha}", StringComparison.OrdinalIgnoreCase) &&
-            evt.Message.Contains(
-                $"disposition={PreReviewEvidenceDisposition.MappingNeedsInput}",
-                StringComparison.Ordinal));
+        var suppressedCount = 1 + CountPriorPreReviewMappingSuppressions(goal, reviewerTask.Id, context.CandidateSha!);
         _recordPreReviewMappingEscalationSuppressed(
             goal.Id,
             reviewerTask.Id,
@@ -144,13 +138,18 @@ internal sealed partial class ConductorDriver
     private static IReadOnlyList<TaskSpec> TasksBefore(Goal goal, TaskSpec task)
         => goal.Tasks.TakeWhile(candidate => candidate.Id != task.Id).ToArray();
 
-    private static int GetCurrentReviewerRoundNumber(Goal goal, TaskSpec reviewerTask) =>
+    internal static int CountPriorPreReviewMappingSuppressions(Goal goal, TaskId reviewerTaskId, string candidateSha) =>
+        goal.Timeline.Count(evt =>
+            evt.Kind == ProgressKind.PreReviewMappingEscalationSuppressed &&
+            evt.TaskId == reviewerTaskId &&
+            (evt.PreReviewMappingSuppression?.Matches(goal.Id, reviewerTaskId, candidateSha, PreReviewEvidenceDisposition.MappingNeedsInput)
+                ?? PreReviewMappingSuppressionReceiptLegacyReader.MatchesDisplay(evt, candidateSha)));
+
+    internal static int GetCurrentReviewerRoundNumber(Goal goal, TaskSpec reviewerTask) =>
         1 + goal.Timeline.Count(evt =>
             evt.Kind == ProgressKind.TaskRetried &&
             evt.TaskId is not null &&
-            (evt.TaskId != reviewerTask.Id ||
-                !MechanicalReviewerRetryMessagePrefixes.Any(prefix =>
-                    evt.Message.StartsWith(prefix, StringComparison.Ordinal))));
+            !TaskRetryCauseTimeline.IsMechanicalRetryOf(evt, reviewerTask.Id));
 
     internal static IReadOnlyList<string> ExtractFailingTestIdentities(
         IEnumerable<AcceptanceCheckResult> checks) =>

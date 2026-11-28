@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -24,7 +24,8 @@ internal readonly record struct TreeBuildOutputRestore(TreeBuildOutputRefusal? R
     internal bool Hit => Refusal is null;
 }
 
-internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = null, Func<string, string>? contentHash = null)
+internal sealed class TreeBuildOutputStore(
+    string root, TimeProvider? clock = null, Func<string, string>? contentHash = null, long? maxBytes = null)
 {
     private const string ManifestName = "manifest.json";
     private const string OutputsName = "outputs";
@@ -34,6 +35,9 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private readonly long? byteBudget = maxBytes is < 0
+        ? throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "The byte budget must be zero or greater.")
+        : maxBytes;
 
     private sealed record Manifest(
         int Version, string TreeDigest, TreeBuildOutputIdentity Identity, Dictionary<string, string> Files);
@@ -41,9 +45,31 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
     private sealed class RestoreRollbackException(string staging, Exception cause) :
         InvalidOperationException($"Could not roll back a build output restore. Backups remain at {staging}.", cause);
 
+    internal static TreeBuildOutputStore? ForRepository(string worktree)
+    {
+        var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
+        var common = result.Output.Trim();
+        if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
+        var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
+        return new(Path.Combine(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath, "tree-output-store", repository));
+    }
+
     internal static string HashKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     internal static string IdentityKey(TreeBuildOutputIdentity identity) => HashKey(JsonSerializer.Serialize(identity, Json));
     internal static bool HasTreeDigest(string digest) => BuildReceipt.Digest(digest) != "unresolved";
+
+    public string GetSizeReport()
+    {
+        long bytes = 0;
+        if (Attributes(root) is not null)
+        {
+            using var gate = LockStore();
+            bytes = ListEntries(ListTrees()).Sum(EntryBytes);
+        }
+
+        return FormattableString.Invariant(
+            $"stored-bytes={bytes} size-budget-bytes={byteBudget?.ToString(CultureInfo.InvariantCulture) ?? "none"}");
+    }
 
     internal bool Publish(string treeDigest, TreeBuildOutputIdentity identity, string artifactsPath,
         CancellationToken cancellationToken = default)
@@ -55,8 +81,8 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
             RejectOverlappingRoots(artifactsPath);
             Directory.CreateDirectory(root);
             using var gate = LockStore();
-            Prune();
             var entry = EntryPath(treeDigest, identity);
+            Prune(entry, UtcNow());
             var staging = Path.Combine(root, "_staging");
             DeleteDirectory(staging);
             try
@@ -83,9 +109,10 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
                 RequireDirectory(tree);
                 // The previous snapshot remains available until the replacement is complete.
                 DeleteDirectory(entry);
-                Directory.SetLastWriteTimeUtc(staging, (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime);
+                var publishedAt = UtcNow();
+                Directory.SetLastWriteTimeUtc(staging, publishedAt);
                 Directory.Move(staging, entry);
-                Prune();
+                Prune(entry, publishedAt);
                 return true;
             }
             finally
@@ -112,41 +139,69 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
             RejectOverlappingRoots(targetArtifactsPath);
             if (Attributes(root) is null) return new(TreeBuildOutputRefusal.NotFound);
             using var gate = LockStore();
-            Prune();
+            var now = UtcNow();
             var entry = EntryPath(treeDigest, identity);
             var tree = Path.GetDirectoryName(entry)!;
-            if (Attributes(tree) is null) return new(TreeBuildOutputRefusal.NotFound);
-            RequireDirectory(tree);
-            if (Attributes(entry) is null) return new(TreeBuildOutputRefusal.IdentityDiffers);
-            RequireDirectory(entry);
-
-            var manifestPath = Path.Combine(entry, ManifestName);
-            if ((Attributes(manifestPath) & FileAttributes.ReparsePoint) is not (null or 0))
-                return new(TreeBuildOutputRefusal.VerificationFailed);
-            var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifestPath), Json);
-            if (manifest is not { Version: ManifestVersion, Files.Count: > 0, Identity.IsComplete: true } ||
-                manifest.TreeDigest != treeDigest || IdentityKey(manifest.Identity) != IdentityKey(identity))
-                return new(TreeBuildOutputRefusal.VerificationFailed);
-
-            var outputs = ListFiles(Path.Combine(entry, OutputsName));
-            if (outputs.Count != manifest.Files.Count ||
-                outputs.Keys.Any(path => IsBuildMetadata(path.Split(Path.DirectorySeparatorChar, 2)[0])))
-                return new(TreeBuildOutputRefusal.VerificationFailed);
-            // Use only paths enumerated under the snapshot root. Prove every hash before the first copy.
-            foreach (var (relative, source) in outputs)
+            TreeBuildOutputRestore? result = null;
+            if (Attributes(tree) is not null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!manifest.Files.TryGetValue(relative, out var expected) || HashFile(source) != expected)
-                    return new(TreeBuildOutputRefusal.VerificationFailed);
+                RequireDirectory(tree);
+                if (Attributes(entry) is not null)
+                {
+                    RequireDirectory(entry);
+                    // An expired snapshot is ineligible for restore before it can become active.
+                    if (now - Directory.GetLastWriteTimeUtc(entry) <= MaxAge)
+                        result = RestoreEntry(entry, treeDigest, identity, targetArtifactsPath,
+                            cancellationToken, prepareStagedTarget);
+                }
             }
 
-            StageAndInstall(outputs, manifest.Files, targetArtifactsPath, cancellationToken, prepareStagedTarget);
-            return new(null, outputs.Count);
+            if (result is { Hit: true } hit)
+            {
+                // Once installed, the target is usable even if cache maintenance fails.
+                var restoredAt = UtcNow();
+                try { Directory.SetLastWriteTimeUtc(entry, restoredAt); }
+                catch (Exception error) when (IsCacheFailure(error)) { }
+                try { Prune(entry, restoredAt); }
+                catch (Exception error) when (IsCacheFailure(error)) { }
+                return hit;
+            }
+
+            Prune(result.HasValue ? entry : null, now);
+            return result ?? new(Attributes(tree) is null
+                ? TreeBuildOutputRefusal.NotFound : TreeBuildOutputRefusal.IdentityDiffers);
         }
         catch (Exception error) when (IsCacheFailure(error))
         {
             return new(TreeBuildOutputRefusal.VerificationFailed);
         }
+    }
+
+    private TreeBuildOutputRestore RestoreEntry(string entry, string treeDigest, TreeBuildOutputIdentity identity,
+        string targetArtifactsPath, CancellationToken cancellationToken, Action<string>? prepareStagedTarget)
+    {
+        var manifestPath = Path.Combine(entry, ManifestName);
+        if ((Attributes(manifestPath) & FileAttributes.ReparsePoint) is not (null or 0))
+            return new(TreeBuildOutputRefusal.VerificationFailed);
+        var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifestPath), Json);
+        if (manifest is not { Version: ManifestVersion, Files.Count: > 0, Identity.IsComplete: true } ||
+            manifest.TreeDigest != treeDigest || IdentityKey(manifest.Identity) != IdentityKey(identity))
+            return new(TreeBuildOutputRefusal.VerificationFailed);
+
+        var outputs = ListFiles(Path.Combine(entry, OutputsName));
+        if (outputs.Count != manifest.Files.Count ||
+            outputs.Keys.Any(path => IsBuildMetadata(path.Split(Path.DirectorySeparatorChar, 2)[0])))
+            return new(TreeBuildOutputRefusal.VerificationFailed);
+        // Use only paths enumerated under the snapshot root. Prove every hash before the first copy.
+        foreach (var (relative, source) in outputs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!manifest.Files.TryGetValue(relative, out var expected) || HashFile(source) != expected)
+                return new(TreeBuildOutputRefusal.VerificationFailed);
+        }
+
+        StageAndInstall(outputs, manifest.Files, targetArtifactsPath, cancellationToken, prepareStagedTarget);
+        return new(null, outputs.Count);
     }
 
     private void StageAndInstall(Dictionary<string, string> outputs, Dictionary<string, string> hashes,
@@ -286,25 +341,65 @@ internal sealed class TreeBuildOutputStore(string root, TimeProvider? clock = nu
     }
 
     private string EntryPath(string treeDigest, TreeBuildOutputIdentity identity) =>
-        Path.Combine(root, HashKey(treeDigest), IdentityKey(identity));
+        Path.GetFullPath(Path.Combine(root, HashKey(treeDigest), IdentityKey(identity)));
 
-    private void Prune()
+    private IEnumerable<DirectoryInfo> ListTrees() => new DirectoryInfo(root).EnumerateDirectories()
+        .Where(directory => directory.Name.Length == 64 && directory.Name.All(Uri.IsHexDigit) &&
+            (directory.Attributes & FileAttributes.ReparsePoint) == 0);
+
+    private static IEnumerable<DirectoryInfo> ListEntries(IEnumerable<DirectoryInfo> trees)
     {
-        var now = (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
-        var trees = new DirectoryInfo(root).EnumerateDirectories()
-            .Where(directory => directory.Name.Length == 64 && directory.Name.All(Uri.IsHexDigit) &&
-                (directory.Attributes & FileAttributes.ReparsePoint) == 0).ToArray();
-        var entries = new List<DirectoryInfo>();
         foreach (var tree in trees)
         {
             RequireDirectory(tree.FullName);
-            entries.AddRange(tree.EnumerateDirectories()
-                .Where(entry => (entry.Attributes & FileAttributes.ReparsePoint) == 0));
+            foreach (var entry in tree.EnumerateDirectories())
+                if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                    yield return entry;
         }
-        foreach (var (index, entry) in entries.OrderByDescending(entry => entry.LastWriteTimeUtc)
-                     .ThenBy(entry => entry.FullName, StringComparer.Ordinal).Index())
-            if (index >= EntryLimit || now - entry.LastWriteTimeUtc > MaxAge)
+    }
+
+    private static long EntryBytes(DirectoryInfo entry) => entry.EnumerateFiles("*", new EnumerationOptions
+    {
+        RecurseSubdirectories = true,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false,
+    }).Sum(file => file.Length);
+
+    private DateTime UtcNow() => (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+
+    private void Prune(string? requestedEntry, DateTime now)
+    {
+        var trees = ListTrees().ToArray();
+        var entries = ListEntries(trees).OrderByDescending(entry => entry.LastWriteTimeUtc)
+            .ThenBy(entry => entry.FullName, StringComparer.Ordinal).ToArray();
+        var protectedEntry = entries.FirstOrDefault(entry => entry.FullName.Equals(requestedEntry, PathComparison));
+        var otherSlots = EntryLimit - (protectedEntry is null ? 0 : 1);
+        var retained = new List<DirectoryInfo>();
+        foreach (var entry in entries)
+        {
+            if (entry == protectedEntry) retained.Add(entry);
+            else if (otherSlots == 0 || now - entry.LastWriteTimeUtc > MaxAge) DeleteDirectory(entry.FullName);
+            else
+            {
+                retained.Add(entry);
+                otherSlots--;
+            }
+        }
+
+        if (byteBudget is { } budget)
+        {
+            var byLastUse = retained.OrderBy(entry => entry.LastWriteTimeUtc)
+                .ThenBy(entry => entry.FullName, StringComparer.Ordinal)
+                .Select(entry => (Entry: entry, Bytes: EntryBytes(entry))).ToArray();
+            var total = byLastUse.Sum(item => item.Bytes);
+            foreach (var (entry, bytes) in byLastUse)
+            {
+                if (total <= budget) break;
+                if (entry == protectedEntry) continue;
                 DeleteDirectory(entry.FullName);
+                total -= bytes;
+            }
+        }
         foreach (var tree in trees)
             if (!tree.EnumerateFileSystemInfos().Any()) tree.Delete();
     }
@@ -375,8 +470,9 @@ internal sealed class TreeBuildOutputReuse(
         : this(() => store, resolveIdentity) { }
 
     internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context) =>
-        new(() => ResolveProductionStore(worktree),
-            (phase, environment) => ResolveProductionIdentityAsync(phase, environment, worktree, context),
+        new(() => TreeBuildOutputStore.ForRepository(worktree),
+            (phase, environment) => TreeBuildOutputIdentityResolver.ResolveAsync(phase.BuildArguments, environment, worktree,
+                context?.Settings.DeclaredToolHomes, context?.CancellationToken ?? CancellationToken.None),
             digest => WorktreeTreeDigest.TryCompute(worktree, out var live, out _) &&
                 string.Equals(live, BuildReceipt.Digest(digest), StringComparison.Ordinal),
             (environment, staged) => PrepareProductionTarget(environment, staged, context?.ArtifactCustody),
@@ -439,89 +535,6 @@ internal sealed class TreeBuildOutputReuse(
             Store.Publish(Digest, Identity, ArtifactsPath, CancellationToken);
         }
     }
-
-    private static TreeBuildOutputStore? ResolveProductionStore(string worktree)
-    {
-        var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
-        var common = result.Output.Trim();
-        if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
-        var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
-        return new(Path.Combine(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath, "tree-output-store", repository));
-    }
-
-    private static async Task<TreeBuildOutputIdentity?> ResolveProductionIdentityAsync(DotnetTestBuildPhase phase,
-        DotnetBuildEnvironment environment, string worktree, IAcceptanceRunExecutionContext? context)
-    {
-        var arguments = AcceptanceCheckCommandBuilder.WithBuildEnvironmentArguments(phase.BuildArguments, environment);
-        if (arguments.Length < 3 || arguments[0] != "dotnet" || arguments[1] != "build" ||
-            arguments[2].StartsWith('-') || arguments[2].StartsWith('@')) return null;
-        var target = Path.GetFullPath(arguments[2], worktree);
-        if (!File.Exists(target)) return null;
-        var properties = DotnetBaseBuildCacheIdentityResolver.EvaluationArguments(phase.BuildArguments, environment.Arguments);
-        if (properties is null) return null;
-
-        // Only relocate the output-root argument. All other effective values stay in their original order.
-        var artifactSwitch = Array.IndexOf(arguments, "--artifacts-path");
-        if (artifactSwitch < 3 || artifactSwitch >= arguments.Length - 1 ||
-            arguments[artifactSwitch + 1] != environment.ArtifactsPath ||
-            Array.LastIndexOf(arguments, "--artifacts-path") != artifactSwitch) return null;
-        arguments[2] = target;
-        arguments[artifactSwitch + 1] = "<artifacts>";
-
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var cancellationToken = context?.CancellationToken ?? CancellationToken.None;
-        using var probe = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
-        try
-        {
-            string[] projects = [target];
-            if (Path.GetExtension(target) is ".sln" or ".slnx")
-            {
-                // MSBuild's -getProperty accepts projects only. Use the solution's declared project inventory.
-                var listing = await RunProbeAsync(["sln", target, "list"]).ConfigureAwait(false);
-                var lines = listing?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                if (lines is not { Length: > 2 } || !lines[1].All(character => character == '-')) return null;
-                projects = lines.Skip(2).Select(project => Path.GetFullPath(
-                    project.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(target)!)).ToArray();
-            }
-
-            (string Configuration, string Sdk)? identity = null;
-            foreach (var project in projects)
-            {
-                if (!Path.GetExtension(project).EndsWith("proj", StringComparison.OrdinalIgnoreCase) ||
-                    !File.Exists(project)) return null;
-                var evaluated = await RunProbeAsync(["msbuild", project, .. properties,
-                    "-getProperty:Configuration,NETCoreSdkVersion", "-nologo"]).ConfigureAwait(false);
-                if (evaluated is null) return null;
-                using var json = JsonDocument.Parse(evaluated);
-                var configuration = ReadProperty(json.RootElement, "Configuration");
-                var sdk = ReadProperty(json.RootElement, "NETCoreSdkVersion");
-                if (string.IsNullOrWhiteSpace(configuration) || string.IsNullOrWhiteSpace(sdk)) return null;
-                if (identity is { } value && value != (configuration, sdk)) return null;
-                identity = (configuration, sdk);
-            }
-
-            return identity is { } selected ? new TreeBuildOutputIdentity(arguments, selected.Configuration, selected.Sdk,
-                RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString()) : null;
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
-
-        async Task<string?> RunProbeAsync(string[] command)
-        {
-            var result = await WorkerProcessRunner.RunBoundedDirectAsync(
-                new("dotnet", command, worktree, TimeSpan.FromSeconds(10)), 64 * 1024, probe.Token,
-                TimeProvider.System, null, null, start => AcceptanceHermeticEnvironment.ConfigureHermeticVerificationEnvironment(
-                    start.Environment, worktree, environment.RootPath, context?.Settings.DeclaredToolHomes)).ConfigureAwait(false);
-            return result is { ExitCode: 0, TimedOut: false, CaptureLimited: false } ? result.StandardOutput : null;
-        }
-    }
-
-    private static string? ReadProperty(JsonElement root, string name) =>
-        root.ValueKind == JsonValueKind.Object && root.TryGetProperty("Properties", out var properties) &&
-        properties.ValueKind == JsonValueKind.Object && properties.TryGetProperty(name, out var value) &&
-        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static void PrepareProductionTarget(DotnetBuildEnvironment environment, string staged,
         AcceptanceAttemptArtifactCustodyContext? custody)

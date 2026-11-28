@@ -228,9 +228,9 @@ public sealed record FailedGoalRecoveryDecision(
     RetryCause? RetryCause = null,
     RetryRoundKind? RoundKind = null,
     TimeSpan Backoff = default,
-    string? FeedbackCommand = null,
-    string? FeedbackEvidence = null,
-    string? WarningMessage = null, Conductor.ConductorHoldOwner HoldOwner = default, FailedGoalTimedOutSelectionRerun? TimedOutRerun = null);
+    string? FeedbackCommand = null, string? FeedbackEvidence = null,
+    string? WarningMessage = null, Conductor.ConductorHoldOwner HoldOwner = default, FailedGoalTimedOutSelectionRerun? TimedOutRerun = null,
+    TaskRetryCauseReceipt? RetryCauseReceipt = null);
 
 /// <summary>
 /// Selects one Failed-lifecycle recovery action from already-observed immutable facts.
