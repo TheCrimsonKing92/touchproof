@@ -132,7 +132,7 @@ public sealed class DriverUsageCommandTests
         using var fixture = new ConductorVerbStartTests.Fixture();
         var workspace = fixture.Workspace;
         SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
-        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
         var start = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);
         const string sourceSession = "worker-session";
         var dispatch = new TaskDispatchSnapshot("developer", "claude -p", workspace.RootDirectory, start,
