@@ -280,7 +280,6 @@ internal sealed partial class ConductorDriver
                 ComputeEmptyOutputBackoff(policy, task.EmptyOutputRetryCount),
                 TesterInconclusiveRoundInputsReader.Read(goal, task), BuildTimedOutSelectionFacts(goal, task));
         });
-
         return new FailedGoalRecoveryFacts(
             goal.Id,
             state,
@@ -291,7 +290,8 @@ internal sealed partial class ConductorDriver
             taskFacts,
             BuildTerminalEscalationReason(goal, state),
             transientAttemptsPerCycle: policy.MaxEmptyOutputDispatchRetries,
-            transientRecoveryCycles: policy.MaxEmptyOutputAutoRecoverCycles);
+            transientRecoveryCycles: policy.MaxEmptyOutputAutoRecoverCycles,
+            docsOnlyTesterCriteria: TesterStageApplicability.ReadDocsOnlyTesterCriteria(goal, _executionDirectory, _integrationBranch));
     }
 
     private bool IsFailedGoalRecoveryContextCurrent(

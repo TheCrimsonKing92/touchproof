@@ -111,7 +111,8 @@ public sealed class FailedGoalRecoveryFacts : IEquatable<FailedGoalRecoveryFacts
         bool verifyingFindingObservationCompleted = false,
         FailedGoalFindingObservation? verifyingFindingObservation = null,
         int transientAttemptsPerCycle = 1,
-        int transientRecoveryCycles = 1)
+        int transientRecoveryCycles = 1,
+        IEnumerable<string>? docsOnlyTesterCriteria = null)
     {
         GoalId = goalId;
         State = state;
@@ -127,6 +128,7 @@ public sealed class FailedGoalRecoveryFacts : IEquatable<FailedGoalRecoveryFacts
         VerifyingFindingObservation = verifyingFindingObservation;
         TransientAttemptsPerCycle = Math.Max(1, transientAttemptsPerCycle);
         TransientRecoveryCycles = Math.Max(1, transientRecoveryCycles);
+        DocsOnlyTesterCriteria = docsOnlyTesterCriteria?.ToImmutableArray() ?? [];
     }
 
     public GoalId GoalId { get; }
@@ -137,46 +139,29 @@ public sealed class FailedGoalRecoveryFacts : IEquatable<FailedGoalRecoveryFacts
     public string ContextVersion { get; }
     public ImmutableArray<FailedGoalRecoveryTaskFacts> Tasks { get; }
     public string TerminalEscalationReason { get; }
-    public bool ReviewContractObservationCompleted { get; }
-    public FailedGoalFindingObservation? ReviewContractObservation { get; }
-    public bool VerifyingFindingObservationCompleted { get; }
-    public FailedGoalFindingObservation? VerifyingFindingObservation { get; }
+    public bool ReviewContractObservationCompleted { get; private set; }
+    public FailedGoalFindingObservation? ReviewContractObservation { get; private set; }
+    public bool VerifyingFindingObservationCompleted { get; private set; }
+    public FailedGoalFindingObservation? VerifyingFindingObservation { get; private set; }
     public int TransientAttemptsPerCycle { get; }
     public int TransientRecoveryCycles { get; }
+    public ImmutableArray<string> DocsOnlyTesterCriteria { get; }
 
-    public FailedGoalRecoveryFacts WithReviewContractObservation(FailedGoalFindingObservation? observation) =>
-        new(
-            GoalId,
-            State,
-            AutomaticAcceptanceRetryCount,
-            MaxCriterionRetries,
-            MaxTransientAttempts,
-            ContextVersion,
-            Tasks,
-            TerminalEscalationReason,
-            reviewContractObservationCompleted: true,
-            observation,
-            VerifyingFindingObservationCompleted,
-            VerifyingFindingObservation,
-            TransientAttemptsPerCycle,
-            TransientRecoveryCycles);
+    public FailedGoalRecoveryFacts WithReviewContractObservation(FailedGoalFindingObservation? observation)
+    {
+        var copy = (FailedGoalRecoveryFacts)MemberwiseClone();
+        copy.ReviewContractObservationCompleted = true;
+        copy.ReviewContractObservation = observation;
+        return copy;
+    }
 
-    public FailedGoalRecoveryFacts WithVerifyingFindingObservation(FailedGoalFindingObservation? observation) =>
-        new(
-            GoalId,
-            State,
-            AutomaticAcceptanceRetryCount,
-            MaxCriterionRetries,
-            MaxTransientAttempts,
-            ContextVersion,
-            Tasks,
-            TerminalEscalationReason,
-            ReviewContractObservationCompleted,
-            ReviewContractObservation,
-            verifyingFindingObservationCompleted: true,
-            observation,
-            TransientAttemptsPerCycle,
-            TransientRecoveryCycles);
+    public FailedGoalRecoveryFacts WithVerifyingFindingObservation(FailedGoalFindingObservation? observation)
+    {
+        var copy = (FailedGoalRecoveryFacts)MemberwiseClone();
+        copy.VerifyingFindingObservationCompleted = true;
+        copy.VerifyingFindingObservation = observation;
+        return copy;
+    }
 
     public bool Equals(FailedGoalRecoveryFacts? other) =>
         other is not null &&
@@ -193,7 +178,8 @@ public sealed class FailedGoalRecoveryFacts : IEquatable<FailedGoalRecoveryFacts
         TransientRecoveryCycles == other.TransientRecoveryCycles &&
         Equals(ReviewContractObservation, other.ReviewContractObservation) &&
         Equals(VerifyingFindingObservation, other.VerifyingFindingObservation) &&
-        Tasks.SequenceEqual(other.Tasks);
+        Tasks.SequenceEqual(other.Tasks) &&
+        DocsOnlyTesterCriteria.SequenceEqual(other.DocsOnlyTesterCriteria);
 
     public override bool Equals(object? obj) => Equals(obj as FailedGoalRecoveryFacts);
 
@@ -215,6 +201,8 @@ public sealed class FailedGoalRecoveryFacts : IEquatable<FailedGoalRecoveryFacts
         hash.Add(VerifyingFindingObservation);
         foreach (var task in Tasks)
             hash.Add(task);
+        foreach (var criterion in DocsOnlyTesterCriteria)
+            hash.Add(criterion, StringComparer.Ordinal);
         return hash.ToHashCode();
     }
 }
@@ -408,6 +396,9 @@ public static class FailedGoalRecoveryPolicy
             task.OutcomeKind == DispatchOutcomeKind.VerificationInconclusive);
         if (inconclusiveTester is not null)
         {
+            var criteriaDetail = facts.DocsOnlyTesterCriteria.IsEmpty
+                ? ""
+                : $" Tester criteria for this documentation-only candidate: {string.Join(" | ", facts.DocsOnlyTesterCriteria)}";
             if (inconclusiveTester.EmptyOutputRetryCount > facts.MaxTransientAttempts)
             {
                 return Decide(
@@ -418,13 +409,13 @@ public static class FailedGoalRecoveryPolicy
                     "verification-inconclusive-budget-exhausted",
                     $"Tester task {Short(inconclusiveTester.TaskId)} exhausted verification-inconclusive recovery " +
                     $"({inconclusiveTester.EmptyOutputRetryCount}/{facts.MaxTransientAttempts}); operator action required. " +
-                    $"Latest current-round receipt: {inconclusiveTester.EvidenceSummary}");
+                    $"Latest current-round receipt: {inconclusiveTester.EvidenceSummary}{criteriaDetail}");
             }
 
             if (inconclusiveTester.InconclusiveRounds is { InputsUnchanged: true } rounds)
                 return FailedGoalTimedOutSelectionRerunRule.TryDecide(facts, inconclusiveTester, rounds) ?? Decide(facts, inconclusiveTester, FailedGoalRecoveryAction.Escalate, 3,
                     "verification-inconclusive-unchanged-inputs",
-                    $"Tester task {Short(inconclusiveTester.TaskId)} stayed verification-inconclusive on unchanged inputs; operator action required. {rounds.DescribeUnchanged(inconclusiveTester.EvidenceSummary)}");
+                    $"Tester task {Short(inconclusiveTester.TaskId)} stayed verification-inconclusive on unchanged inputs; operator action required. {rounds.DescribeUnchanged(inconclusiveTester.EvidenceSummary)}{criteriaDetail}");
 
             return Decide(
                 facts,
