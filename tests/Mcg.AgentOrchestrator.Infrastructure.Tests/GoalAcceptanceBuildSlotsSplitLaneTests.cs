@@ -29,8 +29,9 @@ public sealed class GoalAcceptanceBuildSlotsSplitLaneTests
             "MachineShardBudget", "LaneEarlyStopReceipt", "RemoteExecutorSlots", "TrustedBaselineDiscovery",
             "RemoteLaneOccupancy", "RemoteLaneTiming", "HeartbeatRunIdentity", "CohortRemoteLane",
             "LaneTestFailureRerun", "GitHeavyLaneKeys", "AdvisoryChecks", "SshRemoteLaneNoTrx", "SshRemoteLane",
-            "TrustedBaselineCompletion", "RemoteSlotInstrumentation", "DeletedTestFileDiff", "RemoteLaneBudget",
-            "RemoteLanePolicyConductEvent", "ShardPermitLaneClass", "HeartbeatRunClass", "CohortRerunCache",
+            "TrustedBaselineCompletion", "RemoteSlotInstrumentation", "RemoteSlotSkippedLaneReoffer",
+            "DeletedTestFileDiff", "RemoteLaneBudget", "RemoteLanePolicyConductEvent", "ShardPermitLaneClass",
+            "HeartbeatRunClass", "CohortRerunCache",
             "AttributionLaneScope", "SshRemoteLaneFetchFailure", "AttributedSlotUser"]
     ];
 
