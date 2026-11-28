@@ -87,7 +87,7 @@ public sealed class DocsOnlyTesterNotApplicableTests
     private sealed class Scenario : IDisposable
     {
         private readonly string _root = ConductorDriverTests.CreateTempDirectory();
-        private DateTimeOffset _roundTime = new(2026, 10, 5, 0, 0, 0, TimeSpan.Zero);
+        private readonly RoundClock _clock = new();
         private const string TesterCommand = "fixture-verify";
 
         internal AgentOrchestratorKernel Kernel { get; }
@@ -101,7 +101,8 @@ public sealed class DocsOnlyTesterNotApplicableTests
 
         internal Scenario(IReadOnlyList<string> criteria, IReadOnlyList<string> paths)
         {
-            (Kernel, Goal) = SoftwareGoal("Route the Tester from the candidate diff");
+            Kernel = new(_clock);
+            Goal = GoalLifecycleCommands.CreateAndActivateGoal(Kernel, DefaultAgents(), "Route the Tester from the candidate diff");
             Kernel.SetGoalRefinedSpec(Goal.Id, new RefinedSpec(Goal.Objective, criteria, VerificationClass.TestVerifiable, [], []));
             Tester = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
             foreach (var task in Goal.Tasks.TakeWhile(task => task.Id != Tester.Id))
@@ -136,8 +137,7 @@ public sealed class DocsOnlyTesterNotApplicableTests
                 {
                     var task = goal.Tasks.First(task => task.Status == WorkTaskStatus.Assigned);
                     Dispatches.Add(task.RequiredRole);
-                    _roundTime = _roundTime.AddMinutes(1);
-                    Kernel.RecordTaskDispatch(goal.Id, task.Id, new("fixture", TesterCommand, WorktreePath, _roundTime));
+                    Kernel.RecordTaskDispatch(goal.Id, task.Id, new("fixture", TesterCommand, WorktreePath, _clock.Next()));
                     return DispatchStartOutcome.Started();
                 },
                 writeEscalation: (_, _, reason) => Escalations.Add(reason));
@@ -178,11 +178,18 @@ public sealed class DocsOnlyTesterNotApplicableTests
             const string output = "WORKER_RESULT:\nfiles: none\ntests: inconclusive - Fixture receipts\nblockers: none\nEND_WORKER_RESULT";
             var started = Tester.LastDispatch!.DispatchedAt;
             Kernel.RecordDispatchExecutionResult(Goal.Id, Tester.Id,
-                new(TesterCommand, WorktreePath, 0, output, "", started.AddSeconds(1),
+                new(TesterCommand, WorktreePath, 0, output, "", _clock.Next(),
                     WorkerResultPresent: true, DispatchStartedAt: started));
             Xunit.Assert.Equal(WorkTaskStatus.Failed, Tester.Status);
         }
 
         public void Dispose() => SharedTestSupport.RemoveTempDirectory(_root);
+    }
+
+    private sealed class RoundClock : IClock
+    {
+        public DateTimeOffset UtcNow { get; private set; } = new(2026, 10, 5, 0, 0, 0, TimeSpan.Zero);
+
+        public DateTimeOffset Next() => UtcNow = UtcNow.AddSeconds(1);
     }
 }
