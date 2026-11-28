@@ -5,6 +5,13 @@ using Microsoft.Data.Sqlite;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed record MergeTrainCoverage(GoalId GoalId, string TrainId, string ReceiptId, bool Landed);
+public sealed record MergeTrainReceiptInvalidation(
+    string TrainId,
+    string ReceiptId,
+    MergeTrainInvalidationReason Reason,
+    string Detail,
+    DateTimeOffset InvalidatedAt);
+
 public sealed record MergeTrainLandingRecovery(
     MergeTrainReceipt Receipt,
     string CommitRevision,
@@ -179,10 +186,13 @@ public sealed class MergeTrainAcceptanceStore
     public MergeTrainReceipt SaveGateReceipt(MergeTrainReceipt receipt)
     {
         ArgumentNullException.ThrowIfNull(receipt);
-        var existing = TryReadReceipt(receipt.Identity.Value);
-        if (existing is not null)
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var existing = ReadReceipt(connection, receipt.Identity.Value, transaction);
+        if (existing is { Invalidation: null })
         {
-            return existing;
+            transaction.Commit();
+            return FromDto(existing);
         }
         if ((receipt.Outcome == MergeTrainGateOutcome.Passed || receipt.ValidForLanding) &&
             (receipt.GateExitCode != 0 || !AcceptanceCohortGateEvidence.HasCoherentTrxEvidence(receipt.GateTestResultPaths)))
@@ -191,14 +201,13 @@ public sealed class MergeTrainAcceptanceStore
                 "A passing merge train receipt requires exit code zero and coherent TRX evidence.",
                 nameof(receipt));
         }
-        receipt = CaptureEvidence(receipt);
-        using var connection = Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
+        receipt = CaptureEvidence(receipt, overwrite: existing?.Invalidation is not null);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            INSERT OR IGNORE INTO merge_train_receipts(train_id, receipt_id, payload_json)
-            VALUES($train, $receipt, $payload);
+            INSERT INTO merge_train_receipts(train_id, receipt_id, payload_json)
+            VALUES($train, $receipt, $payload)
+            ON CONFLICT(train_id) DO UPDATE SET receipt_id=excluded.receipt_id, payload_json=excluded.payload_json;
             """;
         command.Parameters.AddWithValue("$train", receipt.Identity.Value);
         command.Parameters.AddWithValue("$receipt", receipt.ReceiptId);
@@ -206,19 +215,63 @@ public sealed class MergeTrainAcceptanceStore
         command.ExecuteNonQuery();
         WriteReceiptMembers(connection, transaction, receipt.Identity.Value, receipt.Identity.Members);
         transaction.Commit();
-        return TryReadReceipt(receipt.Identity.Value) ??
-            throw new InvalidOperationException("Merge train receipt write did not become readable.");
+        return receipt;
+    }
+
+    public MergeTrainReceipt InvalidateLanding(string trainId, MergeTrainInvalidationReason reason, string detail)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(trainId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(detail);
+        if (!Enum.IsDefined(reason)) throw new ArgumentOutOfRangeException(nameof(reason));
+
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var dto = ReadReceipt(connection, trainId, transaction) ??
+            throw new InvalidOperationException("Merge train receipt was missing during invalidation.");
+        if (dto.Invalidation is null)
+        {
+            dto = dto with
+            {
+                Invalidation = new(reason.ToString(), detail.Length <= 1024 ? detail : detail[..1024], DateTimeOffset.UtcNow)
+            };
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "UPDATE merge_train_receipts SET payload_json=$payload WHERE train_id=$train;";
+            command.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(dto, JsonOptions));
+            command.Parameters.AddWithValue("$train", trainId);
+            command.ExecuteNonQuery();
+        }
+        transaction.Commit();
+        return FromDto(dto);
     }
 
     public MergeTrainReceipt? TryReadReceipt(string trainId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(trainId);
         using var connection = Open();
+        var dto = ReadReceipt(connection, trainId);
+        return dto is { Invalidation: null } ? FromDto(dto) : null;
+    }
+
+    public MergeTrainReceiptInvalidation? TryReadInvalidation(string trainId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(trainId);
+        using var connection = Open();
+        var dto = ReadReceipt(connection, trainId);
+        return dto?.Invalidation is { } record
+            ? new(trainId, dto.ReceiptId, Enum.Parse<MergeTrainInvalidationReason>(record.Reason),
+                record.Detail, record.InvalidatedAt)
+            : null;
+    }
+
+    private static ReceiptDto? ReadReceipt(SqliteConnection connection, string trainId, SqliteTransaction? transaction = null)
+    {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT payload_json FROM merge_train_receipts WHERE train_id=$train;";
         command.Parameters.AddWithValue("$train", trainId);
         var payload = command.ExecuteScalar() as string;
-        return payload is null ? null : FromDto(JsonSerializer.Deserialize<ReceiptDto>(payload, JsonOptions)!);
+        return payload is null ? null : JsonSerializer.Deserialize<ReceiptDto>(payload, JsonOptions);
     }
 
     public IReadOnlyList<MergeTrainReceipt> ReadReceiptsSince(DateTimeOffset since)
@@ -286,7 +339,9 @@ public sealed class MergeTrainAcceptanceStore
         var receipts = new List<MergeTrainReceipt>();
         while (reader.Read())
         {
-            var receipt = FromDto(JsonSerializer.Deserialize<ReceiptDto>(reader.GetString(0), JsonOptions)!);
+            var dto = JsonSerializer.Deserialize<ReceiptDto>(reader.GetString(0), JsonOptions)!;
+            if (dto.Invalidation is not null) continue;
+            var receipt = FromDto(dto);
             if (receipt.HasAuthoritativeLandingEvidence)
             {
                 receipts.Add(receipt);
@@ -596,7 +651,7 @@ public sealed class MergeTrainAcceptanceStore
         return connection;
     }
 
-    private MergeTrainReceipt CaptureEvidence(MergeTrainReceipt receipt)
+    private MergeTrainReceipt CaptureEvidence(MergeTrainReceipt receipt, bool overwrite)
     {
         var evidenceDirectory = Path.Combine(
             Path.GetDirectoryName(_databasePath)!,
@@ -608,7 +663,7 @@ public sealed class MergeTrainAcceptanceStore
         foreach (var source in receipt.GateTestResultPaths.Order(StringComparer.OrdinalIgnoreCase))
         {
             var target = Path.Combine(evidenceDirectory, $"{trxPaths.Count:D2}-{Path.GetFileName(source)}");
-            File.Copy(source, target, overwrite: false);
+            File.Copy(source, target, overwrite);
             trxPaths.Add(Path.GetFullPath(target));
             artifacts.Add(Artifact("trx", target));
         }
@@ -687,5 +742,8 @@ public sealed class MergeTrainAcceptanceStore
         MergeTrainRecheckProvenance? Recheck = null,
         string? GateAttemptId = null,
         IReadOnlyList<MergeTrainFailedCheckEvidence>? FailedCheckEvidence = null,
-        string? GateLanePlanPath = null);
+        string? GateLanePlanPath = null,
+        InvalidationDto? Invalidation = null);
+
+    private sealed record InvalidationDto(string Reason, string Detail, DateTimeOffset InvalidatedAt);
 }

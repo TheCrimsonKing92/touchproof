@@ -157,7 +157,7 @@ internal sealed partial class ConductorDriver
             {
                 var recovered = RecoverGroupedGateAttempt("train", composed,
                     selection.Members[0].MainRevision, workspace.TreeRevision,
-                    trainKey, receipt is not null);
+                    trainKey, receipt is not null || _mergeTrainAcceptanceStore.TryReadInvalidation(identity.Value) is not null);
                 if (recovered.Running is not null)
                 {
                     var inFlight = InFlight(recovered.Running);
@@ -285,17 +285,16 @@ internal sealed partial class ConductorDriver
                 }
                 var goals = members.Select(member => goalsById[member.GoalId]).ToArray();
                 var originalSelection = selection.Members.ToDictionary(member => member.GoalId);
-                for (var index = 0; index < goals.Length; index++)
+                foreach (var goal in goals)
                 {
-                    if (ProjectGateReadyCandidate(goals[index], policy) is not GateReadyCandidateProjectionResult.Ready live ||
-                        !live.Projection.Equals(originalSelection[members[index].GoalId]))
-                    {
-                        return new ConductorMergeTrainRunResult(
-                            receipt,
-                            Hold(goals, "post-gate binding changed; train held for fresh Ready projection"),
-                            allEjections,
-                            "post-gate binding changed; train held for fresh Ready projection");
-                    }
+                    if (ProjectGateReadyCandidate(goal, policy) is GateReadyCandidateProjectionResult.Ready live &&
+                        live.Projection.Equals(originalSelection[goal.Id])) continue;
+
+                    receipt = _mergeTrainAcceptanceStore.InvalidateLanding(identity.Value,
+                        MergeTrainInvalidationReason.BindingChanged, $"Post-gate Ready projection changed for goal {goal.Id.Value}.");
+                    var detail = $"post-gate binding changed for goal {goal.Id.Value}; receipt {receipt.ReceiptId} invalidated (BindingChanged); " +
+                        "owner: conductor; next: fresh gate on the current projection at the next admission";
+                    return new ConductorMergeTrainRunResult(receipt, Hold(goals, detail), allEjections, detail);
                 }
                 try
                 {
