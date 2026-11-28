@@ -60,6 +60,9 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
             Assert.DoesNotContain("args=build ", log, StringComparison.Ordinal);
             Assert.DoesNotContain("args=build-server shutdown", log, StringComparison.Ordinal);
             Assert.Contains($"args={fixture.AssemblyPath} ", log, StringComparison.OrdinalIgnoreCase);
+            // SDK commands can bypass the managed probe. The native muxer traces every launch.
+            Assert.Single(File.ReadLines(fixture.HostTracePath)
+                .Where(line => line.StartsWith("--- Invoked dotnet [", StringComparison.Ordinal)));
 
             var source = File.ReadAllText(Path.Combine(FindCurrentSourceRoot(), "scripts", "Invoke-IsolatedDotnet.ps1"));
             Assert.Contains(".SYNOPSIS", source, StringComparison.Ordinal);
@@ -100,6 +103,7 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
             Assert.False(
                 File.Exists(fixture.DotnetLogPath),
                 "Artifact validation must fail before starting dotnet or shutting down session-global build servers.");
+            Assert.False(File.Exists(fixture.HostTracePath), "Artifact validation must not start the native dotnet host.");
         }
         finally
         {
@@ -236,7 +240,6 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
         Assert.False(shimDelay.HasValue && shimNeverExits, "A shim cannot be delayed and never-exiting at the same time.");
         var root = Path.Combine(Path.GetTempPath(), "mcg-isolated-dotnet-reuse-tests", Guid.NewGuid().ToString("N"));
         var isolatedRoot = Path.Combine(root, "isolated");
-        var shimDirectory = Path.Combine(root, "shim");
         var workDirectory = Path.Combine(root, "repo");
         var artifactsPath = Path.Combine(isolatedRoot, "goals", "reuse-goal", "artifacts");
         var dependencyDirectory = Path.Combine(artifactsPath, "bin", ProbeProjectName, "debug");
@@ -247,7 +250,6 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
         var shimReadyPath = Path.Combine(root, "dotnet-shim.ready");
         var shimChildPidPath = Path.Combine(root, "dotnet-shim-child.pid");
 
-        Directory.CreateDirectory(shimDirectory);
         Directory.CreateDirectory(workDirectory);
         Directory.CreateDirectory(dependencyDirectory);
         File.WriteAllText(
@@ -272,48 +274,20 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
             File.Delete(executablePath);
         }
 
-        var shimLines = new List<string>
-        {
-            "@echo off",
-            ">> \"%DOTNET_SHIM_LOG%\" echo args=%*"
-        };
-        if (shimDelay.HasValue)
-        {
-            shimLines.Add($">> \"%DOTNET_SHIM_LOG%\" echo delaySeconds={shimDelay.Value.TotalSeconds:0}");
-            shimLines.Add(
-                $"\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -Command \"Set-Content -LiteralPath $env:DOTNET_SHIM_CHILD_PID -Value $PID; " +
-                $"Set-Content -LiteralPath $env:DOTNET_SHIM_READY_PATH -Value ready; Start-Sleep -Seconds {shimDelay.Value.TotalSeconds:0}\"");
-        }
-        else if (shimNeverExits)
-        {
-            shimLines.Add(
-                "\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -Command \"Set-Content -LiteralPath $env:DOTNET_SHIM_CHILD_PID -Value $PID; " +
-                "Set-Content -LiteralPath $env:DOTNET_SHIM_READY_PATH -Value ready; while ($true) { Start-Sleep -Seconds 60 }\"");
-        }
-        if (shimDelay.HasValue || shimNeverExits)
-        {
-            shimLines.Add("exit /b 0");
-        }
-        else
-        {
-            shimLines.Add("\"%DOTNET_SHIM_HOST%\" %*");
-            shimLines.Add("exit /b %ERRORLEVEL%");
-        }
-        File.WriteAllLines(Path.Combine(shimDirectory, "dotnet.cmd"), shimLines);
-
         return new ReuseFixture(
             root,
             isolatedRoot,
-            shimDirectory,
             workDirectory,
             artifactsPath,
             dependencyDirectory,
             assemblyPath,
             executablePath,
             dotnetLogPath,
+            Path.Combine(root, "dotnet-host.trace"),
             probeReceiptPath,
             shimReadyPath,
-            shimChildPidPath);
+            shimChildPidPath,
+            shimNeverExits ? "-1" : shimDelay?.TotalSeconds.ToString("0", CultureInfo.InvariantCulture));
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunReusePassAsync(
@@ -354,12 +328,15 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
         startInfo.ArgumentList.Add("--filter");
         startInfo.ArgumentList.Add("FullyQualifiedName~IsolatedDotnetProbe");
         var inheritedPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        startInfo.Environment["PATH"] = fixture.ShimDirectory + Path.PathSeparator + inheritedPath;
-        // cmd.exe can drop an inherited PATH that exceeds its expansion limit.
-        startInfo.Environment["DOTNET_SHIM_HOST"] = InfrastructureTestSupport.ResolveDotnetHostPath();
-        startInfo.Environment["DOTNET_SHIM_LOG"] = fixture.DotnetLogPath;
-        startInfo.Environment["DOTNET_SHIM_READY_PATH"] = fixture.ShimReadyPath;
-        startInfo.Environment["DOTNET_SHIM_CHILD_PID"] = fixture.ShimChildPidPath;
+        var dotnetDirectory = Path.GetDirectoryName(InfrastructureTestSupport.ResolveDotnetHostPath());
+        startInfo.Environment["PATH"] = dotnetDirectory + Path.PathSeparator + inheritedPath;
+        startInfo.Environment["DOTNET_HOST_TRACE"] = "1";
+        startInfo.Environment["DOTNET_HOST_TRACE_VERBOSITY"] = "4";
+        startInfo.Environment["DOTNET_HOST_TRACEFILE"] = fixture.HostTracePath;
+        startInfo.Environment["MCG_ISOLATED_DOTNET_REUSE_LOG"] = fixture.DotnetLogPath;
+        startInfo.Environment["MCG_ISOLATED_DOTNET_REUSE_READY"] = fixture.ShimReadyPath;
+        startInfo.Environment["MCG_ISOLATED_DOTNET_REUSE_PID"] = fixture.ShimChildPidPath;
+        startInfo.Environment["MCG_ISOLATED_DOTNET_REUSE_DELAY_SECONDS"] = fixture.ProbeDelaySeconds;
         startInfo.Environment["MCG_ISOLATED_DOTNET_MTP_PROBE_PATH"] = fixture.ProbeReceiptPath;
         if (probeExitCode.HasValue)
         {
@@ -490,16 +467,17 @@ public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
     private sealed record ReuseFixture(
         string Root,
         string IsolatedRoot,
-        string ShimDirectory,
         string WorkDirectory,
         string ArtifactsPath,
         string DependencyDirectory,
         string AssemblyPath,
         string ExecutablePath,
         string DotnetLogPath,
+        string HostTracePath,
         string ProbeReceiptPath,
         string ShimReadyPath,
-        string ShimChildPidPath);
+        string ShimChildPidPath,
+        string? ProbeDelaySeconds);
 
     private sealed class RealProcessHangGuardException(
         string message,
