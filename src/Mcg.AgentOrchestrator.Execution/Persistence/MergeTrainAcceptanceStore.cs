@@ -271,7 +271,10 @@ public sealed class MergeTrainAcceptanceStore
         command.CommandText = "SELECT payload_json FROM merge_train_receipts WHERE train_id=$train;";
         command.Parameters.AddWithValue("$train", trainId);
         var payload = command.ExecuteScalar() as string;
-        return payload is null ? null : JsonSerializer.Deserialize<ReceiptDto>(payload, JsonOptions);
+        return payload is null
+            ? null
+            : JsonSerializer.Deserialize<ReceiptDto>(payload, JsonOptions)
+                ?? throw new JsonException("Malformed train receipt payload.");
     }
 
     public IReadOnlyList<MergeTrainReceipt> ReadReceiptsSince(DateTimeOffset since)
