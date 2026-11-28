@@ -21,14 +21,15 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
 
     private sealed record ChangedFile(string Path, string FullPath, IReadOnlySet<INamedTypeSymbol> Declared,
         HashSet<TestClass> Direct, string? AbandonReason, string? UnresolvedReason,
-        bool Deleted = false, bool HasAssemblyAttributes = false);
+        bool Deleted = false, bool HasAssemblyAttributes = false, bool DeclaresTestMethods = false);
 
     internal static ImpactReplayChangedSupportSelection Select(
         string checkout, IReadOnlyList<string> changedFiles,
         IReadOnlyList<ImpactReplayChangedSourceRouting.Project> testProjects, Func<ISet<string>> runnableClasses,
         ImpactReplayChangedSupportScanProbe? probe = null, int threshold = DefaultClosureThreshold,
         int maximumVisited = ImpactReplayChangedSupportReferrerClosure.DefaultMaximumVisited,
-        Func<string, IReadOnlyList<string>>? deletedSourceProjects = null)
+        Func<string, IReadOnlyList<string>>? deletedSourceProjects = null,
+        ImpactReplayTestSourceIndex? sources = null)
     {
         if (changedFiles.Count == 0) return ImpactReplayChangedSupportSelection.Empty;
         string Relative(string path) => Path.GetRelativePath(checkout, Path.GetFullPath(path, checkout)).Replace('\\', '/');
@@ -38,12 +39,20 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
             .Order(StringComparer.Ordinal).ToArray();
         var owners = testProjects.SelectMany(project => project.Sources.Select(source => (source, project)))
             .ToLookup(item => item.source, item => item.project, StringComparer.OrdinalIgnoreCase);
+        var indexedTrees = new Dictionary<string, SyntaxTree>(StringComparer.OrdinalIgnoreCase);
+        if (sources is not null)
+            foreach (var tree in sources.Trees)
+                indexedTrees.TryAdd(tree.FilePath, tree);
         var trees = new Dictionary<string, SyntaxTree>(StringComparer.OrdinalIgnoreCase);
         foreach (var source in owners.Select(group => group.Key).Order(StringComparer.Ordinal))
         {
             try
             {
-                var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(source), path: source);
+                var tree = indexedTrees.TryGetValue(source, out var indexedTree)
+                    ? indexedTree
+                    : CSharpSourceFileRootReader.Read(source).SyntaxTree;
+                if (!tree.FilePath.Equals(source, StringComparison.Ordinal))
+                    tree = tree.WithFilePath(source);
                 if (tree.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
                     return IncompleteInventory($"Changed test support source could not be parsed: {Path.GetRelativePath(checkout, source)}");
                 trees.Add(source, tree);
@@ -85,9 +94,15 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
                 .Select(type => type.OriginalDefinition)
                 .ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
             var undeclared = declared.Count == 0 && !hasAssemblyAttributes;
+            var declaresTestMethods = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
+                .SelectMany(method => method.AttributeLists)
+                .SelectMany(list => list.Attributes)
+                .Any(attribute => ImpactReplayChangedSupportNameFilter.RightmostIdentifier(attribute.Name)
+                    is "Fact" or "FactAttribute" or "Theory" or "TheoryAttribute");
             files.Add(new(Relative(path), path, declared, [],
                 undeclared ? $"Changed test support has no resolvable test class: {relativePath}" : null,
-                undeclared ? "no resolvable support declarations" : null, HasAssemblyAttributes: hasAssemblyAttributes));
+                undeclared ? "no resolvable support declarations" : null,
+                HasAssemblyAttributes: hasAssemblyAttributes, DeclaresTestMethods: declaresTestMethods));
         }
 
         var classesByType = new Dictionary<ProjectType, HashSet<TestClass>>();
@@ -126,7 +141,10 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
             }
             var union = reached.Concat(file.Direct).ToHashSet();
             var reachesAssemblyHook = hookProjects.Count > 0;
-            var missingClasses = union.Count == 0 && !truncated && file.UnresolvedReason is null && !reachesAssemblyHook;
+            // Unreferenced support selects nothing extra. Test methods with no runnable class still require a fallback.
+            var unreferenced = file.Declared.Count > 0 && union.Count == 0 && !truncated &&
+                file.UnresolvedReason is null && !reachesAssemblyHook;
+            var missingClasses = unreferenced && file.DeclaresTestMethods;
             var unknownProjectReach = file.UnresolvedReason is not null || missingClasses;
             var closureCount = CountClasses(reached);
             var exceedsThreshold = threshold > 0 && closureCount > threshold;

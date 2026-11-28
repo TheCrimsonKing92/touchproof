@@ -32,36 +32,30 @@ internal static class ProviderHoldSeedEvidenceStore
         var result = new Dictionary<string, ProviderUsageGoalEvidence>(StringComparer.Ordinal);
         try
         {
-            var hasArchive = await HasArchiveAsync(connection, cancellationToken);
             await using var command = connection.CreateCommand();
-            command.CommandText = $"""
-                SELECT g.id, e.evidence_json FROM goals g
-                {(hasArchive ? "LEFT JOIN goal_snapshot_archive a ON a.goal_id = g.id" : "")}
-                JOIN provider_hold_seed_evidence e ON e.goal_id = g.id
-                WHERE g.id IN (SELECT value FROM json_each($ids))
-                    AND e.format_version = $version AND e.marker = {MarkerSql(hasArchive)}
-                ORDER BY g.id
-                """;
-            command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids.Select(id => id.Value)));
-            command.Parameters.AddWithValue("$version", FormatVersion);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            // An observing caller may already have pinned the database snapshot.
+            using var snapshot = command.Transaction is null ? connection.BeginTransaction(deferred: true) : null;
+            command.Transaction ??= snapshot;
+            if (ProviderHoldIndexStamp.TryRead(connection, cancellationToken) is { IsValid: true })
             {
-                var id = reader.GetString(0);
-                try
+                var hasArchive = await HasArchiveAsync(connection, cancellationToken);
+                command.CommandText = $"""
+                    SELECT g.id, e.evidence_json FROM goals g
+                    {(hasArchive ? "LEFT JOIN goal_snapshot_archive a ON a.goal_id = g.id" : "")}
+                    JOIN provider_hold_seed_evidence e ON e.goal_id = g.id
+                    WHERE g.id IN (SELECT value FROM json_each($ids))
+                        AND e.format_version = $version AND e.marker = {MarkerSql(hasArchive)}
+                    ORDER BY g.id
+                    """;
+                command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids.Select(id => id.Value)));
+                command.Parameters.AddWithValue("$version", FormatVersion);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
-                    if (reader.GetValue(1) is not byte[] payload) continue;
-                    using var stream = GoalSnapshotArchiveCodec.OpenDecodedStream(payload)!;
-                    var evidence = JsonSerializer.Deserialize<ProviderUsageGoalEvidence>(stream, options);
-                    if (evidence is not null && evidence.GoalId == id && evidence.Tasks is not null &&
-                        evidence.Timeline is not null && evidence.Tasks.All(task => task is not null &&
-                            GoalTaskHistoryStore.HasUsableCachedHistories(task)) &&
-                        evidence.Timeline.All(evt => evt is not null && evt.GoalId?.Value == id))
+                    var id = reader.GetString(0);
+                    if (TryDecode(id, reader.GetValue(1), options) is { } evidence)
                         result[id] = evidence;
                 }
-                catch (Exception exception) when (exception is JsonException or InvalidDataException or
-                    NotSupportedException or InvalidOperationException)
-                { /* Unusable rows are misses, never authoritative evidence. */ }
             }
         }
         catch (SqliteException) { result.Clear(); } // Missing/unreadable table: project every candidate.
@@ -83,8 +77,53 @@ internal static class ProviderHoldSeedEvidenceStore
         return result.Values.OrderBy(evidence => evidence.GoalId, StringComparer.Ordinal).ToArray();
     }
 
+    internal static ProviderUsageGoalEvidence? TryDecode(string id, object value, JsonSerializerOptions options)
+    {
+        if (value is not byte[] payload) return null;
+        try
+        {
+            using var stream = GoalSnapshotArchiveCodec.OpenDecodedStream(payload)!;
+            var evidence = JsonSerializer.Deserialize<ProviderUsageGoalEvidence>(stream, options);
+            if (evidence is not null && evidence.GoalId == id && evidence.Tasks is not null &&
+                evidence.Timeline is not null && evidence.Tasks.All(task => task is not null &&
+                    GoalTaskHistoryStore.HasUsableCachedHistories(task)) &&
+                evidence.Timeline.All(evt => evt is not null && evt.GoalId?.Value == id))
+                return evidence;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidDataException or
+            NotSupportedException or InvalidOperationException)
+        { /* Unusable rows are misses, never authoritative evidence. */ }
+        return null;
+    }
+
+    internal static async Task<bool> HasReadableSchemaAsync(SqliteConnection connection, CancellationToken token)
+    {
+        var snapshot = connection.BeginTransaction(deferred: true);
+        var readable = false;
+        try
+        {
+            if (ProviderHoldIndexStamp.TryRead(connection, token) is not { IsValid: true })
+                return false;
+
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT count(*) FROM pragma_table_info('provider_hold_seed_evidence')
+                WHERE name IN ('goal_id', 'marker', 'format_version', 'evidence_json')
+                """;
+            readable = (long)(await command.ExecuteScalarAsync(token))! == 4;
+            return readable;
+        }
+        finally
+        {
+            // Discovery owns this connection. Keep a valid stamp's read view pinned
+            // for its subsequent indexed queries, until that connection is disposed.
+            if (!readable)
+                snapshot.Dispose();
+        }
+    }
+
     [StoreSchemaSource("orchestrator-state", "src/Mcg.AgentOrchestrator.Execution/Persistence/ProviderHoldSeedEvidenceStore.cs")]
-    private static async Task CreateSchemaAsync(SqliteConnection connection, CancellationToken token)
+    internal static async Task CreateSchemaAsync(SqliteConnection connection, CancellationToken token)
     {
         await using var command = connection.CreateCommand();
         command.CommandTimeout = 1;
@@ -97,13 +136,15 @@ internal static class ProviderHoldSeedEvidenceStore
             )
             """;
         await command.ExecuteNonQueryAsync(token);
+        await ProviderHoldIndexStamp.CreateSchemaAsync(connection, token);
     }
 
     private static async Task TryWriteAsync(SqliteConnection connection,
         IReadOnlyList<(ProviderUsageGoalEvidence Evidence, string Marker)> rows,
         JsonSerializerOptions options, CancellationToken token)
     {
-        if (rows.Count == 0) return;
+        if (rows.Count == 0 || new SqliteConnectionStringBuilder(connection.ConnectionString).Mode == SqliteOpenMode.ReadOnly)
+            return;
         var began = false;
         long? busyTimeout = null;
         try
@@ -128,18 +169,7 @@ internal static class ProviderHoldSeedEvidenceStore
                 if (remainingJsonBytes < 0)
                     break;
 
-                command.CommandText = """
-                    INSERT INTO provider_hold_seed_evidence (goal_id, marker, format_version, evidence_json)
-                    VALUES ($id, $marker, $version, $json)
-                    ON CONFLICT(goal_id) DO UPDATE SET marker = excluded.marker,
-                        format_version = excluded.format_version, evidence_json = excluded.evidence_json
-                    """;
-                command.Parameters.Clear();
-                command.Parameters.AddWithValue("$id", evidence.GoalId);
-                command.Parameters.AddWithValue("$marker", marker);
-                command.Parameters.AddWithValue("$version", FormatVersion);
-                command.Parameters.AddWithValue("$json", GoalSnapshotArchiveCodec.Encode(json, CompressionLevel.Fastest));
-                await command.ExecuteNonQueryAsync(token);
+                await UpsertAsync(command, evidence.GoalId, marker, json, token);
             }
             command.CommandText = "COMMIT";
             await command.ExecuteNonQueryAsync(token);
@@ -164,5 +194,23 @@ internal static class ProviderHoldSeedEvidenceStore
                 catch (SqliteException) { /* Best effort, like the cache write itself. */ }
             }
         }
+    }
+
+    internal static async Task UpsertAsync(SqliteCommand command, string id, string marker, byte[] json,
+        CancellationToken token)
+    {
+        command.CommandText = """
+            INSERT INTO provider_hold_seed_evidence (goal_id, marker, format_version, evidence_json)
+            VALUES ($id, $marker, $version, $json)
+            ON CONFLICT(goal_id) DO UPDATE SET marker = excluded.marker,
+                format_version = excluded.format_version, evidence_json = excluded.evidence_json
+            """;
+        command.Parameters.Clear();
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$marker", marker);
+        command.Parameters.AddWithValue("$version", FormatVersion);
+        command.Parameters.AddWithValue("$json", GoalSnapshotArchiveCodec.Encode(json, CompressionLevel.Fastest));
+        await command.ExecuteNonQueryAsync(token);
+        await ProviderHoldIndexStamp.AdvanceAsync(command.Connection!, token);
     }
 }
