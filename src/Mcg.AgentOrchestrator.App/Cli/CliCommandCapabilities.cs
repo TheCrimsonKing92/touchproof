@@ -41,6 +41,7 @@ internal static class CliCommandCapabilities
             return CliProviderConnectionsCommand.IsListing(args) ? CliCommandCapability.QueryOnly : CliCommandCapability.Execution;
 
         return QueryCommands.Contains(args[0]) ||
+               CliDriverUsageCommand.IsQuery(args) ||
                CliExperimentReplayCommand.IsQuery(args) ||
                CliFleetAttentionQueryCommand.IsCommand(args) ||
                CliFleetCapacityQueryCommand.IsCommand(args) ||

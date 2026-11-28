@@ -83,6 +83,7 @@ internal static class OrchestratorArtifactRegistry
         Source("collaboration-items.db", "Execution/Persistence/CollaborationItemStore.Storage.cs"),
         Source("operator-directives.db", "Execution/Persistence/SqliteOperatorDirectiveStore.cs"),
         Source("operator-escapes.db", "Execution/Persistence/OperatorEscapeStore.cs", owner: "SqliteOperatorEscapeStore"),
+        Source("driver-usage.db", "Execution/Persistence/DriverUsageStore.cs", owner: "SqliteDriverUsageStore"),
         Source("operator-intents.db", "Execution/Persistence/OperatorIntentStore.cs", owner: "SqliteOperatorIntentStore"),
         Source("operator-lessons.db", "Execution/Persistence/OperatorLessonStore.cs", owner: "SqliteOperatorLessonStore"),
         Source("progressive-review-glance-circuit.db", "Execution/Persistence/ProgressiveReviewGlanceCircuitStore.cs", owner: "SqliteProgressiveReviewGlanceCircuitStore"),
