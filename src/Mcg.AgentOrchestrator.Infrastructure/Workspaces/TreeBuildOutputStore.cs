@@ -489,21 +489,34 @@ internal sealed class TreeBuildOutputStore(
 }
 
 internal sealed class TreeBuildOutputReuse(
+    Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentityResolution>> resolveIdentityWithReason,
     Func<TreeBuildOutputStore?> resolveStore,
-    Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity,
     Func<string, bool>? matchesLiveTree = null,
     Action<DotnetBuildEnvironment, string>? prepareStagedTarget = null,
     CancellationToken cancellationToken = default)
 {
+    internal TreeBuildOutputReuse(Func<TreeBuildOutputStore?> resolveStore,
+        Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity,
+        Func<string, bool>? matchesLiveTree = null,
+        Action<DotnetBuildEnvironment, string>? prepareStagedTarget = null,
+        CancellationToken cancellationToken = default)
+        : this(async (phase, environment) =>
+            {
+                var identity = await resolveIdentity(phase, environment).ConfigureAwait(false);
+                return identity is null
+                    ? TreeBuildOutputIdentityResolution.Refused(TreeBuildOutputNotAttemptedReason.IdentityUnresolved)
+                    : TreeBuildOutputIdentityResolution.Resolved(identity);
+            }, resolveStore, matchesLiveTree, prepareStagedTarget, cancellationToken) { }
+
     internal TreeBuildOutputReuse(TreeBuildOutputStore store,
         Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity)
         : this(() => store, resolveIdentity) { }
 
     internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context,
         DotnetBuildStorageRoot storageRoot, long maxBytes) =>
-        new(() => TreeBuildOutputStore.ForRepository(worktree, maxBytes, storageRoot),
-            (phase, environment) => TreeBuildOutputIdentityResolver.ResolveAsync(phase.BuildArguments, environment, worktree,
+        new((phase, environment) => TreeBuildOutputIdentityResolver.ResolveDetailedAsync(phase.BuildArguments, environment, worktree,
                 context?.Settings.DeclaredToolHomes, context?.CancellationToken ?? CancellationToken.None),
+            () => TreeBuildOutputStore.ForRepository(worktree, maxBytes, storageRoot),
             digest => WorktreeTreeDigest.TryCompute(worktree, out var live, out _) &&
                 string.Equals(live, BuildReceipt.Digest(digest), StringComparison.Ordinal),
             (environment, staged) => PrepareProductionTarget(environment, staged, context?.ArtifactCustody),
@@ -526,12 +539,15 @@ internal sealed class TreeBuildOutputReuse(
         var restoreStarted = false;
         try
         {
-            if (matchesLiveTree?.Invoke(digest) == false || resolveStore() is not { } store ||
-                await resolveIdentity(phase, environment).ConfigureAwait(false) is not { IsComplete: true } identity)
-            {
-                phase.TreeOutputRestore = new(TreeBuildOutputRefusal.NotAttempted);
-                return null;
-            }
+            if (matchesLiveTree?.Invoke(digest) == false)
+                return Refuse(TreeBuildOutputNotAttemptedReason.LiveTreeMismatch);
+            if (resolveStore() is not { } store)
+                return Refuse(TreeBuildOutputNotAttemptedReason.NoStore);
+            var resolution = await resolveIdentityWithReason(phase, environment).ConfigureAwait(false);
+            if (resolution.FailureReason is { } failureReason)
+                return Refuse(failureReason);
+            if (resolution.Identity is not { IsComplete: true } identity)
+                return Refuse(TreeBuildOutputNotAttemptedReason.IdentityIncomplete);
 
             var artifactsPath = environment.ArtifactsPath;
             restoreStarted = true;
@@ -557,6 +573,13 @@ internal sealed class TreeBuildOutputReuse(
             phase.TreeOutputRestore = new(
                 restoreStarted ? TreeBuildOutputRefusal.CacheIoFailure : TreeBuildOutputRefusal.NotAttempted,
                 Detail: error.GetType().Name);
+            return null;
+        }
+
+        Attempt? Refuse(string reason)
+        {
+            phase.TreeOutputRestore = new(TreeBuildOutputRefusal.NotAttempted,
+                Detail: TreeBuildOutputNotAttemptedReason.Detail(reason));
             return null;
         }
     }
