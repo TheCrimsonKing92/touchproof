@@ -221,10 +221,9 @@ internal static class CliConductorCommand
         var coordinator = OperatorIntentCoordinator.CreateDefault(workspace,
             new GoalCreationOperatorIntentHandler(workspace, new CliGoalIntentConstruction(),
                 repository as IOrchestratorStateOutboxRepository));
-        var lines = coordinator.ExecuteWorkspacePending(repository.LoadAsync().GetAwaiter().GetResult(), out var deferred,
-            verb: OperatorIntentVerbs.GoalCreate);
+        var lines = coordinator.ExecuteWorkspacePending(repository.LoadAsync().GetAwaiter().GetResult(), out var deferred);
         if (lines.Count == 0)
-            output.WriteLine("No pending workspace goal-creation intents.");
+            output.WriteLine("No pending workspace intents.");
         foreach (var line in lines)
             output.WriteLine(line);
         return deferred ? 1 : 0;

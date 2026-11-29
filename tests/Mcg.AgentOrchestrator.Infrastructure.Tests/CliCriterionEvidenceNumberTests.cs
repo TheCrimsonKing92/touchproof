@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -11,6 +12,49 @@ public sealed class CliCriterionEvidenceNumberTests
     private const string Scope = "operator observation";
     private static readonly CliPersistentStateRunner.OperatorIntentAttribution Attribution =
         new("operator@example", "cli", "local-process");
+
+    [Theory]
+    [InlineData("\"Runtime\"", "1", CriterionObservationKind.Runtime)]
+    [InlineData("\"repositorystate\"", "0", CriterionObservationKind.RepositoryState)]
+    public async Task Record_QueuesEquivalentNamedAndNumericObservations(
+        string namedKind, string numericKind, CriterionObservationKind expectedKind)
+    {
+        using var fixture = new IntentFixture();
+        var observation = new CriterionPostLandingObservation(Candidate, new(expectedKind, "Check deployment", "service"),
+            "deployment", "activation receipt", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(1),
+            ActivationAttested: true, GoalId: fixture.Goal.Id.Value, ObligationId: "criterion-v2-6");
+        foreach (var kind in new[] { namedKind, numericKind })
+        {
+            var json = JsonSerializer.SerializeToNode(observation, OperatorIntentJson.Options)!;
+            json["scope"]!["kind"] = JsonNode.Parse(kind);
+            var args = RecordArguments(fixture.Goal, json.ToJsonString());
+            CliCommandHelp.ThrowIfInvalidFlags(args);
+            InfrastructureTestSupport.CaptureConsole(() =>
+                CliCriterionEvidenceIntents.Submit(args, fixture.Workspace, fixture.Goal, Attribution));
+        }
+
+        var intents = await fixture.Store.ListForGoalAsync(fixture.Goal.Id.Value);
+        Assert.Equal(2, intents.Count);
+        Assert.All(intents, intent =>
+        {
+            var payload = JsonSerializer.Deserialize<CriterionEvidenceReceiptOperatorIntentPayload>(
+                intent.PayloadJson, OperatorIntentJson.Options)!;
+            Assert.Equal(observation, payload.Observation);
+        });
+    }
+
+    [Fact]
+    public async Task Record_RejectsUnknownObservationKindBeforeQueueing()
+    {
+        using var fixture = new IntentFixture();
+        var args = RecordArguments(fixture.Goal, """{"scope":{"kind":"Unknown","condition":"Check deployment","target":"service"}}""");
+
+        var error = Assert.Throws<JsonException>(() =>
+            CliCriterionEvidenceIntents.Submit(args, fixture.Workspace, fixture.Goal, Attribution));
+
+        Assert.Contains("Scope.Kind", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await fixture.Store.ListForGoalAsync(fixture.Goal.Id.Value));
+    }
 
     [Theory]
     [InlineData(true)]
@@ -398,6 +442,10 @@ public sealed class CliCriterionEvidenceNumberTests
 
     private static string[] MapArguments(Goal goal, string number, string? version) =>
         TargetArguments(goal, "criterion-evidence-map", number, version);
+
+    private static string[] RecordArguments(Goal goal, string observationJson) =>
+        ["criterion-evidence-record", "--goal", goal.Id.Value, "criterion-v2-6", "operator", Candidate,
+            "observation-receipt", Scope, "passed", "Observed", "--observation-json", observationJson];
 
     private static string[] TargetArguments(Goal goal, string verb, string number, string? version)
     {
