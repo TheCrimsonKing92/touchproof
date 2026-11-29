@@ -11,7 +11,6 @@ using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 public sealed class AcceptanceSelectedExecutionSupportFallbackTests
 {
     [Theory]
-    [InlineData(1, 20, "exceeds threshold")]
     [InlineData(100, 1, "truncated")]
     [InlineData(0, 20, "invalid support closure threshold")]
     public void SupportFallback_RetainsInfrastructureAndRecordsCause(int threshold, int maximumVisited, string reason)
@@ -42,6 +41,37 @@ public sealed class AcceptanceSelectedExecutionSupportFallbackTests
         var summary = Assert.Single(json.RootElement.GetProperty("selectedExecution").GetProperty("supportSelections").EnumerateArray());
         Assert.Equal("Support.cs", summary.GetProperty("path").GetString());
         Assert.True(summary.GetProperty("fullRunTriggered").GetBoolean());
+    }
+
+    [Fact]
+    public void CompleteOverThresholdClosure_NarrowsToClosureClasses()
+    {
+        using var fixture = new SourceFixture();
+        fixture.Add("Support.cs", "public class Helpers { }");
+        fixture.Add("A.cs", "namespace Candidate; public class A { Helpers value; }");
+        fixture.Add("B.cs", "namespace Candidate; public class B { A value; }");
+        fixture.Runnable.UnionWith(["Candidate.A", "Candidate.B"]);
+        string[] changed = ["Support.cs"];
+        var result = Select(fixture, changed, threshold: 1);
+        var session = CreateSession(result, changed, [], ["Candidate.Guard"]);
+
+        var observation = AcceptanceSelectedExecutionProjectFixture.Observe(session);
+
+        var record = Assert.IsType<AcceptanceSelectedExecutionRecord>(observation.SelectedExecution);
+        Assert.True(session.Applied);
+        Assert.Equal("plan", record.Decision);
+        Assert.Null(record.FullGateReason);
+        Assert.Equal("narrowed", Assert.Single(record.Lanes, lane => lane.Name == "Balanced 1").Disposition);
+        Assert.Equal("skipped", Assert.Single(record.Lanes, lane => lane.Name == "Balanced 2").Disposition);
+        Assert.Equal("retained", Assert.Single(record.Lanes, lane => lane.Name == "Chaos gate").Disposition);
+        Assert.Equal(new[] { "Candidate.A", "Candidate.B", "Candidate.Floor", "Candidate.Guard" },
+            record.Lanes.SelectMany(lane => lane.SelectedClasses).Distinct().Order(StringComparer.Ordinal));
+
+        using var json = JsonDocument.Parse(observation.ToJson());
+        var summary = Assert.Single(json.RootElement.GetProperty("selectedExecution").GetProperty("supportSelections").EnumerateArray());
+        Assert.False(summary.GetProperty("fullRunTriggered").GetBoolean());
+        Assert.Equal("support closure class count 2 exceeds threshold 1",
+            Assert.Single(summary.GetProperty("reasons").EnumerateArray()).GetString());
     }
 
     [Fact]
@@ -143,13 +173,14 @@ public sealed class AcceptanceSelectedExecutionSupportFallbackTests
         ImpactReplayChangedSupportFileSummary[] summaries =
         [
             new("Z.cs", 0, 0, false, true, false, [InfrastructureTestsProject], true, ["truncated"]),
-            new("A.cs", 2, 3, true, false, false, [InfrastructureTestsProject], true, ["exceeds threshold"])
+            new("A.cs", 2, 3, false, false, true, [InfrastructureTestsProject], true, ["support reaches an assembly-wide hook"]),
+            new("Info.cs", 2, 3, true, false, false, [InfrastructureTestsProject], false, ["support closure class count 3 exceeds threshold 1"])
         ];
-        var plan = AcceptanceSelectedExecutionPlan.Create(["Z.cs", "A.cs"],
+        var plan = AcceptanceSelectedExecutionPlan.Create(["Z.cs", "A.cs", "Info.cs"],
             ReverseDependencyTestSelection.Abandoned(ReverseDependencyDegradationKind.ChangedFileUnmapped, "existing reason"),
             Lanes, Classes, [], [], supportSelections: summaries);
 
-        Assert.Equal("existing reason; A.cs: exceeds threshold; Z.cs: truncated", plan.FullGateReason);
+        Assert.Equal("existing reason; A.cs: support reaches an assembly-wide hook; Z.cs: truncated", plan.FullGateReason);
         Assert.Equal(Lanes, plan.ExecutionLanes);
         Assert.Equal(summaries, plan.SupportSelections);
     }
@@ -159,13 +190,13 @@ public sealed class AcceptanceSelectedExecutionSupportFallbackTests
     {
         ImpactReplayChangedSupportFileSummary[] summaries =
         [
-            new("CliSupport.cs", 1, 2, true, false, false, [CliTestsProject], true, ["exceeds threshold"])
+            new("CliSupport.cs", 1, 2, false, false, true, [CliTestsProject], true, ["support reaches an assembly-wide hook"])
         ];
         var plan = AcceptanceSelectedExecutionPlan.Create(["CliSupport.cs"],
             ReverseDependencyTestSelection.Resolved(["Candidate.A", "Candidate.CliReached", "Candidate.ConsoleReached"]),
             Lanes, Classes, [], [], selectableProjectChecks: () => Inventories, supportSelections: summaries);
 
-        Assert.Equal("CliSupport.cs: exceeds threshold", plan.FullGateReason);
+        Assert.Equal("CliSupport.cs: support reaches an assembly-wide hook", plan.FullGateReason);
         Assert.Equal("retained", Assert.Single(plan.ProjectChecks, check => check.Project == CliTestsProject).Lane.Disposition);
         Assert.Equal("narrowed", Assert.Single(plan.ProjectChecks, check => check.Project == OwnerConsoleTestsProject).Lane.Disposition);
         Assert.Equal("narrowed", Assert.Single(plan.Lanes, lane => lane.Name == "Balanced 1").Disposition);
@@ -224,9 +255,9 @@ public sealed class AcceptanceSelectedExecutionSupportFallbackTests
             () => fixture.Runnable, threshold: threshold, maximumVisited: maximumVisited);
 
     private static AcceptanceSelectedExecutionSession CreateSession(ImpactReplayChangedSupportSelection result,
-        string[] changed, IReadOnlyList<string> classes) =>
+        string[] changed, IReadOnlyList<string> classes, IReadOnlyList<string>? guards = null) =>
         new(AcceptanceSelectedExecutionMode.Enforce, "in-memory candidate", changed, read: (_, _) =>
-            new(ReverseDependencyTestSelection.Resolved(classes), Classes, [],
+            new(ReverseDependencyTestSelection.Resolved(classes), Classes, guards ?? [],
                 ProjectClasses: project => Inventories.Single(item => item.Project == project).Classes,
                 SupportSelections: result.SupportSelections, SupportProjectClasses: result.ProjectClasses));
 }

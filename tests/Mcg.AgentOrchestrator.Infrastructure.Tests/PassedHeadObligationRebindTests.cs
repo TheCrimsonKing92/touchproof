@@ -36,16 +36,16 @@ public sealed class PassedHeadObligationRebindTests : ConductorBatchLoopTests
     [Xunit.Theory(DisplayName = "Changed ratchet bases permit a lower merged ceiling and refuse a raise")]
     [Xunit.InlineData(22, true)]
     [Xunit.InlineData(26, false)]
-    public void RatchetBaseChangedOnBothSides_RequiresNonIncreasingCeiling(int ceiling, bool lands)
+    public void RatchetBaseChangedOnBothSides_RequiresNonIncreasingCeiling(int ceiling, bool canCarry)
     {
         using var fixture = CreateFixture(ceiling);
         AssertExistingProofsRefuse(fixture);
+        Assert.Equal(canCarry, Prove(fixture, fixture.Head, out _));
         var result = RunLoop(fixture);
         Assert.Equal(1, result.AcceptanceRuns);
-        Assert.Equal(lands ? 1 : 0, result.LandCalls);
-        Assert.Equal(lands ? 0 : 1, result.Summary.Held);
-        if (lands) AssertSatisfiedAndJournaled(fixture);
-        else AssertPendingWithoutRebind(fixture);
+        Assert.Equal(1, result.LandCalls);
+        Assert.Equal(0, result.Summary.Held);
+        AssertSatisfiedAndJournaled(fixture);
     }
 
     [Xunit.Fact(DisplayName = "A pass on an older candidate preserves the baseline hold")]
@@ -157,9 +157,9 @@ public sealed class PassedHeadObligationRebindTests : ConductorBatchLoopTests
         {
             Assert.Equal(fixture.Head, item.ExpectedCandidateSha);
             Assert.True(item.HasSatisfiedEvidenceFor(fixture.Head));
+            Assert.StartsWith("operator mapping by acceptance:full-gate:attempt:", item.Provenance, StringComparison.Ordinal);
         });
-        Assert.Equal($"OBLIGATION_AUTO_REBIND goal={fixture.Goal.Id.Value} from={fixture.Bound} to={fixture.Head} reason=passed-at-head",
-            Assert.Single(AutoRebindEntries(fixture)));
+        Assert.Empty(AutoRebindEntries(fixture));
     }
 
     private static void AssertPendingWithoutRebind(Fixture fixture)
