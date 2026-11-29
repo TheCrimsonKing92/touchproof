@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -14,6 +15,7 @@ internal interface IAcceptanceRunExecutionContext : IAsyncDisposable
     string ResultsPrefix { get; }
     string ApparatusReceiptPath { get; }
     AcceptanceGateEngineSettings Settings { get; }
+    long TreeOutputStoreMaxBytes => TreeBuildOutputStoreBudget.DefaultMaxBytes;
     CancellationToken CancellationToken { get; }
     AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; }
     AcceptanceFocusedRunBinding? FocusedRunBinding => null;
@@ -87,6 +89,7 @@ public sealed record AcceptanceRunExecutionOptions(
 {
     internal Action<AcceptanceSelectedExecutionRecord?>? GateOutcomeSelectionSink { get; init; }
     internal bool RetainFocusedBaselineArtifacts { get; init; }
+    internal long? TreeOutputStoreMaxBytes { get; init; }
 }
 
 public sealed record AcceptanceOwnerProtectedCohortMember(GoalId GoalId, string CandidateSha);
@@ -135,6 +138,10 @@ internal abstract class AcceptanceRunExecutionOwner : IAcceptanceRunExecutionCon
             ?? throw new InvalidOperationException($"Acceptance run '{runId}' has no apparatus receipt path.");
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _options = options ?? new AcceptanceRunExecutionOptions();
+        _treeOutputStoreMaxBytes = new(() => TreeBuildOutputStoreBudget.Resolve(
+            _options.TreeOutputStoreMaxBytes ?? (_options.ProjectHomeDirectory is { } projectHome
+                ? ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(projectHome)).TreeOutputStoreMaxBytes
+                : null)));
         IntegrationBranch = TrunkBranchName.Resolve(_options.IntegrationBranch);
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     }
@@ -149,6 +156,8 @@ internal abstract class AcceptanceRunExecutionOwner : IAcceptanceRunExecutionCon
     public string ResultsPrefix { get; }
     public string ApparatusReceiptPath { get; }
     public AcceptanceGateEngineSettings Settings { get; }
+    private readonly Lazy<long> _treeOutputStoreMaxBytes;
+    public long TreeOutputStoreMaxBytes => _treeOutputStoreMaxBytes.Value;
     public IReadOnlyList<AcceptanceOwnerProtectedCohortMember>? OwnerProtectedCohortMembers =>
         _options.OwnerProtectedCohortMembers;
     public IReadOnlyList<MemberDeclaredTestRemoval>? MemberTestRemovals => _options.MemberTestRemovals;
@@ -589,6 +598,7 @@ internal sealed class AcceptanceRunExecutionContextView(
         TempRootApparatusLossReceiptStore.ResolvePath(resultsPrefix)
         ?? throw new InvalidOperationException($"Acceptance run '{owner.RunId}' has no apparatus receipt path.");
     public AcceptanceGateEngineSettings Settings => owner.Settings;
+    public long TreeOutputStoreMaxBytes => owner.TreeOutputStoreMaxBytes;
     public CancellationToken CancellationToken => owner.CancellationToken;
     public AcceptanceAttemptArtifactCustodyContext? ArtifactCustody => owner.ArtifactCustody;
     public AcceptanceFocusedRunBinding? FocusedRunBinding => owner.FocusedRunBinding;

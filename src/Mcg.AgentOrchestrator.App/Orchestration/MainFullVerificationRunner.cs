@@ -38,11 +38,10 @@ internal sealed class MainFullVerificationRunner(
             if (!string.Equals(GoalWorktrees.ResolveRequiredRef(checkout, "HEAD"), commit, StringComparison.OrdinalIgnoreCase))
                 return new("incomplete", "checkout-revision-mismatch");
 
-            var verification = RunAttempt(verifier, checkout, commit, lease, cancellationToken,
-                workspace.ProjectHomeDirectoryOrNull, workspace.IntegrationBranch);
+            var verification = RunAttempt(verifier, checkout, commit, lease, cancellationToken, workspace);
             return Conclude(verification, tests => Attribute(tests, checkout, commit, lastPassed),
                 (test, token) => MainFullVerificationConfirmation.RunFocused(verifier, checkout, lease,
-                    workspace.IntegrationBranch, workspace.ProjectHomeDirectoryOrNull, verification.Checks ?? [], test, token),
+                    workspace, verification.Checks ?? [], test, token),
                 cancellationToken);
         }
         finally
@@ -58,11 +57,12 @@ internal sealed class MainFullVerificationRunner(
 
     internal static AcceptanceVerificationResult RunAttempt(IGoalAcceptanceVerifier verifier, string checkout,
         string commit, DotnetBuildEnvironmentLease? lease, CancellationToken cancellationToken,
-        string? projectHome, string? integrationBranch) =>
+        OrchestratorWorkspace workspace) =>
         AcceptanceExecutionRunner.RunAttempt(verifier, checkout, goalId: null, changedFiles: null,
             lease?.Environment.BuildPermitIndex, lease, cancellationToken,
-            new AcceptanceRunExecutionOptions(RunId: RunId(commit), ProjectHomeDirectory: projectHome,
-                IntegrationBranch: integrationBranch, PinnedMainCommit: commit));
+            AcceptanceExecutionRunner.WithWorkspaceBudget(workspace, new(RunId: RunId(commit),
+                ProjectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, IntegrationBranch: workspace.IntegrationBranch,
+                PinnedMainCommit: commit)));
 
     internal static MainFullVerificationResult Conclude(AcceptanceVerificationResult verification,
         Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,

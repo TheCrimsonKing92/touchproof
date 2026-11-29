@@ -7,7 +7,7 @@ internal static class BuildReceiptSiteCacheStatus
     internal static (string Cache, string? RefusalReason) Resolve(DotnetTestBuildPhase phase)
     {
         if (phase.TreeOutputRestore is { } reused)
-            return reused.Hit ? ("hit", null) : ("miss", reused.Refusal?.ToReceiptReason());
+            return reused.Hit ? ("hit", null) : ("miss", reused.ReceiptReason);
         if (phase.CachePlan is null) return ("none", null);
 
         // Read the completed cache receipt; a plan alone does not prove reuse.

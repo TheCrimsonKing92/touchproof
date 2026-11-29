@@ -2692,7 +2692,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                     EngineSettings.ResolveBuildPhaseTimeout(check.TimeoutMinutes),
                     CreateGateHeartbeatContext(check, arguments, worktreePath, goalId, stableSlotIndex, environment, true),
                     cancellationToken), _testOverrides.ResolveBaseBuildIdentityForTests),
-            ReceiptSite: BuildReceiptSite.Create(_executionContext, worktreePath, goalId?.Value)));
+            ReceiptSite: BuildReceiptSite.Create(_executionContext, worktreePath, goalId?.Value, _storageRoot)));
 
     private DotnetBuildEnvironmentLease AcquireCheckPermit(DotnetBuildEnvironment environment, GoalId? goalId, bool wait, CancellationToken ct) =>
         wait ? StructuralCoveragePermitWait.Acquire(environment, goalId, _storageRoot, _testOverrides, EmitGateProgress,

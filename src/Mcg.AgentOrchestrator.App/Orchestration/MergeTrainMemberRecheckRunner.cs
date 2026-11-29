@@ -26,7 +26,8 @@ internal static class MergeTrainMemberRecheckRunner
                 throw new MergeTrainMemberRecheckUnavailableException(new("tree-mismatch", detail: "before-run"));
             var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, partition.Path, member.GoalId,
                 selection.Request, lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, token,
-                integrationBranch: workspace.IntegrationBranch, projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
+                workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+                projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
                 focusedRunBinding: new(build.Environment, runId));
             partition.AssertGoalBranchesUnchanged();
             var interpreted = ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection) with { TreeRevision = tree };

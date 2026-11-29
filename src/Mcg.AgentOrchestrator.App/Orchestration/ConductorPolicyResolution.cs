@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -11,6 +12,11 @@ internal sealed record ConductorPolicyResolution(
         $"POLICY_RELOAD tick={tick} source={ConductorDiagnosticText.SanitizeReason(Source)} " +
         $"{FormatPolicyValues("old", previousPolicy)} {FormatPolicyValues("new", Policy)}";
 
+    internal static string FormatStartupPolicyValues(ConductorAutonomyPolicy policy) =>
+        $"acceptanceWidth={policy.AcceptanceWidth} adoptedBuildPushEnabled={policy.AdoptedBuildPushEnabled} " +
+        $"buildRootReapIntervalSeconds={policy.BuildRootReapIntervalSeconds} {policy.Features.ToLogFields()} " +
+        FormattableString.Invariant($"treeOutputStoreMaxBytes={TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes)}");
+
     private static string FormatPolicyValues(string prefix, ConductorAutonomyPolicy policy)
     {
         var transitions = string.Join(',', policy.TransitionMap
@@ -20,6 +26,7 @@ internal sealed record ConductorPolicyResolution(
         return $"{prefix}Name={ConductorDiagnosticText.Sanitize(policy.Name)} " +
                $"{prefix}MaxConcurrentPaidWorkers={policy.MaxConcurrentPaidWorkers} " +
                $"{prefix}MaxCriterionRetries={policy.MaxCriterionRetries} {prefix}BuildRootReapIntervalSeconds={policy.BuildRootReapIntervalSeconds} " +
+               FormattableString.Invariant($"{prefix}TreeOutputStoreMaxBytes={TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes)} ") +
                $"{prefix}AutoPromoteRiskThreshold={policy.AutoPromoteRiskThreshold?.ToString() ?? "none"} " +
                $"{prefix}MaxEmptyOutputDispatchRetries={policy.MaxEmptyOutputDispatchRetries} " +
                $"{prefix}MaxEmptyOutputAutoRecoverCycles={policy.MaxEmptyOutputAutoRecoverCycles} " +

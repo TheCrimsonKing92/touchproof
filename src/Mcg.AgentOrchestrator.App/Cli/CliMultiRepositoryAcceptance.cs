@@ -64,8 +64,9 @@ internal static class CliMultiRepositoryAcceptance
             ?? throw new InvalidOperationException("default:missing-worktree");
         var verification = AcceptanceExecutionRunner.RunAttempt(context.AcceptanceVerifier, path, goal.Id,
             context.Worktrees.GetChangedFiles(path), null, null, CancellationToken.None,
-            new AcceptanceRunExecutionOptions(ProjectHomeDirectory: context.Workspace.ProjectHomeDirectoryOrNull,
-                IntegrationBranch: context.Workspace.IntegrationBranch));
+            AcceptanceExecutionRunner.WithWorkspaceBudget(context.Workspace, new(
+                ProjectHomeDirectory: context.Workspace.ProjectHomeDirectoryOrNull,
+                IntegrationBranch: context.Workspace.IntegrationBranch)));
         var failed = verification.Checks?.Where(check => !check.Passed).ToArray() ?? [];
         return AcceptanceVerificationSummary.FromVerification(verification, failed, failed.Select(check => check.Name).ToArray(),
             null, null, verification.TestResultPaths, null, null);

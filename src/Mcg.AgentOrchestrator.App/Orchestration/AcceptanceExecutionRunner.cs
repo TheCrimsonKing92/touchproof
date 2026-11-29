@@ -1,10 +1,21 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class AcceptanceExecutionRunner
 {
+    internal static AcceptanceRunExecutionOptions WithWorkspaceBudget(
+        OrchestratorWorkspace workspace, AcceptanceRunExecutionOptions options) =>
+        options with { TreeOutputStoreMaxBytes = ResolveWorkspaceBudget(workspace.OrchestratorDirectory) };
+
+    internal static long ResolveWorkspaceBudget(string orchestratorDirectory)
+    {
+        var policy = ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(orchestratorDirectory));
+        return TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes);
+    }
+
     internal static AcceptanceVerificationResult RunAttempt(
         IGoalAcceptanceVerifier verifier,
         string worktreePath,
@@ -47,6 +58,7 @@ internal static class AcceptanceExecutionRunner
         bool runBaselineArm,
         CancellationToken cancellationToken,
         string integrationBranch,
+        string orchestratorDirectory,
         FindingEvidenceNegativeControl? negativeControl = null, IReadOnlyList<string>? revertPaths = null, FindingEvidenceMutation? mutation = null, IReadOnlyList<string>? declaredPaths = null,
         string? projectHomeDirectory = null, Action<AcceptanceGateProgress>? progressSink = null,
         SourceRevertedEvidenceContinuation? continuation = null,
@@ -62,7 +74,10 @@ internal static class AcceptanceExecutionRunner
             cancellationToken,
             new AcceptanceRunExecutionOptions(ProjectHomeDirectory: projectHomeDirectory, IntegrationBranch: integrationBranch,
                 ProgressSink: progressSink, FocusedRunBinding: focusedRunBinding)
-            { RetainFocusedBaselineArtifacts = retainFocusedBaselineArtifacts });
+            {
+                RetainFocusedBaselineArtifacts = retainFocusedBaselineArtifacts,
+                TreeOutputStoreMaxBytes = ResolveWorkspaceBudget(orchestratorDirectory)
+            });
         if (continuation is not null && verifier is GoalAcceptanceVerifier concrete &&
             executionOwner is IAcceptanceRunExecutionContext context)
             verifier = new GoalAcceptanceVerifier(concrete, context) { SourceRevertedContinuation = continuation };
