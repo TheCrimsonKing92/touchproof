@@ -75,8 +75,9 @@ public sealed class WorkerBuildOutputPublishHostTests
     [InlineData("missing-sdk", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedIdentityIncomplete)]
     [InlineData("worker-sdk", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedIdentityIncomplete)]
     [InlineData("extra-property", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedIdentityIncomplete)]
-    [InlineData("extra-project", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedProjectSetDiffers)]
-    [InlineData("solution-target", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedProjectSetDiffers)]
+    [InlineData("extra-project", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedTargetCountNotOne)]
+    [InlineData("unmatched-check", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedNoMatchingAcceptanceCheck)]
+    [InlineData("solution-target", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers)]
     [InlineData("cancelled", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.PublishFailed)]
     [InlineData("store-error", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.PublishFailed)]
     public async Task IneligibleOrFailedPublication_PreservesCompilerOutcome(string scenario, WorkerBuildOutcome outcome,
@@ -89,6 +90,9 @@ public sealed class WorkerBuildOutputPublishHostTests
             if (scenario == "extra-property")
                 File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"),
                     $$"""{"checks":[{"type":"dotnet-test","project":"{{Project}}","arguments":["--configuration","Debug","-p:DefineConstants=ACCEPTANCE_ONLY"]}]}""");
+            else if (scenario == "unmatched-check")
+                File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"),
+                    $$"""{"checks":[{"type":"dotnet-test","project":"{{WorkerBuildRequestFixture.OtherProject}}","arguments":["--configuration","Debug"]}]}""");
         });
         var projects = scenario == "extra-project" ? new[] { Project, WorkerBuildRequestFixture.OtherProject } : [Project];
         var probes = 0;
