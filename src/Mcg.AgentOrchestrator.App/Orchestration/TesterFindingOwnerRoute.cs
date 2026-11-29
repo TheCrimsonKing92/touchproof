@@ -42,16 +42,22 @@ internal static class TesterFindingOwnerRoute
 
     private static bool IsSourceFile(string? file)
     {
-        if (string.IsNullOrWhiteSpace(file)) return false;
+        return NormalizeLocationPath(file) is { } path &&
+            RepositoryChangeClassifier.Classify([path]).Files.Any(changedFile =>
+                changedFile.Categories.Contains(RepositoryChangeCategory.Source) &&
+                !changedFile.Categories.Contains(RepositoryChangeCategory.Test) &&
+                !changedFile.IsGeneratedArtifact);
+    }
+
+    internal static string? NormalizeLocationPath(string? file)
+    {
+        if (string.IsNullOrWhiteSpace(file)) return null;
 
         var path = Regex.Replace(file.Trim().Replace('\\', '/'), @"(?::[0-9]+|#[Ll][0-9]+)\z", "");
         if (path.StartsWith("./", StringComparison.Ordinal)) path = path[2..];
-        if (path.StartsWith('/') || path.Split('/').Contains("..")) return false;
-
-        return RepositoryChangeClassifier.Classify([path]).Files.Any(changedFile =>
-            changedFile.Categories.Contains(RepositoryChangeCategory.Source) &&
-            !changedFile.Categories.Contains(RepositoryChangeCategory.Test) &&
-            !changedFile.IsGeneratedArtifact);
+        if (path.StartsWith('/') || (path.Length > 1 && path[1] == ':') || path.Split('/').Contains(".."))
+            return null;
+        return path;
     }
 
     internal static FailedGoalFindingObservation Observe(
@@ -78,7 +84,8 @@ internal static class TesterFindingOwnerRoute
             FailedGoalVerifyingFindingRouteKind.Routed =>
                 FailedGoalFindingObservation.Routed(FailedGoalFindingObservationKind.FindingRouteObserved,
                     developer.Id, ConductorDriver.BuildFailedGoalAttemptIdentity(developer),
-                    addRetryInstructions(BuildRetryNote(receipt.Round, tester, findings, outputArtifact)),
+                    addRetryInstructions(BuildRetryNote(receipt.Round, tester, findings, outputArtifact,
+                        "retry upstream Developer task.")),
                     route.EmitWarning
                         ? $"auto-review-retry escalation-warning round {receipt.Round}/{policy.ReviewAutoRetryStopRound - 1}: " +
                           $"continuing automatic retry for task {developer.Id.Value[..8]}; operator review will be required at round {policy.ReviewAutoRetryStopRound}."
@@ -88,12 +95,12 @@ internal static class TesterFindingOwnerRoute
         };
     }
 
-    private static string BuildRetryNote(
-        int round, TaskSpec tester, IReadOnlyList<ReviewFinding> findings, string outputArtifact)
+    internal static string BuildRetryNote(
+        int round, TaskSpec tester, IReadOnlyList<ReviewFinding> findings, string outputArtifact, string targetInstruction)
     {
         var lines = new List<string>
         {
-            $"auto-review-retry round {round} convergence brief: Tester task {tester.Id.Value[..8]} WORKER_RESULT blocker; retry upstream Developer task.",
+            $"auto-review-retry round {round} convergence brief: Tester task {tester.Id.Value[..8]} WORKER_RESULT blocker; {targetInstruction}",
             AutoReviewRetryConvergenceBriefBuilder.AcceptedShapePreamble,
             "## RESIDUAL_OPEN_ACTION_ITEMS",
             $"open_count: {findings.Count}"

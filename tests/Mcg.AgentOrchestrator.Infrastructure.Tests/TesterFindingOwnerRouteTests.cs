@@ -92,12 +92,87 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Theory]
-    [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FixtureTests.cs")]
-    [InlineData(ReviewFindingConvergence.NoFileAnchor)]
-    public void TestFileOrMissingLocationFindingKeepsCurrentBehavior(string file)
+    [InlineData(WaiverFindingId)]
+    [InlineData(AmendmentFindingId)]
+    public void TestLocatedSpecDefectFixtureRetriesTesterWithNewTestFinding(string stableId)
     {
         var scenario = new Scenario();
-        var finding = SourceFixture(WaiverFindingId) with { Location = new(file, "Fixture:42") };
+        var finding = TestFixture(stableId);
+        scenario.RecordTesterFindings(finding);
+        Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Tester.Id, retry.Task);
+        Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+        var noteLines = retry.Note.Split(Environment.NewLine);
+        Assert.Contains($"- stable_id: {finding.StableId}", noteLines);
+        Assert.Contains($"  location: {finding.Location}", noteLines);
+        Assert.Contains($"  description: {finding.Description}", noteLines);
+    }
+
+    [Fact]
+    public void MixedSourceAndTestLocatedFindingsRouteDeveloperFirst()
+    {
+        var scenario = new Scenario();
+        var sourceFinding = SourceFixture(WaiverFindingId);
+        var testFinding = TestFixture(AmendmentFindingId);
+        scenario.RecordTesterFindings(testFinding, sourceFinding);
+        var merged = scenario.Tester.LastVerification!.MergedReviewFindings!;
+        Assert.Contains(sourceFinding, merged);
+        Assert.Contains(testFinding, merged);
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
+        Assert.Contains($"- stable_id: {sourceFinding.StableId}", retry.Note);
+        Assert.DoesNotContain($"- stable_id: {testFinding.StableId}", retry.Note);
+    }
+
+    [Fact]
+    public void TestLocatedSpecDefectAtRetryCapEscalatesNamingStableId()
+    {
+        var scenario = new Scenario();
+        var waiver = TestFixture(WaiverFindingId);
+        var amendment = TestFixture(AmendmentFindingId);
+        var stopRound = ConductorAutonomyPolicy.Permissive.ReviewAutoRetryStopRound;
+        for (var round = 1; round < stopRound; round++)
+        {
+            scenario.RecordTesterFindings(waiver, amendment);
+
+            Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+            Assert.Null(scenario.Escalation);
+            Assert.Equal(round, scenario.Retries.Count);
+            var retry = scenario.Retries[^1];
+            Assert.Equal(scenario.Tester.Id, retry.Task);
+            Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+            Assert.Contains($"auto-review-retry round {round} ", retry.Note);
+            var noteLines = retry.Note.Split(Environment.NewLine);
+            Assert.Single(noteLines, line => line == $"- stable_id: {waiver.StableId}");
+            Assert.Single(noteLines, line => line == $"- stable_id: {amendment.StableId}");
+        }
+
+        scenario.RecordTesterFindings(waiver, amendment);
+
+        Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance());
+        Assert.Equal(stopRound - 1, scenario.Retries.Count);
+        Assert.Contains($"auto-review-retry stopped at review round {stopRound}/{stopRound}", scenario.Escalation);
+        Assert.Contains($"routed_stable_ids={waiver.StableId},{amendment.StableId}.", scenario.Escalation);
+    }
+
+    [Fact]
+    public void MissingLocationFindingKeepsFailedTerminalFallthrough()
+    {
+        var scenario = new Scenario();
+        var finding = SourceFixture(WaiverFindingId) with
+        {
+            Location = new(ReviewFindingConvergence.NoFileAnchor, "Fixture:42")
+        };
         scenario.RecordTesterFindings(finding);
         Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
 
@@ -125,6 +200,28 @@ public sealed class TesterFindingOwnerRouteTests
 
         Assert.Equal(selected ? [finding] : Array.Empty<ReviewFinding>(), TesterFindingOwnerRoute.Select([finding]));
     }
+
+    [Theory]
+    [InlineData(@" .\tests\App\Worker.cs#L42 ", true)]
+    [InlineData("src/App/WorkerTests.cs:42", true)]
+    [InlineData("tests/App/obj/Worker.cs", false)]
+    [InlineData("src/../tests/Worker.cs", false)]
+    [InlineData("/tests/App/Worker.cs", false)]
+    [InlineData(@"C:\repo\tests\App\Worker.cs", false)]
+    public void SelectsOnlyRepositoryTestFileLocations(string file, bool selected)
+    {
+        var (_, goal) = SoftwareGoal();
+        var finding = SourceFixture(WaiverFindingId) with { Location = new(file, "Fixture:42") };
+
+        Assert.Equal(selected ? [finding] : Array.Empty<ReviewFinding>(), TesterTestFileFindingRoute.Select(goal, [finding]));
+    }
+
+    private static ReviewFinding TestFixture(string stableId) => SourceFixture(stableId) with
+    {
+        Location = new(stableId == WaiverFindingId
+            ? "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GateTestObligationEvaluatorWaiverTests.cs"
+            : "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PlannerBriefAmendmentAnswerRoutingTests.cs", "Fixture:42")
+    };
 
     // The IDs and finding shape come from the reported incidents. Locations and descriptions are fixture text.
     private static ReviewFinding SourceFixture(string stableId) => stableId switch

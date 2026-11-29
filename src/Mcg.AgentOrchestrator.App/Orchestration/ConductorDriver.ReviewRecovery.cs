@@ -144,9 +144,8 @@ internal sealed partial class ConductorDriver
         }
 
         if (trigger is null)
-        {
-            return false;
-        }
+            return TesterTestFileFindingRoute.TryObserve(this, goal, policy, FormatVerifyingRoleOutputArtifact,
+                BuildTesterReviewCapDecisionMessage, InsertReviewBudgetResetMarker, out observation);
 
         var triggeringTask = trigger.TriggeringTask;
         var outputArtifact = FormatVerifyingRoleOutputArtifact(triggeringTask);
