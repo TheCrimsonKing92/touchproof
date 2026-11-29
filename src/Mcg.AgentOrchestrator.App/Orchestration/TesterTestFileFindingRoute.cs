@@ -6,14 +6,15 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class TesterTestFileFindingRoute
 {
     internal static bool TryObserve(
-        ConductorDriver driver, Goal goal, ConductorAutonomyPolicy policy,
+        ConductorDriver driver, Goal goal, ConductorAutonomyPolicy policy, VerifyingFindingTrigger? trigger,
         Func<TaskSpec, string> formatOutputArtifact,
         Func<Goal, TaskSpec, TaskSpec, ReviewRetryCapReceipt, string, string, string> formatCapMessage,
         Func<string, string?, string> insertBudgetResetMarker, out FailedGoalFindingObservation observation)
     {
         foreach (var tester in goal.Tasks)
         {
-            if (tester is not { Status: WorkTaskStatus.Failed, RequiredRole: AgentRole.Tester } ||
+            if ((trigger is not null && trigger.TriggeringTask.Id != tester.Id) ||
+                tester is not { Status: WorkTaskStatus.Failed, RequiredRole: AgentRole.Tester } ||
                 tester.LastVerification is not { MergedReviewFindings: { Count: > 0 } mergedFindings } verification ||
                 !WorkerResultBlockers.AssessSubscriptionVerification(tester, verification).AllowsCompletion ||
                 !VerifyingFindingCurrency.IsCurrent(goal, tester, verification))
@@ -23,6 +24,13 @@ internal static class TesterTestFileFindingRoute
 
             var findings = Select(goal, mergedFindings);
             if (findings.Count == 0) continue;
+
+            // Keep an independent, anchored Developer repair in its existing route.
+            if (trigger?.DeveloperOwnedFindings?.Any(finding =>
+                    !findings.Contains(finding) &&
+                    TesterFindingOwnerRoute.NormalizeLocationPath(finding.Location?.File) is { } path &&
+                    path != ReviewFindingConvergence.NoFileAnchor) == true)
+                continue;
 
             var outputArtifact = formatOutputArtifact(tester);
             var decision = Observe(goal, policy, tester, findings, outputArtifact,

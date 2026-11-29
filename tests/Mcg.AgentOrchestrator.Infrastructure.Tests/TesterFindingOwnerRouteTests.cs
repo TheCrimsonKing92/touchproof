@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -114,6 +115,24 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Fact]
+    public void DeveloperOwnedTestFileFindingRetriesTesterWithNewTestFinding()
+    {
+        var scenario = new Scenario();
+        var finding = TestFixture(WaiverFindingId) with { Category = FindingCategory.TestCoverage };
+        scenario.RecordTesterFindings(finding);
+        var merged = Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!);
+        Assert.Equal(finding, merged);
+        Assert.Equal(AgentRole.Developer, Assert.Single(ReviewFindingRouting.Project([merged])).TargetRole);
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Tester.Id, retry.Task);
+        Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+        Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
+    }
+
+    [Fact]
     public void MixedSourceAndTestLocatedFindingsRouteDeveloperFirst()
     {
         var scenario = new Scenario();
@@ -162,7 +181,9 @@ public sealed class TesterFindingOwnerRouteTests
         Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance());
         Assert.Equal(stopRound - 1, scenario.Retries.Count);
         Assert.Contains($"auto-review-retry stopped at review round {stopRound}/{stopRound}", scenario.Escalation);
-        Assert.Contains($"routed_stable_ids={waiver.StableId},{amendment.StableId}.", scenario.Escalation);
+        var routedIds = Regex.Match(scenario.Escalation!, @" routed_stable_ids=(\S+)\.$").Groups[1].Value.Split(',');
+        Assert.Equal(new[] { waiver.StableId, amendment.StableId }.Order(StringComparer.Ordinal),
+            routedIds.Order(StringComparer.Ordinal));
     }
 
     [Fact]
