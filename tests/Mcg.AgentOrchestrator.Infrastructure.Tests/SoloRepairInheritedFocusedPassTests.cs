@@ -39,17 +39,18 @@ public sealed class SoloRepairInheritedFocusedPassTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CandidatePassWithoutAllowance_IsUnresolved(bool baselinePassed)
+    [InlineData(false, "inherited")]
+    [InlineData(true, "passed")]
+    public void CandidatePassWithoutAllowance_IsClassifiedByBaseline(bool baselinePassed, string expected)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
 
-        var (receipt, baselineDigest, candidateDigest) = ReadAttribution(fixture.Root, SoloRepairReplayTests.Finding(),
+        var (receipt, baselineDigest, candidateDigest) = ReadAttribution(fixture.Root, finding,
             baselinePassed, allowCandidatePass: false);
 
-        Assert.Equal("unresolved", receipt.Outcome);
-        Assert.Contains("did not confirm the original exact failure", receipt.Detail);
+        Assert.Equal(expected, receipt.Outcome);
+        Assert.Equal(baselinePassed ? "The original exact identity passed." : finding.BaselineCheck, receipt.Detail);
         Assert.Equal(baselineDigest, Assert.Single(receipt.Artifacts).Sha256);
         Assert.Equal(candidateDigest, Assert.Single(receipt.CandidateArtifacts!).Sha256);
     }

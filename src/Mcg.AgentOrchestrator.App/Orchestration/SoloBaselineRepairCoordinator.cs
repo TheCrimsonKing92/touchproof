@@ -189,8 +189,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             finding.Candidate != candidate || finding.Main != main) return false;
 
         var (key, allowCandidatePass) = store.ResolveAttributionRequest(goalId, finding, candidate, main);
-        return allowCandidatePass && store.ReadVerifiedCheck(key, SoloBaselineRepairStore.FocusedProofIdentity(
-            key, finding, candidate, main, runBaseline: true, allowCandidatePass: true))?.Outcome == "passed";
+        return store.ReadVerifiedCheck(key, SoloBaselineRepairStore.FocusedProofIdentity(
+            key, finding, candidate, main, runBaseline: true, allowCandidatePass: allowCandidatePass))?.Outcome == "passed";
     }
 
     private ConductorAdvanceResult? ReconcileSoloRepairs(Goal goal, string prefix, ConductorAutonomyPolicy policy,
