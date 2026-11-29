@@ -606,9 +606,6 @@ public sealed record ConductorAutonomyPolicy(
             Read("archivedSnapshotCompression", defaults.ArchivedSnapshotCompression));
     }
 
-    // Loads from .orchestrator/conductor-policy.json under rootDirectory.
-    // Returns Conservative (default) when the file does not exist.
-    // Throws with the file path in the message when an existing file cannot be read, parsed, or validated.
     private static long? ReadOptionalInt64(JsonElement root, string name, string source)
     {
         if (!root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
@@ -618,6 +615,9 @@ public sealed record ConductorAutonomyPolicy(
         return integer;
     }
 
+    // Loads from .orchestrator/conductor-policy.json under rootDirectory.
+    // Returns Conservative (default) when the file does not exist.
+    // Throws with the file path in the message when an existing file cannot be read, parsed, or validated.
     public static ConductorAutonomyPolicy LoadFromOrchestratorDirectory(string rootDirectory)
         => LoadFromOrchestratorDirectory(
             new DirectoryInfo(Path.Combine(rootDirectory, ".orchestrator")));

@@ -46,6 +46,33 @@ public sealed class CliAcceptanceTreeOutputStoreBudgetTests : GoalWorktreeTestBa
         }
     }
 
+    [Fact]
+    public void FocusedVerification_DefaultWorkspacePassesZeroBudgetToBuildReceipt()
+    {
+        var root = CreateReducedAcceptanceCohortRepository();
+        try
+        {
+            var registry = new OrchestratorProjectRegistry(Path.Combine(root, ".orchestrator", "test-registry"));
+            var workspace = OrchestratorWorkspace.ForDirectory(root, root, OrchestratorWorkspace.DefaultTenantName, registry);
+            Assert.Null(workspace.ProjectHomeDirectoryOrNull);
+            var policy = ConductorAutonomyPolicy.Conservative with { TreeOutputStoreMaxBytes = 0 };
+            File.WriteAllText(Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), policy.ToJson());
+            var verifier = new BudgetRecordingVerifier(CreateIsolatedCleanupContext(root).Hooks.BuildStorageRoot!);
+
+            var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, root, goalId: null,
+                request: "focused", stableSlotIndex: null, stableSlotLease: null, runBaselineArm: false,
+                TestContext.Current.CancellationToken, workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+                projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull);
+
+            Assert.True(result.Passed);
+            Assert.Equal(0L, Assert.Single(verifier.ObservedBudgets));
+        }
+        finally
+        {
+            DeleteDirectory(root);
+        }
+    }
+
     private sealed class BudgetRecordingVerifier(DotnetBuildStorageRoot storageRoot) : IGoalAcceptanceVerifier
     {
         public List<long?> ObservedBudgets { get; } = [];
@@ -54,15 +81,24 @@ public sealed class CliAcceptanceTreeOutputStoreBudgetTests : GoalWorktreeTestBa
             IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
             IAcceptanceAttemptExecutionOwner executionOwner)
         {
-            var context = Assert.IsAssignableFrom<IAcceptanceRunExecutionContext>(executionOwner);
-            ObservedBudgets.Add(BuildReceiptSite.Create(context, worktreePath, goalId?.Value, storageRoot).TreeOutputStoreMaxBytes);
+            RecordBudget(executionOwner, worktreePath, goalId);
             return FakeAcceptanceVerifier.Passed().RunOwnedAsync(
                 worktreePath, goalId, changedFiles, stableSlotIndex, stableSlotLease, executionOwner);
         }
 
         public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(string worktreePath, GoalId? goalId,
             string request, IAcceptanceFocusedVerificationOwner executionOwner, int? stableSlotIndex = null,
-            DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false) =>
-            throw new NotSupportedException();
+            DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
+        {
+            RecordBudget(executionOwner, worktreePath, goalId);
+            return Task.FromResult(new FocusedEvidenceRunResult(request, Accepted: true, Passed: true,
+                Summary: "focused verification", Checks: []));
+        }
+
+        private void RecordBudget(object executionOwner, string worktreePath, GoalId? goalId)
+        {
+            var context = Assert.IsAssignableFrom<IAcceptanceRunExecutionContext>(executionOwner);
+            ObservedBudgets.Add(BuildReceiptSite.Create(context, worktreePath, goalId?.Value, storageRoot).TreeOutputStoreMaxBytes);
+        }
     }
 }

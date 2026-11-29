@@ -71,7 +71,8 @@ internal static class SoloRepairCheckRunner
                     throw new InvalidOperationException($"Could not prepare exact revision {checkoutSha} for request {key}.");
                 var focusedFinding = SoloAcceptanceFailureReceiptReader.BindRetainedRepairRequest(finding);
                 AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null, focusedFinding.Request!,
-                    lease.Environment.BuildPermitIndex, lease, runBaseline, CancellationToken.None, workspace.IntegrationBranch,
+                    lease.Environment.BuildPermitIndex, lease, runBaseline, CancellationToken.None,
+                    workspace.IntegrationBranch, workspace.OrchestratorDirectory,
                     projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, retainFocusedBaselineArtifacts: runBaseline,
                     observeFocusedResult: result =>
                     {
