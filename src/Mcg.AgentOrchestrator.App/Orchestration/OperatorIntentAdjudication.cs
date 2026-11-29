@@ -39,9 +39,11 @@ internal sealed class OperatorIntentAdjudication(
         var manifest = BuildEvidenceManifest(goal, payload, out var unresolvedEvidence);
         var heldReceipt = verifiedRegate
             ? passedGateHold?.Invoke(goal) : null;
+        var canRegatePassedHold = heldReceipt is not null && requestPassedGateRegate is not null;
         manifest = PassedGateHoldEvidence.Include(manifest, heldReceipt);
         var reason = PreflightRejection(goal, task, intent, payload, shape, unresolvedEvidence, now,
-            out var retryCause, out var reversibility, out var stewardClose, out var stewardRegate);
+            out var retryCause, out var reversibility, out var stewardClose, out var stewardRegate,
+            canRegatePassedHold);
         var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
         var currentVersion = goalStateVersionResolver(goal.Id);
 
@@ -128,7 +130,23 @@ internal sealed class OperatorIntentAdjudication(
             case "reopen-regate":
                 if (verifiedRegate)
                 {
-                    if (heldReceipt is null || HasLiveAcceptanceAttempt(goal.Id) ||
+                    if (HasLiveAcceptanceAttempt(goal.Id))
+                        Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
+                            "acceptance-attempt-live", now, recordTimeline);
+                    if (!canRegatePassedHold && SoloAcceptanceCorrectionHold.IsHeld(goal))
+                    {
+                        try
+                        {
+                            kernel.RetryAcceptanceGate(goal.Id, payload.Text);
+                        }
+                        catch (InvalidOperationException ex)
+                        {
+                            Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
+                                "acceptance-retry-refused: " + ex.Message, now, recordTimeline);
+                        }
+                        break;
+                    }
+                    if (heldReceipt is null ||
                         requestPassedGateRegate?.Invoke(goal, heldReceipt,
                             $"OPERATOR_ADJUDICATION decision={receipt.Id} gate-request=queued; {heldReceipt.Describe()}") != true)
                         Reject(kernel, goal, task, intent, receipt, actionRef, currentVersion,
@@ -212,10 +230,10 @@ internal sealed class OperatorIntentAdjudication(
     private string? PreflightRejection(Goal goal, TaskSpec task, OperatorIntentRecord intent,
         AdjudicateOperatorIntentPayload payload, string shape, bool unresolvedEvidence, DateTimeOffset now,
         out RetryCause? retryCause, out DecisionReversibility? reversibility,
-        out bool stewardClose, out bool stewardRegate)
+        out bool stewardClose, out bool stewardRegate, bool canRegatePassedHold = false)
     {
         var reason = Validate(goal, task, payload, shape, unresolvedEvidence, out retryCause,
-            OperatorRouteNoteAdmission.Admits(task, intent));
+            OperatorRouteNoteAdmission.Admits(task, intent), canRegatePassedHold);
         var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
         stewardClose = intent.AuthenticationAssurance == StewardAssurance && shape == "close" &&
             AdmitsStewardClose(goal, task, payload);
@@ -338,7 +356,8 @@ internal sealed class OperatorIntentAdjudication(
         string shape,
         bool unresolvedEvidence,
         out RetryCause? retryCause,
-        bool admitsOperatorNote)
+        bool admitsOperatorNote,
+        bool canRegatePassedHold)
     {
         retryCause = null;
         if (string.IsNullOrWhiteSpace(payload.Text)) return "missing-explanation";
@@ -350,7 +369,7 @@ internal sealed class OperatorIntentAdjudication(
         if (shape == "reopen-regate" && goal.Status == GoalStatus.Verified)
         {
             if (HasLiveAcceptanceAttempt(goal.Id)) return "acceptance-attempt-live";
-            if (passedGateHold?.Invoke(goal) is null || requestPassedGateRegate is null)
+            if (!canRegatePassedHold && !SoloAcceptanceCorrectionHold.IsHeld(goal))
                 return WithCancelledRouteHint(task, "goal-not-acceptance-failed");
         }
         else if (shape == "reopen-regate" && goal.Status == GoalStatus.Verifying)
