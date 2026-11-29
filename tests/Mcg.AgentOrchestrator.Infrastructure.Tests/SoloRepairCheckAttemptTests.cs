@@ -1,15 +1,153 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static AttributedFailureDeveloperRouteTests;
+using static SoloAttributedFailureRouteFixture;
 using static SoloRepairWorkflowTests;
 
 public sealed class SoloRepairCheckAttemptTests
 {
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
     private static readonly SpawnProcessIdentity Owner = new(1, DateTimeOffset.UnixEpoch, "test-child");
+
+    [Theory]
+    [InlineData(false, false, "inherited")]
+    [InlineData(false, true, "passed")]
+    [InlineData(true, false, "inherited")]
+    [InlineData(true, true, "passed")]
+    public void ReadRepairAttribution_CandidatePassOfOriginalIdentity_IsClassifiedByBaselineWhateverAllowCandidatePass(
+        bool allowCandidatePass, bool baselinePassed, string expected)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var (result, candidate, baseline) = AttributionArms(fixture.Root, finding, true, baselinePassed);
+
+        var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result,
+            finding.Candidate, finding.Baseline, finding, fixture.Root, allowCandidatePass);
+
+        Assert.Equal(expected, receipt.Outcome);
+        Assert.Equal(baselinePassed ? "The original exact identity passed." : finding.BaselineCheck, receipt.Detail);
+        Assert.True(receipt.LaneEnvironmentVerified);
+        Assert.Equal(baseline.Sha256, Assert.Single(receipt.Artifacts).Sha256);
+        Assert.Equal(candidate.Sha256, Assert.Single(receipt.CandidateArtifacts!).Sha256);
+    }
+
+    [Theory]
+    [InlineData(false, "inherited")]
+    [InlineData(true, "introduced")]
+    public void ReadRepairAttribution_CandidateFailure_KeepsInheritedOrIntroducedWhateverAllowCandidatePass(
+        bool baselinePassed, string expected)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var (result, candidate, baseline) = AttributionArms(fixture.Root, finding, false, baselinePassed);
+        var baselineArm = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(result, FindingEvidenceArm.Baseline,
+            finding.Baseline, finding, fixture.Root);
+        var candidateArm = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(result, FindingEvidenceArm.Candidate,
+            finding.Candidate, finding, fixture.Root);
+
+        var allowed = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result,
+            finding.Candidate, finding.Baseline, finding, fixture.Root, allowCandidatePass: true);
+        var disallowed = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result,
+            finding.Candidate, finding.Baseline, finding, fixture.Root, allowCandidatePass: false);
+
+        Assert.Equal(expected, allowed.Outcome);
+        Assert.Equal(expected, disallowed.Outcome);
+        Assert.Equal(baselineArm.Detail, disallowed.Detail);
+        Assert.Equal(baselineArm.LaneEnvironmentVerified, disallowed.LaneEnvironmentVerified);
+        Assert.Equal(baseline.Sha256, Assert.Single(disallowed.Artifacts).Sha256);
+        Assert.Equal(candidate.Sha256, Assert.Single(disallowed.CandidateArtifacts!).Sha256);
+        Assert.Equal(Assert.Single(baselineArm.Artifacts), Assert.Single(disallowed.Artifacts));
+        Assert.Equal(Assert.Single(candidateArm.Artifacts), Assert.Single(disallowed.CandidateArtifacts!));
+        Assert.Equal(FailureMessage(candidateArm), FailureMessage(disallowed));
+        Assert.Equal(allowed.Detail, disallowed.Detail);
+        Assert.Equal(Assert.Single(allowed.Artifacts), Assert.Single(disallowed.Artifacts));
+        Assert.Equal(Assert.Single(allowed.CandidateArtifacts!), Assert.Single(disallowed.CandidateArtifacts!));
+        Assert.Equal(allowed.Feedback, disallowed.Feedback);
+    }
+
+    [Fact]
+    public async Task DisallowedCandidatePassRequest_FocusedPass_LeavesEvidenceHoldAndAdmitsFreshGateOnFirstTick()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = await RecordUnresolvedFailure(fixture);
+        var goal = fixture.Goal;
+        var (candidate, main) = (finding.Candidate, finding.Main);
+        var workspace = Workspace(fixture);
+        var store = Seed(workspace, goal, finding, repairId: null);
+        var key = SoloBaselineRepairStore.PreviousAttributionKey(goal.Id.Value, finding, candidate, main);
+        Assert.True(store.TryClaimCheck(key));
+        Assert.Equal((key, false), store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main));
+        var (coordinator, verifier) = PassingAttributionCoordinator(fixture, workspace, finding);
+        Assert.True(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
+
+        var result = Advance(coordinator, goal);
+
+        AssertFreshAttributionGate(result, goal, finding, key);
+        Assert.Equal((finding.Request!, candidate), Assert.Single(verifier.FocusedRuns));
+        var identity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, candidate, main, true, false);
+        var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(key, identity));
+        Assert.Equal("passed", receipt.Outcome);
+        Assert.NotNull(receipt.Proof);
+        Assert.NotEmpty(receipt.CandidateArtifacts!);
+        Assert.False(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
+        var earlier = finding with { Candidate = main };
+        Assert.True(store.IsEvidenceCurrent(goal.Id.Value, [earlier], candidate, main));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoredUnresolvedCandidatePass_UnderDisallowedRequest_RerunsAttributionAndAdmitsFreshGate(bool staged)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = await RecordUnresolvedFailure(fixture);
+        var goal = fixture.Goal;
+        var (candidate, main) = (finding.Candidate, finding.Main);
+        var workspace = Workspace(fixture);
+        var store = Seed(workspace, goal, finding, repairId: null);
+        var previousKey = SoloBaselineRepairStore.PreviousAttributionKey(goal.Id.Value, finding, candidate, main);
+        var currentKey = SoloBaselineRepairStore.AttributionKey(goal.Id.Value, finding, candidate, main);
+        var root = Directory.CreateDirectory(store.ResultDirectory(previousKey)).FullName;
+        var baselineTrx = WriteArtifact(root, "baseline.trx", true, finding.Identity);
+        var candidateTrx = WriteArtifact(root, "candidate.trx", true, finding.Identity);
+        var identity = SoloBaselineRepairStore.FocusedProofIdentity(previousKey, finding, candidate, main, true, false);
+        var detail = $"The candidate arm at {candidate} did not confirm the original exact failure: The original exact identity passed.";
+        var legacy = new SoloRepairCheckReceipt("unresolved", detail, [baselineTrx], [candidateTrx]);
+        var path = Path.Combine(root, "focused-result.json");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new SoloRepairVerifierResult(identity, legacy, ProjectBound: true));
+        File.WriteAllBytes(path, bytes);
+        legacy = legacy with { Proof = new(path, SoloBaselineRepairStore.Digest(bytes)) };
+        Assert.True(store.TryClaimCheck(previousKey));
+        if (staged)
+            store.RecordCheckExecution(previousKey, legacy);
+        else
+            store.CompleteCheck(previousKey, legacy);
+        Assert.Equal("unresolved", SoloBaselineRepairStore.ReadVerifierResult(path, root, identity, legacy.Proof!.Sha256).Outcome);
+        Assert.Null(store.ReadCheck(currentKey));
+        var (coordinator, verifier) = PassingAttributionCoordinator(fixture, workspace, finding);
+
+        var result = Advance(coordinator, goal);
+
+        AssertFreshAttributionGate(result, goal, finding, currentKey);
+        Assert.Equal((finding.Request!, candidate), Assert.Single(verifier.FocusedRuns));
+        Assert.Equal((currentKey, true), store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main));
+        var currentIdentity = SoloBaselineRepairStore.FocusedProofIdentity(currentKey, finding, candidate, main, true, true);
+        var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(currentKey, currentIdentity));
+        Assert.Equal("passed", receipt.Outcome);
+        Assert.NotNull(receipt.Proof);
+        Assert.False(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
+        var retained = Assert.IsType<SoloRepairCheckReceipt>(staged
+            ? store.ReadCheckExecution(previousKey)
+            : store.ReadCheck(previousKey));
+        Assert.Equal("unresolved", retained.Outcome);
+        Assert.Equal(detail, retained.Detail);
+        Assert.Equal(legacy.Proof, retained.Proof);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
 
     [Theory]
     [InlineData("inherited")]
@@ -318,6 +456,64 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Equal(staged.Proof, store.ReadVerifiedCheck(key, request.ProofIdentity)?.Proof);
         Assert.Null(store.ReadCheckExecution(key));
         Assert.Empty(verifier.FocusedRuns);
+    }
+
+    private static (FocusedEvidenceRunResult Result, SoloAcceptanceArtifact Candidate, SoloAcceptanceArtifact Baseline)
+        AttributionArms(string root, SoloRepairFinding finding, bool candidatePassed, bool baselinePassed)
+    {
+        var candidateTrx = WriteArtifact(root, "candidate.trx", candidatePassed, finding.Identity);
+        var baselineTrx = WriteArtifact(root, "baseline.trx", baselinePassed, finding.Identity);
+        var candidate = SoloRepairEvidenceTests.FocusedResult(finding, finding.Candidate, candidateTrx.Path,
+            candidatePassed, true, finding.Identity);
+        var baseline = SoloRepairEvidenceTests.FocusedResult(finding, finding.Baseline, baselineTrx.Path,
+            baselinePassed, true, finding.Identity, FindingEvidenceArm.Baseline);
+        return (candidate with { Arms = [Assert.Single(candidate.Arms!), Assert.Single(baseline.Arms!)] },
+            candidateTrx, baselineTrx);
+    }
+
+    private static SoloAcceptanceArtifact WriteArtifact(string root, string name, bool passed, string identity)
+    {
+        var path = Path.Combine(root, name);
+        WriteTrx(path, passed, identity);
+        return new(path, SoloBaselineRepairStore.Digest(File.ReadAllBytes(path)));
+    }
+
+    private static async Task<SoloRepairFinding> RecordUnresolvedFailure(SoloAttributedFailureRouteFixture fixture)
+    {
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.ReplaceProof(proof => proof with { Checks = proof.Checks.Select(item => item with { Artifacts = [] }).ToArray() });
+        fixture.Record(fixture.Summary);
+        Assert.Equal(GoalStatus.AcceptanceFailed, fixture.Goal.Status);
+        var finding = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        Assert.False(finding.Inherited);
+        Assert.NotNull(finding.Request);
+        return finding;
+    }
+
+    private static (SoloBaselineRepairCoordinator Coordinator, ControlledVerifier Verifier) PassingAttributionCoordinator(
+        SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, SoloRepairFinding finding)
+    {
+        var verifier = new ControlledVerifier(fixture.Root)
+        {
+            Finding = finding, AttributionCandidatePass = true, AttributionBaselinePass = true
+        };
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
+            _ => new(finding.Candidate, finding.Main), _ => fixture.Context,
+            () => throw new RouteObservedException(), _ => new(true, false, false, false, false, false),
+            (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks, (_, _) => Lease(workspace));
+        return (coordinator, verifier);
+    }
+
+    private static void AssertFreshAttributionGate(ConductorAdvanceResult? result, Goal goal, SoloRepairFinding finding, string key)
+    {
+        var outcome = Assert.IsType<ConductorAdvanceOutcome.Executed>(result?.Outcome);
+        Assert.Equal(GoalStatus.Verified, goal.Status);
+        Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
+        var decision = Assert.IsType<PolicyDecisionRecord>(outcome.Decision);
+        Assert.Contains("Unconfirmed (flaky)", decision.Reason);
+        Assert.Contains($"check {finding.Check}, test {finding.Identity}, attribution {key}", decision.Reason);
+        Assert.Contains(new PolicyDecisionFact("unconfirmedCheck", finding.Check), decision.Facts);
+        Assert.Contains(new PolicyDecisionFact("unconfirmedTest", finding.Identity), decision.Facts);
     }
 
     private static async Task WaitForEventAsync(Task completion, string eventDescription)
