@@ -11,6 +11,11 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 // Queues evidence requests and observes durable intent outcomes; the conductor owns their application.
 internal static partial class CliCriterionEvidenceIntents
 {
+    private static readonly JsonSerializerOptions ObservationJsonOptions = new(OperatorIntentJson.Options)
+    {
+        Converters = { new CriterionObservationKindJsonConverter() }
+    };
+
     public static void Submit(IReadOnlyList<string> args, OrchestratorWorkspace workspace,
         Goal goal, CliPersistentStateRunner.OperatorIntentAttribution attribution)
     {
@@ -28,7 +33,7 @@ internal static partial class CliCriterionEvidenceIntents
             OperatorIntentVerbs.CriterionEvidenceRecord => BuildCriterionEvidenceReceiptPayload(values) with
             {
                 Observation = ResolveFlagValue(args, "--observation-json") is { } observation
-                    ? JsonSerializer.Deserialize<CriterionPostLandingObservation>(observation, OperatorIntentJson.Options)
+                    ? JsonSerializer.Deserialize<CriterionPostLandingObservation>(observation, ObservationJsonOptions)
                         ?? throw new ArgumentException("Observation metadata is required.") : null
             },
             OperatorIntentVerbs.CriterionEvidenceRepair => BuildCriterionEvidenceRepairPayload(values, target!.Value.Index, target.Value.Version),
