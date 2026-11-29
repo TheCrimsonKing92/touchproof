@@ -21,6 +21,13 @@ internal static class SoloRepairCheckRunner
             if (store.ReadVerifiedCheck(key, proofIdentity) is { } completed) return completed;
             var checkout = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("solo-repair-worktrees"),
                 SoloBaselineRepairStore.Key(workspace.SqliteStatePath, key));
+            var deadline = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Deadline(key), TimeProvider.System);
+            if (deadline.IsTerminal)
+            {
+                RemoveSoloRepairCheckout(workspace.ExecutionDirectory, checkout);
+                return ReadTerminalCheck(store, request);
+            }
+
             var artifacts = store.ResultDirectory(key);
             // The mutex owns execution. Recover the verifier's terminal output before
             // treating a claim with no SQLite execution record as an interrupted run.
@@ -37,22 +44,44 @@ internal static class SoloRepairCheckRunner
                 try
                 {
                     using var lease = acquireStableSlot(key, CancellationToken.None);
-                    store.TryClaimCheck(key);
-                    result = ExecuteSoloRepairCheck(workspace, store, verifier, key, finding, checkout, checkoutSha, baselineSha, runBaseline,
+                    var claim = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Claim(key), TimeProvider.System);
+                    if (claim.IsTerminal) return ReadTerminalCheck(store, request);
+                    RequireCheckTransition(claim, key);
+                    var execution = ExecuteSoloRepairCheck(workspace, store, verifier, key, finding, checkout, checkoutSha, baselineSha, runBaseline,
                         allowCandidatePass, artifacts, proofIdentity, lease);
+                    if (CanReadTerminal(execution.Stage)) return ReadTerminalCheck(store, request);
+                    RequireCheckTransition(execution.Stage, key);
+                    result = execution.Receipt;
                 }
                 catch (Exception ex) when (ex is DotnetBuildSlotsBusyException or CohortStableSlotsDeferredException)
                 {
                     return new("pending", key, []);
                 }
             }
-            store.CompleteCheck(key, result);
+            var completion = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Complete(key, result), TimeProvider.System);
+            if (completion.Kind == SoloRepairCheckTransitionKind.Rejected && CanReadTerminal(completion))
+                return ReadTerminalCheck(store, request);
+            RequireCheckTransition(completion, key);
             return result;
         }
         finally { ownership.ReleaseMutex(); }
     }
 
-    private static SoloRepairCheckReceipt ExecuteSoloRepairCheck(OrchestratorWorkspace workspace,
+    private static bool CanReadTerminal(SoloRepairCheckTransitionOutcome outcome) =>
+        outcome.IsTerminal && outcome.Rejection is SoloRepairCheckRejection.None
+            or SoloRepairCheckRejection.AlreadyCompleted or SoloRepairCheckRejection.ExpiredLateExecution;
+
+    private static SoloRepairCheckReceipt ReadTerminalCheck(SoloBaselineRepairStore store, SoloRepairCheckRequest request) =>
+        store.ReadVerifiedCheck(request.Key, request.ProofIdentity)
+        ?? throw new InvalidOperationException($"Missing terminal Solo repair check {request.Key}.");
+
+    private static void RequireCheckTransition(SoloRepairCheckTransitionOutcome outcome, string key)
+    {
+        if (outcome.Kind == SoloRepairCheckTransitionKind.Rejected)
+            throw new InvalidOperationException($"Solo repair check {key} transition rejected: {outcome.Rejection}.");
+    }
+
+    private static (SoloRepairCheckReceipt Receipt, SoloRepairCheckTransitionOutcome Stage) ExecuteSoloRepairCheck(OrchestratorWorkspace workspace,
         SoloBaselineRepairStore store, IGoalAcceptanceVerifier verifier, string key, SoloRepairFinding finding,
         string checkout, string checkoutSha, string baselineSha, bool runBaseline, bool allowCandidatePass, string artifacts,
         string proofIdentity, DotnetBuildEnvironmentLease lease)
@@ -99,8 +128,8 @@ internal static class SoloRepairCheckRunner
                 receipt = new("unresolved", ex.Message, []);
             }
             // Record verifier evidence before releasing the checkout or acknowledging the check.
-            store.RecordCheckExecution(key, receipt!);
-            return receipt!;
+            var stage = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Stage(key, receipt!), TimeProvider.System);
+            return (receipt!, stage);
         }
         finally { RemoveSoloRepairCheckout(root, checkout); }
     }
