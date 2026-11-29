@@ -10,6 +10,7 @@ internal sealed partial class ConductorBatchLoop
         IReadOnlyList<string> Occupants,
         Exception? CaptureFailure = null)
     {
+        internal IReadOnlyList<LiveAcceptanceOccupant> Entries { get; init; } = [];
         internal int OccupiedCount => Occupants.Count;
 
         internal string Describe() => Occupants.Count == 0
@@ -66,73 +67,9 @@ internal sealed partial class ConductorBatchLoop
         IReadOnlyList<GateLoadContextProbe.LiveGateOccupant> liveGates,
         string? mainVerificationRunId = null)
     {
-        var occupants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var claimedProcessIds = new HashSet<int>();
-        var claimedGoalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var claimedRunIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var attemptId in activeAttemptIds.OrderBy(id => id, StringComparer.Ordinal))
-        {
-            if (!string.IsNullOrWhiteSpace(attemptId)) claimedRunIds.Add(attemptId.Trim());
-            var attempt = activeAttempts.FirstOrDefault(candidate =>
-                string.Equals(candidate.AttemptId, attemptId, StringComparison.Ordinal));
-            if (attempt is null)
-            {
-                occupants.TryAdd($"attempt:{attemptId}", $"attempt:{ShortIdentity(attemptId)}");
-                continue;
-            }
-
-            var key = attempt.OwnerProcessId > 0
-                ? $"pid:{attempt.OwnerProcessId}"
-                : $"attempt:{attempt.AttemptId}";
-            occupants.TryAdd(key, $"goal:{ShortIdentity(attempt.GoalId)}");
-            if (attempt.OwnerProcessId > 0)
-            {
-                claimedProcessIds.Add(attempt.OwnerProcessId);
-            }
-            claimedGoalIds.Add(attempt.GoalId);
-        }
-
-        foreach (var root in activeCohorts.ActiveRoots.OrderBy(root => root.Key, StringComparer.Ordinal))
-        {
-            if (!string.IsNullOrWhiteSpace(root.Key)) claimedRunIds.Add(root.Key.Trim());
-            var memberIds = root.MemberGoalIds.OrderBy(id => id, StringComparer.Ordinal).ToArray();
-            occupants.TryAdd(
-                $"cohort:{root.Key}",
-                memberIds.Length == 0 ? $"root:{ShortIdentity(root.Key)}" : $"goal:{ShortIdentity(memberIds[0])}");
-            claimedGoalIds.UnionWith(memberIds);
-        }
-
-        if (mainVerificationRunId is not null)
-        {
-            claimedRunIds.Add(mainVerificationRunId);
-            occupants.Add(mainVerificationRunId, "main-full-verification");
-        }
-
-        foreach (var gate in liveGates.OrderBy(gate => gate.Identity, StringComparer.OrdinalIgnoreCase))
-        {
-            if (!gate.CountsForOwnProjectAcceptance)
-            {
-                continue;
-            }
-
-            if ((gate.ProcessId is > 0 && claimedProcessIds.Contains(gate.ProcessId.Value)) ||
-                (!string.IsNullOrWhiteSpace(gate.GoalId) && claimedGoalIds.Contains(gate.GoalId)) ||
-                (!string.IsNullOrWhiteSpace(gate.RunId) && claimedRunIds.Contains(gate.RunId.Trim())))
-            {
-                continue;
-            }
-
-            occupants.TryAdd(
-                LiveAcceptanceOccupantKey.For(gate),
-                !string.IsNullOrWhiteSpace(gate.GoalId)
-                    ? $"goal:{ShortIdentity(gate.GoalId)}"
-                    : gate.ProcessId is > 0
-                        ? $"pid:{gate.ProcessId.Value}"
-                        : $"slot:{gate.SlotIndex}");
-        }
-
-        return new LiveAcceptanceCensus(
-            occupants.Values.OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray());
+        var entries = LiveAcceptanceOccupantListing.ListLiveAcceptanceOccupants(
+            activeAttempts, activeAttemptIds, activeCohorts, liveGates, mainVerificationRunId);
+        return new LiveAcceptanceCensus(entries.Select(entry => entry.Label).ToArray()) { Entries = entries };
     }
 
     internal static LiveAcceptanceAdmissionDecision DecideLiveAcceptanceAdmission(
@@ -202,7 +139,18 @@ internal sealed partial class ConductorBatchLoop
         return DecideLiveAcceptanceAdmission(census, width).IsAdmitted;
     }
 
-    private static string ShortIdentity(string value) =>
+    private void ConfigureAcceptanceOccupantSources(ConductorDriver driver, Func<int> acceptanceWidth)
+    {
+        var coordinator = driver.ParallelAcceptanceAttemptCoordinator;
+        if (_mainFullVerification is { } scheduledVerification)
+            coordinator.GetMainFullVerificationRunId = () => scheduledVerification.ActiveRunId;
+        _steward?.UseAcceptanceOccupants(() =>
+            (LiveAcceptanceOccupantListing.CaptureStewardAcceptanceOccupants(coordinator.GetAllCapacityReservingAttempts,
+                driver.GetActiveAcceptanceCohortCapacity, coordinator.GetMainFullVerificationRunId), acceptanceWidth()),
+            driver.GetAcceptanceSlotCount);
+    }
+
+    internal static string ShortIdentity(string value) =>
         value.Length <= 8 ? value : value[..8];
 
     private static ParallelLandingOutcome ReserveRunningParallelAcceptanceAttempts(
