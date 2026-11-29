@@ -444,6 +444,11 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (checkAttempts is null)
             return SoloRepairCheckRunner.Run(workspace, _store, verifier, acquireStableSlot, request);
 
+        var deadline = SoloBaselineRepairTransitions.Apply(_store, new SoloRepairCheckEvent.Deadline(key), TimeProvider.System);
+        if (deadline.IsTerminal)
+            return _store.ReadVerifiedCheck(key, proofIdentity)
+                ?? throw new InvalidOperationException($"Missing terminal Solo repair check {key}.");
+
         checkAttempts.StartOrObserve(_store, request);
         return new("pending", key, []);
     }
@@ -480,9 +485,13 @@ internal sealed class SoloBaselineRepairCoordinator(
             current.MainRevision != main || !_store.IsEvidenceCurrent(goal.Id.Value, findings, candidate, main))
             return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending,
                 "The completed acceptance does not cover the current candidate and validated baseline pair.");
-        _store.AcknowledgeEffect(SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, candidate, main),
-            acceptance.AttemptId ?? "inline-gate");
-        return null;
+        var acknowledgment = SoloBaselineRepairTransitions.Apply(_store, new SoloRepairCheckEvent.AcknowledgeEffect(
+            SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, candidate, main), acceptance.AttemptId ?? "inline-gate"),
+            TimeProvider.System);
+        return acknowledgment.Kind == SoloRepairCheckTransitionKind.Rejected
+            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending,
+                $"Normal acceptance acknowledgment rejected: {acknowledgment.Rejection}.")
+            : null;
     }
 
     internal static (bool Acknowledged, string? RecoverableAttempt, string? Blocker) ReadNormalGate(
@@ -569,8 +578,26 @@ internal sealed class SoloBaselineRepairCoordinator(
         try
         {
             if (_store.ReadCheck(key) is null && writeEscalation(goal, state, message, key).Delivered)
-                _store.AcknowledgeEffect(key, message);
+            {
+                var acknowledgment = SoloBaselineRepairTransitions.Apply(_store,
+                    new SoloRepairCheckEvent.AcknowledgeEffect(key, message), TimeProvider.System);
+                if (acknowledgment.Kind == SoloRepairCheckTransitionKind.Rejected)
+                    throw new InvalidOperationException($"Solo repair escalation {key} acknowledgment rejected: {acknowledgment.Rejection}.");
+            }
         }
         finally { ownership.ReleaseMutex(); }
+    }
+}
+
+internal static class SoloRepairGateAcknowledgment
+{
+    internal static bool TryRecord(SoloBaselineRepairStore store, string key, string detail, TextWriter errors)
+    {
+        var acknowledgment = SoloBaselineRepairTransitions.Apply(store,
+            new SoloRepairCheckEvent.AcknowledgeEffect(key, detail), TimeProvider.System);
+        if (acknowledgment.Kind != SoloRepairCheckTransitionKind.Rejected) return true;
+
+        errors.WriteLine($"Normal acceptance acknowledgment rejected: {acknowledgment.Rejection}.");
+        return false;
     }
 }

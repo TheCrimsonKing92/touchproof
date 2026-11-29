@@ -531,9 +531,9 @@ internal static bool RunAcceptanceWorkspaceMergeCore(CliExecutionContext context
     if (normalGateAcknowledgement is not null)
     {
         if (CliWorkspaceMerge.ReportRepairHold(context, goal, preparedPair, worktreePath, false, out var repairStore)) return false;
-        if (repairStore is not null)
-            repairStore.AcknowledgeEffect(SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, testedWorktreeHead!, testedMainHead!),
-                normalGateAcknowledgement);
+        if (repairStore is not null && !SoloRepairGateAcknowledgment.TryRecord(repairStore,
+            SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, testedWorktreeHead!, testedMainHead!), normalGateAcknowledgement, Console.Error))
+            return false;
     }
 
     var hostStop = context.StopAcceptanceHosts(new AcceptanceHostStopRequest(
