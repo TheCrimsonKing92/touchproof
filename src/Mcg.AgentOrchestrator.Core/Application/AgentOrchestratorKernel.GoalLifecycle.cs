@@ -80,7 +80,7 @@ public sealed partial class AgentOrchestratorKernel
 
         if (assignments.Count > 0)
         {
-            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleActivateGoal);
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.Activate)), GoalStatusTransitionRecorder.GoalLifecycleActivateGoal);
         }
 
         return new DelegationPlan(goal.Id, assignments);
@@ -211,7 +211,7 @@ public sealed partial class AgentOrchestratorKernel
             if (agent is not null)
             {
                 TaskStatusTransitionRecorder.Record(_eventWriter, goal.Id, task.AssignTo(agent.Id), TaskStatusTransitionRecorder.GoalLifecycleAddTask);
-                GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleAddTask);
+                GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.AddTask)), GoalStatusTransitionRecorder.GoalLifecycleAddTask);
                 Append(goal, task.Id, ProgressKind.TaskDelegated, $"Delegated {task.RequiredRole} task to {agent.Name}.");
             }
         }
@@ -654,7 +654,7 @@ public sealed partial class AgentOrchestratorKernel
             return false;
         }
 
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleReopenVerifyingGoalAfterAcceptanceAttemptInvalidated);
+        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.ReopenAfterInvalidatedAcceptance)), GoalStatusTransitionRecorder.GoalLifecycleReopenVerifyingGoalAfterAcceptanceAttemptInvalidated);
         Append(goal, null, ProgressKind.GoalPolicyDecision, reopenReason);
         return true;
     }
@@ -1300,7 +1300,7 @@ public sealed partial class AgentOrchestratorKernel
                   nameof(Conductor.ConductorEscalationKind.AcceptanceVerificationFailed) };
         GoalStatusTransitionRecorder.Record(_eventWriter, goal.ApplyExplicitDisposition(GoalExplicitDispositionAction.Unpark), GoalStatusTransitionRecorder.ApplyExplicitDispositionUnpark);
         if (resumeAcceptanceEscalation)
-            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleUnparkGoal);
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.UnparkResumedAcceptanceEscalation)), GoalStatusTransitionRecorder.GoalLifecycleUnparkGoal);
         else if (hadExplicitDisposition && !IsTerminalGoalStatus(goal.Status) &&
             goal.Status is not (GoalStatus.Verifying or GoalStatus.AcceptanceFailed))
             RefreshGoalStatus(goal, allowParkedRefresh: true);
@@ -1613,7 +1613,7 @@ public sealed partial class AgentOrchestratorKernel
             return false;
         }
 
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleReopenTerminalGoalWithNonTerminalTasks);
+        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.ReopenTerminalWithNonTerminalTasks)), GoalStatusTransitionRecorder.GoalLifecycleReopenTerminalGoalWithNonTerminalTasks);
         Append(goal, null, ProgressKind.GoalPolicyDecision, reason);
         return true;
     }
@@ -1626,7 +1626,7 @@ public sealed partial class AgentOrchestratorKernel
             return;
         }
 
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleReopenAcceptanceFailedGoalWithRetry);
+        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.ReopenAcceptanceFailedWithRetry)), GoalStatusTransitionRecorder.GoalLifecycleReopenAcceptanceFailedGoalWithRetry);
         goal.DeferAcceptanceFailureForRetry();
         goal.ResetAcceptanceIdentityStale();
         Append(goal, null, ProgressKind.GoalPolicyDecision, reason);

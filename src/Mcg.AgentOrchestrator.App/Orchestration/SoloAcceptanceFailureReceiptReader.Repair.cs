@@ -370,7 +370,7 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         var exact = ReadExactRow(rows, finding.Identity);
         if (arms[0].Passed && check.Passed && exact?.Value.Outcome == "Passed" &&
             rows.All(row => row.Value.Outcome != "Failed"))
-            return new("passed", "The original exact identity passed.", artifacts) { LaneEnvironmentVerified = true };
+            return new("passed", SoloBaselineRepairStore.ExactIdentityPassed, artifacts) { LaneEnvironmentVerified = true };
         if (!arms[0].Passed && !check.Passed && exact?.Value.Outcome == "Failed")
         {
             var selector = AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity);
@@ -387,14 +387,14 @@ internal static partial class SoloAcceptanceFailureReceiptReader
     {
         var candidate = ReadRepairCheck(result, FindingEvidenceArm.Candidate, candidateSha, finding, resultsRoot);
         var baseline = ReadRepairCheck(result, FindingEvidenceArm.Baseline, baselineSha, finding, resultsRoot);
-        if (allowCandidatePass && candidate.Outcome == "passed" && result.Passed && baseline.Outcome is "failed" or "passed")
+        if (candidate.Outcome == "passed" && result.Passed && baseline.Outcome is "failed" or "passed")
         {
             if (baseline.Outcome == "failed")
                 return baseline with { Outcome = "inherited", CandidateArtifacts = candidate.Artifacts };
             return candidate with { Artifacts = baseline.Artifacts, CandidateArtifacts = candidate.Artifacts };
         }
         if (candidate.Outcome != "failed" || result.Passed)
-            return new("unresolved", $"The candidate arm at {candidateSha} did not confirm the original exact failure: {candidate.Detail}",
+            return new("unresolved", SoloBaselineRepairStore.CandidateDidNotConfirm(candidateSha, candidate.Detail),
                 baseline.Artifacts, candidate.Artifacts);
         return baseline with
         {
