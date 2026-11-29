@@ -202,12 +202,15 @@ internal static partial class LandingExecutor
         var boundMainRevision = ResolveRef(executionDirectory, workspace.IntegrationBranch);
         var repairStorePath = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         SoloBaselineRepairStore? repairStore = null;
+        var recheckScope = new Lazy<SoloRepairRecheckScope>(() =>
+            SoloRepairRecheckScopeReader.Read(workspace, goal, evidenceCandidateSha!, boundMainRevision!));
         const string staleRepairEvidence = "the revision pair changed after baseline repair validation or normal acceptance";
         string? RepairAdmissionBlocker(string staleEvidenceReason)
         {
             if (repairStore is null && File.Exists(repairStorePath)) repairStore = new SoloBaselineRepairStore(repairStorePath);
             if (repairStore is null) return null;
-            var findings = SoloBaselineRepairCoordinator.SoloRepairFindings(repairStore, goal, evidenceCandidateSha, boundMainRevision);
+            var findings = SoloBaselineRepairCoordinator.SoloRepairFindings(repairStore, goal, evidenceCandidateSha, boundMainRevision,
+                (_, _, _) => recheckScope.Value);
             if (findings.Count == 0) return null;
             if (!repairStore.IsEvidenceCurrent(goal.Id.Value, findings, evidenceCandidateSha, boundMainRevision))
                 return staleEvidenceReason;
