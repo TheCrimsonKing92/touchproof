@@ -11,6 +11,10 @@ internal static class TesterTestFileFindingRoute
         Func<Goal, TaskSpec, TaskSpec, ReviewRetryCapReceipt, string, string, string> formatCapMessage,
         Func<string, string?, string> insertBudgetResetMarker, out FailedGoalFindingObservation observation)
     {
+        observation = FailedGoalFindingObservation.None;
+        // A fallback trigger carries a Reviewer verdict or independently established Tester hard-failure evidence.
+        if (trigger is { DeveloperOwnedFindings: null }) return false;
+
         foreach (var tester in goal.Tasks)
         {
             if ((trigger is not null && trigger.TriggeringTask.Id != tester.Id) ||
@@ -35,7 +39,6 @@ internal static class TesterTestFileFindingRoute
             return true;
         }
 
-        observation = FailedGoalFindingObservation.None;
         return false;
     }
 
