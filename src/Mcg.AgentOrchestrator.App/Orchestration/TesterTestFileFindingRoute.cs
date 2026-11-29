@@ -12,8 +12,14 @@ internal static class TesterTestFileFindingRoute
         Func<string, string?, string> insertBudgetResetMarker, out FailedGoalFindingObservation observation)
     {
         observation = FailedGoalFindingObservation.None;
-        // A fallback trigger carries a Reviewer verdict or independently established Tester hard-failure evidence.
-        if (trigger is { DeveloperOwnedFindings: null }) return false;
+        // Keep an existing verdict or failed-test recovery ahead of the location-based route.
+        if (trigger is not null &&
+            (trigger.DeveloperOwnedFindings is null ||
+             (WorkerResultBlockers.TryGetTestsStatus(trigger.TriggeringTask.LastVerification, out var testsStatus) &&
+              testsStatus == WorkerResultBlockers.TestsStatus.Fail)))
+        {
+            return false;
+        }
 
         foreach (var tester in goal.Tasks)
         {
