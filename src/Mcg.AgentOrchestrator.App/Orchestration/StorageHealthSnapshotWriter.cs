@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // Called only under the retention lease; status readers never invoke measurement.
@@ -9,7 +11,8 @@ internal sealed class StorageHealthSnapshotWriter(
     internal static StorageHealthSnapshotWriter Default { get; } = new();
 
     internal void Publish(string orchestratorDirectory, DateTimeOffset now,
-        List<EvidenceRetentionDecision> decisions, IReadOnlyList<AcceptanceHeldEvidenceRow>? heldAcceptanceEvidence = null)
+        List<EvidenceRetentionDecision> decisions, IReadOnlyList<AcceptanceHeldEvidenceRow>? heldAcceptanceEvidence = null,
+        long? treeOutputStoreMaxBytes = null)
     {
         if (!Directory.Exists(orchestratorDirectory)) return;
         string? temporaryPath = null;
@@ -17,11 +20,12 @@ internal sealed class StorageHealthSnapshotWriter(
         try
         {
             var report = (measure ?? StorageHealthMeasurement.Build)(orchestratorDirectory,
-                entries ?? OrchestratorArtifactRegistry.Entries);
+                entries ?? OrchestratorArtifactRegistry.ForStorageHealth(treeOutputStoreMaxBytes));
             var snapshot = new StorageHealthSnapshot(report.Totals.Bytes, report.Totals.Files,
                 report.Totals.Over, report.Totals.Unregistered,
                 report.Totals.Over == 0 ? null : report.Classes.First(row => row.Status == "over").Pattern,
-                now.ToUniversalTime(), heldAcceptanceEvidence ?? []);
+                now.ToUniversalTime(), heldAcceptanceEvidence ?? [],
+                report.Classes.FirstOrDefault(row => row.Pattern == TreeBuildOutputStore.DirectoryName)?.BudgetBytes);
             var parent = Directory.GetParent(Path.GetFullPath(orchestratorDirectory))
                 ?? throw new IOException("Storage snapshot directory has no parent.");
             temporaryPath = Path.Combine(parent.FullName, $"storage-health-snapshot-{Guid.NewGuid():N}.tmp");

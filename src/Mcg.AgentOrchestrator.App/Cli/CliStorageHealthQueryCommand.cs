@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -17,7 +18,9 @@ internal static class CliStorageHealthQueryCommand
             Console.Error.WriteLine(CliCommandHelp.StorageHealthUsage);
             return;
         }
-        var report = Build(workspace.OrchestratorDirectory, OrchestratorArtifactRegistry.Entries);
+        var policy = ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory));
+        var report = Build(workspace.OrchestratorDirectory,
+            OrchestratorArtifactRegistry.ForStorageHealth(policy.TreeOutputStoreMaxBytes));
         var held = StorageHealthStatusView.Read(workspace.OrchestratorDirectory).HeldAcceptanceEvidence
             .OrderBy(row => row.Action, StringComparer.Ordinal).ThenBy(row => row.Reason, StringComparer.Ordinal).ToArray();
         if (args.Contains("--json"))

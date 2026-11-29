@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -98,7 +99,9 @@ internal static partial class StorageRetentionMaintenance
             workspace.ExecutionDirectory,
             retentionGoals,
             now,
-            mtpResultsRoot: mtpResultsRoot ?? DefaultMtpResultsRoot());
+            mtpResultsRoot: mtpResultsRoot ?? DefaultMtpResultsRoot(),
+            treeOutputStoreMaxBytes: ConductorAutonomyPolicy
+                .LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory)).TreeOutputStoreMaxBytes);
     }
 
     internal static StorageRetentionGoalLoadResult LoadPersistedGoals(
@@ -173,7 +176,8 @@ internal static partial class StorageRetentionMaintenance
         Func<string, IEnumerable<string>>? attemptDirectoryEnumeratorForTests = null,
         Action<AttemptDirectoryPassStats>? attemptDirectoryPassObserverForTests = null,
         StorageHealthSnapshotWriter? storageHealthSnapshotWriter = null,
-        string? workerBuildScopeToolCacheRoot = null)
+        string? workerBuildScopeToolCacheRoot = null,
+        long? treeOutputStoreMaxBytes = null)
     {
         var decisions = new List<EvidenceRetentionDecision>();
         var sweepId = Guid.NewGuid().ToString("N");
@@ -286,7 +290,8 @@ internal static partial class StorageRetentionMaintenance
 
             if (!decisions.Any(decision => decision.Action == EvidenceRetentionAction.Failed))
                 (storageHealthSnapshotWriter ?? StorageHealthSnapshotWriter.Default)
-                    .Publish(orchestratorDirectory, now, decisions, AcceptanceHeldEvidenceSummary.FromDecisions(decisions).Rows);
+                    .Publish(orchestratorDirectory, now, decisions, AcceptanceHeldEvidenceSummary.FromDecisions(decisions).Rows,
+                        treeOutputStoreMaxBytes);
 
             return BuildResult(sweepId, decisions) with
             {

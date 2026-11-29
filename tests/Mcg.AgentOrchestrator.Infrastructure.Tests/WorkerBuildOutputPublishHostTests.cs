@@ -11,6 +11,20 @@ public sealed class WorkerBuildOutputPublishHostTests
     private const string Sdk = "10.0.100";
 
     [Fact]
+    public async Task WorkerHost_DefaultFactoryUsesTheBoundBudgetAndStampsTheReceipt()
+    {
+        using var fixture = new WorkerBuildRequestFixture(seedRepository: SeedManifest);
+        var reference = fixture.Reference with { TreeOutputStoreMaxBytes = 0 };
+        var run = await BuildAsync(fixture, [Project], reference: reference);
+
+        Assert.Equal(WorkerBuildOutcome.Success, run.Response.Outcome);
+        Assert.Equal(WorkerBuildOutputPublication.Published, run.Receipt.RefusalReason);
+        Assert.Equal(0L, run.Receipt.TreeOutputStoreMaxBytes);
+        Assert.Single(Directory.GetFiles(TreeBuildOutputStore.StoreDirectory(fixture.Storage.RootPath),
+            "Feature.dll", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public async Task SuccessfulWorkerBuild_RestoresThroughAcceptanceWithPublishedFileCount()
     {
         using var fixture = new WorkerBuildRequestFixture(seedRepository: SeedManifest);
@@ -103,11 +117,11 @@ public sealed class WorkerBuildOutputPublishHostTests
     private static async Task<(WorkerBuildResponse Response, BuildReceipt Receipt, int LaunchCount)> BuildAsync(
         WorkerBuildRequestFixture fixture, string[] projects, int compilerExit = 0,
         Func<string[], CancellationToken, Task<string?>>? probe = null, Func<string, TreeBuildOutputStore?>? resolveStore = null,
-        bool seedStaleOutputs = false)
+        bool seedStaleOutputs = false, WorkerBuildHostReference? reference = null)
     {
         var rows = new List<string>();
         var launches = 0;
-        var host = new WorkerBuildRequestHost(fixture.Reference, fixture.Time,
+        var host = new WorkerBuildRequestHost(reference ?? fixture.Reference, fixture.Time,
             observe: invocation =>
             {
                 if (!seedStaleOutputs || invocation.Phase != WorkerBuildPhase.BuildSlotAcquired) return;
@@ -121,7 +135,7 @@ public sealed class WorkerBuildOutputPublishHostTests
                 return FakeCompiler(compiler, compilerExit);
             },
             buildLedger: new BuildReceiptLedger((_, line) => rows.Add(line)),
-            resolveOutputStore: resolveStore ?? (_ => new TreeBuildOutputStore(StoreRoot(fixture))),
+            resolveOutputStore: reference is null ? resolveStore ?? (_ => new TreeBuildOutputStore(StoreRoot(fixture))) : null,
             runOutputIdentityProbe: probe ?? ((command, _) => Probe(command, Sdk)));
         using var current = Process.GetCurrentProcess();
         var response = await host.ExecuteAsync(new WorkerBuildRequest(1, "publish-test", projects, "Debug"),

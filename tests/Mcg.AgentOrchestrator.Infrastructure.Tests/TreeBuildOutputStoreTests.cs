@@ -1,4 +1,3 @@
-using System.Globalization;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
@@ -25,13 +24,14 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         var init = GitCli.Run(_root, "init");
         Assert.True(init.Succeeded, init.Output);
 
-        var store = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root, _ => null));
+        var storage = new DotnetBuildStorageRoot(Path.Combine(_root, "build-storage"));
+        var store = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root, storageRoot: storage));
         var report = store.GetSizeReport();
 
         Assert.EndsWith("size-budget-bytes=21474836480", report, StringComparison.Ordinal);
         Assert.DoesNotContain("size-budget-bytes=none", report, StringComparison.Ordinal);
-        var live = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root));
-        Assert.DoesNotContain("size-budget-bytes=none", live.GetSizeReport(), StringComparison.Ordinal);
+        var configured = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root, 0, storage));
+        Assert.EndsWith("size-budget-bytes=0", configured.GetSizeReport(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -210,8 +210,7 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         }
         Assert.Equal(4 * entryBytes, StoredFileBytes());
 
-        var setting = (budgetEntries * entryBytes).ToString(CultureInfo.InvariantCulture);
-        var budget = TreeBuildOutputStoreBudget.Resolve(_ => setting);
+        var budget = TreeBuildOutputStoreBudget.Resolve(budgetEntries * entryBytes);
         var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
         var newest = Digest('e');
         clock.Now = clock.Now.AddMinutes(1);

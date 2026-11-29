@@ -70,6 +70,7 @@ public sealed record ConductorAutonomyPolicy(
 
     public ConductorFeatureSwitches Features { get; init; } = ConductorFeatureSwitches.Default;
     public int BuildRootReapIntervalSeconds { get; init; } = DefaultBuildRootReapIntervalSeconds;
+    public long? TreeOutputStoreMaxBytes { get; init; }
     public Guid? PreTesterResolverObservationWindowId { get; init; }
 
     private static readonly GoalLifecycleState[] AllStates =
@@ -224,6 +225,8 @@ public sealed record ConductorAutonomyPolicy(
             errors.Add($"buildRootRetentionDays must be between 0 and 365 (got {BuildRootRetentionDays}).");
         if (TerminalBuildRootMaxBytes is < 0)
             errors.Add($"terminalBuildRootMaxBytes must be zero or greater (got {TerminalBuildRootMaxBytes}).");
+        if (TreeOutputStoreMaxBytes is < 0)
+            errors.Add($"treeOutputStoreMaxBytes must be zero or greater (got {TreeOutputStoreMaxBytes}).");
         if (BuildRootReapIntervalSeconds <= 0)
             errors.Add($"buildRootReapIntervalSeconds must be greater than zero (got {BuildRootReapIntervalSeconds}).");
 
@@ -268,6 +271,8 @@ public sealed record ConductorAutonomyPolicy(
         if (PreTesterResolverObservationWindowId is { } windowId)
             sb.AppendLine($"  \"preTesterResolverObservationWindowId\": {JsonStr(windowId.ToString("D"))},");
         sb.AppendLine($"  \"terminalBuildRootMaxBytes\": {TerminalBuildRootMaxBytes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"},");
+        if (TreeOutputStoreMaxBytes is { } treeOutputStoreMaxBytes)
+            sb.AppendLine(FormattableString.Invariant($"  \"treeOutputStoreMaxBytes\": {treeOutputStoreMaxBytes},"));
         sb.AppendLine($"  \"boardFillMode\": {JsonStr(BoardFillMode.ToString())},");
         sb.AppendLine($"  \"boardFillTargetActiveGoals\": {BoardFillTargetActiveGoals},");
         sb.AppendLine($"  \"boardFillMaxDraftsPerDay\": {BoardFillMaxDraftsPerDay?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"},");
@@ -426,14 +431,7 @@ public sealed record ConductorAutonomyPolicy(
                         $"conductor-policy.json{src}: buildRootRetentionDays must be an integer.");
                 buildRootRetentionDays = RequireInt(root, "buildRootRetentionDays", src);
             }
-            long? terminalBuildRootMaxBytes = null;
-            if (root.TryGetProperty("terminalBuildRootMaxBytes", out var maxBytesElement) &&
-                maxBytesElement.ValueKind != JsonValueKind.Null)
-            {
-                if (maxBytesElement.ValueKind != JsonValueKind.Number || !maxBytesElement.TryGetInt64(out var maxBytes))
-                    throw new FormatException($"conductor-policy.json{src}: terminalBuildRootMaxBytes must be an integer or null.");
-                terminalBuildRootMaxBytes = maxBytes;
-            }
+            var terminalBuildRootMaxBytes = ReadOptionalInt64(root, "terminalBuildRootMaxBytes", src);
             var cascadeTesterCheapFirst = true;
             if (root.TryGetProperty("cascadeTesterCheapFirst", out var cascadeSwitch) &&
                 cascadeSwitch.ValueKind != JsonValueKind.Null)
@@ -556,6 +554,7 @@ public sealed record ConductorAutonomyPolicy(
                 terminalBuildRootMaxBytes)
             {
                 Features = ParseFeatures(root, src),
+                TreeOutputStoreMaxBytes = ReadOptionalInt64(root, "treeOutputStoreMaxBytes", src),
                 PreTesterResolverObservationWindowId = ParseObservationWindowId(root, src),
                 BuildRootReapIntervalSeconds = root.TryGetProperty("buildRootReapIntervalSeconds", out _)
                     ? RequireInt(root, "buildRootReapIntervalSeconds", src)
@@ -610,6 +609,15 @@ public sealed record ConductorAutonomyPolicy(
     // Loads from .orchestrator/conductor-policy.json under rootDirectory.
     // Returns Conservative (default) when the file does not exist.
     // Throws with the file path in the message when an existing file cannot be read, parsed, or validated.
+    private static long? ReadOptionalInt64(JsonElement root, string name, string source)
+    {
+        if (!root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
+            return null;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var integer))
+            throw new FormatException($"conductor-policy.json{source}: {name} must be an integer or null.");
+        return integer;
+    }
+
     public static ConductorAutonomyPolicy LoadFromOrchestratorDirectory(string rootDirectory)
         => LoadFromOrchestratorDirectory(
             new DirectoryInfo(Path.Combine(rootDirectory, ".orchestrator")));

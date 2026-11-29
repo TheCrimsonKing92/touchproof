@@ -6,13 +6,15 @@ using Microsoft.Win32.SafeHandles;
 public sealed class TreeOutputStoreStorageHealthTests
 {
     [Theory]
-    [InlineData(3L, "ok")]
-    [InlineData(TreeBuildOutputStoreBudget.DefaultMaxBytes + 1, "over")]
-    public void RegisteredTreeOutputStore_ReportsBytesFilesAndBudgetStatus(long bytes, string status)
+    [InlineData(null, 3L, "ok")]
+    [InlineData(null, TreeBuildOutputStoreBudget.DefaultMaxBytes + 1, "over")]
+    [InlineData(3L, 3L, "ok")]
+    [InlineData(0L, 3L, "over")]
+    public void RegisteredTreeOutputStore_ReportsBytesFilesAndBudgetStatus(long? configuredBudget, long bytes, string status)
     {
         const string pattern = "tree-output-store";
         using var fixture = new RetentionReclaimFixture();
-        var entry = Assert.Single(OrchestratorArtifactRegistry.Entries, entry => entry.Pattern == pattern);
+        var entry = Assert.Single(OrchestratorArtifactRegistry.ForStorageHealth(configuredBudget), entry => entry.Pattern == pattern);
         Assert.NotNull(entry.ExternalRoot);
         Assert.Equal(Path.Combine(DotnetBuildStorageLayout.CaptureStorageRoot().RootPath, pattern), entry.ExternalRoot());
 
@@ -26,7 +28,7 @@ public sealed class TreeOutputStoreStorageHealthTests
         Assert.Equal(pattern, row.Pattern);
         Assert.Equal(bytes, row.Bytes);
         Assert.Equal(1L, row.Files);
-        Assert.Equal(TreeBuildOutputStoreBudget.DefaultMaxBytes, row.BudgetBytes);
+        Assert.Equal(configuredBudget ?? TreeBuildOutputStoreBudget.DefaultMaxBytes, row.BudgetBytes);
         Assert.Equal(status, row.Status);
     }
 

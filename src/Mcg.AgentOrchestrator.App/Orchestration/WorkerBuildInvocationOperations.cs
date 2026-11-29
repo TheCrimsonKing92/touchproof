@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -14,16 +15,22 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
     internal const string OperationName = "dispatch:worker-build";
     private readonly SqliteOrchestratorStateRepository _repository = new(statePath);
     private Lazy<bool> IsNonHome { get; init; } = new(() => isNonHome);
+    private Func<long?>? ResolveTreeOutputStoreMaxBytes { get; init; }
 
     internal static WorkerBuildInvocationOperations ForWorkspace(OrchestratorWorkspace workspace,
-        OrchestratorHome home, DotnetBuildStorageRoot? storageRoot = null) => ForWorkspace(workspace, () => home, storageRoot);
+        OrchestratorHome home, DotnetBuildStorageRoot? storageRoot = null,
+        ConductorAutonomyPolicy? conductorPolicy = null) => ForWorkspace(workspace, () => home, storageRoot, conductorPolicy);
 
     internal static WorkerBuildInvocationOperations ForWorkspace(OrchestratorWorkspace workspace,
-        Func<OrchestratorHome> resolveHome, DotnetBuildStorageRoot? storageRoot = null) =>
+        Func<OrchestratorHome> resolveHome, DotnetBuildStorageRoot? storageRoot = null,
+        ConductorAutonomyPolicy? conductorPolicy = null) =>
         new(workspace.SqliteStatePath, workspace.ExecutionDirectory, storageRoot,
             projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, integrationBranch: workspace.IntegrationBranch)
         {
-            IsNonHome = new(() => workspace.IsProjectScoped && resolveHome().IsRegisteredNonHome(workspace))
+            IsNonHome = new(() => workspace.IsProjectScoped && resolveHome().IsRegisteredNonHome(workspace)),
+            ResolveTreeOutputStoreMaxBytes = () => (conductorPolicy ??
+                ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory)))
+                .TreeOutputStoreMaxBytes
         };
 
     public DotnetBuildTargetSelection? SelectBuildTargets(string worktreeRoot) =>
@@ -35,11 +42,13 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
         var task = kernel.GetTask(goalId, taskId);
         if (task.LastDispatch?.WorkerBuildScope is null)
             throw new InvalidOperationException("Host build enrollment requires dispatch-pinned project scope.");
+        var treeOutputStoreMaxBytes = ResolveTreeOutputStoreMaxBytes?.Invoke();
         kernel.RecordWorkerBuildProtocol(goalId, taskId, 1);
         return new(statePath, executionDirectory, goalId.Value, taskId.Value, task.LastDispatch.DispatchedAt,
             BuildWorkerDispatchId(goalId, taskId, task.LastDispatch), StorageRoot: storageRoot?.RootPath,
             StructuralPolicy: WorkerBuildStructuralPreflight.CapturePolicy(task.LastDispatch, projectHomeDirectory, integrationBranch),
-            SelectTargets: IsNonHome.Value);
+            SelectTargets: IsNonHome.Value,
+            TreeOutputStoreMaxBytes: treeOutputStoreMaxBytes);
     }
 
     // Provider sessions are learned from live heartbeats after enrollment. They are

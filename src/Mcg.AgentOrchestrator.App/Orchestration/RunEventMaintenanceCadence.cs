@@ -31,7 +31,8 @@ internal static class RunEventMaintenanceCadence
         Func<DateTimeOffset, int>? goalSnapshotArchiveOperation = null,
         GoalSnapshotArchiveDrain? goalSnapshotArchiveDrain = null,
         Func<long, GoalSnapshotArchiveRecompressionResult>? archivedSnapshotCompressionOperation = null,
-        bool archivedSnapshotCompressionEnabled = false)
+        bool archivedSnapshotCompressionEnabled = false,
+        long? treeOutputStoreMaxBytes = null)
     {
         var clock = utcNow ?? (() => DateTimeOffset.UtcNow);
         var now = clock();
@@ -140,7 +141,7 @@ internal static class RunEventMaintenanceCadence
                             retentionGoals.Goals,
                             now,
                             mtpResultsRoot: mtpResultsRootOverride ?? StorageRetentionMaintenance.DefaultMtpResultsRoot(),
-                            goalLoad: retentionGoals)
+                            goalLoad: retentionGoals, treeOutputStoreMaxBytes: treeOutputStoreMaxBytes)
                         : artifactRetentionOperation(workspace, retentionGoals.Goals, now, mtpResultsRootOverride);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

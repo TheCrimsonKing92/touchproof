@@ -48,17 +48,17 @@ internal sealed class TreeBuildOutputStore(
 
     internal static string StoreDirectory(string storageRoot) => Path.Combine(storageRoot, DirectoryName);
 
-    internal static TreeBuildOutputStore? ForRepository(string worktree) =>
-        ForRepository(worktree, Environment.GetEnvironmentVariable);
+    internal long? ByteBudget => byteBudget;
 
-    internal static TreeBuildOutputStore? ForRepository(string worktree, Func<string, string?> lookup)
+    internal static TreeBuildOutputStore? ForRepository(string worktree, long? maxBytes = null,
+        DotnetBuildStorageRoot? storageRoot = null)
     {
         var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
         var common = result.Output.Trim();
         if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
         var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
-        var directory = StoreDirectory(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath);
-        return new(Path.Combine(directory, repository), maxBytes: TreeBuildOutputStoreBudget.Resolve(lookup));
+        var directory = StoreDirectory((storageRoot ?? DotnetBuildStorageLayout.CaptureStorageRoot()).RootPath);
+        return new(Path.Combine(directory, repository), maxBytes: TreeBuildOutputStoreBudget.Resolve(maxBytes));
     }
 
     internal static string HashKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -476,8 +476,9 @@ internal sealed class TreeBuildOutputReuse(
         Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity)
         : this(() => store, resolveIdentity) { }
 
-    internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context) =>
-        new(() => TreeBuildOutputStore.ForRepository(worktree),
+    internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context,
+        DotnetBuildStorageRoot storageRoot, long maxBytes) =>
+        new(() => TreeBuildOutputStore.ForRepository(worktree, maxBytes, storageRoot),
             (phase, environment) => TreeBuildOutputIdentityResolver.ResolveAsync(phase.BuildArguments, environment, worktree,
                 context?.Settings.DeclaredToolHomes, context?.CancellationToken ?? CancellationToken.None),
             digest => WorktreeTreeDigest.TryCompute(worktree, out var live, out _) &&
