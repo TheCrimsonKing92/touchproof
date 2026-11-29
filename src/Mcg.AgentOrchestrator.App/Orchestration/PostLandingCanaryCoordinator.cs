@@ -848,7 +848,9 @@ internal static class PostLandingCanaryFactory
                 logDirectory: workspace.LogDirectory,
                 applicationBinaryResolver: new LandingAppBuildStoreCanaryBinaryResolver(
                     LandingAppBuildStore.ForRepository(workspace.ExecutionDirectory,
-                        Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_DOTNET_PATH")))),
+                        Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_DOTNET_PATH"))),
+                resolveTreeOutputStoreMaxBytes: () =>
+                    AcceptanceExecutionRunner.ResolveWorkspaceBudget(workspace.OrchestratorDirectory)),
             events,
             circuit,
             operatorItems,

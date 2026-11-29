@@ -227,7 +227,8 @@ public sealed class PartialNegativeControlResumeTests
             var runner = new ConductorParallelAcceptanceAttemptCoordinator.SourceRevertFocusedRunner((goal, request, lease, token, continuation) =>
             {
                 LastEvidence = AcceptanceExecutionRunner.RunFocusedVerification(verifier, _repo.Root, goal.Id, request,
-                    null, lease, false, token, "main", FindingEvidenceNegativeControl.RevertSrc, _paths,
+                    null, lease, false, token, "main", Path.Combine(_repo.Root, ".orchestrator"),
+                    FindingEvidenceNegativeControl.RevertSrc, _paths,
                     declaredPaths: _declared, continuation: disableContinuation ? null : continuation);
                 return LastEvidence;
             });

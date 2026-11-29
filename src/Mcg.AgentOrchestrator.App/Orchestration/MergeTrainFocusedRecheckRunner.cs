@@ -31,7 +31,8 @@ internal static class MergeTrainFocusedRecheckRunner
             var clock = Stopwatch.StartNew();
             var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, path, identity.Members[0].GoalId,
                 selection.Request, lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, token,
-                integrationBranch: workspace.IntegrationBranch, projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull);
+                workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+                projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull);
             var interpreted = ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection) with
             { ElapsedMilliseconds = clock.ElapsedMilliseconds, TreeRevision = tree };
             if (result.OutcomeReason is FindingEvidenceOutcomeReason.CandidateInconclusive or FindingEvidenceOutcomeReason.ApparatusFailure)

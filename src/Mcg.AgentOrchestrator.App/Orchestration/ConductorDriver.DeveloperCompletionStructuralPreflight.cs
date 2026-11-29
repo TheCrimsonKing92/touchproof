@@ -11,6 +11,7 @@ internal sealed partial class ConductorDriver
     private Func<string, DeveloperCompletionStructuralFindings> _runDeveloperCompletionStructuralPreflight =
         path => DeveloperCompletionStructuralPreflight.Evaluate(path);
     private Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, RetryCorrectionObligation?, TaskSpec>? _retryDeveloperAfterStructuralPreflight;
+    private AgentOrchestratorKernel? _testerCompletionKernel;
     private Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, TaskSpec> RetryDeveloperWithAcceptedFeedback =>
         _retryDeveloperAfterStructuralPreflight is { } retry
             ? (goalId, taskId, message, kind, cause) => retry(goalId, taskId, message, kind, cause, null) : _retryTask;
@@ -20,6 +21,7 @@ internal sealed partial class ConductorDriver
     private TimeSpan _developerCompletionStructuralPreflightBound = DefaultDeveloperCompletionStructuralPreflightBound;
     internal void ConfigureDeveloperCompletionStructuralPreflightRetry(AgentOrchestratorKernel kernel, ConductorConflictIntegration? integration = null)
     {
+        _testerCompletionKernel = kernel;
         _retryDeveloperAfterStructuralPreflight = (goalId, taskId, message, retryRoundKind, cause, obligation) =>
             kernel.RetryTaskAutomatically(goalId, taskId, message, cause,
                 retryRoundKind: retryRoundKind, authoritativeRetryFeedback: true, obligation: obligation);
@@ -68,19 +70,8 @@ internal sealed partial class ConductorDriver
             }
         }
 
-        var testerTask = goal.Tasks.FirstOrDefault(task =>
-            task.RequiredRole == AgentRole.Tester &&
-            task.Status == WorkTaskStatus.Assigned &&
-            !goal.Tasks.Any(candidate =>
-                DispatchReadinessRules.IsEarlierSdlcStageOf(candidate.RequiredRole, task.RequiredRole) &&
-                candidate.Status != WorkTaskStatus.Completed));
-        var developerTask = testerTask is null
-            ? null
-            : TasksBefore(goal, testerTask)
-                .LastOrDefault(task =>
-                    task.RequiredRole == AgentRole.Developer &&
-                    task.Status == WorkTaskStatus.Completed);
-        if (developerTask is null) return false;
+        if (TesterStageApplicability.FindPreflightTasks(goal) is not { } preflightTasks) return false;
+        var (testerTask, developerTask) = preflightTasks;
         if (_conflictIntegration?.Validate(goal) is { } conflictReason)
         { result = Escalate(goal, goalPrefix, policy, fromState, conflictReason); return true; }
 
@@ -88,7 +79,7 @@ internal sealed partial class ConductorDriver
         if (!Directory.Exists(worktreePath)) return false;
 
         var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
-        if (PreTesterEvidenceIndexLines.Latest(goal, testerTask!.Id, candidateSha)?.Outcome == "started")
+        if (PreTesterEvidenceIndexLines.Latest(goal, testerTask.Id, candidateSha)?.Outcome == "started")
         {
             return TryRunPreTesterDeferredEvidence(
                 goal, developerTask, testerTask, worktreePath, candidateSha!, goalPrefix, policy, fromState, out result);
@@ -100,17 +91,12 @@ internal sealed partial class ConductorDriver
             findings = BoundedStructuralPreflight.Run(() => _runDeveloperCompletionStructuralPreflight(worktreePath),
                 _developerCompletionStructuralPreflightBound);
         }
-        catch (TimeoutException)
+        catch (Exception exception) when (exception is TimeoutException or JsonException or IOException or UnauthorizedAccessException)
         {
-            _recordTaskNote(goal.Id, developerTask.Id,
-                $"developer-completion structural pre-check skipped: exceeded {_developerCompletionStructuralPreflightBound.TotalMilliseconds:0} ms bound");
-            return false;
-        }
-        catch (Exception exception) when (
-            exception is JsonException or IOException or UnauthorizedAccessException)
-        {
-            _recordTaskNote(goal.Id, developerTask.Id,
-                $"developer-completion structural pre-check skipped: {exception.GetType().Name}: {exception.Message}");
+            var reason = exception is TimeoutException
+                ? $"exceeded {_developerCompletionStructuralPreflightBound.TotalMilliseconds:0} ms bound"
+                : $"{exception.GetType().Name}: {exception.Message}";
+            _recordTaskNote(goal.Id, developerTask.Id, $"developer-completion structural pre-check skipped: {reason}");
             return false;
         }
 
@@ -119,8 +105,18 @@ internal sealed partial class ConductorDriver
         _recordTaskNote(goal.Id, developerTask.Id, note);
         if (!findings.HasViolation)
         {
+            if (TesterStageApplicability.TryCompleteNotApplicable(
+                _testerCompletionKernel ?? _cohortKernel ?? _conductorTickKernel, goal, testerTask, worktreePath,
+                _integrationBranch, candidateSha, _utcNow))
+            {
+                var refreshedGoal = GetCurrentGoal(goal);
+                var nextState = GoalLifecycle.ResolveState(refreshedGoal, GetFacts(refreshedGoal));
+                result = ExecuteDispatchAndStart(refreshedGoal, goalPrefix, policy, nextState);
+                return true;
+            }
+
             return TryRunPreTesterDeferredEvidence(
-                goal, developerTask, testerTask!, worktreePath, candidateSha,
+                goal, developerTask, testerTask, worktreePath, candidateSha,
                 goalPrefix, policy, fromState, out result);
         }
 

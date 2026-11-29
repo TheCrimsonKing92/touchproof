@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationScheduler.Decision;
 
@@ -14,7 +15,11 @@ public sealed class MainFullVerificationSchedulerTests
     public async Task RequestsFullGateOncePerCommitAndIntervalAcrossRestarts()
     {
         using var fixture = new ConductorVerbStartTests.Fixture();
-        var workspace = fixture.Workspace;
+        var workspace = fixture.Workspace with { IntegrationBranch = "main" };
+        Assert.Null(workspace.ProjectHomeDirectoryOrNull);
+        Directory.CreateDirectory(workspace.OrchestratorDirectory);
+        var policy = ConductorAutonomyPolicy.Conservative with { TreeOutputStoreMaxBytes = 0 };
+        File.WriteAllText(Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), policy.ToJson());
         var path = workspace.RunEventStorePath;
         _ = new SqliteRunEventStore(path);
         var store = new MainFullVerificationStore(path);
@@ -30,7 +35,7 @@ public sealed class MainFullVerificationSchedulerTests
             (commit, _) => new((_, token) =>
             {
                 Git(checkout, "checkout", "--detach", commit);
-                MainFullVerificationRunner.RunAttempt(verifier, checkout, commit, null, token, null, "main");
+                MainFullVerificationRunner.RunAttempt(verifier, checkout, commit, null, token, workspace);
                 return new("passed");
             }), () => now, _ => { });
 
@@ -290,12 +295,13 @@ public sealed class MainFullVerificationSchedulerTests
     }
 
     private static void AssertFullSuite(
-        (string RunId, string MainSha, GoalId? Goal, IReadOnlyList<string>? ChangedFiles) call, string commit)
+        (string RunId, string MainSha, GoalId? Goal, IReadOnlyList<string>? ChangedFiles, long Budget) call, string commit)
     {
         Assert.Equal(MainFullVerificationRunner.RunId(commit), call.RunId);
         Assert.Equal(commit, call.MainSha);
         Assert.Null(call.Goal);
         Assert.Null(call.ChangedFiles);
+        Assert.Equal(0L, call.Budget);
     }
 
     private static string Commit(string checkout, string message)
@@ -315,14 +321,14 @@ public sealed class MainFullVerificationSchedulerTests
 
     private sealed class RecordingVerifier : IGoalAcceptanceVerifier
     {
-        internal List<(string RunId, string MainSha, GoalId? Goal, IReadOnlyList<string>? ChangedFiles)> Calls { get; } = [];
+        internal List<(string RunId, string MainSha, GoalId? Goal, IReadOnlyList<string>? ChangedFiles, long Budget)> Calls { get; } = [];
 
         public Task<AcceptanceVerificationResult> RunOwnedAsync(string worktreePath, GoalId? goalId,
             IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
             IAcceptanceAttemptExecutionOwner executionOwner)
         {
-            var identity = ((AcceptanceAttemptExecutionOwner)executionOwner).Identity;
-            Calls.Add((identity.AttemptId, identity.MainSha, goalId, changedFiles));
+            var owner = (AcceptanceAttemptExecutionOwner)executionOwner;
+            Calls.Add((owner.Identity.AttemptId, owner.Identity.MainSha, goalId, changedFiles, owner.TreeOutputStoreMaxBytes));
             return Task.FromResult(new AcceptanceVerificationResult(true, false, 0, null));
         }
 

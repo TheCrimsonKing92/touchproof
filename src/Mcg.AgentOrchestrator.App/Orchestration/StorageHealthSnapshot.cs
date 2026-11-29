@@ -1,11 +1,13 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // One completed retention measurement, captured before replacing the previous snapshot.
 internal sealed record StorageHealthSnapshot(long TotalBytes, long TotalFiles, int OverBudgetCount,
     int UnregisteredCount, string? LargestOverBudgetClass, DateTimeOffset MeasuredAtUtc,
-    IReadOnlyList<AcceptanceHeldEvidenceRow>? HeldAcceptanceEvidence = null)
+    IReadOnlyList<AcceptanceHeldEvidenceRow>? HeldAcceptanceEvidence = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TreeOutputStoreMaxBytes = null)
 {
     internal string Serialize() => JsonSerializer.Serialize(this with
     {
@@ -50,7 +52,13 @@ internal sealed record StorageHealthSnapshot(long TotalBytes, long TotalFiles, i
                 rows.Add(new(action.GetString()!, reason.GetString()!, (int)count, heldBytes, (int)unmeasured));
             }
         }
-        return new(bytes, files, (int)over, (int)unregistered, name, measuredAt.ToUniversalTime(), rows);
+        long? treeOutputStoreMaxBytes = null;
+        if (root.TryGetProperty("treeOutputStoreMaxBytes", out _))
+        {
+            if (!Nonnegative(root, "treeOutputStoreMaxBytes", out var budget)) return null;
+            treeOutputStoreMaxBytes = budget;
+        }
+        return new(bytes, files, (int)over, (int)unregistered, name, measuredAt.ToUniversalTime(), rows, treeOutputStoreMaxBytes);
     }
 
     private static bool Nonnegative(JsonElement root, string name, out long value)

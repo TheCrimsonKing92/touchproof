@@ -171,7 +171,8 @@ internal sealed partial class ConductorDriver
                 driver._cohortCleanupHooks.BuildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), driver._utcNow);
             var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, partition.Path, member.GoalId,
                 selection.Request, lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken,
-                integrationBranch: workspace.IntegrationBranch, projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, progressSink: occupancy.Observe);
+                workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+                projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, progressSink: occupancy.Observe);
             partition.AssertGoalBranchesUnchanged();
             return ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection) with
             {

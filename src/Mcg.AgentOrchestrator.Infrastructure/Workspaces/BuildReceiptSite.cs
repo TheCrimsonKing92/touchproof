@@ -4,13 +4,17 @@ using Mcg.AgentOrchestrator.Core;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record BuildReceiptSite(string WorktreePath, string? GoalId, string Origin, string TreeDigest,
-    BuildReceiptLedger? Ledger = null, TreeBuildOutputReuse? Reuse = null)
+    BuildReceiptLedger? Ledger = null, TreeBuildOutputReuse? Reuse = null, long? TreeOutputStoreMaxBytes = null)
 {
-    internal static BuildReceiptSite Create(IAcceptanceRunExecutionContext? context, string worktree, string? goalId) =>
-        new(worktree, goalId, GateHeartbeatRunClass.Classify(context) == GateHeartbeatRunClass.FocusedEvidence
+    internal static BuildReceiptSite Create(IAcceptanceRunExecutionContext? context, string worktree, string? goalId,
+        DotnetBuildStorageRoot storageRoot)
+    {
+        var maxBytes = context?.TreeOutputStoreMaxBytes ?? TreeBuildOutputStoreBudget.DefaultMaxBytes;
+        return new(worktree, goalId, GateHeartbeatRunClass.Classify(context) == GateHeartbeatRunClass.FocusedEvidence
             ? "pre-review-evidence" : GateHeartbeatRunClass.ResolveRunId(context)?.StartsWith("train:", StringComparison.Ordinal) == true
                 ? "train" : "gate", BuildReceipt.Digest(context?.TreeRevision),
-            Reuse: TreeBuildOutputReuse.ForProduction(worktree, context));
+            Reuse: TreeBuildOutputReuse.ForProduction(worktree, context, storageRoot, maxBytes), TreeOutputStoreMaxBytes: maxBytes);
+    }
 
     internal IDisposable Observe(DotnetTestBuildPhase phase, out BuildCpuMeter meter)
     {
@@ -32,7 +36,7 @@ internal sealed record BuildReceiptSite(string WorktreePath, string? GoalId, str
                         ? [target] : meter.Projects.ToArray(),
                     _wall.Elapsed.TotalMilliseconds,
                     meter.UnavailableReason is null ? meter.CpuMs : null, meter.UnavailableReason,
-                    cache, RefusalReason: refusalReason));
+                    cache, RefusalReason: refusalReason, TreeOutputStoreMaxBytes: site.TreeOutputStoreMaxBytes));
         }
     }
 }

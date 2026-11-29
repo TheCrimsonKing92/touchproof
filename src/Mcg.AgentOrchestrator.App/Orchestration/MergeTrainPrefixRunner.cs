@@ -21,7 +21,8 @@ internal static class MergeTrainPrefixRunner
             if (tree != partition.TreeRevision) return null;
             var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, partition.Path, diagnosticGoal,
                 selection.Request, lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, token,
-                integrationBranch: workspace.IntegrationBranch, projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
+                workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+                projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
                 focusedRunBinding: new(build.Environment, runId)
                 {
                     ReplayObservedMainSha = GateToolResolutionPreflight.Current is null ? null : main
