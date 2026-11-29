@@ -12,20 +12,14 @@ internal static class TesterTestFileFindingRoute
         Func<string, string?, string> insertBudgetResetMarker, out FailedGoalFindingObservation observation)
     {
         observation = FailedGoalFindingObservation.None;
-        // Keep an existing verdict or failed-test recovery ahead of the location-based route.
-        if (trigger is not null &&
-            (trigger.DeveloperOwnedFindings is null ||
-             (WorkerResultBlockers.TryGetTestsStatus(trigger.TriggeringTask.LastVerification, out var testsStatus) &&
-              testsStatus == WorkerResultBlockers.TestsStatus.Fail)))
-        {
-            return false;
-        }
+        if (trigger is { TriggeringTask.RequiredRole: AgentRole.Reviewer }) return false;
 
         foreach (var tester in goal.Tasks)
         {
             if ((trigger is not null && trigger.TriggeringTask.Id != tester.Id) ||
                 tester is not { Status: WorkTaskStatus.Failed, RequiredRole: AgentRole.Tester } ||
-                tester.LastVerification is not { MergedReviewFindings: { Count: > 0 } mergedFindings } verification ||
+                tester.LastVerification is not
+                    { ReviewFindingContractViolation: null, MergedReviewFindings: { Count: > 0 } mergedFindings } verification ||
                 !WorkerResultBlockers.AssessSubscriptionVerification(tester, verification).AllowsCompletion ||
                 !VerifyingFindingCurrency.IsCurrent(goal, tester, verification))
             {

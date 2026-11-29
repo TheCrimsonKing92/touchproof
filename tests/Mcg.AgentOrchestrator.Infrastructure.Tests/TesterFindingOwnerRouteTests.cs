@@ -133,6 +133,24 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Fact]
+    public void FailedTestsWithAnAcceptedTestFileFindingRetryTester()
+    {
+        var scenario = new Scenario();
+        var finding = TestFixture(WaiverFindingId);
+        scenario.RecordTesterFindings("fail - focused tests failed", "focused tests failed", finding);
+        Assert.Null(scenario.Tester.LastVerification!.ReviewFindingContractViolation);
+        Assert.NotNull(VerifyingFindingTrigger.TryCreate(scenario.Goal, scenario.Tester));
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Tester.Id, retry.Task);
+        Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+        Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
+    }
+
+    [Fact]
     public void TestFindingRoutesTesterAlongsideDeveloperOwnedNonSourceFinding()
     {
         var scenario = new Scenario();
@@ -335,12 +353,15 @@ public sealed class TesterFindingOwnerRouteTests
 
         internal void PassDeveloper() => PassVerification(_kernel, Goal, Developer, hasCommittedChanges: true);
 
-        internal void RecordTesterFindings(params ReviewFinding[] findings)
+        internal void RecordTesterFindings(params ReviewFinding[] findings) =>
+            RecordTesterFindings("pass - focused tests passed", "none", findings);
+
+        internal void RecordTesterFindings(string tests, string blocker, params ReviewFinding[] findings)
         {
             DispatchTask(_kernel, Goal, Tester, "test");
             var stdout = string.Join(Environment.NewLine,
-                "WORKER_RESULT:", "files: none", "commands: test", "tests: pass - focused tests passed",
-                "commit: none", "blockers: none", $"findings: {JsonSerializer.Serialize(findings)}",
+                "WORKER_RESULT:", "files: none", "commands: test", $"tests: {tests}",
+                "commit: none", $"blockers: {blocker}", $"findings: {JsonSerializer.Serialize(findings)}",
                 "touched_anchors: []", "verdict: needs-work", "model_fit: fixture/model - adequate - finding fixture",
                 "skills: none", "confidence: high", "END_WORKER_RESULT");
             _kernel.RecordDispatchExecutionResult(Goal.Id, Tester.Id, new TaskVerificationRecord(
