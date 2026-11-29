@@ -27,6 +27,7 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
 }
 
 internal sealed record SoloRepairGroup(string Key, string IntakePayload, string? RepairGoal);
+internal sealed record SoloRepairFindingRetirement(SoloRepairFinding Finding, string SupersedingAttempt);
 internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IReadOnlyList<SoloAcceptanceArtifact> Artifacts,
     IReadOnlyList<SoloAcceptanceArtifact>? CandidateArtifacts = null, string? Feedback = null,
     SoloAcceptanceArtifact? Proof = null)
@@ -46,9 +47,11 @@ internal sealed class SoloBaselineRepairStore
     {
         _path = path;
         using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
         using var command = Command(db, """
             CREATE TABLE IF NOT EXISTS solo_repair_finding (
                 goal TEXT NOT NULL, identity_key TEXT NOT NULL, rank INTEGER NOT NULL, finding TEXT NOT NULL,
+                retired_by_attempt TEXT,
                 PRIMARY KEY (goal, identity_key));
             CREATE INDEX IF NOT EXISTS solo_repair_finding_test ON solo_repair_finding (
                 json_extract(finding, '$.Project'), json_extract(finding, '$.Identity')) WHERE rank = 3;
@@ -64,7 +67,15 @@ internal sealed class SoloBaselineRepairStore
                 goal TEXT NOT NULL, identity_key TEXT NOT NULL, proof TEXT NOT NULL,
                 PRIMARY KEY (goal, identity_key, proof));
             """);
+        command.Transaction = transaction;
         command.ExecuteNonQuery();
+        command.CommandText = "SELECT 1 FROM pragma_table_info('solo_repair_finding') WHERE name = 'retired_by_attempt'";
+        if (command.ExecuteScalar() is null)
+        {
+            command.CommandText = "ALTER TABLE solo_repair_finding ADD COLUMN retired_by_attempt TEXT";
+            command.ExecuteNonQuery();
+        }
+        transaction.Commit();
     }
 
     internal static string Key(params string?[] fields) =>
@@ -108,7 +119,7 @@ internal sealed class SoloBaselineRepairStore
             var preferExactMain = rank == 2 && prior is { Inherited: false, Reason: null } &&
                 prior.Baseline != finding.Baseline && finding.Baseline == finding.Main;
             using var command = Command(db, """
-                INSERT INTO solo_repair_finding VALUES ($goal, $key, $rank, $finding)
+                INSERT INTO solo_repair_finding (goal, identity_key, rank, finding) VALUES ($goal, $key, $rank, $finding)
                 ON CONFLICT (goal, identity_key) DO UPDATE SET rank = excluded.rank, finding = excluded.finding
                 WHERE excluded.rank > solo_repair_finding.rank OR $preferExactMain OR $replaceUnavailableProof OR $replacesUnverified
                 """, ("$goal", goal), ("$key", storageKey), ("$rank", rank),
@@ -195,12 +206,53 @@ internal sealed class SoloBaselineRepairStore
     internal IReadOnlyList<SoloRepairFinding> ReadFindings(string goal, bool introduced = false)
     {
         using var db = Open();
-        const string columns = "SELECT finding FROM solo_repair_finding WHERE goal = $goal ";
+        return ReadFindings(db, null, goal, introduced);
+    }
+
+    private static IReadOnlyList<SoloRepairFinding> ReadFindings(SqliteConnection db, SqliteTransaction? transaction,
+        string goal, bool introduced = false)
+    {
+        const string columns = "SELECT finding FROM solo_repair_finding WHERE goal = $goal AND retired_by_attempt IS NULL ";
         var match = introduced ? "AND rank = 2" : "AND rank <> 2";
         using var command = Command(db, $"{columns}{match} ORDER BY identity_key", ("$goal", goal));
+        command.Transaction = transaction;
         using var rows = command.ExecuteReader();
         var results = new List<SoloRepairFinding>();
         while (rows.Read()) results.Add(JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!);
+        return results;
+    }
+
+    internal bool Retire(string goal, SoloRepairFinding finding, string supersedingAttempt,
+        Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(supersedingAttempt);
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var (key, stored) = ReadSelectionFinding(db, transaction, goal, finding);
+        if (stored is null || !stored.HasSameSelection(finding) || stored.Candidate != finding.Candidate ||
+            stored.Main != finding.Main || stored.Attempt != finding.Attempt ||
+            stillEligible?.Invoke(ReadFindings(db, transaction, goal)) == false) return false;
+
+        using var command = Command(db, """
+            UPDATE solo_repair_finding SET retired_by_attempt = $attempt
+            WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
+            """, ("$goal", goal), ("$key", key), ("$attempt", supersedingAttempt));
+        command.Transaction = transaction;
+        var changed = command.ExecuteNonQuery() != 0;
+        transaction.Commit();
+        return changed;
+    }
+
+    internal IReadOnlyList<SoloRepairFindingRetirement> ReadRetiredFindings(string goal)
+    {
+        using var db = Open();
+        using var command = Command(db, """
+            SELECT finding, retired_by_attempt FROM solo_repair_finding
+            WHERE goal = $goal AND retired_by_attempt IS NOT NULL ORDER BY identity_key
+            """, ("$goal", goal));
+        using var rows = command.ExecuteReader();
+        var results = new List<SoloRepairFindingRetirement>();
+        while (rows.Read()) results.Add(new(JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!, rows.GetString(1)));
         return results;
     }
 

@@ -39,6 +39,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         var introducedFindings = _store.ReadFindings(goal.Id.Value, introduced: true);
         if (retained.Count == 0 && introducedFindings.Count == 0) return null;
         var current = readCurrentRevisions(goal);
+        (retained, current) = RetireSuperseded(goal, retained, current);
+        if (retained.Count == 0 && introducedFindings.Count == 0) return null;
         var currentIntroduced = CurrentIntroduced(_store, goal, introducedFindings, current?.BranchRevision, current?.MainRevision);
         var findings = retained.Select(finding => CheckRetainedProof(_store, goal, finding))
             .Concat(currentIntroduced.Where(finding => finding.Reason is not null)).ToArray();
@@ -50,6 +52,37 @@ internal sealed class SoloBaselineRepairCoordinator(
             AttributedFailureDeveloperRoute.Decide(goal, introduced, current.BranchRevision, current.MainRevision) is { IsRoute: true } route)
             return failureHandler().RouteIntroduced(goal, prefix, policy, introduced, route);
         return repair;
+    }
+
+    private (IReadOnlyList<SoloRepairFinding> Findings, GateReadyCandidateRevisionPair? Pair) RetireSuperseded(
+        Goal goal, IReadOnlyList<SoloRepairFinding> retained, GateReadyCandidateRevisionPair? current)
+    {
+        if (current?.BranchRevision is not { } candidate ||
+            !retained.Any(finding => SoloRepairFindingRetirementPolicy.IsOlderFinding(finding, candidate)))
+            return (retained, current);
+
+        GoalOperationJournalSummary journal;
+        try
+        {
+            journal = GoalOperationJournal.ReadStrict(workspace.ExecutionDirectory, goal.Id);
+        }
+        catch (Exception error) when (error is FormatException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            return (retained, current);
+        }
+
+        var retirements = SoloRepairFindingRetirementPolicy.Decide(journal, current, retained);
+        if (retirements.Count == 0) return (retained, current);
+        foreach (var retirement in retirements)
+        {
+            var observed = readCurrentRevisions(goal);
+            if (observed != current)
+                return (_store.ReadFindings(goal.Id.Value), observed);
+
+            _store.Retire(goal.Id.Value, retirement.Finding, retirement.SupersedingAttempt, active =>
+                !SoloRepairFindingRetirementPolicy.IsExactReplacement(retirement.Finding, active, current));
+        }
+        return (_store.ReadFindings(goal.Id.Value), current);
     }
 
     private AttributedFailure? ReadIntroduced(Goal goal, GateReadyCandidateRevisionPair? current) =>
@@ -483,21 +516,25 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (latest.Status != GoalOperationStatus.Completed || latest.GoalId != goal.Id ||
             !latest.HasCandidate(candidate, main)) return default;
 
-        var cliAcceptance = IsCliAcceptance(latest);
-        var passed = cliAcceptance
-            ? latest.RequiredChecksValidated && GoalOperationJournalGatePassedOutcome.Matches(latest)
-            : IsConductorAcceptance(latest) && latest.AcceptanceOutcome == "passed";
-        if (!passed) return default;
+        if (!IsPassingNormalAcceptance(latest)) return default;
 
         var acknowledged = store.ReadCheck(SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, candidate, main))?.Outcome == "passed";
-        return (acknowledged, cliAcceptance ? latest.IdempotencyKey : null, null);
-
-        static bool IsCliAcceptance(GoalOperationJournalEntry entry) =>
-            string.Equals(entry.Operation, "acceptance", StringComparison.OrdinalIgnoreCase);
-
-        static bool IsConductorAcceptance(GoalOperationJournalEntry entry) =>
-            string.Equals(entry.Operation, "conductor:acceptance", StringComparison.OrdinalIgnoreCase);
+        return (acknowledged, IsCliAcceptance(latest) ? latest.IdempotencyKey : null, null);
     }
+
+    internal static bool IsPassingNormalAcceptance(GoalOperationJournalEntry entry) =>
+        entry.Status == GoalOperationStatus.Completed && (IsCliAcceptance(entry)
+            ? entry.RequiredChecksValidated && GoalOperationJournalGatePassedOutcome.Matches(entry)
+            : IsConductorAcceptance(entry) && entry.AcceptanceOutcome == "passed");
+
+    internal static bool IsNormalAcceptance(GoalOperationJournalEntry entry) =>
+        IsCliAcceptance(entry) || IsConductorAcceptance(entry);
+
+    private static bool IsCliAcceptance(GoalOperationJournalEntry entry) =>
+        string.Equals(entry.Operation, "acceptance", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsConductorAcceptance(GoalOperationJournalEntry entry) =>
+        string.Equals(entry.Operation, "conductor:acceptance", StringComparison.OrdinalIgnoreCase);
 
     private ConductorAdvanceResult SoloRepairHold(Goal goal, string prefix, ConductorAutonomyPolicy policy, string reason, string detail)
     {
