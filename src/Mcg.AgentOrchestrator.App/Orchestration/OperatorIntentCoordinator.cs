@@ -181,6 +181,8 @@ internal sealed partial class OperatorIntentCoordinator
             Directives = new OperatorDirectiveIntentHandler(workspace.OperatorDirectivesStorePath),
             ProviderResets = new ProviderResetRetainedSourceRecorder(() => new SqliteOrchestratorStateRepository(workspace.SqliteStatePath)),
             ClaudeUsageBackfills = new ClaudeUsageBackfillIntentHandler(() => new SqliteOrchestratorStateRepository(workspace.SqliteStatePath)),
+            DriverUsage = new DriverUsageIntentHandler(new(workspace.DriverUsageStorePath),
+                sessions => DriverUsageIntentHandler.FindWorkers(workspace.SqliteStatePath, sessions)),
             ExecutorSettings = executorSettings,
             SlotController = new ExecutorSlotController(
                 AcceptancePartitionVerdictCache.ResolveHostStateRoot(workspace.ExecutionDirectory), executorsPath,

@@ -1,8 +1,33 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using static Mcg.AgentOrchestrator.Infrastructure.TreeBuildOutputNotAttemptedReason;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
+
+internal sealed record TreeBuildOutputIdentityResolution
+{
+    private TreeBuildOutputIdentityResolution(TreeBuildOutputIdentity? identity, string? failureReason) =>
+        (Identity, FailureReason) = (identity, failureReason);
+
+    internal TreeBuildOutputIdentity? Identity { get; }
+    internal string? FailureReason { get; }
+
+    internal static TreeBuildOutputIdentityResolution Resolved(TreeBuildOutputIdentity identity) => new(identity, null);
+    internal static TreeBuildOutputIdentityResolution Refused(string reason) => new(null, reason);
+}
+
+internal sealed record TreeBuildOutputProbeResult
+{
+    private TreeBuildOutputProbeResult(string? output, string? failureReason) =>
+        (Output, FailureReason) = (output, failureReason);
+
+    internal string? Output { get; }
+    internal string? FailureReason { get; }
+
+    internal static TreeBuildOutputProbeResult Completed(string output) => new(output, null);
+    internal static TreeBuildOutputProbeResult Failed(string reason) => new(null, reason);
+}
 
 internal static class TreeBuildOutputIdentityResolver
 {
@@ -10,24 +35,41 @@ internal static class TreeBuildOutputIdentityResolver
         DotnetBuildEnvironment environment, string worktree, IReadOnlyList<DeclaredToolHome>? toolHomes,
         CancellationToken cancellationToken, Func<string[], CancellationToken, Task<string?>>? runProbe = null)
     {
+        var result = await ResolveDetailedAsync(buildArguments, environment, worktree, toolHomes, cancellationToken,
+            runProbe is null ? null : async (command, token) =>
+            {
+                var output = await runProbe(command, token).ConfigureAwait(false);
+                return output is null ? TreeBuildOutputProbeResult.Failed(IdentityUnresolved) :
+                    TreeBuildOutputProbeResult.Completed(output);
+            }).ConfigureAwait(false);
+        return result.Identity;
+    }
+
+    internal static async Task<TreeBuildOutputIdentityResolution> ResolveDetailedAsync(string[] buildArguments,
+        DotnetBuildEnvironment environment, string worktree, IReadOnlyList<DeclaredToolHome>? toolHomes,
+        CancellationToken cancellationToken, Func<string[], CancellationToken, Task<TreeBuildOutputProbeResult>>? runProbe = null,
+        TimeSpan? deadline = null)
+    {
         var arguments = AcceptanceCheckCommandBuilder.WithBuildEnvironmentArguments(buildArguments, environment);
         if (arguments.Length < 3 || arguments[0] != "dotnet" || arguments[1] != "build" ||
-            arguments[2].StartsWith('-') || arguments[2].StartsWith('@')) return null;
+            arguments[2].StartsWith('-') || arguments[2].StartsWith('@'))
+            return TreeBuildOutputIdentityResolution.Refused(IdentityBuildArgumentsShape);
         var target = Path.GetFullPath(arguments[2], worktree);
-        if (!File.Exists(target)) return null;
+        if (!File.Exists(target)) return TreeBuildOutputIdentityResolution.Refused(IdentityTargetMissing);
         var properties = DotnetBaseBuildCacheIdentityResolver.EvaluationArguments(buildArguments, environment.Arguments);
-        if (properties is null) return null;
+        if (properties is null) return TreeBuildOutputIdentityResolution.Refused(IdentityEvaluationArguments);
 
         // Only relocate the output-root argument. All other effective values stay in their original order.
         var artifactSwitch = Array.IndexOf(arguments, "--artifacts-path");
         if (artifactSwitch < 3 || artifactSwitch >= arguments.Length - 1 ||
             arguments[artifactSwitch + 1] != environment.ArtifactsPath ||
-            Array.LastIndexOf(arguments, "--artifacts-path") != artifactSwitch) return null;
+            Array.LastIndexOf(arguments, "--artifacts-path") != artifactSwitch)
+            return TreeBuildOutputIdentityResolution.Refused(IdentityArtifactsPathSwitch);
         arguments[2] = target;
         arguments[artifactSwitch + 1] = "<artifacts>";
 
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        using var probe = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
+        using var overallDeadline = new CancellationTokenSource(deadline ?? TimeSpan.FromSeconds(30));
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(overallDeadline.Token, cancellationToken);
         try
         {
             string[] projects = [target];
@@ -35,8 +77,11 @@ internal static class TreeBuildOutputIdentityResolver
             {
                 // MSBuild's -getProperty accepts projects only. Use the solution's declared project inventory.
                 var listing = await RunProbeAsync(["sln", target, "list"]).ConfigureAwait(false);
-                var lines = listing?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                if (lines is not { Length: > 2 } || !lines[1].All(character => character == '-')) return null;
+                if (listing.Output is not { } output)
+                    return TreeBuildOutputIdentityResolution.Refused(listing.FailureReason!);
+                var lines = output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length < 2 || !lines[1].All(character => character == '-'))
+                    return TreeBuildOutputIdentityResolution.Refused(IdentitySolutionListing);
                 projects = lines.Skip(2).Select(project => Path.GetFullPath(
                     project.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(target)!)).ToArray();
             }
@@ -45,41 +90,59 @@ internal static class TreeBuildOutputIdentityResolver
             foreach (var project in projects)
             {
                 if (!Path.GetExtension(project).EndsWith("proj", StringComparison.OrdinalIgnoreCase) ||
-                    !File.Exists(project)) return null;
+                    !File.Exists(project)) return TreeBuildOutputIdentityResolution.Refused(IdentityProjectFile);
                 var evaluated = await RunProbeAsync(["msbuild", project, .. properties,
                     "-getProperty:Configuration,NETCoreSdkVersion", "-nologo"]).ConfigureAwait(false);
-                if (evaluated is null) return null;
-                using var json = JsonDocument.Parse(evaluated);
+                if (evaluated.Output is not { } output)
+                    return TreeBuildOutputIdentityResolution.Refused(evaluated.FailureReason!);
+                using var json = JsonDocument.Parse(output);
                 var configuration = ReadProperty(json.RootElement, "Configuration");
                 var sdk = ReadProperty(json.RootElement, "NETCoreSdkVersion");
-                if (string.IsNullOrWhiteSpace(configuration) || string.IsNullOrWhiteSpace(sdk)) return null;
-                if (identity is { } value && value != (configuration, sdk)) return null;
+                if (string.IsNullOrWhiteSpace(configuration) || string.IsNullOrWhiteSpace(sdk))
+                    return TreeBuildOutputIdentityResolution.Refused(IdentityEvaluatedPropertiesBlank);
+                if (identity is { } value && value != (configuration, sdk))
+                    return TreeBuildOutputIdentityResolution.Refused(IdentityEvaluatedPropertiesConflict);
                 identity = (configuration, sdk);
             }
 
-            return identity is { } selected ? new TreeBuildOutputIdentity(arguments, selected.Configuration, selected.Sdk,
-                RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString()) : null;
+            if (identity is not { } selected)
+                return TreeBuildOutputIdentityResolution.Refused(IdentityNoProjectEvaluated);
+            return TreeBuildOutputIdentityResolution.Resolved(new(arguments, selected.Configuration, selected.Sdk,
+                RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString()));
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (overallDeadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return null;
+            return TreeBuildOutputIdentityResolution.Refused(IdentityProbeTimeout);
         }
 
-        Task<string?> RunProbeAsync(string[] command) =>
+        Task<TreeBuildOutputProbeResult> RunProbeAsync(string[] command) =>
             runProbe is not null ? runProbe(command, probe.Token) :
-            RunDotnetProbeAsync("dotnet", command, worktree, probe.Token,
+            RunDotnetProbeDetailedAsync("dotnet", command, worktree, probe.Token,
                 start => AcceptanceHermeticEnvironment.ConfigureHermeticVerificationEnvironment(
                     start.Environment, worktree, environment.RootPath, toolHomes));
     }
 
     internal static async Task<string?> RunDotnetProbeAsync(string executable, string[] command, string worktree,
         CancellationToken cancellationToken, Action<ProcessStartInfo> configureStart)
+        => (await RunDotnetProbeDetailedAsync(executable, command, worktree, cancellationToken, configureStart)
+            .ConfigureAwait(false)).Output;
+
+    private static async Task<TreeBuildOutputProbeResult> RunDotnetProbeDetailedAsync(string executable, string[] command,
+        string worktree, CancellationToken cancellationToken, Action<ProcessStartInfo> configureStart)
     {
         var result = await WorkerProcessRunner.RunBoundedDirectAsync(
             new(executable, command, worktree, TimeSpan.FromSeconds(10)), 64 * 1024, cancellationToken,
             TimeProvider.System, null, null, configureStart).ConfigureAwait(false);
-        return result is { ExitCode: 0, TimedOut: false, CaptureLimited: false } ? result.StandardOutput : null;
+        return Classify(result);
     }
+
+    internal static TreeBuildOutputProbeResult Classify(WorkerProcessRunResult result) => result switch
+    {
+        { TimedOut: true } => TreeBuildOutputProbeResult.Failed(IdentityProbeTimeout),
+        { CaptureLimited: true } => TreeBuildOutputProbeResult.Failed(IdentityProbeCaptureLimited),
+        { ExitCode: not 0 } => TreeBuildOutputProbeResult.Failed(IdentityProbeNonzeroExit),
+        _ => TreeBuildOutputProbeResult.Completed(result.StandardOutput),
+    };
 
     internal static bool MatchesCompilerProperties(string evaluated, TreeBuildOutputIdentity identity)
     {

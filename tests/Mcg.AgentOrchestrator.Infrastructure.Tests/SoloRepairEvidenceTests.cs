@@ -477,7 +477,8 @@ public sealed class SoloRepairEvidenceTests
     [Theory]
     [InlineData(false, false, false, "inherited")]
     [InlineData(false, true, false, "introduced")]
-    [InlineData(true, false, false, "unresolved")]
+    [InlineData(true, false, false, "inherited")]
+    [InlineData(true, true, false, "passed")]
     [InlineData(false, false, true, "unresolved")]
     public void FocusedAttribution_RequiresBothExactArms(bool candidatePassed, bool baselinePassed,
         bool wrongCandidateCase, string expected)
