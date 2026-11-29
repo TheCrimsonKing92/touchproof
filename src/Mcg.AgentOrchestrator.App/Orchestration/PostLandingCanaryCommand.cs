@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -14,6 +15,23 @@ internal static class PostLandingCanaryCommand
 {
     internal const string SubcommandName = "__post-landing-canary";
     internal const string ResultPrefix = "CANARY_RESULT ";
+    internal const string TreeOutputStoreBudgetOption = "--tree-output-store-max-bytes";
+
+    internal static IReadOnlyList<string> CreateProbeArguments(
+        string appDllPath, string sourceRoot, string fixtureRoot, long? treeOutputStoreMaxBytes)
+    {
+        if (treeOutputStoreMaxBytes is { } budget)
+        {
+            // A pending canary can still run a binary from before this option was added.
+            var commandSource = Path.Combine(sourceRoot, "src", "Mcg.AgentOrchestrator.App", "Orchestration",
+                "PostLandingCanaryCommand.cs");
+            if (File.Exists(commandSource) && File.ReadLines(commandSource)
+                .Any(line => line.Contains(TreeOutputStoreBudgetOption, StringComparison.Ordinal)))
+                return [appDllPath, SubcommandName, fixtureRoot, TreeOutputStoreBudgetOption,
+                    budget.ToString(CultureInfo.InvariantCulture)];
+        }
+        return [appDllPath, SubcommandName, fixtureRoot];
+    }
 
     internal static int Run(
         IReadOnlyList<string> args,
@@ -21,10 +39,22 @@ internal static class PostLandingCanaryCommand
         Func<IReadOnlyList<string>, int>? completedTestCounter = null,
         Func<string, AcceptanceRunExecutionOptions, IAcceptanceAttemptExecutionOwner>? executionOwnerFactory = null)
     {
-        if (args.Count != 2 || !args[0].Equals(SubcommandName, StringComparison.Ordinal))
+        if ((args.Count != 2 && args.Count != 4) || !args[0].Equals(SubcommandName, StringComparison.Ordinal) ||
+            (args.Count == 4 && !args[2].Equals(TreeOutputStoreBudgetOption, StringComparison.Ordinal)))
         {
-            Console.Error.WriteLine($"Usage: {SubcommandName} <fixture-root>");
+            Console.Error.WriteLine($"Usage: {SubcommandName} <fixture-root> [{TreeOutputStoreBudgetOption} <bytes>]");
             return 2;
+        }
+
+        long? treeOutputStoreMaxBytes = null;
+        if (args.Count == 4)
+        {
+            if (!long.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out var maxBytes))
+            {
+                Console.Error.WriteLine($"{TreeOutputStoreBudgetOption} requires a non-negative 64-bit integer.");
+                return 2;
+            }
+            treeOutputStoreMaxBytes = maxBytes;
         }
 
         var slotResolution = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(
@@ -40,7 +70,10 @@ internal static class PostLandingCanaryCommand
             var executionOptions = new AcceptanceRunExecutionOptions(
                 ResultsPrefix: string.IsNullOrWhiteSpace(inheritedResultsPrefix)
                     ? null
-                    : Path.GetFullPath(inheritedResultsPrefix));
+                    : Path.GetFullPath(inheritedResultsPrefix))
+            {
+                TreeOutputStoreMaxBytes = treeOutputStoreMaxBytes
+            };
             executionOwnerFactory ??= static (worktreePath, options) =>
                 AcceptanceExecutionOwners.CreateAttempt(worktreePath, options: options);
             var executionOwner = executionOwnerFactory(args[1], executionOptions);

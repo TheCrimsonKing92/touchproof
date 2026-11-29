@@ -20,6 +20,23 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
     private string Target => Path.Combine(_root, "target");
 
     [Fact]
+    public void ForRepository_DefaultSetting_ReportsNumericBudget()
+    {
+        Directory.CreateDirectory(_root);
+        var init = GitCli.Run(_root, "init");
+        Assert.True(init.Succeeded, init.Output);
+
+        var storage = new DotnetBuildStorageRoot(Path.Combine(_root, "build-storage"));
+        var store = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root, storageRoot: storage));
+        var report = store.GetSizeReport();
+
+        Assert.EndsWith("size-budget-bytes=21474836480", report, StringComparison.Ordinal);
+        Assert.DoesNotContain("size-budget-bytes=none", report, StringComparison.Ordinal);
+        var configured = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root, 0, storage));
+        Assert.EndsWith("size-budget-bytes=0", configured.GetSizeReport(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Refusals_MapToDistinctReceiptReasons()
     {
         var reasons = Enum.GetValues<TreeBuildOutputRefusal>().Select(refusal => refusal.ToReceiptReason());
@@ -257,6 +274,32 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(OtherTree, Identity, Target).Refusal);
         Assert.Equal(TreeBuildOutputRefusal.NotFound, store.TryRestore(Digest('c'), Identity, Target).Refusal);
         Assert.True(store.TryRestore(Digest('e'), Identity, Target).Hit);
+    }
+
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(0, 1)]
+    public void SizeBudget_ResolvedFromSetting_NextPublishFitsBudgetExceptProtectedNewest(
+        int budgetEntries, int retainedEntries)
+    {
+        var clock = new CacheClock();
+        var entryBytes = SeedEntry(clock);
+        var unbounded = new TreeBuildOutputStore(StoreRoot, clock);
+        foreach (var digest in new[] { OtherTree, Digest('c'), Digest('d') })
+        {
+            clock.Now = clock.Now.AddMinutes(1);
+            Assert.True(unbounded.Publish(digest, Identity, Source));
+        }
+        Assert.Equal(4 * entryBytes, StoredFileBytes());
+
+        var budget = TreeBuildOutputStoreBudget.Resolve(budgetEntries * entryBytes);
+        var store = new TreeBuildOutputStore(StoreRoot, clock, maxBytes: budget);
+        var newest = Digest('e');
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(store.Publish(newest, Identity, Source));
+
+        Assert.Equal(retainedEntries * entryBytes, StoredFileBytes());
+        Assert.True(store.TryRestore(newest, Identity, Target).Hit);
     }
 
     [Fact]

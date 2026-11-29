@@ -306,7 +306,7 @@ internal static bool RunAcceptanceWorkspaceMergeCore(CliExecutionContext context
                     "Acceptance entered Verifying while the terminal gate runs.");
                 try
                 {
-                    var executionOptions = new AcceptanceRunExecutionOptions(
+                    var executionOptions = AcceptanceExecutionRunner.WithWorkspaceBudget(context.Workspace, new(
                         IntegrationBranch: context.Workspace.IntegrationBranch,
                         ProjectHomeDirectory: context.Workspace.ProjectHomeDirectoryOrNull,
                         ProgressSink: progress => AppendConductEvent(
@@ -320,7 +320,7 @@ internal static bool RunAcceptanceWorkspaceMergeCore(CliExecutionContext context
                         ResultsPrefix: Environment.GetEnvironmentVariable(
                             GoalAcceptanceVerifier.AcceptanceAttemptTrxPrefixVariable),
                         LivenessCheckHint: Environment.GetEnvironmentVariable(
-                            AcceptanceAttemptArtifactCustody.LivenessCheckHintVariable));
+                            AcceptanceAttemptArtifactCustody.LivenessCheckHintVariable)));
                     var executionOwner = AcceptanceExecutionOwners.CreateAttempt(
                         worktreePath,
                         goal.Id,

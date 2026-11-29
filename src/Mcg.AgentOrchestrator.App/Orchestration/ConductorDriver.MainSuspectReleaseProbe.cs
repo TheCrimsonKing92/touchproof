@@ -45,7 +45,8 @@ internal sealed partial class ConductorDriver
                     : driver._parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease($"main-suspect-release:{tip}", cancellationToken);
                 var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null,
                     selection.Request, lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken,
-                    integrationBranch: workspace.IntegrationBranch, projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull);
+                    workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+                    projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull);
                 var interpreted = ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection);
                 // TRX paths identify the actual focused execution, even after checkout cleanup.
                 receipt = interpreted.TestResultPaths.FirstOrDefault() ?? receipt;

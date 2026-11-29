@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -68,7 +69,8 @@ internal static class CliReadOnlyCommandRunner
         ref WorkerProfileCatalog workerProfiles,
         ref Goal? currentGoal,
         out bool changed,
-        IClock? diagnosticsClock = null)
+        IClock? diagnosticsClock = null,
+        Func<long?, IReadOnlyList<OrchestratorArtifactRegistry.Entry>>? storageHealthEntries = null)
     {
         if (CliProviderConnectionsCommand.IsListing(args))
         {
@@ -95,7 +97,12 @@ internal static class CliReadOnlyCommandRunner
         }
         if (EpicOutcomeMigrationProposals.IsCommand(args)) { EpicOutcomeMigrationProposals.Execute(args, workspace); changed = false; return true; }
         if (CliFailureClustersQueryCommand.IsFailureClustersQueryCommand(args)) { CliFailureClustersQueryCommand.Execute(args, workspace); changed = false; return true; }
-        if (CliStorageHealthQueryCommand.IsStorageHealthQueryCommand(args)) { CliStorageHealthQueryCommand.Execute(args, workspace); changed = false; return true; }
+        if (CliStorageHealthQueryCommand.IsStorageHealthQueryCommand(args))
+        {
+            CliStorageHealthQueryCommand.Execute(args, workspace, storageHealthEntries);
+            changed = false;
+            return true;
+        }
         if (CliGateStatsQueryCommand.IsGateStatsQueryCommand(args)) { CliGateStatsQueryCommand.Execute(args, workspace); changed = false; return true; }
         if (CliBuildAttributionQueryCommand.IsBuildAttributionQueryCommand(args)) { CliBuildAttributionQueryCommand.Execute(args, workspace); changed = false; return true; }
         if (CliOperatorIntentCoverageQueryCommand.IsIntentCoverageQueryCommand(args)) { CliOperatorIntentCoverageQueryCommand.Execute(args, workspace); changed = false; return true; }

@@ -204,6 +204,7 @@ internal static class CliConductLoopStartup
         Add(nameof(ConductorAutonomyPolicy.ReviewAutoRetryStopRound), preset.ReviewAutoRetryStopRound, file.ReviewAutoRetryStopRound);
         Add(nameof(ConductorAutonomyPolicy.ReviewAutoRetryLifetimeMultiplier), preset.ReviewAutoRetryLifetimeMultiplier, file.ReviewAutoRetryLifetimeMultiplier);
         Add(nameof(ConductorAutonomyPolicy.PlannerSampleCount), preset.PlannerSampleCount, file.PlannerSampleCount);
+        Add(nameof(ConductorAutonomyPolicy.TreeOutputStoreMaxBytes), preset.TreeOutputStoreMaxBytes, file.TreeOutputStoreMaxBytes);
         foreach (var state in Enum.GetValues<GoalLifecycleState>())
         {
             Add($"{nameof(ConductorAutonomyPolicy.TransitionMap)}[{state}]", preset.TransitionMap[state], file.TransitionMap[state]);

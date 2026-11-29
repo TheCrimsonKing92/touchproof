@@ -242,7 +242,7 @@ internal sealed partial class ConductorDriver
                             detail, eventKind: "train-focused-recheck"));
                     if (receipt is null)
                         receipt = MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path,
-                            identity, changedFiles, _mergeTrainAcceptanceStore, stableSlotLease,
+                            identity, changedFiles, _mergeTrainAcceptanceStore, stableSlotLease, policy,
                             CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId), clock, _utcNow, cancellationToken, attemptId);
                 }
                 catch (AcceptanceInfrastructureDeferredException ex)
