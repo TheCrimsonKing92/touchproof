@@ -108,6 +108,7 @@ internal sealed partial class ConductorStewardHost
             workspace.IntegrationBranch, workspace.ExecutionDirectory);
         var grouped = new ConductorGroupedGateAttemptCoordinator(
             Path.Combine(workspace.OrchestratorDirectory, "grouped-gate-attempts"));
+        var caseGReads = new ConductorStewardCaseGTickReads(grouped.ReadAll, _ => workspace.ExecutionDirectory);
         ConductorStewardHost? host = null;
         host = new ConductorStewardHost(
             new ConductorStewardTriggerStore(Path.Combine(workspace.OrchestratorDirectory, "steward-triggers.db")),
@@ -136,11 +137,10 @@ internal sealed partial class ConductorStewardHost
             caseDSources: caseDSources,
             caseG: new ConductorStewardCaseG(
                 OperatorIntentCoordinator.BuildLiveAcceptanceAttemptQuery(solo),
-                goalId => grouped.ReadAll().Any(attempt => attempt.ReconciledAt is null &&
-                    attempt.Members.Any(member => member.GoalId == goalId.Value)),
-                goal => GoalOperationJournal.HasCompletedLandingEvidence(
-                    GoalOperationJournal.Read(workspace.ExecutionDirectory, goal.Id)),
-                caseDSources.ResolveHead));
+                caseGReads.InUnreconciledGroupedGate,
+                caseGReads.HasLandingEvidence,
+                caseDSources.ResolveHead,
+                beginTick: caseGReads.BeginTick));
         if (policy is not null)
             host.UseAcceptanceOccupants(() =>
                 (LiveAcceptanceOccupantListing.CaptureStewardAcceptanceOccupants(solo.GetAllCapacityReservingAttempts,
@@ -159,6 +159,7 @@ internal sealed partial class ConductorStewardHost
         ReconcileSubmittedRoutes();
         if (_caseG is not null)
         {
+            _caseG.BeginTick();
             var openCaseGGoals = _triggers.OpenCaseGGoalIds();
             Func<Goal, bool?>? acceptanceHold = null;
             if (_captureAcceptanceOccupants is { } capture)
