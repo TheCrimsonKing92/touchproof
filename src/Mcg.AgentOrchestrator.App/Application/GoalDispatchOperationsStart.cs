@@ -278,7 +278,7 @@ internal sealed partial class GoalDispatchOperations
         bool? cascadeTesterCheapFirst = null,
         string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
     {
-        runner ??= OperatorCancelAwareDispatchRunner.ForWorkspace(workspace);
+        runner ??= OperatorCancelAwareDispatchRunner.ForWorkspace(workspace, completionBuildEvidence: null, conductorPolicy: conductorPolicy);
         var logRoot = workspace.LogDirectory;
         var intentStore = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, logRoot);
         var plan = kernel.BuildProcessBatchPlan(goal.Id, ProcessBatchActionKind.StartDispatches);

@@ -15,11 +15,12 @@ internal sealed class RunEventMaintenanceCadenceRunner(
     private Task? _currentRun;
 
     internal static RunEventMaintenanceCadenceRunner ForWorkspace(OrchestratorWorkspace workspace,
-        bool archivedSnapshotCompressionEnabled) =>
+        bool archivedSnapshotCompressionEnabled, Func<long?>? treeOutputStoreMaxBytes = null) =>
         new(workspace.ConductEventsLogPath,
             () => RunEventMaintenanceCadence.TryRunIfDue(
                 workspace.RunEventStorePath, workspace.ConductEventsLogPath, workspace: workspace,
-                archivedSnapshotCompressionEnabled: archivedSnapshotCompressionEnabled),
+                archivedSnapshotCompressionEnabled: archivedSnapshotCompressionEnabled,
+                treeOutputStoreMaxBytes: treeOutputStoreMaxBytes?.Invoke()),
             () => !RunEventMaintenanceCadence.IsKnownFresh(workspace.RunEventStorePath, DateTimeOffset.UtcNow));
 
     internal Task? CurrentRun

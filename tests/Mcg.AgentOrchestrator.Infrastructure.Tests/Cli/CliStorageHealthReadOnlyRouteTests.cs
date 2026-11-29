@@ -54,12 +54,14 @@ public sealed class CliStorageHealthReadOnlyRouteTests : CliTaskQueryTestSupport
         {
             var workspace = OrchestratorWorkspace.ForDirectory(root);
             Seed(workspace.OrchestratorDirectory);
-            var before = Snapshot(workspace.OrchestratorDirectory);
+            SeedExternal(root, TreeBuildOutputStore.DirectoryName, 11);
+            SeedExternal(root, WorkerBuildScopeToolCacheIdentity.ClassPattern, 13);
+            var before = Snapshot(root);
             var repository = new ProbeStateRepository(new AgentOrchestratorKernel()) { ThrowOnOutbox = true };
             var table = Run(["storage-health"], workspace, repository);
-            AssertUnchanged(workspace.OrchestratorDirectory, before);
+            AssertUnchanged(root, before);
             var stdout = Run(["storage-health", "--json"], workspace, repository);
-            AssertUnchanged(workspace.OrchestratorDirectory, before);
+            AssertUnchanged(root, before);
             using var document = JsonDocument.Parse(stdout);
             var report = document.RootElement;
             var classes = report.GetProperty("classes").EnumerateArray().ToArray();
@@ -70,11 +72,13 @@ public sealed class CliStorageHealthReadOnlyRouteTests : CliTaskQueryTestSupport
             var logs = Assert.Single(classes, row => row.GetProperty("pattern").GetString() == "logs");
             AssertSize(logs, 150, 2);
             AssertSize(Assert.Single(classes, row => row.GetProperty("pattern").GetString() == "state.db"), 15, 2);
+            AssertSize(Assert.Single(classes, row => row.GetProperty("pattern").GetString() == TreeBuildOutputStore.DirectoryName), 11, 1);
+            AssertSize(Assert.Single(classes, row => row.GetProperty("pattern").GetString() == WorkerBuildScopeToolCacheIdentity.ClassPattern), 13, 1);
             Assert.Equal("absent", Assert.Single(classes, row => row.GetProperty("pattern").GetString() == "acceptance-gate-attempts").GetProperty("status").GetString());
             var unregistered = Assert.Single(report.GetProperty("unregistered").EnumerateArray());
             Assert.Equal("odd-dir", unregistered.GetProperty("name").GetString());
             AssertSize(unregistered, 7, 1);
-            AssertSize(report.GetProperty("totals"), 172, 5);
+            AssertSize(report.GetProperty("totals"), 196, 7);
             Assert.Equal(1, report.GetProperty("totals").GetProperty("unregistered").GetInt32());
             Assert.Equal(0, report.GetProperty("totals").GetProperty("unreadable").GetInt64());
             AssertTableMatchesJson(table, report);
@@ -191,6 +195,15 @@ public sealed class CliStorageHealthReadOnlyRouteTests : CliTaskQueryTestSupport
         File.WriteAllBytes(Path.Combine(directory, "odd-dir", "x.bin"), new byte[7]);
     }
 
+    private static string ExternalRoot(string root, string pattern) => Path.Combine(root, "external-storage", pattern);
+
+    private static void SeedExternal(string root, string pattern, int bytes)
+    {
+        var path = ExternalRoot(root, pattern);
+        Directory.CreateDirectory(path);
+        File.WriteAllBytes(Path.Combine(path, "seed.bin"), new byte[bytes]);
+    }
+
     private static Dictionary<string, (long Length, DateTime Written)> Snapshot(string root) =>
         Directory.GetFiles(root, "*", SearchOption.AllDirectories).ToDictionary(path => path,
             path => (new FileInfo(path).Length, File.GetLastWriteTimeUtc(path)));
@@ -208,10 +221,15 @@ public sealed class CliStorageHealthReadOnlyRouteTests : CliTaskQueryTestSupport
         var profiles = WorkerProfileCatalog.Default();
         Goal? goal = null;
         var stdout = "";
+        IReadOnlyList<OrchestratorArtifactRegistry.Entry> FixtureEntries(long? budget) =>
+            OrchestratorArtifactRegistry.ForStorageHealth(budget).Select(entry => entry.ExternalRoot is null
+                ? entry
+                : entry with { ExternalRoot = () => ExternalRoot(workspace.RootDirectory, entry.Pattern) }).ToArray();
         void Execute() => stdout = CaptureConsole(() =>
         {
             Assert.True(CliReadOnlyCommandRunner.TryExecute(args, repository, workspace,
-                new InMemoryModelProviderRegistry([]), ref agents, ref profiles, ref goal, out var changed));
+                new InMemoryModelProviderRegistry([]), ref agents, ref profiles, ref goal, out var changed,
+                storageHealthEntries: FixtureEntries));
             Assert.False(changed);
         });
         if (requireNoErrors) Assert.Equal("", AsyncLocalConsoleRouter.CaptureError(Execute));
