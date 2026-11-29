@@ -28,6 +28,7 @@ internal sealed partial class OperatorIntentCoordinator
     internal IReadOnlyList<string> EvaluateExecutorSlots() => SlotController?.Evaluate() ?? [];
     internal ProviderResetRetainedSourceRecorder? ProviderResets { get; init; }
     internal ClaudeUsageBackfillIntentHandler? ClaudeUsageBackfills { get; init; }
+    internal DriverUsageIntentHandler? DriverUsage { get; init; }
     internal GoalCreationOperatorIntentHandler? GoalCreation { get; init; }
 
     public IReadOnlyList<string> ExecuteWorkspacePending(AgentOrchestratorKernel kernel) =>
@@ -58,6 +59,9 @@ internal sealed partial class OperatorIntentCoordinator
                         ApplyExecutorSetting(intent, out outcomeSummary),
                     OperatorIntentVerbs.ClaudeUsageBackfill =>
                         (ClaudeUsageBackfills ?? throw new InvalidOperationException("Claude usage backfill intent services are unavailable."))
+                            .Apply(kernel, intent, out outcomeSummary),
+                    OperatorIntentVerbs.DriverSessionRegister or OperatorIntentVerbs.DriverUsageRecord =>
+                        (DriverUsage ?? throw new InvalidOperationException("Driver usage intent services are unavailable."))
                             .Apply(kernel, intent, out outcomeSummary),
                     OperatorIntentVerbs.LessonRecord => ApplyLessonRecord(kernel, intent, Lessons!),
                     OperatorIntentVerbs.LessonRetire => ApplyLessonRetire(intent, Lessons!),
