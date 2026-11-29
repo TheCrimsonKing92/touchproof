@@ -182,6 +182,26 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Fact]
+    public void MixedLegacySourceAndTestLocatedFindingsRetryDeveloperWithNewSourceFinding()
+    {
+        var scenario = new Scenario();
+        var sourceFinding = SourceFixture(WaiverFindingId) with { Category = FindingCategory.SpecCompliance };
+        var testFinding = TestFixture(AmendmentFindingId) with { Category = FindingCategory.TestCoverage };
+        scenario.RecordTesterFindings(testFinding, sourceFinding);
+        var merged = scenario.Tester.LastVerification!.MergedReviewFindings!;
+        Assert.Contains(sourceFinding, merged);
+        Assert.Contains(testFinding, merged);
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
+        Assert.Contains("## PRESERVE_ACCEPTED", retry.Note);
+    }
+
+    [Fact]
     public void TestLocatedSpecDefectAtRetryCapEscalatesNamingStableId()
     {
         var scenario = new Scenario();
