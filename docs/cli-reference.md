@@ -1,5 +1,9 @@
 This command and setup reference preserves the earlier README operator material. The canonical guide for driving, observing, and recovering goals is [docs/operator-runbook.md](operator-runbook.md).
 
+## Driver token accounting
+
+Use `driver-usage register`, `driver-usage collect`, and `driver-usage report` to associate a driving session, record usage, and compare intervals. See [Driver token accounting](driver-token-accounting.md) for examples and coverage.
+
 ## Git launch measurements
 
 `gate-stats git [--last <n>] [--top <k>]` reads the last measured gates (default 10)

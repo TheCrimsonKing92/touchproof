@@ -11,7 +11,7 @@ internal sealed record ArchivedDispatchUsage(
 public sealed partial class SqliteOrchestratorStateRepository
 {
     internal Task<IReadOnlyList<ArchivedDispatchUsage>> ReadArchivedDispatchUsageAsync(
-        Func<AgentRole, DateTimeOffset, bool> eligible, CancellationToken token = default) =>
+        Func<AgentRole, DateTimeOffset, bool> eligible, CancellationToken token = default, IReadOnlySet<string>? providerSessionIds = null) =>
         WithBusyRetryAsync<IReadOnlyList<ArchivedDispatchUsage>>(async () =>
         {
             await using var connection = OpenConnection();
@@ -40,7 +40,8 @@ public sealed partial class SqliteOrchestratorStateRepository
                         for (var sequence = 0; sequence < history.Count; sequence++)
                         {
                             var dispatch = history[sequence];
-                            if (eligible(task.RequiredRole, dispatch.DispatchedAt))
+                            if (eligible(task.RequiredRole, dispatch.DispatchedAt) && (providerSessionIds is null ||
+                                dispatch.ProviderSessionId is { } session && providerSessionIds.Contains(session)))
                                 dispatches.Add(new(goalId, task.Id, sequence, task.RequiredRole, dispatch.ToRecord(), archivedAt));
                         }
                     }
@@ -87,7 +88,7 @@ public sealed partial class SqliteOrchestratorStateRepository
 
     private static string ProjectArchivedUsageDispatch(string expression)
     {
-        var fields = GoalTaskHistoryStore.MetadataSql(expression, ["DispatchedAt", "ModelName", "ProviderUsage"]);
+        var fields = GoalTaskHistoryStore.MetadataSql(expression, ["DispatchedAt", "ModelName", "ProviderUsage", "ProviderSessionId"]);
         var receipt = $"(({expression}) -> '$.ContextPackageReceipt')";
         var receiptFields = GoalTaskHistoryStore.MetadataSql(receipt,
             ["InputTokens", "CachedInputTokens", "OutputTokens", "Turns", "ToolCalls", "ModelInputTokenEstimate", "WtCalls"]);
@@ -103,10 +104,10 @@ public sealed partial class SqliteOrchestratorStateRepository
         IReadOnlyList<ArchivedUsageDispatch>? DispatchHistory, JsonElement HistoryInTable);
 
     private sealed record ArchivedUsageDispatch(DateTimeOffset DispatchedAt, string? ModelName,
-        DispatchProviderUsage? ProviderUsage, ArchivedUsageReceipt? ContextPackageReceipt)
+        DispatchProviderUsage? ProviderUsage, ArchivedUsageReceipt? ContextPackageReceipt, string? ProviderSessionId)
     {
         internal TaskDispatchRecord ToRecord() => new("", "", "", DispatchedAt, ModelName: ModelName,
-            ProviderUsage: ProviderUsage, ContextPackageReceipt: ContextPackageReceipt?.ToReceipt());
+            ProviderUsage: ProviderUsage, ContextPackageReceipt: ContextPackageReceipt?.ToReceipt(), ProviderSessionId: ProviderSessionId);
     }
 
     private sealed record ArchivedUsageReceipt(ProviderUsageValue InputTokens, ProviderUsageValue CachedInputTokens,
