@@ -169,6 +169,26 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Theory]
+    [InlineData("resolved", WaiverFindingId, true)]
+    [InlineData("resolved", WaiverFindingId + "-other", false)]
+    [InlineData("receipt", WaiverFindingId, false)]
+    public void OnlyMatchingOutsideDiffResolutionRecordKeepsDeveloperRetry(
+        string phase, string markerStableId, bool retryDeveloper)
+    {
+        var scenario = new Scenario();
+        var finding = TestFixture(WaiverFindingId) with { Category = FindingCategory.Correctness };
+        scenario.RecordTesterFindings(finding);
+        scenario.RecordFindingEvidenceRun($"{OutsideDiffFindingRerun.DecisionReason}; phase={phase}; key=prior; " +
+            $"candidate=abcdef0123456789abcdef0123456789abcdef01; stable_id={Uri.EscapeDataString(markerStableId)}; receipt_id=prior");
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal((retryDeveloper ? scenario.Developer : scenario.Tester).Id, retry.Task);
+        Assert.Equal(retryDeveloper ? RetryCause.NewSourceFinding : RetryCause.NewTestFinding, retry.Cause);
+    }
+
+    [Theory]
     [InlineData("Worker.Execute", "Fixture.OtherTests.Case", true)]
     [InlineData("Fixture.WorkerTests.Case", "Fixture.WorkerTests.CaseSibling", true)]
     [InlineData("Fixture.WorkerTests.Case(value: 1)", "Fixture.WorkerTests.Case(value: 1)", false)]
@@ -417,6 +437,8 @@ public sealed class TesterFindingOwnerRouteTests
                 StandardOutputPath: @"C:\tmp\tester.out.log", WorkerResultPresent: true));
             Assert.Equal(WorkTaskStatus.Failed, Tester.Status);
         }
+
+        internal void RecordFindingEvidenceRun(string marker) => _kernel.RecordFindingEvidenceRun(Goal.Id, Tester.Id, marker);
 
         internal ConductorAdvanceOutcome Advance() => _driver.AdvanceOnce(Goal, ConductorAutonomyPolicy.Permissive).Outcome;
     }

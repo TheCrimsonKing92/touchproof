@@ -87,9 +87,18 @@ internal static class TesterTestFileFindingRoute
                 .Any(prior => prior.StableId == finding.StableId && prior.State == ReviewFindingState.Resolved &&
                     prior.EvidenceOutcome?.DecisionReason == OutsideDiffFindingRerun.DecisionReason) ||
             goal.Timeline.Any(evt => evt.TaskId == tester.Id && evt.Kind == ProgressKind.FindingEvidenceRunRecorded &&
-                evt.Message.StartsWith($"{OutsideDiffFindingRerun.DecisionReason}; phase=resolved;", StringComparison.Ordinal) &&
-                evt.Message.Contains($"; stable_id={Uri.EscapeDataString(finding.StableId)};", StringComparison.Ordinal));
+                IsOutsideDiffResolutionMarker(evt.Message, finding.StableId));
     }
+
+    // Historical rounds can lose the typed outcome when replayed from worker output.
+    private static bool IsOutsideDiffResolutionMarker(string marker, string stableId) =>
+        marker.Split("; ", StringSplitOptions.None) is
+            [OutsideDiffFindingRerun.DecisionReason, "phase=resolved", var keyField, var candidateField,
+                var stableIdField, var receiptField] &&
+        keyField.StartsWith("key=", StringComparison.Ordinal) &&
+        candidateField.StartsWith("candidate=", StringComparison.Ordinal) &&
+        stableIdField == $"stable_id={Uri.EscapeDataString(stableId)}" &&
+        receiptField.StartsWith("receipt_id=", StringComparison.Ordinal);
 
     private static IEnumerable<string> ReadQualifiedMethods(string text) =>
         Regex.Matches(text, @"\b[A-Za-z_]\w*(?:[.+][A-Za-z_]\w*)+(?:\([^\r\n)]*\)|\[[^\r\n\]]*\])?")
