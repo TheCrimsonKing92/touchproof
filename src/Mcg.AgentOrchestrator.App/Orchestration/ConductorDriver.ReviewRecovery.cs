@@ -143,7 +143,7 @@ internal sealed partial class ConductorDriver
                 .FirstOrDefault(candidate => candidate is not null);
         }
 
-        if (TesterTestFileFindingRoute.TryObserve(this, goal, policy, trigger, FormatVerifyingRoleOutputArtifact,
+        if (TesterTestFileFindingRoute.TryObserve(this, goal, policy, trigger, landingFileScopes, FormatVerifyingRoleOutputArtifact,
                 BuildTesterReviewCapDecisionMessage, InsertReviewBudgetResetMarker, out observation))
             return true;
         if (trigger is null) return false;

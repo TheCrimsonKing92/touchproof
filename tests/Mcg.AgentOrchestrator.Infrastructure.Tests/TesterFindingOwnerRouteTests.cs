@@ -132,6 +132,24 @@ public sealed class TesterFindingOwnerRouteTests
         Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TestFileFindingWithoutOutsideDiffProofKeepsDeveloperRetry(bool includeFindingInDiff)
+    {
+        var finding = TestFixture(WaiverFindingId) with { Category = FindingCategory.Correctness };
+        var changedPath = @".\" + finding.Location.File.ToUpperInvariant().Replace('/', '\\');
+        var scenario = new Scenario(landingFileScopes: includeFindingInDiff ? [changedPath] : []);
+        scenario.RecordTesterFindings(finding);
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
+    }
+
     [Fact]
     public void FailedTestsWithAnAcceptedTestFileFindingRetryTester()
     {
@@ -335,13 +353,15 @@ public sealed class TesterFindingOwnerRouteTests
         internal List<(TaskId Task, RetryCause Cause, string Note)> Retries { get; } = [];
         internal string? Escalation { get; private set; }
 
-        internal Scenario()
+        internal Scenario(IReadOnlyList<string>? landingFileScopes = null)
         {
             (_kernel, Goal) = SoftwareGoal();
             Developer = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
             Tester = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
             PassDeveloper();
             _driver = MakeDriver(
+                getLandingFileScopes: _ => landingFileScopes ?? ["src/Changed.cs"],
+                getPreReviewEvidenceContext: _ => NoPreReviewContext("0123456789abcdef0123456789abcdef01234567"),
                 retryTaskWithCause: (goalId, taskId, note, roundKind, cause) =>
                 {
                     var task = _kernel.RetryTaskAutomatically(goalId, taskId, note, cause, retryRoundKind: roundKind);

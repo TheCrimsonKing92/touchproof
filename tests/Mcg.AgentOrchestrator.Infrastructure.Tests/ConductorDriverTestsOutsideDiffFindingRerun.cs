@@ -89,7 +89,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
     [InlineData("not-run")]
     [InlineData("unrecorded-identity")]
     [InlineData("missing-trx")]
-    public void PreTesterRedWithoutUsableProvenanceRetriesTester(string fault)
+    public void PreTesterRedWithoutUsableProvenanceKeepsDeveloperDispatch(string fault)
     {
         using var fixture = new Fixture(seedReceipt: false);
         fixture.ReportAndSeed();
@@ -98,8 +98,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
 
         Assert.Empty(fixture.Requests);
         Assert.Empty(fixture.RequestMarkers);
-        Assert.Equal(fixture.Tester.Id, Assert.Single(fixture.Retried));
-        Assert.Equal(RetryCause.NewTestFinding, Assert.Single(fixture.RetryCauses));
+        Assert.Equal(fixture.Developer.Id, Assert.Single(fixture.Retried));
         Assert.Equal(ReviewFindingState.Open, fixture.Finding.State);
         Assert.Empty(fixture.Notices);
     }
@@ -120,15 +119,15 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
     }
 
     [Fact]
-    public void InDiffTestFindingRetriesTesterWithoutRerunningEvidence()
+    public void InDiffFindingKeepsTodaysDeveloperDispatch()
     {
         using var fixture = new Fixture(changed: [TestPath]);
         fixture.ReportAndSeed();
         fixture.AdvanceToDecision();
         Assert.Empty(fixture.Requests);
         Assert.Empty(fixture.RequestMarkers);
-        Assert.Equal(fixture.Tester.Id, Assert.Single(fixture.Retried));
-        Assert.Equal(RetryCause.NewTestFinding, Assert.Single(fixture.RetryCauses));
+        Assert.Equal(fixture.Developer.Id, Assert.Single(fixture.Retried));
+        Assert.Equal(RetryCause.NewSourceFinding, Assert.Single(fixture.RetryCauses));
         using var control = new Fixture(changed: [TestPath], seedReceipt: false);
         control.ReportAndSeed();
         control.AdvanceToDecision();
@@ -154,8 +153,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
         Assert.Single(fixture.Requests);
         Assert.Single(fixture.RequestMarkers);
         Assert.Single(fixture.Notices);
-        Assert.Equal(fixture.Tester.Id, Assert.Single(fixture.Retried));
-        Assert.Equal(RetryCause.NewTestFinding, Assert.Single(fixture.RetryCauses));
+        Assert.Equal(fixture.Developer.Id, Assert.Single(fixture.Retried));
         Assert.Equal(ReviewFindingState.Open, fixture.Finding.State);
     }
 
@@ -209,8 +207,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
         fixture.ReportAndSeed();
         fixture.AdvanceToDecision();
         Assert.Empty(fixture.Requests);
-        Assert.Equal(fixture.Tester.Id, Assert.Single(fixture.Retried));
-        Assert.Equal(RetryCause.NewTestFinding, Assert.Single(fixture.RetryCauses));
+        Assert.Equal(fixture.Developer.Id, Assert.Single(fixture.Retried));
     }
 
     [Fact]
@@ -267,7 +264,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
     [InlineData("unmatched-case")]
     [InlineData("stale-receipt")]
     [InlineData("no-receipt")]
-    public void UncertainRerunEligibilityRetriesTester(string uncertainty)
+    public void UncertainEligibilityKeepsDeveloperRoute(string uncertainty)
     {
         using var fixture = new Fixture(changed: uncertainty == "empty-diff" ? [] : null,
             seedReceipt: uncertainty != "no-receipt");
@@ -276,8 +273,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
         if (uncertainty == "unresolved-source") fixture.RemoveTestSources();
         fixture.AdvanceToDecision();
         Assert.Empty(fixture.Requests);
-        Assert.Equal(fixture.Tester.Id, Assert.Single(fixture.Retried));
-        Assert.Equal(RetryCause.NewTestFinding, Assert.Single(fixture.RetryCauses));
+        Assert.Equal(fixture.Developer.Id, Assert.Single(fixture.Retried));
     }
 
     [Fact]

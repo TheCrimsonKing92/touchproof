@@ -7,12 +7,13 @@ internal static class TesterTestFileFindingRoute
 {
     internal static bool TryObserve(
         ConductorDriver driver, Goal goal, ConductorAutonomyPolicy policy, VerifyingFindingTrigger? trigger,
+        IReadOnlyList<string> landingFileScopes,
         Func<TaskSpec, string> formatOutputArtifact,
         Func<Goal, TaskSpec, TaskSpec, ReviewRetryCapReceipt, string, string, string> formatCapMessage,
         Func<string, string?, string> insertBudgetResetMarker, out FailedGoalFindingObservation observation)
     {
         observation = FailedGoalFindingObservation.None;
-        if (trigger is { TriggeringTask.RequiredRole: AgentRole.Reviewer }) return false;
+        if (trigger is { TriggeringTask.RequiredRole: AgentRole.Reviewer } || landingFileScopes.Count == 0) return false;
 
         foreach (var tester in goal.Tasks)
         {
@@ -26,8 +27,10 @@ internal static class TesterTestFileFindingRoute
                 continue;
             }
 
-            var findings = Select(goal, mergedFindings);
-            if (findings.Count == 0) continue;
+            var testFindings = Select(goal, mergedFindings);
+            if (testFindings.Count == 0) continue;
+            var findings = SelectDirectOutsideDiffFindings(driver, goal, tester, verification, testFindings, landingFileScopes);
+            if (findings.Length == 0) continue;
 
             var outputArtifact = formatOutputArtifact(tester);
             var decision = Observe(goal, policy, tester, findings, outputArtifact,
@@ -40,6 +43,27 @@ internal static class TesterTestFileFindingRoute
         }
 
         return false;
+    }
+
+    private static ReviewFinding[] SelectDirectOutsideDiffFindings(
+        ConductorDriver driver, Goal goal, TaskSpec tester, TaskVerificationRecord verification,
+        IReadOnlyList<ReviewFinding> testFindings, IReadOnlyList<string> landingFileScopes)
+    {
+        if (!WorkerResultBlockers.TryFindReviewFindingRound(verification, out var round, out _, AgentRole.Tester) ||
+            !ConductorGitRevisionReader.TryNormalize(driver.GetPreReviewEvidenceContext(goal).CandidateSha, out var sha))
+            return [];
+
+        var changedPaths = landingFileScopes.Select(TesterFindingOwnerRoute.NormalizeLocationPath)
+            .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (changedPaths.Count == 0) return [];
+
+        var submitted = ReviewFindings.GetOpenBlockingFindings(round.Findings, goal.EffectiveAcceptanceCriteriaCorrections)
+            .Select(finding => (finding.StableId, finding.Location)).ToHashSet();
+        var reportedFailingTests = WorkerResultBlockers.TryFindFailingTests(verification, out _);
+        return testFindings.Where(finding =>
+            submitted.Contains((finding.StableId, finding.Location)) &&
+            !changedPaths.Contains(TesterFindingOwnerRoute.NormalizeLocationPath(finding.Location?.File)!) &&
+            !OutsideDiffFindingRerun.OwnsReportedFailure(goal, tester, sha, finding, reportedFailingTests)).ToArray();
     }
 
     internal static IReadOnlyList<ReviewFinding> Select(Goal goal, IReadOnlyList<ReviewFinding> mergedFindings)
