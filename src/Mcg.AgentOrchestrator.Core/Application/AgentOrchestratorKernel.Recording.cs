@@ -1604,7 +1604,9 @@ public sealed partial class AgentOrchestratorKernel
         dispatch = dispatch with { InconclusiveRoundInputs = TesterInconclusiveRoundInputsReader.Capture(goal, task, dispatch.CandidateIdentity) };
         task.RecordDispatch(dispatch);
         TaskStatusTransitionRecorder.Record(_eventWriter, goal.Id, task.SetStatus(WorkTaskStatus.Running), TaskStatusTransitionRecorder.RecordingRecordTaskDispatch);
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.RecordingRecordTaskDispatch);
+        var target = DeriveWorkStatus(goal, IsReopenProtectedGoalStatus(goal.LifecycleStatus), goal.IsExplicitlyParked, workOccurred: true);
+        if (target != goal.Status)
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(target), GoalStatusTransitionRecorder.RecordingRecordTaskDispatch);
         Append(goal, taskId, ProgressKind.TaskDispatchRecorded, $"Dispatched to {dispatch.WorkerName}{FormatDispatchTimelineModelSelection(dispatch)}: {dispatch.Command}");
     }
 
@@ -1888,8 +1890,9 @@ public sealed partial class AgentOrchestratorKernel
         var goal = GetGoal(goalId);
         var task = goal.FindTask(taskId);
         TaskProcessStartRecording.Record(_eventWriter, goal.Id, task, process);
-        if (!IsReopenProtectedGoalStatus(goal.Status))
-            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.RecordingRecordTaskProcessStarted);
+        var target = DeriveWorkStatus(goal, IsReopenProtectedGoalStatus(goal.Status), goal.IsExplicitlyParked, workOccurred: true);
+        if (target != goal.Status)
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(target), GoalStatusTransitionRecorder.RecordingRecordTaskProcessStarted);
         Append(goal, taskId, ProgressKind.TaskProcessStarted, $"Started process {process.ProcessId}: {process.Command}");
     }
 
