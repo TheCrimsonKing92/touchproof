@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Core;
@@ -46,6 +47,25 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
             "not-found", "identity-differs", "identity-incomplete", "cache-io-failure", "manifest-mismatch",
             "file-set-mismatch", "hash-mismatch", "expired", "not-attempted",
         }, reasons);
+    }
+
+    [Fact]
+    public void NotAttemptedReasons_AreDistinctAndRoundTripThroughReceiptReason()
+    {
+        var reasons = typeof(TreeBuildOutputNotAttemptedReason).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
+            .Where(field => field.IsAssembly && field.IsLiteral && field.FieldType == typeof(string))
+            .Select(field => (string)field.GetRawConstantValue()!).ToArray();
+        var prefix = TreeBuildOutputRefusal.NotAttempted.ToReceiptReason() + ":";
+
+        Assert.NotEmpty(reasons);
+        Assert.Equal(reasons.Length, reasons.Distinct(StringComparer.Ordinal).Count());
+        Assert.All(reasons, reason =>
+        {
+            Assert.StartsWith(prefix, reason, StringComparison.Ordinal);
+            var detail = TreeBuildOutputNotAttemptedReason.Detail(reason);
+            Assert.NotEmpty(detail);
+            Assert.Equal(reason, new TreeBuildOutputRestore(TreeBuildOutputRefusal.NotAttempted, Detail: detail).ReceiptReason);
+        });
     }
 
     [Fact]
@@ -451,7 +471,7 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
             (_, _) => Task.FromResult<TreeBuildOutputIdentity?>(Identity),
             matchesLiveTree: _ => false);
 
-        await AssertRestoreNotAttemptedAsync(reuse, "not-attempted");
+        await AssertRestoreNotAttemptedAsync(reuse, TreeBuildOutputNotAttemptedReason.LiveTreeMismatch);
     }
 
     [Fact]
@@ -460,16 +480,26 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         var reuse = new TreeBuildOutputReuse(() => null,
             (_, _) => throw new InvalidOperationException("Identity resolution requires a store."));
 
-        await AssertRestoreNotAttemptedAsync(reuse, "not-attempted");
+        await AssertRestoreNotAttemptedAsync(reuse, TreeBuildOutputNotAttemptedReason.NoStore);
     }
 
     [Fact]
     public async Task TryRestoreAsync_IncompleteIdentity_RecordsNotAttempted()
     {
-        var reuse = new TreeBuildOutputReuse(new TreeBuildOutputStore(StoreRoot),
-            (_, _) => Task.FromResult<TreeBuildOutputIdentity?>(Identity with { SdkVersion = "" }));
+        var reuse = new TreeBuildOutputReuse(
+            (_, _) => Task.FromResult(TreeBuildOutputIdentityResolution.Resolved(Identity with { SdkVersion = "" })),
+            () => new TreeBuildOutputStore(StoreRoot));
 
-        await AssertRestoreNotAttemptedAsync(reuse, "not-attempted");
+        await AssertRestoreNotAttemptedAsync(reuse, TreeBuildOutputNotAttemptedReason.IdentityIncomplete);
+    }
+
+    [Fact]
+    public async Task TryRestoreAsync_LegacyIdentityResolverReturnsNull_RecordsUnresolved()
+    {
+        var reuse = new TreeBuildOutputReuse(new TreeBuildOutputStore(StoreRoot),
+            (_, _) => Task.FromResult<TreeBuildOutputIdentity?>(null));
+
+        await AssertRestoreNotAttemptedAsync(reuse, TreeBuildOutputNotAttemptedReason.IdentityUnresolved);
     }
 
     [Fact]
@@ -478,7 +508,7 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         var reuse = new TreeBuildOutputReuse(new TreeBuildOutputStore(StoreRoot),
             (_, _) => Task.FromException<TreeBuildOutputIdentity?>(new IOException("Identity resolution failed.")));
 
-        await AssertRestoreNotAttemptedAsync(reuse, $"not-attempted:{nameof(IOException)}");
+        await AssertRestoreNotAttemptedAsync(reuse, $"{TreeBuildOutputRefusal.NotAttempted.ToReceiptReason()}:{nameof(IOException)}");
     }
 
     private async Task AssertRestoreNotAttemptedAsync(TreeBuildOutputReuse reuse, string reason)

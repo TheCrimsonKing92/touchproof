@@ -11,6 +11,8 @@ public static class OperatorIntentVerbs
     public const string GoalNote = "goal-note";
     public const string ProviderReset = "provider-reset";
     public const string ClaudeUsageBackfill = "claude-usage-backfill";
+    public const string DriverSessionRegister = "driver-session-register";
+    public const string DriverUsageRecord = "driver-usage-record";
     public const string GateCancel = "gate-cancel";
     public const string ObligationRebind = "obligation-rebind";
     public const string MultiRepositoryLandingRepair = "repair-multi-repository-landing";
@@ -62,6 +64,7 @@ public sealed record ProviderResetOperatorIntentPayload(string BindingKey, DateT
     internal SubscriptionLimitEvidence.ProviderBindingKey? BindingIdentity { get; init; }
 }
 public sealed record ClaudeUsageBackfillOperatorIntentPayload(IReadOnlyList<ClaudeUsageBackfillFill> Fills);
+public sealed record DriverUsageRecordOperatorIntentPayload(string AssociationId);
 public sealed record ClaudeUsageBackfillFill(
     string GoalId, DateTimeOffset DispatchedAt, long InputTokens, long CachedInputTokens, long OutputTokens);
 public sealed record GateCancelOperatorIntentPayload(string Reason, string? AttemptId);

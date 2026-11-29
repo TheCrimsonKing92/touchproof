@@ -10,9 +10,9 @@ internal static class ReverseDependencyTestImpactReader
     private const string InfrastructureTestProject =
         "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
     private const int MaximumDependencyHops = 2;
-    // The Infrastructure test closure reached 4,012 tracked source files on 2026-10-18. Keep
-    // bounded growth headroom; exceeding this cap abandons selection for the full suite.
-    internal const int MaximumIndexedSourceFiles = 8_000;
+    // The Infrastructure test closure reached 8,007 source files on 2026-11-29. Keep
+    // bounded growth headroom. Exceeding this cap abandons selection for the full suite.
+    internal const int MaximumIndexedSourceFiles = 8_500;
     private const string CacheSchema = "reverse-dependency-index-v1";
     private static readonly ReverseDependencyIndexCache DefaultCache = new();
 

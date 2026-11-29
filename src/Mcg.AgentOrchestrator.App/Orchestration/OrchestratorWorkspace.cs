@@ -198,6 +198,7 @@ public sealed record OrchestratorWorkspace(
     public string OperatorLessonsStorePath => Path.Combine(OrchestratorDirectory, SqliteOperatorLessonStore.DatabaseFileName);
     public string OperatorDirectivesStorePath => Path.Combine(OrchestratorDirectory, SqliteOperatorDirectiveStore.DatabaseFileName);
     public string OperatorEscapesStorePath => Path.Combine(OrchestratorDirectory, SqliteOperatorEscapeStore.DatabaseFileName);
+    public string DriverUsageStorePath => Path.Combine(OrchestratorDirectory, SqliteDriverUsageStore.DatabaseFileName);
 
     public string PortfolioStorePath => Path.Combine(OrchestratorDirectory, "portfolio.db");
     public string ExperimentStorePath => Path.Combine(OrchestratorDirectory, "experiments.db");
