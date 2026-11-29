@@ -13,7 +13,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 public sealed record WorkerBuildHostReference(string StatePath, string ExecutionDirectory,
     string GoalId, string TaskId, DateTimeOffset DispatchAt, string DispatchId,
     TaskIntentAdmissionReference? Admission = null, string? StorageRoot = null,
-    WorkerBuildStructuralPolicy? StructuralPolicy = null, bool SelectTargets = false);
+    WorkerBuildStructuralPolicy? StructuralPolicy = null, bool SelectTargets = false,
+    long? TreeOutputStoreMaxBytes = null);
 public sealed record WorkerBuildRequest(int Version, string RequestKey, string[] Projects, string Configuration, bool SelectTargets = false);
 public sealed record WorkerBuildResponse(string InvocationId, WorkerBuildOutcome? Outcome, string Diagnostic,
     int? CompilerExitCode = null, WorkerBuildStructuralCheck? StructuralCheck = null)

@@ -225,6 +225,26 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
         Assert.Equal(0, empty.Probe.ExecutedTestCount);
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(true)]
+    [Xunit.InlineData(false)]
+    public void CanaryProbePassesZeroBudgetWhenThePinnedChildSupportsIt(bool supportsBudget)
+    {
+        using var fixture = new CanaryTestFixture();
+        var commandSource = Path.Combine(fixture.Root, "src", "Mcg.AgentOrchestrator.App", "Orchestration",
+            "PostLandingCanaryCommand.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(commandSource)!);
+        File.WriteAllText(commandSource, supportsBudget ? "const string Option = \"--tree-output-store-max-bytes\";" : "");
+
+        var arguments = PostLandingCanaryCommand.CreateProbeArguments("app.dll", fixture.Root, "fixture-root", 0);
+        var verifier = new FakeAcceptanceVerifier(new AcceptanceVerificationResult(
+            Passed: true, Skipped: false, ExitCode: 0, OutputTail: null));
+        var result = RunCanaryCommand(verifier, executedTestCount: 1, arguments.Skip(1).ToArray(),
+            expectedBudget: supportsBudget ? 0L : null);
+
+        Assert.True(result.Probe.Green, result.Probe.Detail);
+    }
+
     [Xunit.Fact(DisplayName = "Canary command classifies missing and environmental checks as infrastructure failures")]
     public void CanaryCommandClassifiesRejectAndInfrastructureFailures()
     {
@@ -2024,18 +2044,21 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
 
     private static (int ExitCode, PostLandingCanaryProbeResult Probe) RunCanaryCommand(
         FakeAcceptanceVerifier verifier,
-        int executedTestCount)
+        int executedTestCount,
+        IReadOnlyList<string>? args = null,
+        long? expectedBudget = null)
     {
         var exitCode = -1;
         var executionOwner = new FakeAcceptanceExecutionOwner();
         var output = CaptureConsole(() =>
             exitCode = PostLandingCanaryCommand.Run(
-                [PostLandingCanaryCommand.SubcommandName, "fixture-root"],
+                args ?? [PostLandingCanaryCommand.SubcommandName, "fixture-root"],
                 verifier,
                 _ => executedTestCount,
-                (worktreePath, _) =>
+                (worktreePath, options) =>
                 {
                     Assert.Equal("fixture-root", worktreePath);
+                    Assert.Equal(expectedBudget, options.TreeOutputStoreMaxBytes);
                     return executionOwner;
                 }));
         Assert.Same(executionOwner, verifier.ExecutionOwner);

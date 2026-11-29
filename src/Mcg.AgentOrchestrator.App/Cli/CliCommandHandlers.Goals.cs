@@ -1371,7 +1371,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 if (noDispatch)
                     loopPolicy = loopPolicy with { MaxConcurrentPaidWorkers = 0, AcceptanceWidth = 0,
                         AutoPromoteRiskThreshold = null, TransitionMap = ConductorAutonomyPolicy.Manual.TransitionMap };
-                var buildRootReapIntervalSeconds = loopPolicy.BuildRootReapIntervalSeconds;
+                var activePolicy = loopPolicy;
                 int? loopMaxIter = null;
                 if (GetFlagValue(parts, "--max-iterations") is { } miStr)
                     loopMaxIter = int.Parse(miStr, System.Globalization.CultureInfo.InvariantCulture);
@@ -1480,7 +1480,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         new RepositoryIntegrityProbe(context.Workspace.ExecutionDirectory, new IcaclsIntegrityLabeler())));
                 var programHealthMonitor = ConductorProgramHealthMonitor.ForWorkspace(context.Workspace, conductEventLogWriter);
                 var maintenanceCadence = RunEventMaintenanceCadenceRunner.ForWorkspace(context.Workspace,
-                    loopPolicy.Features.ArchivedSnapshotCompression);
+                    loopPolicy.Features.ArchivedSnapshotCompression, () => Volatile.Read(ref activePolicy).TreeOutputStoreMaxBytes);
                 var remoteExecutorProbe = new ConductorRemoteExecutorProbe(AcceptancePartitionVerdictCache.ResolveHostStateRoot(context.Workspace.ExecutionDirectory),
                     RemoteLaneExecutorConfiguration.ResolveStorePath(context.Workspace.ExecutionDirectory), TimeProvider.System,
                     GoalAcceptanceVerifier.RunRemoteLaneTransportAsync, RemoteExecutorOccupancy.DefaultStartTime, conductEventLogWriter);
@@ -1618,7 +1618,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
 
                     var (terminalSweep, remediation) = TerminalGoalSweep.RunForConductor(loopKernel, context.Workspace,
                         terminalSweepCache, context.CleanupContext.Hooks, reconcileSweepCoordinator, admitRemedies,
-                        buildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds);
+                        activePolicy.BuildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds);
                     // Concatenate, never overwrite: the unapplied-exit records are surfaced through the same
                     // progress-event channel as remediation, and an assignment here would silently drop them.
                     terminalSweep = terminalSweep with
@@ -1732,7 +1732,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         reloadPolicy: !noDispatch && loopPolicyName is null ? () =>
                         {
                             var resolution = ResolveConductorPolicy(null, context.Workspace.OrchestratorDirectory);
-                            buildRootReapIntervalSeconds = resolution.Policy.BuildRootReapIntervalSeconds;
+                            Volatile.Write(ref activePolicy, resolution.Policy);
                             return resolution;
                         } : null,
                         checkpointGoalTick: context.CheckpointGoals,

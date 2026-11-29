@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -10,14 +11,17 @@ internal static class CliStorageHealthQueryCommand
         args.Count > 0 && args[0].Equals("storage-health", StringComparison.OrdinalIgnoreCase) &&
         !CliCommandHelp.IsCommandSpecificHelp(args);
 
-    internal static void Execute(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
+    internal static void Execute(IReadOnlyList<string> args, OrchestratorWorkspace workspace,
+        Func<long?, IReadOnlyList<OrchestratorArtifactRegistry.Entry>>? storageHealthEntries = null)
     {
         if (args.Skip(1).Any(arg => arg != "--json"))
         {
             Console.Error.WriteLine(CliCommandHelp.StorageHealthUsage);
             return;
         }
-        var report = Build(workspace.OrchestratorDirectory, OrchestratorArtifactRegistry.Entries);
+        var policy = ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory));
+        var entries = (storageHealthEntries ?? OrchestratorArtifactRegistry.ForStorageHealth)(policy.TreeOutputStoreMaxBytes);
+        var report = Build(workspace.OrchestratorDirectory, entries);
         var held = StorageHealthStatusView.Read(workspace.OrchestratorDirectory).HeldAcceptanceEvidence
             .OrderBy(row => row.Action, StringComparer.Ordinal).ThenBy(row => row.Reason, StringComparer.Ordinal).ToArray();
         if (args.Contains("--json"))

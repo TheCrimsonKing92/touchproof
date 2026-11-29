@@ -186,12 +186,8 @@ internal sealed partial class ConductorDriver
             if (EnvironmentGate?.Check(goal, policy, GoalLifecycleState.Verified, forGate: true) is { } environmentHold) return environmentHold;
             var gateStart = VerifiedGateStartExecutor.Execute(
                 () => RunInlineLandingSourceSizePreflight(goal),
-                () => _runAcceptanceVerification(
-                        goal,
-                        null,
-                        null,
-                        CancellationToken.None,
-                        SoloLandingGateExecutionOptions.Create(goal, (_cohortKernel ?? _conductorTickKernel)?.HumanInputRequests)));
+                () => _runAcceptanceVerification(goal, null, null, CancellationToken.None,
+                    SoloLandingGateExecutionOptions.Create(goal, (_cohortKernel ?? _conductorTickKernel)?.HumanInputRequests, policy)));
             if (gateStart.DeferralKind is null)
             {
                 return CompleteLandingAfterAcceptance(goal, goalPrefix, policy, gateStart.Summary!);
@@ -227,7 +223,8 @@ internal sealed partial class ConductorDriver
         if (lease is null) return ReplacementEvidenceMutationHeld(goal, prefix, policy);
         if (EnvironmentGate?.Check(goal, policy, state, forGate: true) is { } environmentHold) return environmentHold;
         var result = MultiRepositoryAcceptanceExecution.Run(goal, state, RepositoryAcceptanceGate, RepositoryTupleLanding,
-            () => RunInlineLandingSourceSizePreflight(goal) ?? _runAcceptanceVerification(goal, null, null, CancellationToken.None, SoloLandingGateExecutionOptions.Create(goal, (_cohortKernel ?? _conductorTickKernel)?.HumanInputRequests)),
+            () => RunInlineLandingSourceSizePreflight(goal) ?? _runAcceptanceVerification(goal, null, null, CancellationToken.None,
+                SoloLandingGateExecutionOptions.Create(goal, (_cohortKernel ?? _conductorTickKernel)?.HumanInputRequests, policy)),
             () => _land(goal, policy), () => HomeLandingAdmissibility.Evaluate(_cohortKernel ?? _conductorTickKernel, goal, _cohortWorkspace),
             () => LandingMutationBlocker?.Invoke() is { Length: > 0 } blocked ? blocked : InFlightTrainLandingHold.Describe(goal.Id, GetActiveAcceptanceCohortCapacity()), () => _clearAcceptanceFailure(goal),
             home =>
@@ -561,6 +558,7 @@ internal sealed partial class ConductorDriver
             () => RefreshParallelAcceptanceCandidate(candidate),
             effective => _runAcceptanceVerification(effective.Goal,
                 omitStableSlotIndexWithoutLease && stableSlotLease is null ? null : effective.SlotIndex,
-                stableSlotLease, cancellationToken, executionOptions with { GateTestObligationSelectors = GateTestObligationEffectiveSelectors.ForMembers([effective.Goal], [effective.Goal.Id], (_cohortKernel ?? _conductorTickKernel)?.HumanInputRequests) }));
+                stableSlotLease, cancellationToken,
+                SoloLandingGateExecutionOptions.ForParallel(executionOptions, effective.Goal, (_cohortKernel ?? _conductorTickKernel)?.HumanInputRequests, policy)));
     }
 }
