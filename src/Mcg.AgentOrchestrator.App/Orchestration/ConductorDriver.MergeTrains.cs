@@ -157,7 +157,7 @@ internal sealed partial class ConductorDriver
             {
                 var recovered = RecoverGroupedGateAttempt("train", composed,
                     selection.Members[0].MainRevision, workspace.TreeRevision,
-                    trainKey, receipt is not null);
+                    trainKey, receipt is not null || _mergeTrainAcceptanceStore.TryReadInvalidation(identity.Value) is not null);
                 if (recovered.Running is not null)
                 {
                     var inFlight = InFlight(recovered.Running);
@@ -284,16 +284,11 @@ internal sealed partial class ConductorDriver
                         allEjections, $"outcome=gate-passed receipt={receipt.ReceiptId}");
                 }
                 var goals = members.Select(member => goalsById[member.GoalId]).ToArray();
-                var originalSelection = selection.Members.ToDictionary(member => member.GoalId);
-                for (var index = 0; index < goals.Length; index++)
+                if (MergeTrainPostGateProjection.InvalidateIfChanged(_mergeTrainAcceptanceStore, identity.Value,
+                    selection.Members, goals, goal => ProjectGateReadyCandidate(goal, policy)) is { } invalidated)
                 {
-                    var selected = originalSelection[members[index].GoalId];
-                    var liveResult = ProjectGateReadyCandidate(goals[index], policy);
-                    if (liveResult is not GateReadyCandidateProjectionResult.Ready live || !live.Projection.Equals(selected))
-                    {
-                        var detail = GateReadyCandidateProjectionDifference.DescribeHold(selected, liveResult);
-                        return new ConductorMergeTrainRunResult(receipt, Hold(goals, detail), allEjections, detail);
-                    }
+                    return new ConductorMergeTrainRunResult(invalidated.Receipt,
+                        Hold(goals, invalidated.Detail), allEjections, invalidated.Detail);
                 }
                 try
                 {
