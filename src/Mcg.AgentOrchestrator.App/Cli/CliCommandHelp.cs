@@ -126,6 +126,11 @@ internal static class CliCommandHelp
     public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--json]";
     public const string ContextUsageUsage = "Usage: context-usage [--since <ISO-8601-with-offset>] [--role <role>] [--json] [--sections | [--until <ISO-8601-with-offset>] [--rework [--top <positive-int>]]]";
     public const string ClaudeUsageBackfillUsage = "Usage: claude-usage-backfill [--since <ISO-8601-with-offset>] [--goal <goal-prefix>] [--apply] [--json]";
+    public const string DriverUsageUsage = """
+        Usage: driver-usage register --context <context> --driver-session <label> --surface <claude-code|codex-desktop|codex-cli> --source-session <id> --source-file <path> --from <timestamp> --to <timestamp> [--model <model>] [--parent-source-session <id>] [--mixed]
+               driver-usage collect --association <registration-intent-id> [--apply]
+               driver-usage report --context <context> --from <timestamp> --to <timestamp>
+        """;
     public const string PromotionFactsBackfillUsage = "Usage: promotion-facts-backfill [--apply] [--json]";
     public const string AuthorDraftUsage = "Usage: author-draft <backlog-id-prefix>";
     public const string HostExclusionsUsage = "Usage: host-exclusions [--apply]";
@@ -836,6 +841,12 @@ internal static class CliCommandHelp
         ClaudeUsageBackfillUsage,
         "Report historical Claude transcript usage fills; --apply queues a workspace intent for the conductor tick.",
         ["--since", "--goal", "--apply", "--json", "--help", "-h"]);
+
+    private static readonly CommandHelpEntry DriverUsage = new(
+        DriverUsageUsage,
+        "Associate local driving sessions, collect source-backed token records, and report direct driver usage by interval.",
+        ["--context", "--driver-session", "--surface", "--source-session", "--source-file", "--from", "--to", "--model",
+            "--parent-source-session", "--mixed", "--association", "--apply", "--operator-actor", "--actor-kind", "--help", "-h"]);
 
     private static readonly CommandHelpEntry PromotionFactsBackfill = new(
         PromotionFactsBackfillUsage,
@@ -1571,6 +1582,12 @@ internal static class CliCommandHelp
         if (args[0].Equals("claude-usage-backfill", StringComparison.OrdinalIgnoreCase))
         {
             entry = ClaudeUsageBackfill;
+            return true;
+        }
+
+        if (CliDriverUsageCommand.IsCommand(args))
+        {
+            entry = DriverUsage;
             return true;
         }
 

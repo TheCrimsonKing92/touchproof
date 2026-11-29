@@ -398,6 +398,11 @@ if (CliClaudeUsageBackfillCommand.IsCommand(startupArgs))
     return ExitCompletedStartupCommand(CliClaudeUsageBackfillCommand.Run(startupArgs, workspace));
 }
 
+if (CliDriverUsageCommand.IsCommand(startupArgs))
+{
+    return ExitCompletedStartupCommand(CliDriverUsageCommand.Run(startupArgs, workspace));
+}
+
 if (CliPromotionFactBackfillCommand.IsCommand(startupArgs))
 {
     return ExitCompletedStartupCommand(CliPromotionFactBackfillCommand.Run(startupArgs, workspace));

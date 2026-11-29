@@ -100,18 +100,19 @@ public sealed class ReverseDependencyUncappedSelectionTests
     }
 
     [Xunit.Fact]
-    public void EightThousandAndOneIndexedFiles_StillAbandonsAtDefaultCap()
+    public void OneFileOverDefaultIndexCap_StillAbandons()
     {
         using var repository = new Repository();
-        foreach (var index in Enumerable.Range(0, 8001))
+        var sourceFileCount = ReverseDependencyTestImpactReader.MaximumIndexedSourceFiles + 1;
+        foreach (var index in Enumerable.Range(0, sourceFileCount))
             repository.Write($"src/Fixture/Source{index}.cs", "");
 
         var selection = ReverseDependencyTestImpactReader.Read(repository.Root, ["src/Fixture/Source0.cs"]);
 
         Xunit.Assert.Equal(ReverseDependencySelectionOutcome.Abandoned, selection.Outcome);
         Xunit.Assert.Equal(ReverseDependencyDegradationKind.IndexedSourceBound, selection.DegradationKind);
-        Xunit.Assert.Equal("Reverse-dependency indexing exceeded the 8000-source-file bound.", selection.Reason);
-        Xunit.Assert.Equal(8001, selection.Headroom!.IndexedSourceFileCount);
+        Xunit.Assert.Equal("Reverse-dependency indexing exceeded the 8500-source-file bound.", selection.Reason);
+        Xunit.Assert.Equal(sourceFileCount, selection.Headroom!.IndexedSourceFileCount);
     }
 
     private sealed class Repository : IDisposable
