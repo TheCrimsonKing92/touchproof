@@ -48,6 +48,7 @@ internal readonly record struct TreeBuildOutputRestore(
 internal sealed class TreeBuildOutputStore(
     string root, TimeProvider? clock = null, Func<string, string>? contentHash = null, long? maxBytes = null)
 {
+    internal const string DirectoryName = "tree-output-store";
     private const string ManifestName = "manifest.json";
     private const string OutputsName = "outputs";
     private const int EntryLimit = 48;
@@ -66,13 +67,19 @@ internal sealed class TreeBuildOutputStore(
     private sealed class RestoreRollbackException(string staging, Exception cause) :
         InvalidOperationException($"Could not roll back a build output restore. Backups remain at {staging}.", cause);
 
-    internal static TreeBuildOutputStore? ForRepository(string worktree)
+    internal static string StoreDirectory(string storageRoot) => Path.Combine(storageRoot, DirectoryName);
+
+    internal long? ByteBudget => byteBudget;
+
+    internal static TreeBuildOutputStore? ForRepository(string worktree, long? maxBytes = null,
+        DotnetBuildStorageRoot? storageRoot = null)
     {
         var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
         var common = result.Output.Trim();
         if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
         var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
-        return new(Path.Combine(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath, "tree-output-store", repository));
+        var directory = StoreDirectory((storageRoot ?? DotnetBuildStorageLayout.CaptureStorageRoot()).RootPath);
+        return new(Path.Combine(directory, repository), maxBytes: TreeBuildOutputStoreBudget.Resolve(maxBytes));
     }
 
     internal static string HashKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -492,8 +499,9 @@ internal sealed class TreeBuildOutputReuse(
         Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity)
         : this(() => store, resolveIdentity) { }
 
-    internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context) =>
-        new(() => TreeBuildOutputStore.ForRepository(worktree),
+    internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context,
+        DotnetBuildStorageRoot storageRoot, long maxBytes) =>
+        new(() => TreeBuildOutputStore.ForRepository(worktree, maxBytes, storageRoot),
             (phase, environment) => TreeBuildOutputIdentityResolver.ResolveAsync(phase.BuildArguments, environment, worktree,
                 context?.Settings.DeclaredToolHomes, context?.CancellationToken ?? CancellationToken.None),
             digest => WorktreeTreeDigest.TryCompute(worktree, out var live, out _) &&

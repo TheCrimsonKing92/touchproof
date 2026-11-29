@@ -43,10 +43,11 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         _launchOverride = launchOverride;
         _structural = new(reference, structuralEvaluator, _time);
         _buildLedger = buildLedger;
-        _resolveOutputStore = resolveOutputStore ?? TreeBuildOutputStore.ForRepository;
         _runOutputIdentityProbe = runOutputIdentityProbe;
         _storageRoot = storageRoot ?? (reference.StorageRoot is { } root
             ? new DotnetBuildStorageRoot(root) : DotnetBuildStorageLayout.CaptureStorageRoot());
+        _resolveOutputStore = resolveOutputStore ??
+            (worktree => TreeBuildOutputStore.ForRepository(worktree, reference.TreeOutputStoreMaxBytes, _storageRoot));
         if (reference.Admission is not { } admission || admission.GoalId != reference.GoalId ||
             admission.TaskId != reference.TaskId || admission.DispatchedAt != reference.DispatchAt)
             throw new UnauthorizedAccessException("Worker build host lacks exact dispatch admission authority.");
@@ -122,6 +123,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         WorkerBuildRestoreFailureReader.RestoreFailure? restoreFailure = null;
         var buildReceipt = _buildLedger is null ? null : new WorkerBuildReceiptObservation(_buildLedger);
         var publication = WorkerBuildOutputPublication.SkippedCompilerFailed;
+        long? outputStoreMaxBytes = null;
         var terminalSafe = true;
         var policyDigest = "unavailable";
         string? policyError = null;
@@ -280,7 +282,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         {
             qos?.Dispose();
             buildReceipt?.Record(invocation, invocation.Outcome == WorkerBuildOutcome.StaleCandidate
-                ? WorkerBuildOutputPublication.SkippedCandidateChanged : publication);
+                ? WorkerBuildOutputPublication.SkippedCandidateChanged : publication, outputStoreMaxBytes);
             if (terminalSafe)
             {
                 child?.Dispose();
@@ -377,6 +379,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
 
                 var store = _resolveOutputStore(root);
                 CheckCurrent();
+                outputStoreMaxBytes = store?.ByteBudget;
                 return store?.Publish(BuildReceipt.Digest(invocation.TreeDigest), identity, plan.Environment.ArtifactsPath, stop.Token) == true
                     ? WorkerBuildOutputPublication.Published : WorkerBuildOutputPublication.PublishFailed;
             }

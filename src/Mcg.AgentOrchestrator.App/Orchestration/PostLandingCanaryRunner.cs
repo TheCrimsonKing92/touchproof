@@ -82,6 +82,7 @@ internal sealed class PostLandingCanaryRunner : IPostLandingCanaryRunner
     private readonly string _logDirectory;
     private readonly Func<PostLandingCanaryRequest, CancellationToken, Task<PostLandingCanaryOutcome>>? _override;
     private readonly IPostLandingCanaryApplicationBinaryResolver? _applicationBinaryResolver;
+    private readonly Func<long>? _resolveTreeOutputStoreMaxBytes;
 
     internal PostLandingCanaryRunner(
         string repositoryRoot,
@@ -89,7 +90,8 @@ internal sealed class PostLandingCanaryRunner : IPostLandingCanaryRunner
         Func<PostLandingCanaryRequest, CancellationToken, Task<PostLandingCanaryOutcome>>? runOverride = null,
         string? buildCacheRoot = null,
         string? logDirectory = null,
-        IPostLandingCanaryApplicationBinaryResolver? applicationBinaryResolver = null)
+        IPostLandingCanaryApplicationBinaryResolver? applicationBinaryResolver = null,
+        Func<long>? resolveTreeOutputStoreMaxBytes = null)
     {
         _repositoryRoot = Path.GetFullPath(repositoryRoot);
         _dotnetPath = string.IsNullOrWhiteSpace(dotnetPath) ? "dotnet" : dotnetPath;
@@ -101,6 +103,7 @@ internal sealed class PostLandingCanaryRunner : IPostLandingCanaryRunner
             : Path.GetFullPath(logDirectory);
         _override = runOverride;
         _applicationBinaryResolver = applicationBinaryResolver;
+        _resolveTreeOutputStoreMaxBytes = resolveTreeOutputStoreMaxBytes;
     }
 
     public Task<PostLandingCanaryOutcome> RunAsync(
@@ -173,11 +176,8 @@ internal sealed class PostLandingCanaryRunner : IPostLandingCanaryRunner
                     .ConfigureAwait(false);
             var process = await RunProcessAsync(
                 _dotnetPath,
-                [
-                    appDllPath,
-                    PostLandingCanaryCommand.SubcommandName,
-                    fixture.RootPath
-                ],
+                PostLandingCanaryCommand.CreateProbeArguments(appDllPath, canaryRepositoryRoot, fixture.RootPath,
+                    _resolveTreeOutputStoreMaxBytes?.Invoke()),
                 canaryRepositoryRoot,
                 logs,
                 "run-canary-probe",
