@@ -10,46 +10,12 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
-    private VerifyingFindingTrigger? BuildTesterDeveloperOwnedFindingTrigger(Goal goal, TaskSpec task)
-    {
-        if (task is not { Status: WorkTaskStatus.Failed, RequiredRole: AgentRole.Tester } ||
-            task.LastVerification?.MergedReviewFindings is not { } mergedFindings ||
-            !WorkerResultBlockers.AssessSubscriptionVerification(task, task.LastVerification).AllowsCompletion)
-        {
-            return null;
-        }
-
-        var developerOwnedFindings = ReviewFindingRouting.Project(
-                ReviewFindings.GetOpenBlockingFindings(
-                    mergedFindings,
-                    goal.EffectiveAcceptanceCriteriaCorrections))
-            .Where(projection =>
-                projection.TargetRole == AgentRole.Developer &&
-                projection.Finding.Category is
-                    FindingCategory.Correctness or
-                    FindingCategory.TestCoverage or
-                    FindingCategory.SpecCompliance or
-                    FindingCategory.CodeQuality)
-            .Select(projection => projection.Finding)
-            .ToArray();
-        if (developerOwnedFindings.Length == 0)
-        {
-            return null;
-        }
-
-        var upstreamDeveloper = TesterFindingDeveloperTargetPolicy.Select(goal, task, _executionDirectory);
-        var finding = string.Join(
-            "; ",
-            developerOwnedFindings.Select(item =>
-                $"stable_id={item.StableId} category={item.Category} description={item.Description}"));
-        return new VerifyingFindingTrigger(
-            task,
-            finding,
-            [],
-            upstreamDeveloper,
-            RequiresCommittedTarget: true,
-            DeveloperOwnedFindings: developerOwnedFindings);
-    }
+    private VerifyingFindingTrigger? BuildTesterDeveloperOwnedFindingTrigger(Goal goal, TaskSpec task) =>
+        task is { Status: WorkTaskStatus.Failed, RequiredRole: AgentRole.Tester } &&
+        task.LastVerification is { MergedReviewFindings: { } mergedFindings } verification &&
+        WorkerResultBlockers.AssessSubscriptionVerification(task, verification).AllowsCompletion
+            ? TesterFindingOwnerRoute.BuildTrigger(goal, task, mergedFindings, _executionDirectory)
+            : null;
 
     /// <summary>
     /// Drain pending requests from the whole Tester round before selecting its next paid worker.
@@ -125,6 +91,14 @@ internal sealed partial class ConductorDriver
         Goal goal,
         ConductorAutonomyPolicy policy,
         VerifyingFindingTrigger trigger,
+        out FailedGoalFindingObservation observation) =>
+        TryDeliverGreenTesterFindingEvidenceCore(goal, policy, trigger, out observation) ||
+        TryRouteTesterSourceFindingToDeveloper(goal, policy, trigger, out observation);
+
+    private bool TryDeliverGreenTesterFindingEvidenceCore(
+        Goal goal,
+        ConductorAutonomyPolicy policy,
+        VerifyingFindingTrigger trigger,
         out FailedGoalFindingObservation observation)
     {
         observation = FailedGoalFindingObservation.None;
@@ -173,6 +147,30 @@ internal sealed partial class ConductorDriver
         observation = BuildReceiptClosureOrDeliveryRetry(
             goal, task, candidateSha!, findings, currentReceipts,
             "The Developer-owned findings have honoured GREEN evidence at this candidate.", policy);
+        return true;
+    }
+
+    private bool TryRouteTesterSourceFindingToDeveloper(
+        Goal goal,
+        ConductorAutonomyPolicy policy,
+        VerifyingFindingTrigger trigger,
+        out FailedGoalFindingObservation observation)
+    {
+        observation = FailedGoalFindingObservation.None;
+        if (trigger.TargetTask is not { } developer || HasUnconsumedRetry(developer) ||
+            trigger.DeveloperOwnedFindings is not { } findings || !TesterFindingOwnerRoute.NeedsOwnerRoute(findings))
+        {
+            return false;
+        }
+
+        var tester = trigger.TriggeringTask;
+        var outputArtifact = FormatVerifyingRoleOutputArtifact(tester);
+        var decision = TesterFindingOwnerRoute.Observe(goal, policy, tester, developer, findings, outputArtifact,
+            SummarizeRepeatedFailingSet(goal),
+            receipt => BuildTesterReviewCapDecisionMessage(goal, tester, developer, receipt, trigger.Finding, outputArtifact),
+            note => InsertReviewBudgetResetMarker(FindingStagnationRetryInstruction.Append(note,
+                FindingStagnationRecovery.ReadRoutedFindings(goal, tester)), ReviewRetryBudgetLedger.Evaluate(goal).ResetMarker));
+        observation = FindingRoundBatchCoordinator.AttachDeferredClosure(this, goal, tester, decision);
         return true;
     }
 
