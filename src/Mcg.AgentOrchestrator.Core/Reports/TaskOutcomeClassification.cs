@@ -26,6 +26,7 @@ internal static class TaskOutcomeRules
     public static readonly TaskOutcomeRule DeferredNoChangeRound = new("deferred-no-change-round", TaskOutcomeClass.Success);
     public static readonly TaskOutcomeRule VerifiedNoNewCommit = new("verified-no-new-commit", TaskOutcomeClass.Success);
     public static readonly TaskOutcomeRule SucceededDispatchCompletionEvidence = new("succeeded-dispatch-completion-evidence", TaskOutcomeClass.Success);
+    public static readonly TaskOutcomeRule TesterNotApplicable = new("tester-not-applicable", TaskOutcomeClass.Success);
 
     public static readonly TaskOutcomeRule DirtyDispatchRecovery = new("dirty-dispatch-recovery", TaskOutcomeClass.Environmental);
     public static readonly TaskOutcomeRule PreflightFailure = new("preflight-failure", TaskOutcomeClass.Environmental);
@@ -84,6 +85,7 @@ internal static class TaskOutcomeRules
         DeferredNoChangeRound,
         VerifiedNoNewCommit,
         SucceededDispatchCompletionEvidence,
+        TesterNotApplicable,
         DirtyDispatchRecovery,
         PreflightFailure,
         WorkerSandboxRefused,
