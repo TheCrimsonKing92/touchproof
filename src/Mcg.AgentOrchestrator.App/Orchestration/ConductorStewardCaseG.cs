@@ -16,9 +16,12 @@ internal sealed class ConductorStewardCaseG(
     Func<GoalId, bool>? inUnreconciledGroupedGate,
     Func<Goal, bool>? hasLandingEvidence,
     Func<Goal, string?>? head,
-    Func<GoalId, bool>? queuedBehindOtherOccupants = null)
+    Func<GoalId, bool>? queuedBehindOtherOccupants = null,
+    Action? beginTick = null)
 {
     internal static readonly TimeSpan QuietThreshold = TimeSpan.FromMinutes(30);
+
+    internal void BeginTick() => beginTick?.Invoke();
 
     internal static bool? IsQueuedBehindOtherOccupants(GoalId goal,
         ConductorBatchLoop.LiveAcceptanceCensus census, int acceptanceWidth)
