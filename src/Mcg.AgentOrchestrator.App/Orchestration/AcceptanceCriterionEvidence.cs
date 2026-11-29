@@ -91,16 +91,26 @@ internal static partial class AcceptanceCriterionEvidence
         string? executionDirectory, Func<Goal, (string? BranchHeadSha, string? MainHeadSha)> resolveHeads)
     {
         var currentHead = resolveHeads(goal).BranchHeadSha;
-        return RecordAndCreateHold(goal, acceptance.BranchHeadSha ?? currentHead, kernel, integrationBranch, executionDirectory,
-            acceptance.BranchHeadSha is null ? null : currentHead, acceptance.MainHeadSha, acceptance.AttemptId);
+        var testedCandidate = acceptance.BranchHeadSha;
+        return RecordAndCreateHold(goal, testedCandidate ?? currentHead, kernel, integrationBranch, executionDirectory,
+            testedCandidate is null ? null : currentHead, acceptance.MainHeadSha, acceptance.AttemptId,
+            passedAttemptId: testedCandidate is null ? null : acceptance.AttemptId);
     }
 
     public static ConductorAdvanceOutcome.Held? RecordAndCreateHold(
         Goal goal, string? candidateSha, AgentOrchestratorKernel? kernel, string integrationBranch,
         string? executionDirectory = null, string? currentHeadSha = null,
-        string? passedMainSha = null, string? attemptId = null)
+        string? passedMainSha = null, string? attemptId = null) =>
+        RecordAndCreateHold(goal, candidateSha, kernel, integrationBranch, executionDirectory, currentHeadSha,
+            passedMainSha, attemptId, passedAttemptId: null);
+
+    private static ConductorAdvanceOutcome.Held? RecordAndCreateHold(
+        Goal goal, string? candidateSha, AgentOrchestratorKernel? kernel, string integrationBranch,
+        string? executionDirectory, string? currentHeadSha, string? passedMainSha, string? attemptId,
+        string? passedAttemptId)
     {
-        var diagnostic = RecordAndDescribeOutstanding(goal, candidateSha, kernel, integrationBranch, executionDirectory, currentHeadSha);
+        var diagnostic = RecordAndDescribeOutstanding(goal, candidateSha, kernel, integrationBranch, executionDirectory,
+            currentHeadSha, passedAttemptId);
         if (kernel is not null && diagnostic is not null && candidateSha is not null &&
             StaleFullGateBindings(goal, candidateSha) is { Length: > 0 } stale)
         {
@@ -154,9 +164,18 @@ internal static partial class AcceptanceCriterionEvidence
             $"Acceptance completed but required criterion evidence remains outstanding: {string.Join(", ", missing)}.";
     }
 
-    public static string? RecordAndDescribeOutstanding(Goal goal, string? candidateSha, AgentOrchestratorKernel? kernel, string integrationBranch, string? executionDirectory = null, string? currentHeadSha = null)
+    public static string? RecordAndDescribeOutstanding(
+        Goal goal, string? candidateSha, AgentOrchestratorKernel? kernel, string integrationBranch,
+        string? executionDirectory = null, string? currentHeadSha = null) =>
+        RecordAndDescribeOutstanding(goal, candidateSha, kernel, integrationBranch, executionDirectory, currentHeadSha,
+            passedAttemptId: null);
+
+    private static string? RecordAndDescribeOutstanding(
+        Goal goal, string? candidateSha, AgentOrchestratorKernel? kernel, string integrationBranch,
+        string? executionDirectory, string? currentHeadSha, string? passedAttemptId)
     {
-        var diagnostic = RecordFullAcceptanceEvidence(goal, candidateSha, kernel, evidenceSource: null, integrationBranch, executionDirectory, currentHeadSha);
+        var diagnostic = RecordFullAcceptanceEvidence(goal, candidateSha, kernel, evidenceSource: null,
+            integrationBranch, executionDirectory, currentHeadSha, passedAttemptId: passedAttemptId);
         if (diagnostic is not null) return diagnostic;
         var outstanding = goal.GetLandingPrerequisiteObligations(candidateSha)
             .Where(IsBoundOrNonAcceptanceObligation)
@@ -263,7 +282,7 @@ internal static partial class AcceptanceCriterionEvidence
         AgentOrchestratorKernel? kernel,
         string? evidenceSource,
         string integrationBranch, string? executionDirectory, string? currentHeadSha = null,
-        bool recordLandingRefusal = false)
+        bool recordLandingRefusal = false, string? passedAttemptId = null)
     {
         kernel?.RecordCarriedAcceptanceFindingGateOutcome(goal.Id, candidateSha, passed: true,
             source: evidenceSource ?? "normal deterministic full acceptance");
@@ -273,6 +292,9 @@ internal static partial class AcceptanceCriterionEvidence
         {
             return "Acceptance passed but criterion evidence could not be recorded: the authoritative kernel or candidate SHA is unavailable. No obligation was resolved.";
         }
+
+        if (!string.IsNullOrWhiteSpace(passedAttemptId))
+            BindPassedFullGateObligations(goal.Id, candidateSha, kernel, passedAttemptId, outstanding);
 
         TryCarryPatchEquivalentBindings(goal, candidateSha, kernel, integrationBranch, executionDirectory, out var carryRefusal, currentHeadSha);
         outstanding = goal.GetLandingPrerequisiteObligations(candidateSha);
@@ -325,6 +347,22 @@ internal static partial class AcceptanceCriterionEvidence
         }
 
         return null;
+    }
+
+    private static void BindPassedFullGateObligations(
+        GoalId goalId, string candidateSha, AgentOrchestratorKernel kernel, string passedAttemptId,
+        IReadOnlyList<CriterionEvidenceObligation> outstandingLandingObligations)
+    {
+        var actor = $"acceptance:full-gate:attempt:{passedAttemptId}";
+        foreach (var obligation in outstandingLandingObligations.Where(item =>
+            item.Owner == CriterionEvidenceOwner.Acceptance &&
+            string.Equals(item.RequiredScope, CriterionEvidenceScopes.FullAcceptanceGate, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(item.ExpectedCandidateSha) &&
+            !string.Equals(item.ExpectedCandidateSha, candidateSha, StringComparison.OrdinalIgnoreCase)))
+        {
+            kernel.MapCriterionEvidenceOwner(goalId, obligation.CriterionIndex, obligation.CriterionVersion,
+                obligation.Owner, actor, obligation.RequiredScope, obligation.FindingStableId, candidateSha);
+        }
     }
 
     private static bool TryCarryPatchEquivalentBindings(
