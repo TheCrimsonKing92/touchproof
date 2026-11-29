@@ -322,7 +322,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         {
             try
             {
-                if (targets.Count != 1) return (null, WorkerBuildOutputPublication.SkippedProjectSetDiffers);
+                if (targets.Count != 1) return (null, WorkerBuildOutputPublication.SkippedTargetCountNotOne);
 
                 var target = Path.GetFullPath(targets[0], root);
                 var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -332,14 +332,14 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                     check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
                     check.Project is { Length: > 0 } project &&
                     string.Equals(Path.GetFullPath(project, root), target, pathComparison));
-                if (check is null) return (null, WorkerBuildOutputPublication.SkippedProjectSetDiffers);
+                if (check is null) return (null, WorkerBuildOutputPublication.SkippedNoMatchingAcceptanceCheck);
 
                 var phase = AcceptanceDotnetBuildPhase.WithoutAnalyzers(AcceptanceDotnetBuildPhase.Create(
                     root, [check], changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence"), _ => null));
                 if (phase.BuildArguments.ElementAtOrDefault(2) is not { Length: > 0 } acceptanceTarget ||
                     acceptanceTarget.StartsWith('-') || acceptanceTarget.StartsWith('@') ||
                     !string.Equals(Path.GetFullPath(acceptanceTarget, root), target, pathComparison))
-                    return (null, WorkerBuildOutputPublication.SkippedProjectSetDiffers);
+                    return (null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
 
                 // Acceptance may supply global properties the worker did not build with.
                 var configuration = $"-p:Configuration={request.Configuration}";

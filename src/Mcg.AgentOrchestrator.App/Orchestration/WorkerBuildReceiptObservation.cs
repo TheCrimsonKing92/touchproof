@@ -38,6 +38,8 @@ internal static class WorkerBuildOutputPublication
     internal const string SkippedCompilerFailed = "skipped-compiler-failed";
     internal const string SkippedCandidateChanged = "skipped-candidate-changed";
     internal const string SkippedIdentityIncomplete = "skipped-identity-incomplete";
-    internal const string SkippedProjectSetDiffers = "skipped-project-set-differs";
+    internal const string SkippedTargetCountNotOne = "skipped-target-count-not-one";
+    internal const string SkippedNoMatchingAcceptanceCheck = "skipped-no-matching-acceptance-check";
+    internal const string SkippedAcceptanceTargetDiffers = "skipped-acceptance-target-differs";
     internal const string PublishFailed = "publish-failed";
 }
