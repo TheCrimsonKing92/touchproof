@@ -25,13 +25,6 @@ internal static class TesterTestFileFindingRoute
             var findings = Select(goal, mergedFindings);
             if (findings.Count == 0) continue;
 
-            // Keep an independent, anchored Developer repair in its existing route.
-            if (trigger?.DeveloperOwnedFindings?.Any(finding =>
-                    !findings.Contains(finding) &&
-                    TesterFindingOwnerRoute.NormalizeLocationPath(finding.Location?.File) is { } path &&
-                    path != ReviewFindingConvergence.NoFileAnchor) == true)
-                continue;
-
             var outputArtifact = formatOutputArtifact(tester);
             var decision = Observe(goal, policy, tester, findings, outputArtifact,
                 receipt => formatCapMessage(goal, tester, tester, receipt,

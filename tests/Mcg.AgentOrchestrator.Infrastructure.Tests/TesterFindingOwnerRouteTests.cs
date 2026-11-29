@@ -133,6 +133,34 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Fact]
+    public void TestFindingRoutesTesterAlongsideDeveloperOwnedNonSourceFinding()
+    {
+        var scenario = new Scenario();
+        var scriptFinding = SourceFixture(WaiverFindingId) with
+        {
+            Location = new("scripts/CompilerCapExperiment.psm1", "Get-CapNormalizedPath"),
+            Category = FindingCategory.SpecCompliance
+        };
+        var testFinding = TestFixture(AmendmentFindingId) with { Category = FindingCategory.TestCoverage };
+        scenario.RecordTesterFindings(scriptFinding, testFinding);
+        var merged = scenario.Tester.LastVerification!.MergedReviewFindings!;
+        Assert.Contains(scriptFinding, merged);
+        Assert.Contains(testFinding, merged);
+        Assert.Empty(TesterFindingOwnerRoute.Select(merged));
+        Assert.All(ReviewFindingRouting.Project(merged), finding => Assert.Equal(AgentRole.Developer, finding.TargetRole));
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal(scenario.Tester.Id, retry.Task);
+        Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+        var noteLines = retry.Note.Split(Environment.NewLine);
+        Assert.Contains($"- stable_id: {testFinding.StableId}", noteLines);
+        Assert.DoesNotContain($"- stable_id: {scriptFinding.StableId}", noteLines);
+    }
+
+    [Fact]
     public void MixedSourceAndTestLocatedFindingsRouteDeveloperFirst()
     {
         var scenario = new Scenario();
