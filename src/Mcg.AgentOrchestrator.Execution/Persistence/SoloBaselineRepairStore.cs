@@ -40,6 +40,10 @@ internal sealed class SoloBaselineRepairStore
 {
     internal const string FileName = "solo-baseline-repair.db";
     internal const string ConflictingProofs = "Conflicting verifier proofs for the same revision pair and exact test.";
+    internal const string ExactIdentityPassed = "The original exact identity passed.";
+
+    internal static string CandidateDidNotConfirm(string candidate, string detail) =>
+        $"The candidate arm at {candidate} did not confirm the original exact failure: {detail}";
 
     private readonly string _path;
 
@@ -439,10 +443,14 @@ internal sealed class SoloBaselineRepairStore
             var path = Path.Combine(root, "focused-result.json");
             var identity = FocusedProofIdentity(legacy.Key, finding, candidate, main, true, legacy.AllowCandidatePass);
             if (recorded?.Proof is { } proof && proof.Path == path &&
-                MatchesRecordedAttributionScope(path, identity, proof.Sha256) is { } matches)
+                ReadRecordedAttributionResult(path, proof.Sha256) is { } result)
             {
-                if (matches) return legacy;
-                continue;
+                if (result.Identity != identity) continue;
+                // The old unresolved envelope lacks the evidence required to promote it to a verified pass.
+                if (!legacy.AllowCandidatePass && result.Receipt.Outcome == "unresolved" &&
+                    result.Receipt.Detail == CandidateDidNotConfirm(candidate, ExactIdentityPassed))
+                    return current;
+                return legacy;
             }
             if (recorded is null && (File.Exists(path) || File.Exists(path + ".tmp")))
             {
@@ -468,12 +476,12 @@ internal sealed class SoloBaselineRepairStore
         return current;
     }
 
-    private static bool? MatchesRecordedAttributionScope(string path, string identity, string digest)
+    private static SoloRepairVerifierResult? ReadRecordedAttributionResult(string path, string digest)
     {
         try
         {
             // The authenticated envelope binds the charge even if its execution artifacts are gone.
-            return ReadVerifierEnvelope(path, digest).Result.Identity == identity;
+            return ReadVerifierEnvelope(path, digest).Result;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
@@ -534,11 +542,9 @@ internal sealed class SoloBaselineRepairStore
     private bool IsVerifiedAttributionPass(string goal, SoloRepairFinding finding, string candidate, string main)
     {
         var (key, allowCandidatePass) = ResolveAttributionRequest(goal, finding, candidate, main);
-        return allowCandidatePass && IsVerifiedPass(key, finding, candidate, main, attribution: true);
+        return ReadVerifiedCheck(key, FocusedProofIdentity(key, finding, candidate, main,
+            runBaseline: true, allowCandidatePass: allowCandidatePass))?.Outcome == "passed";
     }
-
-    private bool IsVerifiedPass(string key, SoloRepairFinding finding, string checkout, string main, bool attribution) =>
-        ReadVerifiedCheck(key, FocusedProofIdentity(key, finding, checkout, main, attribution, attribution))?.Outcome == "passed";
 
     internal string ResultDirectory(string key) => Path.Combine(Path.GetDirectoryName(_path)!, "solo-repair-results", key);
 
