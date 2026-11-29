@@ -1,10 +1,18 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class AcceptanceExecutionRunner
 {
+    internal static AcceptanceRunExecutionOptions WithWorkspaceBudget(
+        OrchestratorWorkspace workspace, AcceptanceRunExecutionOptions options)
+    {
+        var policy = ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory));
+        return options with { TreeOutputStoreMaxBytes = TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes) };
+    }
+
     internal static AcceptanceVerificationResult RunAttempt(
         IGoalAcceptanceVerifier verifier,
         string worktreePath,
