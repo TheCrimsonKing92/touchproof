@@ -64,7 +64,7 @@ internal sealed class SoloBaselineRepairStore
             CREATE TABLE IF NOT EXISTS solo_repair_dependency (
                 goal TEXT NOT NULL, group_key TEXT NOT NULL, PRIMARY KEY (goal, group_key));
             CREATE TABLE IF NOT EXISTS solo_repair_check (
-                request_key TEXT PRIMARY KEY, result TEXT);
+                request_key TEXT PRIMARY KEY, result TEXT, claimed_at_utc_ticks INTEGER);
             CREATE TABLE IF NOT EXISTS solo_repair_check_execution (
                 request_key TEXT PRIMARY KEY, result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS solo_repair_conflicting_proof (
@@ -77,6 +77,12 @@ internal sealed class SoloBaselineRepairStore
         if (command.ExecuteScalar() is null)
         {
             command.CommandText = "ALTER TABLE solo_repair_finding ADD COLUMN retired_by_attempt TEXT";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = "SELECT 1 FROM pragma_table_info('solo_repair_check') WHERE name = 'claimed_at_utc_ticks'";
+        if (command.ExecuteScalar() is null)
+        {
+            command.CommandText = "ALTER TABLE solo_repair_check ADD COLUMN claimed_at_utc_ticks INTEGER";
             command.ExecuteNonQuery();
         }
         transaction.Commit();
@@ -349,13 +355,6 @@ internal sealed class SoloBaselineRepairStore
         transaction.Commit();
     }
 
-    internal bool TryClaimCheck(string key)
-    {
-        using var db = Open();
-        using var command = Command(db, "INSERT OR IGNORE INTO solo_repair_check VALUES ($key, NULL)", ("$key", key));
-        return command.ExecuteNonQuery() == 1;
-    }
-
     internal void RemoveSelfDependency(string group, string goal)
     {
         using var db = Open();
@@ -363,29 +362,6 @@ internal sealed class SoloBaselineRepairStore
             DELETE FROM solo_repair_dependency WHERE goal = $goal AND group_key = $group
                 AND EXISTS (SELECT 1 FROM solo_repair_group WHERE group_key = $group AND repair_goal = $goal)
             """, ("$goal", goal), ("$group", group));
-        command.ExecuteNonQuery();
-    }
-
-    internal void CompleteCheck(string key, SoloRepairCheckReceipt result)
-    {
-        using var db = Open();
-        using var transaction = db.BeginTransaction();
-        using var command = Command(db, """
-            UPDATE solo_repair_check SET result = $result WHERE request_key = $key AND result IS NULL
-            """, ("$key", key), ("$result", JsonSerializer.Serialize(result)));
-        command.Transaction = transaction;
-        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException($"Check claim already completed for {key}.");
-        using var clear = Command(db, "DELETE FROM solo_repair_check_execution WHERE request_key = $key", ("$key", key));
-        clear.Transaction = transaction;
-        clear.ExecuteNonQuery();
-        transaction.Commit();
-    }
-
-    internal void RecordCheckExecution(string key, SoloRepairCheckReceipt result)
-    {
-        using var db = Open();
-        using var command = Command(db, "INSERT INTO solo_repair_check_execution VALUES ($key, $result)",
-            ("$key", key), ("$result", JsonSerializer.Serialize(result)));
         command.ExecuteNonQuery();
     }
 
@@ -611,19 +587,10 @@ internal sealed class SoloBaselineRepairStore
 
     internal static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    internal void AcknowledgeEffect(string key, string detail)
-    {
-        using var db = Open();
-        using var command = Command(db, """
-            INSERT OR IGNORE INTO solo_repair_check VALUES ($key, $result)
-            """, ("$key", key), ("$result", JsonSerializer.Serialize(new SoloRepairCheckReceipt("passed", detail, []))));
-        command.ExecuteNonQuery();
-    }
-
-    private SqliteConnection Open() => SqliteStoreConnectionPolicy.Open(_path, readOnly: false,
+    internal SqliteConnection Open() => SqliteStoreConnectionPolicy.Open(_path, readOnly: false,
         SqliteStoreDurability.Strict, foreignKeys: false, operationTag: nameof(SoloBaselineRepairStore));
 
-    private static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object Value)[] parameters)
+    internal static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object Value)[] parameters)
     {
         var command = db.CreateCommand();
         command.CommandText = sql;
