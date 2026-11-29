@@ -55,7 +55,7 @@ internal sealed class SoloBaselineRepairStore
         using var command = Command(db, """
             CREATE TABLE IF NOT EXISTS solo_repair_finding (
                 goal TEXT NOT NULL, identity_key TEXT NOT NULL, rank INTEGER NOT NULL, finding TEXT NOT NULL,
-                retired_by_attempt TEXT,
+                retired_by_attempt TEXT, focused_retirement INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (goal, identity_key));
             CREATE INDEX IF NOT EXISTS solo_repair_finding_test ON solo_repair_finding (
                 json_extract(finding, '$.Project'), json_extract(finding, '$.Identity')) WHERE rank = 3;
@@ -83,6 +83,12 @@ internal sealed class SoloBaselineRepairStore
         if (command.ExecuteScalar() is null)
         {
             command.CommandText = "ALTER TABLE solo_repair_check ADD COLUMN claimed_at_utc_ticks INTEGER";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = "SELECT 1 FROM pragma_table_info('solo_repair_finding') WHERE name = 'focused_retirement'";
+        if (command.ExecuteScalar() is null)
+        {
+            command.CommandText = "ALTER TABLE solo_repair_finding ADD COLUMN focused_retirement INTEGER NOT NULL DEFAULT 0";
             command.ExecuteNonQuery();
         }
         transaction.Commit();
@@ -130,7 +136,9 @@ internal sealed class SoloBaselineRepairStore
                 prior.Baseline != finding.Baseline && finding.Baseline == finding.Main;
             using var command = Command(db, """
                 INSERT INTO solo_repair_finding (goal, identity_key, rank, finding) VALUES ($goal, $key, $rank, $finding)
-                ON CONFLICT (goal, identity_key) DO UPDATE SET rank = excluded.rank, finding = excluded.finding
+                ON CONFLICT (goal, identity_key) DO UPDATE SET rank = excluded.rank, finding = excluded.finding,
+                    retired_by_attempt = CASE WHEN focused_retirement = 1 THEN NULL ELSE retired_by_attempt END,
+                    focused_retirement = 0
                 WHERE excluded.rank > solo_repair_finding.rank OR $preferExactMain OR $replaceUnavailableProof OR $replacesUnverified
                 """, ("$goal", goal), ("$key", storageKey), ("$rank", rank),
                 ("$finding", JsonSerializer.Serialize(finding)), ("$preferExactMain", preferExactMain),
@@ -233,7 +241,7 @@ internal sealed class SoloBaselineRepairStore
     }
 
     internal bool Retire(string goal, SoloRepairFinding finding, string supersedingAttempt,
-        Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible = null)
+        Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible = null, bool focusedCheck = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(supersedingAttempt);
         using var db = Open();
@@ -241,16 +249,56 @@ internal sealed class SoloBaselineRepairStore
         var (key, stored) = ReadSelectionFinding(db, transaction, goal, finding);
         if (stored is null || !stored.HasSameSelection(finding) || stored.Candidate != finding.Candidate ||
             stored.Main != finding.Main || stored.Attempt != finding.Attempt ||
+            focusedCheck && (stored.Inherited || stored.Reason is null ||
+                stored.HasConflictingProofs && !finding.HasConflictingProofs) ||
             stillEligible?.Invoke(ReadFindings(db, transaction, goal)) == false) return false;
 
         using var command = Command(db, """
-            UPDATE solo_repair_finding SET retired_by_attempt = $attempt
+            UPDATE solo_repair_finding SET retired_by_attempt = $attempt, focused_retirement = $focused
             WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
-            """, ("$goal", goal), ("$key", key), ("$attempt", supersedingAttempt));
+            """, ("$goal", goal), ("$key", key), ("$attempt", supersedingAttempt), ("$focused", focusedCheck));
         command.Transaction = transaction;
         var changed = command.ExecuteNonQuery() != 0;
         transaction.Commit();
         return changed;
+    }
+
+    internal bool ReactivateFocusedRetirement(string goal, SoloRepairFindingRetirement retirement)
+    {
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var (key, stored) = ReadSelectionFinding(db, transaction, goal, retirement.Finding);
+        if (stored is null || !stored.HasSameSelection(retirement.Finding)) return false;
+
+        using var command = Command(db, """
+            UPDATE solo_repair_finding SET retired_by_attempt = NULL, focused_retirement = 0
+            WHERE goal = $goal AND identity_key = $key AND retired_by_attempt = $attempt AND focused_retirement = 1
+            """, ("$goal", goal), ("$key", key), ("$attempt", retirement.SupersedingAttempt));
+        command.Transaction = transaction;
+        var changed = command.ExecuteNonQuery() != 0;
+        transaction.Commit();
+        return changed;
+    }
+
+    internal (IReadOnlyList<SoloRepairFinding> Active, IReadOnlyList<SoloRepairFindingRetirement> FocusedRetired)
+        ReadRepairCandidates(string goal)
+    {
+        using var db = Open();
+        using var command = Command(db, """
+            SELECT finding, retired_by_attempt FROM solo_repair_finding
+            WHERE goal = $goal AND rank <> 2 AND (retired_by_attempt IS NULL OR focused_retirement = 1)
+            ORDER BY identity_key
+            """, ("$goal", goal));
+        using var rows = command.ExecuteReader();
+        var active = new List<SoloRepairFinding>();
+        var retired = new List<SoloRepairFindingRetirement>();
+        while (rows.Read())
+        {
+            var finding = JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!;
+            if (rows.IsDBNull(1)) active.Add(finding);
+            else retired.Add(new(finding, rows.GetString(1)));
+        }
+        return (active, retired);
     }
 
     internal IReadOnlyList<SoloRepairFindingRetirement> ReadRetiredFindings(string goal)

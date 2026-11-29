@@ -121,6 +121,107 @@ public sealed class SoloRepairFindingRetirementTests
         Assert.Empty(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FocusedPassRetiresWithReceiptAndSkipsTheNextMainMove(bool movedPair)
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = UntouchedScope;
+        var finding = movedPair ? scenario.OlderFinding('1') : scenario.Finding(scenario.Candidate, "current");
+        var key = scenario.Store.ResolveAttributionRequest(scenario.Goal.Id.Value, finding, scenario.Candidate, scenario.Main).Key;
+        scenario.Retain(finding);
+
+        scenario.Advance();
+        Assert.Equal(key, Assert.Single(scenario.Launches).Key);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+
+        var reopened = new SoloBaselineRepairStore(scenario.StorePath);
+        var retired = Assert.Single(reopened.ReadRetiredFindings(scenario.Goal.Id.Value));
+        Assert.Equal(finding.Key, retired.Finding.Key);
+        Assert.Equal(key, retired.SupersedingAttempt);
+        Assert.Empty(reopened.ReadFindings(scenario.Goal.Id.Value));
+
+        scenario.MoveMain();
+        Assert.False(scenario.AdmissionDeclined());
+        scenario.Advance();
+        Assert.Equal(key, Assert.Single(scenario.Launches).Key);
+        Assert.Equal(key, Assert.Single(reopened.ReadRetiredFindings(scenario.Goal.Id.Value)).SupersedingAttempt);
+    }
+
+    [Fact]
+    public void TouchedTestStaysActiveAndRechecksAfterMainMoves()
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = UntouchedScope with { ChangedPaths = [TestPath] };
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        scenario.Retain(finding);
+        scenario.Advance();
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+
+        Assert.Equal(finding.Key, Assert.Single(scenario.Store.ReadFindings(scenario.Goal.Id.Value)).Key);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+
+        scenario.MoveMain();
+        Assert.True(scenario.AdmissionDeclined());
+        scenario.Advance();
+        var check = Assert.Single(scenario.Launches.Skip(1));
+        Assert.Equal(finding.Key, check.Finding.Key);
+        Assert.Equal(scenario.Main, check.BaselineSha);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+    }
+
+    [Fact]
+    public void MappedSourceChangeReactivatesFocusedRetirementBeforeAdmission()
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = UntouchedScope;
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        scenario.Retain(finding);
+        scenario.Advance();
+        var originalCheck = Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+        Assert.Equal(originalCheck.Key, Assert.Single(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value)).SupersedingAttempt);
+
+        scenario.MoveMain();
+        scenario.Scope = UntouchedScope with { Selection = ReverseDependencyTestSelection.Resolved(["SoloTests"]) };
+        Assert.True(scenario.AdmissionDeclined());
+        scenario.Advance();
+
+        Assert.Equal(finding.Key, Assert.Single(scenario.Launches.Skip(1)).Finding.Key);
+        Assert.Equal(finding.Key, Assert.Single(scenario.Store.ReadFindings(scenario.Goal.Id.Value)).Key);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+        Assert.Equal("passed", scenario.Store.ReadVerifiedCheck(originalCheck.Key, originalCheck.ProofIdentity)?.Outcome);
+    }
+
+    [Fact]
+    public void NewAttributedProofSupersedesFocusedRetirementForTheSameRow()
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = UntouchedScope;
+        var inherited = scenario.Finding(scenario.Candidate, "inherited");
+        var introduced = inherited with { Identity = "Sample.Tests.SoloTests.Long", Attempt = "introduced" };
+        scenario.Retain(inherited, introduced);
+        scenario.Advance();
+        Assert.Equal(2, scenario.Launches.Count);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+        Assert.Equal(2, scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value).Count);
+
+        var goalId = scenario.Goal.Id.Value;
+        scenario.Store.Retain(goalId, [inherited with { Inherited = true, Reason = null }, introduced with { Reason = null }]);
+        var linked = Assert.Single(scenario.Store.ReadFindings(goalId));
+        Assert.True(linked.Inherited);
+        Assert.Equal(inherited.Key, linked.Key);
+        Assert.Equal(1, SoloRepairReplayTests.Count(scenario.StorePath, "solo_repair_dependency"));
+        Assert.Equal(introduced.Key, Assert.Single(scenario.Store.ReadFindings(goalId, introduced: true)).Key);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(goalId));
+    }
+
     [Fact]
     public void LegacyStoreKeepsFirstWitnessAcrossReopenAndRetain()
     {
@@ -156,7 +257,14 @@ public sealed class SoloRepairFindingRetirementTests
         Assert.Equal("first", Assert.Single(reopened.ReadRetiredFindings(goal)).SupersedingAttempt);
     }
 
-    private sealed class Scenario : IDisposable
+    private const string TestPath = "tests/Sample.Tests/SoloTests.cs";
+    private static SoloRepairRecheckScope UntouchedScope => new(true, ["src/Sample.cs"],
+        ReverseDependencyTestSelection.Resolved([]), new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["Sample.Tests.SoloTests"] = [TestPath]
+        });
+
+    internal sealed class Scenario : IDisposable
     {
         private static readonly JsonSerializerOptions JournalJson = new(JsonSerializerDefaults.Web)
         {
@@ -165,6 +273,8 @@ public sealed class SoloRepairFindingRetirementTests
         private readonly SoloAttributedFailureRouteFixture _fixture = new();
         private readonly OrchestratorWorkspace _workspace;
         private readonly string _journalPath;
+        private readonly SoloBaselineRepairCoordinator _coordinator;
+        private Func<GateReadyCandidateRevisionPair?>? _readPair;
         private int _journalSeconds;
 
         public Scenario()
@@ -173,6 +283,22 @@ public sealed class SoloRepairFindingRetirementTests
             Store = new SoloBaselineRepairStore(StorePath);
             _journalPath = GoalOperationJournal.PathFor(_workspace.ExecutionDirectory, Goal.Id);
             Directory.CreateDirectory(Path.GetDirectoryName(_journalPath)!);
+            var attempts = new SoloRepairCheckAttemptCoordinator(_workspace,
+                new DotnetBuildStorageRoot(Path.Combine(_workspace.OrchestratorDirectory, "build")), (path, _) =>
+                {
+                    var attempt = Assert.IsType<SoloRepairCheckAttempt>(JsonSerializer.Deserialize<SoloRepairCheckAttempt>(File.ReadAllText(path)));
+                    Launches.Add(attempt.Request);
+                    return new SpawnProcessIdentity(1, DateTimeOffset.UnixEpoch, "test-child");
+                }, _ => SpawnTrackedProcessStatus.LiveMatch);
+            _coordinator = new(_workspace, _fixture.Kernel, _fixture.CreateVerifier(_fixture.Repo),
+                _ => _readPair is null ? Pair : _readPair(), _ => null, () => throw new InvalidOperationException("Unexpected routing."),
+                _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+                (_, _) => throw new InvalidOperationException("Unexpected inline execution."), checkAttempts: attempts,
+                readRecheckScope: (_, _, _) =>
+                {
+                    ScopeReads++;
+                    return Scope;
+                });
         }
 
         public Goal Goal => _fixture.Goal;
@@ -183,6 +309,39 @@ public sealed class SoloRepairFindingRetirementTests
         public string StorePath => Path.Combine(_workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         public SoloBaselineRepairStore Store { get; }
         public List<SoloRepairCheckRequest> Launches { get; } = [];
+        public SoloRepairRecheckScope Scope { get; set; } = SoloRepairRecheckScope.Unknown;
+        public int ScopeReads { get; private set; }
+
+        public bool AdmissionDeclined() => _coordinator.TryDeclineAdmission(Goal, Candidate, Main, out _);
+
+        public void MoveMain()
+        {
+            _fixture.Git("checkout", "main");
+            _fixture.Git("commit", "--allow-empty", "-m", "Advance main");
+            var main = _fixture.Git("rev-parse", "HEAD");
+            _fixture.Git("checkout", "candidate");
+            _fixture.Git("rebase", "main");
+            _fixture.Context = new(_fixture.Git("rev-parse", "HEAD"), main, _fixture.Git("rev-parse", "HEAD^{tree}"), main);
+        }
+
+        public void CompletePassingChecks()
+        {
+            foreach (var request in Launches)
+            {
+                if (Store.ReadCheck(request.Key) is not null) continue;
+                var root = Directory.CreateDirectory(Store.ResultDirectory(request.Key)).FullName;
+                var trxPath = Path.Combine(root, "candidate.trx");
+                SoloAttributedFailureRouteFixture.WriteTrx(trxPath, passed: true, request.Finding.Identity);
+                var artifact = new SoloAcceptanceArtifact(trxPath, SoloBaselineRepairStore.Digest(File.ReadAllBytes(trxPath)));
+                var receipt = new SoloRepairCheckReceipt("passed", "Focused candidate passed.", [artifact], [artifact])
+                    { LaneEnvironmentVerified = true };
+                var path = Path.Combine(root, "focused-result.json");
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new SoloRepairVerifierResult(request.ProofIdentity, receipt, ProjectBound: true));
+                File.WriteAllBytes(path, bytes);
+                Assert.True(Store.TryClaimCheck(request.Key));
+                Store.CompleteCheck(request.Key, receipt with { Proof = new(path, SoloBaselineRepairStore.Digest(bytes)) });
+            }
+        }
 
         public SoloRepairFinding OlderFinding(char shaDigit) => Finding(new string(shaDigit, 40), $"original-{shaDigit}");
 
@@ -254,18 +413,8 @@ public sealed class SoloRepairFindingRetirementTests
 
         public ConductorAdvanceResult? Advance(Func<GateReadyCandidateRevisionPair?>? readPair = null)
         {
-            var attempts = new SoloRepairCheckAttemptCoordinator(_workspace,
-                new DotnetBuildStorageRoot(Path.Combine(_workspace.OrchestratorDirectory, "build")), (path, _) =>
-                {
-                    var attempt = Assert.IsType<SoloRepairCheckAttempt>(JsonSerializer.Deserialize<SoloRepairCheckAttempt>(File.ReadAllText(path)));
-                    Launches.Add(attempt.Request);
-                    return new SpawnProcessIdentity(1, DateTimeOffset.UnixEpoch, "test-child");
-                }, _ => SpawnTrackedProcessStatus.LiveMatch);
-            var coordinator = new SoloBaselineRepairCoordinator(_workspace, _fixture.Kernel, _fixture.CreateVerifier(_fixture.Repo),
-                _ => readPair is null ? Pair : readPair(), _ => null, () => throw new InvalidOperationException("Unexpected routing."),
-                _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
-                (_, _) => throw new InvalidOperationException("Unexpected inline execution."), checkAttempts: attempts);
-            return coordinator.TryAdvance(Goal, Goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+            _readPair = readPair;
+            return _coordinator.TryAdvance(Goal, Goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
         }
 
         private void Append(GoalOperationJournalEntry entry) =>
