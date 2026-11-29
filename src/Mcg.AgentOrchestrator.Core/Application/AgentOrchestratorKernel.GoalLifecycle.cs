@@ -989,13 +989,13 @@ public sealed partial class AgentOrchestratorKernel
             throw new ArgumentException("Acceptance retry reason cannot be empty.", nameof(operatorReason));
         }
 
-        var isVerifiedApparatusHold =
-            goal.Status == GoalStatus.Verified &&
-            goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true };
-        if (goal.Status != GoalStatus.AcceptanceFailed && !isVerifiedApparatusHold)
+        var hasRetryableGoalState = goal.Status == GoalStatus.AcceptanceFailed || SoloAcceptanceCorrectionHold.IsHeld(goal) ||
+            (goal.Status == GoalStatus.Verified && goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true });
+        if (!hasRetryableGoalState)
         {
             throw new InvalidOperationException(
-                $"Goal '{goal.Id.Value[..8]}' is {goal.Status}, not AcceptanceFailed or a typed Verified apparatus hold; " +
+                $"Goal '{goal.Id.Value[..8]}' is {goal.Status}, not AcceptanceFailed, " +
+                "a typed Verified apparatus hold, or a Verified solo acceptance correction hold. " +
                 "acceptance-retry is only valid after a failed acceptance gate.");
         }
 
