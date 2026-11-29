@@ -252,13 +252,15 @@ public sealed class PostGateReadyProjectionHoldTests : AcceptanceCohortWorkflowT
 
         internal void AssertHeld(string detail)
         {
+            var expectedDetail = $"{detail}; receipt {Receipt.ReceiptId} invalidated (BindingChanged); " +
+                "owner: conductor; next: fresh gate on the current projection at the next admission";
             var result = Replay();
             Assert.Equal(Receipt.ReceiptId, result.Receipt?.ReceiptId);
             Assert.Empty(result.Ejections);
-            Assert.Equal(detail, result.Detail);
+            Assert.Equal(expectedDetail, result.Detail);
             Assert.Equal(Goals.Length, result.MemberResults.Count);
             Assert.All(Goals, goal =>
-                Assert.Equal(detail, Assert.IsType<ConductorAdvanceOutcome.Held>(result.MemberResults[goal.Id.Value].Outcome).Reason));
+                Assert.Equal(expectedDetail, Assert.IsType<ConductorAdvanceOutcome.Held>(result.MemberResults[goal.Id.Value].Outcome).Reason));
             AssertInputsUnchanged();
         }
     }
