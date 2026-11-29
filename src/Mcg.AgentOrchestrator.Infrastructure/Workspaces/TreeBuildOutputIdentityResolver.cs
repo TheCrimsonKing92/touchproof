@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using static Mcg.AgentOrchestrator.Infrastructure.TreeBuildOutputNotAttemptedReason;
@@ -7,26 +8,28 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record TreeBuildOutputIdentityResolution
 {
-    private TreeBuildOutputIdentityResolution(TreeBuildOutputIdentity? identity, string? failureReason) =>
-        (Identity, FailureReason) = (identity, failureReason);
+    private TreeBuildOutputIdentityResolution(TreeBuildOutputIdentity? identity, string? failureReason,
+        string? failureDetail) => (Identity, FailureReason, FailureDetail) = (identity, failureReason, failureDetail);
 
     internal TreeBuildOutputIdentity? Identity { get; }
     internal string? FailureReason { get; }
+    internal string? FailureDetail { get; }
 
-    internal static TreeBuildOutputIdentityResolution Resolved(TreeBuildOutputIdentity identity) => new(identity, null);
-    internal static TreeBuildOutputIdentityResolution Refused(string reason) => new(null, reason);
+    internal static TreeBuildOutputIdentityResolution Resolved(TreeBuildOutputIdentity identity) => new(identity, null, null);
+    internal static TreeBuildOutputIdentityResolution Refused(string reason, string? detail = null) => new(null, reason, detail);
 }
 
 internal sealed record TreeBuildOutputProbeResult
 {
-    private TreeBuildOutputProbeResult(string? output, string? failureReason) =>
-        (Output, FailureReason) = (output, failureReason);
+    private TreeBuildOutputProbeResult(string? output, string? failureReason, string? failureDetail) =>
+        (Output, FailureReason, FailureDetail) = (output, failureReason, failureDetail);
 
     internal string? Output { get; }
     internal string? FailureReason { get; }
+    internal string? FailureDetail { get; }
 
-    internal static TreeBuildOutputProbeResult Completed(string output) => new(output, null);
-    internal static TreeBuildOutputProbeResult Failed(string reason) => new(null, reason);
+    internal static TreeBuildOutputProbeResult Completed(string output) => new(output, null, null);
+    internal static TreeBuildOutputProbeResult Failed(string reason, string? detail = null) => new(null, reason, detail);
 }
 
 internal static class TreeBuildOutputIdentityResolver
@@ -78,7 +81,8 @@ internal static class TreeBuildOutputIdentityResolver
                 // MSBuild's -getProperty accepts projects only. Use the solution's declared project inventory.
                 var listing = await RunProbeAsync(["sln", target, "list"]).ConfigureAwait(false);
                 if (listing.Output is not { } output)
-                    return TreeBuildOutputIdentityResolution.Refused(listing.FailureReason!);
+                    return TreeBuildOutputIdentityResolution.Refused(listing.FailureReason!,
+                        WithProbeLabel("sln-list", listing.FailureDetail));
                 var lines = output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
                 if (lines.Length < 2 || !lines[1].All(character => character == '-'))
                     return TreeBuildOutputIdentityResolution.Refused(IdentitySolutionListing);
@@ -94,7 +98,8 @@ internal static class TreeBuildOutputIdentityResolver
                 var evaluated = await RunProbeAsync(["msbuild", project, .. properties,
                     "-getProperty:Configuration,NETCoreSdkVersion", "-nologo"]).ConfigureAwait(false);
                 if (evaluated.Output is not { } output)
-                    return TreeBuildOutputIdentityResolution.Refused(evaluated.FailureReason!);
+                    return TreeBuildOutputIdentityResolution.Refused(evaluated.FailureReason!,
+                        WithProbeLabel($"msbuild {Path.GetRelativePath(worktree, project)}", evaluated.FailureDetail));
                 using var json = JsonDocument.Parse(output);
                 var configuration = ReadProperty(json.RootElement, "Configuration");
                 var sdk = ReadProperty(json.RootElement, "NETCoreSdkVersion");
@@ -140,9 +145,20 @@ internal static class TreeBuildOutputIdentityResolver
     {
         { TimedOut: true } => TreeBuildOutputProbeResult.Failed(IdentityProbeTimeout),
         { CaptureLimited: true } => TreeBuildOutputProbeResult.Failed(IdentityProbeCaptureLimited),
-        { ExitCode: not 0 } => TreeBuildOutputProbeResult.Failed(IdentityProbeNonzeroExit),
+        { ExitCode: not 0 } => TreeBuildOutputProbeResult.Failed(IdentityProbeNonzeroExit,
+            $"exit={result.ExitCode.ToString(CultureInfo.InvariantCulture)}; stderr={BoundProbeStderr(result.StandardError)}"),
         _ => TreeBuildOutputProbeResult.Completed(result.StandardOutput),
     };
+
+    private static string? WithProbeLabel(string probe, string? detail) =>
+        string.IsNullOrEmpty(detail) ? null : $"probe={probe}; {detail}";
+
+    private static string BoundProbeStderr(string? stderr)
+    {
+        const int limit = 300;
+        stderr ??= string.Empty;
+        return stderr[..Math.Min(stderr.Length, limit)].Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+    }
 
     internal static bool MatchesCompilerProperties(string evaluated, TreeBuildOutputIdentity identity)
     {

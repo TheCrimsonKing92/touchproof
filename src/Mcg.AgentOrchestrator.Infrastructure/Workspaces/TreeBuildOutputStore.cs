@@ -545,7 +545,7 @@ internal sealed class TreeBuildOutputReuse(
                 return Refuse(TreeBuildOutputNotAttemptedReason.NoStore);
             var resolution = await resolveIdentityWithReason(phase, environment).ConfigureAwait(false);
             if (resolution.FailureReason is { } failureReason)
-                return Refuse(failureReason);
+                return Refuse(failureReason, resolution.FailureDetail);
             if (resolution.Identity is not { IsComplete: true } identity)
                 return Refuse(TreeBuildOutputNotAttemptedReason.IdentityIncomplete);
 
@@ -576,10 +576,12 @@ internal sealed class TreeBuildOutputReuse(
             return null;
         }
 
-        Attempt? Refuse(string reason)
+        Attempt? Refuse(string reason, string? failureDetail = null)
         {
-            phase.TreeOutputRestore = new(TreeBuildOutputRefusal.NotAttempted,
-                Detail: TreeBuildOutputNotAttemptedReason.Detail(reason));
+            var detail = TreeBuildOutputNotAttemptedReason.Detail(reason);
+            if (reason == TreeBuildOutputNotAttemptedReason.IdentityProbeNonzeroExit && !string.IsNullOrEmpty(failureDetail))
+                detail += $"; {failureDetail}";
+            phase.TreeOutputRestore = new(TreeBuildOutputRefusal.NotAttempted, Detail: detail);
             return null;
         }
     }
