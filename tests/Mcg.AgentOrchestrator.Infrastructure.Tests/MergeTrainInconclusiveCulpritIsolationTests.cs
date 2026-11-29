@@ -1,0 +1,275 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateTemplate template)
+    : AcceptanceCohortWorkflowTests, IClassFixture<CohortCandidateTemplate>
+{
+    private const string FailingTest = "UnownedTests.Fails";
+    private const string OtherTest = "UnownedTests.Other";
+    private const string Inconclusive = "outcome=Failed attempts=1 fallback=ordinary reason=inconclusive";
+    private static readonly ConductorAutonomyPolicy Policy = ConductorAutonomyPolicy.Permissive;
+
+    [Fact]
+    public void Find_EqualSetsWithDifferentOrderAndDuplicates_ReturnsSharedMember()
+    {
+        using var fixture = new ReceiptFixture();
+        var current = fixture.Receipt("current", [0, 1, 2], OtherTest, FailingTest);
+        var prior = fixture.Receipt("prior", [0, 3, 4], FailingTest, OtherTest, FailingTest);
+        var another = fixture.Receipt("another", [0, 2, 4], FailingTest);
+        var supporting = fixture.Receipt("supporting", [0, 4, 3], OtherTest, FailingTest);
+
+        var evidence = Assert.IsType<MergeTrainInconclusiveCulpritIsolation.Evidence>(
+            Find(current, [prior, prior, another, supporting]));
+        Assert.Equal(fixture.Members[0], evidence.Member);
+        var expectedIds = new[] { prior.Identity.Value, supporting.Identity.Value }.Order(StringComparer.Ordinal);
+        Assert.Equal(expectedIds.Prepend(current.Identity.Value), evidence.FailedTrainIds);
+        Assert.Equal([FailingTest, OtherTest], evidence.FailingIdentities);
+    }
+
+    [Fact]
+    public void Find_OverlappingButUnequalSets_ReturnsNothing()
+    {
+        using var fixture = new ReceiptFixture();
+        var current = fixture.Receipt("current", [0, 1, 2], FailingTest);
+        var prior = fixture.Receipt("prior", [0, 3, 4], FailingTest, OtherTest);
+
+        Assert.Null(Find(current, [prior]));
+    }
+
+    [Fact]
+    public void Find_TwoQualifyingMembers_ReturnsNothing()
+    {
+        using var fixture = new ReceiptFixture();
+        var current = fixture.Receipt("current", [0, 1, 2], FailingTest);
+        var prior = fixture.Receipt("prior", [0, 1, 3], FailingTest);
+
+        Assert.Null(Find(current, [prior]));
+    }
+
+    [Fact]
+    public void Find_SingleTrainRepeatedInHistory_ReturnsNothing()
+    {
+        using var fixture = new ReceiptFixture();
+        var current = fixture.Receipt("current", [0, 1, 2], FailingTest);
+
+        Assert.Null(Find(current, []));
+        Assert.Null(Find(current, [current, current]));
+    }
+
+    [Fact]
+    public void Find_OnlyCountsRecordedInconclusiveFailuresOnTheSameRevision()
+    {
+        using var fixture = new ReceiptFixture();
+        var current = fixture.Receipt("current", [0, 1, 2], FailingTest);
+        var prior = fixture.Receipt("prior", [0, 3, 4], FailingTest);
+        var passing = prior with { Outcome = MergeTrainGateOutcome.Passed };
+        var empty = fixture.Receipt("empty", [0, 3, 4]);
+        fixture.Members[0] = fixture.Members[0] with { CandidateRevision = new string('f', 40) };
+        var differentRevision = fixture.Receipt("new-revision", [0, 3, 4], FailingTest);
+
+        Assert.Null(Find(current, [prior], _ => false));
+        Assert.Null(Find(current, [passing, empty, differentRevision]));
+        Assert.Null(Find(empty, [current with { GateTestResultPaths = empty.GateTestResultPaths }]));
+    }
+
+    [Fact]
+    public void RunMergeTrain_SecondInconclusiveFailure_ExcludesOnlySharedRevision()
+    {
+        WithTwoInconclusiveFailures(includePassingTrain: true, scenario =>
+        {
+            var shared = scenario.Shared;
+            var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
+            Assert.Equal(MemberKey(shared), Assert.Single(keys));
+            var record = Assert.Single(IsolationEvents(scenario.Workspace));
+            Assert.Equal("train-attribution", record.EventKind);
+            Assert.Equal(shared.GoalId.Value, record.GoalId);
+            Assert.Equal($"TRAIN_INCONCLUSIVE_ISOLATED train={scenario.Second.Identity.Value} member={shared.GoalId.Value} " +
+                $"candidate_revision={shared.CandidateRevision} failed_trains={scenario.Second.Identity.Value},{scenario.First.Identity.Value} " +
+                $"failing_tests={FailingTest} passing_train={scenario.Passing!.Identity.Value}", record.Detail);
+
+            Assert.Empty(scenario.Driver.ReconcileAttributedTrainFailures(Policy));
+            Assert.Equal(GoalStatus.Verified, scenario.Goals[0].Status);
+            var candidates = scenario.Projections.Take(4).Select(Candidate).ToArray();
+            var withoutKeys = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(candidates));
+            Assert.Contains(withoutKeys.Members, member => member.GoalId == shared.GoalId);
+            var skipped = new List<(GoalId, ConductorMergeTrainSkipReason)>();
+            var selection = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
+                candidates, trainImplicatedMemberKeys: keys, onSkipped: (goal, reason) => skipped.Add((goal, reason))));
+            Assert.Equal((shared.GoalId, ConductorMergeTrainSkipReason.TrainImplicatedMember), Assert.Single(skipped));
+            Assert.Equal(scenario.Goals.Skip(1).Take(3).Select(goal => goal.Id), selection.Members.Select(member => member.GoalId));
+
+            var pair = ConductorAcceptanceCohortSelector.Select(candidates.Take(2).ToArray(), trainImplicatedMemberKeys: keys);
+            Assert.Null(pair.Selection);
+            Assert.Contains(pair.Exclusions, exclusion => exclusion.FirstGoalId == shared.GoalId &&
+                exclusion.Reason == ConductorAcceptanceCohortPairExclusionReason.TrainImplicatedMember);
+
+            var replayed = RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 3, 4]);
+            Assert.Equal(scenario.Second.ReceiptId, replayed.ReceiptId);
+            Assert.Single(IsolationEvents(scenario.Workspace));
+            Assert.Equal(3, scenario.Verifier.RunCount);
+        });
+    }
+
+    [Fact]
+    public void CompleteSoloFailure_PreservesExclusionUntilCandidateRevisionChanges()
+    {
+        WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
+        {
+            var shared = scenario.Shared;
+            var goal = scenario.Goals[0];
+            Assert.DoesNotContain("passing_train=", Assert.Single(IsolationEvents(scenario.Workspace)).Detail);
+            var solo = new ConductorParallelAcceptanceCandidate(goal, 0, shared.LandingPaths, shared.ResourceKeys,
+                shared.LandingPaths, [], shared.BranchRevision, shared.MainRevision);
+            var failure = new AcceptanceVerificationSummary(false, [], FailureDetail: "Solo acceptance failed",
+                FailedChecks: ["solo"], BranchHeadSha: shared.BranchRevision, MainHeadSha: shared.MainRevision,
+                AttemptId: "fixture-solo-attempt", RequiresSoloFailureReceipt: true);
+
+            var result = scenario.Driver.CompleteParallelLandingAcceptance(solo, Policy, failure, out var leaseHeld);
+            Assert.False(leaseHeld);
+            Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+            var recorded = Assert.IsType<AcceptanceFailureSummary>(goal.LatestAcceptanceFailure);
+            Assert.Equal(shared.BranchRevision, recorded.BranchHeadSha);
+            Assert.Equal(shared.MainRevision, recorded.MainHeadSha);
+            Assert.Equal("solo", Assert.Single(recorded.FailedChecks));
+            Assert.Equal(failure.AttemptId, recorded.AttemptId);
+            Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
+
+            var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
+            Assert.Equal(MemberKey(shared), Assert.Single(keys));
+            var partners = scenario.Projections.Skip(1).Take(2).Select(Candidate).ToArray();
+            var unchanged = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
+                [Candidate(shared), .. partners], trainImplicatedMemberKeys: keys));
+            Assert.Equal(partners.Select(partner => partner.GoalId), unchanged.Members.Select(member => member.GoalId));
+
+            var revision = CreateWorktreeCandidate(scenario.Workspace.ExecutionDirectory, goal.Id, shared.LandingPaths[0],
+                "public class RevisedCandidateTests { }");
+            var changed = new GateReadyCandidateProjection(shared.GoalId, shared.LifecycleState, shared.VerificationState,
+                shared.ChangeRiskTier, shared.AutoPromotionDisposition, shared.LandingPaths, shared.ResourceKeys,
+                shared.MergeEvidence with { BranchRevision = revision });
+            Assert.NotEqual(shared.CandidateRevision, changed.CandidateRevision);
+            var eligible = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
+                [Candidate(changed), .. partners], trainImplicatedMemberKeys: keys));
+            Assert.Same(changed, eligible.Members[0]);
+        });
+    }
+
+    private void WithTwoInconclusiveFailures(bool includePassingTrain, Action<Scenario> verify)
+    {
+        string[] projects = ["Core", "Infrastructure", "Dashboard", "Execution", "Domain"];
+        var copy = template.Copy("inconclusive-isolation", projects.Length, (repo, ids) =>
+        {
+            AddAcceptanceManifest(repo);
+            for (var index = 0; index < ids.Length; index++)
+                CreateWorktreeCandidate(repo, ids[index], $"tests/Mcg.AgentOrchestrator.{projects[index]}.Tests/Candidate{index}.cs",
+                    $"public class Candidate{index}Tests {{ }}");
+        });
+        try
+        {
+            var kernel = new AgentOrchestratorKernel();
+            var goals = copy.GoalIds.Select((_, index) =>
+            {
+                var goal = copy.CreateCompletedGoal(kernel, index, $"Train member {index}");
+                kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
+                    ["The full acceptance gate passes"], VerificationClass.TestVerifiable, [], [])
+                    { AcceptanceGateOwnedAcceptanceCriteria = ["The full acceptance gate passes"] });
+                return goal;
+            }).ToArray();
+            var redTrx = MergeTrainFocusedRecheckTests.WriteTrx(copy.Repo, "red.trx", [(FailingTest, "Failed")]);
+            var red = new AcceptanceVerificationResult(false, false, 1, "train failed",
+                Checks: [new AcceptanceCheckResult("train", false, 1, "train failed")], TestResultPaths: [redTrx]);
+            var green = new AcceptanceVerificationResult(true, false, 0, null,
+                Checks: [new AcceptanceCheckResult("train", true, 0, null)],
+                TestResultPaths: [WritePassingTrx(copy.Repo, "passed.trx")]);
+            var soloTrx = MergeTrainFocusedRecheckTests.WriteTrx(copy.Repo, "member-pass.trx", [(FailingTest, "Passed")]);
+            var verifier = new SequenceAcceptanceVerifier(includePassingTrain ? [red, green, red] : [red, red]);
+            var workspace = OrchestratorWorkspace.ForDirectory(copy.Repo);
+            var cleanup = CreateIsolatedCleanupContext(copy.Repo);
+            var driver = new ConductorDriver(kernel, workspace, verifier, AgentCatalog.Default().Agents,
+                WorkerProfileCatalog.Default(), cleanupHooks: cleanup.Hooks)
+            {
+                MergeTrainBisectionRunner = (_, _, _, _) => null,
+                MergeTrainMemberRunner = (_, main, _, _) => new("member-pass", main,
+                    new(ConductorCohortFocusedPassKind.Executed, [], [], 1, true, [soloTrx], new string('b', 40)))
+            };
+            var projections = goals.Select(goal => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
+                driver.ProjectGateReadyCandidate(goal, Policy)).Projection).ToArray();
+            var first = RunInconclusive(driver, goals, projections, [0, 1, 2]);
+            Assert.Empty(driver.ReadTrainImplicatedMemberKeys());
+            Assert.Empty(IsolationEvents(workspace));
+
+            MergeTrainReceipt? passing = null;
+            if (includePassingTrain)
+            {
+                var run = driver.RunMergeTrain(new([projections[1], projections[3]]), goals, Policy, gateOnly: true);
+                passing = Assert.IsType<MergeTrainReceipt>(run.Receipt);
+                Assert.Equal(MergeTrainGateOutcome.Passed, passing.Outcome);
+            }
+
+            var second = RunInconclusive(driver, goals, projections, [0, 3, 4]);
+            Assert.NotEqual(first.Identity.Value, second.Identity.Value);
+            verify(new(workspace, driver, verifier, goals, projections, first, second, passing));
+            AssertNoMergeTrainWorkspaces(copy.Repo);
+        }
+        finally { DeleteDirectory(copy.Repo); }
+    }
+
+    private static MergeTrainReceipt RunInconclusive(ConductorDriver driver, Goal[] goals,
+        GateReadyCandidateProjection[] projections, int[] indices)
+    {
+        var result = driver.RunMergeTrain(new(indices.Select(index => projections[index]).ToArray()), goals, Policy, gateOnly: true);
+        Assert.Equal(Inconclusive, result.Detail);
+        Assert.Empty(result.Ejections);
+        var receipt = Assert.IsType<MergeTrainReceipt>(result.RecordedReceipt);
+        Assert.Equal(MergeTrainGateOutcome.Failed, receipt.Outcome);
+        return receipt;
+    }
+
+    private static IEnumerable<ConductEventRecord> IsolationEvents(OrchestratorWorkspace workspace) =>
+        File.ReadLines(workspace.ConductEventsLogPath)
+            .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, new JsonSerializerOptions(JsonSerializerDefaults.Web))!)
+            .Where(record => record.Detail.StartsWith("TRAIN_INCONCLUSIVE_ISOLATED ", StringComparison.Ordinal));
+
+    private static string MemberKey(GateReadyCandidateProjection projection) =>
+        ConductorAcceptanceCohortAttributedMembers.Key(projection.GoalId, projection.CandidateRevision);
+
+    private static ConductorSpeculativeAcceptanceCandidate Candidate(GateReadyCandidateProjection projection) =>
+        new(projection.GoalId, new GateReadyCandidateProjectionResult.Ready(projection));
+
+    private static MergeTrainInconclusiveCulpritIsolation.Evidence? Find(MergeTrainReceipt current,
+        MergeTrainReceipt[] history, Func<MergeTrainReceipt, bool>? wasInconclusive = null) =>
+        MergeTrainInconclusiveCulpritIsolation.Find(current,
+            goalId => history.Where(receipt => receipt.Identity.Members.Any(member => member.GoalId == goalId)).ToArray(),
+            wasInconclusive ?? (_ => true));
+
+    private sealed record Scenario(OrchestratorWorkspace Workspace, ConductorDriver Driver,
+        SequenceAcceptanceVerifier Verifier, Goal[] Goals, GateReadyCandidateProjection[] Projections,
+        MergeTrainReceipt First, MergeTrainReceipt Second, MergeTrainReceipt? Passing)
+    {
+        internal GateReadyCandidateProjection Shared => Projections[0];
+    }
+
+    private sealed class ReceiptFixture : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("train-isolation-");
+        internal MergeTrainMemberBinding[] Members { get; } = MergeTrainPrefixBisectionTests.Members(5)
+            .Select((member, index) =>
+            {
+                var revision = new string((char)('1' + index), 40);
+                return (member with { BranchRevision = revision, CandidateRevision = revision }).WithRebasedHead(revision);
+            }).ToArray();
+
+        internal MergeTrainReceipt Receipt(string name, int[] indices, params string[] failing)
+        {
+            var identity = MergeTrainIdentity.Create(indices.Select(index => Members[index]).ToArray(),
+                new string('a', 40), new string('b', 40), "manifest");
+            var trx = MergeTrainFocusedRecheckTests.WriteTrx(_directory.FullName, name + ".trx",
+                failing.Select(test => (test, "Failed")).ToArray());
+            return new(name, identity, MergeTrainGateOutcome.Failed, DateTimeOffset.UnixEpoch, 0, ["train"], 1, [trx]);
+        }
+
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
+}
