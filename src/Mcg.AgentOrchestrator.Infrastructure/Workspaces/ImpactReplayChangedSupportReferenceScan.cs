@@ -166,8 +166,10 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
             if (exceedsThreshold)
                 reasons.Add($"support closure class count {closureCount} exceeds threshold {threshold}");
             var unresolved = unknownProjectReach || reachesAssemblyHook;
-            summaries.Add(new(file.Path, CountClasses(file.Direct), closureCount, !truncated && !unresolved, truncated,
-                unresolved, projects, reasons.Count > 0, reasons));
+            var complete = !truncated && !unresolved;
+            var thresholdIsInformational = complete && exceedsThreshold;
+            summaries.Add(new(file.Path, CountClasses(file.Direct), closureCount, complete, truncated,
+                unresolved, projects, reasons.Count > 0 && !thresholdIsInformational, reasons));
 
             projectMatches.UnionWith(union);
             // Replay retains earlier OtherFiles and its first abandon reason in input order.

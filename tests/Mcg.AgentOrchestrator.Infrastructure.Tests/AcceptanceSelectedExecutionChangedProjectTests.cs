@@ -85,9 +85,9 @@ public sealed class AcceptanceSelectedExecutionChangedProjectTests
     }
 
     [Theory]
-    [InlineData(100, false)]
-    [InlineData(1, true)]
-    public void LiveSession_ChangedLeafAndLinkedSupport_PreservesBothTestClasses(int threshold, bool fullRun)
+    [InlineData(100)]
+    [InlineData(1)]
+    public void LiveSession_ChangedLeafAndLinkedSupport_PreservesBothTestClasses(int threshold)
     {
         using var switches = AcceptanceShardPolicySwitches.Use(new(FullShards: false, ChangeScoped: true));
         using var repository = Repository();
@@ -120,14 +120,7 @@ public sealed class AcceptanceSelectedExecutionChangedProjectTests
         Assert.True(session.Applied);
         var dispatched = Assert.Single(plan.Checks, check => check.Project is not null &&
             ProjectMatches(check.Project, OwnerConsoleTestsProject));
-        Assert.Equal(fullRun, plan.PolicyShardPlan.RequiresFullSupportRun(OwnerConsoleTestsProject));
-        if (fullRun)
-        {
-            Assert.Equal(Checks.Single(check => check.Project == OwnerConsoleTestsProject).Arguments, dispatched.Arguments);
-            Assert.Equal(support, Assert.Single(session.ReadSupportFallbacks()).Path);
-            return;
-        }
-
+        Assert.False(plan.PolicyShardPlan.RequiresFullSupportRun(OwnerConsoleTestsProject));
         Assert.True(IsFocusedProjectDotnetCheck(dispatched));
         var filterIndex = dispatched.Arguments.ToList().IndexOf("--filter");
         Assert.InRange(filterIndex, 0, dispatched.Arguments.Count - 2);
