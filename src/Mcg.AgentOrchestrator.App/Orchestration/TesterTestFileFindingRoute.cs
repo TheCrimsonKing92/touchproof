@@ -1,5 +1,7 @@
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -59,12 +61,41 @@ internal static class TesterTestFileFindingRoute
 
         var submitted = ReviewFindings.GetOpenBlockingFindings(round.Findings, goal.EffectiveAcceptanceCriteriaCorrections)
             .Select(finding => (finding.StableId, finding.Location)).ToHashSet();
-        var reportedFailingTests = WorkerResultBlockers.TryFindFailingTests(verification, out _);
+        var failingMethods = new HashSet<string>(StringComparer.Ordinal);
+        if (WorkerResultBlockers.TryFindFailingTests(verification, out var failedTests))
+            failingMethods.UnionWith(ReadQualifiedMethods(failedTests));
+        if (PreTesterEvidenceIndexLines.Latest(goal, tester.Id, sha) is { Outcome: "red" or "actionable-red" } preTester)
+            failingMethods.UnionWith(preTester.FailingTests.Select(AcceptanceTrxTestIdentityResolver.NormalizeSelector));
+
         return testFindings.Where(finding =>
             submitted.Contains((finding.StableId, finding.Location)) &&
             !changedPaths.Contains(TesterFindingOwnerRoute.NormalizeLocationPath(finding.Location?.File)!) &&
-            !OutsideDiffFindingRerun.OwnsReportedFailure(goal, tester, sha, finding, reportedFailingTests)).ToArray();
+            !UsesExistingFailureRoute(goal, tester, finding, failingMethods)).ToArray();
     }
+
+    private static bool UsesExistingFailureRoute(
+        Goal goal, TaskSpec tester, ReviewFinding finding, IReadOnlySet<string> failingMethods)
+    {
+        if (finding.EvidenceOutcome?.DecisionReason == OutsideDiffFindingRerun.DecisionReason) return true;
+        if (finding.EvidenceRequest is not null ||
+            ReviewFindingRouting.Project([finding]).Single().TargetRole != AgentRole.Developer) return false;
+
+        // An identified failing method keeps its existing fallback, even when the exact case lacks usable rerun proof.
+        return finding.EvidenceOutcome?.ResultReason == FindingEvidenceOutcomeReason.CandidateRed ||
+            ReadQualifiedMethods(finding.Description + "\n" + finding.Location.Region).Any(failingMethods.Contains) ||
+            tester.VerificationHistory.SelectMany(record => record.MergedReviewFindings ?? [])
+                .Any(prior => prior.StableId == finding.StableId && prior.State == ReviewFindingState.Resolved &&
+                    prior.EvidenceOutcome?.DecisionReason == OutsideDiffFindingRerun.DecisionReason) ||
+            goal.Timeline.Any(evt => evt.TaskId == tester.Id && evt.Kind == ProgressKind.FindingEvidenceRunRecorded &&
+                evt.Message.StartsWith($"{OutsideDiffFindingRerun.DecisionReason}; phase=resolved;", StringComparison.Ordinal) &&
+                evt.Message.Contains($"; stable_id={Uri.EscapeDataString(finding.StableId)};", StringComparison.Ordinal));
+    }
+
+    private static IEnumerable<string> ReadQualifiedMethods(string text) =>
+        Regex.Matches(text, @"\b[A-Za-z_]\w*(?:[.+][A-Za-z_]\w*)+(?:\([^\r\n)]*\)|\[[^\r\n\]]*\])?")
+            .Select(match => AcceptanceTrxTestIdentityResolver.NormalizeSelector(match.Value))
+            .Where(method => !new[] { ".cs", ".csproj", ".trx", ".dll" }
+                .Any(extension => method.EndsWith(extension, StringComparison.OrdinalIgnoreCase)));
 
     internal static IReadOnlyList<ReviewFinding> Select(Goal goal, IReadOnlyList<ReviewFinding> mergedFindings)
     {

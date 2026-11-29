@@ -168,6 +168,34 @@ public sealed class TesterFindingOwnerRouteTests
         Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
     }
 
+    [Theory]
+    [InlineData("Worker.Execute", "Fixture.OtherTests.Case", true)]
+    [InlineData("Fixture.WorkerTests.Case", "Fixture.WorkerTests.CaseSibling", true)]
+    [InlineData("Fixture.WorkerTests.Case(value: 1)", "Fixture.WorkerTests.Case(value: 1)", false)]
+    [InlineData("Fixture.WorkerTests.Case(value: 1)", "Fixture.WorkerTests.Case(value: 2)", false)]
+    public void ReportedTestFailureOnlyClaimsFindingsNamingTheSameMethod(
+        string findingSymbol, string failingTest, bool retryTester)
+    {
+        var scenario = new Scenario();
+        var finding = TestFixture(WaiverFindingId) with
+        {
+            Category = FindingCategory.Correctness,
+            Description = $"Investigate {findingSymbol}."
+        };
+        scenario.RecordTesterFindings($"fail - {failingTest}", "none", finding);
+        Assert.Equal(finding, Assert.Single(scenario.Tester.LastVerification!.MergedReviewFindings!));
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
+        Assert.Null(scenario.Escalation);
+        var retry = Assert.Single(scenario.Retries);
+        Assert.Equal((retryTester ? scenario.Tester : scenario.Developer).Id, retry.Task);
+        if (retryTester)
+        {
+            Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+            Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
+        }
+    }
+
     [Fact]
     public void TestFindingRoutesTesterAlongsideDeveloperOwnedNonSourceFinding()
     {

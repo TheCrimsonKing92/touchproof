@@ -39,9 +39,11 @@ internal static class OutsideDiffFindingRerun
         var reruns = new List<Rerun>();
         foreach (var finding in findings.OrderBy(item => item.StableId, StringComparer.Ordinal))
         {
-            if (finding.State != ReviewFindingState.Open) continue;
-            var names = GetRerunIdentities(finding);
-            if (names.Length == 0 || HasAutoResolution(goal, finding.StableId)) continue;
+            if (finding.EvidenceRequest is not null || finding.State != ReviewFindingState.Open ||
+                ReviewFindingRouting.Project([finding]).Single().TargetRole != AgentRole.Developer ||
+                HasAutoResolution(goal, finding.StableId)) continue;
+            var names = NamedIdentities(finding);
+            if (names.Length == 0) continue;
             var identities = names.Select(name => reds.FirstOrDefault(red => red.Identity == name)).ToArray();
             if (identities.Any(item => item is null) || identities.Any(item =>
                 ClassifyIdentity(changed, Resolve, item!.Project, item.Identity) != DiffRelationship.Outside)) continue;
@@ -312,25 +314,6 @@ internal static class OutsideDiffFindingRerun
         var dot = method.LastIndexOf('.');
         return dot < 0 ? "" : method[..dot];
     }
-
-    internal static bool OwnsReportedFailure(Goal goal, TaskSpec tester, string sha, ReviewFinding finding,
-        bool reportedFailingTests)
-    {
-        if (finding.EvidenceOutcome?.DecisionReason == DecisionReason) return true;
-        var identities = GetRerunIdentities(finding);
-        if (identities.Length == 0) return false;
-
-        // Keep the Developer fallback when the Tester reports named failures but rerun proof is missing.
-        return reportedFailingTests || finding.EvidenceOutcome?.ResultReason == FindingEvidenceOutcomeReason.CandidateRed ||
-            HasAutoResolution(goal, finding.StableId) ||
-            (PreTesterEvidenceIndexLines.Latest(goal, tester.Id, sha) is { Outcome: "red" or "actionable-red" } entry &&
-                identities.Intersect(entry.FailingTests, StringComparer.Ordinal).Any());
-    }
-
-    private static string[] GetRerunIdentities(ReviewFinding finding) =>
-        finding.EvidenceRequest is null && ReviewFindingRouting.Project([finding]).Single().TargetRole == AgentRole.Developer
-            ? NamedIdentities(finding)
-            : [];
 
     // Extract full identities, including data-case suffixes. Unknown named tests invalidate the finding.
     private static string[] NamedIdentities(ReviewFinding finding) => Regex.Matches(
