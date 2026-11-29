@@ -116,43 +116,17 @@ internal sealed class ConductEventLogWriter
     }
 
     public bool AppendRequired(string eventKind, string? goalId, string detail, DateTimeOffset? timestamp = null,
-        string? eventId = null)
-    {
-        lock (_lock)
-        {
-            try
-            {
-                _beforeRequiredEventDrain?.Invoke();
-                return WithRequiredEventGate(() =>
-                {
-                    var directory = Path.GetDirectoryName(_path) ?? ".";
-                    Directory.CreateDirectory(directory);
-                    var pendingDirectory = Path.Combine(directory, PendingEventsDirectoryName);
-                    Directory.CreateDirectory(pendingDirectory);
-                    var pendingPath = Path.Combine(
-                        pendingDirectory,
-                        $"{Path.GetFileName(_path)}.pending-{(eventId is null ? Guid.NewGuid().ToString("N") :
-                            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(eventId))))}.jsonl");
-                    if (!File.Exists(pendingPath) && (eventId is null || !RequiredEventAlreadyRecorded(eventId)))
-                        File.WriteAllText(pendingPath, Serialize(eventKind, goalId, detail, timestamp, eventId));
-                    DrainRequiredEventsUnderGate();
-                    return !File.Exists(pendingPath);
-                });
-            }
-            catch (IOException)
-            {
-                return false;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return false;
-            }
-        }
-    }
+        string? eventId = null) =>
+        AppendRequired(eventId, () => Serialize(eventKind, goalId, detail, timestamp, eventId));
 
     internal bool AppendRequired(ConductEvidenceLifecycleEvent record)
     {
         ArgumentNullException.ThrowIfNull(record);
+        return AppendRequired(record.EventId, () => JsonSerializer.Serialize(record, JsonOptions) + Environment.NewLine);
+    }
+
+    private bool AppendRequired(string? eventId, Func<string> serialize)
+    {
         lock (_lock)
         {
             try
@@ -164,13 +138,21 @@ internal sealed class ConductEventLogWriter
                     Directory.CreateDirectory(directory);
                     var pendingDirectory = Path.Combine(directory, PendingEventsDirectoryName);
                     Directory.CreateDirectory(pendingDirectory);
-                    var eventHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(record.EventId)));
+                    var pendingId = eventId is null ? Guid.NewGuid().ToString("N") :
+                        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(eventId)));
+                    var logName = Path.GetFileName(_path);
                     var pendingPath = Path.Combine(
                         pendingDirectory,
-                        $"{Path.GetFileName(_path)}.pending-{eventHash}.jsonl");
-                    if (!File.Exists(pendingPath) && !RequiredEventAlreadyRecorded(record.EventId))
+                        $"{logName}.pending-{pendingId}.jsonl");
+                    var alreadyStaged = File.Exists(pendingPath) &&
+                        TryReadPendingEvent(pendingPath, out _, out var stagedEventId) && stagedEventId == eventId;
+                    if (!alreadyStaged && (eventId is null || !RequiredEventAlreadyRecorded(eventId)))
                     {
-                        File.WriteAllText(pendingPath, JsonSerializer.Serialize(record, JsonOptions) + Environment.NewLine);
+                        // A stopped writer can leave this scratch file behind. The gate gives
+                        // the next writer exclusive access and the drain only reads .jsonl files.
+                        var stagingPath = Path.Combine(pendingDirectory, $"{logName}.pending-stage.tmp");
+                        File.WriteAllText(stagingPath, serialize());
+                        File.Move(stagingPath, pendingPath, overwrite: true);
                     }
 
                     DrainRequiredEventsUnderGate();
@@ -212,8 +194,13 @@ internal sealed class ConductEventLogWriter
         var pattern = $"{Path.GetFileName(_path)}.pending-*.jsonl";
         foreach (var pendingPath in Directory.GetFiles(pendingDirectory, pattern).Order(StringComparer.Ordinal))
         {
-            var payload = File.ReadAllText(pendingPath);
-            var eventId = TryReadEventId(payload);
+            if (!TryReadPendingEvent(pendingPath, out var line, out var eventId))
+            {
+                System.Diagnostics.Trace.TraceWarning($"Discarding incomplete pending conduct event '{pendingPath}'.");
+                File.Delete(pendingPath);
+                continue;
+            }
+
             if (eventId is not null && RequiredEventAlreadyRecorded(eventId))
             {
                 File.Delete(pendingPath);
@@ -221,6 +208,7 @@ internal sealed class ConductEventLogWriter
             }
 
             RotateIfNeeded();
+            var payload = line + Environment.NewLine;
             File.AppendAllText(_path, payload);
             _changes.AppendConductLine(payload);
             File.Delete(pendingPath);
@@ -289,7 +277,7 @@ internal sealed class ConductEventLogWriter
         {
             foreach (var line in File.ReadLines(path))
             {
-                if (string.Equals(TryReadEventId(line), eventId, StringComparison.Ordinal))
+                if (TryReadConductEvent(line, out var recordedId) && recordedId == eventId)
                 {
                     return true;
                 }
@@ -299,18 +287,38 @@ internal sealed class ConductEventLogWriter
         return false;
     }
 
-    private static string? TryReadEventId(string json)
+    private static bool TryReadPendingEvent(string path, out string line, out string? eventId)
     {
+        line = File.ReadAllText(path).TrimEnd('\r', '\n');
+        eventId = null;
+        return line.AsSpan().IndexOfAny('\r', '\n') < 0 && TryReadConductEvent(line, out eventId);
+    }
+
+    private static bool TryReadConductEvent(string json, out string? eventId)
+    {
+        eventId = null;
         try
         {
             using var document = JsonDocument.Parse(json);
-            return document.RootElement.TryGetProperty("event_id", out var value)
-                ? value.GetString()
-                : null;
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("eventKind", out var kind) || kind.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            if (root.TryGetProperty("event_id", out var value) && value.ValueKind != JsonValueKind.Null)
+            {
+                if (value.ValueKind != JsonValueKind.String)
+                    return false;
+
+                eventId = value.GetString();
+            }
+            return true;
         }
         catch (JsonException)
         {
-            return null;
+            return false;
         }
     }
 

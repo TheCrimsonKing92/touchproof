@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -113,19 +115,32 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         });
     }
 
-    [Fact]
-    public void RunMergeTrain_EventStagingFails_ReplayRecordsImplicationAndOneEvent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunMergeTrain_EventStagingFails_ReplayRecordsImplicationAndOneEvent(bool tornPendingFile)
     {
         WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
         {
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
             Assert.Empty(IsolationEvents(scenario.Workspace));
-            File.Delete(PendingEventsPath(scenario.Workspace));
+            var pendingDirectory = PendingEventsPath(scenario.Workspace);
+            File.Delete(pendingDirectory);
+            var eventId = $"train-inconclusive-isolated:{MemberKey(scenario.Shared)}";
+            if (tornPendingFile)
+            {
+                Directory.CreateDirectory(pendingDirectory);
+                var eventHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(eventId)));
+                var pendingPath = Path.Combine(pendingDirectory,
+                    $"{Path.GetFileName(scenario.Workspace.ConductEventsLogPath)}.pending-{eventHash}.jsonl");
+                File.WriteAllText(pendingPath, "{\"eventKind\":\"train-attrib");
+            }
 
             var replayed = RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 3, 4]);
             Assert.Equal(scenario.Second.ReceiptId, replayed.ReceiptId);
             Assert.Equal(MemberKey(scenario.Shared), Assert.Single(scenario.Driver.ReadTrainImplicatedMemberKeys()));
             var record = Assert.Single(IsolationEvents(scenario.Workspace));
+            Assert.Equal(eventId, record.EventId);
             Assert.Contains($"failed_trains={scenario.Second.Identity.Value},{scenario.First.Identity.Value} ", record.Detail);
             Assert.Contains($"failing_tests={FailingTest}", record.Detail);
 
