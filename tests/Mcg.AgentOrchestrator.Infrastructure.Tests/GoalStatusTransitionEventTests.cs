@@ -36,13 +36,121 @@ public sealed class GoalStatusTransitionEventTests
         using var fixture = new Fixture();
         var start = fixture.ReadEvents().Length;
 
-        fixture.Kernel.RecordTaskDispatch(fixture.Goal.Id, fixture.Task.Id,
-            new TaskDispatchRecord("worker", "codex exec", fixture.Root, DateTimeOffset.UtcNow));
+        fixture.RecordDispatch();
 
         var events = fixture.ReadEvents().Skip(start).ToArray();
         Assert.Contains(events, entry => entry.GetProperty("eventType").GetString() == "TaskDispatched");
         Assert.Empty(Transitions(events));
         Assert.Equal(GoalStatus.Active, fixture.Goal.Status);
+    }
+
+    [Theory]
+    [InlineData(false, GoalStatus.Active)]
+    [InlineData(true, GoalStatus.WaitingForHuman)]
+    public void DispatchDerivesStatusAndRecordsItsSite(bool blockingWait, GoalStatus expected)
+    {
+        using var fixture = new Fixture();
+        if (blockingWait)
+            fixture.Kernel.RequestHumanInput(fixture.Goal.Id, null, "Which target should be used?");
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Verifying, WorkTaskStatus.Assigned);
+        var start = fixture.ReadEvents().Length;
+
+        fixture.RecordDispatch();
+
+        Assert.Equal(expected, fixture.Goal.Status);
+        AssertTransition(Assert.Single(Transitions(fixture.ReadEvents().Skip(start))), fixture.Goal.Id,
+            "Verifying", expected.ToString(), "Recording.RecordTaskDispatch");
+    }
+
+    [Theory]
+    [InlineData(false, GoalStatus.Active)]
+    [InlineData(true, GoalStatus.WaitingForHuman)]
+    public void ProcessStartDerivesStatusAndRecordsItsSite(bool blockingWait, GoalStatus expected)
+    {
+        using var fixture = new Fixture();
+        fixture.RecordDispatch();
+        if (blockingWait)
+            fixture.Kernel.RequestHumanInput(fixture.Goal.Id, null, "Which target should be used?");
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Verifying, WorkTaskStatus.Running);
+        var start = fixture.ReadEvents().Length;
+
+        fixture.RecordProcessStart();
+
+        Assert.Equal(expected, fixture.Goal.Status);
+        AssertTransition(Assert.Single(Transitions(fixture.ReadEvents().Skip(start))), fixture.Goal.Id,
+            "Verifying", expected.ToString(), "Recording.RecordTaskProcessStarted");
+    }
+
+    [Fact]
+    public void ProcessStartKeepsCompletedStatusAndRecordsTheProcess()
+    {
+        using var fixture = new Fixture();
+        fixture.RecordDispatch();
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Completed, WorkTaskStatus.Running);
+        var start = fixture.ReadEvents().Length;
+
+        var process = fixture.RecordProcessStart();
+
+        Assert.Equal(process, fixture.Task.LastProcess);
+        Assert.Equal(GoalStatus.Completed, fixture.Goal.Status);
+        Assert.Empty(Transitions(fixture.ReadEvents().Skip(start)));
+    }
+
+    [Fact]
+    public void DispatchAndProcessStartPreserveParkedLifecycle()
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Verifying, WorkTaskStatus.Assigned);
+        fixture.Kernel.ParkGoal(fixture.Goal.Id, "Operator hold.");
+        var start = fixture.ReadEvents().Length;
+
+        fixture.RecordDispatch();
+        Assert.Equal(GoalStatus.Verifying, fixture.Goal.LifecycleStatus);
+
+        fixture.RecordProcessStart();
+        Assert.Equal(GoalStatus.Verifying, fixture.Goal.LifecycleStatus);
+        Assert.Equal(GoalStatus.Parked, fixture.Goal.Status);
+        Assert.Empty(Transitions(fixture.ReadEvents().Skip(start)));
+    }
+
+    [Theory]
+    [InlineData(WorkTaskStatus.Assigned, GoalStatus.Active, "InternalState.RefreshGoalStatus.ResumeActive")]
+    [InlineData(WorkTaskStatus.Cancelled, GoalStatus.Verified, "InternalState.RefreshGoalStatus.AllGatesPassed")]
+    public void RefreshWithoutBlockingWaitRecordsTheDerivedStatusSite(
+        WorkTaskStatus taskStatus, GoalStatus expected, string site)
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.WaitingForHuman, WorkTaskStatus.Assigned);
+        var start = fixture.ReadEvents().Length;
+
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Active, taskStatus);
+
+        Assert.Equal(expected, fixture.Goal.Status);
+        AssertTransition(Assert.Single(Transitions(fixture.ReadEvents().Skip(start))), fixture.Goal.Id,
+            "WaitingForHuman", expected.ToString(), site);
+    }
+
+    [Fact]
+    public void RefreshWithBlockingWaitRecordsTheWaitSiteEvenWhenGatesPass()
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.RequestHumanInput(fixture.Goal.Id, null, "Which target should be used?");
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Verified, WorkTaskStatus.Cancelled);
+        var start = fixture.ReadEvents().Length;
+
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Active, WorkTaskStatus.Cancelled);
+
+        Assert.Equal(GoalStatus.WaitingForHuman, fixture.Goal.Status);
+        AssertTransition(Assert.Single(Transitions(fixture.ReadEvents().Skip(start))), fixture.Goal.Id,
+            "Verified", "WaitingForHuman", "InternalState.RefreshGoalStatus.BlockingHumanWait");
     }
 
     [Fact]
@@ -215,6 +323,18 @@ public sealed class GoalStatusTransitionEventTests
                 using var document = JsonDocument.Parse(line);
                 return document.RootElement.Clone();
             }).ToArray();
+
+        internal void RecordDispatch() => Kernel.RecordTaskDispatch(Goal.Id, Task.Id,
+            new TaskDispatchRecord("worker", "codex exec", Root, DateTimeOffset.UtcNow));
+
+        internal TaskProcessRecord RecordProcessStart()
+        {
+            var dispatch = Task.LastDispatch!;
+            var process = new TaskProcessRecord(1234, dispatch.Command, dispatch.WorkingDirectory,
+                "out.log", "err.log", "exit.txt", dispatch.DispatchedAt, null, null);
+            Kernel.RecordTaskProcessStarted(Goal.Id, Task.Id, process);
+            return process;
+        }
 
         public void Dispose() => Directory.Delete(Root, recursive: true);
     }

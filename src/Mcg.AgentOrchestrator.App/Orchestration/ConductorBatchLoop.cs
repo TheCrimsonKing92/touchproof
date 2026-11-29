@@ -420,8 +420,7 @@ internal sealed partial class ConductorBatchLoop
             _selectedExecutionBackstop ??= SelectedExecutionBackstopCoordinator.Create(_workspace, driver, _utcNow, line => EmitProgress(line));
             if (keepAliveWhenIdle && onlyGoalId is null)
                 _mainFullVerification = MainFullVerificationCoordinator.Create(_workspace, driver, _utcNow, line => EmitProgress(line));
-            if (_mainFullVerification is { } scheduledVerification)
-                driver.ParallelAcceptanceAttemptCoordinator.GetMainFullVerificationRunId = () => scheduledVerification.ActiveRunId;
+            ConfigureAcceptanceOccupantSources(driver, () => policy.AcceptanceWidth);
             driver.GateMissDetector ??= _selectedExecutionBackstop is { } backstop ? new(backstop, line => EmitProgress(line)) : null;
             driver.SuccessfulLandingSink = receipt =>
             {
