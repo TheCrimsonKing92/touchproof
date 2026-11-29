@@ -114,6 +114,33 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     }
 
     [Fact]
+    public void RunMergeTrain_EventStagingFails_ReplayRecordsImplicationAndOneEvent()
+    {
+        WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
+        {
+            Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
+            Assert.Empty(IsolationEvents(scenario.Workspace));
+            File.Delete(PendingEventsPath(scenario.Workspace));
+
+            var replayed = RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 3, 4]);
+            Assert.Equal(scenario.Second.ReceiptId, replayed.ReceiptId);
+            Assert.Equal(MemberKey(scenario.Shared), Assert.Single(scenario.Driver.ReadTrainImplicatedMemberKeys()));
+            var record = Assert.Single(IsolationEvents(scenario.Workspace));
+            Assert.Contains($"failed_trains={scenario.Second.Identity.Value},{scenario.First.Identity.Value} ", record.Detail);
+            Assert.Contains($"failing_tests={FailingTest}", record.Detail);
+
+            RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 3, 4]);
+            Assert.Single(IsolationEvents(scenario.Workspace));
+            Assert.Equal(2, scenario.Verifier.RunCount);
+        }, beforeSecondFailure: workspace =>
+        {
+            var pendingPath = PendingEventsPath(workspace);
+            Directory.Delete(pendingPath);
+            File.WriteAllText(pendingPath, "Block creation of the pending events directory");
+        });
+    }
+
+    [Fact]
     public void CompleteSoloFailure_PreservesExclusionUntilCandidateRevisionChanges()
     {
         WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
@@ -156,7 +183,8 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         });
     }
 
-    private void WithTwoInconclusiveFailures(bool includePassingTrain, Action<Scenario> verify)
+    private void WithTwoInconclusiveFailures(bool includePassingTrain, Action<Scenario> verify,
+        Action<OrchestratorWorkspace>? beforeSecondFailure = null)
     {
         string[] projects = ["Core", "Infrastructure", "Dashboard", "Execution", "Domain"];
         var copy = template.Copy("inconclusive-isolation", projects.Length, (repo, ids) =>
@@ -208,6 +236,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
                 Assert.Equal(MergeTrainGateOutcome.Passed, passing.Outcome);
             }
 
+            beforeSecondFailure?.Invoke(workspace);
             var second = RunInconclusive(driver, goals, projections, [0, 3, 4]);
             Assert.NotEqual(first.Identity.Value, second.Identity.Value);
             verify(new(workspace, driver, verifier, goals, projections, first, second, passing));
@@ -231,6 +260,9 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         File.ReadLines(workspace.ConductEventsLogPath)
             .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, new JsonSerializerOptions(JsonSerializerDefaults.Web))!)
             .Where(record => record.Detail.StartsWith("TRAIN_INCONCLUSIVE_ISOLATED ", StringComparison.Ordinal));
+
+    private static string PendingEventsPath(OrchestratorWorkspace workspace) =>
+        Path.Combine(Path.GetDirectoryName(workspace.ConductEventsLogPath)!, ConductEventLogWriter.PendingEventsDirectoryName);
 
     private static string MemberKey(GateReadyCandidateProjection projection) =>
         ConductorAcceptanceCohortAttributedMembers.Key(projection.GoalId, projection.CandidateRevision);

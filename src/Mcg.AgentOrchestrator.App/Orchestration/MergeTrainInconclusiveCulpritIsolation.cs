@@ -37,14 +37,14 @@ internal static class MergeTrainInconclusiveCulpritIsolation
             return; // The ordinary fallback still applies when receipt evidence cannot be read.
         }
 
-        store.RecordTrainImplicatedCandidate(evidence.Member.GoalId, evidence.Member.CandidateRevision,
-            receipt.Identity.Value, receipt.Identity.ObservedMainRevision);
-        try
+        // Confirm the audit event before setting the key that prevents replay. Its stable ID
+        // lets a replay finish the implication if the process stops between these writes.
+        if (writer.AppendRequired("train-attribution", evidence.Member.GoalId.Value,
+                FormatEvent(evidence, receipt.Identity.Value, passingTrainId), eventId: $"train-inconclusive-isolated:{key}"))
         {
-            _ = writer.AppendRequired("train-attribution", evidence.Member.GoalId.Value,
-                FormatEvent(evidence, receipt.Identity.Value, passingTrainId), eventId: $"train-inconclusive-isolated:{key}");
+            store.RecordTrainImplicatedCandidate(evidence.Member.GoalId, evidence.Member.CandidateRevision,
+                receipt.Identity.Value, receipt.Identity.ObservedMainRevision);
         }
-        catch (Exception) { /* The implication is already durable. */ }
     }
 
     internal static Evidence? Find(
