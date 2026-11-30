@@ -288,16 +288,19 @@ internal static partial class LandingExecutor
 }
 
 // Maps a train landing to member results and completes its post-landing effects.
-// Evidence attribution, ejection and the decision to re-gate remain with the conductor.
+// The conductor decides whether to re-gate the remaining members after a landing evidence hold.
 internal static class MergeTrainLandingCompletion
 {
     internal static Dictionary<string, ConductorAdvanceResult> Hold(
-        IReadOnlyList<Goal> goals, ConductorAutonomyPolicy policy, string detail) =>
-        goals.ToDictionary(
+        IReadOnlyList<Goal> goals, ConductorAutonomyPolicy policy, string detail, PolicyDecisionRecord decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        return goals.ToDictionary(
             goal => goal.Id.Value,
             goal => new ConductorAdvanceResult(goal.Id.Value, goal.Id.Value[..8], policy.Name,
-                new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, detail)),
+                new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, detail) { Decision = decision }),
             StringComparer.Ordinal);
+    }
 
     internal static ConductorMergeTrainRunResult Complete(
         MergeTrainReceipt receipt, AcceptanceCohortLandingResult landing, IReadOnlyList<Goal> goals,
@@ -334,5 +337,49 @@ internal static class MergeTrainLandingCompletion
                 StringComparer.Ordinal),
             ejections,
             $"outcome=passed attempts={attempt + 1} landings={goals.Count} receipt={receipt.ReceiptId}", landing.Outcome);
+    }
+}
+
+internal sealed class MergeTrainLandingEvidenceGapRetry
+{
+    private readonly MergeTrainLandingEvidenceGaps _gaps;
+
+    private MergeTrainLandingEvidenceGapRetry(MergeTrainLandingEvidenceGaps gaps, IReadOnlySet<GoalId> survivors)
+    {
+        _gaps = gaps;
+        Survivors = survivors;
+    }
+
+    internal IReadOnlySet<GoalId> Survivors { get; }
+
+    internal static MergeTrainLandingEvidenceGapRetry? TryCreate(
+        AcceptanceCohortLandingResult landing, IReadOnlyList<MergeTrainMemberBinding> members)
+    {
+        if (landing.Outcome != AcceptanceCohortLandingOutcome.RetryableHold ||
+            landing.EvidenceGaps is not { ByGoal.Count: > 0 } gaps ||
+            !gaps.ByGoal.Keys.All(id => members.Any(member => member.GoalId == id)))
+            return null;
+
+        var survivors = members.Where(member => !gaps.ByGoal.ContainsKey(member.GoalId))
+            .Select(member => member.GoalId).ToHashSet();
+        return new(gaps, survivors);
+    }
+
+    internal void RecordEjections(MergeTrainReceipt receipt, MergeTrainAcceptanceStore store,
+        List<MergeTrainEjection> ejections, Action<string, MergeTrainEjection> observe)
+    {
+        var evidenceAttemptId = receipt.GateAttemptId ?? receipt.ReceiptId;
+        var recorded = store.ReadAttemptEjections(evidenceAttemptId);
+        foreach (var gap in _gaps.ByGoal)
+        {
+            var ejection = new MergeTrainEjection(gap.Key, MergeTrainEjectionReason.LandingEvidenceGap, [], gap.Value);
+            ejections.Add(ejection);
+            if (recorded.Any(item => item.GoalId == gap.Key && item.Reason == ejection.Reason &&
+                item.Detail == ejection.Detail))
+                continue;
+
+            store.RecordEjections(evidenceAttemptId, [ejection]);
+            observe(evidenceAttemptId, ejection);
+        }
     }
 }
