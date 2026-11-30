@@ -426,7 +426,7 @@ public sealed partial class AgentOrchestratorKernel
         {
             // Fixed, never Projected: a collapsed pointer would drop below the required floor of
             // request id, summary, and evidence paths. Fixed segments are also never collapsed by
-            // ApplyTaskBriefBudget, so this section can neither displace nor be displaced by a
+            // TaskBriefBudget.Apply, so this section can neither displace nor be displaced by a
             // required section.
             segments.Add(TaskBriefSegment.Fixed(prerequisiteEvidenceSection.Lines));
         }
@@ -502,7 +502,16 @@ public sealed partial class AgentOrchestratorKernel
                         string.Empty
                     ],
                     collapsePriority: 10)
-                : TaskBriefSegment.Fixed(priorEvidenceLines));
+                : usesFileAccessContext
+                    ? new TaskBriefSegment(
+                        priorEvidenceLines,
+                        [
+                            "## Prior Task Evidence",
+                            "Read prior-task-summaries.md for compact prior files, behavior, verification, risks, and model fit; full prior verification output is delivered as hash-verified context files.",
+                            string.Empty
+                        ],
+                        CollapsePriority: 10)
+                    : TaskBriefSegment.Fixed(priorEvidenceLines));
         }
         else if (priorEvidence.Count > 0)
         {
@@ -538,7 +547,7 @@ public sealed partial class AgentOrchestratorKernel
             roleVisibleSegments,
             humanInputRequests,
             clarificationAnswerHistory);
-        var selection = ApplyTaskBriefBudget(
+        var selection = TaskBriefBudget.Apply(
             retractedSegments,
             task.RequiredRole,
             usesFileAccessContext);
