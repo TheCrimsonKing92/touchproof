@@ -11,6 +11,51 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> TestSources =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [TestClass] = [TestPath] };
 
+    [Theory]
+    [InlineData(TestPath, false, "affected", "closure-hit", TestPath)]
+    [InlineData(ProductionPath, true, "affected", "closure-hit", ProductionPath)]
+    [InlineData(ProductionPath, false, "suppressed", "no-hit", null)]
+    public void ScopeLogRecordsEachFindingDecision(
+        string changedPath, bool selectClass, string outcome, string reason, string? hitPath)
+    {
+        using var scenario = new SoloRepairFindingRetirementTests.Scenario();
+        const string otherClass = "Sample.Tests.OtherTests";
+        scenario.Scope = new(true, [changedPath], ReverseDependencyTestSelection.Resolved(selectClass ? [TestClass] : []),
+            new Dictionary<string, IReadOnlyList<string>>(TestSources, StringComparer.Ordinal)
+            {
+                [otherClass] = ["tests/Sample.Tests/OtherTests.cs"]
+            }) { Reason = "resolved" };
+        var finding = scenario.Finding(scenario.Candidate, "first");
+        var other = scenario.Finding(scenario.Candidate, "other") with { Identity = otherClass + ".Fails" };
+        scenario.Retain(finding);
+        scenario.Advance();
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Retain(other);
+        scenario.Advance();
+        scenario.AdmissionDeclined();
+        Assert.Equal(1, scenario.ScopeReads);
+
+        var rows = scenario.ReadScopeLog().Where(row => row.TryGetProperty("record", out var record) &&
+            record.GetString() == "finding").ToArray();
+        Assert.Equal(2, rows.Length);
+        foreach (var row in rows)
+        {
+            Assert.Equal(scenario.Goal.Id.Value, row.GetProperty("goalId").GetString());
+            Assert.Equal(scenario.Candidate, row.GetProperty("candidate").GetString());
+            Assert.Equal(scenario.Main, row.GetProperty("mainRevision").GetString());
+        }
+        var first = Assert.Single(rows, row => row.GetProperty("findingKey").GetString() == finding.Key);
+        Assert.Equal(finding.Identity, first.GetProperty("findingIdentity").GetString());
+        Assert.Equal(outcome, first.GetProperty("outcome").GetString());
+        Assert.Equal(reason, first.GetProperty("reason").GetString());
+        Assert.Equal(hitPath, first.GetProperty("changedPath").GetString());
+        var second = Assert.Single(rows, row => row.GetProperty("findingKey").GetString() == other.Key);
+        Assert.Equal(other.Identity, second.GetProperty("findingIdentity").GetString());
+        Assert.Equal("suppressed", second.GetProperty("outcome").GetString());
+        Assert.Equal("no-hit", second.GetProperty("reason").GetString());
+    }
+
     [Fact]
     public void ResolvedDiffAffectsOnlySelectedClassesAndChangedTestFiles()
     {

@@ -507,19 +507,35 @@ internal sealed class SoloBaselineRepairCoordinator(
         {
             var (active, focusedRetired) = _store.ReadRepairCandidates(goal.Value);
             var eligibility = new SoloRepairFindingRecheckEligibility(scope);
-            var line = JsonSerializer.Serialize(new
+            var decisions = active.Concat(focusedRetired.Select(item => item.Finding))
+                .Select(finding => (Finding: finding, Decision: eligibility.Decide(finding))).ToArray();
+            var pairLine = JsonSerializer.Serialize(new
             {
+                record = "pair",
                 goalId = goal.Value,
                 candidate,
                 mainRevision = main,
                 reason = scope.Reason,
                 changedPathCount = scope.ChangedPaths.Count,
-                findingCount = active.Count + focusedRetired.Count,
-                affectedFindingCount = active.Count(eligibility.IsAffected) +
-                    focusedRetired.Count(retirement => eligibility.IsAffected(retirement.Finding))
+                findingCount = decisions.Length,
+                affectedFindingCount = decisions.Count(item => item.Decision.Affected)
             });
+            var findingLines = decisions.Select(item => JsonSerializer.Serialize(new
+            {
+                record = "finding",
+                goalId = goal.Value,
+                findingKey = item.Finding.Key,
+                findingIdentity = item.Finding.Identity,
+                candidate,
+                mainRevision = main,
+                outcome = item.Decision.Affected ? "affected" : "suppressed",
+                reason = item.Decision.Reason,
+                changedPath = item.Decision.ChangedPath,
+                detail = item.Decision.Detail
+            }));
+            var batch = string.Join(Environment.NewLine, findingLines.Prepend(pairLine)) + Environment.NewLine;
             lock (RecheckScopeLogLock)
-                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), line + Environment.NewLine);
+                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), batch);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException or JsonException)
         {
@@ -551,6 +567,18 @@ internal sealed class SoloBaselineRepairCoordinator(
             SoloRepairFindings(_store, goal, candidate, main, ReadRecheckScope), candidate, main);
         reason = ready ? null : SoloHoldReasons.RepairPending;
         return !ready;
+    }
+
+    internal GateReadyCandidateRevisionPair? ReadCurrentPassedRetainedFindingPair(
+        Goal goal, Func<Goal, GateReadyCandidateRevisionPair> readPair)
+    {
+        var (retained, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
+        if (retained.Count == 0 && focusedRetired.Count == 0) return null;
+
+        var pair = readPair(goal);
+        if (pair is not { BranchRevision: { } candidate, MainRevision: { } main }) return null;
+        var findings = SoloRepairFindings(_store, goal, candidate, main, ReadRecheckScope);
+        return findings.Count > 0 && _store.IsEvidenceCurrent(goal.Id.Value, findings, candidate, main) ? pair : null;
     }
 
     private (IReadOnlyList<SoloRepairFinding> Findings, string? ScopeReason) ReadFindingsWithScopeReason(

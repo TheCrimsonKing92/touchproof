@@ -56,6 +56,7 @@ The store constructor calls `CohortAcceptanceStoreSetup.Setup` at `src/Mcg.Agent
 | `solo_repair_check` | Claim time and request key with `NULL` result until completion, or a separately acknowledged effect. Attribution, validation and normal gate use distinct keys in this table. | `SoloBaselineRepairTransitions.Apply` |
 | `solo_repair_check_execution` | Staged execution receipt for recovery. Completion and deadline reconciliation clear it in the result transaction. | `SoloBaselineRepairTransitions.Apply` |
 | `solo_repair_conflicting_proof` | Identity and proof of a conflicting finding. | `src/Mcg.AgentOrchestrator.Execution/Persistence/SoloBaselineRepairStore.cs:166` (`RecordConflictingProof` from `Retain`) |
+| `SoloRepairPassedPairReservation` | In-memory goal, candidate/main pair, age, and expired pairs that cannot renew the reservation. | `SoloRepairPassedPairReservation.Observe`, `Revalidate`, `Consume`, and `EndTick` |
 
 ### M4 inventory
 
@@ -71,6 +72,7 @@ The store constructor calls `CohortAcceptanceStoreSetup.Setup` at `src/Mcg.Agent
 | `PassedMergeTrainReceiptAdmission.landingHeldRequestIds` | Operator hold request per blocked member for a single receipt observation. | `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptAdmission.cs:102`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptAdmission.cs:111` (initialize, then capture projection exclusions with a request ID) |
 | `PendingLandingAdmissionHold.Evaluate` | Stateless evaluator. Its local decision list pairs a Ready peer with one held receipt on the same main. | `src/Mcg.AgentOrchestrator.App/Orchestration/PendingLandingAdmissionHold.cs:22`, `src/Mcg.AgentOrchestrator.App/Orchestration/PendingLandingAdmissionHold.cs:36` (initialize a decision list and append a reservation) |
 | `PassedMergeTrainReceiptAdmission.results` hold entries | Applied pass-local member hold or pending landing peer reservation. | `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptAdmission.cs:198`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptAdmission.cs:211` (write member hold, then write reservations emitted by `Evaluate`) |
+| `SoloRepairPassedPairReservation` peer holds | Pass-local `SoloRepairPassedPairReservation` reason on competing solo results and closure of new grouped admission. | `ConductorBatchLoop.PrepareGroupedAcceptanceAdmission` and `ConductorBatchLoop.AdmitSoloAcceptance` |
 
 ## M1. Merge-train receipts and holds
 
@@ -148,9 +150,13 @@ A goal with retained findings to reconcile is AwaitingCurrentRevisions when eith
 
 A check is Requested before claim, Claimed with a null result, or ExecutionStaged until the result is committed. CheckCompleted and CheckUnresolved are terminal for that request. An attribution check shares this lifecycle and adds an evidence decision for its finding and candidate/main pair. AttributionWaiting, FocusedPassedOnUnmovedPair and ProofUnresolved are non-terminal while admission waits. AttributionAccepted and AttributionEscalated end that wait. A focused check can complete while its evidence decision remains outstanding.
 
+PassedPairReserved holds the next available solo gate turn for an otherwise admissible Verified goal with at least one retained finding and current verified evidence for all its retained findings. PassedPairReservationReleased ends that reservation.
+
 Revision wait, intake, binding, dependency and attribution disposition remain pending for transition enforcement. The table describes their current projections and proposed exits.
 
 **Events.** Finding retained, current revisions unavailable, both current revisions resolved, revision wait deadline reached, repair intake reserved, goal acknowledged, repair landed and validated, proof disputed or replaced, canonical self-link cleared, repair goal missing or terminal, repair deadline, exact check requested or claimed, result staged or recovered, result committed, effect acknowledged, claim or evidence deadline, candidate or main moved, focused proof accepted, and restart.
+
+Passed-pair reservation events include an eligible pair observed in acceptance order, gate admission, evidence invalidation, loss of Verified eligibility, and the end of a tick without admission.
 
 ### Legal transitions
 
@@ -186,6 +192,11 @@ Revision wait, intake, binding, dependency and attribution disposition remain pe
 | FocusedPassedOnUnmovedPair | Exact proof can be verified but the focused pass cannot discharge the original finding | AttributionEscalated for this pair | Pending follow-up | Proposed within 1 tick. Record disputed evidence and end automatic waiting without granting landing or charging the same request again |
 | AttributionWaiting or ProofUnresolved | Evidence still insufficient, including prepare or verifier deferral | AttributionEscalated | Pending follow-up | Proposed after 60 minutes from first wait for the pair. Reprojection and same-key replay preserve the deadline |
 | Reserved, Bound, Linked, or Claimed with or without staged result | Restart | Persisted state retained and reconciled from keyed intake, proof and claim records | `SoloBaselineRepairCoordinator` reconciliation | Check deadlines survive restart. Deadline enforcement for other states is pending |
+| Eligible goal with retained findings | First in acceptance order with exact-pair evidence and gate-independent solo checks satisfied | PassedPairReserved | `SoloRepairPassedPairReservation.Observe` | Current, 3-tick bound starts with this tick even when the gate is occupied |
+| PassedPairReserved | Reserved goal admitted through the solo gate | PassedPairReservationReleased | `SoloRepairPassedPairReservation.Consume` | Current, immediate within the 3-tick bound |
+| PassedPairReserved | Evidence is no longer current, no findings remain, or the goal leaves the eligible Verified set | PassedPairReservationReleased | `SoloRepairPassedPairReservation.Revalidate` | Current, on observation within the 3-tick bound |
+| PassedPairReserved | Tick ends without admission and budget is exhausted | PassedPairReservationReleased, expired for this pair | `SoloRepairPassedPairReservation.EndTick` | Current, 3-tick bound. The next pass uses ordinary ordering and the expired pair cannot renew |
+| PassedPairReserved | Process restarts | Absent | `ConductorBatchLoop` initialization | Current, process-local state. The 3-tick bound starts afresh on a new reservation |
 
 The check key binds the requested selection and revision pair. Requested has no persisted row or deadline. The 60-minute window begins at claim and replays preserve the timestamp across restart. An unfinished legacy claim acquires its timestamp on its first valid observation. The runner checks the deadline on revisit, and the coordinator also checks it when observing a child attempt. No background sweep expires idle requests. At the deadline, only evidence already staged for that key can be reconciled. Late execution cannot replace a terminal result or supply evidence to the timeout transition.
 
@@ -194,6 +205,8 @@ The check key binds the requested selection and revision pair. Requested has no 
 ## M4. Pending landing admission holds
 
 **States.** Per receipt, Absent is idle, Pending is non-terminal, and Expired ends the pending landing timer. Expired currently retains an entry and marker during the tracked lifetime. Released ends that lifetime. Per pass and peer goal, Reserved is non-terminal, and Consumed or Dropped ends the reservation. An M1 member hold can supply a receipt to the same reservation calculation independently of M4's timer.
+
+PassedPairPeerHeld is a pass-local hold on new competing admissions derived from the M3 passed-pair reservation. That reservation can span up to three ticks and leaves existing gate, cohort and merge-train occupants running.
 
 **Events.** Passed receipt returns a retryable landing hold, retry observed, binding changes, receipt no longer observed, main moves after landing, timer expires, eligible peer shares held main, reservation applied or discarded, next pass begins, and process restart.
 
@@ -213,6 +226,9 @@ The check key binds the requested selection and revision pair. Requested has no 
 | Reserved | Pass ends or binding changes before application | Dropped | `PendingLandingHoldTransitions.Apply` | Proposed guard before application. Pass-local results already expire with the pass |
 | Observed this pass | Next pass starts | Observation cleared | `PendingMergeTrainLandingHolds.BeginPass` | Current, one pass |
 | Pending or Expired in memory | Process restart | Tracker absent | `PassedMergeTrainReceiptHolds` initialization | Current. Proposed exhausted-budget disposition must survive restart for the same receipt and binding |
+| No reservation held in this pass | M3 passed-pair reservation is active | PassedPairPeerHeld | `ConductorBatchLoop.PrepareGroupedAcceptanceAdmission` and `ConductorBatchLoop.AdmitSoloAcceptance` | Current, close new grouped admission and record the named solo hold within the 3-tick bound |
+| PassedPairPeerHeld | Pass ends, reserved goal is admitted, or its eligibility is lost | Pass-local hold ends | `ConductorBatchLoop.AdmitSoloAcceptance` | Current, re-evaluate next pass. After admission spare solo slots follow ordinary admission within the 3-tick bound |
+| PassedPairPeerHeld | Third tick ends without reserved admission | No reservation held next pass | `SoloRepairPassedPairReservation.EndTick` | Current, 3-tick bound. Ordinary fairness resumes on the next pass |
 
 Pending exits on release, main movement or expiration. Reserved decisions are produced and consumed within the same admission pass. Either an active M4 pending receipt or an M1 member-held receipt may be an input to peer reservations. Expiration of M4 removes only its own authority to reserve. A fresh valid M1 hold follows M1's distinct bound. Expired entries must not keep a goal in pending observations after the proposed retirement transition.
 

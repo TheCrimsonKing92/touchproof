@@ -386,8 +386,11 @@ public sealed class SoloRepairFindingRetirementTests
 
         public bool AdmissionDeclined() => _coordinator.TryDeclineAdmission(Goal, Candidate, Main, out _);
 
-        public JsonElement[] ReadScopeDiagnostics() => File.ReadLines(Path.Combine(_workspace.OrchestratorDirectory,
-            SoloBaselineRepairCoordinator.RecheckScopeLogFileName)).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        public JsonElement[] ReadScopeDiagnostics() => ReadScopeLog()
+            .Where(entry => !entry.TryGetProperty("record", out var record) || record.GetString() == "pair").ToArray();
+
+        public IEnumerable<JsonElement> ReadScopeLog() => File.ReadLines(Path.Combine(_workspace.OrchestratorDirectory,
+            SoloBaselineRepairCoordinator.RecheckScopeLogFileName)).Select(line => JsonSerializer.Deserialize<JsonElement>(line));
 
         public void ReadLiveScope(bool knownScope)
         {

@@ -185,6 +185,130 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
     }
 
     [Fact]
+    public void PassedPairReservation_AdmitsBeforeOlderFindingFreeGoal()
+    {
+        using var fixture = new Fixture(trainsEnabled: false, goalCount: 2);
+        var older = fixture.Goals[0];
+        var reserved = fixture.Goals[1];
+        Assert.All(fixture.Goals, goal => Assert.Equal(GoalStatus.Verified, goal.Status));
+        fixture.RecordPassedFinding(reserved);
+
+        fixture.Tick();
+
+        Assert.Equal(reserved.Id, Assert.Single(fixture.Solos));
+        Assert.False(fixture.HasAttempt(older));
+        Assert.Contains(fixture.Lines, line => IsReservationHold(line, older, reserved, 1));
+    }
+
+    [Fact]
+    public void PassedPairReservation_PrecedesCompetingMergeTrain()
+    {
+        using var fixture = new Fixture(protectedHead: false);
+        var reserved = fixture.Goals[2];
+        fixture.RecordPassedFinding(reserved);
+
+        fixture.Tick();
+
+        Assert.Equal(reserved.Id, Assert.Single(fixture.Solos));
+        Assert.Empty(fixture.Trains);
+        Assert.All(fixture.Goals[..2], goal =>
+            Assert.Contains(fixture.Lines, line => IsReservationHold(line, goal, reserved, 1)));
+    }
+
+    [Fact(Timeout = 30_000)]
+    [Trait("Category", "CrossTick")]
+    public void PassedPairReservation_ExpiresAfterThreeTicksAndAdmitsHeldGoal()
+    {
+        using var fixture = new Fixture(trainsEnabled: false, goalCount: 2);
+        var older = fixture.Goals[0];
+        var reserved = fixture.Goals[1];
+        fixture.RecordPassedFinding(reserved);
+        fixture.Occupied = true;
+
+        for (var age = 1; age <= 3; age++)
+        {
+            fixture.Lines.Clear();
+            fixture.Tick();
+            Assert.Empty(fixture.Solos);
+            Assert.Contains(fixture.Lines, line => IsReservationHold(line, older, reserved, age));
+            if (age == 1)
+            {
+                fixture.Occupied = false;
+                fixture.BlockedCandidate = reserved.Id;
+            }
+        }
+        Assert.Contains(fixture.Lines, line => line.Contains("result=released reason=expired") &&
+            line.Contains($"reserved={reserved.Id.Value[..8]} age=3"));
+
+        fixture.Lines.Clear();
+        fixture.BlockedCandidate = null;
+        fixture.Tick();
+
+        Assert.Equal(older.Id, fixture.Solos[0]);
+        Assert.DoesNotContain(fixture.Lines, line => line.Contains("result=held reason=solo-repair-passed-pair-reservation"));
+    }
+
+    [Fact(Timeout = 30_000)]
+    [Trait("Category", "CrossTick")]
+    public void PassedPairReservation_ReleasesImmediatelyWhenMainMoves()
+    {
+        using var fixture = new Fixture(trainsEnabled: false, goalCount: 2);
+        var older = fixture.Goals[0];
+        var reserved = fixture.Goals[1];
+        fixture.RecordPassedFinding(reserved);
+        fixture.Occupied = true;
+        fixture.Tick();
+        Assert.Empty(fixture.Solos);
+        Assert.Contains(fixture.Lines, line => IsReservationHold(line, older, reserved, 1));
+
+        fixture.Lines.Clear();
+        fixture.Occupied = false;
+        fixture.Main = new string('c', 40);
+        fixture.Tick();
+
+        Assert.Equal(older.Id, fixture.Solos[0]);
+        Assert.Contains(fixture.Lines, line => line.Contains("result=released reason=evidence-not-current") &&
+            line.Contains($"reserved={reserved.Id.Value[..8]} age=1"));
+        Assert.DoesNotContain(fixture.Lines, line => line.Contains("result=held reason=solo-repair-passed-pair-reservation"));
+    }
+
+    [Fact]
+    public void StateMachineDocModelsPassedPairReservation()
+    {
+        var document = File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(), "docs", "gate-admission-state-machines.md"));
+        var m3Inventory = Section("### M3 inventory", "### M4 inventory");
+        var m4Inventory = Section("### M4 inventory", "## M1.");
+        var m3 = Section("## M3.", "## M4.");
+        var m4 = Section("## M4.", "## Gaps");
+
+        Assert.Contains("`SoloRepairPassedPairReservation`", m3Inventory);
+        Assert.Contains("`SoloRepairPassedPairReservation`", m4Inventory);
+        AssertRow(m3, "Eligible goal", "PassedPairReserved", "SoloRepairPassedPairReservation.Observe");
+        AssertRow(m3, "PassedPairReserved", "admitted", "SoloRepairPassedPairReservation.Consume");
+        AssertRow(m3, "PassedPairReserved", "no longer current", "SoloRepairPassedPairReservation.Revalidate");
+        AssertRow(m3, "PassedPairReserved", "expired", "SoloRepairPassedPairReservation.EndTick");
+        AssertRow(m4, "PassedPairPeerHeld", "Pass ends", "ConductorBatchLoop.AdmitSoloAcceptance");
+        AssertRow(m4, "PassedPairPeerHeld", "No reservation held", "SoloRepairPassedPairReservation.EndTick");
+
+        string Section(string heading, string next)
+        {
+            var start = document.IndexOf(heading, StringComparison.Ordinal);
+            Assert.True(start >= 0, $"Missing {heading}");
+            var end = document.IndexOf(next, start, StringComparison.Ordinal);
+            Assert.True(end > start, $"Missing {next} after {heading}");
+            return document[start..end];
+        }
+
+        static void AssertRow(string section, string state, string exit, string writer) =>
+            Assert.Contains(section.Split('\n'), row => row.StartsWith('|') &&
+                row.Contains(state) && row.Contains(exit) && row.Contains(writer) && row.Contains("3-tick"));
+    }
+
+    private static bool IsReservationHold(string line, Goal goal, Goal reserved, int age) =>
+        line.Contains($"result=held reason=solo-repair-passed-pair-reservation goal={goal.Id.Value[..8]} " +
+            $"reserved={reserved.Id.Value[..8]} age={age}/3");
+
+    [Fact]
     public void Recorder_EmitsChangesRecurrencesAndNewInstanceObservations()
     {
         var recorder = new MergeTrainOldestWaiterPassBound();
@@ -228,17 +352,20 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         internal readonly ConductorDriver Driver;
         internal ConductorBatchLoop Loop = new();
         internal bool Occupied;
+        internal GoalId? BlockedCandidate;
+        internal string Main = new('a', 40);
         internal int SlotReads;
         private readonly string _root = CreateTempDirectory("train-head-admission");
         private readonly IDisposable _isolated = ConductorBatchLoopTestsParallelAcceptance.IsolatedDotnetRootScope();
         private readonly IDisposable _census;
+        private SoloBaselineRepairStore? _repairStore;
 
-        internal Fixture(bool protectedHead = true, bool extraProtectedGoal = false, bool trainsEnabled = true)
+        internal Fixture(bool protectedHead = true, bool extraProtectedGoal = false, bool trainsEnabled = true, int goalCount = 3)
         {
             ResetParallelAcceptanceFairnessForTests();
             _census = GateLoadContextProbe.PushLiveGateOccupantProbe(() => Occupied
                 ? [new(123456, "external-acceptance", 0, TimeSpan.Zero, RunClass: GateHeartbeatRunClass.Acceptance)] : []);
-            Goals = Enumerable.Range(0, extraProtectedGoal ? 4 : 3).Select(index =>
+            Goals = Enumerable.Range(0, extraProtectedGoal ? 4 : goalCount).Select(index =>
             {
                 var goal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(Kernel, DefaultAgents(), $"Waiter {index}");
                 PassVerificationAt(Kernel, goal, goal.Tasks.Single(), DateTimeOffset.Parse("2026-10-01T00:00:00Z").AddMinutes(index));
@@ -248,8 +375,6 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
                 ((index == 0 && protectedHead) || index == 3 ? ["config/acceptance-manifest.json"] :
                     [$"tests/{new[] { "Mcg.AgentOrchestrator.TestSupport", "Mcg.AgentOrchestrator.Core.Tests", "Mcg.AgentOrchestrator.Infrastructure.Tests" }[index]}/Waiter.cs"])))
                 .ToDictionary(item => item.Id, item => item.Paths);
-            const string main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-            string Branch(GoalId id) => id.Value.PadRight(40, 'b');
             foreach (var goal in Goals)
             {
                 Kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective, ["The full acceptance gate passes"],
@@ -258,10 +383,11 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
                     CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: Branch(goal.Id));
             }
             Driver = MakeDriver(getFacts: _ => new(WorkspaceExists: true), classifyRisk: _ => ChangeRiskTier.DocsOnly,
-                isVerificationGateSatisfied: _ => true, getLandingFileScopes: goal => Paths[goal.Id],
-                resolveAcceptanceHeads: goal => (Branch(goal.Id), main),
+                isVerificationGateSatisfied: _ => true, getLandingFileScopes: goal => goal.Id == BlockedCandidate
+                    ? throw new InvalidOperationException("Reserved candidate preparation is unavailable.") : Paths[goal.Id],
+                resolveAcceptanceHeads: goal => (Branch(goal.Id), Main),
                 getAcceptanceSlotCount: _ => { SlotReads++; return 2; },
-                gateReadyCandidateProjector: new(id => new(Branch(id), main), id => new(true, Paths[id]), (_, _, _) => new(true)),
+                gateReadyCandidateProjector: new(id => new(Branch(id), Main), id => new(true, Paths[id]), (_, _, _) => new(true)),
                 parallelAcceptanceAttemptCoordinator: new(_root, TrunkBranchName.Default, runInline: true),
                 runAcceptanceWithSlot: (goal, _) => { Solos.Add(goal.Id); return AcceptanceVerificationSummary.PassedWithNoUnmetCriteria; },
                 mergeTrainsEnabled: trainsEnabled,
@@ -272,6 +398,32 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
                         new ConductorAdvanceResult(member.GoalId.Value, member.GoalId.Value[..8], policy.Name,
                             new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, "admitted by train"))), [], "outcome=passed");
                 });
+        }
+
+        private static string Branch(GoalId id) => id.Value.PadRight(40, 'b');
+
+        internal void RecordPassedFinding(Goal goal)
+        {
+            if (_repairStore is null)
+            {
+                _repairStore = new SoloBaselineRepairStore(Path.Combine(_root, SoloBaselineRepairStore.FileName));
+                Loop = new() { PassedPairReservation = new((_, subject) => ReadPassedPair(subject)) };
+            }
+            var finding = SoloRepairReplayTests.Finding() with { Candidate = Branch(goal.Id), Main = Main, Baseline = Main };
+            _repairStore.Retain(goal.Id.Value, [finding]);
+            _repairStore.ReserveGroup(finding.GroupKey, "{}");
+            _repairStore.AcknowledgeRepair(finding.GroupKey, GoalId.New().Value);
+            SoloRepairWorkflowTests.RecordPassedValidation(_repairStore, finding, Main);
+            Assert.Equal(new GateReadyCandidateRevisionPair(Branch(goal.Id), Main), ReadPassedPair(goal));
+        }
+
+        private GateReadyCandidateRevisionPair? ReadPassedPair(Goal goal)
+        {
+            var store = _repairStore!;
+            var findings = store.ReadFindings(goal.Id.Value);
+            var pair = new GateReadyCandidateRevisionPair(Branch(goal.Id), Main);
+            return findings.Count > 0 && store.IsEvidenceCurrent(goal.Id.Value, findings, pair.BranchRevision, pair.MainRevision)
+                ? pair : null;
         }
 
         internal bool HasAttempt(Goal goal) => Directory.Exists(Path.Combine(_root, goal.Id.Value)) &&
