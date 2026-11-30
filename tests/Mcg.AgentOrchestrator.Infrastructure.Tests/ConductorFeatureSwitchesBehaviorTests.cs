@@ -13,6 +13,40 @@ public sealed class ConductorFeatureSwitchesBehaviorTests(ITestOutputHelper outp
         return ConductorAutonomyPolicy.ParseJson(root.ToJsonString()).Features;
     }
 
+    [Fact]
+    public void ReducedDeveloperPackage_DefaultsToFalse()
+    {
+        Assert.False(ConductorFeatureSwitches.Default.ReducedDeveloperPackage);
+        Assert.False(Parse("reducedDeveloperPackage", null).ReducedDeveloperPackage);
+        Assert.False(Parse("steward", true).ReducedDeveloperPackage);
+    }
+
+    [Theory]
+    [InlineData(true, "features.reducedDeveloperPackage=true")]
+    [InlineData(false, "features.reducedDeveloperPackage=false")]
+    public void ReducedDeveloperPackage_ParsesRoundTripsAndAppearsInLog(bool enabled, string logField)
+    {
+        var features = Parse("reducedDeveloperPackage", enabled);
+        Assert.Equal(enabled, features.ReducedDeveloperPackage);
+        Assert.Contains(logField, features.ToLogFields(), StringComparison.Ordinal);
+
+        var policy = ConductorAutonomyPolicy.Default with { Features = features };
+        var json = policy.ToJson();
+        Assert.Equal(enabled, JsonNode.Parse(json)!["features"]!["reducedDeveloperPackage"]!.GetValue<bool>());
+        Assert.Equal(enabled, ConductorAutonomyPolicy.ParseJson(json).Features.ReducedDeveloperPackage);
+    }
+
+    [Fact]
+    public void ReducedDeveloperPackage_NonBooleanPolicyValueIsRejected()
+    {
+        var json = JsonNode.Parse(ConductorAutonomyPolicy.Default.ToJson())!.AsObject();
+        json["features"] = new JsonObject { ["reducedDeveloperPackage"] = "true" };
+
+        var error = Assert.Throws<FormatException>(() => ConductorAutonomyPolicy.ParseJson(json.ToJsonString()));
+        Assert.Contains("features.reducedDeveloperPackage must be true or false (got String).",
+            error.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData(true, true)]

@@ -624,7 +624,8 @@ public sealed record ConductorAutonomyPolicy(
         // Like the root policy, read known keys and ignore unknown properties.
         return new(Read("steward", defaults.Steward), Read("author", defaults.Author),
             Read("selfRelaunch", defaults.SelfRelaunch), Read("mergeTrains", defaults.MergeTrains),
-            Read("archivedSnapshotCompression", defaults.ArchivedSnapshotCompression));
+            Read("archivedSnapshotCompression", defaults.ArchivedSnapshotCompression),
+            Read("reducedDeveloperPackage", defaults.ReducedDeveloperPackage));
     }
 
     private static long? ReadOptionalInt64(JsonElement root, string name, string source)
