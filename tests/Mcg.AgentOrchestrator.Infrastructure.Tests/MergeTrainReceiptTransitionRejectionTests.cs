@@ -207,7 +207,7 @@ public sealed class MergeTrainReceiptTransitionRejectionTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        SharedTestSupport.RemoveTempDirectory(_root);
     }
 
     private sealed class ManualClock : TimeProvider
