@@ -81,7 +81,7 @@ internal static class AcceptanceGateIntegrityNormalizer
     }
 
     internal static void PrepareBuildArtifacts(
-        DotnetBuildEnvironment environment, IAcceptanceRunExecutionContext? context, string? managedImagePath = null)
+        DotnetBuildEnvironment environment, IAcceptanceRunExecutionContext? context, IEnumerable<string>? managedImagePaths = null)
     {
         while (context is AcceptanceRunExecutionContextView view)
             context = view.Owner;
@@ -91,7 +91,7 @@ internal static class AcceptanceGateIntegrityNormalizer
             PrepareBuildArtifactRoot(environment.ArtifactsPath);
 
         // A restore or build can add files after the owner memoizes root preparation.
-        AcceptanceGateLaunchIntegrityVerifier.Verify(environment.ArtifactsPath, managedImagePath);
+        AcceptanceGateLaunchIntegrityVerifier.Verify(environment.ArtifactsPath, managedImagePaths);
     }
 
     internal static void PrepareBuildArtifactRoot(string artifactsPath)

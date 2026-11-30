@@ -2522,8 +2522,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             _invocationContext,
             testResultsDirectoryOverride);
         var arguments = BuildMtpTestArguments(check, EngineSettings, executableEnvironment ?? environment, telemetry, NeedsUnattendedHostIntegrationExclusion(check), TranslateCheckMtpFilter);
-        // MTP arguments begin with the dotnet host followed by the resolved managed assembly.
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, managedImagePath: arguments[1]);
+        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, managedImagePaths: [arguments[1]]);
         ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
         GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
@@ -2954,7 +2953,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext);
+        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext,
+            VstestOutputCompletenessProbe.ResolveManagedImagePaths(check, arguments, environment.ArtifactsPath));
         var telemetry = GoalAcceptanceVerifierTestTelemetry.ResolveDotnetTestTelemetry(arguments, check, environment, AcceptanceAttemptResultsPrefix, _invocationContext);
         var effectiveArguments = WithBuildEnvironmentArguments(telemetry?.Arguments ?? arguments, environment);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);

@@ -2,7 +2,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class AcceptanceGateLaunchIntegrityVerifier
 {
-    internal static void Verify(string artifactsPath, string? managedImagePath)
+    internal static void Verify(string artifactsPath, IEnumerable<string>? managedImagePaths)
     {
         var labeler = AcceptanceGateIntegrityNormalizer.ResolveLabeler();
         if (labeler is null)
@@ -35,7 +35,8 @@ internal static class AcceptanceGateLaunchIntegrityVerifier
                 }
             }
 
-            if (managedImagePath is not null)
+            path = artifactsPath;
+            foreach (var managedImagePath in managedImagePaths ?? [])
             {
                 path = managedImagePath;
                 VerifyManagedImage(root.FullName, managedImagePath, labeler);
@@ -50,8 +51,8 @@ internal static class AcceptanceGateLaunchIntegrityVerifier
 
     private static void VerifyManagedImage(string artifactsRoot, string managedImagePath, IWorkerIntegrityLabeler labeler)
     {
-        // The MTP command builder supplies a path under the artifacts root. Inspect each component
-        // before accessing the next one so a skipped reparse point never leads to a label query on its target.
+        // Inspect each component of a selected image path so a skipped reparse point
+        // never leads to a label query on its target.
         var relativePath = Path.GetRelativePath(artifactsRoot, managedImagePath);
         var path = artifactsRoot;
         FileAttributes attributes = default;
@@ -64,7 +65,7 @@ internal static class AcceptanceGateLaunchIntegrityVerifier
             }
             catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
-                // dotnet reports a missing assembly through the existing command result.
+                // Leave missing output to the existing command diagnostics.
                 return;
             }
 

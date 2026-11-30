@@ -160,13 +160,8 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
         var cancellationToken = TestContext.Current.CancellationToken;
         try
         {
-            var created = await WorkerProcessRunner.RunBufferedAsync(new(
-                $"New-Item -ItemType Junction -Path '{link.Replace("'", "''")}' -Target '{outside.Replace("'", "''")}' | Out-Null",
-                root, TimeSpan.FromSeconds(30)), cancellationToken);
-            Assert.False(created.TimedOut);
-            Assert.Equal(0, created.ExitCode);
+            await CreateJunctionAsync(link, outside, cancellationToken);
             Assert.True(File.Exists(linkedImage));
-            Assert.True((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0);
 
             var launches = 0;
             var verifier = WithRunner(owner, () =>
@@ -198,6 +193,73 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
             if (new DirectoryInfo(link).LinkTarget is not null)
                 Directory.Delete(link);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VstestNoBuild_RefusesSelectedJunctionAndSkipsUnrelatedJunction(bool selectLinkedOutput)
+    {
+        AcceptanceGateIntegrityTestSupport.RequireWindows();
+        var environment = CreateEnvironment();
+        var labels = new RecordingLabeler();
+        using var labelOverride = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(labels);
+        await using var owner = CreateOwner();
+        owner.PrepareBuildArtifactIntegrity(environment.ArtifactsPath);
+
+        const string assembly = "fixture";
+        const string project = assembly + ".csproj";
+        var outside = VstestCompleteOutputFixture.Create(Path.Combine(root, "outside"), assembly);
+        var projectRoot = Directory.CreateDirectory(Path.Combine(environment.ArtifactsPath, "bin", assembly)).FullName;
+        var link = Path.Combine(projectRoot, selectLinkedOutput ? "debug" : "release");
+        if (!selectLinkedOutput)
+            VstestCompleteOutputFixture.Create(environment.ArtifactsPath, assembly);
+
+        var cancellationToken = TestContext.Current.CancellationToken;
+        try
+        {
+            await CreateJunctionAsync(link, outside, cancellationToken);
+            var check = new Check { Name = "fixture VSTest", Project = project };
+            string[] arguments = ["dotnet", "test", project, "--no-build", "--configuration", "Debug"];
+            var buildResult = new AcceptanceCheckResult("build", true, 0, null, environment.ArtifactsPath);
+            Assert.Null(VstestOutputCompletenessProbe.BeforeNoBuildRun(check, arguments, environment, buildResult, false));
+
+            var launches = 0;
+            var verifier = WithRunner(owner, () => launches++);
+            Task<GoalAcceptanceVerifier.CommandResult> RunCheckAsync() =>
+                verifier.RunManagedDotnetCommandAsync(check, arguments, environment, root, null, null,
+                    TimeSpan.FromMinutes(1), cancellationToken);
+
+            if (selectLinkedOutput)
+            {
+                var error = await Assert.ThrowsAsync<AcceptanceGateIntegrityPreparationException>(RunCheckAsync);
+                Assert.Contains(link, error.Message);
+                Assert.Equal(0, launches);
+            }
+            else
+            {
+                await RunCheckAsync();
+                Assert.Equal(1, launches);
+            }
+
+            Assert.DoesNotContain(labels.Queries, path => Path.GetDirectoryName(path) == link ||
+                Path.GetDirectoryName(path) == outside);
+        }
+        finally
+        {
+            if (new DirectoryInfo(link).LinkTarget is not null)
+                Directory.Delete(link);
+        }
+    }
+
+    private async Task CreateJunctionAsync(string link, string target, CancellationToken cancellationToken)
+    {
+        var created = await WorkerProcessRunner.RunBufferedAsync(new(
+            $"New-Item -ItemType Junction -Path '{link.Replace("'", "''")}' -Target '{target.Replace("'", "''")}' | Out-Null",
+            root, TimeSpan.FromSeconds(30)), cancellationToken);
+        Assert.False(created.TimedOut);
+        Assert.Equal(0, created.ExitCode);
+        Assert.True((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0);
     }
 
     public void Dispose() => Directory.Delete(root, recursive: true);
