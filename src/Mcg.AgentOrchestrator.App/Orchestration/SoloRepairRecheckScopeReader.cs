@@ -44,11 +44,11 @@ internal static class SoloRepairRecheckScopeReader
                 .ToDictionary(item => item.FullName, item => item.SourcePaths, StringComparer.Ordinal);
             var selectedClasses = input.Selection.TestClassNames.Concat(
                 input.SupportProjectClasses?.Values.SelectMany(classes => classes) ?? []);
-            return IsCleanCandidate(checkout, candidate) ? scope with
+            return scope with
             {
                 Selection = input.Selection with { TestClassNames = selectedClasses.Distinct(StringComparer.Ordinal).ToArray() },
                 TestSources = sources
-            } : scope;
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
             ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
