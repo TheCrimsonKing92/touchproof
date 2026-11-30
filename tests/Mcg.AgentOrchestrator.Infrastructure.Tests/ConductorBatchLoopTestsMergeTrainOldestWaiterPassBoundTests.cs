@@ -8,6 +8,8 @@ using static Mcg.AgentOrchestrator.App.Orchestration.ConductorBatchLoop;
 public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {
+    private const int PassedPairCrossTickHangGuardMilliseconds = 30_000;
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -215,7 +217,7 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
             Assert.Contains(fixture.Lines, line => IsReservationHold(line, goal, reserved, 1)));
     }
 
-    [Fact(Timeout = 30_000)]
+    [Fact(Timeout = PassedPairCrossTickHangGuardMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void PassedPairReservation_ExpiresAfterThreeTicksAndAdmitsHeldGoal()
     {
@@ -248,7 +250,7 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         Assert.DoesNotContain(fixture.Lines, line => line.Contains("result=held reason=solo-repair-passed-pair-reservation"));
     }
 
-    [Fact(Timeout = 30_000)]
+    [Fact(Timeout = PassedPairCrossTickHangGuardMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void PassedPairReservation_ReleasesImmediatelyWhenMainMoves()
     {
