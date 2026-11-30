@@ -449,6 +449,66 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Equal(bound, existing.CountLiveAttempts());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Admission_CountsChildBeforeItPublishesIdentity(bool childClaimsAttempt)
+    {
+        const int bound = 1;
+        const int startingPid = 42;
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var storageRoot = new DotnetBuildStorageRoot(Path.Combine(workspace.OrchestratorDirectory, "build"));
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var firstRequest = CheckRequest(fixture, "starting");
+        var waitingRequest = CheckRequest(fixture, "waiting");
+        var launched = new List<(string Path, Guid Id)>();
+        var startingProcessAbsent = false;
+
+        SoloRepairCheckLaunch Launch(string path, Guid id)
+        {
+            launched.Add((path, id));
+            return launched.Count == 1 ? new(startingPid, null) : new(Owner.ProcessId, Owner);
+        }
+
+        bool IsProcessAbsent(int pid)
+        {
+            Assert.Equal(startingPid, pid);
+            return startingProcessAbsent;
+        }
+
+        var first = new SoloRepairCheckAttemptCoordinator(workspace, storageRoot, Launch,
+            _ => SpawnTrackedProcessStatus.LiveMatch, IsProcessAbsent);
+        first.StartOrObserve(store, firstRequest, bound);
+        var (path, id) = Assert.Single(launched);
+
+        // The fake child stays before writer acquisition until the test invokes RunAttempt.
+        var contender = new SoloRepairCheckAttemptCoordinator(workspace, storageRoot, Launch,
+            _ => SpawnTrackedProcessStatus.LiveMatch, IsProcessAbsent);
+        Assert.Equal(1, contender.CountLiveAttempts());
+        contender.StartOrObserve(store, firstRequest, bound);
+        contender.StartOrObserve(store, waitingRequest, bound);
+        Assert.Single(launched);
+        var waitingDirectory = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(path))!,
+            SoloBaselineRepairStore.Key(workspace.SqliteStatePath, waitingRequest.Key));
+        Assert.False(Directory.Exists(waitingDirectory));
+
+        if (childClaimsAttempt)
+        {
+            Assert.Equal(0, SoloRepairCheckAttemptCoordinator.RunAttempt(path, id,
+                _ => new("passed", "", []), Owner with { ProcessId = startingPid }));
+        }
+        else
+        {
+            startingProcessAbsent = true;
+        }
+        Assert.Equal(0, contender.CountLiveAttempts());
+        contender.StartOrObserve(store, waitingRequest, bound);
+        Assert.Equal(2, launched.Count);
+        Assert.Equal(waitingDirectory, Path.GetDirectoryName(launched[1].Path));
+        Assert.Equal(1, contender.CountLiveAttempts());
+    }
+
     [Fact]
     public void FailedExecution_SurfacesRecordedDetailForSameProofAfterRestart()
     {
@@ -690,7 +750,7 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     private static SoloRepairCheckAttemptCoordinator AttemptCoordinator(OrchestratorWorkspace workspace,
-        Func<string, Guid, SpawnProcessIdentity?> launch, Func<SpawnProcessIdentity, SpawnTrackedProcessStatus>? classify = null) =>
+        Func<string, Guid, SpawnProcessIdentity> launch, Func<SpawnProcessIdentity, SpawnTrackedProcessStatus>? classify = null) =>
         new(workspace, new DotnetBuildStorageRoot(Path.Combine(workspace.OrchestratorDirectory, "build")),
             launch, classify ?? (_ => SpawnTrackedProcessStatus.LiveMatch));
 
