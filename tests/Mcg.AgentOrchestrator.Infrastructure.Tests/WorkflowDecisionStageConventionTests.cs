@@ -185,7 +185,7 @@ public sealed class WorkflowDecisionStageConventionTests
             case "landing-completion-escalation":
                 expected = LandingCompletionPolicy.Evaluate(new LandingCompletionFacts
                 {
-                    RunPassed = false, UnmetCriteriaCount = 0, TimedOut = false,
+                    ApparatusRun = false, RunPassed = false, UnmetCriteriaCount = 0, TimedOut = false,
                     FailureTail = " Acceptance output tail: check failed"
                 }).ToRecord();
                 var completionDriver = ConductorDriverTests.MakeDriver(
