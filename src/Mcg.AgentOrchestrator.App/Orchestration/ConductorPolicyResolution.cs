@@ -14,6 +14,7 @@ internal sealed record ConductorPolicyResolution(
 
     internal static string FormatStartupPolicyValues(ConductorAutonomyPolicy policy) =>
         $"acceptanceWidth={policy.AcceptanceWidth} adoptedBuildPushEnabled={policy.AdoptedBuildPushEnabled} " +
+        $"maxConcurrentSoloRepairChecks={policy.MaxConcurrentSoloRepairChecks} " +
         $"buildRootReapIntervalSeconds={policy.BuildRootReapIntervalSeconds} {policy.Features.ToLogFields()} " +
         FormattableString.Invariant($"treeOutputStoreMaxBytes={TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes)}");
 
@@ -25,6 +26,7 @@ internal sealed record ConductorPolicyResolution(
 
         return $"{prefix}Name={ConductorDiagnosticText.Sanitize(policy.Name)} " +
                $"{prefix}MaxConcurrentPaidWorkers={policy.MaxConcurrentPaidWorkers} " +
+               $"{prefix}MaxConcurrentSoloRepairChecks={policy.MaxConcurrentSoloRepairChecks} " +
                $"{prefix}MaxCriterionRetries={policy.MaxCriterionRetries} {prefix}BuildRootReapIntervalSeconds={policy.BuildRootReapIntervalSeconds} " +
                FormattableString.Invariant($"{prefix}TreeOutputStoreMaxBytes={TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes)} ") +
                $"{prefix}AutoPromoteRiskThreshold={policy.AutoPromoteRiskThreshold?.ToString() ?? "none"} " +
