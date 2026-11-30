@@ -40,8 +40,10 @@ public sealed class DeveloperReducedPackageTests
         AgentRole role, string identity, bool enabled, bool expected) =>
         Assert.Equal(expected, DeveloperReducedPackagePolicy.Applies(role, identity, enabled));
 
-    [Xunit.Fact]
-    public void PrepareTaskForwardsOptInToTheRecordedPackage()
+    [Xunit.Theory]
+    [Xunit.InlineData(false, ContextDeliveryMode.MandatoryFile)]
+    [Xunit.InlineData(true, ContextDeliveryMode.OnDemandFile)]
+    public void PrepareTaskForwardsOptInToTheRecordedPackage(bool enabled, ContextDeliveryMode expectedMode)
     {
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
@@ -51,12 +53,13 @@ public sealed class DeveloperReducedPackageTests
             var goal = kernel.CreateGoal("Preserve complete context.", [task]);
             kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
             var prepared = WorkerProfileDispatcher.PrepareTask(kernel, goal, task,
-                new WorkerProfile("subscription", "worker --cd {workingDirectory}"),
-                Path.Combine(root, "prompts"), root, RecordedAt, providerName: "Anthropic", modelName: "fixture",
-                integrationBranch: "main", reducedDeveloperPackage: true);
+                new WorkerProfile("codex-cli", "codex exec --sandbox {sandboxMode} --cd {workingDirectory}"),
+                Path.Combine(root, "prompts"), root, RecordedAt,
+                providerName: "OpenAI", modelName: AgentCatalog.OpenAiSolSubscriptionModelAlias,
+                integrationBranch: "main", reducedDeveloperPackage: enabled);
 
             var receipt = Assert.IsType<WorkerContextPackageReceipt>(prepared.Task.LastDispatch?.ContextPackageReceipt);
-            Assert.Equal(ContextDeliveryMode.OnDemandFile, Section(receipt, Timeline).DeliveryMode);
+            Assert.Equal(expectedMode, Section(receipt, Timeline).DeliveryMode);
         }
         finally
         {
