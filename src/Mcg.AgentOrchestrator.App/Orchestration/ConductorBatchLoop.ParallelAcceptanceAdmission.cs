@@ -321,8 +321,8 @@ internal sealed partial class ConductorBatchLoop
             : ConductorTickStepLedger.Measure("prep-oldest-waiter", () => ObserveOldestParallelAcceptanceWaiter(state.OrderedEligible, state.LiveAttemptGoalIds));
         var selectorInventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(
             _declaredInventoryStore, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
-        ConductorTickStepLedger.Measure("prep-passed-pair-reservation", () => PassedPairReservation.Observe(
-            driver, heldGoal, state.OrderedEligible, suppressNewAcceptanceAdmission() ? null : EvaluateReservationCandidate, tick, changedGoalLines));
+        PassedPairReservation.Observe(driver, heldGoal, state.OrderedEligible,
+            suppressNewAcceptanceAdmission() ? null : EvaluateReservationCandidate, tick, changedGoalLines);
         state.TransientRetryPriorityGoal = PassedPairReservation.GoalId is null && !suppressNewAcceptanceAdmission() &&
             (driver.MergeTrainsEnabled || driver.AcceptanceCohortsEnabled)
             ? ConductorTickStepLedger.Measure("prep-retry-priority", () => SelectTransientRetryPriorityGoal(kernel, driver, state.CohortEligible, policy,
