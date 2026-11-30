@@ -1,13 +1,23 @@
 namespace Mcg.AgentOrchestrator.Core;
 
-public sealed partial class AgentOrchestratorKernel
+internal static class TaskBriefBudget
 {
-    private static TaskBriefBudgetSelection ApplyTaskBriefBudget(
+    private static readonly HashSet<string> TaskBriefBoundaryMarkerLines = new(StringComparer.Ordinal)
+    {
+        "<!-- ACCEPTANCE_FAILURE_START -->",
+        "<!-- ACCEPTANCE_FAILURE_END -->",
+        "<!-- ACCUMULATED_RETRY_FEEDBACK_START -->",
+        "<!-- ACCUMULATED_RETRY_FEEDBACK_END -->",
+        "<!-- EFFECTIVE_ACCEPTANCE_CRITERIA_CORRECTIONS_START -->",
+        "<!-- EFFECTIVE_ACCEPTANCE_CRITERIA_CORRECTIONS_END -->"
+    };
+
+    internal static TaskBriefBudgetSelection Apply(
         IReadOnlyList<TaskBriefSegment> segments,
         AgentRole role,
         bool usesFileAccessContext)
     {
-        var budget = TaskBriefCharacterBudget(role, usesFileAccessContext);
+        var budget = PromptContextFormatter.TaskBriefCharacterBudget(role, usesFileAccessContext);
         if (!usesFileAccessContext || CountTaskBriefCharacters(segments) <= budget)
         {
             return CreateTaskBriefBudgetSelection(segments, new HashSet<LogicalArtifactIdentity>());
@@ -64,6 +74,11 @@ public sealed partial class AgentOrchestratorKernel
         {
             foreach (var line in segment.Lines)
             {
+                if (TaskBriefBoundaryMarkerLines.Contains(line))
+                {
+                    continue;
+                }
+
                 characterCount += line.Length;
                 lineCount++;
             }
