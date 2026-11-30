@@ -1,5 +1,9 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 using static Mcg.AgentOrchestrator.Infrastructure.MergeTrainReceiptTransitions;
 
 public sealed class MergeTrainReceiptTransitionModelTests
@@ -112,16 +116,111 @@ public sealed class MergeTrainReceiptTransitionModelTests
     private static void Released(string doc)
     {
         Assert.Equal(1, Bound(doc, "Binding proven stale or member hold released", "owning tick"));
-        var released = Apply(new(Stage.Passed, Receipt), new Observe(true, true), Start);
-        AssertExit(released, Stage.Released, "landing-held");
-        Assert.Equal(Result.Replay, Apply(released.State, new Observe(true, true), Start).Result);
-        Assert.Equal(Stage.Absent, Apply(released.State, new Restart(), Start).State.Stage);
-        var invalidation = new Invalidate(Mcg.AgentOrchestrator.Core.MergeTrainInvalidationReason.HoldReleased, "Member hold released.");
-        var durable = Apply(released.State, invalidation, Start);
-        AssertExit(durable, Stage.Invalidated, "Member hold released.");
-        Assert.False(durable.LandingEligible);
-        Assert.Equal(Result.Replay, Apply(durable.State, invalidation, Start).Result);
-        Assert.Equal(Stage.Absent, Apply(released.State, new Retire(), Start).State.Stage);
+        var holdTicks = Bound(doc, "observation limit reached", "qualifying observation ticks");
+        var localRelease = Apply(new(Stage.Passed, Receipt), new Observe(true, true), Start);
+        AssertExit(localRelease, Stage.Released, "landing-held");
+        AssertExit(Apply(localRelease.State, new Restart(), Start), Stage.Absent, "Local receipt tracking cleared.");
+        AssertExit(Apply(localRelease.State, new Retire(), Start), Stage.Absent, "Local receipt tracking cleared.");
+
+        var directory = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            var receipt = CreateReleaseReceipt(directory);
+            // Evidence is stored beside the database, so each scenario needs its own directory.
+            AssertDurableRelease(Path.Combine(directory, "operator", "train.db"), receipt, releaseTick: 1, operatorHold: true);
+            AssertDurableRelease(Path.Combine(directory, "tick-limit", "train.db"), receipt, holdTicks, operatorHold: false);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(directory);
+        }
+    }
+
+    private static void AssertDurableRelease(string database, MergeTrainReceipt receipt, int releaseTick, bool operatorHold)
+    {
+        var clock = new ReleaseClock();
+        var store = new MergeTrainAcceptanceStore(database, clock);
+        receipt = store.SaveGateReceipt(receipt);
+        Assert.True(receipt.HasAuthoritativeLandingEvidence);
+        var train = receipt.Identity.Value;
+        var members = receipt.Identity.Members;
+        var blocked = members[0].GoalId;
+        var operatorRequests = new Dictionary<GoalId, string> { [blocked] = "hold-request" };
+        var observation = new PassedMergeTrainReceiptHolds.Observation(
+            receipt.Identity.ObservedMainRevision,
+            members.ToDictionary(member => member.GoalId, member => (string?)member.CandidateRevision),
+            new HashSet<GoalId> { blocked }, "integration",
+            LandingHeldRequestIds: operatorHold ? operatorRequests : null);
+        var holds = new PassedMergeTrainReceiptHolds(clock.GetUtcNow);
+        for (var tick = 1; tick < releaseTick; tick++)
+        {
+            clock.Now = Start.AddSeconds(tick);
+            holds.BeginPass();
+            var held = holds.Observe(receipt, observation, store);
+            Assert.False(held.Released);
+            Assert.Equal(tick, held.HeldTicks);
+            holds.EndPass();
+            Assert.NotNull(store.TryReadReceipt(train));
+            Assert.Null(store.TryReadInvalidation(train));
+        }
+
+        clock.Now = Start.AddSeconds(releaseTick);
+        holds.BeginPass();
+        var released = holds.Observe(receipt, observation, store);
+        Assert.True(released.Released);
+        Assert.Equal(operatorHold ? "landing-held" : null, released.ReleaseReason);
+        Assert.Empty(holds.HeldGoalIds);
+        Assert.False(holds.Observe(receipt, observation, store).Released);
+        holds.EndPass();
+
+        // Reopen before the next pass so the assertion depends on the release tick's durable write.
+        var reopened = new MergeTrainAcceptanceStore(database, clock);
+        Assert.Null(reopened.TryReadReceipt(train));
+        var invalidation = Assert.IsType<MergeTrainReceiptInvalidation>(reopened.TryReadInvalidation(train));
+        Assert.Equal(receipt.ReceiptId, invalidation.ReceiptId);
+        Assert.Equal(MergeTrainInvalidationReason.HoldReleased, invalidation.Reason);
+        Assert.Equal("Member hold released.", invalidation.Detail);
+        Assert.Equal(clock.Now, invalidation.InvalidatedAt);
+
+        clock.Now = clock.Now.AddSeconds(1);
+        var restarted = new PassedMergeTrainReceiptHolds(clock.GetUtcNow);
+        Assert.Empty(restarted.HeldGoalIds);
+        restarted.BeginPass();
+        // Force delivery of a release against the same generation even though lookup now omits it.
+        Assert.True(restarted.Observe(receipt, observation with { LandingHeldRequestIds = operatorRequests }, reopened).Released);
+        restarted.EndPass();
+        Assert.Equal(invalidation, reopened.TryReadInvalidation(train));
+        Assert.Null(reopened.TryReadReceipt(train));
+        Assert.Throws<InvalidOperationException>(() => reopened.PrepareLanding(
+            receipt, members[0].CandidateRevision, receipt.Identity.ObservedMainRevision));
+    }
+
+    private static MergeTrainReceipt CreateReleaseReceipt(string directory)
+    {
+        var trx = Path.Combine(directory, "release-gate.trx");
+        File.WriteAllText(trx, """
+            <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+              <Results><UnitTestResult testName="ReleaseGate" outcome="Passed" /></Results>
+              <ResultSummary><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>
+            </TestRun>
+            """);
+        var identity = MergeTrainIdentity.Create([ReleaseMember('a'), ReleaseMember('b')], new string('d', 40),
+            new string('e', 40), "manifest");
+        return new("merge-train-receipt-" + identity.Value, identity, MergeTrainGateOutcome.Passed,
+            Start, 1, [], 0, [trx], ValidForLanding: true);
+    }
+
+    private static MergeTrainMemberBinding ReleaseMember(char id)
+    {
+        var revision = new string(id, 40);
+        return new(new GoalId(new string(id, 32)), revision, revision, ["src/Build.cs"], [],
+            ChangeRiskTier.Behavior, ConductorTransitionDecision.Auto, "Clean", "NoConflictsDetected", revision);
+    }
+
+    private sealed class ReleaseClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = Start;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static void Prepared(string doc)
