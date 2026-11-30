@@ -1,10 +1,12 @@
+using Mcg.AgentOrchestrator.App.Application;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text;
 using System.Text.Json;
 
 // Parallel-safe: each case owns its workspace and package inputs.
-public sealed class DeveloperReducedPackageTests
+public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
 {
     private const string Guidance = "context/AGENTS.md";
     private const string Survey = "context/source-survey.md";
@@ -41,15 +43,17 @@ public sealed class DeveloperReducedPackageTests
         Assert.Equal(expected, DeveloperReducedPackagePolicy.Applies(role, identity, enabled));
 
     [Xunit.Theory]
-    [Xunit.InlineData(false, ContextDeliveryMode.MandatoryFile)]
-    [Xunit.InlineData(true, ContextDeliveryMode.OnDemandFile)]
-    public void PrepareTaskForwardsOptInToTheRecordedPackage(bool enabled, ContextDeliveryMode expectedMode)
+    [Xunit.InlineData(AgentRole.Developer, false, ContextDeliveryMode.MandatoryFile)]
+    [Xunit.InlineData(AgentRole.Developer, true, ContextDeliveryMode.OnDemandFile)]
+    [Xunit.InlineData(AgentRole.Planner, true, ContextDeliveryMode.MandatoryFile)]
+    public void PrepareTaskForwardsOptInToTheRecordedPackage(
+        AgentRole role, bool enabled, ContextDeliveryMode expectedMode)
     {
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
         {
             var kernel = new AgentOrchestratorKernel();
-            var task = new TaskSpec(TaskId.New(), "Implement the scoped change.", AgentRole.Developer);
+            var task = new TaskSpec(TaskId.New(), "Preserve complete context.", role);
             var goal = kernel.CreateGoal("Preserve complete context.", [task]);
             kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
             var prepared = WorkerProfileDispatcher.PrepareTask(kernel, goal, task,
@@ -59,11 +63,132 @@ public sealed class DeveloperReducedPackageTests
                 integrationBranch: "main", reducedDeveloperPackage: enabled);
 
             var receipt = Assert.IsType<WorkerContextPackageReceipt>(prepared.Task.LastDispatch?.ContextPackageReceipt);
+            Assert.Equal(enabled, receipt.ReducedDeveloperPackage);
             Assert.Equal(expectedMode, Section(receipt, Timeline).DeliveryMode);
+
+            File.Delete(prepared.PromptPath);
+            WorkerProfileDispatcher.RestorePreparedContextIfMissing(kernel, goal, prepared.Task, "main");
+
+            Assert.True(File.Exists(prepared.PromptPath));
+            var restored = Assert.IsType<WorkerContextPackageReceipt>(prepared.Task.LastDispatch?.ContextPackageReceipt);
+            Assert.Equal(enabled, restored.ReducedDeveloperPackage);
+            Assert.Equal(expectedMode, Section(restored, Timeline).DeliveryMode);
         }
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(true)]
+    [Xunit.InlineData(false)]
+    public void ReceiptJson_RoundTripsRequestedValue(bool enabled)
+    {
+        var usage = ProviderUsageValue.Unknown("fixture");
+        var receipt = new WorkerContextPackageReceipt("fixture", [], usage, usage, usage,
+            ReducedDeveloperPackage: enabled);
+
+        var restored = JsonSerializer.Deserialize<WorkerContextPackageReceipt>(JsonSerializer.Serialize(receipt));
+
+        Assert.NotNull(restored);
+        Assert.Equal(enabled, restored.ReducedDeveloperPackage);
+    }
+
+    [Xunit.Fact]
+    public void ReceiptJson_LegacyPayloadDefaultsToFalse()
+    {
+        var usage = ProviderUsageValue.Unknown("fixture");
+        var json = JsonSerializer.Serialize(new
+        {
+            SemanticPackageId = "legacy-fixture",
+            Sections = Array.Empty<WorkerContextSectionReceipt>(),
+            InputTokens = usage,
+            CachedInputTokens = usage,
+            OutputTokens = usage
+        });
+
+        var receipt = JsonSerializer.Deserialize<WorkerContextPackageReceipt>(json);
+
+        Assert.NotNull(receipt);
+        Assert.False(receipt.ReducedDeveloperPackage);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false, false)]
+    [Xunit.InlineData(false, true)]
+    [Xunit.InlineData(true, false)]
+    [Xunit.InlineData(true, true)]
+    public void PolicySwitch_ControlsSingleDispatchAndConductorReadyStart(bool startReadyBatch, bool enabled)
+    {
+        var root = CreateSeededDispatchRepository();
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "AGENTS.md"), "Use the repository context for this fixture.");
+            RunGit(root, ["add", "AGENTS.md"], RecordedAt);
+            RunGit(root, ["commit", "-m", "Seed repository guidance"], RecordedAt);
+            var workspace = InfrastructureTestSupport.CreateRefinedWorkspace(root);
+            var prior = new TaskSpec(TaskId.New(), "Inspect the fixture.", AgentRole.Reviewer);
+            var task = new TaskSpec(TaskId.New(), "Implement the scoped change.", AgentRole.Developer);
+            var kernel = new AgentOrchestratorKernel();
+            var goal = kernel.CreateGoal("Preserve complete context.", [prior, task]);
+            InfrastructureTestSupport.MarkGoalRefined(kernel, goal);
+            var catalog = AgentCatalog.Default();
+            var agents = new[] { catalog.GetRequired(AgentRole.Developer), catalog.GetRequired(AgentRole.Reviewer) };
+            kernel.ActivateGoal(goal.Id, agents);
+            kernel.RecordTaskVerification(goal.Id, prior.Id,
+                new TaskVerificationRecord("fixture review", root, 0, "Inspection complete.", "", RecordedAt));
+            kernel.ReportTaskProgress(goal.Id, prior.Id, WorkTaskStatus.Completed, "Inspection complete.");
+            var workingDirectory = GoalWorktrees.Ensure(root, goal.Id);
+            var defaults = WorkerProfileCatalog.Default();
+            // Isolate the switch from the profile's independent AGENTS.md auto-load optimization.
+            var profiles = new WorkerProfileCatalog(defaults.Profiles
+                .Select(profile => profile with { AutoLoadsRepositoryPolicy = false }).ToArray());
+            var policy = ConductorAutonomyPolicy.Default with
+            {
+                Features = ConductorFeatureSwitches.Default with { ReducedDeveloperPackage = enabled }
+            };
+            var operations = new GoalDispatchOperations();
+            if (startReadyBatch)
+            {
+                var stopAtCheckpoint = new InvalidOperationException("Prepared dispatch reached the process checkpoint.");
+                var observed = Assert.Throws<InvalidOperationException>(() => operations.StartSubscriptionReadyTasks(
+                    kernel, workspace, goal, agents, profiles, conductorPolicy: policy,
+                    runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                    sandboxOptions: new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount,
+                        WorkerSandboxOptions.DefaultCredentialTarget),
+                    commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+                    claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli,
+                    checkpointBeforeWorkerStart: (_, goalId, taskId, phase) =>
+                    {
+                        Assert.Equal(goal.Id, goalId);
+                        Assert.Equal(task.Id, taskId);
+                        Assert.Equal(DispatchRecordCheckpointPhase.BeforeProcessStart, phase);
+                        throw stopAtCheckpoint;
+                    }));
+                Assert.Same(stopAtCheckpoint, observed);
+            }
+            else
+            {
+                operations.SubscriptionDispatchTask(kernel, workspace, goal, task, agents, profiles,
+                    conductorPolicy: policy);
+            }
+
+            var dispatch = Assert.IsType<TaskDispatchRecord>(kernel.GetTask(goal.Id, task.Id).LastDispatch);
+            Assert.Equal(workingDirectory, dispatch.WorkingDirectory);
+            var receipt = Assert.IsType<WorkerContextPackageReceipt>(dispatch.ContextPackageReceipt);
+            Assert.Equal(enabled, receipt.ReducedDeveloperPackage);
+            foreach (var identity in MovedIdentities)
+            {
+                var defaultMode = identity == Guidance ? ContextDeliveryMode.InlineFull : ContextDeliveryMode.MandatoryFile;
+                var expectedMode = enabled ? ContextDeliveryMode.OnDemandFile : defaultMode;
+                var section = Section(receipt, identity);
+                Assert.Equal((identity, expectedMode), (section.LogicalIdentity, section.DeliveryMode));
+            }
+        }
+        finally
+        {
+            Assert.True(GoalWorktrees.DeleteDirectoryWithRetry(root), $"Could not delete fixture repository '{root}'.");
         }
     }
 
