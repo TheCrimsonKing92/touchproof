@@ -43,10 +43,11 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         _launchOverride = launchOverride;
         _structural = new(reference, structuralEvaluator, _time);
         _buildLedger = buildLedger;
-        _resolveOutputStore = resolveOutputStore ?? TreeBuildOutputStore.ForRepository;
         _runOutputIdentityProbe = runOutputIdentityProbe;
         _storageRoot = storageRoot ?? (reference.StorageRoot is { } root
             ? new DotnetBuildStorageRoot(root) : DotnetBuildStorageLayout.CaptureStorageRoot());
+        _resolveOutputStore = resolveOutputStore ??
+            (worktree => TreeBuildOutputStore.ForRepository(worktree, reference.TreeOutputStoreMaxBytes, _storageRoot));
         if (reference.Admission is not { } admission || admission.GoalId != reference.GoalId ||
             admission.TaskId != reference.TaskId || admission.DispatchedAt != reference.DispatchAt)
             throw new UnauthorizedAccessException("Worker build host lacks exact dispatch admission authority.");
@@ -122,6 +123,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         WorkerBuildRestoreFailureReader.RestoreFailure? restoreFailure = null;
         var buildReceipt = _buildLedger is null ? null : new WorkerBuildReceiptObservation(_buildLedger);
         var publication = WorkerBuildOutputPublication.SkippedCompilerFailed;
+        long? outputStoreMaxBytes = null;
         var terminalSafe = true;
         var policyDigest = "unavailable";
         string? policyError = null;
@@ -183,7 +185,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 var tempRoot = Path.Combine(slot.Environment.ArtifactsPath, "tmp", invocation.Id);
                 Directory.CreateDirectory(tempRoot);
                 var (outputPlan, ineligiblePublication) = PlanOutputPublication(slot.Environment, tempRoot);
-                var compilerEnvironment = outputPlan?.Environment ?? slot.Environment;
+                var compilerEnvironment = outputPlan is { SolutionTarget: null } ? outputPlan.Environment : slot.Environment;
                 if (task.LastDispatch.SandboxLowIntegrity)
                 {
                     var labeling = new IcaclsIntegrityLabeler().SetIntegrityWithDiagnostics(
@@ -249,7 +251,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 if (!invocation.IsTerminal) CompleteDecision(StopCause.None);
                 if (invocation.Outcome == WorkerBuildOutcome.Success && compiler is not null &&
                     exits.Count == targets.Count && exits.All(exit => exit == 0))
-                    publication = outputPlan is null ? ineligiblePublication : PublishOutputs(outputPlan, compiler);
+                    publication = outputPlan is null ? ineligiblePublication : PublishOutputs(outputPlan, compiler, logRoot);
             }
         }
         catch (OperationCanceledException)
@@ -280,7 +282,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         {
             qos?.Dispose();
             buildReceipt?.Record(invocation, invocation.Outcome == WorkerBuildOutcome.StaleCandidate
-                ? WorkerBuildOutputPublication.SkippedCandidateChanged : publication);
+                ? WorkerBuildOutputPublication.SkippedCandidateChanged : publication, outputStoreMaxBytes);
             if (terminalSafe)
             {
                 child?.Dispose();
@@ -322,7 +324,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         {
             try
             {
-                if (targets.Count != 1) return (null, WorkerBuildOutputPublication.SkippedProjectSetDiffers);
+                if (targets.Count != 1) return (null, WorkerBuildOutputPublication.SkippedTargetCountNotOne);
 
                 var target = Path.GetFullPath(targets[0], root);
                 var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -332,14 +334,27 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                     check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
                     check.Project is { Length: > 0 } project &&
                     string.Equals(Path.GetFullPath(project, root), target, pathComparison));
-                if (check is null) return (null, WorkerBuildOutputPublication.SkippedProjectSetDiffers);
+                if (check is null) return (null, WorkerBuildOutputPublication.SkippedNoMatchingAcceptanceCheck);
 
-                var phase = AcceptanceDotnetBuildPhase.WithoutAnalyzers(AcceptanceDotnetBuildPhase.Create(
-                    root, [check], changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence"), _ => null));
-                if (phase.BuildArguments.ElementAtOrDefault(2) is not { Length: > 0 } acceptanceTarget ||
-                    acceptanceTarget.StartsWith('-') || acceptanceTarget.StartsWith('@') ||
-                    !string.Equals(Path.GetFullPath(acceptanceTarget, root), target, pathComparison))
-                    return (null, WorkerBuildOutputPublication.SkippedProjectSetDiffers);
+                var phase = CreateBuildPhase(manifest.Checks);
+                var acceptanceTarget = ResolveBuildTarget(phase);
+                string? solutionTarget = null;
+                if (!string.Equals(acceptanceTarget, target, pathComparison))
+                {
+                    if (acceptanceTarget is not null && Path.GetExtension(acceptanceTarget) is ".sln" or ".slnx")
+                    {
+                        if (!File.Exists(acceptanceTarget))
+                            return (null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
+                        solutionTarget = acceptanceTarget;
+                    }
+                    else
+                    {
+                        // Keep the existing publication path for a directly matched project.
+                        phase = CreateBuildPhase([check]);
+                        if (!string.Equals(ResolveBuildTarget(phase), target, pathComparison))
+                            return (null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
+                    }
+                }
 
                 // Acceptance may supply global properties the worker did not build with.
                 var configuration = $"-p:Configuration={request.Configuration}";
@@ -351,7 +366,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
 
                 // The goal lease can preserve previous outputs. Publish from an invocation-owned directory.
                 var freshEnvironment = environment.DeriveArtifactsPath(Path.Combine(tempRoot, "out"));
-                return (new(phase.BuildArguments, freshEnvironment, manifest.ToolHomes, target), "");
+                return (new(phase.BuildArguments, freshEnvironment, manifest.ToolHomes, target, solutionTarget), "");
             }
             catch (MissingAcceptanceManifestException)
             {
@@ -361,13 +376,24 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             {
                 return (null, WorkerBuildOutputPublication.PublishFailed);
             }
+
+            DotnetTestBuildPhase CreateBuildPhase(IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> checks) =>
+                AcceptanceDotnetBuildPhase.WithoutAnalyzers(AcceptanceDotnetBuildPhase.Create(
+                    root, checks, changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence"), _ => null));
+
+            string? ResolveBuildTarget(DotnetTestBuildPhase phase) =>
+                phase.BuildArguments.ElementAtOrDefault(2) is { Length: > 0 } argument &&
+                !argument.StartsWith('-') && !argument.StartsWith('@') ? Path.GetFullPath(argument, root) : null;
         }
 
-        string PublishOutputs(OutputPublicationPlan plan, ProcessStartInfo compiler)
+        string PublishOutputs(OutputPublicationPlan plan, ProcessStartInfo compiler, string logRoot)
         {
             try
             {
                 stop.Token.ThrowIfCancellationRequested();
+                if (plan.SolutionTarget is { } solution && !SolutionContainsWorkerTarget(solution, plan.WorkerTarget, compiler))
+                    return WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers;
+
                 var identity = TreeBuildOutputIdentityResolver.ResolveAsync(plan.BuildArguments, plan.Environment, root,
                     plan.ToolHomes, stop.Token, _runOutputIdentityProbe).GetAwaiter().GetResult();
                 if (identity is not { IsComplete: true } ||
@@ -375,8 +401,12 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                     !MatchesWorkerCompiler(plan, compiler, identity))
                     return WorkerBuildOutputPublication.SkippedIdentityIncomplete;
 
+                if (plan.SolutionTarget is not null && RunAcceptanceTargetBuild(plan, compiler, logRoot) != 0)
+                    return WorkerBuildOutputPublication.PublishFailed;
+
                 var store = _resolveOutputStore(root);
                 CheckCurrent();
+                outputStoreMaxBytes = store?.ByteBudget;
                 return store?.Publish(BuildReceipt.Digest(invocation.TreeDigest), identity, plan.Environment.ArtifactsPath, stop.Token) == true
                     ? WorkerBuildOutputPublication.Published : WorkerBuildOutputPublication.PublishFailed;
             }
@@ -390,21 +420,72 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             }
         }
 
+        bool SolutionContainsWorkerTarget(string solution, string target, ProcessStartInfo compiler)
+        {
+            var listing = RunCompilerProbe(["sln", solution, "list"], compiler);
+            var lines = listing?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            if (lines is not { Length: > 2 } || !lines[1].All(character => character == '-')) return false;
+
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return lines.Skip(2).Any(project => string.Equals(target, Path.GetFullPath(
+                project.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(solution)!), comparison));
+        }
+
+        int RunAcceptanceTargetBuild(OutputPublicationPlan plan, ProcessStartInfo compiler, string logRoot)
+        {
+            CheckCurrent();
+            var info = new ProcessStartInfo(compiler.FileName) { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true };
+            CopyCompilerEnvironment(compiler, info);
+            foreach (var argument in AcceptanceCheckCommandBuilder.WithBuildEnvironmentArguments(plan.BuildArguments, plan.Environment).Skip(1))
+                info.ArgumentList.Add(argument);
+            if (_launchOverride is { } launchOverride) info = launchOverride(plan.SolutionTarget!, info);
+
+            // The worker invocation already records the scoped compiler result. Keep the supplemental
+            // process in a contained job and retain custody until its termination is confirmed.
+            child = OwnedProcessGroup.StartSuspendedContainedWithFileCapture(info,
+                Path.Combine(logRoot, "acceptance-target.out.log"), Path.Combine(logRoot, "acceptance-target.err.log"));
+            terminalSafe = false;
+            try
+            {
+                var started = child;
+                qos = BuildLaunchQosSweep.Begin("worker-build", _reference.StatePath, invocation.GoalId,
+                    started.Process.Id, _ => started.Group.TryGetActiveProcessIds(out var ids) ? ids : null,
+                    _executionQosSetter, _executionQosInterval);
+                if (task.LastDispatch.SandboxLowIntegrity) child.LowerIntegrityBeforeResume();
+                TaskIntentAdmission.ExecuteAuthorized(_reference.Admission!, "worker-build:" + invocation.Id + ":" + child.Process.Id, () =>
+                {
+                    CheckWorkerCurrent();
+                    child.Resume();
+                });
+                while (!child.WaitForOwnedExit(TimeSpan.FromMilliseconds(100))) CheckCurrent(validateCandidate: false);
+                return child.TryReadOwnedExitCode() ?? throw new InvalidOperationException("Owned compiler exit was not observed.");
+            }
+            finally
+            {
+                StopChild();
+                qos = null;
+                child.Dispose();
+                child = null;
+            }
+        }
+
         bool MatchesWorkerCompiler(OutputPublicationPlan plan, ProcessStartInfo compiler, TreeBuildOutputIdentity identity)
         {
             // The worker starts an absolute executable, while the acceptance probe resolves dotnet on its own.
-            string[] command = ["msbuild", plan.Target, $"-p:Configuration={request.Configuration}",
+            string[] command = ["msbuild", plan.WorkerTarget, $"-p:Configuration={request.Configuration}",
                 "-p:BuildInParallel=false", "-p:UseSharedCompilation=false",
                 .. AcceptanceCheckCommandBuilder.AnalyzersOffBuildProperties, $"-p:ArtifactsPath={plan.Environment.ArtifactsPath}",
                 "-getProperty:Configuration,NETCoreSdkVersion", "-nologo"];
+            return RunCompilerProbe(command, compiler) is { } output &&
+                TreeBuildOutputIdentityResolver.MatchesCompilerProperties(output, identity);
+        }
+
+        string? RunCompilerProbe(string[] command, ProcessStartInfo compiler)
+        {
             var probe = _runOutputIdentityProbe?.Invoke(command, stop.Token) ??
                 TreeBuildOutputIdentityResolver.RunDotnetProbeAsync(compiler.FileName, command, root, stop.Token, start =>
-                {
-                    start.Environment.Clear();
-                    foreach (var (name, value) in compiler.Environment) start.Environment[name] = value;
-                });
-            return probe.GetAwaiter().GetResult() is { } output &&
-                TreeBuildOutputIdentityResolver.MatchesCompilerProperties(output, identity);
+                    CopyCompilerEnvironment(compiler, start));
+            return probe.GetAwaiter().GetResult();
         }
 
         void Save(WorkerBuildInvocation next)
@@ -459,8 +540,14 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         }
     }
 
+    private static void CopyCompilerEnvironment(ProcessStartInfo compiler, ProcessStartInfo start)
+    {
+        start.Environment.Clear();
+        foreach (var (name, value) in compiler.Environment) start.Environment[name] = value;
+    }
+
     private sealed record OutputPublicationPlan(string[] BuildArguments, DotnetBuildEnvironment Environment,
-        IReadOnlyList<DeclaredToolHome> ToolHomes, string Target);
+        IReadOnlyList<DeclaredToolHome> ToolHomes, string WorkerTarget, string? SolutionTarget);
 
     internal static ProcessStartInfo BuildStartInfo(string root, string project, string configuration,
         IReadOnlyList<string> isolatedArguments, string temporaryDirectory,

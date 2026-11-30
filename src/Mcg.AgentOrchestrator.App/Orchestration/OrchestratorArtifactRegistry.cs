@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // Storage classes describe custody and current policy. Budgets are advisory.
@@ -83,6 +85,7 @@ internal static class OrchestratorArtifactRegistry
         Source("collaboration-items.db", "Execution/Persistence/CollaborationItemStore.Storage.cs"),
         Source("operator-directives.db", "Execution/Persistence/SqliteOperatorDirectiveStore.cs"),
         Source("operator-escapes.db", "Execution/Persistence/OperatorEscapeStore.cs", owner: "SqliteOperatorEscapeStore"),
+        Source("driver-usage.db", "Execution/Persistence/DriverUsageStore.cs", owner: "SqliteDriverUsageStore"),
         Source("operator-intents.db", "Execution/Persistence/OperatorIntentStore.cs", owner: "SqliteOperatorIntentStore"),
         Source("operator-lessons.db", "Execution/Persistence/OperatorLessonStore.cs", owner: "SqliteOperatorLessonStore"),
         Source("progressive-review-glance-circuit.db", "Execution/Persistence/ProgressiveReviewGlanceCircuitStore.cs", owner: "SqliteProgressiveReviewGlanceCircuitStore"),
@@ -137,6 +140,11 @@ internal static class OrchestratorArtifactRegistry
             "WorkerBuildScopeToolCacheRetention keeps the newest 8 digest entries and all entries written within 2 days.",
             WriterLiteral: "Get-WorkerBuildScopeToolCacheRoot")
         { ExternalRoot = WorkerBuildScopeToolCacheIdentity.Root },
+        new Entry(TreeBuildOutputStore.DirectoryName, nameof(TreeBuildOutputStore), WriterKind.Source,
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/TreeBuildOutputStore.cs",
+            RetentionKind.Unmanaged, null, TreeBuildOutputStoreBudget.DefaultMaxBytes,
+            "Publish and restore prune each repository store by 48 entries, 7 days and its project byte budget. The aggregate class reports the effective project budget.")
+        { ExternalRoot = () => TreeBuildOutputStore.StoreDirectory(DotnetBuildStorageLayout.CaptureStorageRoot().RootPath) },
         Source("rollback", "App/Orchestration/GoalRollbackPlanner.cs",
             note: "Written only by the CLI accept fast-forward path; last write 2026-09-12; 215 per-goal JSON files."),
         Operator("operator-evidence", RetentionKind.KeepForever),
@@ -154,6 +162,12 @@ internal static class OrchestratorArtifactRegistry
         Retired("operator-decisions.json", "Last write 2026-06-17."),
         Retired("state.json", "Last write 2026-06-11.")
     ]);
+
+    internal static IReadOnlyList<Entry> ForStorageHealth(long? treeOutputStoreMaxBytes) =>
+        treeOutputStoreMaxBytes is null ? Entries : Entries.Select(entry =>
+            entry.Pattern == TreeBuildOutputStore.DirectoryName
+                ? entry with { BudgetBytes = treeOutputStoreMaxBytes.Value }
+                : entry).ToArray();
 
     internal static Entry? Classify(string topLevelName, IReadOnlyList<Entry>? entries = null)
     {

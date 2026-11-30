@@ -18,6 +18,8 @@ internal sealed partial class ConductorStewardHost
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly ConductorStewardCaseDSources? _caseDSources;
     private readonly ConductorStewardCaseG? _caseG;
+    private Func<(ConductorBatchLoop.LiveAcceptanceCensus Census, int Width)>? _captureAcceptanceOccupants;
+    private Func<Goal, int>? _getAcceptanceSlotCount;
     private readonly CancellationTokenSource _shutdown = new();
     private Task<string>? _round;
     private ConductorStewardStoredTrigger? _running;
@@ -60,6 +62,13 @@ internal sealed partial class ConductorStewardHost
     internal bool Enabled { get; set; }
     internal Task? CurrentRound => _round;
 
+    internal void UseAcceptanceOccupants(Func<(ConductorBatchLoop.LiveAcceptanceCensus Census, int Width)> source,
+        Func<Goal, int>? getAcceptanceSlotCount = null)
+    {
+        _captureAcceptanceOccupants = source;
+        _getAcceptanceSlotCount = getAcceptanceSlotCount;
+    }
+
     internal void Stop()
     {
         var interrupted = _round is { IsCompleted: false };
@@ -99,6 +108,7 @@ internal sealed partial class ConductorStewardHost
             workspace.IntegrationBranch, workspace.ExecutionDirectory);
         var grouped = new ConductorGroupedGateAttemptCoordinator(
             Path.Combine(workspace.OrchestratorDirectory, "grouped-gate-attempts"));
+        var caseGReads = new ConductorStewardCaseGTickReads(grouped.ReadAll, _ => workspace.ExecutionDirectory);
         ConductorStewardHost? host = null;
         host = new ConductorStewardHost(
             new ConductorStewardTriggerStore(Path.Combine(workspace.OrchestratorDirectory, "steward-triggers.db")),
@@ -127,17 +137,14 @@ internal sealed partial class ConductorStewardHost
             caseDSources: caseDSources,
             caseG: new ConductorStewardCaseG(
                 OperatorIntentCoordinator.BuildLiveAcceptanceAttemptQuery(solo),
-                goalId => grouped.ReadAll().Any(attempt => attempt.ReconciledAt is null &&
-                    attempt.Members.Any(member => member.GoalId == goalId.Value)),
-                goal => GoalOperationJournal.HasCompletedLandingEvidence(
-                    GoalOperationJournal.Read(workspace.ExecutionDirectory, goal.Id)),
+                caseGReads.InUnreconciledGroupedGate,
+                caseGReads.HasLandingEvidence,
                 caseDSources.ResolveHead,
-                policy is null ? null : goalId => ConductorStewardCaseG.IsQueuedBehindOtherOccupants(goalId,
-                    solo.GetAllCapacityReservingAttempts().Select(attempt => attempt.GoalId).ToArray(),
-                    grouped.ReadAll().Where(attempt => attempt.ReconciledAt is null)
-                        .Select(attempt => (IReadOnlyCollection<string>)attempt.Members
-                            .Select(member => member.GoalId).ToArray()).ToArray(),
-                    policy().AcceptanceWidth)));
+                beginTick: caseGReads.BeginTick));
+        if (policy is not null)
+            host.UseAcceptanceOccupants(() =>
+                (LiveAcceptanceOccupantListing.CaptureStewardAcceptanceOccupants(solo.GetAllCapacityReservingAttempts,
+                    () => new([])), policy().AcceptanceWidth));
         return host;
     }
 
@@ -149,12 +156,35 @@ internal sealed partial class ConductorStewardHost
         if (!Enabled) return changed;
         (_model as IConductorModelBindingRefresh)?.RefreshBindings();
         var now = _utcNow();
+        ReconcileSubmittedRoutes();
+        if (_caseG is not null)
+        {
+            _caseG.BeginTick();
+            var openCaseGGoals = _triggers.OpenCaseGGoalIds();
+            Func<Goal, bool?>? acceptanceHold = null;
+            if (_captureAcceptanceOccupants is { } capture)
+            {
+                var occupancy = new Lazy<(ConductorBatchLoop.LiveAcceptanceCensus Census, int Width)>(() =>
+                {
+                    var snapshot = capture();
+                    if (snapshot.Census.CaptureFailure is { } failure)
+                        _conduct.Append("steward", null, $"case=G reason=live-census-unavailable " +
+                            $"error={ConductorBatchLoop.SanitizeReason(failure.Message)}");
+                    return snapshot;
+                });
+                acceptanceHold = goal =>
+                {
+                    var (census, width) = occupancy.Value;
+                    var slotCount = _getAcceptanceSlotCount?.Invoke(goal) ?? width;
+                    return ConductorStewardCaseG.IsQueuedBehindOtherOccupants(goal.Id, census, Math.Min(width, slotCount));
+                };
+            }
+            foreach (var goal in kernel.Goals.Where(goal => !goal.IsTerminal &&
+                         (onlyGoalId is null || goal.Id.Value == onlyGoalId)))
+                ServiceCaseG(kernel, goal, now, changed, openCaseGGoals.Contains(goal.Id.Value), acceptanceHold);
+        }
         foreach (var expired in _triggers.ExpireStale(now.AddMinutes(-15)))
             Record(expired.Trigger, "model-failure", "timeout", null);
-        ReconcileSubmittedRoutes();
-        foreach (var goal in kernel.Goals.Where(goal => !goal.IsTerminal &&
-                     (onlyGoalId is null || goal.Id.Value == onlyGoalId)))
-            ServiceCaseG(kernel, goal, now, changed);
         Harvest(kernel, onlyGoalId, changed);
 
         foreach (var goal in kernel.Goals.Where(goal => !goal.IsTerminal &&
@@ -234,10 +264,17 @@ internal sealed partial class ConductorStewardHost
     }
 
     private void ServiceCaseG(AgentOrchestratorKernel kernel, Goal goal, DateTimeOffset now,
-        HashSet<GoalId> changed)
+        HashSet<GoalId> changed, bool hasOpenTrigger, Func<Goal, bool?>? acceptanceHold)
     {
-        if (_caseG is null) return;
-        foreach (var trigger in _caseG.Detect(goal, now))
+        var detected = _caseG!.Detect(goal, now, hasOpenTrigger, acceptanceHold, out var hold);
+        if (hasOpenTrigger && hold != ConductorStewardCaseGHold.None)
+        {
+            var reason = hold == ConductorStewardCaseGHold.LiveGate ? "live-gate-started" : "queued-behind-occupants";
+            foreach (var closed in _triggers.CloseOpenCaseG(goal.Id.Value))
+                Record(closed.Trigger, "no-action", reason, null);
+            return;
+        }
+        foreach (var trigger in detected)
         {
             if (!_triggers.NeedsInspection(trigger.GoalId, trigger.TaskId, trigger.CandidateSha, trigger.Kind))
                 continue;

@@ -27,6 +27,7 @@ internal sealed class FocusedFindingEvidenceExecutor(OrchestratorWorkspace works
             verifier, worktreePath, goal.Id, request,
             stableSlotLease?.Environment.BuildPermitIndex, stableSlotLease,
             runBaselineArm, cancellationToken, repositoryTarget?.IntegrationBranch ?? workspace.IntegrationBranch,
+            repositoryTarget?.ProjectHomeDirectory ?? workspace.OrchestratorDirectory,
             negativeControl, revertPaths, mutation,
             repositoryTarget is null ? NegativeControlRevertSetResolver.Resolve(goal) : null,
             repositoryTarget?.ProjectHomeDirectory ?? workspace.ProjectHomeDirectoryOrNull, continuation: continuation);

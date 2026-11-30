@@ -17,16 +17,38 @@ internal sealed record TreeBuildOutputIdentity(
         !string.IsNullOrWhiteSpace(Architecture);
 }
 
-internal enum TreeBuildOutputRefusal { NotFound, IdentityDiffers, VerificationFailed }
+internal enum TreeBuildOutputRefusal
+{
+    NotFound,
+    IdentityDiffers,
+    IdentityIncomplete,
+    CacheIoFailure,
+    ManifestMismatch,
+    FileSetMismatch,
+    HashMismatch,
+    Expired,
+    NotAttempted,
+}
 
-internal readonly record struct TreeBuildOutputRestore(TreeBuildOutputRefusal? Refusal, int FileCount = 0)
+internal readonly record struct TreeBuildOutputRestore(
+    TreeBuildOutputRefusal? Refusal, int FileCount = 0, string? Detail = null)
 {
     internal bool Hit => Refusal is null;
+
+    internal string? ReceiptReason
+    {
+        get
+        {
+            var reason = Refusal?.ToReceiptReason();
+            return reason is null || Detail is null ? reason : $"{reason}:{Detail}";
+        }
+    }
 }
 
 internal sealed class TreeBuildOutputStore(
     string root, TimeProvider? clock = null, Func<string, string>? contentHash = null, long? maxBytes = null)
 {
+    internal const string DirectoryName = "tree-output-store";
     private const string ManifestName = "manifest.json";
     private const string OutputsName = "outputs";
     private const int EntryLimit = 48;
@@ -45,13 +67,19 @@ internal sealed class TreeBuildOutputStore(
     private sealed class RestoreRollbackException(string staging, Exception cause) :
         InvalidOperationException($"Could not roll back a build output restore. Backups remain at {staging}.", cause);
 
-    internal static TreeBuildOutputStore? ForRepository(string worktree)
+    internal static string StoreDirectory(string storageRoot) => Path.Combine(storageRoot, DirectoryName);
+
+    internal long? ByteBudget => byteBudget;
+
+    internal static TreeBuildOutputStore? ForRepository(string worktree, long? maxBytes = null,
+        DotnetBuildStorageRoot? storageRoot = null)
     {
         var result = GitCli.Run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir");
         var common = result.Output.Trim();
         if (result.ExitCode != 0 || !Path.IsPathFullyQualified(common)) return null;
         var repository = TreeBuildOutputStore.HashKey(System.OperatingSystem.IsWindows() ? common.ToUpperInvariant() : common);
-        return new(Path.Combine(DotnetBuildEnvironmentManager.CaptureStorageRoot().RootPath, "tree-output-store", repository));
+        var directory = StoreDirectory((storageRoot ?? DotnetBuildStorageLayout.CaptureStorageRoot()).RootPath);
+        return new(Path.Combine(directory, repository), maxBytes: TreeBuildOutputStoreBudget.Resolve(maxBytes));
     }
 
     internal static string HashKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -132,7 +160,7 @@ internal sealed class TreeBuildOutputStore(
         Action<string>? prepareStagedTarget = null)
     {
         if (!HasTreeDigest(treeDigest)) return new(TreeBuildOutputRefusal.NotFound);
-        if (identity is null || !identity.IsComplete) return new(TreeBuildOutputRefusal.VerificationFailed);
+        if (identity is null || !identity.IsComplete) return new(TreeBuildOutputRefusal.IdentityIncomplete);
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
@@ -149,9 +177,9 @@ internal sealed class TreeBuildOutputStore(
                 if (Attributes(entry) is not null)
                 {
                     RequireDirectory(entry);
-                    // An expired snapshot is ineligible for restore before it can become active.
-                    if (now - Directory.GetLastWriteTimeUtc(entry) <= MaxAge)
-                        result = RestoreEntry(entry, treeDigest, identity, targetArtifactsPath,
+                    result = now - Directory.GetLastWriteTimeUtc(entry) > MaxAge
+                        ? new(TreeBuildOutputRefusal.Expired)
+                        : RestoreEntry(entry, treeDigest, identity, targetArtifactsPath,
                             cancellationToken, prepareStagedTarget);
                 }
             }
@@ -167,13 +195,13 @@ internal sealed class TreeBuildOutputStore(
                 return hit;
             }
 
-            Prune(result.HasValue ? entry : null, now);
+            Prune(result is { Refusal: not TreeBuildOutputRefusal.Expired } ? entry : null, now);
             return result ?? new(Attributes(tree) is null
                 ? TreeBuildOutputRefusal.NotFound : TreeBuildOutputRefusal.IdentityDiffers);
         }
         catch (Exception error) when (IsCacheFailure(error))
         {
-            return new(TreeBuildOutputRefusal.VerificationFailed);
+            return new(TreeBuildOutputRefusal.CacheIoFailure, Detail: error.GetType().Name);
         }
     }
 
@@ -182,22 +210,24 @@ internal sealed class TreeBuildOutputStore(
     {
         var manifestPath = Path.Combine(entry, ManifestName);
         if ((Attributes(manifestPath) & FileAttributes.ReparsePoint) is not (null or 0))
-            return new(TreeBuildOutputRefusal.VerificationFailed);
+            return new(TreeBuildOutputRefusal.ManifestMismatch);
         var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifestPath), Json);
         if (manifest is not { Version: ManifestVersion, Files.Count: > 0, Identity.IsComplete: true } ||
             manifest.TreeDigest != treeDigest || IdentityKey(manifest.Identity) != IdentityKey(identity))
-            return new(TreeBuildOutputRefusal.VerificationFailed);
+            return new(TreeBuildOutputRefusal.ManifestMismatch);
 
         var outputs = ListFiles(Path.Combine(entry, OutputsName));
         if (outputs.Count != manifest.Files.Count ||
             outputs.Keys.Any(path => IsBuildMetadata(path.Split(Path.DirectorySeparatorChar, 2)[0])))
-            return new(TreeBuildOutputRefusal.VerificationFailed);
+            return new(TreeBuildOutputRefusal.FileSetMismatch);
         // Use only paths enumerated under the snapshot root. Prove every hash before the first copy.
         foreach (var (relative, source) in outputs)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!manifest.Files.TryGetValue(relative, out var expected) || HashFile(source) != expected)
-                return new(TreeBuildOutputRefusal.VerificationFailed);
+            if (!manifest.Files.TryGetValue(relative, out var expected))
+                return new(TreeBuildOutputRefusal.FileSetMismatch);
+            if (HashFile(source) != expected)
+                return new(TreeBuildOutputRefusal.HashMismatch);
         }
 
         StageAndInstall(outputs, manifest.Files, targetArtifactsPath, cancellationToken, prepareStagedTarget);
@@ -459,20 +489,34 @@ internal sealed class TreeBuildOutputStore(
 }
 
 internal sealed class TreeBuildOutputReuse(
+    Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentityResolution>> resolveIdentityWithReason,
     Func<TreeBuildOutputStore?> resolveStore,
-    Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity,
     Func<string, bool>? matchesLiveTree = null,
     Action<DotnetBuildEnvironment, string>? prepareStagedTarget = null,
     CancellationToken cancellationToken = default)
 {
+    internal TreeBuildOutputReuse(Func<TreeBuildOutputStore?> resolveStore,
+        Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity,
+        Func<string, bool>? matchesLiveTree = null,
+        Action<DotnetBuildEnvironment, string>? prepareStagedTarget = null,
+        CancellationToken cancellationToken = default)
+        : this(async (phase, environment) =>
+            {
+                var identity = await resolveIdentity(phase, environment).ConfigureAwait(false);
+                return identity is null
+                    ? TreeBuildOutputIdentityResolution.Refused(TreeBuildOutputNotAttemptedReason.IdentityUnresolved)
+                    : TreeBuildOutputIdentityResolution.Resolved(identity);
+            }, resolveStore, matchesLiveTree, prepareStagedTarget, cancellationToken) { }
+
     internal TreeBuildOutputReuse(TreeBuildOutputStore store,
         Func<DotnetTestBuildPhase, DotnetBuildEnvironment, Task<TreeBuildOutputIdentity?>> resolveIdentity)
         : this(() => store, resolveIdentity) { }
 
-    internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context) =>
-        new(() => TreeBuildOutputStore.ForRepository(worktree),
-            (phase, environment) => TreeBuildOutputIdentityResolver.ResolveAsync(phase.BuildArguments, environment, worktree,
+    internal static TreeBuildOutputReuse ForProduction(string worktree, IAcceptanceRunExecutionContext? context,
+        DotnetBuildStorageRoot storageRoot, long maxBytes) =>
+        new((phase, environment) => TreeBuildOutputIdentityResolver.ResolveDetailedAsync(phase.BuildArguments, environment, worktree,
                 context?.Settings.DeclaredToolHomes, context?.CancellationToken ?? CancellationToken.None),
+            () => TreeBuildOutputStore.ForRepository(worktree, maxBytes, storageRoot),
             digest => WorktreeTreeDigest.TryCompute(worktree, out var live, out _) &&
                 string.Equals(live, BuildReceipt.Digest(digest), StringComparison.Ordinal),
             (environment, staged) => PrepareProductionTarget(environment, staged, context?.ArtifactCustody),
@@ -492,14 +536,22 @@ internal sealed class TreeBuildOutputReuse(
 
         var environment = phase.BuildEnvironment!;
         var wall = Stopwatch.StartNew();
-        phase.TreeOutputRestore = new(TreeBuildOutputRefusal.VerificationFailed);
+        var restoreStarted = false;
         try
         {
-            if (matchesLiveTree?.Invoke(digest) == false || resolveStore() is not { } store ||
-                await resolveIdentity(phase, environment).ConfigureAwait(false) is not { IsComplete: true } identity)
-                return null;
+            if (matchesLiveTree?.Invoke(digest) == false)
+                return Refuse(TreeBuildOutputNotAttemptedReason.LiveTreeMismatch);
+            if (resolveStore() is not { } store)
+                return Refuse(TreeBuildOutputNotAttemptedReason.NoStore);
+            var resolution = await resolveIdentityWithReason(phase, environment).ConfigureAwait(false);
+            if (resolution.FailureReason is { } failureReason)
+                return Refuse(failureReason, resolution.FailureDetail);
+            if (resolution.Identity is not { IsComplete: true } identity)
+                return Refuse(TreeBuildOutputNotAttemptedReason.IdentityIncomplete);
 
-            var restore = store.TryRestore(digest, identity, environment.ArtifactsPath, cancellationToken, staged =>
+            var artifactsPath = environment.ArtifactsPath;
+            restoreStarted = true;
+            var restore = store.TryRestore(digest, identity, artifactsPath, cancellationToken, staged =>
             {
                 if (matchesLiveTree?.Invoke(digest) == false)
                     throw new IOException("The candidate tree changed during build output restore.");
@@ -510,14 +562,26 @@ internal sealed class TreeBuildOutputReuse(
             if (restore.Hit)
             {
                 buildResult = (new AcceptanceCheckResult("build", true, 0, null,
-                    environment.ArtifactsPath, "goal-acceptance-verifier", environment.LeaseId,
+                    artifactsPath, "goal-acceptance-verifier", environment.LeaseId,
                     wall.ElapsedMilliseconds, ResultSummary:
                     $"tree-output-reuse status=hit tree={digest} identity={TreeBuildOutputStore.IdentityKey(identity)} files={restore.FileCount}"), false);
             }
-            return new Attempt(store, digest, identity, environment.ArtifactsPath, matchesLiveTree, cancellationToken, buildResult);
+            return new Attempt(store, digest, identity, artifactsPath, matchesLiveTree, cancellationToken, buildResult);
         }
         catch (Exception error) when (TreeBuildOutputStore.IsCacheFailure(error) || error is Win32Exception)
         {
+            phase.TreeOutputRestore = new(
+                restoreStarted ? TreeBuildOutputRefusal.CacheIoFailure : TreeBuildOutputRefusal.NotAttempted,
+                Detail: error.GetType().Name);
+            return null;
+        }
+
+        Attempt? Refuse(string reason, string? failureDetail = null)
+        {
+            var detail = TreeBuildOutputNotAttemptedReason.Detail(reason);
+            if (reason == TreeBuildOutputNotAttemptedReason.IdentityProbeNonzeroExit && !string.IsNullOrEmpty(failureDetail))
+                detail += $"; {failureDetail}";
+            phase.TreeOutputRestore = new(TreeBuildOutputRefusal.NotAttempted, Detail: detail);
             return null;
         }
     }
@@ -574,7 +638,13 @@ internal static class TreeBuildOutputRefusalExtensions
     {
         TreeBuildOutputRefusal.NotFound => "not-found",
         TreeBuildOutputRefusal.IdentityDiffers => "identity-differs",
-        TreeBuildOutputRefusal.VerificationFailed => "verification-failed",
+        TreeBuildOutputRefusal.IdentityIncomplete => "identity-incomplete",
+        TreeBuildOutputRefusal.CacheIoFailure => "cache-io-failure",
+        TreeBuildOutputRefusal.ManifestMismatch => "manifest-mismatch",
+        TreeBuildOutputRefusal.FileSetMismatch => "file-set-mismatch",
+        TreeBuildOutputRefusal.HashMismatch => "hash-mismatch",
+        TreeBuildOutputRefusal.Expired => "expired",
+        TreeBuildOutputRefusal.NotAttempted => "not-attempted",
         _ => throw new ArgumentOutOfRangeException(nameof(refusal))
     };
 }

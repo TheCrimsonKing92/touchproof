@@ -7,7 +7,8 @@ internal static class PlannerBriefAmendmentBriefEditor
 {
     internal static string Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment)
     {
-        if (string.IsNullOrWhiteSpace(amendment.ProposedText))
+        var proposed = amendment.ProposedText;
+        if (string.IsNullOrWhiteSpace(proposed))
             throw new PlannerBriefAmendmentAcceptRejectedException("The amendment has no stored proposed text.");
         if (brief.Version > amendment.RequestedBriefVersion)
             throw new PlannerBriefAmendmentAcceptRejectedException(
@@ -19,6 +20,21 @@ internal static class PlannerBriefAmendmentBriefEditor
             AcceptanceCriteriaParser.FindDeclaredSection(brief.Text) is not { } section)
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 $"Amendment criterion {index} is outside the brief's {expected.Length} declared criteria.");
+
+        var existing = expected[index - 1];
+        var existingOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(existing);
+        var proposedOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(proposed);
+        if (PlannerBriefAmendmentCriterionText.GetIncompleteReason(
+                proposed, proposedOwnership, existing, existingOwnership) is { } reason)
+            throw new PlannerBriefAmendmentAcceptRejectedException(reason);
+
+        var replacement = proposed;
+        if (proposedOwnership.Length == 0 && existingOwnership.Length > 0)
+        {
+            var body = proposed.TrimEnd();
+            var separator = body[^1] is '.' or '!' or '?' ? " " : ". ";
+            replacement = body + separator + existingOwnership;
+        }
 
         // Parse progressively to locate the criterion and its continuation lines
         // with the same rules used to count and read declared criteria.
@@ -39,7 +55,7 @@ internal static class PlannerBriefAmendmentBriefEditor
             if (previous is null)
             {
                 var originalLine = parts[partIndex].TrimEnd();
-                parts[partIndex] = originalLine[..^current.Length] + amendment.ProposedText;
+                parts[partIndex] = originalLine[..^current.Length] + replacement;
             }
             else
             {
@@ -50,7 +66,7 @@ internal static class PlannerBriefAmendmentBriefEditor
         }
 
         var revised = string.Concat(parts);
-        expected[index - 1] = amendment.ProposedText;
+        expected[index - 1] = replacement.Trim();
         if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
             throw new PlannerBriefAmendmentAcceptRejectedException("The proposed text cannot be applied as a single declared criterion.");
         if (string.Equals(revised, brief.Text, StringComparison.Ordinal))

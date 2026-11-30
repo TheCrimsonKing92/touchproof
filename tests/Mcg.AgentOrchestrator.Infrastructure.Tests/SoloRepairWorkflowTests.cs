@@ -1848,7 +1848,7 @@ public sealed class SoloRepairWorkflowTests
         var (goal, finding, context) = await RecordUnmovedPairFailure(fixture);
         var verifier = new ControlledVerifier(fixture.Root)
         {
-            Finding = finding, AttributionCandidatePass = true, AttributionBaselinePass = false
+            Finding = finding, AttributionCandidatePass = true, AttributionBaselinePass = true
         };
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         if (withCheckOnlyFinding)
@@ -1911,7 +1911,7 @@ public sealed class SoloRepairWorkflowTests
         else Assert.Equal((finding.Request!, finding.Candidate), Assert.Single(verifier.FocusedRuns));
     }
 
-    private static async Task<(Goal Goal, SoloRepairFinding Finding, SoloAcceptanceConsumptionContext Context)>
+    internal static async Task<(Goal Goal, SoloRepairFinding Finding, SoloAcceptanceConsumptionContext Context)>
         RecordUnmovedPairFailure(SoloAttributedFailureRouteFixture fixture)
     {
         fixture.Git("checkout", "main");
@@ -1937,7 +1937,7 @@ public sealed class SoloRepairWorkflowTests
         return (goal, finding, context);
     }
 
-    private static SoloBaselineRepairCoordinator UnmovedPairCoordinator(SoloAttributedFailureRouteFixture fixture,
+    internal static SoloBaselineRepairCoordinator UnmovedPairCoordinator(SoloAttributedFailureRouteFixture fixture,
         OrchestratorWorkspace workspace, ControlledVerifier verifier, SoloAcceptanceConsumptionContext context,
         Func<string, CancellationToken, DotnetBuildEnvironmentLease>? acquireStableSlot = null) =>
         new(workspace, fixture.Kernel, verifier,
@@ -2113,7 +2113,7 @@ public sealed class SoloRepairWorkflowTests
             ConductorParallelAcceptanceCandidate.Create(goal, 0, ["README.md"], summary.BranchHeadSha, summary.MainHeadSha),
             policy ?? Policy, summary, out _);
 
-    private static void AssertHold(ConductorAdvanceResult result, string reason, string owner = "conductor")
+    internal static void AssertHold(ConductorAdvanceResult result, string reason, string owner = "conductor")
     {
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
         Assert.Equal(reason, hold.Decision?.DiscriminatingEvidence);

@@ -11,7 +11,9 @@ public sealed class WorkerBuildReceiptObservationTests : IDisposable
     [InlineData(WorkerBuildOutputPublication.SkippedCompilerFailed)]
     [InlineData(WorkerBuildOutputPublication.SkippedCandidateChanged)]
     [InlineData(WorkerBuildOutputPublication.SkippedIdentityIncomplete)]
-    [InlineData(WorkerBuildOutputPublication.SkippedProjectSetDiffers)]
+    [InlineData(WorkerBuildOutputPublication.SkippedTargetCountNotOne)]
+    [InlineData(WorkerBuildOutputPublication.SkippedNoMatchingAcceptanceCheck)]
+    [InlineData(WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers)]
     [InlineData(WorkerBuildOutputPublication.PublishFailed)]
     public void Record_RoundTripsPublicationInRefusalReason(string publication)
     {

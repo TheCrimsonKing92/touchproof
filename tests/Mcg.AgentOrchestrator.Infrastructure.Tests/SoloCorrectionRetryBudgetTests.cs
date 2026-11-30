@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 // Parallel-safe: in-memory goals and unique temporary TRX files.
@@ -8,8 +9,8 @@ public sealed class SoloCorrectionRetryBudgetTests
     public void CappedFirstSignature_DifferentSignatureStillRoutes()
     {
         using var fixture = new SoloCorrectionTestFixture();
-        Correct(fixture, "Tests.First", "second-candidate");
-        Correct(fixture, "Tests.First", "third-candidate");
+        fixture.Correct("Tests.First", "second-candidate");
+        fixture.Correct("Tests.First", "third-candidate");
         fixture.Record();
         fixture.Trx("Tests.Second");
         Assert.IsType<ConductorAdvanceOutcome.Executed>(fixture.Route().Outcome);
@@ -23,8 +24,8 @@ public sealed class SoloCorrectionRetryBudgetTests
     public void CappedSignature_RepeatAcrossCandidatesHoldsWithoutChargingRetry()
     {
         using var fixture = new SoloCorrectionTestFixture();
-        Correct(fixture, "Tests.First", "second-candidate");
-        Correct(fixture, "Tests.First", "third-candidate");
+        fixture.Correct("Tests.First", "second-candidate");
+        fixture.Correct("Tests.First", "third-candidate");
         fixture.Restart();
         fixture.Record();
         fixture.Trx("Tests.First");
@@ -41,7 +42,7 @@ public sealed class SoloCorrectionRetryBudgetTests
     public void OverallCeiling_HoldsNewSignatureWithOperatorAndEvidence()
     {
         using var fixture = new SoloCorrectionTestFixture();
-        for (var i = 0; i < 4; i++) Correct(fixture, $"Tests.Failure{i}", $"candidate-{i}");
+        for (var i = 0; i < 4; i++) fixture.Correct($"Tests.Failure{i}", $"candidate-{i}");
         fixture.Record();
         fixture.Trx("Tests.Unseen");
         var held = Assert.IsType<ConductorAdvanceOutcome.Held>(fixture.Route().Outcome);
@@ -53,6 +54,72 @@ public sealed class SoloCorrectionRetryBudgetTests
         Assert.Equal(4, fixture.RetryCalls);
         Assert.Equal(4, fixture.Goal.AutomaticAcceptanceRetryCount);
         Assert.Single(fixture.Holds);
+    }
+
+    [Fact]
+    public void OverallCeiling_VerifiedStoredStatus_HoldReportsResolvedLifecycleState()
+    {
+        using var fixture = new SoloCorrectionTestFixture();
+        var held = fixture.ReachVerifiedCeiling();
+
+        Assert.True(SoloAcceptanceCorrectionHold.IsHeld(fixture.Goal));
+        var projected = GoalLifecycle.ResolveState(fixture.Goal);
+        Assert.Equal(GoalLifecycleState.Verified, projected);
+        Assert.Equal(projected, held.State);
+        Assert.Equal(projected, Assert.Single(fixture.Holds).State);
+    }
+
+    [Fact]
+    public void OverallCeiling_VerifiedHold_AcceptanceRetryClearsFailureWithoutWorkerRound()
+    {
+        using var fixture = new SoloCorrectionTestFixture();
+        fixture.ReachVerifiedCeiling();
+        var goal = fixture.Goal;
+        var tasksBefore = goal.Tasks.Select(task => (task.Id, task.Status, task.LastDispatch)).ToArray();
+        var workerEventsBefore = goal.Timeline
+            .Where(entry => entry.Kind is ProgressKind.TaskRetried or ProgressKind.TaskDispatchRecorded).ToArray();
+        Assert.NotNull(goal.LatestAcceptanceFailure);
+        Assert.Equal(4, goal.AutomaticAcceptanceRetryCount);
+        fixture.AllowRoute = false;
+
+        const string reason = "operator reviewed the solo correction evidence";
+        fixture.Kernel.ValidateAcceptanceGateRetry(goal.Id, reason);
+        fixture.Kernel.RetryAcceptanceGate(goal.Id, reason);
+
+        Assert.Null(goal.LatestAcceptanceFailure);
+        Assert.Null(goal.RetainedAcceptanceFailure);
+        Assert.Equal(0, goal.AutomaticAcceptanceRetryCount);
+        Assert.Equal(GoalStatus.Verified, goal.Status);
+        Assert.Equal(tasksBefore, goal.Tasks.Select(task => (task.Id, task.Status, task.LastDispatch)).ToArray());
+        Assert.Equal(workerEventsBefore, goal.Timeline
+            .Where(entry => entry.Kind is ProgressKind.TaskRetried or ProgressKind.TaskDispatchRecorded).ToArray());
+        Assert.Equal(4, fixture.Routes.Count);
+        Assert.Equal(4, fixture.RetryCalls);
+    }
+
+    [Fact]
+    public void VerifiedReceiptOnlyHold_AcceptsAcceptanceRetry()
+    {
+        using var fixture = new SoloCorrectionTestFixture();
+        var goal = fixture.Goal;
+        fixture.Kernel.RecordAcceptanceFailure(goal.Id, ["solo tests"], soloFailureReceipt: fixture.StaleReceipt());
+        var failure = Assert.IsType<AcceptanceFailureSummary>(goal.LatestAcceptanceFailure);
+        Assert.Null(failure.AttemptId);
+        Assert.NotNull(failure.SoloFailureReceipt);
+
+        Assert.True(SoloAcceptanceCorrectionHold.IsHeld(goal));
+        fixture.Kernel.ValidateAcceptanceGateRetry(goal.Id, "operator reviewed the solo receipt");
+    }
+
+    [Fact]
+    public void OverallCeiling_NextActionNamesReopenRegateAndAcceptanceRetry()
+    {
+        using var fixture = new SoloCorrectionTestFixture();
+        var held = fixture.ReachVerifiedCeiling();
+
+        Assert.Contains("next action: run adjudicate --goal <goal-prefix> <task-number> " +
+            "reopen-regate --text-file <note> --evidence <reference>", held.Reason);
+        Assert.Contains("acceptance-retry <goal-prefix> <reason> --confirm-acceptance-retry", held.Reason);
     }
 
     [Fact]
@@ -74,14 +141,6 @@ public sealed class SoloCorrectionRetryBudgetTests
         Assert.Equal(2, fixture.Routes.Count);
     }
 
-    private static void Correct(SoloCorrectionTestFixture fixture, string test, string nextCandidate)
-    {
-        fixture.Record();
-        fixture.Trx(test);
-        Assert.IsType<ConductorAdvanceOutcome.Executed>(fixture.Route().Outcome);
-        fixture.CompleteCorrection(nextCandidate);
-    }
-
     [Theory]
     [InlineData(2)]
     [InlineData(4)]
@@ -89,7 +148,7 @@ public sealed class SoloCorrectionRetryBudgetTests
     {
         using var fixture = new SoloCorrectionTestFixture();
         for (var i = 0; i < priorCount; i++)
-            Correct(fixture, priorCount == 2 ? "Tests.First" : $"Tests.Failure{i}", $"candidate-{i}");
+            fixture.Correct(priorCount == 2 ? "Tests.First" : $"Tests.Failure{i}", $"candidate-{i}");
         fixture.Record();
         fixture.Trx(priorCount == 2 ? "Tests.First" : "Tests.Unseen");
         var held = Assert.IsType<ConductorAdvanceOutcome.Held>(fixture.Route().Outcome);

@@ -91,8 +91,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
         private readonly bool _resources;
         private readonly string _nameSuffix;
         private readonly ConcurrentDictionary<string, JsonElement> _jobs = new();
-        private readonly TaskCompletionSource _offered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _skipped;
+        private readonly TaskCompletionSource<string> _skippedOffer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _skippedLaneStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal string Root { get; }
         internal string Ledger => RemoteExecutorHealthLedger.ResolveStorePath(Root);
         internal GoalId Goal { get; } = new(Guid.NewGuid().ToString("N"));
@@ -103,6 +103,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
         internal ConcurrentQueue<string> OutcomeEvents { get; } = new();
         internal bool ThrowSink { get; set; }
         internal bool TriggerFailure { get; set; }
+        internal bool HoldRemoteCompletionUntilLocalFallback { get; init; } = true;
+        internal ManualResetEventSlim WaitingForLocalFallback { get; } = new();
         internal string Lane(int index) => "infrastructure tests: Lane " + index + _nameSuffix;
         private static string Filter(int index) => "FullyQualifiedName~Lane" + index + "Tests";
 
@@ -166,10 +168,22 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
             }
             else if (args.Any(arg => arg.EndsWith("/status.json", StringComparison.Ordinal)))
             {
-                // Fence completion behind the admitted lane's no-slot observation.
                 if (_shadow)
-                    try { await _offered.Task.WaitAsync(TimeSpan.FromSeconds(30), token); }
+                {
+                    try { await _skippedOffer.Task.WaitAsync(TimeSpan.FromSeconds(30), token); }
                     catch (TimeoutException) { throw new TimeoutException("Missing event: no-slot offer before remote completion"); }
+                    // A no-slot offer leaves the skipped lane eligible (src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneEarlyOffer.cs:66).
+                    // The batch reoffers it before starting local work (src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.RemoteLanes.cs:309).
+                    // If the admitted lane releases first (src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneCoordinator.cs:460),
+                    // both lanes can record Accepted. Holding the slot through local start forces the reoffer to find
+                    // it occupied, and src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneCoordinator.cs:260 deduplicates the skip.
+                    if (HoldRemoteCompletionUntilLocalFallback)
+                    {
+                        WaitingForLocalFallback.Set();
+                        try { await _skippedLaneStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), token); }
+                        catch (TimeoutException) { throw new TimeoutException("Missing event: skipped lane local start before remote completion"); }
+                    }
+                }
                 var job = _jobs.Single(pair => directory.StartsWith(pair.Key + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || directory == pair.Key).Value;
                 var destination = Path.Combine(directory, args[^1]);
                 Directory.CreateDirectory(destination);
@@ -213,7 +227,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
                 AcceptanceGateEngineSettings.Load(Root), options: new(RemoteLaneEventSink: line =>
                 {
                     Events.Enqueue(line);
-                    if (line.Contains("outcome=offer-skipped-no-executor") && Interlocked.Increment(ref _skipped) == 1) _offered.TrySetResult();
+                    if (line.Contains(" outcome=offer-skipped-no-executor ", StringComparison.Ordinal))
+                        _skippedOffer.TrySetResult(line);
                     if (ThrowSink) throw new InvalidOperationException("fixture sink failed");
                 }));
             return await new GoalAcceptanceVerifier(TestOverrides, Runner).RunOwnedAsync(Root, Goal, null, slot, lease, owner);
@@ -225,6 +240,9 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
             {
                 var index = Enumerable.Range(0, _lanes).Single(index => args.Any(arg => arg.Contains($"Lane{index}Tests", StringComparison.Ordinal)));
                 LocalStarts.Enqueue(index);
+                if (_shadow && _skippedOffer.Task.IsCompletedSuccessfully &&
+                    _skippedOffer.Task.Result.Contains($" lane=\"{Lane(index)}\" ", StringComparison.Ordinal))
+                    _skippedLaneStarted.TrySetResult();
                 WriteMtpTrx(args, 1, [$"Lane{index}Tests.Executes"]);
                 return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "Passed: 1"));
             }
@@ -239,6 +257,11 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
             return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "Build succeeded."));
         }
         internal IReadOnlyList<RemoteExecutorHealthRecord> Health() => RemoteExecutorHealthLedger.ReadAll(Ledger);
-        public void Dispose() { DotnetBuildEnvironmentManager.TryDeleteGoalArtifacts(Goal); DeleteDirectoryWithRetry(Root); }
+        public void Dispose()
+        {
+            WaitingForLocalFallback.Dispose();
+            DotnetBuildEnvironmentManager.TryDeleteGoalArtifacts(Goal);
+            DeleteDirectoryWithRetry(Root);
+        }
     }
 }
