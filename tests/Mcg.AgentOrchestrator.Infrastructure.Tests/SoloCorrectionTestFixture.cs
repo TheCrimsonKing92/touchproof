@@ -15,7 +15,7 @@ internal sealed class SoloCorrectionTestFixture : IDisposable
     internal SoloAcceptanceConsumptionContext Context { get; set; } = new("candidate", "main", "tree", "baseline");
     internal ConductorParallelAcceptanceAttempt? Attempt { get; set; }
     internal List<AttributedFailureRouteDecision> Routes { get; } = [];
-    internal List<string> Holds { get; } = [];
+    internal List<(GoalLifecycleState State, string Reason)> Holds { get; } = [];
     internal int RetryCalls { get; private set; }
     internal int AttemptReads { get; private set; }
     internal bool AllowRoute { get; set; } = true;
@@ -45,18 +45,42 @@ internal sealed class SoloCorrectionTestFixture : IDisposable
             return new(goal.Id.Value, prefix, policy.Name,
                 new ConductorAdvanceOutcome.Executed(GoalLifecycleState.AcceptanceFailed, route.Feedback!));
         },
-        (_, _, reason) => Holds.Add(reason),
+        (_, state, reason) => Holds.Add((state, reason)),
         _ => { AttemptReads++; return Attempt; });
 
     internal ConductorAdvanceResult Route() => Handler().Route(Goal, Goal.Id.Value[..8], Policy);
 
     internal void Record(SoloAcceptanceFailureReceipt? receipt = null, AcceptanceFailureOrigin origin = AcceptanceFailureOrigin.Introduced)
     {
-        Kernel.RecordAcceptanceFailure(Goal.Id, ["solo tests"], Context.CandidateSha, Context.MainSha,
-            [new("solo tests", origin, "hand-written attribution")], attemptId: "attempt", soloFailureReceipt: receipt);
+        RecordFailure(receipt, origin);
         if (Goal.Status == GoalStatus.Verified)
             Assert.True(Kernel.RouteRecordedAcceptanceFailure(Goal.Id, "fixture failure"));
         Assert.Equal(GoalStatus.AcceptanceFailed, Goal.Status);
+    }
+
+    private void RecordFailure(SoloAcceptanceFailureReceipt? receipt, AcceptanceFailureOrigin origin) =>
+        Kernel.RecordAcceptanceFailure(Goal.Id, ["solo tests"], Context.CandidateSha, Context.MainSha,
+            [new("solo tests", origin, "hand-written attribution")], attemptId: "attempt", soloFailureReceipt: receipt);
+
+    internal void Correct(string test, string nextCandidate)
+    {
+        Record();
+        Trx(test);
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(Route().Outcome);
+        CompleteCorrection(nextCandidate);
+    }
+
+    internal ConductorAdvanceOutcome.Held ReachVerifiedCeiling()
+    {
+        for (var i = 0; i < 4; i++)
+            Correct($"Tests.Failure{i}", $"candidate-{i}");
+
+        RecordFailure(null, AcceptanceFailureOrigin.Introduced);
+        Trx("Tests.Unseen");
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(Route().Outcome);
+        Assert.Equal(SoloHoldReasons.CorrectionCeiling, held.Decision?.DiscriminatingEvidence);
+        Assert.Equal(GoalStatus.Verified, Goal.Status);
+        return held;
     }
 
     internal SoloAcceptanceFailureReceipt StaleReceipt() => new(1, Goal.Id.Value, "attempt", "old-candidate",

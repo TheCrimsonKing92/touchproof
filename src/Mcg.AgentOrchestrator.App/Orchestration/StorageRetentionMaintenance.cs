@@ -177,7 +177,9 @@ internal static partial class StorageRetentionMaintenance
         Action<AttemptDirectoryPassStats>? attemptDirectoryPassObserverForTests = null,
         StorageHealthSnapshotWriter? storageHealthSnapshotWriter = null,
         string? workerBuildScopeToolCacheRoot = null,
-        long? treeOutputStoreMaxBytes = null)
+        long? treeOutputStoreMaxBytes = null,
+        HostSharedCacheOwnership? hostSharedCacheOwnership = null,
+        string? relaunchBuildCacheParent = null)
     {
         var decisions = new List<EvidenceRetentionDecision>();
         var sweepId = Guid.NewGuid().ToString("N");
@@ -239,8 +241,21 @@ internal static partial class StorageRetentionMaintenance
                 SweepWorkerArtifacts(logDirectory, goals, now, decisions);
                 SweepOperatorLogs(logDirectory, now, reclaim, decisions);
                 ConductorDiagnosticDumpRetention.Sweep(logDirectory, now, decisions);
-                RelaunchBuildCacheRetention.Sweep(RelaunchBuildCacheIdentity.Parent, executionDirectory, now, decisions);
-                WorkerBuildScopeToolCacheRetention.Sweep(workerBuildScopeToolCacheRoot, now, decisions);
+                if (hostSharedCacheOwnership is null or { OwnsHostSharedCaches: true })
+                {
+                    RelaunchBuildCacheRetention.Sweep(
+                        relaunchBuildCacheParent ?? RelaunchBuildCacheIdentity.Parent, executionDirectory, now, decisions);
+                    WorkerBuildScopeToolCacheRetention.Sweep(workerBuildScopeToolCacheRoot, now, decisions);
+                }
+                else
+                {
+                    const string reason = "host-shared-cache-owned-by-other-workspace";
+                    var owner = hostSharedCacheOwnership.OwnerRoot ?? "none";
+                    decisions.Add(new(EvidenceArtifactFamily.RelaunchBuildCaches, EvidenceRetentionAction.Preserved,
+                        owner, null, EvidenceOwnerResolution.Unrecorded, reason));
+                    decisions.Add(new(EvidenceArtifactFamily.WorkerBuildScopeToolCaches, EvidenceRetentionAction.Preserved,
+                        owner, null, EvidenceOwnerResolution.Unrecorded, reason));
+                }
                 LogDirectoryFamilyRetention.Sweep(logDirectory, goals, now, reclaim.ProtectedOperatorLogPaths, decisions);
                 LandedMergeTrainEvidenceRetention.Sweep(orchestratorDirectory, goals, now, decisions);
                 MergeTrainEvidenceRetention.Sweep(orchestratorDirectory, goals, now, decisions);

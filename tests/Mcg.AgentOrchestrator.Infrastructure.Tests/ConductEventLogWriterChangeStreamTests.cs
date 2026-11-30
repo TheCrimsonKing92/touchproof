@@ -61,5 +61,39 @@ public sealed class ConductEventLogWriterChangeStreamTests : IDisposable
         Assert.Empty(Directory.GetFiles(Path.Combine(_root.FullName, ConductEventLogWriter.PendingEventsDirectoryName), "*.jsonl"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8192)]
+    public void AppendRequired_TornActiveTail_PreservesProgressAndRecordsIsolationOnce(int tailPadding)
+    {
+        var writer = new ConductEventLogWriter(Log, utcNow: () => Timestamp);
+        writer.Append("gate-progress", "g", "reason=inconclusive");
+        var progress = Assert.Single(File.ReadAllLines(Log));
+        File.AppendAllText(Log, "{\"eventKind\":\"gate-progress\",\"detail\":\"" + new string('x', tailPadding));
+
+        Assert.True(writer.AppendRequired("train-attribution", "g", "TRAIN_INCONCLUSIVE_ISOLATED", eventId: "isolate"));
+        Assert.True(writer.AppendRequired("train-attribution", "g", "TRAIN_INCONCLUSIVE_ISOLATED", eventId: "isolate"));
+
+        var lines = File.ReadAllLines(Log);
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(progress, lines[0]);
+        using var isolation = JsonDocument.Parse(lines[1]);
+        Assert.Equal("isolate", isolation.RootElement.GetProperty("event_id").GetString());
+        Assert.Equal("TRAIN_INCONCLUSIVE_ISOLATED", isolation.RootElement.GetProperty("detail").GetString());
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root.FullName, ConductEventLogWriter.PendingEventsDirectoryName), "*.jsonl"));
+    }
+
+    [Fact]
+    public void AppendRequired_CompleteUnterminatedEvent_TerminatesItWithoutDuplicating()
+    {
+        const string eventLine = "{\"eventKind\":\"train-attribution\",\"detail\":\"isolated\",\"event_id\":\"isolate\"}";
+        File.WriteAllText(Log, eventLine);
+        var writer = new ConductEventLogWriter(Log, utcNow: () => Timestamp);
+
+        Assert.True(writer.AppendRequired("train-attribution", "g", "isolated", eventId: "isolate"));
+
+        Assert.Equal(eventLine + "\n", File.ReadAllText(Log));
+    }
+
     public void Dispose() => _root.Delete(true);
 }

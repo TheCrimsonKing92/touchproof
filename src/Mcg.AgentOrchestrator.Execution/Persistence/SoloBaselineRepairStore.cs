@@ -40,6 +40,10 @@ internal sealed class SoloBaselineRepairStore
 {
     internal const string FileName = "solo-baseline-repair.db";
     internal const string ConflictingProofs = "Conflicting verifier proofs for the same revision pair and exact test.";
+    internal const string ExactIdentityPassed = "The original exact identity passed.";
+
+    internal static string CandidateDidNotConfirm(string candidate, string detail) =>
+        $"The candidate arm at {candidate} did not confirm the original exact failure: {detail}";
 
     private readonly string _path;
 
@@ -51,7 +55,7 @@ internal sealed class SoloBaselineRepairStore
         using var command = Command(db, """
             CREATE TABLE IF NOT EXISTS solo_repair_finding (
                 goal TEXT NOT NULL, identity_key TEXT NOT NULL, rank INTEGER NOT NULL, finding TEXT NOT NULL,
-                retired_by_attempt TEXT,
+                retired_by_attempt TEXT, focused_retirement INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (goal, identity_key));
             CREATE INDEX IF NOT EXISTS solo_repair_finding_test ON solo_repair_finding (
                 json_extract(finding, '$.Project'), json_extract(finding, '$.Identity')) WHERE rank = 3;
@@ -60,7 +64,7 @@ internal sealed class SoloBaselineRepairStore
             CREATE TABLE IF NOT EXISTS solo_repair_dependency (
                 goal TEXT NOT NULL, group_key TEXT NOT NULL, PRIMARY KEY (goal, group_key));
             CREATE TABLE IF NOT EXISTS solo_repair_check (
-                request_key TEXT PRIMARY KEY, result TEXT);
+                request_key TEXT PRIMARY KEY, result TEXT, claimed_at_utc_ticks INTEGER);
             CREATE TABLE IF NOT EXISTS solo_repair_check_execution (
                 request_key TEXT PRIMARY KEY, result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS solo_repair_conflicting_proof (
@@ -73,6 +77,18 @@ internal sealed class SoloBaselineRepairStore
         if (command.ExecuteScalar() is null)
         {
             command.CommandText = "ALTER TABLE solo_repair_finding ADD COLUMN retired_by_attempt TEXT";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = "SELECT 1 FROM pragma_table_info('solo_repair_check') WHERE name = 'claimed_at_utc_ticks'";
+        if (command.ExecuteScalar() is null)
+        {
+            command.CommandText = "ALTER TABLE solo_repair_check ADD COLUMN claimed_at_utc_ticks INTEGER";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = "SELECT 1 FROM pragma_table_info('solo_repair_finding') WHERE name = 'focused_retirement'";
+        if (command.ExecuteScalar() is null)
+        {
+            command.CommandText = "ALTER TABLE solo_repair_finding ADD COLUMN focused_retirement INTEGER NOT NULL DEFAULT 0";
             command.ExecuteNonQuery();
         }
         transaction.Commit();
@@ -120,7 +136,9 @@ internal sealed class SoloBaselineRepairStore
                 prior.Baseline != finding.Baseline && finding.Baseline == finding.Main;
             using var command = Command(db, """
                 INSERT INTO solo_repair_finding (goal, identity_key, rank, finding) VALUES ($goal, $key, $rank, $finding)
-                ON CONFLICT (goal, identity_key) DO UPDATE SET rank = excluded.rank, finding = excluded.finding
+                ON CONFLICT (goal, identity_key) DO UPDATE SET rank = excluded.rank, finding = excluded.finding,
+                    retired_by_attempt = CASE WHEN focused_retirement = 1 THEN NULL ELSE retired_by_attempt END,
+                    focused_retirement = 0
                 WHERE excluded.rank > solo_repair_finding.rank OR $preferExactMain OR $replaceUnavailableProof OR $replacesUnverified
                 """, ("$goal", goal), ("$key", storageKey), ("$rank", rank),
                 ("$finding", JsonSerializer.Serialize(finding)), ("$preferExactMain", preferExactMain),
@@ -223,7 +241,7 @@ internal sealed class SoloBaselineRepairStore
     }
 
     internal bool Retire(string goal, SoloRepairFinding finding, string supersedingAttempt,
-        Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible = null)
+        Func<IReadOnlyList<SoloRepairFinding>, bool>? stillEligible = null, bool focusedCheck = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(supersedingAttempt);
         using var db = Open();
@@ -231,16 +249,56 @@ internal sealed class SoloBaselineRepairStore
         var (key, stored) = ReadSelectionFinding(db, transaction, goal, finding);
         if (stored is null || !stored.HasSameSelection(finding) || stored.Candidate != finding.Candidate ||
             stored.Main != finding.Main || stored.Attempt != finding.Attempt ||
+            focusedCheck && (stored.Inherited || stored.Reason is null ||
+                stored.HasConflictingProofs && !finding.HasConflictingProofs) ||
             stillEligible?.Invoke(ReadFindings(db, transaction, goal)) == false) return false;
 
         using var command = Command(db, """
-            UPDATE solo_repair_finding SET retired_by_attempt = $attempt
+            UPDATE solo_repair_finding SET retired_by_attempt = $attempt, focused_retirement = $focused
             WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
-            """, ("$goal", goal), ("$key", key), ("$attempt", supersedingAttempt));
+            """, ("$goal", goal), ("$key", key), ("$attempt", supersedingAttempt), ("$focused", focusedCheck));
         command.Transaction = transaction;
         var changed = command.ExecuteNonQuery() != 0;
         transaction.Commit();
         return changed;
+    }
+
+    internal bool ReactivateFocusedRetirement(string goal, SoloRepairFindingRetirement retirement)
+    {
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var (key, stored) = ReadSelectionFinding(db, transaction, goal, retirement.Finding);
+        if (stored is null || !stored.HasSameSelection(retirement.Finding)) return false;
+
+        using var command = Command(db, """
+            UPDATE solo_repair_finding SET retired_by_attempt = NULL, focused_retirement = 0
+            WHERE goal = $goal AND identity_key = $key AND retired_by_attempt = $attempt AND focused_retirement = 1
+            """, ("$goal", goal), ("$key", key), ("$attempt", retirement.SupersedingAttempt));
+        command.Transaction = transaction;
+        var changed = command.ExecuteNonQuery() != 0;
+        transaction.Commit();
+        return changed;
+    }
+
+    internal (IReadOnlyList<SoloRepairFinding> Active, IReadOnlyList<SoloRepairFindingRetirement> FocusedRetired)
+        ReadRepairCandidates(string goal)
+    {
+        using var db = Open();
+        using var command = Command(db, """
+            SELECT finding, retired_by_attempt FROM solo_repair_finding
+            WHERE goal = $goal AND rank <> 2 AND (retired_by_attempt IS NULL OR focused_retirement = 1)
+            ORDER BY identity_key
+            """, ("$goal", goal));
+        using var rows = command.ExecuteReader();
+        var active = new List<SoloRepairFinding>();
+        var retired = new List<SoloRepairFindingRetirement>();
+        while (rows.Read())
+        {
+            var finding = JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!;
+            if (rows.IsDBNull(1)) active.Add(finding);
+            else retired.Add(new(finding, rows.GetString(1)));
+        }
+        return (active, retired);
     }
 
     internal IReadOnlyList<SoloRepairFindingRetirement> ReadRetiredFindings(string goal)
@@ -345,13 +403,6 @@ internal sealed class SoloBaselineRepairStore
         transaction.Commit();
     }
 
-    internal bool TryClaimCheck(string key)
-    {
-        using var db = Open();
-        using var command = Command(db, "INSERT OR IGNORE INTO solo_repair_check VALUES ($key, NULL)", ("$key", key));
-        return command.ExecuteNonQuery() == 1;
-    }
-
     internal void RemoveSelfDependency(string group, string goal)
     {
         using var db = Open();
@@ -359,29 +410,6 @@ internal sealed class SoloBaselineRepairStore
             DELETE FROM solo_repair_dependency WHERE goal = $goal AND group_key = $group
                 AND EXISTS (SELECT 1 FROM solo_repair_group WHERE group_key = $group AND repair_goal = $goal)
             """, ("$goal", goal), ("$group", group));
-        command.ExecuteNonQuery();
-    }
-
-    internal void CompleteCheck(string key, SoloRepairCheckReceipt result)
-    {
-        using var db = Open();
-        using var transaction = db.BeginTransaction();
-        using var command = Command(db, """
-            UPDATE solo_repair_check SET result = $result WHERE request_key = $key AND result IS NULL
-            """, ("$key", key), ("$result", JsonSerializer.Serialize(result)));
-        command.Transaction = transaction;
-        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException($"Check claim already completed for {key}.");
-        using var clear = Command(db, "DELETE FROM solo_repair_check_execution WHERE request_key = $key", ("$key", key));
-        clear.Transaction = transaction;
-        clear.ExecuteNonQuery();
-        transaction.Commit();
-    }
-
-    internal void RecordCheckExecution(string key, SoloRepairCheckReceipt result)
-    {
-        using var db = Open();
-        using var command = Command(db, "INSERT INTO solo_repair_check_execution VALUES ($key, $result)",
-            ("$key", key), ("$result", JsonSerializer.Serialize(result)));
         command.ExecuteNonQuery();
     }
 
@@ -439,10 +467,14 @@ internal sealed class SoloBaselineRepairStore
             var path = Path.Combine(root, "focused-result.json");
             var identity = FocusedProofIdentity(legacy.Key, finding, candidate, main, true, legacy.AllowCandidatePass);
             if (recorded?.Proof is { } proof && proof.Path == path &&
-                MatchesRecordedAttributionScope(path, identity, proof.Sha256) is { } matches)
+                ReadRecordedAttributionResult(path, proof.Sha256) is { } result)
             {
-                if (matches) return legacy;
-                continue;
+                if (result.Identity != identity) continue;
+                // The old unresolved envelope lacks the evidence required to promote it to a verified pass.
+                if (!legacy.AllowCandidatePass && result.Receipt.Outcome == "unresolved" &&
+                    result.Receipt.Detail == CandidateDidNotConfirm(candidate, ExactIdentityPassed))
+                    return current;
+                return legacy;
             }
             if (recorded is null && (File.Exists(path) || File.Exists(path + ".tmp")))
             {
@@ -468,12 +500,12 @@ internal sealed class SoloBaselineRepairStore
         return current;
     }
 
-    private static bool? MatchesRecordedAttributionScope(string path, string identity, string digest)
+    private static SoloRepairVerifierResult? ReadRecordedAttributionResult(string path, string digest)
     {
         try
         {
             // The authenticated envelope binds the charge even if its execution artifacts are gone.
-            return ReadVerifierEnvelope(path, digest).Result.Identity == identity;
+            return ReadVerifierEnvelope(path, digest).Result;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
@@ -534,11 +566,9 @@ internal sealed class SoloBaselineRepairStore
     private bool IsVerifiedAttributionPass(string goal, SoloRepairFinding finding, string candidate, string main)
     {
         var (key, allowCandidatePass) = ResolveAttributionRequest(goal, finding, candidate, main);
-        return allowCandidatePass && IsVerifiedPass(key, finding, candidate, main, attribution: true);
+        return ReadVerifiedCheck(key, FocusedProofIdentity(key, finding, candidate, main,
+            runBaseline: true, allowCandidatePass: allowCandidatePass))?.Outcome == "passed";
     }
-
-    private bool IsVerifiedPass(string key, SoloRepairFinding finding, string checkout, string main, bool attribution) =>
-        ReadVerifiedCheck(key, FocusedProofIdentity(key, finding, checkout, main, attribution, attribution))?.Outcome == "passed";
 
     internal string ResultDirectory(string key) => Path.Combine(Path.GetDirectoryName(_path)!, "solo-repair-results", key);
 
@@ -605,19 +635,10 @@ internal sealed class SoloBaselineRepairStore
 
     internal static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    internal void AcknowledgeEffect(string key, string detail)
-    {
-        using var db = Open();
-        using var command = Command(db, """
-            INSERT OR IGNORE INTO solo_repair_check VALUES ($key, $result)
-            """, ("$key", key), ("$result", JsonSerializer.Serialize(new SoloRepairCheckReceipt("passed", detail, []))));
-        command.ExecuteNonQuery();
-    }
-
-    private SqliteConnection Open() => SqliteStoreConnectionPolicy.Open(_path, readOnly: false,
+    internal SqliteConnection Open() => SqliteStoreConnectionPolicy.Open(_path, readOnly: false,
         SqliteStoreDurability.Strict, foreignKeys: false, operationTag: nameof(SoloBaselineRepairStore));
 
-    private static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object Value)[] parameters)
+    internal static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object Value)[] parameters)
     {
         var command = db.CreateCommand();
         command.CommandText = sql;
