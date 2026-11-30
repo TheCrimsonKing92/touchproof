@@ -2,7 +2,7 @@
 
 The operator recorded this Windows baseline on 2026-11-30 at main commit `25b84badc261840c76c5f161a6a2210a94078b1e`. The run covered nine Infrastructure test classes selected by launch volume. All 275 tests passed in 138 seconds. The recorder captured 1,201 records. [Operator summary and invocation method](funnel-census-summary-20261130.txt) · [Raw recorder TSV](funnel-census-25b84badc-20261130.tsv)
 
-The ranking counts every `launched` row, including any probes ineligible for the funnel. It excludes the 297 `served` rows. Each row groups the command and masked token string, with count ties ordered by ordinal token string. The denominator is 904 launches. The 70% target requires serving at least 633 of those calls.
+The ranking counts every `launched` row, for a total of 904. It excludes the 297 `served` rows. Each row groups the command and masked token string, with count ties ordered by ordinal token string. The shares in this table use all 904 launches.
 
 | Command | Recorded argument shape | Launches | Share | Cumulative share |
 | --- | --- | ---: | ---: | ---: |
@@ -33,10 +33,17 @@ The ranking counts every `launched` row, including any probes ineligible for the
 
 ## Shape selection
 
-The operator nominated `worktree`, `add`, `status`, and `diff`. Those families account for 720 of 904 launches (79.65%) before refusals. Reaching 633 from those families allows at most 87 refusals.
+The operator selected `worktree`, `add`, `status`, and `diff`. Those families account for 720 of 904 launches (79.65%) before any exclusions or refusals. The 70% target uses the 904 launches minus calls inside launch-measuring scopes. Newly supported forms keep launching inside `GitLaunches` scopes. The snapshot check alone requires two `worktree`, four `status`, four `diff`, and two `show-ref` launches. The warm replay also measures every call made during its replay of the landing-repair cases. [Snapshot assertions](../../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/MultiRepositoryLandingRepairLaunchBudgetTests.cs#L165) · [Replay scope](../../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/MultiRepositoryLandingRepairLaunchBudgetTests.cs#L39)
 
-The existing launch-budget test requires real launches for the snapshot's exact arguments. The corresponding masked buckets hold 50 `worktree <value> --porcelain`, 100 `status --porcelain=<value> <value>`, and 100 `diff <value>` records. Reserving those buckets leaves at most 470 launches (51.99%) across the four families. The same test pins `show-ref`, a separate 50-launch bucket. Reserving all four snapshot buckets leaves at most 604 of 904 launches (66.81%) across the entire census. These bounds apply to excluding whole buckets. Serving a snapshot probe in-process returns before the launch observer runs. [Launch-budget assertions](../../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/MultiRepositoryLandingRepairLaunchBudgetTests.cs#L166-L185) · [Snapshot arguments](../../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/MultiRepositoryLandingRepairTests.cs#L555-L562) · [Funnel return](../../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupport.cs#L127-L136)
+| Family | In-process forms | Remaining fallback examples |
+| --- | --- | --- |
+| `worktree` | `list --porcelain` with optional `-z`, and `add` with an explicit existing branch, `-b` and an explicit start, or `--detach` and an explicit start | Removal, ambiguous refs, occupied destinations, and locked or prunable registrations |
+| `add` | One literal regular file in a detached linked checkout | Options, pathspecs, ignore rules, and unsupported checkout state |
+| `status` | `--porcelain` and `--porcelain=v2 --branch` for a clean index with simple tracked edits or untracked files | Staged changes, missing tracked files, and ignore rules |
+| `diff` | `diff HEAD` when all tracked files and the index match HEAD | Nonempty patches and other argument forms |
 
-The recorder masks operands and unlisted options, and it records no caller or refusal reason. The four-operand `worktree` bucket can include fixture cleanup with `remove --force --force` and `add --detach`. The `add <value>` bucket also has eight served baseline records, so the literal shape already has some funnel coverage. Treat the 720 as a nomination count. The eligible portion and achieved coverage remain unmeasured. [Fixture cleanup](../../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalRepositoryWorktreeProvisionerFixture.cs#L116-L128)
+## Supplemental trace
 
-The existing fixture probe trace can attribute ambiguous launches to test methods, callers, and exact arguments when enabled with `MCG_TEST_INPUT_FIXTURE_GIT_PROBE_TRACE` on a repeat of the same nine classes. The preserved TSV remains the baseline denominator. [Probe trace fields](../../tests/Mcg.AgentOrchestrator.TestSupport/HostCapacitySlotGitCensus.cs#L129-L155)
+The worker enabled `MCG_TEST_INPUT_FIXTURE_GIT_PROBE_TRACE` with `Invoke-TestSummary.ps1 -TestInput` at `079a07e64`. The nine substring filters selected 319 tests and the test runner reported 219 passed and 100 failed. The exact nine classes account for 275 results, of which 176 passed and 99 failed. The failures include Medium-integrity relabeling errors and worktree provisioning failures before snapshot calls. [Raw worker trace](funnel-probe-trace-079a07e64-20261130.jsonl)
+
+The raw trace contains 119 records. Within the nine exact classes, 46 records identify 34 `worktree add -b` probes, one `worktree list --porcelain -z`, seven `add` probes, three `update-index --refresh` probes, and one `branch -M`. The trace has exact arguments and callers. It does not record whether a launch was inside `GitLaunches`, and the failing run did not reach the baseline snapshot probes. It cannot establish the launch-scope exclusion count or the number this candidate serves. Both the serviceable denominator and achieved share need a successful baseline scope count paired with the candidate recorder run. [Probe trace fields](../../tests/Mcg.AgentOrchestrator.TestSupport/HostCapacitySlotGitCensus.cs#L129-L155)
