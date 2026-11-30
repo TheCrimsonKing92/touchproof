@@ -7,7 +7,8 @@ internal enum GoalReopenReason
     ReopenAfterInvalidatedAcceptance,
     UnparkResumedAcceptanceEscalation,
     ReopenTerminalWithNonTerminalTasks,
-    ReopenAcceptanceFailedWithRetry
+    ReopenAcceptanceFailedWithRetry,
+    ReopenVerifiedAfterTaskGraphRepair
 }
 
 internal static class GoalReopenStatusDerivation
@@ -20,7 +21,8 @@ internal static class GoalReopenStatusDerivation
         GoalReopenReason.ReopenAfterInvalidatedAcceptance or
         GoalReopenReason.UnparkResumedAcceptanceEscalation or
         GoalReopenReason.ReopenTerminalWithNonTerminalTasks or
-        GoalReopenReason.ReopenAcceptanceFailedWithRetry => GoalStatus.Active,
+        GoalReopenReason.ReopenAcceptanceFailedWithRetry or
+        GoalReopenReason.ReopenVerifiedAfterTaskGraphRepair => GoalStatus.Active,
         _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "Unknown goal reopen reason.")
     };
 }
