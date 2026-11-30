@@ -150,7 +150,10 @@ public sealed class BuildPermitWaitQueue
             if (IsDead(ticket, now)) { DeleteTicket(path); continue; }
             if (!IsSatisfied(path)) tickets.Add(ticket);
         }
-        var ordered = tickets.OrderBy(t => (t.Kind is BuildPermitClaimantKind.Gate or BuildPermitClaimantKind.FocusedEvidence) &&
+        // BackgroundRepair tickets always sort behind every other kind and never get the
+        // five-minute promotion. Admit them only when no ticket of another kind is waiting.
+        var ordered = tickets.OrderBy(t => t.Kind == BuildPermitClaimantKind.BackgroundRepair)
+            .ThenBy(t => (t.Kind is BuildPermitClaimantKind.Gate or BuildPermitClaimantKind.FocusedEvidence) &&
                 now - t.FirstWaitedAt >= GatePrecedenceAfter ? 0 : 1)
             .ThenBy(t => t.FirstWaitedAt).ThenBy(t => t.Key, StringComparer.Ordinal).ToList();
         // Refill only gate and evidence positions so workers keep their original positions.
@@ -198,6 +201,10 @@ public sealed class BuildPermitWaitQueue
 
     private static bool IsAdmitted(List<Ticket> ordered, BuildPermitClaimant claimant, int unheld)
     {
+        if (claimant.Kind == BuildPermitClaimantKind.BackgroundRepair &&
+            ordered.Any(t => t.Kind != BuildPermitClaimantKind.BackgroundRepair))
+            return false;
+
         var ahead = ordered.FindIndex(t => t.Key == claimant.Key);
         if (ahead < 0) ahead = ordered.Count;
         return ahead == 0 || unheld > ahead;
