@@ -246,27 +246,58 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
         Assert.True(HasSqlWrite(source));
     }
 
+    [Theory]
+    [InlineData("\"UPDATE \" + Table + \" SET state='finalized'\"", true)]
+    [InlineData("$\"UPDATE {Table} SET state='finalized'\"", true)]
+    [InlineData("\"-- \" + \"UPDATE merge_train_landings SET state='finalized'\"", false)]
+    public void OwnershipScanClassifiesAssembledConstantSql(string expression, bool writes)
+    {
+        var source = $$"""
+            static class Writer
+            {
+                const string Table = "merge_train_landings";
+                const string Sql = {{expression}};
+            }
+            """;
+        Assert.Equal(writes, HasSqlWrite(source));
+    }
+
     private static bool HasSqlWrite(string source)
     {
         if (!source.Contains("merge_train_", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var nodes = CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes();
-        foreach (var node in nodes)
+        var tree = CSharpSyntaxTree.ParseText(source);
+        var model = new Lazy<SemanticModel>(() => CSharpCompilation.Create("MergeTrainReceiptSqlOwnership", [tree],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]).GetSemanticModel(tree));
+        return Scan(tree.GetRoot());
+
+        bool Scan(SyntaxNode node)
         {
-            var sql = node switch
+            var constant = node switch
             {
                 LiteralExpressionSyntax literal when literal.IsKind(SyntaxKind.StringLiteralExpression) =>
                     literal.Token.ValueText,
-                InterpolatedStringExpressionSyntax interpolated => string.Concat(interpolated.Contents.Select(part =>
-                    part is InterpolatedStringTextSyntax text ? text.TextToken.ValueText : "{}")),
+                BinaryExpressionSyntax addition when addition.IsKind(SyntaxKind.AddExpression) =>
+                    model.Value.GetConstantValue(addition).Value as string,
+                InterpolatedStringExpressionSyntax interpolated =>
+                    model.Value.GetConstantValue(interpolated).Value as string,
                 _ => null
             };
-            if (sql is not null && SqlTokenOrWrite.Matches(sql).Any(match => match.Groups["write"].Success))
+
+            // SQL comments and quotes can span fragments of a single constant expression.
+            if (constant is not null)
+                return MatchesWrite(constant);
+
+            if (node is InterpolatedStringExpressionSyntax dynamicSql &&
+                MatchesWrite(string.Concat(dynamicSql.Contents.Select(part =>
+                    part is InterpolatedStringTextSyntax text ? text.TextToken.ValueText : "{}"))))
                 return true;
+
+            return node.ChildNodes().Any(Scan);
         }
 
-        return false;
+        static bool MatchesWrite(string sql) => SqlTokenOrWrite.Matches(sql).Any(match => match.Groups["write"].Success);
     }
 
     [Theory]
