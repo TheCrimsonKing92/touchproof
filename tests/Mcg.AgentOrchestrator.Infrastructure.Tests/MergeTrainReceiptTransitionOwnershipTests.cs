@@ -6,10 +6,31 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 public sealed class MergeTrainReceiptTransitionOwnershipTests
 {
     private const string Owner = "src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainReceiptTransitions.cs";
-    private const string SqlTrivia = """(?:\s|(?>/\*[\s\S]*?\*/)|--[^\n]*\n)""";
-    private static readonly Regex SqlWrite = new(
-        $$"""\b(?:INSERT(?:{{SqlTrivia}}+OR{{SqlTrivia}}+\w+)?{{SqlTrivia}}+INTO|REPLACE{{SqlTrivia}}+INTO|UPDATE(?:{{SqlTrivia}}+OR{{SqlTrivia}}+\w+)?|DELETE{{SqlTrivia}}+FROM|MERGE{{SqlTrivia}}+INTO){{SqlTrivia}}+(?:(?:\w+|"[^"]+"|\[[^\]]+\]|\x60[^\x60]+\x60){{SqlTrivia}}*\.{{SqlTrivia}}*)?["\[\x60]?merge_train_(?:receipts|landings|receipt_members|pair_suppressions|implicated_candidates|guard_renewals)\b""",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private const string SqlComment = """/\*[\s\S]*?(?:\*/|\z)|--[^\n]*""";
+    private const string SqlTrivia = $$"""(?:\s|(?>{{SqlComment}}))""";
+    private const string SqlQuotedToken = """(?:"(?:[^"]|"")*"|\[[^\]]*\]|`(?:[^`]|``)*`|'(?:[^']|'')*')""";
+    private const string SqlOwnedTable =
+        """merge_train_(?:receipts|landings|receipt_members|pair_suppressions|implicated_candidates|guard_renewals)""";
+
+    // Consume whole comments and quoted tokens before looking for writes at the next position.
+    private static readonly Regex SqlTokenOrWrite = new(
+        $$"""
+        {{SqlComment}} | {{SqlQuotedToken}} |
+        (?<write>
+            (?<![\w$])
+            (?:
+                INSERT (?:{{SqlTrivia}}+OR{{SqlTrivia}}+\w+)? {{SqlTrivia}}+ INTO |
+                (?:REPLACE|MERGE) {{SqlTrivia}}+ INTO |
+                UPDATE (?:{{SqlTrivia}}+OR{{SqlTrivia}}+\w+)? |
+                DELETE {{SqlTrivia}}+ FROM
+            )
+            (?![\w$]) {{SqlTrivia}}*
+            (?:(?:[\w$]+|{{SqlQuotedToken}}) {{SqlTrivia}}* \. {{SqlTrivia}}*)?
+            (?:{{SqlOwnedTable}}(?![\w$])|"{{SqlOwnedTable}}"|\[{{SqlOwnedTable}}\]|`{{SqlOwnedTable}}`|'{{SqlOwnedTable}}')
+            (?!{{SqlTrivia}}*\.)
+        )
+        """,
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
     private static readonly string[] HoldCollections =
         ["_heldTicks", "_receiptHoldStates", "_reportedStaleMergeTrainReceiptIds", "reportedStaleReceiptIds"];
 
@@ -52,9 +73,19 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
         internal record Decision : BaseDecision;
         """, "return new();", "new()")]
     [InlineData("""
-        internal record Decision()
+        internal sealed record Decision()
         {
-            protected Decision(Decision original) { _ = System.IO.File.Exists("receipt.db"); }
+            private Decision(Decision original) { _ = System.IO.File.Exists("receipt.db"); }
+        }
+        """, "return current with { };", "current with { }")]
+    [InlineData("""
+        internal record Decision();
+        internal sealed record DerivedDecision() : Decision
+        {
+            private DerivedDecision(DerivedDecision original) : base(original)
+            {
+                _ = System.IO.File.Exists("receipt.db");
+            }
         }
         """, "return current with { };", "current with { }")]
     public void PurityScanRejectsRecordConstructionWithUserCode(string records, string body, string dependency)
@@ -99,7 +130,7 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
                     yield return creation.ToString();
                     break;
                 case WithExpressionSyntax copy when
-                    !HasPureRecordConstruction(model.GetTypeInfo(copy.Expression).Type, method.ContainingType):
+                    !HasPureRecordCopy(model.GetTypeInfo(copy.Expression).Type, method.ContainingType):
                     yield return copy.ToString();
                     break;
                 case InvocationExpressionSyntax call when
@@ -118,6 +149,10 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
 
     private static bool IsTransitionRecord(ITypeSymbol? type, INamedTypeSymbol owner) =>
         type is { IsRecord: true } && SymbolEqualityComparer.Default.Equals(type.ContainingType, owner);
+
+    // A record-class copy can dispatch to a derived type's copy constructor.
+    private static bool HasPureRecordCopy(ITypeSymbol? type, INamedTypeSymbol owner) =>
+        type is { IsSealed: true } && HasPureRecordConstruction(type, owner);
 
     private static bool HasPureRecordConstruction(ITypeSymbol? type, INamedTypeSymbol owner)
     {
@@ -167,7 +202,7 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
             var path = Path.GetRelativePath(root, file).Replace('\\', '/');
             if (path == Owner || path.Split('/').Any(part => part is "obj" or "bin")) continue;
             var source = File.ReadAllText(file);
-            if (SqlWrite.IsMatch(source) || HasHoldWrite(source))
+            if (HasSqlWrite(source) || HasHoldWrite(source))
             {
                 violations.Add(path);
             }
@@ -176,15 +211,63 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
     }
 
     [Theory]
-    [InlineData("INSERT OR IGNORE INTO merge_train_receipts VALUES(...)")]
-    [InlineData("WITH stage AS (SELECT 1) UPDATE main.[merge_train_landings] SET state='finalized'")]
-    [InlineData("UPDATE /* record the disposition */ main.[merge_train_landings] SET state='finalized'")]
-    [InlineData("UPDATE-- record the disposition\nmain/* schema */./* table */[merge_train_landings] SET state='finalized'")]
-    [InlineData("INSERT/* conflict policy */OR IGNORE INTO/* table */merge_train_receipts VALUES(...)")]
-    [InlineData("UPDATE `main`.`merge_train_landings` SET state='finalized'")]
-    [InlineData("REPLACE INTO \"merge_train_receipt_members\" VALUES(...)")]
-    [InlineData("DELETE FROM [merge_train_receipts] WHERE train_id=$train")]
-    public void OwnershipScanRecognizesSqlWriteForms(string sql) => Assert.Matches(SqlWrite, sql);
+    [InlineData("INSERT OR IGNORE INTO merge_train_receipts VALUES(...)", true)]
+    [InlineData("WITH stage AS (SELECT 1) UPDATE main.[merge_train_landings] SET state='finalized'", true)]
+    [InlineData("UPDATE /* record the disposition */ main.[merge_train_landings] SET state='finalized'", true)]
+    [InlineData("UPDATE-- record the disposition\nmain/* schema */./* table */[merge_train_landings] SET state='finalized'", true)]
+    [InlineData("INSERT/* conflict policy */OR IGNORE INTO/* table */merge_train_receipts VALUES(...)", true)]
+    [InlineData("UPDATE `main`.`merge_train_landings` SET state='finalized'", true)]
+    [InlineData("REPLACE INTO \"merge_train_receipt_members\" VALUES(...)", true)]
+    [InlineData("DELETE FROM [merge_train_receipts] WHERE train_id=$train", true)]
+    [InlineData("UPDATE[merge_train_landings] SET state='finalized'", true)]
+    [InlineData("UPDATE OR IGNORE\"merge_train_landings\" SET state='finalized'", true)]
+    [InlineData("-- UPDATE merge_train_landings SET state='finalized'", false)]
+    [InlineData("/* UPDATE merge_train_landings SET state='finalized' */ SELECT * FROM merge_train_landings", false)]
+    [InlineData("SELECT 'UPDATE merge_train_landings SET state=''finalized'''", false)]
+    [InlineData("UPDATE [merge_train_landings_archive] SET state='finalized'", false)]
+    [InlineData("-- comment\nUPDATE[merge_train_landings] SET state='finalized'", true)]
+    public void OwnershipScanDistinguishesSqlWritesFromCommentsAndReads(string sql, bool writes)
+    {
+        var source = "const string Sql = \"\"\"\n" + sql + "\n\"\"\";";
+        Assert.Equal(writes, HasSqlWrite(source));
+    }
+
+    [Fact]
+    public void OwnershipScanIgnoresSqlInCSharpComments()
+    {
+        const string source = """// const string Sql = "UPDATE merge_train_landings SET state='finalized'";""";
+        Assert.False(HasSqlWrite(source));
+    }
+
+    [Fact]
+    public void OwnershipScanReadsSqlInInterpolatedStrings()
+    {
+        const string source = """var sql = $"UPDATE[merge_train_landings] SET state={state}";""";
+        Assert.True(HasSqlWrite(source));
+    }
+
+    private static bool HasSqlWrite(string source)
+    {
+        if (!source.Contains("merge_train_", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var nodes = CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes();
+        foreach (var node in nodes)
+        {
+            var sql = node switch
+            {
+                LiteralExpressionSyntax literal when literal.IsKind(SyntaxKind.StringLiteralExpression) =>
+                    literal.Token.ValueText,
+                InterpolatedStringExpressionSyntax interpolated => string.Concat(interpolated.Contents.Select(part =>
+                    part is InterpolatedStringTextSyntax text ? text.TextToken.ValueText : "{}")),
+                _ => null
+            };
+            if (sql is not null && SqlTokenOrWrite.Matches(sql).Any(match => match.Groups["write"].Success))
+                return true;
+        }
+
+        return false;
+    }
 
     [Theory]
     [InlineData("_receiptHoldStates.Clear();", true)]
