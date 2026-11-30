@@ -600,7 +600,7 @@ internal sealed class TreeBuildOutputReuse(
         }
     }
 
-    private static void PrepareProductionTarget(DotnetBuildEnvironment environment, string staged,
+    internal static void PrepareProductionTarget(DotnetBuildEnvironment environment, string staged,
         AcceptanceAttemptArtifactCustodyContext? custody)
     {
         var artifacts = environment.ArtifactsPath;
@@ -629,6 +629,11 @@ internal sealed class TreeBuildOutputReuse(
 
         if (custody is not null)
             AcceptanceAttemptArtifactCustody.Write(staged, custody.AttemptId, custody.LivenessCheckHint, custody.OwnerProcessId);
+
+        // src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/TreeBuildOutputStore.cs:244 stages beside the target.
+        // Files copied there can inherit Low, which both File.Replace (:294) and File.Move (:299)
+        // carry into the target. Prepare the staged files before either install operation.
+        AcceptanceGateIntegrityNormalizer.Normalize(staged);
     }
 }
 
