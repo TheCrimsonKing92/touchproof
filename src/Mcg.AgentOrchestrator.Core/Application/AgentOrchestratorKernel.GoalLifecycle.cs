@@ -80,7 +80,7 @@ public sealed partial class AgentOrchestratorKernel
 
         if (assignments.Count > 0)
         {
-            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleActivateGoal);
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.Activate)), GoalStatusTransitionRecorder.GoalLifecycleActivateGoal);
         }
 
         return new DelegationPlan(goal.Id, assignments);
@@ -211,7 +211,7 @@ public sealed partial class AgentOrchestratorKernel
             if (agent is not null)
             {
                 TaskStatusTransitionRecorder.Record(_eventWriter, goal.Id, task.AssignTo(agent.Id), TaskStatusTransitionRecorder.GoalLifecycleAddTask);
-                GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleAddTask);
+                GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.AddTask)), GoalStatusTransitionRecorder.GoalLifecycleAddTask);
                 Append(goal, task.Id, ProgressKind.TaskDelegated, $"Delegated {task.RequiredRole} task to {agent.Name}.");
             }
         }
@@ -480,12 +480,11 @@ public sealed partial class AgentOrchestratorKernel
     {
         var goal = GetGoal(goalId);
         var task = goal.FindTask(reviewerTaskId);
-        Append(
-            goal,
-            reviewerTaskId,
-            ProgressKind.PreReviewMappingEscalationSuppressed,
+        Append(goal, reviewerTaskId, ProgressKind.PreReviewMappingEscalationSuppressed,
             $"Pre-review mapping escalation suppressed: goal={goalId.Value}; candidate_sha={candidateSha}; " +
-            $"disposition={PreReviewEvidenceDisposition.MappingNeedsInput}; suppressed_count={suppressedCount}.");
+            $"disposition={PreReviewEvidenceDisposition.MappingNeedsInput}; suppressed_count={suppressedCount}.",
+            preReviewMappingSuppression: new(goalId.Value, reviewerTaskId.Value, candidateSha,
+                PreReviewEvidenceDisposition.MappingNeedsInput, suppressedCount));
         return task;
     }
 
@@ -527,10 +526,11 @@ public sealed partial class AgentOrchestratorKernel
         RetryCause retryCause,
         bool invalidateDownstream = true,
         RetryRoundKind? retryRoundKind = null,
-        bool authoritativeRetryFeedback = false, RetryCorrectionObligation? obligation = null) =>
+        bool authoritativeRetryFeedback = false, RetryCorrectionObligation? obligation = null,
+        TaskRetryCauseReceipt? retryCauseReceipt = null) =>
         RetryTaskCore(goalId, taskId, message, retryCause, invalidateDownstream, retryRoundKind,
             authoritativeRetryFeedback: authoritativeRetryFeedback, preserveEquivalentPendingRetry: true,
-            correctionSource: CriteriaCorrectionSource.Escalation, obligation: obligation);
+            correctionSource: CriteriaCorrectionSource.Escalation, obligation: obligation, retryCauseReceipt: retryCauseReceipt);
 
     private TaskSpec RetryTaskCore(
         GoalId goalId,
@@ -541,7 +541,8 @@ public sealed partial class AgentOrchestratorKernel
         RetryRoundKind? retryRoundKind,
         bool authoritativeRetryFeedback,
         bool preserveEquivalentPendingRetry = false,
-        CriteriaCorrectionSource correctionSource = CriteriaCorrectionSource.Operator, CriteriaCorrectionSource? retryFeedbackSource = null, RetryCorrectionObligation? obligation = null)
+        CriteriaCorrectionSource correctionSource = CriteriaCorrectionSource.Operator, CriteriaCorrectionSource? retryFeedbackSource = null,
+        RetryCorrectionObligation? obligation = null, TaskRetryCauseReceipt? retryCauseReceipt = null)
     {
         var goal = GetGoal(goalId);
         EnsureGoalCanResumeWork(goal);
@@ -598,7 +599,7 @@ public sealed partial class AgentOrchestratorKernel
             else if (!preserveFinding)
                 ReplaceEarlierRoundCriterionRetryFeedback(task, previousRetryAt, retryAt, retryMessage);
             RecordEffectiveAcceptanceCriteriaCorrections(goal, taskId, ProgressKind.TaskRetried, retryMessage, correctionSource);
-            Append(goal, taskId, ProgressKind.TaskRetried, retryMessage);
+            Append(goal, taskId, ProgressKind.TaskRetried, retryMessage, taskRetryCause: retryCauseReceipt);
             if (TerminalContractRepairStreak.OperatorRetryResetNote(task, correctionSource) is { } resetNote)
                 Append(goal, taskId, ProgressKind.TaskNote, resetNote);
         }
@@ -653,7 +654,7 @@ public sealed partial class AgentOrchestratorKernel
             return false;
         }
 
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleReopenVerifyingGoalAfterAcceptanceAttemptInvalidated);
+        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.ReopenAfterInvalidatedAcceptance)), GoalStatusTransitionRecorder.GoalLifecycleReopenVerifyingGoalAfterAcceptanceAttemptInvalidated);
         Append(goal, null, ProgressKind.GoalPolicyDecision, reopenReason);
         return true;
     }
@@ -988,13 +989,13 @@ public sealed partial class AgentOrchestratorKernel
             throw new ArgumentException("Acceptance retry reason cannot be empty.", nameof(operatorReason));
         }
 
-        var isVerifiedApparatusHold =
-            goal.Status == GoalStatus.Verified &&
-            goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true };
-        if (goal.Status != GoalStatus.AcceptanceFailed && !isVerifiedApparatusHold)
+        var hasRetryableGoalState = goal.Status == GoalStatus.AcceptanceFailed || SoloAcceptanceCorrectionHold.IsHeld(goal) ||
+            (goal.Status == GoalStatus.Verified && goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true });
+        if (!hasRetryableGoalState)
         {
             throw new InvalidOperationException(
-                $"Goal '{goal.Id.Value[..8]}' is {goal.Status}, not AcceptanceFailed or a typed Verified apparatus hold; " +
+                $"Goal '{goal.Id.Value[..8]}' is {goal.Status}, not AcceptanceFailed, " +
+                "a typed Verified apparatus hold, or a Verified solo acceptance correction hold. " +
                 "acceptance-retry is only valid after a failed acceptance gate.");
         }
 
@@ -1299,7 +1300,7 @@ public sealed partial class AgentOrchestratorKernel
                   nameof(Conductor.ConductorEscalationKind.AcceptanceVerificationFailed) };
         GoalStatusTransitionRecorder.Record(_eventWriter, goal.ApplyExplicitDisposition(GoalExplicitDispositionAction.Unpark), GoalStatusTransitionRecorder.ApplyExplicitDispositionUnpark);
         if (resumeAcceptanceEscalation)
-            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleUnparkGoal);
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.UnparkResumedAcceptanceEscalation)), GoalStatusTransitionRecorder.GoalLifecycleUnparkGoal);
         else if (hadExplicitDisposition && !IsTerminalGoalStatus(goal.Status) &&
             goal.Status is not (GoalStatus.Verifying or GoalStatus.AcceptanceFailed))
             RefreshGoalStatus(goal, allowParkedRefresh: true);
@@ -1612,7 +1613,7 @@ public sealed partial class AgentOrchestratorKernel
             return false;
         }
 
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleReopenTerminalGoalWithNonTerminalTasks);
+        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.ReopenTerminalWithNonTerminalTasks)), GoalStatusTransitionRecorder.GoalLifecycleReopenTerminalGoalWithNonTerminalTasks);
         Append(goal, null, ProgressKind.GoalPolicyDecision, reason);
         return true;
     }
@@ -1625,7 +1626,7 @@ public sealed partial class AgentOrchestratorKernel
             return;
         }
 
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.GoalLifecycleReopenAcceptanceFailedGoalWithRetry);
+        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.ReopenAcceptanceFailedWithRetry)), GoalStatusTransitionRecorder.GoalLifecycleReopenAcceptanceFailedGoalWithRetry);
         goal.DeferAcceptanceFailureForRetry();
         goal.ResetAcceptanceIdentityStale();
         Append(goal, null, ProgressKind.GoalPolicyDecision, reason);

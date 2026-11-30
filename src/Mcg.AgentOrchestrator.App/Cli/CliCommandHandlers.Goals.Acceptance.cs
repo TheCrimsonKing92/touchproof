@@ -306,7 +306,7 @@ internal static bool RunAcceptanceWorkspaceMergeCore(CliExecutionContext context
                     "Acceptance entered Verifying while the terminal gate runs.");
                 try
                 {
-                    var executionOptions = new AcceptanceRunExecutionOptions(
+                    var executionOptions = AcceptanceExecutionRunner.WithWorkspaceBudget(context.Workspace, new(
                         IntegrationBranch: context.Workspace.IntegrationBranch,
                         ProjectHomeDirectory: context.Workspace.ProjectHomeDirectoryOrNull,
                         ProgressSink: progress => AppendConductEvent(
@@ -320,7 +320,7 @@ internal static bool RunAcceptanceWorkspaceMergeCore(CliExecutionContext context
                         ResultsPrefix: Environment.GetEnvironmentVariable(
                             GoalAcceptanceVerifier.AcceptanceAttemptTrxPrefixVariable),
                         LivenessCheckHint: Environment.GetEnvironmentVariable(
-                            AcceptanceAttemptArtifactCustody.LivenessCheckHintVariable));
+                            AcceptanceAttemptArtifactCustody.LivenessCheckHintVariable)));
                     var executionOwner = AcceptanceExecutionOwners.CreateAttempt(
                         worktreePath,
                         goal.Id,
@@ -531,9 +531,9 @@ internal static bool RunAcceptanceWorkspaceMergeCore(CliExecutionContext context
     if (normalGateAcknowledgement is not null)
     {
         if (CliWorkspaceMerge.ReportRepairHold(context, goal, preparedPair, worktreePath, false, out var repairStore)) return false;
-        if (repairStore is not null)
-            repairStore.AcknowledgeEffect(SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, testedWorktreeHead!, testedMainHead!),
-                normalGateAcknowledgement);
+        if (repairStore is not null && !SoloRepairGateAcknowledgment.TryRecord(repairStore,
+            SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, testedWorktreeHead!, testedMainHead!), normalGateAcknowledgement, Console.Error))
+            return false;
     }
 
     var hostStop = context.StopAcceptanceHosts(new AcceptanceHostStopRequest(

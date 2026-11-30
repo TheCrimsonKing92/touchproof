@@ -150,16 +150,17 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
             using var scenario = new Scenario(3, repository: repository, coordinator: coordinator,
                 readHeads: goal => (branch, ReadGit(repository, "rev-parse", "main")));
             var oldest = scenario.Goals[0];
-            var obligation = scenario.Kernel.MapCriterionEvidenceOwner(oldest.Id, 0, 1,
-                CriterionEvidenceOwner.Acceptance, "reviewer", CriterionEvidenceScopes.FullAcceptanceGate,
-                expectedCandidateSha: bound);
             var worktree = GoalWorktrees.WorktreePath(repository, oldest.Id);
             Directory.CreateDirectory(Path.GetDirectoryName(worktree)!);
             ReadGit(repository, "worktree", "add", "-b", GoalWorktrees.BranchName(oldest.Id), worktree, branch);
 
+            CriterionEvidenceObligation obligation;
             string? soloAttemptId = null;
             if (groupedOrigin)
             {
+                obligation = scenario.Kernel.MapCriterionEvidenceOwner(oldest.Id, 0, 1,
+                    CriterionEvidenceOwner.Acceptance, "reviewer", CriterionEvidenceScopes.FullAcceptanceGate,
+                    expectedCandidateSha: bound);
                 // Enter the member-evidence step used after a passing merge train gate.
                 if (satisfiedOnBoundSha)
                 {
@@ -178,11 +179,34 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
             }
             else
             {
+                const string operatorCriterion = "Operator confirms the solo candidate";
+                var spec = oldest.AuthoritativeRefinedSpecVersion!.Spec;
+                var version = scenario.Kernel.RecordGoalRefinement(oldest.Id, spec with
+                {
+                    AcceptanceCriteria = [.. spec.AcceptanceCriteria, operatorCriterion],
+                    OperatorOwnedAcceptanceCriteria = [operatorCriterion]
+                }).Version;
+                var operatorObligation = scenario.Kernel.MapCriterionEvidenceOwner(oldest.Id,
+                    spec.AcceptanceCriteria.Count, version, CriterionEvidenceOwner.Operator, "operator",
+                    expectedCandidateSha: branch);
+                scenario.Kernel.MapCriterionEvidenceOwner(oldest.Id, 0, version,
+                    CriterionEvidenceOwner.Acceptance, "reviewer", CriterionEvidenceScopes.FullAcceptanceGate,
+                    expectedCandidateSha: branch);
+
                 Assert.Equal(1, scenario.Tick(oldest.Id.Value).Held);
                 Assert.Equal(oldest.Id, Assert.Single(scenario.SoloGoals));
                 var passed = Assert.IsType<ConductorParallelAcceptanceAttempt>(coordinator.TryReadLatest(oldest.Id.Value));
                 Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, passed.Outcome);
                 soloAttemptId = passed.AttemptId;
+
+                scenario.Kernel.RecordCriterionEvidence(oldest.Id, operatorObligation.Id,
+                    CriterionEvidenceOwner.Operator, branch, "solo-candidate-confirmation",
+                    operatorObligation.RequiredScope, passed: true, detail: "Operator confirmed the solo candidate.");
+                // A candidate-only rebind preserves the solo receipt's replay fingerprint.
+                obligation = scenario.Kernel.MapCriterionEvidenceOwner(oldest.Id, 0, version,
+                    CriterionEvidenceOwner.Acceptance, "reviewer", CriterionEvidenceScopes.FullAcceptanceGate,
+                    expectedCandidateSha: bound);
+                Assert.DoesNotContain(oldest.Id.Value, ConductorBatchLoop.TrainIneligibleCriterionEvidenceGoalIds([oldest]));
             }
 
             var peers = scenario.Goals.Skip(1).ToArray();

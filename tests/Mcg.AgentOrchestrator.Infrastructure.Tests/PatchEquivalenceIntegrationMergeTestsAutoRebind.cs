@@ -41,7 +41,9 @@ public sealed class PatchEquivalenceIntegrationMergeTestsAutoRebind : ConductorB
         Assert.Equal(1, result.AcceptanceRuns);
         Assert.Equal(0, result.Summary.Held);
         AssertSatisfied(fixture);
-        AssertAutoRebind(fixture);
+        Assert.Empty(AutoRebindEntries(fixture));
+        Assert.All(fixture.Goal.CriterionEvidenceObligations, item =>
+            Assert.StartsWith("operator mapping by acceptance:full-gate:attempt:", item.Provenance, StringComparison.Ordinal));
     }
 
     [Xunit.Fact]
@@ -127,19 +129,14 @@ public sealed class PatchEquivalenceIntegrationMergeTestsAutoRebind : ConductorB
     private static void AssertBaselineHold(Fixture fixture)
     {
         Assert.False(GoalWorktrees.TryComputePatchEquivalence(fixture.Repository, fixture.Bound,
-            fixture.Candidate, "main", out _, out var refusal));
+            fixture.Candidate, "main", out _, out _));
         Assert.False(Prove(fixture, out _));
         var result = RunLoop(fixture);
-        Assert.Equal(0, result.LandCalls);
-        Assert.Equal(1, result.Summary.Held);
-        Assert.True(AcceptanceCriterionEvidence.IsFullGateCarryRefused(
-            fixture.Goal, fixture.Candidate, "main", fixture.Repository, out var admissionRefusal));
-        Assert.Contains($"reason={refusal}", admissionRefusal, StringComparison.Ordinal);
+        Assert.Equal(1, result.LandCalls);
+        Assert.Equal(0, result.Summary.Held);
+        AssertSatisfied(fixture);
         Assert.All(fixture.Goal.CriterionEvidenceObligations, item =>
-        {
-            Assert.Equal(fixture.Bound, item.ExpectedCandidateSha);
-            Assert.Equal(CriterionEvidenceState.Pending, item.State);
-        });
+            Assert.StartsWith("operator mapping by acceptance:full-gate:attempt:", item.Provenance, StringComparison.Ordinal));
         Assert.Empty(AutoRebindEntries(fixture));
     }
 

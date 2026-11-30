@@ -51,7 +51,7 @@ internal static class MainFullVerificationConfirmation
     }
 
     internal static MainFullVerificationRerun RunFocused(IGoalAcceptanceVerifier verifier, string checkout,
-        DotnetBuildEnvironmentLease lease, string integrationBranch, string? projectHome,
+        DotnetBuildEnvironmentLease lease, OrchestratorWorkspace workspace,
         IReadOnlyList<AcceptanceCheckResult> checks, string test, CancellationToken cancellationToken)
     {
         var selection = ConductorAcceptanceCohortFocusedAttribution.TrySelect([test],
@@ -62,8 +62,10 @@ internal static class MainFullVerificationConfirmation
         // Read test rows while the focused execution owner still holds its artifacts.
         MainFullVerificationRerun confirmation = new(MainFullVerificationRerunStatus.Unavailable);
         AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null, selection.Request,
-            lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken, integrationBranch,
-            projectHomeDirectory: projectHome, observeFocusedResult: result => confirmation = Classify(result, selection, test));
+            lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken,
+            workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+            projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
+            observeFocusedResult: result => confirmation = Classify(result, selection, test));
         return confirmation;
     }
 

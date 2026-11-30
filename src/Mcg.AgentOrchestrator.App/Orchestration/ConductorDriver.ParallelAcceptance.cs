@@ -90,12 +90,12 @@ internal sealed partial class ConductorDriver
 
         if (HasActiveApparatusHold(goal, out _))
             return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.ApparatusHold);
-        if (_soloBaselineRepair?.HasObligations(goal) == true)
-            return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.LandingHeld);
-
-        return GateReadyProjectionCache.ProjectUncached(goal, policy, GetFacts,
-            _isVerificationGateSatisfied, _classifyChangeRisk, _gateReadyCandidateProjector);
+        return GateReadyCandidateProjector.ApplyBaselineRepairHold(
+            ProjectUncachedGateReadyCandidate(goal, policy), goal, _soloBaselineRepair);
     }
+
+    private GateReadyCandidateProjectionResult ProjectUncachedGateReadyCandidate(Goal goal, ConductorAutonomyPolicy policy) =>
+        GateReadyProjectionCache.ProjectUncached(goal, policy, GetFacts, _isVerificationGateSatisfied, _classifyChangeRisk, _gateReadyCandidateProjector);
 
     private static GateReadyCandidateProjectionResult.Excluded ExcludedGateReadyCandidate(
         GateReadyCandidateExclusionReason reason) => new(reason);
@@ -362,47 +362,27 @@ internal sealed partial class ConductorDriver
     internal ConductorAdvanceResult EscalateParallelLandingAcceptance(
         ConductorParallelAcceptanceCandidate candidate,
         ConductorAutonomyPolicy policy,
-        string reason, ConductorEscalationKind? kind = null) =>
-        Escalate(candidate.Goal, candidate.GoalPrefix, policy, GoalLifecycleState.Verified, reason, kind);
+        string reason,
+        PolicyDecisionRecord decision,
+        ConductorEscalationKind? kind = null)
+    {
+        var result = Escalate(candidate.Goal, candidate.GoalPrefix, policy, GoalLifecycleState.Verified, reason, kind);
+        return result with { Outcome = ((ConductorAdvanceOutcome.Escalated)result.Outcome) with { Decision = decision } };
+    }
 
     internal ConductorAdvanceResult EscalateParallelLandingAcceptance(
         Goal goal,
         ConductorAutonomyPolicy policy,
-        string reason, ConductorEscalationKind? kind = null) =>
-        Escalate(goal, goal.Id.Value[..8], policy, GoalLifecycleState.Verified, reason, kind);
-
-    internal static AcceptanceVerificationSummary NormalizeNamedFailedChecksForRetry(AcceptanceVerificationSummary acceptance)
+        string reason,
+        PolicyDecisionRecord decision,
+        ConductorEscalationKind? kind = null)
     {
-        if (acceptance.Passed ||
-            acceptance.RequiredUnmetCriteria.Count > 0 ||
-            acceptance.FailedChecks is not { Count: > 0 } failedChecks)
-        {
-            return acceptance;
-        }
-
-        var output = string.Join(Environment.NewLine, failedChecks);
-        var summary = $"Named failing acceptance checks: {string.Join(", ", failedChecks)}";
-        var attributions = acceptance.CheckAttributions;
-        var allEnvironmentalApparatus = attributions is { Count: > 0 } &&
-            failedChecks.All(name => attributions.Any(attribution =>
-                attribution.CheckName.Equals(name, StringComparison.Ordinal) &&
-                attribution.Cause == AcceptanceFailureCause.EnvironmentalApparatus));
-        var allInherited = allEnvironmentalApparatus && failedChecks.All(name => attributions!.Any(attribution =>
-            attribution.CheckName.Equals(name, StringComparison.Ordinal) &&
-            attribution.Origin == AcceptanceFailureOrigin.Inherited));
-        var check = new AcceptanceCheckResult(
-            "acceptance failed checks",
-            false,
-            1,
-            string.IsNullOrWhiteSpace(acceptance.FailureDetail) ? output : acceptance.FailureDetail,
-            ResultSummary: summary,
-            FailureClassification: allEnvironmentalApparatus
-                ? allInherited
-                    ? AcceptanceFailureClassifications.InheritedBaselineApparatus
-                    : AcceptanceFailureClassifications.GateEnvironmentInterference
-                : null);
-        return acceptance with { UnmetCriteria = [check] };
+        var result = Escalate(goal, goal.Id.Value[..8], policy, GoalLifecycleState.Verified, reason, kind);
+        return result with { Outcome = ((ConductorAdvanceOutcome.Escalated)result.Outcome) with { Decision = decision } };
     }
+
+    internal static AcceptanceVerificationSummary NormalizeNamedFailedChecksForRetry(AcceptanceVerificationSummary acceptance) =>
+        ParallelAcceptanceFailureChecks.NormalizeNamedFailedChecksForRetry(acceptance);
 
     internal static AcceptanceVerificationSummary ClassifyInheritedBaselineApparatus(
         AcceptanceVerificationSummary acceptance)

@@ -171,9 +171,10 @@ internal sealed class SoloAcceptanceFailureHandler(
         var detail = $"Solo acceptance correction held: {reason}; attempt={failure?.AttemptId ?? "absent"}; " +
             $"evidence={receipt?.Evidence?.Path ?? "absent"}; sha256={receipt?.Evidence?.Sha256 ?? "absent"}" +
             $"; mechanism: {next.Mechanism}; owner: {next.Owner}; next action: {next.NextAction}";
-        recordEscalation(goal, GoalLifecycleState.AcceptanceFailed, detail);
+        var state = GoalLifecycle.ResolveState(goal);
+        recordEscalation(goal, state, detail);
         return new(goal.Id.Value, prefix, policy.Name,
-            new ConductorAdvanceOutcome.Held(GoalLifecycleState.AcceptanceFailed, detail)
+            new ConductorAdvanceOutcome.Held(state, detail)
             {
                 Decision = new("solo-acceptance-correction", "Hold", 1, reason, detail,
                 [

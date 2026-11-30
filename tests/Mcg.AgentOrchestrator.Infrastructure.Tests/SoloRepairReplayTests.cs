@@ -256,18 +256,15 @@ public sealed class SoloRepairReplayTests
         var store = new SoloBaselineRepairStore(storePath);
         var key = SoloBaselineRepairStore.AttributionKey(fixture.Goal.Id.Value, original, candidate, original.Main);
         var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadCheck(key));
-        Assert.Equal(candidatePasses ? "passed" : "inherited", receipt.Outcome);
+        Assert.Equal("inherited", receipt.Outcome);
         Assert.NotEmpty(receipt.CandidateArtifacts!);
         Assert.NotEmpty(receipt.Artifacts);
-        Assert.Equal(candidatePasses ? 0 : 1, Count(storePath, "solo_repair_dependency"));
-        Assert.Equal(!candidatePasses, coordinator.TryDeclineAdmission(fixture.Goal, candidate, original.Main, out _));
-        if (!candidatePasses)
-        {
-            var current = Assert.Single(store.ReadFindings(fixture.Goal.Id.Value).Where(row => row.Inherited));
-            Assert.Equal(candidate, current.Candidate);
-            Assert.Equal(original.Main, current.Baseline);
-            Assert.Equal(receipt.Proof, current.Proof);
-        }
+        Assert.Equal(1, Count(storePath, "solo_repair_dependency"));
+        Assert.True(coordinator.TryDeclineAdmission(fixture.Goal, candidate, original.Main, out _));
+        var current = Assert.Single(store.ReadFindings(fixture.Goal.Id.Value).Where(row => row.Inherited));
+        Assert.Equal(candidate, current.Candidate);
+        Assert.Equal(original.Main, current.Baseline);
+        Assert.Equal(receipt.Proof, current.Proof);
         Assert.Empty(escalations);
     }
 

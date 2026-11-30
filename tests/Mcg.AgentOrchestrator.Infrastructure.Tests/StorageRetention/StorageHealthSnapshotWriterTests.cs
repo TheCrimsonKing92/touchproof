@@ -10,7 +10,9 @@ public sealed class StorageHealthSnapshotWriterTests
     public void CompletedRun_PublishesTheCapturedReportOnce()
     {
         using var fixture = new RetentionReclaimFixture();
-        var entries = FixtureEntries();
+        var entries = FixtureEntries(fixture).Concat(new[] { "z", "a" }.Select(name =>
+            new OrchestratorArtifactRegistry.Entry(name, "fixture", OrchestratorArtifactRegistry.WriterKind.Source,
+                null, OrchestratorArtifactRegistry.RetentionKind.KeepForever, null, 1, "fixture"))).ToArray();
         foreach (var name in new[] { "z", "a" })
         {
             Directory.CreateDirectory(Path.Combine(fixture.OrchestratorDirectory, name));
@@ -50,11 +52,13 @@ public sealed class StorageHealthSnapshotWriterTests
     public void NextRun_CountsThePreviousRegisteredSnapshot()
     {
         using var fixture = new RetentionReclaimFixture();
-        Run(fixture, StorageHealthSnapshotWriter.Default);
+        const long treeOutputStoreMaxBytes = 1234;
+        var entries = FixtureEntries(fixture, treeOutputStoreMaxBytes);
+        Run(fixture, new(entries: entries));
         var previousSize = new FileInfo(SnapshotPath(fixture)).Length;
         StorageHealthMeasurement.Report? captured = null;
-        var result = Run(fixture, new((directory, entries) =>
-            captured = CliStorageHealthQueryCommand.Build(directory, entries)));
+        var result = Run(fixture, new((directory, registry) =>
+            captured = CliStorageHealthQueryCommand.Build(directory, registry), entries));
 
         Assert.DoesNotContain(result.Decisions, row => row.Action == EvidenceRetentionAction.Failed);
         Assert.NotNull(captured);
@@ -65,6 +69,9 @@ public sealed class StorageHealthSnapshotWriterTests
         AssertPublished(fixture, captured);
         using var json = JsonDocument.Parse(File.ReadAllText(SnapshotPath(fixture)));
         Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("largestOverBudgetClass").ValueKind);
+        var budget = json.RootElement.GetProperty("treeOutputStoreMaxBytes").GetInt64();
+        Assert.Equal(treeOutputStoreMaxBytes, budget);
+        Assert.Equal(treeOutputStoreMaxBytes, StorageHealthSnapshot.Parse(File.ReadAllBytes(SnapshotPath(fixture)))?.TreeOutputStoreMaxBytes);
         var entry = OrchestratorArtifactRegistry.Classify(StorageHealthSnapshotWriter.FileName,
             OrchestratorArtifactRegistry.Entries);
         Assert.NotNull(entry);
@@ -107,7 +114,7 @@ public sealed class StorageHealthSnapshotWriterTests
                 calls++;
                 if (failMeasurement) throw new IOException("measurement fault");
                 return CliStorageHealthQueryCommand.Build(directory, entries);
-            });
+            }, FixtureEntries(fixture));
 
             var result = Run(fixture, writer);
 
@@ -146,10 +153,12 @@ public sealed class StorageHealthSnapshotWriterTests
         fixture.OrchestratorDirectory, fixture.ExecutionDirectory, [], RetentionReclaimFixture.Now,
         beforeGoalJournalArchiveForTests: beforeArchive, mtpResultsRoot: null, storageHealthSnapshotWriter: writer);
 
-    private static IReadOnlyList<OrchestratorArtifactRegistry.Entry> FixtureEntries() =>
-        OrchestratorArtifactRegistry.Entries.Concat(new[] { "z", "a" }.Select(name =>
-            new OrchestratorArtifactRegistry.Entry(name, "fixture", OrchestratorArtifactRegistry.WriterKind.Source,
-                null, OrchestratorArtifactRegistry.RetentionKind.KeepForever, null, 1, "fixture"))).ToArray();
+    private static IReadOnlyList<OrchestratorArtifactRegistry.Entry> FixtureEntries(
+        RetentionReclaimFixture fixture, long? treeOutputStoreMaxBytes = null) =>
+        OrchestratorArtifactRegistry.ForStorageHealth(treeOutputStoreMaxBytes).Select(entry => entry.ExternalRoot is null
+            ? entry
+            : entry with { ExternalRoot = () => Path.Combine(fixture.ExecutionDirectory, "external-storage", entry.Pattern) })
+            .ToArray();
 
     private static void AssertPublished(RetentionReclaimFixture fixture, StorageHealthMeasurement.Report captured)
     {
