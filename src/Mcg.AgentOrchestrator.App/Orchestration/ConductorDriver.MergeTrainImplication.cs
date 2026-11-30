@@ -7,11 +7,10 @@ internal sealed partial class ConductorDriver
 {
     internal MergeTrainAcceptanceStore? MergeTrainReceiptStore => _mergeTrainAcceptanceStore;
 
+    // The passing remainder can advance main while the ejected revision still needs exclusion.
     internal IReadOnlySet<string> ReadTrainImplicatedMemberKeys() =>
-        _mergeTrainAcceptanceStore?.ReadTrainImplicatedCandidateKeys(
-            ExecutionDirectory is { } directory &&
-            GitRevisionReader.Shared.TryResolve(directory, $"refs/heads/{_integrationBranch}", out var main)
-                ? main : null) ?? new HashSet<string>(StringComparer.Ordinal);
+        _mergeTrainAcceptanceStore?.ReadTrainImplicatedCandidateKeys() ??
+        new HashSet<string>(StringComparer.Ordinal);
 
     internal IReadOnlySet<string> ReadSuppressedGroupedPairs() =>
         ReadSuppressedCohortPairs().Concat(_mergeTrainAcceptanceStore?.ReadSuppressedPairs() ?? Enumerable.Empty<string>())
