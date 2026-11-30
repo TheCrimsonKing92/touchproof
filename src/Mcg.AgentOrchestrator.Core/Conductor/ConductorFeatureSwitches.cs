@@ -6,7 +6,8 @@ public sealed record ConductorFeatureSwitches(
     bool Author = true,
     bool SelfRelaunch = true,
     bool MergeTrains = true,
-    bool ArchivedSnapshotCompression = false)
+    bool ArchivedSnapshotCompression = false,
+    bool ReducedDeveloperPackage = false)
 {
     public static ConductorFeatureSwitches Default { get; } = new();
 
@@ -15,5 +16,6 @@ public sealed record ConductorFeatureSwitches(
         $"features.author={Author.ToString().ToLowerInvariant()} " +
         $"features.selfRelaunch={SelfRelaunch.ToString().ToLowerInvariant()} " +
         $"features.mergeTrains={MergeTrains.ToString().ToLowerInvariant()} " +
-        $"features.archivedSnapshotCompression={ArchivedSnapshotCompression.ToString().ToLowerInvariant()}";
+        $"features.archivedSnapshotCompression={ArchivedSnapshotCompression.ToString().ToLowerInvariant()} " +
+        $"features.reducedDeveloperPackage={ReducedDeveloperPackage.ToString().ToLowerInvariant()}";
 }
