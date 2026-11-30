@@ -151,6 +151,78 @@ public sealed class SoloRepairFindingRetirementTests
     }
 
     [Fact]
+    public void ScopeDiagnosticRecordsOneSnapshotPerPairAndAddsTheReasonToTheHold()
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = UntouchedScope;
+        var finding = scenario.Finding(scenario.Candidate, "passing");
+        scenario.Retain(finding);
+        scenario.Advance();
+        scenario.CompletePassingChecks();
+        scenario.Retain(scenario.Finding(scenario.Candidate, "waiting") with { Identity = "Sample.Tests.OtherTests.Fails" });
+
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance()!.Outcome);
+        Assert.NotNull(hold.Decision);
+        var scopeFact = Assert.Single(hold.Decision.Facts, fact => fact.Name == "recheckScope");
+        Assert.Equal("resolved", scopeFact.Value);
+
+        scenario.AdmissionDeclined();
+        scenario.Advance();
+        var first = Assert.Single(scenario.ReadScopeDiagnostics());
+        Assert.Equal(scenario.Goal.Id.Value, first.GetProperty("goalId").GetString());
+        Assert.Equal(scenario.Candidate, first.GetProperty("candidate").GetString());
+        Assert.Equal(scenario.Main, first.GetProperty("mainRevision").GetString());
+        Assert.Equal(scopeFact.Value, first.GetProperty("reason").GetString());
+        Assert.Equal(1, first.GetProperty("changedPathCount").GetInt32());
+        Assert.Equal(2, first.GetProperty("findingCount").GetInt32());
+        Assert.Equal(1, first.GetProperty("affectedFindingCount").GetInt32());
+        Assert.Equal(1, scenario.ScopeReads);
+
+        scenario.MoveMain();
+        scenario.AdmissionDeclined();
+        scenario.AdmissionDeclined();
+        Assert.Collection(scenario.ReadScopeDiagnostics(),
+            entry => Assert.Equal(first.GetProperty("mainRevision").GetString(), entry.GetProperty("mainRevision").GetString()),
+            entry =>
+            {
+                Assert.Equal(scenario.Main, entry.GetProperty("mainRevision").GetString());
+                Assert.Equal(scenario.Candidate, entry.GetProperty("candidate").GetString());
+            });
+        Assert.Equal(2, scenario.ScopeReads);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FocusedPassRetiresOnlyWhenTheLiveScopeCanSuppress(bool knownScope)
+    {
+        using var scenario = new Scenario();
+        scenario.ReadLiveScope(knownScope);
+        Assert.Equal(knownScope ? "resolved" : "scope-unknown:invalid-revision", scenario.Scope.Reason);
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        scenario.Retain(finding);
+        scenario.Advance();
+        var check = Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+
+        var reopened = new SoloBaselineRepairStore(scenario.StorePath);
+        var (active, focusedRetired) = reopened.ReadRepairCandidates(scenario.Goal.Id.Value);
+        if (knownScope)
+        {
+            Assert.Empty(active);
+            var retirement = Assert.Single(focusedRetired);
+            Assert.Equal(finding.Key, retirement.Finding.Key);
+            Assert.Equal(check.Key, retirement.SupersedingAttempt);
+        }
+        else
+        {
+            Assert.Equal(finding.Key, Assert.Single(active).Key);
+            Assert.Empty(focusedRetired);
+        }
+    }
+
+    [Fact]
     public void TouchedTestStaysActiveAndRechecksAfterMainMoves()
     {
         using var scenario = new Scenario();
@@ -262,7 +334,7 @@ public sealed class SoloRepairFindingRetirementTests
         ReverseDependencyTestSelection.Resolved([]), new Dictionary<string, IReadOnlyList<string>>
         {
             ["Sample.Tests.SoloTests"] = [TestPath]
-        });
+        }) { Reason = "resolved" };
 
     internal sealed class Scenario : IDisposable
     {
@@ -313,6 +385,18 @@ public sealed class SoloRepairFindingRetirementTests
         public int ScopeReads { get; private set; }
 
         public bool AdmissionDeclined() => _coordinator.TryDeclineAdmission(Goal, Candidate, Main, out _);
+
+        public JsonElement[] ReadScopeDiagnostics() => File.ReadLines(Path.Combine(_workspace.OrchestratorDirectory,
+            SoloBaselineRepairCoordinator.RecheckScopeLogFileName)).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+
+        public void ReadLiveScope(bool knownScope)
+        {
+            var (_, main, checkout) = SoloRepairFindingRecheckEligibilityTests.CreateMappedWorktree(_fixture,
+                "tests/Sample.Tests/OtherTests.cs");
+            var candidate = SoloRepairFindingRecheckEligibilityTests.AddCandidateFile(_fixture, checkout, "notes.md", "Update documentation.");
+            _fixture.Context = new(candidate, main, _fixture.Git("rev-parse", "HEAD^{tree}"), main);
+            Scope = SoloRepairRecheckScopeReader.Read(_workspace, Goal, candidate, knownScope ? main : "invalid");
+        }
 
         public void MoveMain()
         {

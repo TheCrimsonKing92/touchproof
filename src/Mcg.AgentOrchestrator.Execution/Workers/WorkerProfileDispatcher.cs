@@ -1759,7 +1759,7 @@ public static partial class WorkerProfileDispatcher
         {
             var identity = new LogicalArtifactIdentity(identityValue);
             if (source != WorkerContextSemanticSource.DeferredNoChangeEvidence &&
-                identityValue != "goal/specification-history.json")
+                identityValue is not (CriterionWaiverProjection.SpecificationHistoryArtifactIdentity or CriterionWaiverProjection.ArtifactIdentity))
                 bytes = ApplyHumanInputRetractions(bytes, goalHumanInputRequests, clarificationAnswerHistory);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
             if (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
@@ -1817,7 +1817,7 @@ public static partial class WorkerProfileDispatcher
             "task/criterion-retry-feedback.json",
             ContextArtifactKind.AcceptanceCriteria,
             JsonSerializer.SerializeToUtf8Bytes(task.CriterionRetryFeedback));
-        WorkerSpecificationArtifacts.AddSpecification(goal, objectiveChanged,
+        WorkerSpecificationArtifacts.AddSpecification(goal, objectiveChanged, goalHumanInputRequests,
             (source, identity, kind, bytes, mode) => AddSource(source, identity, kind, bytes, deliveryMode: mode));
         if (goal.EffectiveAcceptanceCriteriaCorrections.Count > 0)
         {

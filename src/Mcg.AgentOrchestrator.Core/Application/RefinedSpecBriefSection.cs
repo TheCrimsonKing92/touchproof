@@ -32,12 +32,8 @@ internal static class RefinedSpecBriefSection
         {
             var criterion = criteria[criterionIndex];
             var normalizedCriterion = criterion?.Trim();
-            var waiver = goal.EffectiveAcceptanceCriteriaCorrections
-                .Where(correction =>
-                    correction.IsWaiver &&
-                    string.Equals(correction.SupersededCriterion, normalizedCriterion, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(correction => correction.RecordedAt)
-                .FirstOrDefault();
+            var waiver = CriterionWaiverProjection.SelectLatestWaiver(
+                goal.EffectiveAcceptanceCriteriaCorrections, normalizedCriterion);
             if (waiver is null)
             {
                 if (earlierLocations is null)

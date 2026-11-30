@@ -58,6 +58,7 @@ internal sealed class RecordedAcceptanceFault(
 internal static class ParallelAcceptanceFaultCompletion
 {
     private const int RetryCap = ConductorBatchLoop.ParallelAcceptanceTransientFailureCap;
+    private const ConductorEscalationKind EscalationKind = ConductorEscalationKind.BackgroundAcceptanceFailed;
 
     internal static ConductorAdvanceResult Registration(
         ConductorDriver driver,
@@ -66,17 +67,20 @@ internal static class ParallelAcceptanceFaultCompletion
         ConductorParallelAcceptanceAttempt attempt,
         string message)
     {
-        if (ConductorParallelAcceptanceAttemptCoordinator.ClassifyWorkerRegistrationFault(message) ==
-                WorkerRegistrationFaultDisposition.BoundedRetry &&
+        var disposition = ConductorParallelAcceptanceAttemptCoordinator.ClassifyWorkerRegistrationFault(message);
+        if (disposition == WorkerRegistrationFaultDisposition.BoundedRetry &&
             attempt.TransientFailureCount < RetryCap)
         {
             return ConductorBatchLoop.ParallelAcceptanceHeld(candidate, policy,
                 $"Transient worker-process registration fault ({attempt.TransientFailureCount}/{RetryCap}); retry on next conduct tick. attempt={attempt.AttemptId}: {message}");
         }
 
-        return driver.EscalateParallelLandingAcceptance(candidate, policy,
-            $"background acceptance worker-process registration fault: {message}",
-            ConductorEscalationKind.BackgroundAcceptanceFailed);
+        var reason = $"background acceptance worker-process registration fault: {message}";
+        var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+            new(ParallelLandingAcceptanceEscalationCause.RegistrationFault, EscalationKind,
+                AttemptId: attempt.AttemptId, RetryCount: attempt.TransientFailureCount,
+                RetryCap: RetryCap, FaultDisposition: disposition.ToString()), reason).ToRecord();
+        return driver.EscalateParallelLandingAcceptance(candidate, policy, reason, decision, EscalationKind);
     }
 
     internal static ConductorAdvanceResult WorkspaceProbe(
@@ -96,9 +100,12 @@ internal static class ParallelAcceptanceFaultCompletion
                 $"Transient workspace-probe timeout ({attempt.TransientFailureCount}/{RetryCap}); not_before={notBefore} attempt={attempt.AttemptId}: {detail}");
         }
 
-        return driver.EscalateParallelLandingAcceptance(candidate, policy,
-            $"background acceptance workspace-probe timeout: {detail}",
-            ConductorEscalationKind.BackgroundAcceptanceFailed);
+        var reason = $"background acceptance workspace-probe timeout: {detail}";
+        var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+            new(ParallelLandingAcceptanceEscalationCause.WorkspaceProbeFault, EscalationKind,
+                AttemptId: attempt.AttemptId, RetryCount: attempt.TransientFailureCount, RetryCap: RetryCap),
+            reason).ToRecord();
+        return driver.EscalateParallelLandingAcceptance(candidate, policy, reason, decision, EscalationKind);
     }
 
     internal static ConductorAdvanceResult ProcessHandle(
@@ -115,9 +122,12 @@ internal static class ParallelAcceptanceFaultCompletion
                 $"retry on next conduct tick. attempt={attempt.AttemptId}: ", fault));
         }
 
-        return driver.EscalateParallelLandingAcceptance(candidate, policy,
-            FormatReason("background acceptance process-handle fault: ", fault),
-            ConductorEscalationKind.BackgroundAcceptanceFailed);
+        var reason = FormatReason("background acceptance process-handle fault: ", fault);
+        var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+            new(ParallelLandingAcceptanceEscalationCause.ProcessHandleFault, EscalationKind,
+                AttemptId: attempt.AttemptId, RetryCount: attempt.TransientFailureCount, RetryCap: RetryCap),
+            reason).ToRecord();
+        return driver.EscalateParallelLandingAcceptance(candidate, policy, reason, decision, EscalationKind);
     }
 
     internal static string FormatReason(string leadIn, Exception exception)
