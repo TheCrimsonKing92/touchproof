@@ -1,0 +1,41 @@
+Funnel census at main 25b84badc, produced by the operator on 2026-11-30 ~20:45Z.
+Method: built Infrastructure.Tests at 25b84badc with scripts/Invoke-TestSummary.ps1, then ran the 9 heaviest git-launching classes per gate-stats launches (SoloRepairWorkflowTests, MultiRepositoryLandingRepairLaunchBudgetTests, ProspectiveEvidenceGateResolverClassLineageTests, GoalWorktreeTestsRebaseRegistryAwareMerge, AcceptanceCohortWorkflowTestsLongCohortRepeatedRuns, MultiRepositoryAcceptanceDeferralTests, MultiRepositoryLandingRepairTests, SoloRepairReplayTests, LandingExecutorTests) with MCG_TEST_GIT_FUNNEL_RECORD set. Result: 275 tests, 275 passed, 138 s. Raw TSV: .orchestrator/operator-evidence/funnel-census-25b84badc-20261130.tsv (1,201 rows: 904 launched, 297 served in process).
+
+Launched by subcommand:
+    349 worktree
+    169 add
+    102 status
+    100 diff
+     50 show-ref
+     36 merge
+     34 revert
+     32 show
+      8 merge-base
+      6 commit
+      4 rev-parse
+      4 rev-list
+      3 update-index
+      3 branch
+      2 symbolic-ref
+
+Launched by shape:
+    168 add <value>
+    133 worktree <value> --porcelain <value>
+    108 worktree <value> <value> <value> <value>
+    100 status --porcelain=<value> <value>
+    100 diff <value>
+     54 worktree <value> -b <value> <value> <value>
+     50 worktree <value> --porcelain
+     50 show-ref
+     32 show <value>
+     28 revert <value> -m <value> <value>
+     28 merge <value> -m <value> <value>
+      8 merge-base <value> <value> <value>
+      8 merge <value> <value>
+      6 revert <value> <value>
+      6 commit -m <value>
+      4 worktree <value> <value> <value>
+      4 rev-parse <value>
+      4 rev-list <value> <value> <value> <value>
+      3 update-index <value>
+      3 branch <value> <value>
