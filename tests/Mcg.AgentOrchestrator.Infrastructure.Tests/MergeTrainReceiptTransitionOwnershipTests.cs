@@ -262,11 +262,17 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
         Assert.Equal(writes, HasSqlWrite(source));
     }
 
+    [Fact]
+    public void OwnershipScanReadsSqlWithSplitTableName()
+    {
+        const string source = """
+            const string Sql = "UPDATE " + ("merge_" + "train_landings") + " SET state='finalized'";
+            """;
+        Assert.True(HasSqlWrite(source));
+    }
+
     private static bool HasSqlWrite(string source)
     {
-        if (!source.Contains("merge_train_", StringComparison.OrdinalIgnoreCase))
-            return false;
-
         var tree = CSharpSyntaxTree.ParseText(source);
         var model = new Lazy<SemanticModel>(() => CSharpCompilation.Create("MergeTrainReceiptSqlOwnership", [tree],
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]).GetSemanticModel(tree));
@@ -297,7 +303,9 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
             return node.ChildNodes().Any(Scan);
         }
 
-        static bool MatchesWrite(string sql) => SqlTokenOrWrite.Matches(sql).Any(match => match.Groups["write"].Success);
+        static bool MatchesWrite(string sql) =>
+            sql.Contains("merge_train_", StringComparison.OrdinalIgnoreCase) &&
+            SqlTokenOrWrite.Matches(sql).Any(match => match.Groups["write"].Success);
     }
 
     [Theory]
