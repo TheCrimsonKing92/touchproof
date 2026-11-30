@@ -85,27 +85,127 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         Assert.Equal(new[] { renamedPath, TestPath }, scope.ChangedPaths.Order(StringComparer.Ordinal));
     }
 
-    [Fact]
-    public void LiveSelectionRequiresEveryChangedPathToBeMapped()
+    [Theory]
+    [InlineData("tests/Sample.Tests/unmapped.txt")]
+    [InlineData("src/Unmapped.vb")]
+    [InlineData("scripts/Unmapped.psm1")]
+    [InlineData("scripts/Unmapped.psd1")]
+    public void LiveSelectionKeepsUnmappedSourceAndTestDirectoryPathsConservative(string path)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var workspace = Workspace(fixture);
         var (candidate, main, checkout) = CreateMappedWorktree(fixture);
 
         var other = SoloRepairReplayTests.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" };
-        var mapped = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
-        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, mapped.Selection.Outcome);
-        Assert.False(new SoloRepairFindingRecheckEligibility(mapped).IsAffected(other));
-
-        File.WriteAllText(Path.Combine(fixture.Repo, "unmapped.txt"), "No test mapping.");
-        fixture.Git("add", "unmapped.txt");
-        fixture.Git("commit", "-m", "Add a path without a mapping");
-        candidate = fixture.Git("rev-parse", "HEAD");
-        fixture.Git("-C", checkout, "checkout", "--detach", candidate);
+        candidate = AddCandidateFile(fixture, checkout, path, "No test mapping.");
 
         var unmapped = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal($"abandoned:changed-file-unmapped:{path}", unmapped.Reason);
+        Assert.False(unmapped.CanSuppress);
         Assert.Equal(ReverseDependencyDegradationKind.ChangedFileUnmapped, unmapped.Selection.DegradationKind);
         Assert.True(new SoloRepairFindingRecheckEligibility(unmapped).IsAffected(other));
+    }
+
+    [Fact]
+    public void LargeMixedDiffSuppressesOnlyFindingsOutsideTheMappedImpact()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (_, main, checkout) = CreateMappedWorktree(fixture);
+        var docs = Directory.CreateDirectory(Path.Combine(fixture.Repo, "docs")).FullName;
+        for (var index = 0; index < 80; index++)
+            File.WriteAllText(Path.Combine(docs, $"note-{index}.md"), "Documentation outside test roots.");
+        fixture.Git("add", "docs");
+        fixture.Git("commit", "-m", "Add documentation to the candidate diff");
+        var candidate = fixture.Git("rev-parse", "HEAD");
+        fixture.Git("-C", checkout, "checkout", "--detach", candidate);
+
+        var scope = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+
+        Assert.Equal(81, scope.ChangedPaths.Count);
+        Assert.Contains("docs/note-0.md", scope.ChangedPaths);
+        Assert.False(RepositoryChangeClassifier.Classify(scope.ChangedPaths).HasBuildSystemChanges);
+        Assert.Equal("resolved", scope.Reason);
+        Assert.True(scope.CanSuppress);
+        var eligibility = new SoloRepairFindingRecheckEligibility(scope);
+        var finding = SoloRepairReplayTests.Finding();
+        Assert.True(eligibility.IsAffected(finding));
+        Assert.False(eligibility.IsAffected(finding with { Identity = "Sample.Tests.OtherTests.Fails" }));
+    }
+
+    [Fact]
+    public void LiveScopeReportsRevisionDiffAndExceptionExits()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var main = fixture.Context.MainSha;
+        var candidate = fixture.Context.CandidateSha;
+
+        AssertReason("scope-unknown:invalid-revision", "invalid", main);
+        AssertReason("scope-unknown:merge-base-failed", new string('f', 40), main);
+        var tree = fixture.Context.CandidateTreeSha;
+        var left = fixture.Git("commit-tree", tree, "-p", main, "-m", "Left ancestor");
+        var right = fixture.Git("commit-tree", tree, "-p", main, "-m", "Right ancestor");
+        var leftMerge = fixture.Git("commit-tree", tree, "-p", left, "-p", right, "-m", "Left merge");
+        var rightMerge = fixture.Git("commit-tree", tree, "-p", right, "-p", left, "-m", "Right merge");
+        AssertReason("scope-unknown:merge-base-output", leftMerge, rightMerge);
+
+        AssertReason("scope-unknown:diff-failed", candidate, main, (_, _) => new(1, "", "diff failed"));
+        AssertReason("scope-unknown:diff-output", candidate, main, (_, _) => new(0, "README.md", ""));
+        AssertReason("scope-unknown:exception:IOException", candidate, main, (_, _) => throw new IOException("diff read failed"));
+
+        void AssertReason(string expected, string branch, string integration,
+            Func<string, string[], GitCli.GitResult>? readDiff = null)
+        {
+            var scope = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, branch, integration, readDiff);
+            Assert.Equal(expected, scope.Reason);
+            Assert.False(scope.DiffKnown);
+            Assert.False(scope.CanSuppress);
+        }
+    }
+
+    [Fact]
+    public void LiveScopeReportsEmptyBuildMissingAndUnresolvedExits()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var candidate = fixture.Context.CandidateSha;
+        var main = fixture.Context.MainSha;
+        var empty = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, main, main);
+        Assert.Equal("resolved:empty-diff", empty.Reason);
+        Assert.True(empty.CanSuppress);
+        var missing = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal("scope-unknown:candidate-missing", missing.Reason);
+        Assert.False(missing.CanSuppress);
+
+        var checkout = GoalWorktreeLayout.WorktreePath(fixture.Repo, fixture.Goal.Id);
+        fixture.Git("worktree", "add", "--detach", checkout, candidate);
+        var unresolved = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal("scope-unknown:selection-abandoned", unresolved.Reason);
+        Assert.False(unresolved.CanSuppress);
+
+        candidate = AddCandidateFile(fixture, checkout, "Directory.Build.props", "<Project />");
+        var build = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal("scope-unknown:build-system", build.Reason);
+        Assert.True(new SoloRepairFindingRecheckEligibility(build).IsAffected(SoloRepairReplayTests.Finding()));
+    }
+
+    [Fact]
+    public void LiveSupportChangeRequiringFullRunReportsItsPath()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (_, main, checkout) = CreateMappedWorktree(fixture);
+        const string path = "tests/Sample.Tests/Support.cs";
+        var candidate = AddCandidateFile(fixture, checkout, path, """
+            using System.Runtime.CompilerServices;
+            public static class Support { [ModuleInitializer] internal static void Initialize() { } }
+            """);
+
+        var scope = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+
+        Assert.Equal($"abandoned:support-full-run:{path}", scope.Reason);
+        Assert.False(scope.CanSuppress);
     }
 
     [Fact]
@@ -118,6 +218,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         var (clean, cleanLaunches) = FixtureGitLaunchBudget.Measure("clean scope",
             () => SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main));
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, clean.Selection.Outcome);
+        Assert.Equal("resolved", clean.Reason);
         Assert.True(clean.CanSuppress);
         Assert.Equal(1L, cleanLaunches.Count("status"));
 
@@ -125,13 +226,27 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         var (dirty, dirtyLaunches) = FixtureGitLaunchBudget.Measure("dirty scope",
             () => SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main));
         Assert.True(dirty.DiffKnown);
+        Assert.Equal("candidate-dirty", dirty.Reason);
         Assert.False(dirty.CanSuppress);
         Assert.Equal(ReverseDependencyTestSelection.Unavailable.Outcome, dirty.Selection.Outcome);
         Assert.Empty(dirty.TestSources);
         Assert.Equal(1L, dirtyLaunches.Count("status"));
     }
 
-    private static (string Candidate, string Main, string Checkout) CreateMappedWorktree(SoloAttributedFailureRouteFixture fixture)
+    internal static string AddCandidateFile(SoloAttributedFailureRouteFixture fixture, string checkout, string path, string content)
+    {
+        var absolutePath = Path.Combine(fixture.Repo, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
+        File.WriteAllText(absolutePath, content);
+        fixture.Git("add", path);
+        fixture.Git("commit", "-m", $"Change {path}");
+        var candidate = fixture.Git("rev-parse", "HEAD");
+        fixture.Git("-C", checkout, "checkout", "--detach", candidate);
+        return candidate;
+    }
+
+    internal static (string Candidate, string Main, string Checkout) CreateMappedWorktree(SoloAttributedFailureRouteFixture fixture,
+        string changedTestPath = TestPath)
     {
         fixture.Git("checkout", "main");
         const string manifest = "config/acceptance-manifest.json";
@@ -148,8 +263,8 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         var main = fixture.Git("rev-parse", "HEAD");
 
         fixture.Git("checkout", "-b", "mapped-test");
-        File.AppendAllText(Path.Combine(fixture.Repo, TestPath), "\n// Change the known test source.\n");
-        fixture.Git("add", TestPath);
+        File.AppendAllText(Path.Combine(fixture.Repo, changedTestPath), "\n// Change the known test source.\n");
+        fixture.Git("add", changedTestPath);
         fixture.Git("commit", "-m", "Change one test class");
         var candidate = fixture.Git("rev-parse", "HEAD");
         var checkout = GoalWorktreeLayout.WorktreePath(fixture.Repo, fixture.Goal.Id);
