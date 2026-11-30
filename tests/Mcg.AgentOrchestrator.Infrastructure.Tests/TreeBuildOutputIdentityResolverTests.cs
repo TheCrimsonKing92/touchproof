@@ -88,10 +88,8 @@ public sealed class TreeBuildOutputIdentityResolverTests : IDisposable
     }
 
     [Theory]
-    [InlineData(Solution, "sln", 1, false, false, IdentityProbeNonzeroExit)]
     [InlineData(Solution, "sln", -1, false, true, IdentityProbeCaptureLimited)]
     [InlineData(Solution, "sln", -1, true, false, IdentityProbeTimeout)]
-    [InlineData(Project, "msbuild", 1, false, false, IdentityProbeNonzeroExit)]
     [InlineData(Project, "msbuild", -1, false, true, IdentityProbeCaptureLimited)]
     [InlineData(Project, "msbuild", -1, true, false, IdentityProbeTimeout)]
     public async Task Restore_RecordsProbeProcessFailure(string target, string probeCommand,
@@ -105,6 +103,49 @@ public sealed class TreeBuildOutputIdentityResolverTests : IDisposable
             Assert.Equal(probeCommand, command[0]);
             return Task.FromResult(TreeBuildOutputIdentityResolver.Classify(
                 new WorkerProcessRunResult(exitCode, "", "", timedOut, captureLimited)));
+        });
+    }
+
+    [Fact]
+    public async Task Restore_RecordsSolutionListingNonzeroExitDetail()
+    {
+        var solution = CreateFile(Solution);
+        var phase = CreatePhase(["dotnet", "build", Solution]);
+        const string stderr = "Cannot list solution projects.";
+        const string reason = "not-attempted:identity-probe-nonzero-exit; probe=sln-list; exit=3; stderr=" + stderr;
+
+        await AssertRestoreRefusalAsync(phase, reason, (command, _) =>
+        {
+            Assert.Equal(new[] { "sln", solution, "list" }, command);
+            return Task.FromResult(TreeBuildOutputIdentityResolver.Classify(new(3, "", stderr)));
+        });
+    }
+
+    [Fact]
+    public async Task Restore_RecordsProjectEvaluationNonzeroExitDetail()
+    {
+        var solution = CreateFile(Solution);
+        var relativeProject = Path.Combine("src", Project);
+        var project = CreateFile(relativeProject);
+        var phase = CreatePhase(["dotnet", "build", Solution]);
+        const string stderrStart = "first\r\nsecond\rthird\nfourth; detail: ";
+        // The kept prefix ends between CR and LF, so normalizing before truncating would leak suffix text.
+        var padding = new string('x', 300 - stderrStart.Length - 1);
+        var stderr = stderrStart + padding + "\r\nomitted";
+        var expectedStderr = "first second third fourth; detail: " + padding + " ";
+        var reason = $"not-attempted:identity-probe-nonzero-exit; probe=msbuild {relativeProject}; exit=1; stderr={expectedStderr}";
+
+        await AssertRestoreRefusalAsync(phase, reason, (command, _) =>
+        {
+            if (command[0] == "sln")
+            {
+                Assert.Equal(new[] { "sln", solution, "list" }, command);
+                return CompletedProbe(ListingHeader + relativeProject);
+            }
+
+            Assert.Equal("msbuild", command[0]);
+            Assert.Equal(project, command[1]);
+            return Task.FromResult(TreeBuildOutputIdentityResolver.Classify(new(1, "", stderr)));
         });
     }
 
@@ -202,6 +243,7 @@ public sealed class TreeBuildOutputIdentityResolverTests : IDisposable
 
         Assert.Null(await TreeBuildOutputReuse.TryRestoreAsync(phase, site));
         Assert.Equal(TreeBuildOutputRefusal.NotAttempted, phase.TreeOutputRestore?.Refusal);
+        Assert.Equal(reason, phase.TreeOutputRestore?.ReceiptReason);
         Assert.Equal(("miss", reason), BuildReceiptSiteCacheStatus.Resolve(phase));
     }
 
@@ -227,8 +269,8 @@ public sealed class TreeBuildOutputIdentityResolverTests : IDisposable
 
     private string CreateFile(string name)
     {
-        Directory.CreateDirectory(_root);
         var path = Path.Combine(_root, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "");
         return path;
     }

@@ -21,7 +21,6 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         "ConductorDriver.FindingEvidenceRequests.cs : FocusedEvidencePendingHeld : Target-typed pending evidence hold sets ownership only.",
         "ConductorDriver.GitAndLeaseHelpers.cs : ReplacementEvidenceMutationHeld : Replacement mutation hold factory leaves attribution to callers.",
         "ConductorDriver.LandingCompletion.cs : Escalate : Escalation factory leaves attribution to callers.",
-        "ConductorDriver.ParallelAcceptance.cs : EscalateParallelLandingAcceptance : Parallel landing escalation delegates without attaching a decision.",
         "ConductorDriver.PreDispatchIntegration.cs : TryIntegrateMainBeforeReadOnlyDispatch : Integration refusal escalations have no decisions.",
         "ConductorDriver.PreReviewEvidence.cs : TryRunPreReviewEvidenceStage : Evidence failure escalation branches have no decisions.",
         "ConductorDriver.PreReviewEvidenceRouting.cs : TryStopRepeatedPreReviewMappingRetry : Mapping retry hold and escalation have no decisions.",

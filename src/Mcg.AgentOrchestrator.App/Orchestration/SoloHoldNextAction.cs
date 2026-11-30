@@ -29,7 +29,9 @@ internal static class SoloHoldNextAction
                 ("retry admission failed twice in a row with the same failure text; the unstarted dispatch was discarded each time", "operator",
                  "read the failure text in the task note, then run adjudicate --goal <goal-prefix> <task-number> route --cause <cause> --text-file <note> --evidence <reference>"),
             SoloHoldReasons.CorrectionCeiling =>
-                ("solo acceptance correction ceiling", "operator", "review the solo acceptance correction evidence"),
+                ("solo acceptance correction ceiling", "operator",
+                 "run adjudicate --goal <goal-prefix> <task-number> reopen-regate --text-file <note> --evidence <reference> " +
+                 "or acceptance-retry <goal-prefix> <reason> --confirm-acceptance-retry"),
             SoloHoldReasons.FreshGateUnavailable =>
                 ("solo fresh gate admission", "operator", "resolve incomplete tasks or unavailable candidate identity, then re-gate"),
             SoloHoldReasons.CurrentIdentityUnavailable or SoloHoldReasons.WorkerStillRunning =>

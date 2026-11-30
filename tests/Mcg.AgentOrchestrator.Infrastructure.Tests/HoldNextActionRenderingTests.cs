@@ -114,13 +114,14 @@ public sealed class HoldNextActionRenderingTests
             (recordedGoal, state, detail) =>
             {
                 Assert.Same(goal, recordedGoal);
-                Assert.Equal(GoalLifecycleState.AcceptanceFailed, state);
+                Assert.Equal(GoalLifecycle.ResolveState(goal), state);
                 escalation = detail;
             });
 
         var result = handler.Hold(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, reason);
 
         var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal(GoalLifecycle.ResolveState(goal), held.State);
         Assert.Equal($"Solo acceptance correction held: {reason}; attempt=absent; evidence=absent; sha256=absent" +
             $"; mechanism: {mechanism}; owner: {owner}; next action: {action}", held.Reason);
         Assert.Equal(held.Reason, escalation);

@@ -1,8 +1,72 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Scenario = SoloRepairFindingRetirementTests.Scenario;
 
 public sealed class SoloRepairFindingRecheckReplayTests
 {
+    private const string Candidate = "candidate-1";
+    private const string Main = "main-1";
+
+    [Theory]
+    [InlineData("candidate-2", Main)]
+    [InlineData(Candidate, "main-2")]
+    public void AlternatingGoalsReuseScopeUntilTheirRevisionPairChanges(string nextCandidate, string nextMain)
+    {
+        var memo = new SoloRepairRecheckScopeMemo();
+        var first = GoalId.New();
+        var second = GoalId.New();
+        var reads = new Dictionary<GoalId, int>();
+        SoloRepairRecheckScope Read(GoalId goal, string candidate, string main) => memo.Read(goal, candidate, main, () =>
+        {
+            reads[goal] = reads.GetValueOrDefault(goal) + 1;
+            return SoloRepairRecheckScope.Unknown with { DiffKnown = true };
+        });
+
+        var firstScope = Read(first, Candidate, Main);
+        var secondScope = Read(second, Candidate, Main);
+        Assert.Same(firstScope, Read(first, Candidate, Main));
+        Assert.Same(secondScope, Read(second, Candidate, Main));
+        Assert.Equal(1, reads[first]);
+        Assert.Equal(1, reads[second]);
+
+        var replacement = Read(first, nextCandidate, nextMain);
+        Assert.NotSame(firstScope, replacement);
+        Assert.Same(secondScope, Read(second, Candidate, Main));
+        Assert.Same(replacement, Read(first, nextCandidate, nextMain));
+        Assert.Equal(2, reads[first]);
+        Assert.Equal(1, reads[second]);
+
+        Assert.NotSame(firstScope, Read(first, Candidate, Main));
+        Assert.Equal(3, reads[first]);
+    }
+
+    [Fact]
+    public void UnchangedPairReusesNonSuppressingScopeAcrossAdvances()
+    {
+        using var scenario = new Scenario();
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        scenario.Scope = SoloRepairRecheckScope.Unknown with { DiffKnown = true };
+        scenario.Retain(finding);
+        scenario.Advance();
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+        Assert.Single(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+
+        scenario.MoveMain();
+        scenario.Scope = scenario.Scope with { ChangedPaths = ["src/Changed.cs"] };
+        Assert.False(scenario.Scope.CanSuppress);
+        var readsBefore = scenario.ScopeReads;
+        scenario.Advance();
+        Assert.Equal(readsBefore + 1, scenario.ScopeReads);
+        Assert.Equal(finding.Key, Assert.Single(scenario.Launches.Skip(1)).Finding.Key);
+
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+        Assert.Equal(readsBefore + 1, scenario.ScopeReads);
+        Assert.Empty(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+    }
+
     [Fact]
     public void MainMoveStartsOnlyThreeAffectedRechecksOfTwentyRetainedFindings()
     {

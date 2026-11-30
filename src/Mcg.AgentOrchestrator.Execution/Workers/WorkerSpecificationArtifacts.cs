@@ -1,6 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
 using System.Text;
-using System.Text.Json;
 using WorkerContextSemanticSource = Mcg.AgentOrchestrator.Infrastructure.WorkerProfileDispatcher.WorkerContextSemanticSource;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -25,9 +24,11 @@ internal static class WorkerSpecificationArtifacts
     internal static void AddSpecification(
         Goal goal,
         bool objectiveChanged,
+        IReadOnlyList<HumanInputRequest> humanInputRequests,
         Action<WorkerContextSemanticSource, string, ContextArtifactKind, byte[], ContextDeliveryMode?> addSource)
     {
         var projectionChanged = false;
+        byte[]? historyBytes = null;
         if (goal.RefinedSpec is { } refinedSpec)
         {
             var sourceBytes = CurrentSpecificationProjection.SourceBytes(refinedSpec);
@@ -35,18 +36,26 @@ internal static class WorkerSpecificationArtifacts
             projectionChanged = !sourceBytes.AsSpan().SequenceEqual(projectedBytes);
             addSource(
                 WorkerContextSemanticSource.RefinedSpec,
-                "goal/refined-spec.json",
+                CriterionWaiverProjection.RefinedSpecArtifactIdentity,
                 ContextArtifactKind.AcceptanceCriteria,
                 sourceBytes,
                 projectionChanged ? ContextDeliveryMode.OnDemandFile : null);
             if (projectionChanged)
                 addSource(WorkerContextSemanticSource.RefinedSpec, "goal/current-specification.json", ContextArtifactKind.AcceptanceCriteria,
                     projectedBytes, null);
+            // Redact the waiver text before serialization so artifact references retain their exact spelling.
+            if (CriterionWaiverProjection.ProjectForDelivery(goal, content =>
+                HumanInputRetractionPolicy.Apply(content, humanInputRequests, refinedSpec.ClarificationAnswerHistory)) is { } waiverDelivery)
+            {
+                addSource(WorkerContextSemanticSource.RefinedSpec, CriterionWaiverProjection.ArtifactIdentity,
+                    ContextArtifactKind.AcceptanceCriteria, waiverDelivery.Projection, null);
+                historyBytes = waiverDelivery.RequiredHistory;
+            }
         }
         // Actual stored versions and supersession relationships, never reconstructed history.
-        if (objectiveChanged || goal.BriefVersions.Count > 1 || goal.RefinedSpecVersions.Count > 1 || projectionChanged)
-            addSource(WorkerContextSemanticSource.RefinedSpec, "goal/specification-history.json", ContextArtifactKind.RegisteredContext,
-                JsonSerializer.SerializeToUtf8Bytes(new { goal.BriefVersions, goal.RefinedSpecVersions }),
+        if (historyBytes is not null || objectiveChanged || goal.BriefVersions.Count > 1 || goal.RefinedSpecVersions.Count > 1 || projectionChanged)
+            addSource(WorkerContextSemanticSource.RefinedSpec, CriterionWaiverProjection.SpecificationHistoryArtifactIdentity,
+                ContextArtifactKind.RegisteredContext, historyBytes ?? CriterionWaiverProjection.SerializeSpecificationHistory(goal),
                 ContextDeliveryMode.OnDemandFile);
     }
 }
