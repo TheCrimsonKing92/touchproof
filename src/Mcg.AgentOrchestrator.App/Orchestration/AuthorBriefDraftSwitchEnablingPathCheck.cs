@@ -21,7 +21,8 @@ internal static class AuthorBriefDraftSwitchEnablingPathCheck
         @"enables?\s+(?:[\w\x60-]+\s+){0,4}(?:at|in|from))\s*[:=]?\s*\x60?$", Prose);
     private static readonly Regex CallerAfter = new(
         @"^\x60?\s*(?:[:,\-\u2013\u2014]\s*)?(?:(?:is\s+(?:the\s+)?)?" +
-        @"(?:non-test\s+|live\s+|enabling\s+)*(?:caller|call\s+site)|enables)\b", Prose);
+        @"(?:non-test\s+|live\s+|enabling\s+)*(?:caller|call\s+site)|enables|" +
+        @"passes\s+.+?\s+to\s+(?:enable|turn\s+on))\b", Prose);
     private static readonly Regex ClauseBoundary = new(@"[.!?;](?=\s|$)", Prose);
 
     internal static AuthorBriefDraftCheck Run(string markdown)

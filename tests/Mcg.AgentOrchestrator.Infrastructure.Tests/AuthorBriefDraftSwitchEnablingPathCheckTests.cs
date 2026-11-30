@@ -32,6 +32,8 @@ public sealed class AuthorBriefDraftSwitchEnablingPathCheckTests
     [InlineData("The caller can consult `src/App/Dispatcher.cs:42` for background.")]
     [InlineData("`src/App/Reader.cs:42` reads the input file for reporting.")]
     [InlineData("`src/App/Reporter.cs:42` calls the formatter.")]
+    [InlineData("`src/App/Reporter.cs:42` passes `verbose: true` to `Format` for reporting.")]
+    [InlineData("`tests/App/Dispatcher.cs:42` passes `enabled: true` to `Dispatch` to turn on the new behavior.")]
     [InlineData("The reporter reads the input at `src/App/Reader.cs:42`.")]
     [InlineData("A typed conductor policy setting is required.")]
     [InlineData("## Scope\nThe enabling caller is `src/App/Dispatcher.cs:42`.")]
@@ -54,6 +56,7 @@ public sealed class AuthorBriefDraftSwitchEnablingPathCheckTests
 
     [Theory]
     [InlineData("`src/App/Dispatcher.cs:42` enables the feature.")]
+    [InlineData("`src/App/Dispatcher.cs:42` passes `enabled: true` to `Dispatch` to turn on the new behavior.")]
     [InlineData("Wire in the non-test call site at src/App/Dispatcher.cs:42.")]
     [InlineData("The `.orchestrator/conductor-policy.json` setting `EnableWidget` controls it.")]
     [InlineData("The typed conductor policy setting is `EnableWidget`.")]
