@@ -12,17 +12,20 @@ internal static class ConductorDependencyEdgeReconciler
         AgentOrchestratorKernel kernel,
         out bool requiresPerson,
         IReadOnlySet<string> dependencyEscalatedGoals,
-        HashSet<GoalId> changedGoalIds)
+        HashSet<GoalId> changedGoalIds,
+        DateTimeOffset? observedAt = null)
     {
+        string? reason;
+        IReadOnlyList<GoalId> waitingOn;
         while (true)
         {
-            var reason = ConductorDependencyHoldEvaluator.Evaluate(
+            reason = ConductorDependencyHoldEvaluator.Evaluate(
                 goal, completedGoals, escalatedGoals, kernel, out requiresPerson,
-                out var terminalDependencyId, out var terminalStatus, dependencyEscalatedGoals);
+                out var terminalDependencyId, out var terminalStatus, out waitingOn, dependencyEscalatedGoals);
             if (terminalDependencyId is not { } dependencyId || terminalStatus is null ||
                 !ConductorDependencyHoldEvaluator.IsRemovableTerminalDependencyStatus(terminalStatus))
             {
-                return reason;
+                break;
             }
 
             try
@@ -31,7 +34,7 @@ internal static class ConductorDependencyEdgeReconciler
             }
             catch (Exception exception) when (exception is InvalidOperationException or KeyNotFoundException)
             {
-                return reason;
+                break;
             }
 
             kernel.RecordGoalPolicyDecision(goal.Id,
@@ -40,5 +43,12 @@ internal static class ConductorDependencyEdgeReconciler
             // Each successful pass removes one persisted edge; evaluation retains all other holds.
             goal = kernel.GetGoal(goal.Id);
         }
+
+        if (reason is not null && waitingOn.Count > 0)
+            ConductorLandingBlockerRecorder.ObserveDependencyWait(
+                kernel, goal, waitingOn, reason, observedAt ?? DateTimeOffset.UtcNow, changedGoalIds);
+        else
+            ConductorLandingBlockerRecorder.ClearDependencyWait(goal, changedGoalIds);
+        return reason;
     }
 }
