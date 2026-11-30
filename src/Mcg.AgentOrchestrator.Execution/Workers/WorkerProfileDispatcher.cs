@@ -165,11 +165,13 @@ public static partial class WorkerProfileDispatcher
         ClaudeCredentialSourceSelection? claudeCredentialSelection = null, DispatchShadowRecorder? shadowRecorder = null, string? orchestratorSkillDirectory = null, string? integrationBranch = null, WorkerTargetHome? targetHome = null,
         Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null,
         bool restorePreparedContext = false, WorkerToolsInstaller? workerTools = null,
-        ReviewerChangedFileScope? reviewerScope = null, Action<string>? observeReviewerPromptBeforeExcerpts = null)
+        ReviewerChangedFileScope? reviewerScope = null, Action<string>? observeReviewerPromptBeforeExcerpts = null,
+        bool reducedDeveloperPackage = false)
     {
         integrationBranch = TrunkBranchName.Resolve(integrationBranch);
         EnsureTaskNeedsExecution(task, allowPendingRecordedDispatchRefresh);
         var retainedDispatch = WorkerDispatchPromptPreparation.RetainForRestoration(task, profile, workingDirectory, dispatchedAt, restorePreparedContext);
+        reducedDeveloperPackage = retainedDispatch?.ContextPackageReceipt?.ReducedDeveloperPackage ?? reducedDeveloperPackage;
         EnsureSubscriptionRetryWindowHasPassed(task, dispatchedAt);
         if (retainedDispatch is null && ProviderLimitSignals.RequiresSubscriptionLimitReview(task))
             throw new InvalidOperationException(SubscriptionLimitReviewFinding);
@@ -317,7 +319,8 @@ public static partial class WorkerProfileDispatcher
                 deferredEvidence: task.RequiredRole is AgentRole.Tester or AgentRole.Reviewer
                     ? deferredEvidenceResolver?.Invoke(goal, targetContext?.HeadCommit) : null,
                 generatedHandoff: generatedHandoff,
-                linkedBacklogPointer: linkedBacklogPointer);
+                linkedBacklogPointer: linkedBacklogPointer,
+                reducedDeveloperPackage: reducedDeveloperPackage);
             var deliveryPolicy = contextPackage.ReviewFindingProjection?.Mode ==
                 ReviewFindingHistoryProjectionMode.ContractRepair
                 ? WorkerContextDeliveryPolicy.CompactRepair
@@ -361,7 +364,8 @@ public static partial class WorkerProfileDispatcher
                 workingDirectory, excerptScope, reviewerScopeTotalChangedFileCount, available) };
         }
         var contextPackageReceipt = contextPackage is null ? null :
-            WorkerContextPackageBuilder.CreateReceipt(contextPackage, budgetedBrief.Content);
+            WorkerContextPackageBuilder.CreateReceipt(contextPackage, budgetedBrief.Content)
+                with { ReducedDeveloperPackage = reducedDeveloperPackage };
         var findingContractVersion = AgentOutputDirectives.GetFindingContractVersion(briefSource, budgetedBrief);
         var workerProviderKind = DefaultProviders.ResolveProfile(profile.Name).Identity.Kind;
         var preparation = WorkerDispatchPromptPreparation.Prepare(
@@ -490,7 +494,8 @@ public static partial class WorkerProfileDispatcher
         int? reviewAutoRetryStopRound = null,
         CitedPriorEvidenceResolver? citedPriorEvidenceResolver = null,
         int plannerSampleCount = 1, bool cascadeTesterCheapFirst = true, string? cascadeCheapModelAlias = null, bool cascadeMechanicalReworkCheap = true, string? orchestratorSkillDirectory = null, string? integrationBranch = null, WorkerTargetHome? targetHome = null,
-        Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null, WorkerToolsInstaller? workerTools = null)
+        Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null, WorkerToolsInstaller? workerTools = null,
+        bool reducedDeveloperPackage = false)
     {
         EnsureTaskNeedsExecution(task);
         var sandbox = sandboxOptions ?? WorkerSandboxOptions.FromEnvironment();
@@ -508,9 +513,7 @@ public static partial class WorkerProfileDispatcher
         var resolvedModelName = modelOverride?.ModelName is { Length: > 0 } overrideModel
             ? EffectiveModelAssignment.Normalize(dispatchProviderName, overrideModel)
             : ResolveEffectiveSubscriptionModelName(agent, roleSelection, dispatchProviderName);
-        var resolvedReasoning = modelOverride?.ReasoningEffort is not null
-            ? modelOverride.ReasoningEffort
-            : ResolveEffectiveSubscriptionReasoningEffort(agent, roleSelection);
+        var resolvedReasoning = modelOverride?.ReasoningEffort ?? ResolveEffectiveSubscriptionReasoningEffort(agent, roleSelection);
         var reasoningEffortReason = modelOverride?.ReasoningEffort is not null
             ? "override"
             : roleSelection.ReasoningEffortReason;
@@ -567,7 +570,8 @@ public static partial class WorkerProfileDispatcher
             plannerSampleCount: plannerSampleCount,
             paidRoute: ClassifyPaidRoute(roleSelection.Model.SubscriptionMode),
             claudeCredentialSelection: preflight.ClaudeCredentialSelection, shadowRecorder: DispatchShadowRecorder.Default, orchestratorSkillDirectory: orchestratorSkillDirectory, integrationBranch: integrationBranch, targetHome: targetHome,
-            deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver, workerTools: workerTools);
+            deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver, workerTools: workerTools,
+            reducedDeveloperPackage: reducedDeveloperPackage);
     }
 
     public static WorkerSubscriptionPreflightResult PreflightSubscriptionTask(
@@ -1046,20 +1050,16 @@ public static partial class WorkerProfileDispatcher
         // batch reading the operator's real credential store. Production leaves it null and each
         // prepared task below gets its own single resolution.
         Func<ClaudeCliAuthState>? claudeAuthProbe = null, bool cascadeTesterCheapFirst = true, string? cascadeCheapModelAlias = null, bool cascadeMechanicalReworkCheap = true, string? orchestratorSkillDirectory = null, string? integrationBranch = null, WorkerTargetHome? targetHome = null,
-        Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null, WorkerToolsInstaller? workerTools = null)
+        Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null, WorkerToolsInstaller? workerTools = null,
+        bool reducedDeveloperPackage = false)
     {
         var tasks = goal.Tasks
             .Where(task => task.Status == WorkTaskStatus.Assigned)
             .ToList();
 
-        // When the Low-IL sandbox is active, the worker runs at low integrity and physically cannot
-        // write the medium-integrity .git (it lives outside the worktree). The .git-reference preflight
-        // guard exists to stop a worker from targeting VCS internals — a risk the OS already eliminates
-        // here — so it is redundant under the sandbox. Relaxing it lets the conductor autonomously
-        // dispatch tasks whose briefs legitimately mention .git (e.g. repo-root resolution goals)
-        // instead of dropping them from the ready batch and escalating a generic "no ready tasks".
+        // Low integrity prevents writes to the medium-integrity .git outside the worktree.
+        // The sandbox can therefore admit legitimate .git references without relying on the text guard.
         var sandbox = sandboxOptions ?? WorkerSandboxOptions.FromEnvironment();
-        var sandboxConfinesWrites = sandbox.Enabled;
 
         var results = new List<WorkerProfileDispatchResult>();
         var blocked = new List<ReadyBlockedDiagnostic>();
@@ -1095,7 +1095,7 @@ public static partial class WorkerProfileDispatcher
                 roleSelection.ReasoningEffortReason);
             var preflight = PreflightSubscriptionTask(
                 goal, task, agents, profiles, workingDirectory, dispatchedAt,
-                allowGitReference: sandboxConfinesWrites,
+                allowGitReference: sandbox.Enabled,
                 claudeAuthProbe: taskClaudeAuthProbe,
                 sandboxOptions: sandbox,
                 commandExists: commandExists,
@@ -1149,7 +1149,8 @@ public static partial class WorkerProfileDispatcher
                 plannerSampleCount: plannerSampleCount,
                 paidRoute: ClassifyPaidRoute(roleSelection.Model.SubscriptionMode),
                 claudeCredentialSelection: preflight.ClaudeCredentialSelection, shadowRecorder: DispatchShadowRecorder.Default, orchestratorSkillDirectory: orchestratorSkillDirectory, integrationBranch: integrationBranch, targetHome: targetHome,
-                deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver, workerTools: workerTools));
+                deferredEvidenceResolver: deferredEvidenceResolver, backlogStorePath: backlogStorePath, preparationFindingsResolver: preparationFindingsResolver, workerTools: workerTools,
+                reducedDeveloperPackage: reducedDeveloperPackage));
         }
 
         return new WorkerProfileReadyBatchResult(results, blocked);
@@ -1728,7 +1729,8 @@ public static partial class WorkerProfileDispatcher
         WorkerContextPackageReceipt? priorContextPackageReceipt = null,
         DeferredNoChangeEvidenceContext? deferredEvidence = null,
         string? generatedHandoff = null,
-        string? linkedBacklogPointer = null)
+        string? linkedBacklogPointer = null,
+        bool reducedDeveloperPackage = false)
     {
         ArgumentNullException.ThrowIfNull(typedSource);
 
@@ -1745,7 +1747,6 @@ public static partial class WorkerProfileDispatcher
             (verification.MergedReviewFindings?.Count ?? 0) > 0 ||
             verification.ReviewFindingContractViolation?.Code == ReviewFindingConvergence.FindingFormatViolationCode ||
             (verification.FindingEvidenceReceipts?.Count ?? 0) > 0));
-        var codexPolicyAutoLoad = workerProfile?.HasCompleteRepositoryPolicyAutoLoadContract == true;
 
         void AddSource(
             WorkerContextSemanticSource source,
@@ -1760,13 +1761,12 @@ public static partial class WorkerProfileDispatcher
                 identityValue is not (CriterionWaiverProjection.SpecificationHistoryArtifactIdentity or CriterionWaiverProjection.ArtifactIdentity))
                 bytes = ApplyHumanInputRetractions(bytes, goalHumanInputRequests, clarificationAnswerHistory);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
-            var priorSection = priorContextPackageReceipt?.Sections.FirstOrDefault(section =>
-                section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
-                section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
-                section.ContractVersion == ContextContractVersion.V1.Value);
-            if (mode == ContextDeliveryMode.MandatoryFile &&
-                priorContextPackageReceipt?.ValidatedForIdempotentReuse == true &&
-                priorSection is not null)
+            if (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
+                (mode == ContextDeliveryMode.MandatoryFile && priorContextPackageReceipt is { ValidatedForIdempotentReuse: true } &&
+                 priorContextPackageReceipt.Sections.Any(section =>
+                     section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
+                     section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
+                     section.ContractVersion == ContextContractVersion.V1.Value)))
             {
                 mode = ContextDeliveryMode.OnDemandFile;
             }
@@ -1877,12 +1877,11 @@ public static partial class WorkerProfileDispatcher
                     AddSource);
             }
         }
-        var timeline = goal.Timeline.ToArray();
         AddSource(
             WorkerContextSemanticSource.Timeline,
             "goal/timeline.json",
             ContextArtifactKind.RegisteredContext,
-            SerializeSemanticTimeline(timeline, workingDirectory, contextDirectory),
+            SerializeSemanticTimeline(goal.Timeline, workingDirectory, contextDirectory),
             deliveryMode: hasReviewFindingHistory ? ContextDeliveryMode.OnDemandFile : null);
         DeferredNoChangeEvidenceContextProjector.AddArtifacts(goal, task, currentCandidateSha, deferredEvidence, AddSource);
         ReviewFindingContextProjection? reviewFindingProjection = null;
@@ -2003,8 +2002,8 @@ public static partial class WorkerProfileDispatcher
                 promptBytes,
                 visibility,
                 entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) &&
-                codexPolicyAutoLoad &&
-                bytes.Length <= workerProfile!.RepositoryPolicyMaxBytes
+                workerProfile is { HasCompleteRepositoryPolicyAutoLoadContract: true } &&
+                bytes.Length <= workerProfile.RepositoryPolicyMaxBytes
                     ? ContextDeliveryMode.OnDemandFile
                     : deliveryMode);
         }

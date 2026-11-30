@@ -31,6 +31,64 @@ public sealed class GoalStatusTransitionEventTests
     }
 
     [Fact]
+    public void TaskGraphRepairReopensVerifiedGoalAndRecordsItsSite()
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.ConcludeInterruptedDispatchRecovery(
+            fixture.Goal.Id, fixture.Task.Id, GoalStatus.Verifying, WorkTaskStatus.Completed);
+        Assert.True(fixture.Kernel.ReconcileGoalAcceptanceVerified(fixture.Goal.Id, "Acceptance passed."));
+        Assert.Equal(GoalStatus.Verified, fixture.Goal.Status);
+        var start = fixture.ReadEvents().Length;
+        var taskCount = fixture.Goal.Tasks.Count;
+
+        TaskGraphRepair.Apply(fixture.Kernel, fixture.Goal.Id,
+            new TaskGraphRepairOperatorIntentPayload([new TaskGraphInsertion(nameof(AgentRole.Tester), "Repair insertion.")]));
+
+        Assert.Equal(taskCount + 1, fixture.Goal.Tasks.Count);
+        Assert.Equal(AgentRole.Tester, fixture.Goal.Tasks[^1].RequiredRole);
+        Assert.Equal(GoalStatus.Active, fixture.Goal.Status);
+        AssertTransition(Assert.Single(Transitions(fixture.ReadEvents().Skip(start))), fixture.Goal.Id,
+            "Verified", "Active", "TaskGraphRepair.Apply");
+    }
+
+    [Theory]
+    [InlineData(GoalStatus.Draft)]
+    [InlineData(GoalStatus.Active)]
+    [InlineData(GoalStatus.WaitingForHuman)]
+    [InlineData(GoalStatus.Parked)]
+    [InlineData(GoalStatus.Verifying)]
+    [InlineData(GoalStatus.AcceptanceFailed)]
+    [InlineData(GoalStatus.Failed)]
+    public void TaskGraphRepairLeavesNonVerifiedStatusUnchanged(GoalStatus status)
+    {
+        using var fixture = new Fixture();
+        if (status == GoalStatus.Parked)
+        {
+            fixture.Kernel.ParkGoal(fixture.Goal.Id, "Operator hold.");
+            fixture.Goal.SetStatus(GoalStatus.Verified);
+            Assert.Equal(GoalStatus.Verified, fixture.Goal.LifecycleStatus);
+        }
+        else
+        {
+            fixture.Goal.SetStatus(status);
+        }
+
+        Assert.Equal(status, fixture.Goal.Status);
+        var lifecycleStatus = fixture.Goal.LifecycleStatus;
+        var start = fixture.ReadEvents().Length;
+        var taskCount = fixture.Goal.Tasks.Count;
+
+        TaskGraphRepair.Apply(fixture.Kernel, fixture.Goal.Id,
+            new TaskGraphRepairOperatorIntentPayload([new TaskGraphInsertion(nameof(AgentRole.Tester), "Repair insertion.")]));
+
+        Assert.Equal(taskCount + 1, fixture.Goal.Tasks.Count);
+        Assert.Equal(AgentRole.Tester, fixture.Goal.Tasks[^1].RequiredRole);
+        Assert.Equal(status, fixture.Goal.Status);
+        Assert.Equal(lifecycleStatus, fixture.Goal.LifecycleStatus);
+        Assert.Empty(Transitions(fixture.ReadEvents().Skip(start)));
+    }
+
+    [Fact]
     public void DispatchWithUnchangedActiveStatusWritesNoTransition()
     {
         using var fixture = new Fixture();

@@ -321,7 +321,8 @@ public sealed record WorkerContextPackageReceipt(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     int? SectionCount = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    ProviderUsageValue? Turns = null)
+    ProviderUsageValue? Turns = null,
+    bool ReducedDeveloperPackage = false)
 {
     private static readonly ProviderUsageValue UnrecordedToolCalls = ProviderUsageValue.Unknown("not-recorded");
 
