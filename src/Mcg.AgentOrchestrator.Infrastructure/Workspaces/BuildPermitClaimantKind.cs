@@ -4,5 +4,6 @@ public enum BuildPermitClaimantKind
 {
     Gate,
     WorkerBuild,
-    FocusedEvidence
+    FocusedEvidence,
+    BackgroundRepair
 }
