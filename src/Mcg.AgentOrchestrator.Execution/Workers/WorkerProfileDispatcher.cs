@@ -165,7 +165,8 @@ public static partial class WorkerProfileDispatcher
         ClaudeCredentialSourceSelection? claudeCredentialSelection = null, DispatchShadowRecorder? shadowRecorder = null, string? orchestratorSkillDirectory = null, string? integrationBranch = null, WorkerTargetHome? targetHome = null,
         Func<Goal, string?, DeferredNoChangeEvidenceContext>? deferredEvidenceResolver = null, string? backlogStorePath = null, Func<Goal, string?, IReadOnlyList<string>>? preparationFindingsResolver = null,
         bool restorePreparedContext = false, WorkerToolsInstaller? workerTools = null,
-        ReviewerChangedFileScope? reviewerScope = null, Action<string>? observeReviewerPromptBeforeExcerpts = null)
+        ReviewerChangedFileScope? reviewerScope = null, Action<string>? observeReviewerPromptBeforeExcerpts = null,
+        bool reducedDeveloperPackage = false)
     {
         integrationBranch = TrunkBranchName.Resolve(integrationBranch);
         EnsureTaskNeedsExecution(task, allowPendingRecordedDispatchRefresh);
@@ -317,7 +318,8 @@ public static partial class WorkerProfileDispatcher
                 deferredEvidence: task.RequiredRole is AgentRole.Tester or AgentRole.Reviewer
                     ? deferredEvidenceResolver?.Invoke(goal, targetContext?.HeadCommit) : null,
                 generatedHandoff: generatedHandoff,
-                linkedBacklogPointer: linkedBacklogPointer);
+                linkedBacklogPointer: linkedBacklogPointer,
+                reducedDeveloperPackage: reducedDeveloperPackage);
             var deliveryPolicy = contextPackage.ReviewFindingProjection?.Mode ==
                 ReviewFindingHistoryProjectionMode.ContractRepair
                 ? WorkerContextDeliveryPolicy.CompactRepair
@@ -1728,7 +1730,8 @@ public static partial class WorkerProfileDispatcher
         WorkerContextPackageReceipt? priorContextPackageReceipt = null,
         DeferredNoChangeEvidenceContext? deferredEvidence = null,
         string? generatedHandoff = null,
-        string? linkedBacklogPointer = null)
+        string? linkedBacklogPointer = null,
+        bool reducedDeveloperPackage = false)
     {
         ArgumentNullException.ThrowIfNull(typedSource);
 
@@ -1745,7 +1748,6 @@ public static partial class WorkerProfileDispatcher
             (verification.MergedReviewFindings?.Count ?? 0) > 0 ||
             verification.ReviewFindingContractViolation?.Code == ReviewFindingConvergence.FindingFormatViolationCode ||
             (verification.FindingEvidenceReceipts?.Count ?? 0) > 0));
-        var codexPolicyAutoLoad = workerProfile?.HasCompleteRepositoryPolicyAutoLoadContract == true;
 
         void AddSource(
             WorkerContextSemanticSource source,
@@ -1760,13 +1762,12 @@ public static partial class WorkerProfileDispatcher
                 identityValue is not (CriterionWaiverProjection.SpecificationHistoryArtifactIdentity or CriterionWaiverProjection.ArtifactIdentity))
                 bytes = ApplyHumanInputRetractions(bytes, goalHumanInputRequests, clarificationAnswerHistory);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
-            var priorSection = priorContextPackageReceipt?.Sections.FirstOrDefault(section =>
-                section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
-                section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
-                section.ContractVersion == ContextContractVersion.V1.Value);
-            if (mode == ContextDeliveryMode.MandatoryFile &&
-                priorContextPackageReceipt?.ValidatedForIdempotentReuse == true &&
-                priorSection is not null)
+            if (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
+                (mode == ContextDeliveryMode.MandatoryFile && priorContextPackageReceipt is { ValidatedForIdempotentReuse: true } &&
+                 priorContextPackageReceipt.Sections.Any(section =>
+                     section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
+                     section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
+                     section.ContractVersion == ContextContractVersion.V1.Value)))
             {
                 mode = ContextDeliveryMode.OnDemandFile;
             }
@@ -1877,12 +1878,11 @@ public static partial class WorkerProfileDispatcher
                     AddSource);
             }
         }
-        var timeline = goal.Timeline.ToArray();
         AddSource(
             WorkerContextSemanticSource.Timeline,
             "goal/timeline.json",
             ContextArtifactKind.RegisteredContext,
-            SerializeSemanticTimeline(timeline, workingDirectory, contextDirectory),
+            SerializeSemanticTimeline(goal.Timeline, workingDirectory, contextDirectory),
             deliveryMode: hasReviewFindingHistory ? ContextDeliveryMode.OnDemandFile : null);
         DeferredNoChangeEvidenceContextProjector.AddArtifacts(goal, task, currentCandidateSha, deferredEvidence, AddSource);
         ReviewFindingContextProjection? reviewFindingProjection = null;
@@ -2003,8 +2003,8 @@ public static partial class WorkerProfileDispatcher
                 promptBytes,
                 visibility,
                 entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) &&
-                codexPolicyAutoLoad &&
-                bytes.Length <= workerProfile!.RepositoryPolicyMaxBytes
+                workerProfile is { HasCompleteRepositoryPolicyAutoLoadContract: true } &&
+                bytes.Length <= workerProfile.RepositoryPolicyMaxBytes
                     ? ContextDeliveryMode.OnDemandFile
                     : deliveryMode);
         }
