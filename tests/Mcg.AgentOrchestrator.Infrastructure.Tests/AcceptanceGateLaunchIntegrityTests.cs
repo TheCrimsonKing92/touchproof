@@ -252,6 +252,76 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("bin", "fixture/debug", true)]
+    [InlineData("bin/fixture/debug", "", true)]
+    [InlineData("bin-logs/fixture/debug", "", false)]
+    public async Task VstestSolutionNoBuildRefusesJunctionInBinAndSkipsOtherJunctions(
+        string linkPath, string outputSubdirectory, bool linkIsInBin)
+    {
+        AcceptanceGateIntegrityTestSupport.RequireWindows();
+        var environment = CreateEnvironment();
+        var labels = new RecordingLabeler();
+        using var labelOverride = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(labels);
+        await using var owner = CreateOwner();
+        owner.PrepareBuildArtifactIntegrity(environment.ArtifactsPath);
+
+        const string solution = "fixture.slnx";
+        File.WriteAllText(Path.Combine(root, solution), "<Solution><Project Path=\"fixture.csproj\" /></Solution>");
+        File.WriteAllText(Path.Combine(root, "fixture.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>");
+        var link = Path.GetFullPath(Path.Combine(environment.ArtifactsPath, linkPath));
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        var outside = Path.Combine(root, "outside");
+        var outsideImage = WriteOutput(outside, outputSubdirectory, "fixture.dll");
+        var linkedImage = Path.GetFullPath(Path.Combine(link, outputSubdirectory, "fixture.dll"));
+        var localImage = linkIsInBin ? null : Path.Combine(
+            VstestCompleteOutputFixture.Create(environment.ArtifactsPath, "fixture"), "fixture.dll");
+
+        var cancellationToken = TestContext.Current.CancellationToken;
+        try
+        {
+            await CreateJunctionAsync(link, outside, cancellationToken);
+            Assert.True(File.Exists(linkedImage));
+
+            var check = new Check { Name = "fixture solution VSTest", Project = solution };
+            var arguments = AcceptanceCheckCommandBuilder.BuildDotnetTestArguments(check, noBuild: true);
+            var launches = 0;
+            var verifier = WithRunner(owner, () =>
+            {
+                launches++;
+                if (localImage is not null)
+                {
+                    Assert.Contains(localImage, labels.Queries);
+                    Assert.True(labels.Query(localImage).Medium);
+                }
+            });
+            Task<GoalAcceptanceVerifier.CommandResult> RunCheckAsync() =>
+                verifier.RunManagedDotnetCommandAsync(check, arguments, environment, root, null, null,
+                    TimeSpan.FromMinutes(1), cancellationToken);
+
+            if (linkIsInBin)
+            {
+                var error = await Assert.ThrowsAsync<AcceptanceGateIntegrityPreparationException>(RunCheckAsync);
+                Assert.Contains(link, error.Message);
+                Assert.Equal(0, launches);
+            }
+            else
+            {
+                await RunCheckAsync();
+                Assert.Equal(1, launches);
+            }
+
+            Assert.DoesNotContain(linkedImage, labels.Queries);
+            Assert.DoesNotContain(outsideImage, labels.Queries);
+        }
+        finally
+        {
+            if (new DirectoryInfo(link).LinkTarget is not null)
+                Directory.Delete(link);
+        }
+    }
+
     private async Task CreateJunctionAsync(string link, string target, CancellationToken cancellationToken)
     {
         var created = await WorkerProcessRunner.RunBufferedAsync(new(

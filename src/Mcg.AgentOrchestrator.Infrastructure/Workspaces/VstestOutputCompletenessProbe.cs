@@ -16,14 +16,23 @@ internal static class VstestOutputCompletenessProbe
             : ProbeProject(check, project, testArguments, buildEnvironment?.ArtifactsPath ?? buildResult.ArtifactsPath);
     }
 
-    internal static IEnumerable<string> ResolveManagedImagePaths(
+    internal static (IEnumerable<string> ImagePaths, string? OutputRoot) ResolveManagedOutputs(
         GoalAcceptanceVerifier.AcceptanceManifestCheck check, string[] arguments, string artifactsPath)
     {
         if (!AcceptanceCheckCommandBuilder.IsDotnetTestCommand(arguments) ||
-            !arguments.Contains("--no-build", StringComparer.OrdinalIgnoreCase) ||
-            ResolveProject(check, arguments) is not { } project)
-            yield break;
+            !arguments.Contains("--no-build", StringComparer.OrdinalIgnoreCase))
+            return ([], null);
 
+        // For a solution or directory target, VSTest selects images from the shared bin tree.
+        // A skipped link there can hide an image without an individual path to verify.
+        if (ResolveProject(check, arguments) is not { } project)
+            return ([], Path.Combine(artifactsPath, "bin"));
+
+        return (EnumerateProjectManagedImages(artifactsPath, project, arguments), null);
+    }
+
+    private static IEnumerable<string> EnumerateProjectManagedImages(string artifactsPath, string project, string[] arguments)
+    {
         var assemblyFileName = Path.GetFileNameWithoutExtension(project) + ".dll";
         foreach (var directory in ResolveOutputDirectories(artifactsPath, project, arguments))
         {

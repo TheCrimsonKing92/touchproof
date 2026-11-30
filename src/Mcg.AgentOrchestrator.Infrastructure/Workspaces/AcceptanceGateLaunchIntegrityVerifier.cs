@@ -2,7 +2,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class AcceptanceGateLaunchIntegrityVerifier
 {
-    internal static void Verify(string artifactsPath, IEnumerable<string>? managedImagePaths)
+    internal static void Verify(string artifactsPath, IEnumerable<string>? managedImagePaths, string? managedOutputRoot)
     {
         var labeler = AcceptanceGateIntegrityNormalizer.ResolveLabeler();
         if (labeler is null)
@@ -26,7 +26,11 @@ internal static class AcceptanceGateLaunchIntegrityVerifier
                     path = child.FullName;
                     var attributes = child.Attributes;
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        if (managedOutputRoot is not null && DotnetBuildLeaseInspection.PathIsUnderDirectory(path, managedOutputRoot))
+                            throw new AcceptanceGateIntegrityPreparationException(path);
                         continue;
+                    }
 
                     var directory = (attributes & FileAttributes.Directory) != 0;
                     VerifyEntry(path, directory, labeler);

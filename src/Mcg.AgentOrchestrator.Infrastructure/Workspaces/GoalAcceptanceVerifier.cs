@@ -2953,8 +2953,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext,
-            VstestOutputCompletenessProbe.ResolveManagedImagePaths(check, arguments, environment.ArtifactsPath));
+        var (imagePaths, outputRoot) = VstestOutputCompletenessProbe.ResolveManagedOutputs(check, arguments, environment.ArtifactsPath);
+        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, imagePaths, outputRoot);
         var telemetry = GoalAcceptanceVerifierTestTelemetry.ResolveDotnetTestTelemetry(arguments, check, environment, AcceptanceAttemptResultsPrefix, _invocationContext);
         var effectiveArguments = WithBuildEnvironmentArguments(telemetry?.Arguments ?? arguments, environment);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
