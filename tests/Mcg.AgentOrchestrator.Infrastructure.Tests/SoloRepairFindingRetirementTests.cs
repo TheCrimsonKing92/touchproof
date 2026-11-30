@@ -414,8 +414,9 @@ public sealed class SoloRepairFindingRetirementTests
         public ConductorAdvanceResult? Advance(Func<GateReadyCandidateRevisionPair?>? readPair = null)
         {
             _readPair = readPair;
+            // Simulated owners stay live throughout the scenario, including after a result is recorded.
             return _coordinator.TryAdvance(Goal, Goal.Id.Value[..8],
-                ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 2 });
+                ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = int.MaxValue });
         }
 
         private void Append(GoalOperationJournalEntry entry) =>
