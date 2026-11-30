@@ -198,14 +198,37 @@ public sealed class ProviderHoldIndexPassTests
             Assert.Equal(i + 1, pass.RunCount);
         }
 
+        var ids = ArchiveIds(0);
+        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(paths[^1]);
+        var canonical = Assert.Single((await repository.ReadProviderHoldSeedEvidenceAsync(ids, token))!);
+        var reset = Assert.Single(canonical.Timeline);
+        var olderReset = ProviderBudgetHoldSchedules.FormatReset(new("anthropic::c:/profiles/held", Now, "older-index-reset"));
+        // Give the existing entry a distinguishable projection for the same archived goal.
+        ReplaceCachedEvidence(pass, hashes[^1], canonical with { Timeline = [reset with { Message = olderReset }] });
+
+        Assert.Equal(reset.Message, await ReadResetAsync(pass, paths[^2]));
+        Assert.Equal(olderReset, await ReadResetAsync(pass, paths[^1]));
+        Assert.Equal(paths.Length, pass.RunCount);
+
         var otherVersion = ProviderHoldIndexPass.IndexVersion + 1;
         var different = new ProviderHoldIndexPass(directory, entryLimit: limit, version: otherVersion);
-        using var scope = ProviderHoldIndexPass.Use(different);
-        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(paths[^1]);
-        var actual = await repository.ReadProviderHoldSeedEvidenceAsync(ArchiveIds(3), waitForIndex: true, token);
-        Assert.Equal(ArchiveIds(3).Select(id => id.Value), actual.Evidence.Select(row => row.GoalId));
+        Assert.Equal(reset.Message, await ReadResetAsync(different, paths[^1]));
+        Assert.Equal(olderReset, await ReadResetAsync(pass, paths[^1]));
         Assert.Equal(1, different.RunCount);
         Assert.Equal([(hashes[^1], ProviderHoldIndexPass.IndexVersion), (hashes[^1], otherVersion)], ReadEntries(pass));
+
+        async Task<string> ReadResetAsync(ProviderHoldIndexPass index, string path)
+        {
+            var observations = new List<GoalSnapshotReadObservation>();
+            var snapshot = SqliteOrchestratorStateRepository.OpenReadOnly(path, observations.Add);
+            using var scope = ProviderHoldIndexPass.Use(index);
+            var result = await snapshot.ReadProviderHoldSeedEvidenceAsync(ids, waitForIndex: true, token);
+            Assert.Null(result.Pending);
+            Assert.Empty(observations);
+            var evidence = Assert.Single(result.Evidence);
+            Assert.Equal(ids[0].Value, evidence.GoalId);
+            return Assert.Single(evidence.Timeline).Message;
+        }
     }
 
     private static async Task<string> SnapshotAsync(ProviderHoldSeedFixture fixture, int unrelatedArchives,
@@ -259,11 +282,27 @@ public sealed class ProviderHoldIndexPassTests
         return entries.ToArray();
     }
 
-    private static SqliteConnection OpenCacheForAssertions(ProviderHoldIndexPass pass)
+    private static void ReplaceCachedEvidence(ProviderHoldIndexPass pass, string identity, ProviderUsageGoalEvidence evidence)
+    {
+        using var cache = OpenCacheForAssertions(pass, SqliteOpenMode.ReadWrite);
+        using var command = cache.CreateCommand();
+        command.CommandText = """
+            UPDATE rows SET evidence = $evidence WHERE goal_id = $goal AND entry_seq = (
+                SELECT created_seq FROM entries WHERE snapshot_identity = $identity AND index_version = $version
+            )
+            """;
+        command.Parameters.AddWithValue("$evidence", GoalSnapshotArchiveCodec.Encode(JsonSerializer.Serialize(evidence, Options)));
+        command.Parameters.AddWithValue("$goal", evidence.GoalId);
+        command.Parameters.AddWithValue("$identity", identity);
+        command.Parameters.AddWithValue("$version", ProviderHoldIndexPass.IndexVersion);
+        Assert.Equal(1, command.ExecuteNonQuery());
+    }
+
+    private static SqliteConnection OpenCacheForAssertions(ProviderHoldIndexPass pass, SqliteOpenMode mode = SqliteOpenMode.ReadOnly)
     {
         var cache = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = pass.CachePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false
+            DataSource = pass.CachePath, Mode = mode, Pooling = false
         }.ConnectionString);
         cache.Open();
         return cache;
