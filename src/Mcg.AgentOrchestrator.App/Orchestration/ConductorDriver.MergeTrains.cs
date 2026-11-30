@@ -427,8 +427,8 @@ internal sealed partial class ConductorDriver
             }
             if (attributed is null)
             {
-                TryAppendGateProgressEvent(new ConductEventLogWriter(_cohortWorkspace.ConductEventsLogPath), members[0].GoalId.Value,
-                    MergeTrainClassReachAttribution.FormatInconclusive(outerAttemptId ?? attemptId, receipt, memberRecheck?.FallbackReason));
+                MergeTrainInconclusiveCulpritIsolation.RecordInconclusive(_cohortWorkspace, _mergeTrainAcceptanceStore,
+                    outerAttemptId ?? attemptId, receipt, memberRecheck?.FallbackReason);
                 return Fallback($"outcome={receipt.Outcome} attempts={attempt + 1} fallback=ordinary reason=inconclusive");
             }
             if (!messageSubjectFailure)

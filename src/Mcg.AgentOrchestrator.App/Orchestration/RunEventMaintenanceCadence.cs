@@ -141,7 +141,9 @@ internal static class RunEventMaintenanceCadence
                             retentionGoals.Goals,
                             now,
                             mtpResultsRoot: mtpResultsRootOverride ?? StorageRetentionMaintenance.DefaultMtpResultsRoot(),
-                            goalLoad: retentionGoals, treeOutputStoreMaxBytes: treeOutputStoreMaxBytes)
+                            goalLoad: retentionGoals, treeOutputStoreMaxBytes: treeOutputStoreMaxBytes,
+                            hostSharedCacheOwnership: HostSharedCacheOwnership.Resolve(
+                                OrchestratorHome.ResolveForProcess(), workspace.ExecutionDirectory))
                         : artifactRetentionOperation(workspace, retentionGoals.Goals, now, mtpResultsRootOverride);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
