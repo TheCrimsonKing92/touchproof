@@ -264,8 +264,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                         Hold(SoloHoldReasons.RepairPending,
                             "Preparing the candidate for focused attribution on current main.");
                 var (requestKey, allowCandidatePass) = _store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main);
-                var result = RunSoloRepairCheck(requestKey, finding, candidate, main, runBaseline: true,
-                    allowCandidatePass: allowCandidatePass);
+                var result = RunSoloRepairCheck(requestKey, finding, candidate, main,
+                    policy.MaxConcurrentSoloRepairChecks, runBaseline: true, allowCandidatePass: allowCandidatePass);
                 if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
                 if (result.Outcome == "passed")
                 {
@@ -332,7 +332,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             }
 
             var validation = _store.ReadRepairValidation(finding, main) ??
-                RunSoloRepairCheck(SoloBaselineRepairStore.ValidationKey(finding, main), finding, main, main, false);
+                RunSoloRepairCheck(SoloBaselineRepairStore.ValidationKey(finding, main), finding, main, main,
+                    policy.MaxConcurrentSoloRepairChecks, runBaseline: false);
             if (validation.Outcome == "pending") waiting ??= finding.Request;
             else if (validation.Outcome == "failed")
                 missing ??= $"The original test {finding.Identity} executed and still fails on refreshed baseline {main} " +
@@ -467,7 +468,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private SoloRepairCheckReceipt RunSoloRepairCheck(string key, SoloRepairFinding finding, string checkoutSha,
-        string baselineSha, bool runBaseline, bool allowCandidatePass = false)
+        string baselineSha, int maxConcurrentChecks, bool runBaseline, bool allowCandidatePass = false)
     {
         var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, checkoutSha, baselineSha,
             runBaseline, allowCandidatePass);
@@ -484,7 +485,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             return _store.ReadVerifiedCheck(key, proofIdentity)
                 ?? throw new InvalidOperationException($"Missing terminal Solo repair check {key}.");
 
-        checkAttempts.StartOrObserve(_store, request);
+        checkAttempts.StartOrObserve(_store, request, maxConcurrentChecks);
         return new("pending", key, []);
     }
 

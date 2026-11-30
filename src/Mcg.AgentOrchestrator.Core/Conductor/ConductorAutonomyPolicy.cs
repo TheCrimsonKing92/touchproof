@@ -68,10 +68,19 @@ public sealed record ConductorAutonomyPolicy(
     public const int MinimumAcceptanceWidth = 1;
     public const int MaximumAcceptanceWidth = 4;
 
+    // Mirrors DotnetBuildEnvironmentManager.BuildThrottleLimit, which is in Infrastructure.
+    internal const int SoloRepairCheckBuildSlotCapacity = 2;
+    private static readonly int HostSoloRepairCheckLimit = DefaultMaxConcurrentSoloRepairChecks(Environment.ProcessorCount);
+
     public ConductorFeatureSwitches Features { get; init; } = ConductorFeatureSwitches.Default;
     public int BuildRootReapIntervalSeconds { get; init; } = DefaultBuildRootReapIntervalSeconds;
+    // Default: min(BuildThrottleLimit, max(1, logical cores / 4)) using integer division.
+    public int MaxConcurrentSoloRepairChecks { get; init; } = HostSoloRepairCheckLimit;
     public long? TreeOutputStoreMaxBytes { get; init; }
     public Guid? PreTesterResolverObservationWindowId { get; init; }
+
+    internal static int DefaultMaxConcurrentSoloRepairChecks(int logicalCores) =>
+        Math.Min(SoloRepairCheckBuildSlotCapacity, Math.Max(1, logicalCores / 4));
 
     private static readonly GoalLifecycleState[] AllStates =
         Enum.GetValues<GoalLifecycleState>();
@@ -165,6 +174,9 @@ public sealed record ConductorAutonomyPolicy(
         if (MaxConcurrentPaidWorkers <= 0)
             errors.Add($"maxConcurrentPaidWorkers must be greater than zero (got {MaxConcurrentPaidWorkers}).");
 
+        if (MaxConcurrentSoloRepairChecks <= 0)
+            errors.Add($"maxConcurrentSoloRepairChecks must be greater than zero (got {MaxConcurrentSoloRepairChecks}).");
+
         if (MaxCriterionRetries < 0)
             errors.Add($"maxCriterionRetries must be zero or greater (got {MaxCriterionRetries}).");
 
@@ -247,6 +259,7 @@ public sealed record ConductorAutonomyPolicy(
         sb.AppendLine($"  \"name\": {JsonStr(Name)},");
         sb.AppendLine($"  \"features\": {JsonSerializer.Serialize(Features, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })},");
         sb.AppendLine($"  \"maxConcurrentPaidWorkers\": {MaxConcurrentPaidWorkers},");
+        sb.AppendLine($"  \"maxConcurrentSoloRepairChecks\": {MaxConcurrentSoloRepairChecks},");
         sb.AppendLine($"  \"maxCriterionRetries\": {MaxCriterionRetries},");
         sb.AppendLine($"  \"maxEmptyOutputDispatchRetries\": {MaxEmptyOutputDispatchRetries},");
         sb.AppendLine($"  \"maxEmptyOutputAutoRecoverCycles\": {MaxEmptyOutputAutoRecoverCycles},");
@@ -323,6 +336,13 @@ public sealed record ConductorAutonomyPolicy(
                 throw new FormatException(
                     $"conductor-policy.json{src}: name is required and must be a non-empty string.");
             var maxWorkers = RequireInt(root, "maxConcurrentPaidWorkers", src);
+            var maxConcurrentSoloRepairChecks = HostSoloRepairCheckLimit;
+            if (root.TryGetProperty("maxConcurrentSoloRepairChecks", out var soloRepairCheckLimit))
+            {
+                if (soloRepairCheckLimit.ValueKind != JsonValueKind.Number)
+                    throw new FormatException($"conductor-policy.json{src}: maxConcurrentSoloRepairChecks is required and must be an integer.");
+                maxConcurrentSoloRepairChecks = RequireInt(root, "maxConcurrentSoloRepairChecks", src);
+            }
             var maxCriterionRetries = root.TryGetProperty("maxCriterionRetries", out _)
                 ? RequireInt(root, "maxCriterionRetries", src)
                 : 1;
@@ -554,6 +574,7 @@ public sealed record ConductorAutonomyPolicy(
                 terminalBuildRootMaxBytes)
             {
                 Features = ParseFeatures(root, src),
+                MaxConcurrentSoloRepairChecks = maxConcurrentSoloRepairChecks,
                 TreeOutputStoreMaxBytes = ReadOptionalInt64(root, "treeOutputStoreMaxBytes", src),
                 PreTesterResolverObservationWindowId = ParseObservationWindowId(root, src),
                 BuildRootReapIntervalSeconds = root.TryGetProperty("buildRootReapIntervalSeconds", out _)
