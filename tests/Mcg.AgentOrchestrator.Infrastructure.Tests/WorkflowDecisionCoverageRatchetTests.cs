@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit.Sdk;
 
 public sealed class WorkflowDecisionCoverageRatchetTests
@@ -252,6 +253,8 @@ public sealed class WorkflowDecisionCoverageRatchetTests
                 private object Missing() => Escalate(goal, prefix, policy, state, "x");
                 private object KindOnly() => Escalate(goal, prefix, policy, state, "x", kind: k);
                 private object Positional() => Escalate(goal, prefix, policy, state, Format(a, b), null, decision);
+                private object GenericPositional() => Escalate(goal, prefix, policy, state, Format<int, string>(), null, decision);
+                private object GenericPositionalNull() => Escalate(goal, prefix, policy, state, Format<int, string>(), k, null);
                 private object Named() => Escalate(goal, prefix, policy, state, "x", decision: decision);
                 private object NamedNull() => Escalate(goal, prefix, policy, state, "x", decision: null);
                 private object PositionalDefault() => Escalate(goal, prefix, policy, state, "x", k, default);
@@ -263,7 +266,7 @@ public sealed class WorkflowDecisionCoverageRatchetTests
             """;
         Assert.Equal(new[]
         {
-            "Driver.cs : IncidentalMarker", "Driver.cs : KindOnly", "Driver.cs : Missing",
+            "Driver.cs : GenericPositionalNull", "Driver.cs : IncidentalMarker", "Driver.cs : KindOnly", "Driver.cs : Missing",
             "Driver.cs : NamedNull", "Driver.cs : NamedTypedDefault", "Driver.cs : PositionalDefault"
         }, Scan("Driver.cs", source));
     }
@@ -350,35 +353,13 @@ public sealed class WorkflowDecisionCoverageRatchetTests
     private static bool HasEscalationDecision(Source file, int open)
     {
         const int decisionPosition = 6;
-        var close = file.Pairs[open];
-        var start = open + 1;
-        var position = 0;
-        for (var cursor = start; cursor <= close; cursor++)
-        {
-            if (file.Pairs.TryGetValue(cursor, out var nestedClose))
-            {
-                cursor = nestedClose;
-                continue;
-            }
-            if (cursor != close && file.Code[cursor] != ',') continue;
+        var arguments = SyntaxFactory.ParseArgumentList(file.Text[open..(file.Pairs[open] + 1)]).Arguments;
+        var argument = arguments.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "decision");
+        if (argument is null && arguments.Count > decisionPosition && arguments[decisionPosition].NameColon is null)
+            argument = arguments[decisionPosition];
 
-            start = SkipWhitespace(file.Code, start);
-            var argument = file.Code[start..cursor];
-            var label = Regex.Match(argument, @"^@?(?<name>\w+)\s*:(?!:)");
-            if (label.Success ? label.Groups["name"].Value == "decision" : position == decisionPosition)
-            {
-                var valueStart = SkipWhitespace(file.Code, start + label.Length);
-                var value = file.Code[valueStart..cursor].TrimEnd();
-                if (value is "" or "null" or "default") return false;
-
-                var typedDefault = Regex.Match(value, @"^default\s*\(");
-                return !typedDefault.Success ||
-                    file.Pairs[valueStart + typedDefault.Length - 1] != valueStart + value.Length - 1;
-            }
-            start = cursor + 1;
-            position++;
-        }
-        return false;
+        return argument?.Expression is { IsMissing: false } expression &&
+            expression.Kind() is not (SyntaxKind.NullLiteralExpression or SyntaxKind.DefaultLiteralExpression or SyntaxKind.DefaultExpression);
     }
 
     private static bool IsDecided(Source file, Member member, int start, int markerStart, int end, HashSet<string> attaching)
@@ -491,7 +472,7 @@ public sealed class WorkflowDecisionCoverageRatchetTests
             else continue;
             members.Add(new(match.Groups["name"].Value, match.Groups["signature"].Value, open, bodyStart, end, code[bodyStart..end]));
         }
-        return new(name, code, pairs, members);
+        return new(name, text, code, pairs, members);
     }
 
     private static int SkipWhitespace(string text, int start)
@@ -563,6 +544,6 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         throw new XunitException("Unterminated source literal.");
     }
 
-    private sealed record Source(string Name, string Code, Dictionary<int, int> Pairs, List<Member> Members);
+    private sealed record Source(string Name, string Text, string Code, Dictionary<int, int> Pairs, List<Member> Members);
     private sealed record Member(string Name, string Signature, int ParameterOpen, int Start, int End, string Body);
 }
