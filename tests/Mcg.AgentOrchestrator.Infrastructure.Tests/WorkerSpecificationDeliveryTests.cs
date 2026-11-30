@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -25,6 +27,25 @@ public sealed class WorkerSpecificationDeliveryTests
         Assert.Equal([role], current.RoleVisibility);
         Assert.Equal(1, fixture.Prompt.Split("INLINE FULL: identity=goal/current-specification.json;", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("INLINE FULL: identity=goal/refined-spec.json;", fixture.Prompt, StringComparison.Ordinal);
+
+        const string waiverIdentity = "goal/criterion-waivers.json";
+        Assert.DoesNotContain(fixture.Package.Artifacts, artifact => artifact.Identity.Value == waiverIdentity);
+
+        var criterion = fixture.Goal.RefinedSpec!.AcceptanceCriteria[0];
+        var recordedAt = DateTimeOffset.UnixEpoch.AddDays(1);
+        Assert.True(fixture.Goal.AddEffectiveAcceptanceCriteriaCorrection(
+            EffectiveAcceptanceCriteriaCorrection.Waiver(criterion, "Requirement moved.", "maintainer", recordedAt)));
+        var brief = fixture.Kernel.BuildTaskBriefSource(fixture.Goal.Id, fixture.Task.Id);
+        var package = WorkerProfileDispatcher.BuildContextPackage(fixture.Goal, fixture.Task, fixture.Root, fixture.Root, brief);
+        var artifact = Artifact(package, waiverIdentity);
+        var bytes = Assert.IsType<byte[]>(artifact.AuthoritativeBytes);
+        Assert.Equal(WorkerContextArtifact.Hash(bytes), artifact.ContentHash);
+        using var projection = JsonDocument.Parse(bytes);
+        var waiver = Assert.Single(projection.RootElement.GetProperty("waivers").EnumerateArray());
+        Assert.Equal(0, waiver.GetProperty("criterionIndex").GetInt32());
+        Assert.Equal("Requirement moved.", waiver.GetProperty("reason").GetString());
+        Assert.Equal("maintainer", waiver.GetProperty("actor").GetString());
+        Assert.Equal(recordedAt, waiver.GetProperty("recordedAt").GetDateTimeOffset());
     }
 
     [Xunit.Theory]
@@ -68,6 +89,50 @@ public sealed class WorkerSpecificationDeliveryTests
         Assert.Equal("historical criterion", versions[0]!["Spec"]!["AcceptanceCriteria"]![0]!.GetValue<string>());
         Assert.Equal(old.AcceptanceCriteria[0], versions[1]!["Spec"]!["AcceptanceCriteria"]![0]!.GetValue<string>());
         Assert.Equal("revised exact criterion", versions[2]!["Spec"]!["AcceptanceCriteria"]![0]!.GetValue<string>());
+    }
+
+    [Xunit.Fact]
+    public void WaiverProjectionPointerSurvivesSupersededAnswerRetraction()
+    {
+        using var fixture = WorkerSpecificationComparisonTests.CreateFixture(AgentRole.Developer, false);
+        var originalSpec = fixture.Goal.RefinedSpec!;
+        var revisedAt = DateTimeOffset.UnixEpoch.AddDays(1);
+        const string supersededText = "history";
+        fixture.Goal.ReviseBrief("Revised brief", "Clarified scope", revisedAt);
+        fixture.Kernel.RecordGoalRefinement(fixture.Goal.Id, originalSpec with
+        {
+            ClarificationAnswerHistory =
+            [
+                new("old", supersededText, DateTimeOffset.UnixEpoch, SupersededByAnswerId: "current", BriefVersion: 1),
+                new("current", "Current answer", revisedAt, BriefVersion: 2)
+            ]
+        });
+        Assert.True(fixture.Goal.AddEffectiveAcceptanceCriteriaCorrection(
+            EffectiveAcceptanceCriteriaCorrection.Waiver(originalSpec.AcceptanceCriteria[0], supersededText, "maintainer", revisedAt)));
+
+        var brief = fixture.Kernel.BuildTaskBriefSource(fixture.Goal.Id, fixture.Task.Id);
+        var package = WorkerProfileDispatcher.BuildContextPackage(fixture.Goal, fixture.Task, fixture.Root, fixture.Root, brief);
+        using var projection = JsonDocument.Parse(Artifact(package, "goal/criterion-waivers.json").AuthoritativeBytes!);
+        var root = projection.RootElement;
+        var pointer = root.GetProperty("answerHistory").GetString()!.Split('#', 2);
+        var history = Artifact(package, pointer[0]);
+        var historyBytes = File.ReadAllBytes(Path.Combine(fixture.Root, history.MandatoryRelativePath!));
+        Assert.Equal(history.ContentHash, WorkerContextArtifact.Hash(historyBytes));
+        using var historyDocument = JsonDocument.Parse(historyBytes);
+        var answers = pointer[1].Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Aggregate(historyDocument.RootElement, (element, segment) => element.ValueKind == JsonValueKind.Array
+                ? element[int.Parse(segment, CultureInfo.InvariantCulture)]
+                : element.GetProperty(segment));
+
+        var stale = Assert.Single(root.GetProperty("clarificationAnswers").EnumerateArray()
+            .Where(answer => answer.GetProperty("stale").GetBoolean()));
+        var superseded = answers[stale.GetProperty("answerIndex").GetInt32()];
+        Assert.Equal(supersededText, superseded.GetProperty("Text").GetString());
+        Assert.Equal(1, superseded.GetProperty("BriefVersion").GetInt32());
+        Assert.Equal("current", superseded.GetProperty("SupersededByAnswerId").GetString());
+        var waiver = Assert.Single(root.GetProperty("waivers").EnumerateArray());
+        Assert.Equal(string.Empty, waiver.GetProperty("reason").GetString());
+        Assert.Equal("maintainer", waiver.GetProperty("actor").GetString());
     }
 
     [Xunit.Fact]
