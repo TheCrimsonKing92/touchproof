@@ -11,6 +11,84 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> TestSources =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [TestClass] = [TestPath] };
 
+    [Theory]
+    [InlineData(TestPath, false, "affected", "closure-hit", TestPath)]
+    [InlineData(ProductionPath, true, "affected", "closure-hit", ProductionPath)]
+    [InlineData(ProductionPath, false, "suppressed", "no-hit", null)]
+    public void ScopeLogRecordsEachFindingDecision(
+        string changedPath, bool selectClass, string outcome, string reason, string? hitPath)
+    {
+        using var scenario = new SoloRepairFindingRetirementTests.Scenario();
+        const string otherClass = "Sample.Tests.OtherTests";
+        scenario.Scope = new(true, [changedPath], ReverseDependencyTestSelection.Resolved(selectClass ? [TestClass] : []),
+            new Dictionary<string, IReadOnlyList<string>>(TestSources, StringComparer.Ordinal)
+            {
+                [otherClass] = ["tests/Sample.Tests/OtherTests.cs"]
+            }) { Reason = "resolved" };
+        var finding = scenario.Finding(scenario.Candidate, "first");
+        var other = scenario.Finding(scenario.Candidate, "other") with { Identity = otherClass + ".Fails" };
+        scenario.Retain(finding);
+        scenario.Advance();
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Retain(other);
+        scenario.Advance();
+        scenario.AdmissionDeclined();
+        Assert.Equal(1, scenario.ScopeReads);
+
+        var rows = scenario.ReadScopeLog().Where(row => row.TryGetProperty("record", out var record) &&
+            record.GetString() == "finding").ToArray();
+        Assert.Equal(2, rows.Length);
+        foreach (var row in rows)
+        {
+            Assert.Equal(scenario.Goal.Id.Value, row.GetProperty("goalId").GetString());
+            Assert.Equal(scenario.Candidate, row.GetProperty("candidate").GetString());
+            Assert.Equal(scenario.Main, row.GetProperty("mainRevision").GetString());
+        }
+        var first = Assert.Single(rows, row => row.GetProperty("findingKey").GetString() == finding.Key);
+        Assert.Equal(finding.Identity, first.GetProperty("findingIdentity").GetString());
+        Assert.Equal(outcome, first.GetProperty("outcome").GetString());
+        Assert.Equal(reason, first.GetProperty("reason").GetString());
+        Assert.Equal(hitPath, first.GetProperty("changedPath").GetString());
+        var second = Assert.Single(rows, row => row.GetProperty("findingKey").GetString() == other.Key);
+        Assert.Equal(other.Identity, second.GetProperty("findingIdentity").GetString());
+        Assert.Equal("suppressed", second.GetProperty("outcome").GetString());
+        Assert.Equal("no-hit", second.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void ScopeLogAttributesMultiFileClosureHitToTheSelectingFile()
+    {
+        using var scenario = new SoloRepairFindingRetirementTests.Scenario();
+        const string rulePath = "tools/solo-rule.json";
+        scenario.ReadLiveScope(knownScope: true, fixture =>
+        {
+            var testFile = Path.Combine(fixture.Repo, TestPath);
+            const string declaration = "public class SoloTests {";
+            File.WriteAllText(testFile, File.ReadAllText(testFile).Replace(declaration,
+                $"{declaration}\n    public const string RulePath = \"{rulePath}\";", StringComparison.Ordinal));
+            fixture.Git("add", TestPath);
+        }, rulePath);
+        Assert.True(scenario.Scope.CanSuppress);
+        Assert.Contains(TestClass, scenario.Scope.Selection.TestClassNames);
+        Assert.Contains("notes.md", scenario.Scope.ChangedPaths);
+        Assert.Contains(rulePath, scenario.Scope.ChangedPaths);
+        Assert.DoesNotContain(TestPath, scenario.Scope.ChangedPaths);
+
+        var finding = scenario.Finding(scenario.Candidate, "first");
+        scenario.Retain(finding);
+        scenario.Advance();
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+
+        var row = Assert.Single(scenario.ReadScopeLog(), entry => entry.GetProperty("record").GetString() == "finding");
+        Assert.Equal(finding.Key, row.GetProperty("findingKey").GetString());
+        Assert.Equal("affected", row.GetProperty("outcome").GetString());
+        Assert.Equal("closure-hit", row.GetProperty("reason").GetString());
+        Assert.Equal(rulePath, row.GetProperty("changedPath").GetString());
+    }
+
     [Fact]
     public void ResolvedDiffAffectsOnlySelectedClassesAndChangedTestFiles()
     {
@@ -246,7 +324,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     }
 
     internal static (string Candidate, string Main, string Checkout) CreateMappedWorktree(SoloAttributedFailureRouteFixture fixture,
-        string changedTestPath = TestPath)
+        string changedTestPath = TestPath, Action<SoloAttributedFailureRouteFixture>? prepareMain = null)
     {
         fixture.Git("checkout", "main");
         const string manifest = "config/acceptance-manifest.json";
@@ -259,6 +337,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
             public class OtherTests { [Xunit.Fact] public void Fails() { } }
             """);
         fixture.Git("add", manifest, otherTestPath);
+        prepareMain?.Invoke(fixture);
         fixture.Git("commit", "-m", "Declare both test classes on main");
         var main = fixture.Git("rev-parse", "HEAD");
 
