@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-public sealed class SoloRepairCheckRelaunchGuardTests
+public sealed class SoloRepairCheckRelaunchBoundTests
 {
     [Fact]
     public void Relaunch_AfterChildExit_ArchivesFirstLaunchAndStampsNewStart()
