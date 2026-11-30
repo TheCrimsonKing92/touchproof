@@ -12,16 +12,16 @@ internal static class AuthorBriefDraftSwitchEnablingPathCheck
     private static readonly Regex Heading = new(@"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", Prose);
     private static readonly Regex Trigger = new(@"\b(?:opt\s*[-\u2010-\u2014\u2212]\s*in|behind\s+a\s+flag|switch)\b", Prose);
     private static readonly Regex PolicySetting = new(
-        $@"{Policy}(?:[ \t]+(?:setting|key|property)[ \t]+{Setting}|[ \t]+(?=\x60){Setting})" +
+        $@"{Policy}(?:[ \t]+(?:setting|key|property)[ \t]+(?:is[ \t]+)?{Setting}|[ \t]+(?=\x60){Setting})" +
         $@"|{Setting}[ \t]+(?:setting[ \t]+)?(?:in|from|under|on)[ \t]+(?:the[ \t]+)?(?:\x60?\.orchestrator[/\\])?{Policy}", Prose);
     private static readonly Regex Citation = new(
         @"(?<![\w./\\:\-])(?<path>(?:[\w.-]+[/\\])*[\w.-]+\.cs):[1-9][0-9]*(?![\w:/\\])", Prose);
     private static readonly Regex CallerBefore = new(
         @"\b(?:(?:caller|call\s+site)(?:\s+(?:at|in|is))?|(?:is\s+)?enabled\s+by|" +
-        @"(?:calls?|enables?|passes|sets|reads)\s+(?:[\w\x60-]+\s+){0,4}(?:at|in|from))\s*[:=]?\s*\x60?$", Prose);
+        @"enables?\s+(?:[\w\x60-]+\s+){0,4}(?:at|in|from))\s*[:=]?\s*\x60?$", Prose);
     private static readonly Regex CallerAfter = new(
         @"^\x60?\s*(?:[:,\-\u2013\u2014]\s*)?(?:(?:is\s+(?:the\s+)?)?" +
-        @"(?:non-test\s+|live\s+|enabling\s+)*(?:caller|call\s+site)|calls|enables|passes|sets|reads)\b", Prose);
+        @"(?:non-test\s+|live\s+|enabling\s+)*(?:caller|call\s+site)|enables)\b", Prose);
     private static readonly Regex ClauseBoundary = new(@"[.!?;](?=\s|$)", Prose);
 
     internal static AuthorBriefDraftCheck Run(string markdown)
