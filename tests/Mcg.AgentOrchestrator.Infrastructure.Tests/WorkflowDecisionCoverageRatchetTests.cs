@@ -31,7 +31,6 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         "ConductorDriver.cs : AdvanceCore : Awaiting verification and unknown lifecycle outcomes lack decisions.",
         "ConductorDriver.cs : ExecuteDispatchAndStart : Failed dispatch recovery escalates without a decision.",
         "ConductorParallelAcceptanceAttempts.cs : FromArtifact : Rehydrated held and escalated outcomes do not restore decisions.",
-        "LandingExecutor.MergeTrains.cs : Hold : Merge train hold factory leaves attribution to callers.",
         "MultiRepositoryAcceptanceGate.cs : MultiRepositoryAcceptanceGate : Primary-constructor attribution covers repository receipt waiting holds without decisions."
     ];
 
