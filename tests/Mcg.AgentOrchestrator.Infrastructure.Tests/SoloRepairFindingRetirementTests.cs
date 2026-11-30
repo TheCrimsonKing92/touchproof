@@ -386,14 +386,20 @@ public sealed class SoloRepairFindingRetirementTests
 
         public bool AdmissionDeclined() => _coordinator.TryDeclineAdmission(Goal, Candidate, Main, out _);
 
-        public JsonElement[] ReadScopeDiagnostics() => File.ReadLines(Path.Combine(_workspace.OrchestratorDirectory,
-            SoloBaselineRepairCoordinator.RecheckScopeLogFileName)).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        public JsonElement[] ReadScopeDiagnostics() => ReadScopeLog()
+            .Where(entry => !entry.TryGetProperty("record", out var record) || record.GetString() == "pair").ToArray();
 
-        public void ReadLiveScope(bool knownScope)
+        public IEnumerable<JsonElement> ReadScopeLog() => File.ReadLines(Path.Combine(_workspace.OrchestratorDirectory,
+            SoloBaselineRepairCoordinator.RecheckScopeLogFileName)).Select(line => JsonSerializer.Deserialize<JsonElement>(line));
+
+        public void ReadLiveScope(bool knownScope, Action<SoloAttributedFailureRouteFixture>? prepareMain = null,
+            string? mappedPath = null)
         {
             var (_, main, checkout) = SoloRepairFindingRecheckEligibilityTests.CreateMappedWorktree(_fixture,
-                "tests/Sample.Tests/OtherTests.cs");
+                "tests/Sample.Tests/OtherTests.cs", prepareMain);
             var candidate = SoloRepairFindingRecheckEligibilityTests.AddCandidateFile(_fixture, checkout, "notes.md", "Update documentation.");
+            if (mappedPath is not null)
+                candidate = SoloRepairFindingRecheckEligibilityTests.AddCandidateFile(_fixture, checkout, mappedPath, "{}");
             _fixture.Context = new(candidate, main, _fixture.Git("rev-parse", "HEAD^{tree}"), main);
             Scope = SoloRepairRecheckScopeReader.Read(_workspace, Goal, candidate, knownScope ? main : "invalid");
         }
