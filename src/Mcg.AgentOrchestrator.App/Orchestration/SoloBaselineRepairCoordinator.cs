@@ -506,24 +506,90 @@ internal sealed class SoloBaselineRepairCoordinator(
         {
             var (active, focusedRetired) = _store.ReadRepairCandidates(goal.Value);
             var eligibility = new SoloRepairFindingRecheckEligibility(scope);
-            var line = JsonSerializer.Serialize(new
+            var selections = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+            var checkout = new Lazy<string?>(() => GoalWorktreeLayout.TryResolve(workspace.ExecutionDirectory, goal));
+            var decisions = active.Concat(focusedRetired.Select(item => item.Finding))
+                .Select(finding => (Finding: finding, Decision: eligibility.Decide(finding, SelectClasses))).ToArray();
+            var pairLine = JsonSerializer.Serialize(new
             {
+                record = "pair",
                 goalId = goal.Value,
                 candidate,
                 mainRevision = main,
                 reason = scope.Reason,
                 changedPathCount = scope.ChangedPaths.Count,
-                findingCount = active.Count + focusedRetired.Count,
-                affectedFindingCount = active.Count(eligibility.IsAffected) +
-                    focusedRetired.Count(retirement => eligibility.IsAffected(retirement.Finding))
+                findingCount = decisions.Length,
+                affectedFindingCount = decisions.Count(item => item.Decision.Affected)
             });
+            var findingLines = decisions.Select(item => JsonSerializer.Serialize(new
+            {
+                record = "finding",
+                goalId = goal.Value,
+                findingKey = item.Finding.Key,
+                findingIdentity = item.Finding.Identity,
+                candidate,
+                mainRevision = main,
+                outcome = item.Decision.Affected ? "affected" : "suppressed",
+                reason = item.Decision.Reason,
+                changedPath = item.Decision.ChangedPath,
+                changedPaths = item.Decision.ChangedPaths,
+                detail = item.Decision.Detail
+            }));
+            var batch = string.Join(Environment.NewLine, findingLines.Prepend(pairLine)) + Environment.NewLine;
             lock (RecheckScopeLogLock)
-                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), line + Environment.NewLine);
+                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), batch);
+
+            IReadOnlySet<string> SelectClasses(IReadOnlyList<string> paths)
+            {
+                var key = string.Join('\0', paths);
+                if (!selections.TryGetValue(key, out var classes))
+                    selections[key] = classes = ReadClosureAttributionClasses(checkout.Value, paths, main);
+                return classes;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException or JsonException)
         {
             Console.Error.WriteLine($"Could not record solo repair re-check scope for {goal.Value} ({candidate} / {main}): {ex.Message}");
         }
+    }
+
+    private static IReadOnlySet<string> ReadClosureAttributionClasses(string? checkout, IReadOnlyList<string> paths, string main)
+    {
+        var classes = new HashSet<string>(StringComparer.Ordinal);
+        if (checkout is null) return classes;
+
+        // Attribution only. The already resolved whole-diff selection remains the eligibility decision.
+        try
+        {
+            if (paths.All(path => !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
+            {
+                // The C# selector needs a source seed. File-to-test mappings can still explain the hit.
+                var settings = AcceptanceGateEngineSettings.Load(checkout);
+                var roots = LaneTestSourceRootResolver.Resolve(checkout);
+                var routing = new ImpactReplayChangedSourceRouting(checkout);
+                var sources = new ImpactReplayTestSourceIndex(LaneTestSourceRootResolver.SourceFiles(checkout, roots),
+                    routing.TestProjects, checkout);
+                var mapping = ChangedFileTestClassPathMapper.Read(paths, sources, AcceptanceTestClassSourceScanner.Scan(checkout),
+                    ChangedFileTestClassPathMapper.TestProjectDirectories(settings));
+                if (mapping.Outcome == ReverseDependencySelectionOutcome.Resolved)
+                    classes.UnionWith(mapping.TestClassNames);
+                return classes;
+            }
+
+            var impact = AcceptanceImpactSelectionReader.ReadLive(checkout, paths, integrationBranch: main);
+            if (impact.Selection.Outcome == ReverseDependencySelectionOutcome.Resolved &&
+                impact.SupportSelections?.Any(item => item.FullRunTriggered) != true)
+            {
+                classes.UnionWith(impact.Selection.TestClassNames);
+                classes.UnionWith(impact.SupportProjectClasses?.Values.SelectMany(names => names) ?? []);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+            ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or JsonException)
+        {
+            // The re-check log still records the scope's proven hit and its input paths.
+        }
+        return classes;
     }
 
     private static SoloRepairFindingRecheckEligibility? RecheckEligibility(Goal goal, string? candidate, string? main,
@@ -550,6 +616,16 @@ internal sealed class SoloBaselineRepairCoordinator(
             SoloRepairFindings(_store, goal, candidate, main, ReadRecheckScope), candidate, main);
         reason = ready ? null : SoloHoldReasons.RepairPending;
         return !ready;
+    }
+
+    internal GateReadyCandidateRevisionPair? ReadCurrentPassedRetainedFindingPair(Goal goal, Func<Goal, string?> readAdmissionMain)
+    {
+        var (retained, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
+        if (retained.Count == 0 && focusedRetired.Count == 0) return null;
+
+        if (readCurrentRevisions(goal)?.BranchRevision is not { } candidate || readAdmissionMain(goal) is not { } main) return null;
+        var findings = SoloRepairFindings(_store, goal, candidate, main, ReadRecheckScope);
+        return findings.Count > 0 && _store.IsEvidenceCurrent(goal.Id.Value, findings, candidate, main) ? new(candidate, main) : null;
     }
 
     private (IReadOnlyList<SoloRepairFinding> Findings, string? ScopeReason) ReadFindingsWithScopeReason(
