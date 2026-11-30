@@ -145,11 +145,50 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
         Assert.Equal(0, lease.Environment.BuildPermitIndex);
     }
 
-    private ConductorParallelAcceptanceAttemptCoordinator CreateCoordinator()
+    [Fact]
+    public async Task FailedOwnedLaunchReleasesTicketForQueuedRepair()
+    {
+        using var snapshot = IsolateProcessSnapshot();
+        using var first = HoldSlot(0);
+        using var second = HoldSlot(1);
+        var kernel = new AgentOrchestratorKernel();
+        var candidate = CreateCandidate(kernel);
+        var state = new SqliteOrchestratorStateRepository(Path.Combine(StateDirectory, "state.db"));
+        await state.SaveAsync(kernel, TestContext.Current.CancellationToken);
+        var ticketPresentAtLaunch = false;
+        var launchFailure = new InvalidOperationException("Injected owned-process launch failure");
+        var coordinator = CreateCoordinator(launchOwnedProcess: _ =>
+        {
+            ticketPresentAtLaunch = File.Exists(TicketPath(candidate));
+            throw launchFailure;
+        });
+
+        AssertHeld(coordinator, candidate);
+        Queue.Register(Repair);
+        first.Dispose();
+
+        var failed = Evaluate(coordinator, candidate).Attempt;
+        Assert.True(ticketPresentAtLaunch);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.LaunchFailed, failed.Outcome);
+        Assert.Equal(launchFailure.Message, failed.Detail);
+
+        kernel.ParkGoal(candidate.Goal.Id, "Operator parked the gate");
+        await state.SaveAsync(kernel, TestContext.Current.CancellationToken);
+        coordinator.GetAllCapacityReservingAttempts();
+
+        Assert.False(File.Exists(TicketPath(candidate)));
+        using var lease = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(AcquireRepairSlot()).Lease;
+        Assert.Equal(0, lease.Environment.BuildPermitIndex);
+    }
+
+    private ConductorParallelAcceptanceAttemptCoordinator CreateCoordinator(
+        Func<ConductorParallelAcceptanceOwnedProcessLaunch, ConductorParallelAcceptanceOwnedProcessLaunchResult>?
+            launchOwnedProcess = null)
     {
         var events = new ConductEventLogWriter(EventPath);
         return new(AttemptRoot, TrunkBranchName.Default,
-            runInline: true, timeProvider: _clock, buildPermitBusyTimeout: TimeSpan.FromSeconds(1),
+            launchOwnedProcess: launchOwnedProcess, runInline: launchOwnedProcess is null,
+            timeProvider: _clock, buildPermitBusyTimeout: TimeSpan.FromSeconds(1),
             buildPermitSleep: _clock.Advance, buildStorageRoot: StorageRoot, conductEventLogWriter: events,
             gateBuildSlotWait: new GateBuildSlotWait(StorageRoot, _clock, events, stateDirectory: StateDirectory));
     }

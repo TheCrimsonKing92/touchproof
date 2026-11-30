@@ -2253,6 +2253,12 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 ? CountConsecutiveTransientFailures(current) + 1
                 : current.TransientFailureCount
         });
+        if (claimedTerminal && attempt.Kind == GateDispatchKind && _gateBuildSlotWait is not null)
+        {
+            GateBuildSlotWait.ReleaseUnusedTicket(
+                _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), _timeProvider, new GoalId(attempt.GoalId));
+        }
+
         TryAppendAttemptLog(attempt.StderrPath, stderrDetail);
         WriteTerminalExitReceipt(attempt, claimedTerminal, claimedExitCode: 1);
         return TryReadAttemptFile(attempt.MetadataPath) ?? attempt with
