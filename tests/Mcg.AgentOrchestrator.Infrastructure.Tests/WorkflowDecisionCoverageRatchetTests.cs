@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit.Sdk;
 
 public sealed class WorkflowDecisionCoverageRatchetTests
@@ -259,6 +260,12 @@ public sealed class WorkflowDecisionCoverageRatchetTests
                 private object NamedNull() => Escalate(goal, prefix, policy, state, "x", decision: null);
                 private object PositionalDefault() => Escalate(goal, prefix, policy, state, "x", k, default);
                 private object NamedTypedDefault() => Escalate(goal, prefix, policy, state, "x", decision: default(PolicyDecisionRecord));
+                private object ParenthesizedNull() => Escalate(goal, prefix, policy, state, "x", decision: (null));
+                private object ParenthesizedDefault() => Escalate(goal, prefix, policy, state, "x", k, (default));
+                private object ParenthesizedTypedDefault() => Escalate(goal, prefix, policy, state, "x", decision: (default(PolicyDecisionRecord)));
+                private object SuppressedNull() => Escalate(goal, prefix, policy, state, "x", k, null!);
+                private object NestedSuppressedNull() => Escalate(goal, prefix, policy, state, "x", decision: ((null!)));
+                private object WrappedDecision() => Escalate(goal, prefix, policy, state, "x", decision: ((decision))!);
                 private object DefaultWithFallback() => Escalate(goal, prefix, policy, state, "x", decision: default(PolicyDecisionRecord) ?? Build());
                 private object NestedComma() => Escalate(goal, prefix, policy, state, "x", decision: Build(a, b));
                 private object IncidentalMarker() => Escalate(goal, prefix, policy, state, Format(other.ToRecord()), decision: null);
@@ -267,7 +274,9 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         Assert.Equal(new[]
         {
             "Driver.cs : GenericPositionalNull", "Driver.cs : IncidentalMarker", "Driver.cs : KindOnly", "Driver.cs : Missing",
-            "Driver.cs : NamedNull", "Driver.cs : NamedTypedDefault", "Driver.cs : PositionalDefault"
+            "Driver.cs : NamedNull", "Driver.cs : NamedTypedDefault", "Driver.cs : NestedSuppressedNull",
+            "Driver.cs : ParenthesizedDefault", "Driver.cs : ParenthesizedNull", "Driver.cs : ParenthesizedTypedDefault",
+            "Driver.cs : PositionalDefault", "Driver.cs : SuppressedNull"
         }, Scan("Driver.cs", source));
     }
 
@@ -358,8 +367,22 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         if (argument is null && arguments.Count > decisionPosition && arguments[decisionPosition].NameColon is null)
             argument = arguments[decisionPosition];
 
-        return argument?.Expression is { IsMissing: false } expression &&
-            expression.Kind() is not (SyntaxKind.NullLiteralExpression or SyntaxKind.DefaultLiteralExpression or SyntaxKind.DefaultExpression);
+        var expression = argument?.Expression;
+        while (true)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
+                    break;
+                case PostfixUnaryExpressionSyntax suppression when suppression.Kind() == SyntaxKind.SuppressNullableWarningExpression:
+                    expression = suppression.Operand;
+                    break;
+                default:
+                    return expression is { IsMissing: false } &&
+                        expression.Kind() is not (SyntaxKind.NullLiteralExpression or SyntaxKind.DefaultLiteralExpression or SyntaxKind.DefaultExpression);
+            }
+        }
     }
 
     private static bool IsDecided(Source file, Member member, int start, int markerStart, int end, HashSet<string> attaching)
