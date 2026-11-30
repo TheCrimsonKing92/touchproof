@@ -10,7 +10,8 @@ internal sealed record SoloRepairCheckAttempt(Guid LaunchId, SoloRepairCheckRequ
     SpawnProcessIdentity? Owner = null, string Outcome = "running", string? Detail = null,
     int? StartingProcessId = null);
 
-internal readonly record struct SoloRepairCheckLaunch(int ProcessId, SpawnProcessIdentity? Identity);
+internal readonly record struct SoloRepairCheckLaunch(
+    int ProcessId, SpawnProcessIdentity? Identity, Action<Action?>? BeginDrain = null);
 
 internal sealed class SoloRepairCheckAttemptCoordinator(
     OrchestratorWorkspace workspace,
@@ -71,11 +72,19 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             Save(path, attempt with { Outcome = "launch-failed", Detail = ex.Message });
             return;
         }
-        Save(path, attempt with
+        try
         {
-            Owner = started.Identity,
-            StartingProcessId = started.Identity is null ? started.ProcessId : null
-        });
+            Save(path, attempt with
+            {
+                Owner = started.Identity,
+                StartingProcessId = started.Identity is null ? started.ProcessId : null
+            });
+        }
+        finally
+        {
+            // Start observing exit after publishing the PID so even an already exited child can clear it.
+            started.BeginDrain?.Invoke(started.Identity is null ? () => ClearExitedStartingProcess(path, attempt.LaunchId) : null);
+        }
     }
 
     internal int CountLiveAttempts()
@@ -97,7 +106,7 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
                 != SpawnTrackedProcessStatus.DeadOrRecycled;
 
         // A started child can still be waiting for the writer lease. An incomplete identity
-        // can retain capacity until the child publishes a result or the PID is proven absent.
+        // retains capacity until the child publishes its identity or outcome, or exit is confirmed.
         return attempt.StartingProcessId is { } pid &&
             !(isProcessAbsent ?? AcceptanceHolderIdentity.IsProcessAbsent)(pid);
     }
@@ -199,11 +208,10 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         var process = HandleListProcessLauncher.StartSuppressed(info);
         var pid = process.Id;
         var identity = AcceptanceHolderIdentity.Capture(pid);
-        _ = DrainAndReleaseAsync(process);
-        return new(pid, identity);
+        return new(pid, identity, onExit => { _ = DrainAndReleaseAsync(process, onExit); });
     }
 
-    private static async Task DrainAndReleaseAsync(HandleListLaunchedProcess process)
+    private static async Task DrainAndReleaseAsync(HandleListLaunchedProcess process, Action? onExit)
     {
         using (process)
         {
@@ -216,8 +224,27 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Win32Exception)
             {
-                // The child owns execution and publishes its terminal status in metadata.
+                return;
             }
+
+            onExit?.Invoke();
+        }
+    }
+
+    private static void ClearExitedStartingProcess(string metadataPath, Guid launchId)
+    {
+        try
+        {
+            using var writer = StorageRetentionMaintenance.AcquireAttemptWriterLease(Path.GetDirectoryName(metadataPath)!);
+            if (Read(metadataPath) is { Outcome: "running", Owner: null, StartingProcessId: not null } attempt &&
+                attempt.LaunchId == launchId)
+            {
+                Save(metadataPath, attempt with { StartingProcessId = null });
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            Console.Error.WriteLine($"Could not release the solo repair check starting PID for launch {launchId}: {ex.Message}");
         }
     }
 

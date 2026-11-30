@@ -510,6 +510,52 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Fact]
+    public void Admission_ReleasesStartingSlotAfterOriginalProcessExitsAndPidIsReused()
+    {
+        const int bound = 1;
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var storageRoot = new DotnetBuildStorageRoot(Path.Combine(workspace.OrchestratorDirectory, "build"));
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var firstRequest = CheckRequest(fixture, "starting");
+        var waitingRequest = CheckRequest(fixture, "waiting");
+        var processAtStartingPid = Owner with { ProcessId = 42 };
+        var launched = new List<string>();
+        Action? originalProcessExited = null;
+
+        SoloRepairCheckLaunch Launch(string path, Guid _)
+        {
+            launched.Add(path);
+            return launched.Count == 1
+                ? new(processAtStartingPid.ProcessId, null, onExit => originalProcessExited = onExit)
+                : new(Owner.ProcessId, Owner);
+        }
+
+        bool IsProcessAbsent(int pid) => pid != processAtStartingPid.ProcessId;
+
+        var coordinator = new SoloRepairCheckAttemptCoordinator(workspace, storageRoot, Launch,
+            _ => SpawnTrackedProcessStatus.LiveMatch, IsProcessAbsent);
+        coordinator.StartOrObserve(store, firstRequest, bound);
+        coordinator.StartOrObserve(store, waitingRequest, bound);
+        Assert.Single(launched);
+        Assert.Equal(1, coordinator.CountLiveAttempts());
+        Assert.NotNull(originalProcessExited);
+
+        // By the next observation, the child exited without publishing an outcome and the PID was reused.
+        processAtStartingPid = processAtStartingPid with { StartedAt = processAtStartingPid.StartedAt.AddSeconds(1) };
+        originalProcessExited();
+
+        var restarted = new SoloRepairCheckAttemptCoordinator(workspace, storageRoot, Launch,
+            _ => SpawnTrackedProcessStatus.LiveMatch, IsProcessAbsent);
+        Assert.Equal(0, restarted.CountLiveAttempts());
+        restarted.StartOrObserve(store, waitingRequest, bound);
+        Assert.Equal(2, launched.Count);
+        Assert.Equal(SoloBaselineRepairStore.Key(workspace.SqliteStatePath, waitingRequest.Key),
+            Path.GetFileName(Path.GetDirectoryName(launched[1])));
+        Assert.Equal(1, restarted.CountLiveAttempts());
+    }
+
+    [Fact]
     public void FailedExecution_SurfacesRecordedDetailForSameProofAfterRestart()
     {
         const string failure = "Timed out preparing the focused check worktree.";
