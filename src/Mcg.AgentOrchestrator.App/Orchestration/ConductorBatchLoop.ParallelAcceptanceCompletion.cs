@@ -313,7 +313,7 @@ internal sealed partial class ConductorBatchLoop
         ConductorHoldOwner owner = ConductorHoldOwner.None) =>
         ParallelAcceptanceHeld(candidate.Goal, policy, reason, owner);
 
-    private static ConductorAdvanceResult ParallelAcceptanceHeld(
+    internal static ConductorAdvanceResult ParallelAcceptanceHeld(
         Goal goal,
         ConductorAutonomyPolicy policy,
         string reason,

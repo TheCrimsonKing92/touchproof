@@ -18,7 +18,7 @@ internal sealed partial class ConductorDriver
         lock (_testImpactDegradedEventLock)
         {
             string? mainSha;
-            try { mainSha = ResolveCurrentMainHeadSha(goal); }
+            try { mainSha = ResolveCurrentAcceptanceHeads(goal).MainHeadSha; }
             catch { mainSha = null; }
             (HeadroomWarning ??= new(() => _cohortWorkspace?.ExecutionDirectory,
                 RepositoryTestImpactClosure.DefaultIndexedSourceFileCap)).TryRecord(
