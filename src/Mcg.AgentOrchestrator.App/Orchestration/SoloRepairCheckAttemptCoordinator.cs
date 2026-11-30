@@ -174,17 +174,27 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             var store = new SoloBaselineRepairStore(Path.Combine(childWorkspace.OrchestratorDirectory,
                 SoloBaselineRepairStore.FileName));
             return SoloRepairCheckRunner.Run(childWorkspace, store, verifier, (key, token) =>
-                DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
+            {
+                var (claimant, holderLabel) = RepairCheckSlotClaim(key);
+                return DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
                     DotnetBuildEnvironmentManager.DefaultSlotBusyPollTimeout, cancellationToken: token,
                     slotCount: DotnetBuildEnvironmentManager.StableSlotCount, storageRoot: storageRoot,
-                    claimant: new BuildPermitClaimant("gate:" + key, BuildPermitClaimantKind.Gate,
-                        Environment.ProcessId, OwnerBound: false)), attempt.Request);
+                    holderLabel: holderLabel, claimant: claimant);
+            }, attempt.Request);
         }
         finally
         {
             Console.SetOut(originalOut);
             Console.SetError(originalError);
         }
+    }
+
+    internal static (BuildPermitClaimant Claimant, string HolderLabel) RepairCheckSlotClaim(string requestKey)
+    {
+        var holderLabel = "solo-repair-check:" + requestKey;
+        var claimant = new BuildPermitClaimant(holderLabel, BuildPermitClaimantKind.BackgroundRepair,
+            Environment.ProcessId, OwnerBound: false);
+        return (claimant, holderLabel);
     }
 
     private SoloRepairCheckLaunch LaunchOwnedProcess(string metadataPath, Guid launchId)
