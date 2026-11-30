@@ -176,6 +176,7 @@ internal sealed partial class ConductorBatchLoop
         out bool evidenceMutationLeaseHeld)
     {
         evidenceMutationLeaseHeld = false;
+        const ConductorEscalationKind kind = ConductorEscalationKind.BackgroundAcceptanceFailed;
         if (run.Exception is not null && run.Acceptance is not { Passed: false })
         {
             if (IsIdentityStaleRun(run))
@@ -187,11 +188,12 @@ internal sealed partial class ConductorBatchLoop
             {
                 if (attempt.TransientFailureCount >= ParallelAcceptanceTransientFailureCap)
                 {
-                    return driver.EscalateParallelLandingAcceptance(
-                        run.Candidate,
-                        policy,
-                        $"background acceptance gate-engine fault: {SanitizeReason(gateEngineFault.Message)}",
-                        ConductorEscalationKind.BackgroundAcceptanceFailed);
+                    var reason = $"background acceptance gate-engine fault: {SanitizeReason(gateEngineFault.Message)}";
+                    var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                        new(ParallelLandingAcceptanceEscalationCause.GateEngineFaultCapped, kind,
+                            AttemptId: attempt.AttemptId, RetryCount: attempt.TransientFailureCount,
+                            RetryCap: ParallelAcceptanceTransientFailureCap), reason).ToRecord();
+                    return driver.EscalateParallelLandingAcceptance(run.Candidate, policy, reason, decision, kind);
                 }
 
                 return ParallelAcceptanceHeld(
@@ -205,11 +207,12 @@ internal sealed partial class ConductorBatchLoop
             {
                 if (attempt.TransientFailureCount >= ParallelAcceptanceTransientFailureCap)
                 {
-                    return driver.EscalateParallelLandingAcceptance(
-                        run.Candidate,
-                        policy,
-                        $"background acceptance infrastructure-deferred: {SanitizeReason(infrastructureDeferred.Message)}",
-                        ConductorEscalationKind.BackgroundAcceptanceFailed);
+                    var reason = $"background acceptance infrastructure-deferred: {SanitizeReason(infrastructureDeferred.Message)}";
+                    var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                        new(ParallelLandingAcceptanceEscalationCause.InfrastructureDeferredCapped, kind,
+                            AttemptId: attempt.AttemptId, RetryCount: attempt.TransientFailureCount,
+                            RetryCap: ParallelAcceptanceTransientFailureCap), reason).ToRecord();
+                    return driver.EscalateParallelLandingAcceptance(run.Candidate, policy, reason, decision, kind);
                 }
 
                 return ParallelAcceptanceHeld(
@@ -228,7 +231,7 @@ internal sealed partial class ConductorBatchLoop
                     policy.Name,
                     new ConductorAdvanceOutcome.Held(
                         GoalLifecycleState.Verified,
-                        $"Stable dotnet build slots busy; retry on next conduct tick. {FormatSlotsBusy(slotsBusy.SlotsBusy)}"));
+                        $"Stable dotnet build slots busy; retry on next conduct tick. {ConductorDiagnosticText.FormatSlotsBusy(slotsBusy.SlotsBusy)}"));
             }
 
             if (run.Exception is OperationCanceledException cancelled)
@@ -243,11 +246,12 @@ internal sealed partial class ConductorBatchLoop
             {
                 if (attempt.TransientFailureCount >= ParallelAcceptanceTransientFailureCap)
                 {
-                    return driver.EscalateParallelLandingAcceptance(
-                        run.Candidate,
-                        policy,
-                        $"background acceptance blocked-build-lock: {FormatBuildLockBlocked(buildLock.Attribution)}",
-                        ConductorEscalationKind.BackgroundAcceptanceFailed);
+                    var reason = $"background acceptance blocked-build-lock: {FormatBuildLockBlocked(buildLock.Attribution)}";
+                    var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                        new(ParallelLandingAcceptanceEscalationCause.BuildLockBlockedCapped, kind,
+                            AttemptId: attempt.AttemptId, RetryCount: attempt.TransientFailureCount,
+                            RetryCap: ParallelAcceptanceTransientFailureCap), reason).ToRecord();
+                    return driver.EscalateParallelLandingAcceptance(run.Candidate, policy, reason, decision, kind);
                 }
 
                 return new ConductorAdvanceResult(
@@ -380,11 +384,13 @@ internal sealed partial class ConductorBatchLoop
                 $"Transient background acceptance {AcceptanceAttemptOutcomeToken(attempt.Outcome)} ({attempt.TransientFailureCount}/{ParallelAcceptanceTransientFailureCap}); retry on next conduct tick. attempt={attempt.AttemptId}: {SanitizeReason(attempt.Detail ?? "transient artifact fault")}");
         }
 
-        return driver.EscalateParallelLandingAcceptance(
-            candidate,
-            policy,
-            $"background acceptance {AcceptanceAttemptOutcomeToken(attempt.Outcome)}: {SanitizeReason(attempt.Detail ?? attempt.AttemptId)}",
-            ConductorEscalationKind.BackgroundAcceptanceFailed);
+        const ConductorEscalationKind kind = ConductorEscalationKind.BackgroundAcceptanceFailed;
+        var reason = $"background acceptance {AcceptanceAttemptOutcomeToken(attempt.Outcome)}: {SanitizeReason(attempt.Detail ?? attempt.AttemptId)}";
+        var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+            new(ParallelLandingAcceptanceEscalationCause.TerminalAttemptOutcome, kind,
+                AttemptId: attempt.AttemptId, AttemptOutcome: attempt.Outcome.ToString(),
+                RetryCount: attempt.TransientFailureCount, RetryCap: ParallelAcceptanceTransientFailureCap), reason).ToRecord();
+        return driver.EscalateParallelLandingAcceptance(candidate, policy, reason, decision, kind);
     }
 
     private static ConductorAdvanceResult ParallelAcceptanceFault(
@@ -417,11 +423,16 @@ internal sealed partial class ConductorBatchLoop
         ConductorDriver driver,
         ConductorParallelAcceptanceCandidate candidate,
         ConductorAutonomyPolicy policy,
-        Exception exception) =>
-        driver.EscalateParallelLandingAcceptance(
-            candidate,
-            policy,
-            ParallelAcceptanceFaultCompletion.FormatReason("parallel acceptance fault: ", exception));
+        Exception exception)
+    {
+        var reason = ParallelAcceptanceFaultCompletion.FormatReason("parallel acceptance fault: ", exception);
+        var faultType = exception is RecordedAcceptanceFault recorded
+            ? recorded.OriginalType
+            : exception.GetType().FullName ?? exception.GetType().Name;
+        var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+            new(ParallelLandingAcceptanceEscalationCause.UnclassifiedFault, null, FaultType: faultType), reason).ToRecord();
+        return driver.EscalateParallelLandingAcceptance(candidate, policy, reason, decision);
+    }
 
     internal static string AcceptanceRunDisposition(ConductorParallelAcceptanceRunResult run)
     {
@@ -451,23 +462,5 @@ internal sealed partial class ConductorBatchLoop
     }
 
     internal static string AcceptanceAttemptOutcomeToken(ConductorParallelAcceptanceAttemptOutcome outcome) =>
-        outcome switch
-        {
-            ConductorParallelAcceptanceAttemptOutcome.Running => "running",
-            ConductorParallelAcceptanceAttemptOutcome.Passed => "passed",
-            ConductorParallelAcceptanceAttemptOutcome.Failed => "failed",
-            ConductorParallelAcceptanceAttemptOutcome.StaleCandidate => "stale-candidate",
-            ConductorParallelAcceptanceAttemptOutcome.ProcessDied => "process-died",
-            ConductorParallelAcceptanceAttemptOutcome.CorruptArtifacts => "corrupt-artifacts",
-            ConductorParallelAcceptanceAttemptOutcome.Cancelled => "cancelled",
-            ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot => "blocked-build-slot",
-            ConductorParallelAcceptanceAttemptOutcome.BlockedBuildLock => "blocked-build-lock",
-            ConductorParallelAcceptanceAttemptOutcome.InfrastructureDeferred => "infrastructure-deferred",
-            ConductorParallelAcceptanceAttemptOutcome.StructuralCoveragePermitUnavailable => "structural-coverage-permit-unavailable",
-            ConductorParallelAcceptanceAttemptOutcome.GateEngineFault => "gate-engine-fault",
-            ConductorParallelAcceptanceAttemptOutcome.LaunchFailed => "launch-failed",
-            ConductorParallelAcceptanceAttemptOutcome.Faulted => "faulted",
-            ConductorParallelAcceptanceAttemptOutcome.Reconciled => "reconciled",
-            _ => "unknown"
-        };
+        AcceptanceLifecycleEventFormatter.FormatOutcomeToken(outcome);
 }

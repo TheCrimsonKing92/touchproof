@@ -131,9 +131,15 @@ internal sealed partial class ConductorBatchLoop
         var result = admission.Kind switch
         {
             SoloAcceptanceAdmissionKind.VerificationGate =>
-                EscalateParallelAcceptanceSafely(driver, goal, policy, admission.Reason!),
+                EscalateParallelAcceptanceSafely(driver, goal, policy, admission.Reason!,
+                    ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                        new(ParallelLandingAcceptanceEscalationCause.VerificationGateAdmission, null, AdmissionPath: "solo"),
+                        admission.Reason!).ToRecord()),
             SoloAcceptanceAdmissionKind.SlotSettings =>
-                driver.EscalateParallelLandingAcceptance(goal, policy, admission.Reason!),
+                driver.EscalateParallelLandingAcceptance(goal, policy, admission.Reason!,
+                    ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                        new(ParallelLandingAcceptanceEscalationCause.SlotSettingsAdmission, null),
+                        admission.Reason!).ToRecord()),
             SoloAcceptanceAdmissionKind.Capacity =>
                 AdmissionDeniedHeld(goal, policy, admission.CapacityDecision!),
             SoloAcceptanceAdmissionKind.WorkspaceProbeBackoff or SoloAcceptanceAdmissionKind.UnresolvedObligationSelector =>
