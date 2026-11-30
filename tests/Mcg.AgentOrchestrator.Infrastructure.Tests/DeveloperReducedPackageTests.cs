@@ -178,9 +178,13 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
             Assert.Equal(workingDirectory, dispatch.WorkingDirectory);
             var receipt = Assert.IsType<WorkerContextPackageReceipt>(dispatch.ContextPackageReceipt);
             Assert.Equal(enabled, receipt.ReducedDeveloperPackage);
-            var expectedMode = enabled ? ContextDeliveryMode.OnDemandFile : ContextDeliveryMode.MandatoryFile;
             foreach (var identity in MovedIdentities)
-                Assert.Equal(expectedMode, Section(receipt, identity).DeliveryMode);
+            {
+                var defaultMode = identity == Guidance ? ContextDeliveryMode.InlineFull : ContextDeliveryMode.MandatoryFile;
+                var expectedMode = enabled ? ContextDeliveryMode.OnDemandFile : defaultMode;
+                var section = Section(receipt, identity);
+                Assert.Equal((identity, expectedMode), (section.LogicalIdentity, section.DeliveryMode));
+            }
         }
         finally
         {
