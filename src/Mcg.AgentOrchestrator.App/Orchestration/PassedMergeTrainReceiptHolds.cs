@@ -1,14 +1,22 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+using static Mcg.AgentOrchestrator.Infrastructure.MergeTrainReceiptTransitions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Owned by one batch loop. A restart intentionally resets the tick budget and releases.
+// Local reservations are owned by one batch loop. The store retains receipt generation deadlines.
 internal sealed class PassedMergeTrainReceiptHolds
 {
-    internal const int PassedTrainReceiptHoldTickLimit = 10;
+    internal const int PassedTrainReceiptHoldTickLimit = HoldTickLimit;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly HoldLedger _ledger = new();
+    private Guid _pass;
 
     internal PassedMergeTrainReceiptHolds(Func<DateTimeOffset>? utcNow = null)
-        => PendingLandings = new(utcNow);
+    {
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        PendingLandings = new(utcNow);
+    }
 
     internal PendingMergeTrainLandingHolds PendingLandings { get; }
 
@@ -27,28 +35,19 @@ internal sealed class PassedMergeTrainReceiptHolds
         string? ReleaseReason = null,
         string? HoldRequestId = null);
 
-    private readonly Dictionary<string, (int Ticks, IReadOnlyList<GoalId> Members)> _heldTicks =
-        new(StringComparer.Ordinal);
-    private readonly HashSet<string> _released = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _observed = new(StringComparer.Ordinal);
-
-    internal IReadOnlySet<GoalId> HeldGoalIds => _heldTicks.Values
-        .SelectMany(hold => hold.Members).Concat(PendingLandings.HeldGoalIds).ToHashSet();
+    internal IReadOnlySet<GoalId> HeldGoalIds => _ledger.HeldGoalIds.Concat(PendingLandings.HeldGoalIds).ToHashSet();
 
     internal void BeginPass()
     {
-        _observed.Clear();
+        _pass = Guid.NewGuid();
+        _ledger.ApplyToAll(new MergeTrainReceiptTransitions.BeginPass(), _utcNow());
         PendingLandings.BeginPass();
     }
 
-    internal Decision Observe(MergeTrainReceipt receipt, Observation observation)
+    internal Decision Observe(MergeTrainReceipt receipt, Observation observation, MergeTrainAcceptanceStore? store = null)
     {
-        var id = receipt.ReceiptId;
-        if (!_observed.Add(id))
-        {
-            return new();
-        }
-
+        var generation = MergeTrainAcceptanceStore.GenerationOf(receipt);
+        var state = _ledger.Read(generation);
         var moved = !string.Equals(receipt.Identity.ObservedMainRevision, observation.MainRevision,
             StringComparison.Ordinal) ? observation.IntegrationBranch : null;
         var unknownRevision = false;
@@ -63,51 +62,73 @@ internal sealed class PassedMergeTrainReceiptHolds
                 moved = $"member:{member.GoalId.Value[..8]}";
             }
         }
-        if (moved is not null || unknownRevision)
-        {
-            var wasHeld = _heldTicks.Remove(id);
-            // Preserve the existing silent skip for blocked receipts never held by this loop.
-            return new(Moved: wasHeld ? moved : null);
-        }
-        if (_released.Contains(id))
-        {
-            return new();
-        }
-
+        string? request = null;
+        GoalId? operatorHeld = null;
         foreach (var member in receipt.Identity.Members)
         {
             if (observation.NotReadyGoalIds.Contains(member.GoalId) &&
                 observation.LandingHeldRequestIds?.TryGetValue(member.GoalId, out var requestId) == true)
             {
-                _heldTicks.Remove(id);
-                _released.Add(id);
-                return new(BlockedMember: member.GoalId, Released: true,
-                    ReleaseReason: "landing-held", HoldRequestId: requestId);
+                operatorHeld = member.GoalId;
+                request = requestId;
+                break;
             }
         }
 
-        var blocked = receipt.Identity.Members.First(member =>
-            observation.NotReadyGoalIds.Contains(member.GoalId));
-        var ticks = _heldTicks.GetValueOrDefault(id).Ticks + 1;
-        if (ticks >= PassedTrainReceiptHoldTickLimit)
-        {
-            _heldTicks.Remove(id);
-            _released.Add(id);
-            return new(Released: true);
-        }
+        var now = _utcNow();
+        var knownBinding = moved is null && !unknownRevision;
+        var decision = Apply(state, new MergeTrainReceiptTransitions.Observe(knownBinding, operatorHeld is not null), now);
+        if (decision.Result != Result.Applied) return new();
         var members = receipt.Identity.Members.Select(member => member.GoalId).ToArray();
-        _heldTicks[id] = (ticks, members);
+        if (moved is not null && state.Stage != Stage.MemberHeld)
+            store?.InvalidateStaleReceipt(receipt, moved);
+        if (!knownBinding)
+        {
+            _ledger.Update(generation, decision, members);
+            return new(Moved: state.Stage == Stage.MemberHeld ? moved : null);
+        }
+        if (state.Stage == Stage.Released)
+        {
+            _ledger.Update(generation, decision, members);
+            return new();
+        }
+        if (decision.State.Stage == Stage.Released)
+        {
+            store?.ObserveMemberWait(receipt, released: true);
+            _ledger.Update(generation, decision, members);
+            return new(BlockedMember: operatorHeld, Released: true,
+                ReleaseReason: decision.Reason == "landing-held" ? decision.Reason : null, HoldRequestId: request);
+        }
+        if (store?.ObserveMemberWait(receipt, released: false) == false)
+        {
+            _ledger.Update(generation, Apply(decision.State, new Retire(), now), members);
+            return new();
+        }
+        _ledger.Update(generation, decision, members);
+        var blocked = receipt.Identity.Members.First(member => observation.NotReadyGoalIds.Contains(member.GoalId));
         // A criterion evidence gap can block grouped admission while leaving solo admission
         // eligible, so every member needs the receipt hold until it is released or stale.
-        return new(ticks, blocked.GoalId, members);
+        return new(decision.State.HeldTicks, blocked.GoalId, members);
     }
 
     internal void EndPass()
     {
         PendingLandings.EndPass();
-        foreach (var id in _heldTicks.Keys.Where(id => !_observed.Contains(id)).ToArray())
-        {
-            _heldTicks.Remove(id);
-        }
+        _ledger.ApplyToAll(new MergeTrainReceiptTransitions.EndPass(), _utcNow());
     }
+
+    internal void Reconcile(MergeTrainAcceptanceStore store, IReadOnlyList<MergeTrainReceipt> pending)
+    {
+        var active = _ledger.Active.Concat(pending.Select(MergeTrainAcceptanceStore.GenerationOf)).ToHashSet();
+        var stillWaiting = store.ReconcilePassedReceipts(_pass, active);
+        _ledger.RetireDisposed(generation => !stillWaiting.Contains(generation), _utcNow());
+    }
+
+    internal bool ReportStaleOnce(HashSet<string> reported, MergeTrainReceipt receipt) =>
+        HoldLedger.ReportStaleOnce(reported, StaleKey(receipt), _utcNow());
+
+    internal void RetireStaleReport(HashSet<string> reported, MergeTrainReceipt receipt) =>
+        HoldLedger.RetireStaleReport(reported, StaleKey(receipt), _utcNow());
+
+    private static string StaleKey(MergeTrainReceipt receipt) => $"{receipt.ReceiptId}:{receipt.CompletedAt.UtcTicks}";
 }

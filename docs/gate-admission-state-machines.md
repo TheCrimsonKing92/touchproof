@@ -14,18 +14,17 @@ Each location identifies the mutation statement, including both branches where a
 
 | Table or structure | State carried | Writer sites and entry points |
 | --- | --- | --- |
-| `merge_train_receipts` | Payload outcome, landing validity, exit code and exact binding. | `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:200` (`SaveGateReceipt` captures gate, focused recheck and source-size preflight results) |
-| `merge_train_receipt_members` | Goal-to-train membership used by receipt replay. | `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:166` (`WriteReceiptMembers`, called by `SaveGateReceipt` and the membership backfill) |
-| `merge_train_landings` | `prepared` or `finalized` for the exact receipt and commit. | `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:458`, `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:545` (`PrepareLanding` from train landing, `CompleteLandingEffects` from train landing and conductor recovery) |
-| `merge_train_ejections` | Attempt membership ejection, reason and ordinal. | `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:408` (`RecordEjections` from train execution) |
-| `merge_train_implicated_candidates` | Candidate binding implicated by train attribution. | `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:348` (`RecordTrainImplicatedCandidate` from train implication) |
-| `merge_train_pair_suppressions` | Pair fingerprint blocks grouped selection. | `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:378` (`SuppressPair` from train implication) |
-| `merge_train_bisection_outcomes` | Cached bisection result for receipt and train. | `src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainAcceptanceStore.cs:572` (`SaveBisectionOutcome` from bisection attempts) |
-| `merge_train_member_rechecks` | Cached member recheck or skip result for receipt and train. | `src/Mcg.AgentOrchestrator.App/Orchestration/MergeTrainMemberRecheckOutcomeCache.cs:31` (called by member recheck and recheck skip) |
-| `PassedMergeTrainReceiptHolds._heldTicks` | Consecutive blocked observations and held member IDs by receipt. | `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:30`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:68`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:82`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:94`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:99`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:110` (initialize, remove on changed or unknown binding, release, count, prune unobserved) |
-| `PassedMergeTrainReceiptHolds._released` | Latch for receipts released by tick budget or an operator landing hold. | `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:32`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:83`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:95` (initialize and latch on either release) |
-| `PassedMergeTrainReceiptHolds._observed` | Per-pass receipt deduplication and hold retention. | `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:33`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:40`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptHolds.cs:47` (initialize, clear at pass start, add on observation) |
-| `ConductorBatchLoop._reportedStaleMergeTrainReceiptIds` | Deduplicates stale-receipt diagnostics for the loop lifetime. | `src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.MergeTrainReceiptLanding.cs:8`, `src/Mcg.AgentOrchestrator.App/Orchestration/PassedMergeTrainReceiptAdmission.cs:84` (initialize and add via the admission callback) |
+| `merge_train_receipts` | Exact receipt generation, gate outcome, member-wait time, counted unused passes, invalidation or recovery escalation. | `MergeTrainReceiptTransitions.Persistence.SaveReceipt` and `UpdateReceipt`, called by `MergeTrainAcceptanceStore`. |
+| `merge_train_receipt_members` | Goal-to-train membership used by receipt replay. | `MergeTrainReceiptTransitions.Persistence.WriteReceiptMembers`, called by `SaveGateReceipt` and the membership backfill. |
+| `merge_train_landings` | Preparation time, exact commit and prior staging ref, and completion state. | `MergeTrainReceiptTransitions.Persistence.PrepareLanding`, `CompleteLanding` and `RemoveAbandonedIntent`, called by the store after transition decisions. |
+| `merge_train_ejections` | Attempt membership ejection, reason and ordinal. | `MergeTrainAcceptanceStore.RecordEjections`, called by train execution. |
+| `merge_train_implicated_candidates` | Original implication of an exact candidate and main binding. | `MergeTrainReceiptTransitions.Persistence.RecordImplication`, called by `RecordTrainImplicatedCandidate`. |
+| `merge_train_pair_suppressions` | Original suppression of an exact pair fingerprint. | `MergeTrainReceiptTransitions.Persistence.SuppressPair`, called by `SuppressPair`. |
+| `merge_train_guard_renewals` | Subsequent implication and suppression intervals. | `MergeTrainReceiptTransitions.Persistence.RenewGuard`, called when a distinct binding is implicated or a guard is recorded again after expiry. |
+| `merge_train_bisection_outcomes` | Cached bisection result for receipt and train. | `MergeTrainAcceptanceStore.SaveBisectionOutcome`, called by bisection attempts. |
+| `merge_train_member_rechecks` | Cached member recheck or skip result for receipt and train. | `MergeTrainMemberRecheckOutcomeCache`, called by member recheck and recheck skip. |
+| `MergeTrainReceiptTransitions.HoldLedger` | Qualifying hold count, held members, per-pass observation and release by receipt generation. | `HoldLedger.Update`, called when `Apply` changes a local hold. |
+| `ConductorBatchLoop._reportedStaleMergeTrainReceiptIds` | Deduplicates stale diagnostics by receipt generation until durable disposition. | `HoldLedger.ReportStaleOnce` and `RetireStaleReport`, called by the admission callback. |
 
 ### M2 inventory
 
@@ -74,36 +73,37 @@ The store constructor calls `CohortAcceptanceStoreSetup.Setup` at `src/Mcg.Agent
 
 ## M1. Merge-train receipts and holds
 
-**States.** Per train receipt, Absent is idle. Passed, MemberHeld and Prepared are non-terminal. Released ends the current member hold and can leave the receipt eligible on later replay. Finalized, Invalidated, RecoveryEscalated and NonLandingOutcome are terminal for this receipt's automatic landing authority. NonLandingOutcome includes failed, infrastructure failure, a receipt originally saved as invalidated, and passes without authoritative landing evidence. Recovery may observe Prepared with main already committed and landing effects outstanding. Pair suppression and candidate implication are independent active guards by exact binding.
-
-**Events.** Gate receipt recorded, blocked member observed, operator hold observed, binding changed or unknown, receipt no longer observed, all members Ready, hold budget exhausted, landing prepared, main commit confirmed and effects applied, landing recovery deadline, unused pass deadline, pass ended, process restart, pair suppression added or expired, and candidate binding implicated or retired.
+**States.** Absent is idle. Passed, MemberHeld, Released and Prepared are non-terminal. Finalized, Invalidated, RecoveryEscalated and NonLandingOutcome are terminal for this receipt generation. NonLandingOutcome includes failure, infrastructure failure, receipts saved with an invalidated gate outcome, and passes without authoritative landing evidence. Pair suppression and candidate implication are independent guards on exact bindings.
 
 ### Legal transitions
 
-| From | Event and guard | To | Owning writer | Status and bound |
+| From | Event and guard | To | Owning writer | Bound |
 | --- | --- | --- | --- | --- |
-| Absent | Gate receipt recorded with authoritative landing evidence | Passed | `SaveGateReceipt` | Current |
-| Absent | Gate receipt recorded without landing authority | NonLandingOutcome | `SaveGateReceipt` | Current |
-| Passed or MemberHeld | Same known bindings, a blocked member and no operator hold, below the observation limit | MemberHeld | `PassedMergeTrainReceiptHolds.Observe` | Current, one count per qualifying tick |
-| Passed or MemberHeld | Operator hold observed or the tenth qualifying observation | Released | `PassedMergeTrainReceiptHolds.Observe` | Current, immediate for operator hold or 10 qualifying ticks. The persisted receipt stays passed |
-| MemberHeld | Binding changed or unknown | Passed with no member hold | `PassedMergeTrainReceiptHolds.Observe` | Current, same observation. Binding checks still gate reuse |
-| MemberHeld | Receipt no longer observed, including a Ready selection or a refused carry | Passed with no member hold, or Prepared if landing already wrote its intent | `PassedMergeTrainReceiptHolds.EndPass` | Current hold cleanup by end of the pass. Only `PrepareLanding` writes the intent |
-| Passed or Released | All members Ready and exact receipt still authoritative, landing prepared | Prepared | `MergeTrainAcceptanceStore.PrepareLanding` | Current. A landing executor hold before preparation can also start M4 |
-| Prepared | Main commit confirmed on integration branch and landing effects applied, including recovery | Finalized | `MergeTrainAcceptanceStore.CompleteLandingEffects` | Current transition. Proposed deadline of 30 minutes from preparation to reconcile or surface recovery failure |
-| Passed | Receipt still has no landing intent and no active M1 or M4 hold | Invalidated for this binding | `MergeTrainReceiptTransitions.Apply` | Proposed after 10 owning reconciliation ticks spent without preparation or an active hold. Preserve accumulated ticks across rereads |
-| Passed, MemberHeld or Released | Binding proven stale, member hold released, or the absolute member wait budget expires without authorization to land | Invalidated with reason | `MergeTrainReceiptTransitions.Apply` | Proposed within one tick of stale or release, or at 30 minutes from the first member hold. Preserve the backstop across loss of observation and restart |
-| Prepared | Landing recovery deadline and tested commit never became reachable, or recovery cannot establish safe completion | Invalidated or RecoveryEscalated with landing disabled | `MergeTrainReceiptTransitions.Apply` | Proposed after 30 minutes. Invalidate only after recovery proves that ref changes can be safely reconciled. Otherwise retain the recovery evidence and escalate |
-| Unsuppressed pair | Pair suppression added | Suppressed pair | `MergeTrainAcceptanceStore.SuppressPair` | Current |
-| Suppressed pair | Main moves beyond the binding or suppression expires | Unsuppressed for fresh admission | `MergeTrainReceiptTransitions.Apply` | Proposed, by the next tick after main moves or after 7 days, whichever comes first |
-| Unimplicated binding | Train attribution implicates a candidate | Implicated binding | `MergeTrainAcceptanceStore.RecordTrainImplicatedCandidate` | Current |
-| Implicated binding | Candidate or main moves, or the implication guard expires | Guard retired for fresh admission | `MergeTrainReceiptTransitions.Apply` | Proposed, by next tick after binding change or after 7 days, whichever comes first |
-| Observed this pass | Next pass started | Observation cleared | `PassedMergeTrainReceiptHolds.BeginPass` | Current, one pass |
-| Held, released, or stale-report latch in memory | Process restart | Tracker absent | `ConductorBatchLoop` initialization | Current. Receipt and intent survive |
-| Released or stale-report latch in memory | Durable invalidation, finalization or binding retirement confirmed | Latch retired | `MergeTrainReceiptTransitions.Apply` | Proposed, within one tick of durable disposition. Record stale-report disposition on the retained evidence before eviction |
+| Absent | Gate receipt recorded with authoritative landing evidence | Passed | `MergeTrainReceiptTransitions.Apply` | On save |
+| Absent | Gate receipt recorded without landing authority | NonLandingOutcome | `MergeTrainReceiptTransitions.Apply` | On save |
+| Passed or MemberHeld | Same known binding, blocked member, no operator hold | MemberHeld | `MergeTrainReceiptTransitions.Apply` | 1 count per qualifying observation tick |
+| Passed or MemberHeld | Operator hold observed or observation limit reached | Released | `MergeTrainReceiptTransitions.Apply` | Immediate for operator hold or at 10 qualifying observation ticks |
+| MemberHeld | Binding unknown or receipt no longer observed | Passed | `MergeTrainReceiptTransitions.Apply` | Same observation or by end of pass |
+| Passed, MemberHeld or Released | Binding proven stale or member hold released | Invalidated | `MergeTrainReceiptTransitions.Apply` | Within 1 owning tick |
+| Passed or MemberHeld | First member wait reaches its absolute deadline | Invalidated | `MergeTrainReceiptTransitions.Apply` | At 30 minutes from first member hold |
+| Passed or MemberHeld | All members Ready and the receipt generation and evidence match | Prepared | `MergeTrainReceiptTransitions.Apply` | On preparation |
+| Passed | No intent and no active M1 or M4 hold | Invalidated | `MergeTrainReceiptTransitions.Apply` | At 10 owning ticks spent unused |
+| Prepared | Tested commit confirmed reachable from main and landing effects applied | Finalized | `MergeTrainReceiptTransitions.Apply` | On completion |
+| Prepared | Recovery deadline reached without a reachable commit and recovery proves the refs can be safely reconciled | Invalidated | `MergeTrainReceiptTransitions.Apply` | At 30 minutes from preparation |
+| Prepared | Recovery deadline reached and recovery cannot establish safe disposition | RecoveryEscalated | `MergeTrainReceiptTransitions.Apply` | At 30 minutes from preparation |
+| Invalidated | Fresh gate receipt saved for the same identity with a later completion | Passed (new receipt generation; invalidation cleared) | `MergeTrainReceiptTransitions.Apply` | On save with authoritative evidence |
+| Unsuppressed pair | Pair suppression added | Suppressed pair | `MergeTrainReceiptTransitions.Apply` | On record |
+| Suppressed pair | Main or a candidate moves beyond the fingerprint, or suppression expires | Unsuppressed for fresh admission | `MergeTrainReceiptTransitions.Apply` | By the next read after binding change or at 7 days |
+| Unimplicated binding | Train attribution implicates a candidate | Implicated binding | `MergeTrainReceiptTransitions.Apply` | On record |
+| Implicated binding | Candidate or main moves, or the implication expires | Guard retired for fresh admission | `MergeTrainReceiptTransitions.Apply` | By the next read after binding change or at 7 days |
+| Observed this pass | Next pass started | Observation cleared | `MergeTrainReceiptTransitions.Apply` | 1 pass |
+| Held, released or stale-report latch | Process restart | Tracker absent | `MergeTrainReceiptTransitions.Apply` | On restart |
+| Released or stale-report latch | Durable invalidation, finalization or binding retirement | Latch retired | `MergeTrainReceiptTransitions.Apply` | Within 1 owning tick |
 
-A Passed receipt must leave the unused state by landing preparation, observation that transfers waiting into a bounded hold, or invalidation. MemberHeld exits on release, lost observation, or binding change as shown above. Prepared exits through completed effects or the recovery deadline. A Released receipt still eligible in persistence is non-terminal as a landing disposition and takes the proposed durable invalidation exit. The same deadline must cover an in-memory release whose notification was interrupted by restart. A stale-report marker records a diagnostic and confers no authority. Retention and eviction must preserve deduplication for replayable receipts.
+The receipt row retains unused ticks and the first member-wait time across observations and process restarts. The process-local qualifying hold count starts again after a lost observation or a restart. A stale report records a diagnostic before retirement. A deadline can invalidate a receipt, escalate recovery, or retire a guard. Landing authority comes from the exact tested receipt generation and matching Ready selection.
 
-The current prepare upsert can overwrite a landing state by train ID. The proposed owner accepts preparation only from an eligible receipt with no conflicting intent, allows same-identity replay to be idempotent, and rejects reopening a finalized or invalidated binding. Ejections, implications, receipt memberships, bisections and member rechecks record evidence through the writers in the inventory. They confer no independent waiting authority. An implication suppresses grouped selection for its exact current binding. Proposed retirement follows the pair suppression deadline while preserving the original evidence.
+A generation is the train identity, receipt ID and gate completion time. A later gate completion with its own evidence may replace the invalidated generation under the same deterministic receipt ID. Preparation binds the generation, commit revision and prior integration revision. Replaying the exact preparation preserves its original time. Conflicting or terminal preparation is rejected. At the deadline, recovery can abandon an unreachable commit only if the staging ref still matches its recorded prior state. Otherwise it retains the intent and reports an escalation. Recovery reconciles effects only for a commit already reachable from main. Guard expiry leaves the receipt disposition and original attribution or suppression evidence intact.
+
 
 ## M2. Cohort receipts and invalidations
 

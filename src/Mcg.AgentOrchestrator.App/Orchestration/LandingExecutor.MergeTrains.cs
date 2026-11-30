@@ -170,7 +170,13 @@ internal static partial class LandingExecutor
                 $"Merge train landing held before mutation because {string.Join("; ", evidenceGaps.Select(item => item.Value))}",
                 EvidenceGaps: new MergeTrainLandingEvidenceGaps(evidenceGaps));
 
-        store.PrepareLanding(receipt, commit, priorIntegrationRevision);
+        var preparation = store.DecideLandingPreparation(receipt, commit, priorIntegrationRevision);
+        if (!preparation.LandingEligible && preparation.Result != MergeTrainReceiptTransitions.Result.Replay)
+        {
+            var outcome = preparation.Invalidation is not null
+                ? AcceptanceCohortLandingOutcome.StateInvalidated : AcceptanceCohortLandingOutcome.RetryableHold;
+            return new(outcome, preparation.Reason);
+        }
         foreach (var goal in goals)
         {
             GoalOperationJournal.RecordLandingIntent(
@@ -202,39 +208,51 @@ internal static partial class LandingExecutor
                 $"Merge train landing held at mutation boundary: {blockReason}");
         }
 
-        var integrationUpdate = priorIntegrationRevision is null
-            ? RunGit(executionDirectory, "update-ref", $"refs/heads/{IntegrationBranchName}", commit)
-            : RunGit(executionDirectory, "update-ref", $"refs/heads/{IntegrationBranchName}", commit, priorIntegrationRevision);
-        if (integrationUpdate.ExitCode != 0)
+        // Recovery uses the same store lock when deciding whether the prepared intent can still commit.
+        using (var refUpdate = store.TryLockPreparedRefUpdate(receipt, commit, priorIntegrationRevision))
         {
-            foreach (var goal in goals)
+            if (refUpdate is null)
             {
-                GoalOperationJournal.TombstoneLandingIntent(
-                    executionDirectory,
-                    goal,
-                    $"merge train integration ref update failed: {integrationUpdate.Error}");
+                foreach (var goal in goals)
+                    GoalOperationJournal.TombstoneLandingIntent(executionDirectory, goal,
+                        "merge train prepared intent is unavailable for ref mutation");
+                return new AcceptanceCohortLandingResult(AcceptanceCohortLandingOutcome.RetryableHold,
+                    "Merge train landing held for prepared-intent recovery.");
             }
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
-                $"Merge train integration ref update failed: {integrationUpdate.Error}");
-        }
 
-        var mainUpdate = RunGit(executionDirectory, "update-ref", $"refs/heads/{workspace.IntegrationBranch}", commit, receipt.Identity.ObservedMainRevision);
-        if (mainUpdate.ExitCode != 0)
-        {
-            _ = priorIntegrationRevision is null
-                ? RunGit(executionDirectory, "update-ref", "-d", $"refs/heads/{IntegrationBranchName}", commit)
-                : RunGit(executionDirectory, "update-ref", $"refs/heads/{IntegrationBranchName}", priorIntegrationRevision, commit);
-            foreach (var goal in goals)
+            var integrationUpdate = RunGit(executionDirectory, "update-ref", $"refs/heads/{IntegrationBranchName}", commit,
+                priorIntegrationRevision ?? new string('0', commit.Length));
+            if (integrationUpdate.ExitCode != 0)
             {
-                GoalOperationJournal.TombstoneLandingIntent(
-                    executionDirectory,
-                    goal,
-                    $"merge train main compare-and-swap failed: {mainUpdate.Error}");
+                foreach (var goal in goals)
+                {
+                    GoalOperationJournal.TombstoneLandingIntent(
+                        executionDirectory,
+                        goal,
+                        $"merge train integration ref update failed: {integrationUpdate.Error}");
+                }
+                return new AcceptanceCohortLandingResult(
+                    AcceptanceCohortLandingOutcome.RetryableHold,
+                    $"Merge train integration ref update failed: {integrationUpdate.Error}");
             }
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.StateInvalidated,
-                $"Merge train receipt invalidated at the main compare-and-swap boundary: {mainUpdate.Error}");
+
+            var mainUpdate = RunGit(executionDirectory, "update-ref", $"refs/heads/{workspace.IntegrationBranch}", commit, receipt.Identity.ObservedMainRevision);
+            if (mainUpdate.ExitCode != 0)
+            {
+                _ = priorIntegrationRevision is null
+                    ? RunGit(executionDirectory, "update-ref", "-d", $"refs/heads/{IntegrationBranchName}", commit)
+                    : RunGit(executionDirectory, "update-ref", $"refs/heads/{IntegrationBranchName}", priorIntegrationRevision, commit);
+                foreach (var goal in goals)
+                {
+                    GoalOperationJournal.TombstoneLandingIntent(
+                        executionDirectory,
+                        goal,
+                        $"merge train main compare-and-swap failed: {mainUpdate.Error}");
+                }
+                return new AcceptanceCohortLandingResult(
+                    AcceptanceCohortLandingOutcome.StateInvalidated,
+                    $"Merge train receipt invalidated at the main compare-and-swap boundary: {mainUpdate.Error}");
+            }
         }
         string? checkoutFailure = null;
         if (checkoutInspection.Outcome == RootCheckoutLandingGuard.Outcome.FastForward &&

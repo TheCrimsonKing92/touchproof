@@ -29,7 +29,7 @@ internal static class MergeTrainInconclusiveCulpritIsolation
             evidence = Find(receipt, store.ReadReceiptsForGoal, prior => WasRecordedInconclusive(prior, store, rechecks));
             if (evidence is null) return;
             key = ConductorAcceptanceCohortAttributedMembers.Key(evidence.Member.GoalId, evidence.Member.CandidateRevision);
-            if (store.ReadTrainImplicatedCandidateKeys().Contains(key)) return;
+            if (store.ReadTrainImplicatedCandidateKeys(receipt.Identity.ObservedMainRevision).Contains(key)) return;
             passingTrainId = FindPassingTrain(store.ReadReceiptsSince(DateTimeOffset.MinValue), evidence.Member.GoalId);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or SqliteException)

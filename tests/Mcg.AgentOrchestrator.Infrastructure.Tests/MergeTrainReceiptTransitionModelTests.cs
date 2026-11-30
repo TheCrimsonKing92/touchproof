@@ -1,0 +1,188 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using static Mcg.AgentOrchestrator.Infrastructure.MergeTrainReceiptTransitions;
+
+public sealed class MergeTrainReceiptTransitionModelTests
+{
+    private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+    private static readonly Generation Receipt = new("train-receipt", Start);
+    private static readonly Intent Landing = new("commit", "prior", Start);
+
+    [Fact]
+    public void EveryDocumentedNonTerminalStateHasBoundedExits()
+    {
+        var doc = ReadM1();
+        var states = Regex.Match(doc, @"\*\*States\.\*\* (.+)").Groups[1].Value;
+        var nonTerminal = ReadStates(states, "are non-terminal");
+        var terminal = ReadStates(states, "are terminal");
+        var cases = new Dictionary<Stage, Action>
+        {
+            [Stage.Passed] = () => Passed(doc),
+            [Stage.MemberHeld] = () => MemberHeld(doc),
+            [Stage.Released] = () => Released(doc),
+            [Stage.Prepared] = () => Prepared(doc)
+        };
+        Assert.Equal(nonTerminal.Order(), cases.Keys.Order());
+        Assert.Equal(Enum.GetValues<Stage>().Order(), terminal.Concat(nonTerminal).Append(Stage.Absent).Order());
+        foreach (var checkExit in cases.Values)
+            checkExit();
+    }
+
+    [Fact]
+    public void DocumentedGuardsExpireWithoutChangingTerminalDisposition()
+    {
+        var doc = ReadM1();
+        foreach (var guard in new[] { "Suppressed pair", "Implicated binding" })
+        {
+            var days = Bound(doc, guard, "days");
+            Assert.Equal(TimeSpan.FromDays(days), GuardExpiry);
+            foreach (var terminal in new[] { Stage.Finalized, Stage.Invalidated })
+            {
+                var original = new State(terminal, Receipt);
+                var added = Apply(original, new GuardAdded(), Start);
+                Assert.Equal(Start, added.State.GuardSince);
+                var before = Start.AddDays(days).AddTicks(-1);
+                Assert.Equal(added.State, Apply(added.State, new GuardAdded(), before).State);
+                Assert.Equal(added.State, Apply(added.State, new GuardRead(), before).State);
+                var moved = Apply(added.State, new GuardRead(BindingChanged: true), before);
+                Assert.Equal(original, moved.State);
+                var expired = Apply(added.State, new GuardRead(), Start.AddDays(days));
+                Assert.Equal(Result.Applied, expired.Result);
+                Assert.Equal("Admission guard retired.", expired.Reason);
+                Assert.Equal(original, expired.State);
+                Assert.False(expired.LandingEligible);
+                Assert.Equal(Result.Replay, Apply(expired.State, new GuardRead(), Start.AddDays(days + 1)).Result);
+            }
+        }
+    }
+
+    private static void Passed(string doc)
+    {
+        var limit = Bound(doc, "No intent and no active M1 or M4 hold", "owning ticks");
+        Assert.Equal(UnusedPassedTickLimit, limit);
+        var state = Apply(new(Stage.Absent), new Save(Receipt, true, true), Start).State;
+        AssertExit(Apply(state, new Prepare(Receipt, Landing, true), Start), Stage.Prepared, "Landing prepared.");
+        for (var tick = 1; tick <= limit; tick++)
+        {
+            var observation = new WaitTick(new Guid(tick, 0, 0, new byte[8]), ActiveHold: false);
+            Assert.Equal(state, Apply(state, observation with { ActiveHold = true }, Start).State);
+            var next = Apply(state, observation, Start);
+            if (tick < limit)
+            {
+                Assert.Equal(Stage.Passed, next.State.Stage);
+                Assert.Equal(tick, next.State.Wait!.CountedPasses!.Count);
+                Assert.Equal(next.State, Apply(next.State, observation, Start).State);
+            }
+            else
+            {
+                AssertExit(next, Stage.Invalidated, "Unused passed receipt tick limit reached.");
+                Assert.False(next.LandingEligible);
+            }
+            state = next.State;
+        }
+    }
+
+    private static void MemberHeld(string doc)
+    {
+        var limit = Bound(doc, "observation limit reached", "qualifying observation ticks");
+        var minutes = Bound(doc, "First member wait reaches", "minutes");
+        Assert.Equal(HoldTickLimit, limit);
+        Assert.Equal(MemberWaitBudget, TimeSpan.FromMinutes(minutes));
+        var state = new State(Stage.Passed, Receipt);
+        var first = Apply(state, new Observe(true, false), Start);
+        var nextPass = Apply(first.State, new BeginPass(), Start).State;
+        AssertExit(Apply(nextPass, new EndPass(), Start), Stage.Passed, "Member hold no longer observed.");
+        AssertExit(Apply(first.State, new Prepare(Receipt, Landing, true), Start), Stage.Prepared, "Landing prepared.");
+        for (var tick = 1; tick <= limit; tick++)
+        {
+            var observed = Apply(state, new Observe(true, false), Start);
+            Assert.Equal(observed.State, Apply(observed.State, new Observe(true, false), Start).State);
+            if (tick < limit) Assert.Equal(tick, observed.State.HeldTicks);
+            else AssertExit(observed, Stage.Released, "hold-limit");
+            state = Apply(observed.State, new BeginPass(), Start).State;
+        }
+        var persisted = Apply(new(Stage.Passed, Receipt), new MemberHoldStarted(), Start).State;
+        var deadline = Start.AddMinutes(minutes);
+        Assert.Equal(persisted, Apply(persisted, new MemberHoldStarted(), deadline.AddTicks(-1)).State);
+        var expired = Apply(persisted, new Prepare(Receipt, Landing, true), deadline);
+        AssertExit(expired, Stage.Invalidated, "Member wait deadline expired.");
+        Assert.False(expired.LandingEligible);
+    }
+
+    private static void Released(string doc)
+    {
+        Assert.Equal(1, Bound(doc, "Binding proven stale or member hold released", "owning tick"));
+        var released = Apply(new(Stage.Passed, Receipt), new Observe(true, true), Start);
+        AssertExit(released, Stage.Released, "landing-held");
+        Assert.Equal(Result.Replay, Apply(released.State, new Observe(true, true), Start).Result);
+        Assert.Equal(Stage.Absent, Apply(released.State, new Restart(), Start).State.Stage);
+        var invalidation = new Invalidate(Mcg.AgentOrchestrator.Core.MergeTrainInvalidationReason.HoldReleased, "Member hold released.");
+        var durable = Apply(released.State, invalidation, Start);
+        AssertExit(durable, Stage.Invalidated, "Member hold released.");
+        Assert.False(durable.LandingEligible);
+        Assert.Equal(Result.Replay, Apply(durable.State, invalidation, Start).Result);
+        Assert.Equal(Stage.Absent, Apply(released.State, new Retire(), Start).State.Stage);
+    }
+
+    private static void Prepared(string doc)
+    {
+        var minutes = Bound(doc, "Recovery deadline reached without", "minutes");
+        Assert.Equal(minutes, Bound(doc, "Recovery deadline reached and", "minutes"));
+        Assert.Equal(PreparedRecoveryBudget, TimeSpan.FromMinutes(minutes));
+        var prepared = Apply(new(Stage.Passed, Receipt), new Prepare(Receipt, Landing, true), Start).State;
+        var confirmed = Apply(prepared, new Recover(true, false), Start);
+        Assert.True(confirmed.RecoveryConfirmed);
+        AssertExit(Apply(confirmed.State, new EffectsApplied(Receipt.ReceiptId), Start), Stage.Finalized, "Landing effects applied.");
+        var before = Start.AddMinutes(minutes).AddTicks(-1);
+        Assert.Equal(prepared, Apply(prepared, new Prepare(Receipt, Landing with { PreparedAt = before }, true), before).State);
+        Assert.Equal(prepared, Apply(prepared, new Recover(false, true), before).State);
+        var deadline = Start.AddMinutes(minutes);
+        var invalidated = Apply(prepared, new Recover(false, true), deadline);
+        AssertExit(invalidated, Stage.Invalidated, "Prepared landing never reached integration.");
+        Assert.False(invalidated.LandingEligible);
+        Assert.False(invalidated.RecoveryConfirmed);
+        Assert.Equal(invalidated.State, Apply(invalidated.State, new Recover(false, true), deadline).State);
+        var escalated = Apply(prepared, new Recover(false, false), deadline);
+        AssertExit(escalated, Stage.RecoveryEscalated, "Prepared landing recovery could not verify a safe disposition.");
+        Assert.False(escalated.LandingEligible);
+        Assert.Equal(prepared.Intent, escalated.State.Intent);
+        var blocked = Apply(confirmed.State, new RecoveryBlocked("Landing effects unavailable."), deadline);
+        AssertExit(blocked, Stage.RecoveryEscalated, "Landing effects unavailable.");
+        Assert.False(blocked.LandingEligible);
+    }
+
+    private static void AssertExit(Decision decision, Stage stage, string reason)
+    {
+        Assert.Equal(Result.Applied, decision.Result);
+        Assert.Equal(stage, decision.State.Stage);
+        Assert.Equal(reason, decision.Reason);
+    }
+
+    private static Stage[] ReadStates(string states, string suffix)
+    {
+        var list = Regex.Match(states, $@"(?:^|\. )(\w+(?:, \w+)*(?: and \w+)?) {suffix}\b");
+        Assert.True(list.Success, $"M1 state classification missing: {suffix}");
+        return Regex.Split(list.Groups[1].Value, ", | and ").Select(Enum.Parse<Stage>).ToArray();
+    }
+
+    private static int Bound(string doc, string row, string unit)
+    {
+        var columns = Assert.Single(doc.Split('\n').Where(line => line.StartsWith('|')).Select(line => line.Split('|'))
+            .Where(fields => fields[1].Trim() == row || fields[2].Contains(row, StringComparison.Ordinal)));
+        var bound = Regex.Match(columns[5], $@"\b(\d+) {Regex.Escape(unit)}\b");
+        Assert.True(bound.Success, $"M1 bound missing: {row}");
+        return int.Parse(bound.Groups[1].Value, CultureInfo.InvariantCulture);
+    }
+
+    private static string ReadM1()
+    {
+        var doc = File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(), "docs", "gate-admission-state-machines.md"));
+        var start = doc.IndexOf("## M1.", StringComparison.Ordinal);
+        var end = doc.IndexOf("## M2.", start, StringComparison.Ordinal);
+        var m1 = doc[start..end];
+        Assert.DoesNotContain("Proposed", m1, StringComparison.OrdinalIgnoreCase);
+        Assert.All(m1.Split('\n').Where(line => line.StartsWith('|')).Skip(2),
+            row => Assert.Contains("| `MergeTrainReceiptTransitions.Apply` |", row, StringComparison.Ordinal));
+        return m1;
+    }
+}
