@@ -69,11 +69,12 @@ internal sealed partial class ConductorBatchLoop
         if (run.Candidate.Goal.LastAcceptanceIdentityStaleAttemptId == attempt.AttemptId &&
             count > IdentityStaleRegateCap)
         {
-            return driver.EscalateParallelLandingAcceptance(
-                run.Candidate,
-                policy,
-                $"parallel acceptance fault: identity-stale {count} consecutive results " +
-                $"(attempt {attempt.AttemptId}): {SanitizeReason(run.Exception!.Message)}");
+            var reason = $"parallel acceptance fault: identity-stale {count} consecutive results " +
+                $"(attempt {attempt.AttemptId}): {SanitizeReason(run.Exception!.Message)}";
+            var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                new(ParallelLandingAcceptanceEscalationCause.IdentityStaleCapped, null,
+                    AttemptId: attempt.AttemptId, RetryCount: count, RetryCap: IdentityStaleRegateCap), reason).ToRecord();
+            return driver.EscalateParallelLandingAcceptance(run.Candidate, policy, reason, decision);
         }
 
         return ParallelAcceptanceFault(driver, run.Candidate, policy, attempt, run.Exception!);
