@@ -670,6 +670,9 @@ public sealed class LauncherScriptTests
             new Dictionary<string, string?>
             {
                 ["MCG_ORCHESTRATOR_DOTNET_PATH"] = sandbox.HostPath,
+                ["MCG_ISOLATED_DOTNET_LAUNCHER_ECHO_ROOT"] = sandbox.RepositoryRoot,
+                ["DOTNET_HOST_TRACE"] = "1",
+                ["DOTNET_HOST_TRACEFILE"] = sandbox.InvocationPath,
                 ["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = sandbox.RepositoryRoot
             },
             "-Name",
@@ -776,6 +779,9 @@ public sealed class LauncherScriptTests
             new Dictionary<string, string?>
             {
                 ["MCG_ORCHESTRATOR_DOTNET_PATH"] = sandbox.HostPath,
+                ["MCG_ISOLATED_DOTNET_LAUNCHER_ECHO_ROOT"] = sandbox.RepositoryRoot,
+                ["DOTNET_HOST_TRACE"] = "1",
+                ["DOTNET_HOST_TRACEFILE"] = sandbox.InvocationPath,
                 ["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = sandbox.RepositoryRoot
             },
             "-AppDll",
@@ -808,6 +814,9 @@ public sealed class LauncherScriptTests
             new Dictionary<string, string?>
             {
                 ["MCG_ORCHESTRATOR_DOTNET_PATH"] = sandbox.HostPath,
+                ["MCG_ISOLATED_DOTNET_LAUNCHER_ECHO_ROOT"] = sandbox.RepositoryRoot,
+                ["DOTNET_HOST_TRACE"] = "1",
+                ["DOTNET_HOST_TRACEFILE"] = sandbox.InvocationPath,
                 ["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = sandbox.RepositoryRoot
             },
             "-AppDll",
@@ -839,6 +848,9 @@ public sealed class LauncherScriptTests
             new Dictionary<string, string?>
             {
                 ["MCG_ORCHESTRATOR_DOTNET_PATH"] = sandbox.HostPath,
+                ["MCG_ISOLATED_DOTNET_LAUNCHER_ECHO_ROOT"] = sandbox.RepositoryRoot,
+                ["DOTNET_HOST_TRACE"] = "1",
+                ["DOTNET_HOST_TRACEFILE"] = sandbox.InvocationPath,
                 ["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = configuredRoot
             },
             "-AppDll",
@@ -2340,7 +2352,8 @@ public sealed class LauncherScriptTests
             CreateNoWindow = true
         };
         ConfigureLauncherScenarioEnvironment(startInfo, repoRoot);
-        startInfo.Environment["MCG_ORCHESTRATOR_DOTNET_PATH"] = sandbox.HostPath;
+        startInfo.Environment["MCG_ORCHESTRATOR_DOTNET_PATH"] = InfrastructureTestSupport.ResolveDotnetHostPath();
+        startInfo.Environment["MCG_ISOLATED_DOTNET_LAUNCHER_ECHO_ROOT"] = repoRoot;
         startInfo.ArgumentList.Add("-NoProfile");
         startInfo.ArgumentList.Add("-ExecutionPolicy");
         startInfo.ArgumentList.Add("Bypass");
@@ -2484,35 +2497,23 @@ public sealed class LauncherScriptTests
         string wrapper, string? batchName, bool throughRepoScript,
         Func<string, string[]> createArguments, bool explicitBinding = false)
     {
-        using var sandbox = CreateDoubleDashLauncherSandbox();
+        var usePowerShellCapture = wrapper == "Invoke-RepoScript.ps1";
+        using var sandbox = CreateDoubleDashLauncherSandbox(usePowerShellCapture);
         var capturePath = Path.Combine(sandbox.RepositoryRoot, "capture.json");
-        File.WriteAllText(sandbox.EchoScriptPath, $$"""
-            $raw = [Environment]::GetCommandLineArgs()
-            $offset = [Array]::IndexOf($raw, $PSCommandPath) + 1
-            if ($offset -le 0) { throw 'Capture script missing from process argv.' }
-            $captured = @($raw | Select-Object -Skip $offset)
-            # The real Start wrapper asks its child for a binding receipt before
-            # launching. Keep that protocol separate from the final argv capture.
-            if ($captured[0] -eq '__workspace-binding-check') {
-                $root = '{{EscapePowerShellSingleQuoted(sandbox.RepositoryRoot)}}'
-                $state = Join-Path $root '.orchestrator'
-                for ($i = 0; $i -lt $captured.Count - 1; $i++) {
-                    if ($captured[$i] -eq '--repository-root') { $root = $captured[$i + 1] }
-                    if ($captured[$i] -eq '--expected-state-directory') { $state = $captured[$i + 1] }
-                }
+        if (usePowerShellCapture)
+        {
+            File.WriteAllText(sandbox.EchoScriptPath, $$"""
+                $raw = [Environment]::GetCommandLineArgs()
+                $offset = [Array]::IndexOf($raw, $PSCommandPath) + 1
+                if ($offset -le 0) { throw 'Capture script missing from process argv.' }
+                $captured = @($raw | Select-Object -Skip $offset)
                 [pscustomobject]@{
-                    repositoryRoot = $root; stateDirectory = $state
-                    executionDirectory = '{{EscapePowerShellSingleQuoted(sandbox.RepositoryRoot)}}'
-                    stopFile = Join-Path $root '.conduct-stop'
-                } | ConvertTo-Json -Compress
-                exit 0
-            }
-            [pscustomobject]@{
-                args = $captured
-                batch = [Environment]::GetEnvironmentVariable('MCG_ORCHESTRATOR_CONDUCT_BATCH_NAME')
-            } | ConvertTo-Json -Compress | Set-Content -LiteralPath '{{EscapePowerShellSingleQuoted(capturePath)}}.tmp'
-            [IO.File]::Move('{{EscapePowerShellSingleQuoted(capturePath)}}.tmp', '{{EscapePowerShellSingleQuoted(capturePath)}}')
-            """);
+                    args = $captured
+                    batch = [Environment]::GetEnvironmentVariable('MCG_ORCHESTRATOR_CONDUCT_BATCH_NAME')
+                } | ConvertTo-Json -Compress | Set-Content -LiteralPath '{{EscapePowerShellSingleQuoted(capturePath)}}.tmp'
+                [IO.File]::Move('{{EscapePowerShellSingleQuoted(capturePath)}}.tmp', '{{EscapePowerShellSingleQuoted(capturePath)}}')
+                """);
+        }
 
         var startInfo = new ProcessStartInfo
         {
@@ -2524,7 +2525,12 @@ public sealed class LauncherScriptTests
             CreateNoWindow = true
         };
         ConfigureLauncherScenarioEnvironment(startInfo, sandbox.RepositoryRoot);
-        startInfo.Environment["MCG_ORCHESTRATOR_DOTNET_PATH"] = sandbox.HostPath;
+        if (!usePowerShellCapture)
+        {
+            startInfo.Environment["MCG_ORCHESTRATOR_DOTNET_PATH"] = InfrastructureTestSupport.ResolveDotnetHostPath();
+            startInfo.Environment["MCG_ISOLATED_DOTNET_LAUNCHER_ECHO_ROOT"] = sandbox.RepositoryRoot;
+            startInfo.Environment["MCG_ISOLATED_DOTNET_LAUNCHER_CAPTURE"] = capturePath;
+        }
         startInfo.Environment["MCG_ORCHESTRATOR_CONDUCT_BATCH_NAME"] = "parent-batch";
         foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File" })
             startInfo.ArgumentList.Add(argument);
@@ -2536,7 +2542,7 @@ public sealed class LauncherScriptTests
             startInfo.ArgumentList.Add("-Name");
             startInfo.ArgumentList.Add(batchName);
         }
-        if (wrapper != "Invoke-RepoScript.ps1")
+        if (!usePowerShellCapture)
             startInfo.ArgumentList.Add("-AppDll");
         startInfo.ArgumentList.Add(sandbox.EchoScriptPath);
         var expected = createArguments(sandbox.RepositoryRoot);
@@ -2763,28 +2769,15 @@ public sealed class LauncherScriptTests
         }
     }
 
-    private static DoubleDashLauncherSandbox CreateDoubleDashLauncherSandbox()
+    private static DoubleDashLauncherSandbox CreateDoubleDashLauncherSandbox(bool usePowerShellCapture = false)
     {
         var sandboxPath = Path.Combine(Path.GetTempPath(), $"launcher-double-dash-{Guid.NewGuid():N}");
         CopyLauncherScripts(FindLauncherSourceRoot(), sandboxPath);
 
-        var hostPath = Path.Combine(sandboxPath, "fake-dotnet.cmd");
-        File.WriteAllText(hostPath, """
-            @echo off
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File %*
-            """);
-
-        var echoScriptPath = Path.Combine(sandboxPath, "echo-args.ps1");
-        File.WriteAllText(echoScriptPath, """
-            param(
-                [Parameter(ValueFromRemainingArguments = $true)]
-                [string[]]$Arguments
-            )
-
-            $Arguments | ConvertTo-Json -Compress
-            """);
-
-        return new DoubleDashLauncherSandbox(sandboxPath, hostPath, echoScriptPath);
+        var echoScriptPath = usePowerShellCapture
+            ? Path.Combine(sandboxPath, "echo-args.ps1")
+            : CopyLauncherEchoProbe(sandboxPath);
+        return new DoubleDashLauncherSandbox(sandboxPath, echoScriptPath);
     }
 
     private static RepoScriptArgumentSandbox CreateRepoScriptArgumentSandbox()
@@ -2851,28 +2844,24 @@ public sealed class LauncherScriptTests
     {
         var repositoryRoot = Path.Combine(Path.GetTempPath(), $"start-journal-{Guid.NewGuid():N}");
         CopyLauncherScripts(FindLauncherSourceRoot(), repositoryRoot);
-        var shimPath = Path.Combine(repositoryRoot, "shim");
-        Directory.CreateDirectory(shimPath);
-
+        // Trace the native host even if managed startup fails before the echo probe runs.
         var invocationPath = Path.Combine(repositoryRoot, "child-invoked.txt");
-        var hostPath = Path.Combine(shimPath, "fake-dotnet.cmd");
-        File.WriteAllText(hostPath, $"""
-            @echo off
-            echo invoked>"{invocationPath}"
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File %*
-            """.Replace("\n", "\r\n", StringComparison.Ordinal));
+        return new StartJournalSandbox(repositoryRoot, InfrastructureTestSupport.ResolveDotnetHostPath(),
+            CopyLauncherEchoProbe(repositoryRoot), invocationPath);
+    }
 
-        var echoScriptPath = Path.Combine(repositoryRoot, "echo-args.ps1");
-        File.WriteAllText(echoScriptPath, """
-            param(
-                [Parameter(ValueFromRemainingArguments = $true)]
-                [string[]]$Arguments
-            )
+    private static string CopyLauncherEchoProbe(string sandboxPath)
+    {
+        const string probeName = "Mcg.AgentOrchestrator.IsolatedDotnetProbe";
+        string[] files = [$"{probeName}.dll", $"{probeName}.deps.json", $"{probeName}.runtimeconfig.json"];
+        var directory = FixtureProbeLocator.FindDirectory(typeof(LauncherScriptTests), probeName, files)
+            ?? throw new InvalidOperationException("Launcher echo probe artifacts were not found.");
+        foreach (var file in files)
+        {
+            File.Copy(Path.Combine(directory, file), Path.Combine(sandboxPath, file));
+        }
 
-            $Arguments | ConvertTo-Json -Compress
-            """);
-
-        return new StartJournalSandbox(repositoryRoot, hostPath, echoScriptPath, invocationPath);
+        return Path.Combine(sandboxPath, files[0]);
     }
 
     private static ResumeSandbox CreateResumeSandbox(string processHelperBody)
@@ -3164,11 +3153,9 @@ public sealed class LauncherScriptTests
 
     private sealed class DoubleDashLauncherSandbox(
         string sandboxPath,
-        string hostPath,
         string echoScriptPath) : IDisposable
     {
         public string RepositoryRoot { get; } = sandboxPath;
-        public string HostPath { get; } = hostPath;
         public string EchoScriptPath { get; } = echoScriptPath;
 
         public void Dispose()
