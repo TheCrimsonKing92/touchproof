@@ -12,6 +12,8 @@ public sealed class InProcessGitFunnelCensusShapeParityTests
     [Theory]
     [InlineData("worktree-list-porcelain", "list")]
     [InlineData("worktree-list-porcelain", "list-z")]
+    [InlineData("worktree-list-porcelain", "list-multiple")]
+    [InlineData("worktree-list-porcelain", "list-z-multiple")]
     [InlineData("worktree-add", "existing")]
     [InlineData("worktree-add", "new")]
     [InlineData("worktree-add", "detach")]
@@ -45,6 +47,8 @@ public sealed class InProcessGitFunnelCensusShapeParityTests
     {
         var main = Path.Combine(root, "main");
         var linked = Path.Combine(root, "linked");
+        var listedLast = Path.Combine(root, "Z-parent", "a-linked");
+        var listedFirst = Path.Combine(root, "_parent", "z-linked");
         Seed(main);
         RunReal(main, "branch", "spare");
         var checkout = main;
@@ -52,6 +56,14 @@ public sealed class InProcessGitFunnelCensusShapeParityTests
         {
             RunReal(main, "worktree", "add", "--detach", linked, "HEAD");
             if (variant != "list") checkout = linked;
+        }
+        if (variant is "list-multiple" or "list-z-multiple")
+        {
+            RunReal(main, "worktree", "add", "--detach", listedLast, "HEAD");
+            RunReal(main, "worktree", "add", "--detach", listedFirst, "HEAD");
+            var registrations = Path.Combine(main, ".git", "worktrees");
+            Assert.Equal(new[] { "a-linked", "z-linked" },
+                Directory.EnumerateDirectories(registrations).Select(Path.GetFileName));
         }
         if (variant is "add" or "status" or "status-branch")
             File.WriteAllText(Path.Combine(checkout, "seed.txt"), "modified\n");
@@ -62,8 +74,8 @@ public sealed class InProcessGitFunnelCensusShapeParityTests
         }
         string[] arguments = variant switch
         {
-            "list" => ["worktree", "list", "--porcelain"],
-            "list-z" => ["worktree", "list", "--porcelain", "-z"],
+            "list" or "list-multiple" => ["worktree", "list", "--porcelain"],
+            "list-z" or "list-z-multiple" => ["worktree", "list", "--porcelain", "-z"],
             "existing" => ["worktree", "add", linked, "spare"],
             "new" => ["worktree", "add", "-b", "topic", linked, "main"],
             "detach" => ["worktree", "add", "--detach", linked, "HEAD"],
@@ -90,7 +102,7 @@ public sealed class InProcessGitFunnelCensusShapeParityTests
             RunReal(main, "cat-file", "--batch-all-objects", "--batch-check"),
             RunReal(main, "fsck", "--strict")
         };
-        foreach (var directory in new[] { main, linked }.Where(Directory.Exists))
+        foreach (var directory in new[] { main, linked, listedFirst, listedLast }.Where(Directory.Exists))
         {
             var writer = new FixtureRepositoryWriter(directory);
             state.Add(File.ReadAllText(Path.Combine(writer.GitDirectory, "HEAD")));

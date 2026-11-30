@@ -300,7 +300,11 @@ internal static class InProcessGitFunnel
         if (list)
         {
             var separator = args.Count == 4 ? '\0' : '\n';
-            output = string.Concat(worktrees.Select(entry =>
+            // Entries have ASCII paths. Git sorts linked worktrees by slash-form path with ASCII case folding.
+            var orderedWorktrees = worktrees.Skip(1)
+                .OrderBy(entry => entry.Root.Replace('\\', '/').ToLowerInvariant(), StringComparer.Ordinal)
+                .Prepend(worktrees[0]);
+            output = string.Concat(orderedWorktrees.Select(entry =>
                 $"worktree {entry.Root.Replace('\\', '/')}{separator}HEAD {entry.Id}{separator}" +
                 (entry.Reference is null ? "detached" : "branch " + entry.Reference) + separator + separator));
             action = () => { }; shape = "worktree-list-porcelain";
