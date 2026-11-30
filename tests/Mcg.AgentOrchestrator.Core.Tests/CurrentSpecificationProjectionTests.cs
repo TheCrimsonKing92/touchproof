@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Core;
 
@@ -50,6 +51,143 @@ public sealed class CurrentSpecificationProjectionTests
             [new("question", "unique answer", "reason")], []);
         Assert.Equal(CurrentSpecificationProjection.SourceBytes(spec), CurrentSpecificationProjection.Project(spec));
         Assert.Equal("compact brief", CurrentSpecificationProjection.ProjectObjective("compact brief", spec));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void WaiverMakesDeliveryProjectionAvailableWithIndexedProvenance(bool hasSupersededAnswer)
+    {
+        var clock = new FakeClock();
+        var kernel = new AgentOrchestratorKernel(clock);
+        var goal = kernel.CreateGoal("Implement the current specification",
+            [new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
+            "Contract", ["Keep this criterion", "Waive this criterion"], VerificationClass.TestVerifiable, [], [])
+        {
+            ClarificationAnswerHistory = hasSupersededAnswer
+                ? [new("old", "Earlier answer", clock.UtcNow, SupersededByAnswerId: "current", BriefVersion: 1),
+                   new("current", "Current answer", clock.UtcNow, BriefVersion: 1)]
+                : [new("current", "Current answer", clock.UtcNow, BriefVersion: 1)]
+        });
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+
+        Assert.Null(CriterionWaiverProjection.ProjectForDelivery(goal));
+
+        kernel.WaiveAcceptanceCriterion(goal.Id, "2", "Requirement moved.", actor: "maintainer");
+
+        Assert.Equal("goal/criterion-waivers.json", CriterionWaiverProjection.ArtifactIdentity);
+        var delivery = CriterionWaiverProjection.ProjectForDelivery(goal);
+        Assert.NotNull(delivery);
+        Assert.NotNull(delivery.Value.RequiredHistory);
+        using var projection = JsonDocument.Parse(delivery.Value.Projection);
+        var waiver = Assert.Single(projection.RootElement.GetProperty("waivers").EnumerateArray());
+        Assert.Equal(1, waiver.GetProperty("criterionIndex").GetInt32());
+        Assert.Equal("Requirement moved.", waiver.GetProperty("reason").GetString());
+        Assert.Equal("maintainer", waiver.GetProperty("actor").GetString());
+        Assert.Equal(clock.UtcNow, waiver.GetProperty("recordedAt").GetDateTimeOffset());
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void OlderBriefAnswerIsStaleAndResolvesInDeliveredHistory(bool superseded)
+    {
+        var clock = new FakeClock();
+        var kernel = new AgentOrchestratorKernel(clock);
+        var goal = kernel.CreateGoal("Original brief",
+            [new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
+        var earlier = clock.UtcNow;
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
+            "Original contract", ["Criterion"], VerificationClass.TestVerifiable, [], []));
+        clock.Advance();
+        goal.ReviseBrief("Revised brief", "Clarified scope", clock.UtcNow);
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(
+            "Contract", ["Criterion"], VerificationClass.TestVerifiable, [], [])
+        {
+            ClarificationAnswerHistory =
+            [
+                new("old", "Earlier answer", earlier, SupersededByAnswerId: superseded ? "current" : null, BriefVersion: 1),
+                new("current", "Current answer", clock.UtcNow, BriefVersion: 2),
+                new("unversioned", "Legacy answer", earlier)
+            ]
+        });
+
+        var delivery = CriterionWaiverProjection.ProjectForDelivery(goal);
+        Assert.NotNull(delivery);
+        Assert.Equal(delivery.Value.Projection, CriterionWaiverProjection.ProjectForDelivery(goal)?.Projection);
+        using var projection = JsonDocument.Parse(delivery.Value.Projection);
+        Assert.Empty(projection.RootElement.GetProperty("waivers").EnumerateArray());
+
+        var answerHistory = projection.RootElement.GetProperty("answerHistory").GetString();
+        Assert.Equal("goal/specification-history.json#/RefinedSpecVersions/1/Spec/ClarificationAnswerHistory", answerHistory);
+        var refinedSpecBytes = CurrentSpecificationProjection.SourceBytes(goal.RefinedSpec!);
+        using var source = JsonDocument.Parse(refinedSpecBytes);
+        var sourceAnswers = source.RootElement.GetProperty("ClarificationAnswerHistory");
+        if (superseded)
+            Assert.Equal("current", sourceAnswers[0].GetProperty("Id").GetString());
+
+        var targetBytes = Assert.IsType<byte[]>(delivery.Value.RequiredHistory);
+        using var target = JsonDocument.Parse(targetBytes);
+        var deliveredAnswers = answerHistory!.Split('#')[1].Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Aggregate(target.RootElement, (element, segment) => element.ValueKind == JsonValueKind.Array
+                ? element[int.Parse(segment, System.Globalization.CultureInfo.InvariantCulture)]
+                : element.GetProperty(segment));
+
+        Assert.Collection(projection.RootElement.GetProperty("clarificationAnswers").EnumerateArray(),
+            older =>
+            {
+                var answer = deliveredAnswers[older.GetProperty("answerIndex").GetInt32()];
+                Assert.Equal("old", answer.GetProperty("Id").GetString());
+                Assert.Equal("Earlier answer", answer.GetProperty("Text").GetString());
+                Assert.Equal(1, answer.GetProperty("BriefVersion").GetInt32());
+                Assert.Equal(1, older.GetProperty("answeredBriefVersion").GetInt32());
+                Assert.Equal(2, older.GetProperty("currentBriefVersion").GetInt32());
+                Assert.True(older.GetProperty("stale").GetBoolean());
+            },
+            current =>
+            {
+                Assert.Equal("current", deliveredAnswers[current.GetProperty("answerIndex").GetInt32()].GetProperty("Id").GetString());
+                Assert.Equal(2, current.GetProperty("answeredBriefVersion").GetInt32());
+                Assert.Equal(2, current.GetProperty("currentBriefVersion").GetInt32());
+                Assert.False(current.GetProperty("stale").GetBoolean());
+            },
+            unversioned =>
+            {
+                Assert.Equal("unversioned", deliveredAnswers[unversioned.GetProperty("answerIndex").GetInt32()].GetProperty("Id").GetString());
+                Assert.Equal(JsonValueKind.Null, unversioned.GetProperty("answeredBriefVersion").ValueKind);
+                Assert.False(unversioned.GetProperty("stale").GetBoolean());
+            });
+    }
+
+    [Xunit.Fact]
+    public void LatestWaiverWinsAndRefinedSpecBytesStayIdentical()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Preserve the refined specification",
+            [new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
+            "Contract", ["  Waive this criterion  "], VerificationClass.TestVerifiable, [], []));
+        var sourceBytes = CurrentSpecificationProjection.SourceBytes(goal.RefinedSpec!);
+        var earlier = DateTimeOffset.UnixEpoch;
+        var latest = earlier.AddSeconds(1);
+
+        Assert.True(goal.AddEffectiveAcceptanceCriteriaCorrection(
+            EffectiveAcceptanceCriteriaCorrection.Waiver("waive this criterion", "Latest reason", "maintainer", latest)));
+        Assert.True(goal.AddEffectiveAcceptanceCriteriaCorrection(
+            EffectiveAcceptanceCriteriaCorrection.Waiver("Waive this criterion", "Earlier reason", "operator", earlier)));
+
+        Assert.Equal(sourceBytes, CurrentSpecificationProjection.SourceBytes(goal.RefinedSpec!));
+        var delivery = CriterionWaiverProjection.ProjectForDelivery(goal);
+        Assert.NotNull(delivery);
+        Assert.Null(delivery.Value.RequiredHistory);
+        using var projection = JsonDocument.Parse(delivery.Value.Projection);
+        Assert.False(projection.RootElement.TryGetProperty("answerHistory", out _));
+        var waiver = Assert.Single(projection.RootElement.GetProperty("waivers").EnumerateArray());
+        Assert.Equal(0, waiver.GetProperty("criterionIndex").GetInt32());
+        Assert.Equal("Latest reason", waiver.GetProperty("reason").GetString());
+        Assert.Equal("maintainer", waiver.GetProperty("actor").GetString());
+        Assert.Equal(latest, waiver.GetProperty("recordedAt").GetDateTimeOffset());
     }
 
     [Xunit.Fact]
