@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Mcg.AgentOrchestrator.Core.Tests;
 
-// Parallel-safe: the source scan reads only the verified repository file.
+// Parallel-safe: the source scans only read files in the verified repository.
 public sealed class GoalReopenStatusDerivationTests
 {
     private const string LiteralActiveAssignment = @"\bSetStatus\s*\(\s*GoalStatus\s*\.\s*Active\s*\)";
@@ -18,7 +18,8 @@ public sealed class GoalReopenStatusDerivationTests
             (GoalStatus.Verified, nameof(GoalReopenReason.UnparkResumedAcceptanceEscalation)),
             (GoalStatus.Completed, nameof(GoalReopenReason.ReopenTerminalWithNonTerminalTasks)),
             (GoalStatus.Failed, nameof(GoalReopenReason.ReopenTerminalWithNonTerminalTasks)),
-            (GoalStatus.AcceptanceFailed, nameof(GoalReopenReason.ReopenAcceptanceFailedWithRetry))
+            (GoalStatus.AcceptanceFailed, nameof(GoalReopenReason.ReopenAcceptanceFailedWithRetry)),
+            (GoalStatus.Verified, nameof(GoalReopenReason.ReopenVerifiedAfterTaskGraphRepair))
         };
 
     [Theory]
@@ -48,6 +49,15 @@ public sealed class GoalReopenStatusDerivationTests
     {
         var path = Path.Combine(VerifiedRepositoryRoot.Find(), "src", "Mcg.AgentOrchestrator.Core",
             "Application", "AgentOrchestratorKernel.GoalLifecycle.cs");
+
+        Assert.DoesNotMatch(LiteralActiveAssignment, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void TaskGraphRepairHasNoLiteralActiveAssignments()
+    {
+        var path = Path.Combine(VerifiedRepositoryRoot.Find(), "src", "Mcg.AgentOrchestrator.Core",
+            "Application", "TaskGraphRepair.cs");
 
         Assert.DoesNotMatch(LiteralActiveAssignment, File.ReadAllText(path));
     }
