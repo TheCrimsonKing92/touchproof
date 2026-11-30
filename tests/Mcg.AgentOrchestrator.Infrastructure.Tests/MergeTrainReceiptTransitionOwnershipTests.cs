@@ -6,8 +6,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 public sealed class MergeTrainReceiptTransitionOwnershipTests
 {
     private const string Owner = "src/Mcg.AgentOrchestrator.Execution/Persistence/MergeTrainReceiptTransitions.cs";
+    private const string SqlTrivia = """(?:\s|(?>/\*[\s\S]*?\*/)|--[^\n]*\n)""";
     private static readonly Regex SqlWrite = new(
-        """\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|MERGE\s+INTO)\s+(?:(?:\w+|"[^"]+"|\[[^\]]+\]|\x60[^\x60]+\x60)\s*\.\s*)?["\[\x60]?merge_train_(?:receipts|landings|receipt_members|pair_suppressions|implicated_candidates|guard_renewals)\b""",
+        $$"""\b(?:INSERT(?:{{SqlTrivia}}+OR{{SqlTrivia}}+\w+)?{{SqlTrivia}}+INTO|REPLACE{{SqlTrivia}}+INTO|UPDATE(?:{{SqlTrivia}}+OR{{SqlTrivia}}+\w+)?|DELETE{{SqlTrivia}}+FROM|MERGE{{SqlTrivia}}+INTO){{SqlTrivia}}+(?:(?:\w+|"[^"]+"|\[[^\]]+\]|\x60[^\x60]+\x60){{SqlTrivia}}*\.{{SqlTrivia}}*)?["\[\x60]?merge_train_(?:receipts|landings|receipt_members|pair_suppressions|implicated_candidates|guard_renewals)\b""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly string[] HoldCollections =
         ["_heldTicks", "_receiptHoldStates", "_reportedStaleMergeTrainReceiptIds", "reportedStaleReceiptIds"];
@@ -41,6 +42,34 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
         Assert.Equal(dependency, Assert.Single(ApplyDependencies(model, apply)));
     }
 
+    [Theory]
+    [InlineData("internal record Decision { internal bool Exists { get; } = System.IO.File.Exists(\"receipt.db\"); }",
+        "return new();", "new()")]
+    [InlineData("internal record Decision { internal Decision() { _ = System.IO.File.Exists(\"receipt.db\"); } }",
+        "return new();", "new()")]
+    [InlineData("""
+        internal record BaseDecision { internal bool Exists { get; } = System.IO.File.Exists("receipt.db"); }
+        internal record Decision : BaseDecision;
+        """, "return new();", "new()")]
+    [InlineData("""
+        internal record Decision()
+        {
+            protected Decision(Decision original) { _ = System.IO.File.Exists("receipt.db"); }
+        }
+        """, "return current with { };", "current with { }")]
+    public void PurityScanRejectsRecordConstructionWithUserCode(string records, string body, string dependency)
+    {
+        var (model, apply) = BindApply($$"""
+            internal class MergeTrainReceiptTransitions
+            {
+                {{records}}
+                internal static Decision Apply(Decision current, DateTimeOffset now) { {{body}} }
+            }
+            """);
+        Assert.Empty(model.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        Assert.Equal(dependency, Assert.Single(ApplyDependencies(model, apply)));
+    }
+
     private static (SemanticModel Model, MethodDeclarationSyntax Apply) BindApply(string source)
     {
         // Bind the file with the Execution project's implicit usings needed by Apply.
@@ -66,8 +95,12 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
             switch (node)
             {
                 case BaseObjectCreationExpressionSyntax creation when
-                    !IsTransitionRecord(model.GetTypeInfo(creation).Type, method.ContainingType):
+                    !HasPureRecordConstruction(model.GetTypeInfo(creation).Type, method.ContainingType):
                     yield return creation.ToString();
+                    break;
+                case WithExpressionSyntax copy when
+                    !HasPureRecordConstruction(model.GetTypeInfo(copy.Expression).Type, method.ContainingType):
+                    yield return copy.ToString();
                     break;
                 case InvocationExpressionSyntax call when
                     !IsPureCall(model.GetSymbolInfo(call).Symbol as IMethodSymbol, method):
@@ -85,6 +118,26 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
 
     private static bool IsTransitionRecord(ITypeSymbol? type, INamedTypeSymbol owner) =>
         type is { IsRecord: true } && SymbolEqualityComparer.Default.Equals(type.ContainingType, owner);
+
+    private static bool HasPureRecordConstruction(ITypeSymbol? type, INamedTypeSymbol owner)
+    {
+        if (type is not INamedTypeSymbol record || !IsTransitionRecord(record, owner))
+            return false;
+
+        // Construction and copying can run declarations outside Apply even for target-typed new().
+        return record.DeclaringSyntaxReferences.All(reference =>
+                   reference.GetSyntax() is RecordDeclarationSyntax declaration &&
+                   declaration.BaseList?.Types.Any(baseType => baseType is PrimaryConstructorBaseTypeSyntax) != true &&
+                   !declaration.Members.Any(member => member switch
+                   {
+                       ConstructorDeclarationSyntax => true,
+                       PropertyDeclarationSyntax property => property.Initializer is not null,
+                       BaseFieldDeclarationSyntax field => field.Declaration.Variables.Any(variable => variable.Initializer is not null),
+                       _ => false
+                   })) &&
+               (record.BaseType is { SpecialType: SpecialType.System_Object } ||
+                HasPureRecordConstruction(record.BaseType, owner));
+    }
 
     private static bool IsStateProperty(IPropertySymbol property, INamedTypeSymbol owner) =>
         (IsTransitionRecord(property.ContainingType, owner) &&
@@ -125,6 +178,9 @@ public sealed class MergeTrainReceiptTransitionOwnershipTests
     [Theory]
     [InlineData("INSERT OR IGNORE INTO merge_train_receipts VALUES(...)")]
     [InlineData("WITH stage AS (SELECT 1) UPDATE main.[merge_train_landings] SET state='finalized'")]
+    [InlineData("UPDATE /* record the disposition */ main.[merge_train_landings] SET state='finalized'")]
+    [InlineData("UPDATE-- record the disposition\nmain/* schema */./* table */[merge_train_landings] SET state='finalized'")]
+    [InlineData("INSERT/* conflict policy */OR IGNORE INTO/* table */merge_train_receipts VALUES(...)")]
     [InlineData("UPDATE `main`.`merge_train_landings` SET state='finalized'")]
     [InlineData("REPLACE INTO \"merge_train_receipt_members\" VALUES(...)")]
     [InlineData("DELETE FROM [merge_train_receipts] WHERE train_id=$train")]
