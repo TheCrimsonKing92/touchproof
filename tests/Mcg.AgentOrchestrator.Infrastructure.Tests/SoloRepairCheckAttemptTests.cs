@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -12,6 +13,55 @@ public sealed class SoloRepairCheckAttemptTests
 {
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
     private static readonly SpawnProcessIdentity Owner = new(1, DateTimeOffset.UnixEpoch, "test-child");
+
+    [Fact]
+    public void SoloRepairCheckLimit_DefaultsWhenOmittedAndRoundTripsExplicitOverride()
+    {
+        var json = JsonNode.Parse(ConductorAutonomyPolicy.Conservative.ToJson())!.AsObject();
+        json.Remove("maxConcurrentSoloRepairChecks");
+        var defaults = ConductorAutonomyPolicy.ParseJson(json.ToJsonString());
+        Assert.Equal(Math.Min(DotnetBuildEnvironmentManager.BuildThrottleLimit,
+            Math.Max(1, Environment.ProcessorCount / 4)), defaults.MaxConcurrentSoloRepairChecks);
+
+        json["maxConcurrentSoloRepairChecks"] = 7;
+        var policy = ConductorAutonomyPolicy.ParseJson(json.ToJsonString());
+        Assert.Equal(7, policy.MaxConcurrentSoloRepairChecks);
+        Assert.Equal(7, ConductorAutonomyPolicy.ParseJson(policy.ToJson()).MaxConcurrentSoloRepairChecks);
+
+        var resolution = new ConductorPolicyResolution(policy, "conductor-policy.json", []);
+        var reload = resolution.FormatReload(2, defaults);
+        Assert.Contains($"oldMaxConcurrentSoloRepairChecks={defaults.MaxConcurrentSoloRepairChecks} ", reload, StringComparison.Ordinal);
+        Assert.Contains("newMaxConcurrentSoloRepairChecks=7 ", reload, StringComparison.Ordinal);
+        Assert.Contains("maxConcurrentSoloRepairChecks=7 ", ConductorPolicyResolution.FormatStartupPolicyValues(policy), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0", "must be greater than zero (got 0)")]
+    [InlineData("-1", "must be greater than zero (got -1)")]
+    [InlineData("null", "is required and must be an integer")]
+    [InlineData("\"7\"", "is required and must be an integer")]
+    [InlineData("1.5", "is required and must be an integer")]
+    public void SoloRepairCheckLimit_RejectsInvalidPolicyValues(string value, string reason)
+    {
+        var json = JsonNode.Parse(ConductorAutonomyPolicy.Conservative.ToJson())!.AsObject();
+        json["maxConcurrentSoloRepairChecks"] = JsonNode.Parse(value);
+
+        var error = Assert.Throws<FormatException>(() => ConductorAutonomyPolicy.ParseJson(json.ToJsonString()));
+        Assert.Contains($"maxConcurrentSoloRepairChecks {reason}", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(4, 1)]
+    [InlineData(7, 1)]
+    [InlineData(8, 2)]
+    [InlineData(12, 2)]
+    [InlineData(64, 2)]
+    public void SoloRepairCheckLimit_DefaultUsesCoreCountAndBuildSlotCeiling(int logicalCores, int expected)
+    {
+        Assert.Equal(DotnetBuildEnvironmentManager.BuildThrottleLimit, ConductorAutonomyPolicy.SoloRepairCheckBuildSlotCapacity);
+        Assert.Equal(expected, ConductorAutonomyPolicy.DefaultMaxConcurrentSoloRepairChecks(logicalCores));
+    }
 
     [Theory]
     [InlineData(false, false, "inherited")]
@@ -295,6 +345,111 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Fact]
+    public void Admission_DefersExcessRequestsAndRefillsSlots()
+    {
+        const int bound = 3;
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var storePath = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
+        var store = new SoloBaselineRepairStore(storePath);
+        var requests = Enumerable.Range(0, 24).Select(index => CheckRequest(fixture, $"check-{index}")).ToArray();
+        var launched = new List<(string Path, Guid Id)>();
+        var completed = 0;
+        var peakLive = 0;
+        var coordinator = AttemptCoordinator(workspace, (path, id) =>
+        {
+            launched.Add((path, id));
+            peakLive = Math.Max(peakLive, launched.Count - completed);
+            return Owner with { ProcessId = launched.Count };
+        });
+
+        for (var index = 0; index < requests.Length; index++)
+        {
+            coordinator.StartOrObserve(store, requests[index], bound);
+            Assert.Equal(Math.Min(index + 1, bound), coordinator.CountLiveAttempts());
+        }
+        Assert.Equal(bound, launched.Count);
+        foreach (var request in requests.Skip(bound))
+        {
+            var attemptDirectory = Path.Combine(workspace.OrchestratorDirectory, "solo-repair-check-attempts",
+                SoloBaselineRepairStore.Key(workspace.SqliteStatePath, request.Key));
+            Assert.False(Directory.Exists(attemptDirectory), $"Unexpected attempt directory for {request.Key}.");
+        }
+        Assert.Equal(0, SoloRepairReplayTests.Count(storePath, "solo_repair_check"));
+        Assert.Equal(0, SoloRepairReplayTests.Count(storePath, "solo_repair_check_execution"));
+
+        foreach (var request in requests.Skip(bound))
+        {
+            var (path, id) = launched[completed++];
+            Assert.Equal(0, SoloRepairCheckAttemptCoordinator.RunAttempt(path, id, _ => new("passed", "", [])));
+            Assert.Equal(bound - 1, coordinator.CountLiveAttempts());
+
+            coordinator.StartOrObserve(store, request, bound);
+            Assert.Equal(bound, coordinator.CountLiveAttempts());
+        }
+        Assert.Equal(requests.Length, launched.Count);
+        Assert.Equal(requests.Length, launched.Select(attempt => attempt.Path).Distinct().Count());
+        Assert.Equal(bound, peakLive);
+    }
+
+    [Fact]
+    public async Task Admission_SerializesLastSlotAcrossCoordinatorInstances()
+    {
+        const int bound = 2;
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var existing = AttemptCoordinator(workspace, (_, _) => Owner);
+        existing.StartOrObserve(store, CheckRequest(fixture, "existing"), bound);
+        Assert.Equal(1, existing.CountLiveAttempts());
+
+        var counting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstLaunches = 0;
+        var first = AttemptCoordinator(workspace, (_, _) =>
+        {
+            firstLaunches++;
+            return Owner with { ProcessId = 2 };
+        }, owner =>
+        {
+            // Pause in the count before the first caller writes metadata for its new attempt.
+            if (owner == Owner)
+            {
+                counting.TrySetResult();
+                WaitForEventAsync(releaseCount.Task, "the first caller to be released from the capacity count")
+                    .GetAwaiter().GetResult();
+            }
+            return SpawnTrackedProcessStatus.LiveMatch;
+        });
+        var competingLaunches = 0;
+        var competitor = AttemptCoordinator(workspace, (_, _) =>
+        {
+            competingLaunches++;
+            return Owner with { ProcessId = 3 };
+        });
+
+        var firstRequest = CheckRequest(fixture, "first");
+        var competingRequest = CheckRequest(fixture, "competing");
+        var firstAdmission = Task.Run(() => first.StartOrObserve(store, firstRequest, bound));
+        var competingAdmission = Task.CompletedTask;
+        try
+        {
+            await WaitForEventAsync(counting.Task, "the first caller to reach the capacity count");
+            competingAdmission = Task.Run(() => competitor.StartOrObserve(store, competingRequest, bound));
+            await WaitForEventAsync(competingAdmission, "the competing admission to return while the first caller is counting");
+            Assert.Equal(0, competingLaunches);
+        }
+        finally
+        {
+            releaseCount.TrySetResult();
+            await WaitForEventAsync(Task.WhenAll(firstAdmission, competingAdmission), "both admission calls to exit");
+        }
+
+        Assert.Equal(1, firstLaunches);
+        Assert.Equal(bound, existing.CountLiveAttempts());
+    }
+
+    [Fact]
     public void FailedExecution_SurfacesRecordedDetailForSameProofAfterRestart()
     {
         const string failure = "Timed out preparing the focused check worktree.";
@@ -315,15 +470,15 @@ public sealed class SoloRepairCheckAttemptTests
         }
 
         var coordinator = AttemptCoordinator(workspace, Launch);
-        coordinator.StartOrObserve(store, request);
+        coordinator.StartOrObserve(store, request, maxConcurrentChecks: 1);
         var first = Assert.Single(launched);
         Assert.Equal(1, SoloRepairCheckAttemptCoordinator.RunAttempt(first.Path, first.Id,
             _ => throw new TimeoutException(failure)));
 
-        var error = Assert.Throws<InvalidOperationException>(() => coordinator.StartOrObserve(store, request));
+        var error = Assert.Throws<InvalidOperationException>(() => coordinator.StartOrObserve(store, request, maxConcurrentChecks: 1));
         Assert.Contains(failure, error.Message, StringComparison.Ordinal);
         var restarted = AttemptCoordinator(workspace, Launch);
-        var recoveredError = Assert.Throws<InvalidOperationException>(() => restarted.StartOrObserve(store, request));
+        var recoveredError = Assert.Throws<InvalidOperationException>(() => restarted.StartOrObserve(store, request, maxConcurrentChecks: 1));
         Assert.Equal(error.Message, recoveredError.Message);
         Assert.Single(launched);
         Assert.Null(store.ReadCheck(key));
@@ -333,7 +488,7 @@ public sealed class SoloRepairCheckAttemptTests
             AllowCandidatePass = !allowCandidatePass,
             ProofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, candidate, main, true, !allowCandidatePass)
         };
-        restarted.StartOrObserve(store, changedProof);
+        restarted.StartOrObserve(store, changedProof, maxConcurrentChecks: 1);
         Assert.Equal(2, launched.Count);
     }
 
@@ -361,7 +516,7 @@ public sealed class SoloRepairCheckAttemptTests
             CREATE TRIGGER stop_check_ack BEFORE UPDATE OF result ON solo_repair_check
             BEGIN SELECT RAISE(ABORT, 'lost check write'); END
             """);
-        AttemptCoordinator(workspace, Launch).StartOrObserve(store, request);
+        AttemptCoordinator(workspace, Launch).StartOrObserve(store, request, maxConcurrentChecks: 1);
         var first = Assert.Single(launched);
         Assert.Equal(1, SoloRepairCheckAttemptCoordinator.RunAttempt(first.Path, first.Id, attempt =>
             SoloRepairCheckRunner.Run(workspace, store, verifier, (_, _) => Lease(workspace), attempt.Request)));
@@ -373,7 +528,7 @@ public sealed class SoloRepairCheckAttemptTests
         SoloRepairReplayTests.ExecuteSql(storePath, "DROP TRIGGER stop_check_ack");
 
         var restarted = AttemptCoordinator(workspace, Launch);
-        restarted.StartOrObserve(store, request);
+        restarted.StartOrObserve(store, request, maxConcurrentChecks: 1);
         Assert.Equal(2, launched.Count);
         var recovery = launched[1];
         Assert.NotEqual(first.Id, recovery.Id);
@@ -406,9 +561,9 @@ public sealed class SoloRepairCheckAttemptTests
             return Owner;
         }
 
-        AttemptCoordinator(workspace, Launch).StartOrObserve(store, request);
+        AttemptCoordinator(workspace, Launch).StartOrObserve(store, request, maxConcurrentChecks: 1);
         var first = Assert.Single(launched);
-        AttemptCoordinator(workspace, Launch).StartOrObserve(store, request);
+        AttemptCoordinator(workspace, Launch).StartOrObserve(store, request, maxConcurrentChecks: 1);
         Assert.Single(launched);
 
         var staged = RecordPassedValidation(store, finding, main);
@@ -432,7 +587,7 @@ public sealed class SoloRepairCheckAttemptTests
         try
         {
             await WaitForEventAsync(held.Task, "the prior execution to acquire the check mutex");
-            recovered.StartOrObserve(store, request);
+            recovered.StartOrObserve(store, request, maxConcurrentChecks: 1);
             Assert.Single(launched);
             Assert.Null(store.ReadCheck(key));
         }
@@ -442,7 +597,7 @@ public sealed class SoloRepairCheckAttemptTests
             await WaitForEventAsync(legacy, "the prior execution to release the check mutex and exit");
         }
 
-        recovered.StartOrObserve(store, request);
+        recovered.StartOrObserve(store, request, maxConcurrentChecks: 1);
         Assert.Equal(2, launched.Count);
         var second = launched[1];
         Assert.NotEqual(first.Id, second.Id);
@@ -538,6 +693,14 @@ public sealed class SoloRepairCheckAttemptTests
         Func<string, Guid, SpawnProcessIdentity?> launch, Func<SpawnProcessIdentity, SpawnTrackedProcessStatus>? classify = null) =>
         new(workspace, new DotnetBuildStorageRoot(Path.Combine(workspace.OrchestratorDirectory, "build")),
             launch, classify ?? (_ => SpawnTrackedProcessStatus.LiveMatch));
+
+    private static SoloRepairCheckRequest CheckRequest(SoloAttributedFailureRouteFixture fixture, string key)
+    {
+        var main = fixture.Context.MainSha;
+        var finding = SoloRepairReplayTests.Finding() with { Baseline = main };
+        return new(key, finding, main, main, false, false,
+            SoloBaselineRepairStore.FocusedProofIdentity(key, finding, main, main, false, false));
+    }
 
     private static SoloBaselineRepairStore Seed(OrchestratorWorkspace workspace, Goal goal, SoloRepairFinding finding, string? repairId)
     {

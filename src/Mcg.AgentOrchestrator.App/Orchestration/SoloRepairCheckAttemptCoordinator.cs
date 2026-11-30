@@ -19,7 +19,7 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
     private const string MetadataFile = "attempt.json";
     private readonly string _root = Path.Combine(workspace.OrchestratorDirectory, "solo-repair-check-attempts");
 
-    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request)
+    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request, int maxConcurrentChecks)
     {
         var directory = Path.Combine(_root, SoloBaselineRepairStore.Key(workspace.SqliteStatePath, request.Key));
         using var writer = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
@@ -37,6 +37,11 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         using var execution = SoloRepairCheckRunner.OpenOwnership(workspace.SqliteStatePath, request.Key);
         if (!SoloRepairCheckRunner.TryTakeOwnership(execution)) return;
         execution.ReleaseMutex();
+
+        // Serialize admission for this attempt root until the new owner is published.
+        using var admission = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(
+            Path.Combine(_root, ".admission"), TimeSpan.Zero);
+        if (admission is null || CountLiveAttempts() >= maxConcurrentChecks) return;
 
         Directory.CreateDirectory(directory);
         var attempt = new SoloRepairCheckAttempt(Guid.NewGuid(), request, workspace.OrchestratorDirectory,

@@ -414,7 +414,8 @@ public sealed class SoloRepairFindingRetirementTests
         public ConductorAdvanceResult? Advance(Func<GateReadyCandidateRevisionPair?>? readPair = null)
         {
             _readPair = readPair;
-            return _coordinator.TryAdvance(Goal, Goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+            return _coordinator.TryAdvance(Goal, Goal.Id.Value[..8],
+                ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 2 });
         }
 
         private void Append(GoalOperationJournalEntry entry) =>
