@@ -13,7 +13,6 @@ internal static class InProcessGitFunnel
     private static readonly string? RecordingPath = Environment.GetEnvironmentVariable(RecorderVariable);
     private static readonly object RecordingLock = new();
     private static readonly AsyncLocal<Scope?> CurrentScope = new();
-    private static readonly AsyncLocal<int> LaunchMeasurementDepth = new();
     internal static bool RealGitOnly => Disabled || CurrentScope.Value?.RealOnly == true;
     internal static readonly string[] ServedShapes = ["init", "config-set", "add-all", "add-paths", "commit-message", "commit-pathspec",
         "checkout-new", "switch-new", "branch-create", "update-ref", "rev-parse", "add-detached-path",
@@ -35,21 +34,7 @@ internal static class InProcessGitFunnel
         (environment is null || environment.Count > 0 && environment.Keys.All(EnvironmentKeys.Contains));
 
     internal static Scope Observe(bool realOnly = false) => new(realOnly);
-    internal static IDisposable PreserveCensusLaunches() => new LaunchMeasurement();
-
-    private sealed class LaunchMeasurement : IDisposable
-    {
-        private bool disposed;
-
-        internal LaunchMeasurement() => LaunchMeasurementDepth.Value++;
-
-        public void Dispose()
-        {
-            if (disposed) return;
-            disposed = true;
-            LaunchMeasurementDepth.Value--;
-        }
-    }
+    internal static IDisposable PreserveCensusLaunches() => new Scope(realOnly: false, preserveCensusLaunches: true);
 
     internal sealed class Scope : IDisposable
     {
@@ -58,17 +43,22 @@ internal static class InProcessGitFunnel
         private readonly List<string> served = [];
         private readonly List<string> launched = [];
         internal bool RealOnly { get; }
+        internal bool PreservesCensusLaunches { get; }
         internal string[] Served { get { lock (sync) return served.ToArray(); } }
         internal string[] Launched { get { lock (sync) return launched.ToArray(); } }
-        internal Scope(bool realOnly)
+        internal Scope(bool realOnly, bool preserveCensusLaunches = false)
         {
             previous = CurrentScope.Value;
             RealOnly = realOnly || previous?.RealOnly == true;
+            PreservesCensusLaunches = preserveCensusLaunches || previous?.PreservesCensusLaunches == true;
             CurrentScope.Value = this;
         }
         internal void Record(string shape) { lock (sync) served.Add(shape); previous?.Record(shape); }
         internal void RecordLaunch(string command) { lock (sync) launched.Add(command); previous?.RecordLaunch(command); }
-        public void Dispose() => CurrentScope.Value = previous;
+        public void Dispose()
+        {
+            if (ReferenceEquals(CurrentScope.Value, this)) CurrentScope.Value = previous;
+        }
     }
 
     internal static void RecordLaunch(IReadOnlyList<string> arguments) => Record("launched", arguments);
@@ -169,7 +159,7 @@ internal static class InProcessGitFunnel
             return true;
         }
 
-        var censusShapeEligible = OperatingSystem.IsWindows() && LaunchMeasurementDepth.Value == 0;
+        var censusShapeEligible = OperatingSystem.IsWindows() && CurrentScope.Value?.PreservesCensusLaunches != true;
         var detached = writer.IsLinkedWorktree && writer.HeadReference() is null;
         var censusCommand = args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
         if (censusCommand && !censusShapeEligible) return false;
@@ -342,7 +332,7 @@ internal static class InProcessGitFunnel
             if (!ValidBranch(branch)) return false;
             FixtureRepositoryWriter.ValidateRef(reference);
             if (worktrees.Any(entry => string.Equals(entry.Reference, reference, StringComparison.OrdinalIgnoreCase)) ||
-                !SafeLocation(writer.CommonDirectory, reference) || !SafeLocation(writer.CommonDirectory, "logs/" + reference) ||
+                !SafeFileLocation(writer.CommonDirectory, reference) || !SafeFileLocation(writer.CommonDirectory, "logs/" + reference) ||
                 (createBranch ? RefExists(writer, reference) : writer.ReadRef(reference) != id)) return false;
         }
         if (!TryIdentity("COMMITTER", environment, config, out var identity)) return false;

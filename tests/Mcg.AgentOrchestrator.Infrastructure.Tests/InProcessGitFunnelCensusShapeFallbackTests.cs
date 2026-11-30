@@ -64,6 +64,34 @@ public sealed class InProcessGitFunnelCensusShapeFallbackTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorktreeAdd_RefNamespaceCollisionDeclinesWithoutWrites(bool reflogOnly)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithSeed((main, linked) =>
+        {
+            RunReal(main, "branch", "topic/sub");
+            if (reflogOnly) File.Delete(Path.Combine(main, ".git", "refs", "heads", "topic", "sub"));
+
+            string[] arguments = ["worktree", "add", "-b", "topic", linked, "HEAD"];
+            var root = Path.GetDirectoryName(main)!;
+            var before = Snapshot(root);
+            using var observation = InProcessGitFunnel.Observe();
+            Assert.False(InProcessGitFunnel.TryServe(main, arguments, IdentityDates,
+                () => throw new InvalidOperationException("Unexpected Git executable resolution."), out _));
+            Assert.Equal(before, Snapshot(root));
+
+            var result = InfrastructureTestSupport.RunGitProbe(main, arguments, IdentityDates);
+            Assert.False(result.Succeeded, result.ToString());
+            Assert.NotNull(result.ChildProcessId);
+            Assert.Contains("refs/heads/topic", result.StandardError);
+            Assert.Empty(observation.Served);
+            Assert.Equal(new[] { "worktree" }, observation.Launched);
+        });
+    }
+
     [Fact]
     public void LaunchMeasurement_PreservesRealGitOnlyInsideItsScope()
     {
@@ -74,6 +102,7 @@ public sealed class InProcessGitFunnelCensusShapeFallbackTests
             var launches = new GitLaunches();
             using (launches)
             {
+                using var nestedObservation = InProcessGitFunnel.Observe();
                 var result = InfrastructureTestSupport.RunGitProbe(main, ["status", "--porcelain"], IdentityDates);
                 Assert.True(result.Succeeded, result.ToString());
                 Assert.NotNull(result.ChildProcessId);
