@@ -28,8 +28,7 @@ internal sealed class SoloBaselineRepairCoordinator(
 {
     private readonly SoloBaselineRepairStore _store = new(
         Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-    private readonly object _recheckScopeLock = new();
-    private ((GoalId Goal, string Candidate, string Main) Key, Lazy<SoloRepairRecheckScope> Scope)? _recheckScope;
+    private readonly SoloRepairRecheckScopeMemo _recheckScopes = new();
 
     private ISoloBaselineRepairIntake RepairIntake => repairIntake
         ?? throw new InvalidOperationException("This conductor host cannot create a baseline repair goal.");
@@ -484,32 +483,10 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal int CountLiveCheckAttempts() => checkAttempts?.CountLiveAttempts() ?? 0;
 
-    private SoloRepairRecheckScope ReadRecheckScope(Goal goal, string candidate, string main)
-    {
-        var key = (goal.Id, candidate, main);
-        Lazy<SoloRepairRecheckScope> scope;
-        lock (_recheckScopeLock)
-        {
-            if (_recheckScope is { } cached && cached.Key == key)
-                scope = cached.Scope;
-            else
-            {
-                scope = new(() => readRecheckScope is null
-                    ? SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main)
-                    : readRecheckScope(goal, candidate, main));
-                _recheckScope = (key, scope);
-            }
-        }
-
-        var result = scope.Value;
-        if (!result.CanSuppress)
-        {
-            // A later observation of this pair can find a clean checkout or readable selection.
-            lock (_recheckScopeLock)
-                if (_recheckScope?.Scope == scope) _recheckScope = null;
-        }
-        return result;
-    }
+    private SoloRepairRecheckScope ReadRecheckScope(Goal goal, string candidate, string main) =>
+        _recheckScopes.Read(goal.Id, candidate, main, () => readRecheckScope is null
+            ? SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main)
+            : readRecheckScope(goal, candidate, main));
 
     private static SoloRepairFindingRecheckEligibility? RecheckEligibility(Goal goal, string? candidate, string? main,
         Func<Goal, string, string, SoloRepairRecheckScope> readScope) =>

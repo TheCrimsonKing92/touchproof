@@ -90,6 +90,49 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var workspace = Workspace(fixture);
+        var (candidate, main, checkout) = CreateMappedWorktree(fixture);
+
+        var other = SoloRepairReplayTests.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" };
+        var mapped = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, mapped.Selection.Outcome);
+        Assert.False(new SoloRepairFindingRecheckEligibility(mapped).IsAffected(other));
+
+        File.WriteAllText(Path.Combine(fixture.Repo, "unmapped.txt"), "No test mapping.");
+        fixture.Git("add", "unmapped.txt");
+        fixture.Git("commit", "-m", "Add a path without a mapping");
+        candidate = fixture.Git("rev-parse", "HEAD");
+        fixture.Git("-C", checkout, "checkout", "--detach", candidate);
+
+        var unmapped = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal(ReverseDependencyDegradationKind.ChangedFileUnmapped, unmapped.Selection.DegradationKind);
+        Assert.True(new SoloRepairFindingRecheckEligibility(unmapped).IsAffected(other));
+    }
+
+    [Fact]
+    public void LiveScopeChecksStatusOnceAndRejectsDirtyWorktree()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (candidate, main, checkout) = CreateMappedWorktree(fixture);
+
+        var (clean, cleanLaunches) = FixtureGitLaunchBudget.Measure("clean scope",
+            () => SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main));
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, clean.Selection.Outcome);
+        Assert.True(clean.CanSuppress);
+        Assert.Equal(1L, cleanLaunches.Count("status"));
+
+        File.AppendAllText(Path.Combine(checkout, TestPath), "\n// Uncommitted edit.\n");
+        var (dirty, dirtyLaunches) = FixtureGitLaunchBudget.Measure("dirty scope",
+            () => SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main));
+        Assert.True(dirty.DiffKnown);
+        Assert.False(dirty.CanSuppress);
+        Assert.Equal(ReverseDependencyTestSelection.Unavailable.Outcome, dirty.Selection.Outcome);
+        Assert.Empty(dirty.TestSources);
+        Assert.Equal(1L, dirtyLaunches.Count("status"));
+    }
+
+    private static (string Candidate, string Main, string Checkout) CreateMappedWorktree(SoloAttributedFailureRouteFixture fixture)
+    {
         fixture.Git("checkout", "main");
         const string manifest = "config/acceptance-manifest.json";
         var manifestPath = Path.Combine(fixture.Repo, manifest);
@@ -111,21 +154,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         var candidate = fixture.Git("rev-parse", "HEAD");
         var checkout = GoalWorktreeLayout.WorktreePath(fixture.Repo, fixture.Goal.Id);
         fixture.Git("worktree", "add", "--detach", checkout, candidate);
-
-        var other = SoloRepairReplayTests.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" };
-        var mapped = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
-        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, mapped.Selection.Outcome);
-        Assert.False(new SoloRepairFindingRecheckEligibility(mapped).IsAffected(other));
-
-        File.WriteAllText(Path.Combine(fixture.Repo, "unmapped.txt"), "No test mapping.");
-        fixture.Git("add", "unmapped.txt");
-        fixture.Git("commit", "-m", "Add a path without a mapping");
-        candidate = fixture.Git("rev-parse", "HEAD");
-        fixture.Git("-C", checkout, "checkout", "--detach", candidate);
-
-        var unmapped = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
-        Assert.Equal(ReverseDependencyDegradationKind.ChangedFileUnmapped, unmapped.Selection.DegradationKind);
-        Assert.True(new SoloRepairFindingRecheckEligibility(unmapped).IsAffected(other));
+        return (candidate, main, checkout);
     }
 
     private static bool IsAffected(IReadOnlyList<string> paths, ReverseDependencyTestSelection selection,
