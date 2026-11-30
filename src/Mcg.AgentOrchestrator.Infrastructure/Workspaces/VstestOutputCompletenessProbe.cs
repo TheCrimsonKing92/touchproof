@@ -2,6 +2,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class VstestOutputCompletenessProbe
 {
+    private const string TestHostFileName = "testhost.dll";
+
     internal static AcceptanceCheckResult? BeforeNoBuildRun(
         GoalAcceptanceVerifier.AcceptanceManifestCheck check, string[] testArguments,
         DotnetBuildEnvironment? buildEnvironment, AcceptanceCheckResult buildResult, bool captureLimited)
@@ -9,6 +11,38 @@ internal static class VstestOutputCompletenessProbe
         if (!buildResult.Passed)
             return AcceptanceDotnetBuildPhase.FailureResult(check, buildResult, captureLimited);
 
+        var project = ResolveProject(check, testArguments);
+        return project is null ? null
+            : ProbeProject(check, project, testArguments, buildEnvironment?.ArtifactsPath ?? buildResult.ArtifactsPath);
+    }
+
+    internal static (IEnumerable<string> ImagePaths, string? OutputRoot) ResolveManagedOutputs(
+        GoalAcceptanceVerifier.AcceptanceManifestCheck check, string[] arguments, string artifactsPath)
+    {
+        if (!AcceptanceCheckCommandBuilder.IsDotnetTestCommand(arguments) ||
+            !arguments.Contains("--no-build", StringComparer.OrdinalIgnoreCase))
+            return ([], null);
+
+        // For a solution or directory target, VSTest selects images from the shared bin tree.
+        // A skipped link there can hide an image without an individual path to verify.
+        if (ResolveProject(check, arguments) is not { } project)
+            return ([], Path.Combine(artifactsPath, "bin"));
+
+        return (EnumerateProjectManagedImages(artifactsPath, project, arguments), null);
+    }
+
+    private static IEnumerable<string> EnumerateProjectManagedImages(string artifactsPath, string project, string[] arguments)
+    {
+        var assemblyFileName = Path.GetFileNameWithoutExtension(project) + ".dll";
+        foreach (var directory in ResolveOutputDirectories(artifactsPath, project, arguments))
+        {
+            yield return Path.Combine(directory, assemblyFileName);
+            yield return Path.Combine(directory, TestHostFileName);
+        }
+    }
+
+    private static string? ResolveProject(GoalAcceptanceVerifier.AcceptanceManifestCheck check, string[] testArguments)
+    {
         var project = !string.IsNullOrWhiteSpace(check.Project) ? check.Project
             : testArguments.Length > 2 && !testArguments[2].StartsWith('-') ? testArguments[2] : null;
         // A solution/directory target does not identify an individual test assembly.
@@ -17,7 +51,7 @@ internal static class VstestOutputCompletenessProbe
             Path.GetExtension(project).Equals(".vbproj", StringComparison.OrdinalIgnoreCase)))
             return null;
 
-        return ProbeProject(check, project, testArguments, buildEnvironment?.ArtifactsPath ?? buildResult.ArtifactsPath);
+        return project;
     }
 
     internal static VstestOutputProbeOutcome Probe(string outputDirectory, string assemblyName)
@@ -91,7 +125,7 @@ internal static class VstestOutputCompletenessProbe
     }
 
     private static string[] RequiredFiles(string assemblyName) =>
-        [assemblyName + ".runtimeconfig.json", "testhost.dll"];
+        [assemblyName + ".runtimeconfig.json", TestHostFileName];
 }
 
 internal sealed record VstestOutputProbeOutcome(string OutputDirectory, IReadOnlyList<string> MissingFiles)

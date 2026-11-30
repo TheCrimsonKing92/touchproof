@@ -11,6 +11,7 @@ internal sealed partial class ConductorDriver
     internal MergeTrainFocusedRecheckRunner.Runner? MergeTrainRecheckRunner { get; set; }
     internal MergeTrainMemberRecheckRunner.Runner? MergeTrainMemberRunner { get; set; }
     internal MergeTrainFocusedRecheckDecision.DependencySelector MergeTrainRecheckDependencySelector { get; set; } = RepositoryRecheckTestSelection.Read;
+    internal Action? BeforeMergeTrainBranchRevalidationForTests { get; set; }
 
     internal MergeTrainPrefixBisection.Runner CreateMergeTrainBisectionRunner(GoalId goalId) =>
         MergeTrainPrefixRunner.Create(_cohortWorkspace!, _cohortAcceptanceVerifier!, _cohortCleanupHooks, goalId,
@@ -76,7 +77,8 @@ internal sealed partial class ConductorDriver
             if (_groupedGateAttempts is null &&
                 TryGetActiveCohortGateRun(selectedGoalIds, out var activeRun))
             {
-                return InFlight(activeRun!);
+                // The overlapping run may be a pair gate. This train has yet to be materialized.
+                return InFlight(activeRun!, "");
             }
             SweepCompletedCohortGateRuns();
             if (_trainGateFaults.TryRemove(trainKey, out var fault))
@@ -160,7 +162,7 @@ internal sealed partial class ConductorDriver
                     trainKey, receipt is not null || _mergeTrainAcceptanceStore.TryReadInvalidation(identity.Value) is not null);
                 if (recovered.Running is not null)
                 {
-                    var inFlight = InFlight(recovered.Running);
+                    var inFlight = InFlight(recovered.Running, identity.Value);
                     return receipt is null ? inFlight : inFlight with { Receipt = receipt, MemberResults =
                         new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal), RecordedReceipt = receipt };
                 }
@@ -189,14 +191,14 @@ internal sealed partial class ConductorDriver
                             selection.Members[0].MainRevision, workspace.TreeRevision,
                             manifest, identity.Value, trainKey, policy);
                         onGateAdmitted?.Invoke();
-                        return InFlight(ownedRun);
+                        return InFlight(ownedRun, identity.Value);
                     }
                     var run = new CohortGateRun(
                         _utcNow(), selectedGoalIds, $"train:{identity.Value}",
                         new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
                     if (!TryRegisterCohortGateRun(trainKey, run, out var blockingRun))
                     {
-                        return InFlight(blockingRun!);
+                        return InFlight(blockingRun!, identity.Value);
                     }
 
                     _startCohortGateBackground(() =>
@@ -214,7 +216,7 @@ internal sealed partial class ConductorDriver
                             run.Completion.SetException(ex);
                         }
                     });
-                    return InFlight(run);
+                    return InFlight(run, identity.Value);
                 }
                 var clock = Stopwatch.StartNew();
                 DotnetBuildEnvironmentLease? stableSlotLease = null;
@@ -226,8 +228,10 @@ internal sealed partial class ConductorDriver
                     if (stableSlotLease is null)
                     {
                         var detail = $"outcome={CohortStableSlotAcquisitionRounds.DeferredVerdict} train={identity.Value}";
+                        var decision = MergeTrainHoldPolicy.Evaluate(new(
+                            MergeTrainHoldPolicy.StableSlotLeaseUnavailable, identity.Value, detail)).ToRecord();
                         return new ConductorMergeTrainRunResult(null,
-                            Hold(selection.Members.Select(member => goalsById[member.GoalId]).ToArray(), detail),
+                            Hold(selection.Members.Select(member => goalsById[member.GoalId]).ToArray(), detail, decision),
                             allEjections, detail) { RecordedReceipt = lastRecordedReceipt };
                     }
                     if (!admitted)
@@ -287,9 +291,12 @@ internal sealed partial class ConductorDriver
                 if (MergeTrainPostGateProjection.InvalidateIfChanged(_mergeTrainAcceptanceStore, identity.Value,
                     selection.Members, goals, goal => ProjectGateReadyCandidate(goal, policy)) is { } invalidated)
                 {
+                    var decision = MergeTrainHoldPolicy.Evaluate(new(
+                        MergeTrainHoldPolicy.PostGateReceiptInvalidated, identity.Value, invalidated.Detail)).ToRecord();
                     return new ConductorMergeTrainRunResult(invalidated.Receipt,
-                        Hold(goals, invalidated.Detail), allEjections, invalidated.Detail);
+                        Hold(goals, invalidated.Detail, decision), allEjections, invalidated.Detail);
                 }
+                BeforeMergeTrainBranchRevalidationForTests?.Invoke();
                 try
                 {
                     workspace.AssertGoalBranchesUnchanged();
@@ -297,7 +304,9 @@ internal sealed partial class ConductorDriver
                 catch (InvalidOperationException ex)
                 {
                     var detail = $"post-gate goal branch changed; fresh Ready projection required; detail={BoundCohortDetail(ex.Message)}";
-                    return new ConductorMergeTrainRunResult(receipt, Hold(goals, detail), allEjections, detail);
+                    var decision = MergeTrainHoldPolicy.Evaluate(new(
+                        MergeTrainHoldPolicy.PostGateBranchChanged, identity.Value, detail)).ToRecord();
+                    return new ConductorMergeTrainRunResult(receipt, Hold(goals, detail, decision), allEjections, detail);
                 }
                 var landing = LandingExecutor.ExecuteMergeTrain(
                     _cohortKernel,
@@ -311,35 +320,23 @@ internal sealed partial class ConductorDriver
                     LandingMutationBlocker);
                 if (!landing.MainAdvanced)
                 {
-                    if (landing.Outcome == AcceptanceCohortLandingOutcome.RetryableHold &&
-                        landing.EvidenceGaps is { ByGoal.Count: > 0 } gaps &&
-                        gaps.ByGoal.Keys.All(id => members.Any(member => member.GoalId == id)))
+                    if (MergeTrainLandingEvidenceGapRetry.TryCreate(landing, members) is { } retry)
                     {
-                        var survivors = members.Where(member => !gaps.ByGoal.ContainsKey(member.GoalId))
-                            .Select(member => member.GoalId).ToHashSet();
-                        if (survivors.Count < 2 || attempt == 1)
+                        if (retry.Survivors.Count < 2 || attempt == 1)
                             return Fallback($"landing evidence gap fallback=ordinary: {BoundCohortDetail(landing.Message)}");
 
-                        var evidenceAttemptId = receipt.GateAttemptId ?? receipt.ReceiptId;
-                        var recorded = _mergeTrainAcceptanceStore.ReadAttemptEjections(evidenceAttemptId);
-                        foreach (var gap in gaps.ByGoal)
-                        {
-                            var evidenceEjection = new MergeTrainEjection(
-                                gap.Key, MergeTrainEjectionReason.LandingEvidenceGap, [], gap.Value);
-                            allEjections.Add(evidenceEjection);
-                            if (recorded.Any(item => item.GoalId == gap.Key && item.Reason == evidenceEjection.Reason &&
-                                item.Detail == evidenceEjection.Detail))
-                                continue;
-                            _mergeTrainAcceptanceStore.RecordEjections(evidenceAttemptId, [evidenceEjection]);
+                        retry.RecordEjections(receipt, _mergeTrainAcceptanceStore, allEjections, (evidenceAttemptId, ejection) =>
                             AppendTrainEjectionObservation(outerAttemptId ?? evidenceAttemptId,
-                                receipt.Identity, gap.Key, evidenceEjection.Reason, "landing-evidence-gap");
-                        }
-                        composition = originalBindings.Where(member => survivors.Contains(member.GoalId)).ToArray();
+                                receipt.Identity, ejection.GoalId, ejection.Reason, "landing-evidence-gap"));
+                        composition = originalBindings.Where(member => retry.Survivors.Contains(member.GoalId)).ToArray();
                         redDropped = null;
                         pendingRecheck = null;
                         continue;
                     }
-                    return new ConductorMergeTrainRunResult(receipt, Hold(goals, landing.Message), allEjections, landing.Message, landing.Outcome);
+                    var decision = MergeTrainHoldPolicy.Evaluate(new(MergeTrainHoldPolicy.LandingDidNotAdvanceMain,
+                        identity.Value, landing.Message, landing.Outcome.ToString(), landing.Message)).ToRecord();
+                    return new ConductorMergeTrainRunResult(receipt, Hold(goals, landing.Message, decision), allEjections,
+                        landing.Message, landing.Outcome);
                 }
                 return MergeTrainLandingCompletion.Complete(receipt, landing, goals, changedFiles,
                     _mergeTrainAcceptanceStore, policy, attempt, allEjections,
@@ -453,14 +450,16 @@ internal sealed partial class ConductorDriver
         ConductorMergeTrainRunResult Fallback(string detail) => new(null,
             new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal), allEjections, detail) { RecordedReceipt = lastRecordedReceipt };
 
-        Dictionary<string, ConductorAdvanceResult> Hold(IReadOnlyList<Goal> goals, string detail) =>
-            MergeTrainLandingCompletion.Hold(goals, policy, detail);
+        Dictionary<string, ConductorAdvanceResult> Hold(
+            IReadOnlyList<Goal> goals, string detail, PolicyDecisionRecord decision) =>
+            MergeTrainLandingCompletion.Hold(goals, policy, detail, decision);
 
-        ConductorMergeTrainRunResult InFlight(CohortGateRun run)
+        ConductorMergeTrainRunResult InFlight(CohortGateRun run, string trainId)
         {
             var detail = FormatCohortGateInFlightDetail(run, _utcNow());
+            var decision = MergeTrainHoldPolicy.Evaluate(new(MergeTrainHoldPolicy.CohortGateInFlight, trainId, detail)).ToRecord();
             return new ConductorMergeTrainRunResult(null,
-                Hold(selection.Members.Select(member => goalsById[member.GoalId]).ToArray(), detail),
+                Hold(selection.Members.Select(member => goalsById[member.GoalId]).ToArray(), detail, decision),
                 allEjections, detail) { RecordedReceipt = lastRecordedReceipt };
         }
     }

@@ -2498,7 +2498,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         }, buildRun.Run.Retried || testRun.Retried);
     }
 
-    private async Task<(AcceptanceCheckResult Result, bool Retried)> RunManagedMtpExecutableCheckCoreAsync(
+    internal async Task<(AcceptanceCheckResult Result, bool Retried)> RunManagedMtpExecutableCheckCoreAsync(
         AcceptanceManifestCheck check,
         string worktreePath,
         GoalId? goalId,
@@ -2515,17 +2515,16 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             attemptName,
             stableSlotIndex,
             stableSlotLease);
-        FocusedEvidenceArtifactPreparation.PrepareForLocalMtpLaunch(check, environment, _executionContext);
-        ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
-
         var telemetry = GoalAcceptanceVerifierTestTelemetry.ResolveTestTelemetry(
             check,
             environment,
             AcceptanceAttemptResultsPrefix,
             _invocationContext,
             testResultsDirectoryOverride);
-        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry);
         var arguments = BuildMtpTestArguments(check, EngineSettings, executableEnvironment ?? environment, telemetry, NeedsUnattendedHostIntegrationExclusion(check), TranslateCheckMtpFilter);
+        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, managedImagePaths: [arguments[1]]);
+        ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
+        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
         var result = await RunLaneTestHostWithShardPermitAsync(
             arguments,
@@ -2954,7 +2953,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext);
+        var (imagePaths, outputRoot) = VstestOutputCompletenessProbe.ResolveManagedOutputs(check, arguments, environment.ArtifactsPath);
+        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, imagePaths, outputRoot);
         var telemetry = GoalAcceptanceVerifierTestTelemetry.ResolveDotnetTestTelemetry(arguments, check, environment, AcceptanceAttemptResultsPrefix, _invocationContext);
         var effectiveArguments = WithBuildEnvironmentArguments(telemetry?.Arguments ?? arguments, environment);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
