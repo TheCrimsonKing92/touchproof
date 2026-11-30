@@ -311,11 +311,11 @@ internal sealed partial class ConductorDriver
         string goalPrefix,
         ConductorAutonomyPolicy policy,
         GoalLifecycleState state,
-        string reason, ConductorEscalationKind? kind = null)
+        string reason, ConductorEscalationKind? kind = null, PolicyDecisionRecord? decision = null)
     {
+        var outcome = new ConductorAdvanceOutcome.Escalated(state, reason, kind) { Decision = decision };
         RecordEscalation(goal, state, reason);
-        return MakeResult(goal.Id.Value, goalPrefix, policy,
-            new ConductorAdvanceOutcome.Escalated(state, reason, kind));
+        return MakeResult(goal.Id.Value, goalPrefix, policy, outcome);
     }
 
     private static ConductorAdvanceResult MakeResult(
