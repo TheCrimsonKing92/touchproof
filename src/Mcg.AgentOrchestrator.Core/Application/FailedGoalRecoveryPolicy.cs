@@ -95,130 +95,6 @@ public sealed record FailedGoalFindingRouteTask(
     TaskId TaskId,
     AgentRole RequiredRole);
 
-public sealed class FailedGoalRecoveryFacts : IEquatable<FailedGoalRecoveryFacts>
-{
-    public FailedGoalRecoveryFacts(
-        GoalId goalId,
-        GoalLifecycleState state,
-        int automaticAcceptanceRetryCount,
-        int maxCriterionRetries,
-        int maxTransientAttempts,
-        string contextVersion,
-        IEnumerable<FailedGoalRecoveryTaskFacts> tasks,
-        string terminalEscalationReason,
-        bool reviewContractObservationCompleted = false,
-        FailedGoalFindingObservation? reviewContractObservation = null,
-        bool verifyingFindingObservationCompleted = false,
-        FailedGoalFindingObservation? verifyingFindingObservation = null,
-        int transientAttemptsPerCycle = 1,
-        int transientRecoveryCycles = 1)
-    {
-        GoalId = goalId;
-        State = state;
-        AutomaticAcceptanceRetryCount = automaticAcceptanceRetryCount;
-        MaxCriterionRetries = maxCriterionRetries;
-        MaxTransientAttempts = maxTransientAttempts;
-        ContextVersion = contextVersion;
-        Tasks = tasks.ToImmutableArray();
-        TerminalEscalationReason = terminalEscalationReason;
-        ReviewContractObservationCompleted = reviewContractObservationCompleted;
-        ReviewContractObservation = reviewContractObservation;
-        VerifyingFindingObservationCompleted = verifyingFindingObservationCompleted;
-        VerifyingFindingObservation = verifyingFindingObservation;
-        TransientAttemptsPerCycle = Math.Max(1, transientAttemptsPerCycle);
-        TransientRecoveryCycles = Math.Max(1, transientRecoveryCycles);
-    }
-
-    public GoalId GoalId { get; }
-    public GoalLifecycleState State { get; }
-    public int AutomaticAcceptanceRetryCount { get; }
-    public int MaxCriterionRetries { get; }
-    public int MaxTransientAttempts { get; }
-    public string ContextVersion { get; }
-    public ImmutableArray<FailedGoalRecoveryTaskFacts> Tasks { get; }
-    public string TerminalEscalationReason { get; }
-    public bool ReviewContractObservationCompleted { get; }
-    public FailedGoalFindingObservation? ReviewContractObservation { get; }
-    public bool VerifyingFindingObservationCompleted { get; }
-    public FailedGoalFindingObservation? VerifyingFindingObservation { get; }
-    public int TransientAttemptsPerCycle { get; }
-    public int TransientRecoveryCycles { get; }
-
-    public FailedGoalRecoveryFacts WithReviewContractObservation(FailedGoalFindingObservation? observation) =>
-        new(
-            GoalId,
-            State,
-            AutomaticAcceptanceRetryCount,
-            MaxCriterionRetries,
-            MaxTransientAttempts,
-            ContextVersion,
-            Tasks,
-            TerminalEscalationReason,
-            reviewContractObservationCompleted: true,
-            observation,
-            VerifyingFindingObservationCompleted,
-            VerifyingFindingObservation,
-            TransientAttemptsPerCycle,
-            TransientRecoveryCycles);
-
-    public FailedGoalRecoveryFacts WithVerifyingFindingObservation(FailedGoalFindingObservation? observation) =>
-        new(
-            GoalId,
-            State,
-            AutomaticAcceptanceRetryCount,
-            MaxCriterionRetries,
-            MaxTransientAttempts,
-            ContextVersion,
-            Tasks,
-            TerminalEscalationReason,
-            ReviewContractObservationCompleted,
-            ReviewContractObservation,
-            verifyingFindingObservationCompleted: true,
-            observation,
-            TransientAttemptsPerCycle,
-            TransientRecoveryCycles);
-
-    public bool Equals(FailedGoalRecoveryFacts? other) =>
-        other is not null &&
-        GoalId == other.GoalId &&
-        State == other.State &&
-        AutomaticAcceptanceRetryCount == other.AutomaticAcceptanceRetryCount &&
-        MaxCriterionRetries == other.MaxCriterionRetries &&
-        MaxTransientAttempts == other.MaxTransientAttempts &&
-        string.Equals(ContextVersion, other.ContextVersion, StringComparison.Ordinal) &&
-        string.Equals(TerminalEscalationReason, other.TerminalEscalationReason, StringComparison.Ordinal) &&
-        ReviewContractObservationCompleted == other.ReviewContractObservationCompleted &&
-        VerifyingFindingObservationCompleted == other.VerifyingFindingObservationCompleted &&
-        TransientAttemptsPerCycle == other.TransientAttemptsPerCycle &&
-        TransientRecoveryCycles == other.TransientRecoveryCycles &&
-        Equals(ReviewContractObservation, other.ReviewContractObservation) &&
-        Equals(VerifyingFindingObservation, other.VerifyingFindingObservation) &&
-        Tasks.SequenceEqual(other.Tasks);
-
-    public override bool Equals(object? obj) => Equals(obj as FailedGoalRecoveryFacts);
-
-    public override int GetHashCode()
-    {
-        var hash = new HashCode();
-        hash.Add(GoalId);
-        hash.Add(State);
-        hash.Add(AutomaticAcceptanceRetryCount);
-        hash.Add(MaxCriterionRetries);
-        hash.Add(MaxTransientAttempts);
-        hash.Add(ContextVersion, StringComparer.Ordinal);
-        hash.Add(TerminalEscalationReason, StringComparer.Ordinal);
-        hash.Add(ReviewContractObservationCompleted);
-        hash.Add(VerifyingFindingObservationCompleted);
-        hash.Add(TransientAttemptsPerCycle);
-        hash.Add(TransientRecoveryCycles);
-        hash.Add(ReviewContractObservation);
-        hash.Add(VerifyingFindingObservation);
-        foreach (var task in Tasks)
-            hash.Add(task);
-        return hash.ToHashCode();
-    }
-}
-
 public sealed record FailedGoalRecoveryDecision(
     FailedGoalRecoveryAction Action,
     FailedGoalRecoveryIdentity Identity,
@@ -228,9 +104,9 @@ public sealed record FailedGoalRecoveryDecision(
     RetryCause? RetryCause = null,
     RetryRoundKind? RoundKind = null,
     TimeSpan Backoff = default,
-    string? FeedbackCommand = null,
-    string? FeedbackEvidence = null,
-    string? WarningMessage = null, Conductor.ConductorHoldOwner HoldOwner = default, FailedGoalTimedOutSelectionRerun? TimedOutRerun = null);
+    string? FeedbackCommand = null, string? FeedbackEvidence = null,
+    string? WarningMessage = null, Conductor.ConductorHoldOwner HoldOwner = default, FailedGoalTimedOutSelectionRerun? TimedOutRerun = null,
+    TaskRetryCauseReceipt? RetryCauseReceipt = null);
 
 /// <summary>
 /// Selects one Failed-lifecycle recovery action from already-observed immutable facts.
@@ -408,6 +284,9 @@ public static class FailedGoalRecoveryPolicy
             task.OutcomeKind == DispatchOutcomeKind.VerificationInconclusive);
         if (inconclusiveTester is not null)
         {
+            var criteriaDetail = facts.DocsOnlyTesterCriteria.IsEmpty
+                ? ""
+                : $" Tester criteria for this documentation-only candidate: {string.Join(" | ", facts.DocsOnlyTesterCriteria)}";
             if (inconclusiveTester.EmptyOutputRetryCount > facts.MaxTransientAttempts)
             {
                 return Decide(
@@ -418,13 +297,13 @@ public static class FailedGoalRecoveryPolicy
                     "verification-inconclusive-budget-exhausted",
                     $"Tester task {Short(inconclusiveTester.TaskId)} exhausted verification-inconclusive recovery " +
                     $"({inconclusiveTester.EmptyOutputRetryCount}/{facts.MaxTransientAttempts}); operator action required. " +
-                    $"Latest current-round receipt: {inconclusiveTester.EvidenceSummary}");
+                    $"Latest current-round receipt: {inconclusiveTester.EvidenceSummary}{criteriaDetail}");
             }
 
             if (inconclusiveTester.InconclusiveRounds is { InputsUnchanged: true } rounds)
                 return FailedGoalTimedOutSelectionRerunRule.TryDecide(facts, inconclusiveTester, rounds) ?? Decide(facts, inconclusiveTester, FailedGoalRecoveryAction.Escalate, 3,
                     "verification-inconclusive-unchanged-inputs",
-                    $"Tester task {Short(inconclusiveTester.TaskId)} stayed verification-inconclusive on unchanged inputs; operator action required. {rounds.DescribeUnchanged(inconclusiveTester.EvidenceSummary)}");
+                    $"Tester task {Short(inconclusiveTester.TaskId)} stayed verification-inconclusive on unchanged inputs; operator action required. {rounds.DescribeUnchanged(inconclusiveTester.EvidenceSummary)}{criteriaDetail}");
 
             return Decide(
                 facts,

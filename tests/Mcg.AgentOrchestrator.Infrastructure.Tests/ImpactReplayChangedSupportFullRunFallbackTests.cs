@@ -5,12 +5,12 @@ using static ImpactReplayChangedSupportReferenceScanTests;
 public sealed class ImpactReplayChangedSupportFullRunFallbackTests
 {
     [Theory]
-    [InlineData(2, 20, "exceeds threshold", false, 3)]
-    [InlineData(3, 20, null, false, 3)]
-    [InlineData(3, 1, "truncated", true, 0)]
-    [InlineData(0, 20, "invalid support closure threshold", false, 3)]
-    public void UnboundedClosure_ForcesProjectFullRun(
-        int threshold, int maximumVisited, string? reason, bool truncated, int closureCount)
+    [InlineData(2, 20, "exceeds threshold", false, 3, false)]
+    [InlineData(3, 20, null, false, 3, false)]
+    [InlineData(3, 1, "truncated", true, 0, true)]
+    [InlineData(0, 20, "invalid support closure threshold", false, 3, true)]
+    public void Closure_ReportsReasonAndFullRunDecision(
+        int threshold, int maximumVisited, string? reason, bool truncated, int closureCount, bool fullRun)
     {
         using var fixture = new SourceFixture();
         fixture.Add("Support.cs", "namespace Support; public class Helpers { }");
@@ -30,7 +30,7 @@ public sealed class ImpactReplayChangedSupportFullRunFallbackTests
         Assert.Equal(truncated, summary.Truncated);
         Assert.Equal(!truncated, summary.Complete);
         Assert.False(summary.Unresolved);
-        Assert.Equal(reason is not null, summary.FullRunTriggered);
+        Assert.Equal(fullRun, summary.FullRunTriggered);
         Assert.Equal(truncated ? new[] { "Infrastructure.Tests.csproj", "Other.Tests.csproj" } :
             new[] { "Infrastructure.Tests.csproj" }, summary.AffectedProjects);
         if (reason is null) Assert.Empty(summary.Reasons);
@@ -132,7 +132,8 @@ public sealed class ImpactReplayChangedSupportFullRunFallbackTests
         var summary = Assert.Single(result.SupportSelections);
         Assert.Equal(2, summary.DirectMatchCount);
         Assert.Equal(2, summary.ClosureCount);
-        Assert.True(summary.FullRunTriggered);
+        Assert.False(summary.FullRunTriggered);
+        Assert.Equal("support closure class count 2 exceeds threshold 1", Assert.Single(summary.Reasons));
         Assert.Equal(new[] { "Infrastructure.Tests.csproj", "Other.Tests.csproj" }, summary.AffectedProjects);
     }
 }

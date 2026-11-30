@@ -969,10 +969,17 @@ public sealed class Goal
                 version.RecordedAt <= publication.PromotedAt)).ToArray();
         foreach (var duty in eligible)
         {
-            // Publication cannot attest to a different candidate than the duty declares.
             if (duty.ExpectedCandidateSha is not null &&
                 !string.Equals(duty.ExpectedCandidateSha, publication.CandidateRevision, StringComparison.OrdinalIgnoreCase))
-                continue;
+            {
+                var declaration = _refinedSpecVersions.Single(version => version.Version == duty.CriterionVersion)
+                    .Spec.CriterionEvidenceDeclarations.FirstOrDefault(item => item.Criterion == duty.Criterion);
+                // Keep the pin at rephase and rebind at landing: the publication belongs to this goal,
+                // and a duty with no receipts has no evidence attached to the earlier artifact.
+                if (duty.State != CriterionEvidenceState.Pending || duty.ReceiptId is not null ||
+                    duty.PriorReceipts is { Count: > 0 } || !CriterionEvidenceRephase.IsRecordedRephase(duty, declaration))
+                    continue;
+            }
             var index = _criterionEvidenceObligations.FindIndex(item => item.Id == duty.Id);
             _criterionEvidenceObligations[index] = duty with
             {
@@ -1626,13 +1633,15 @@ public sealed class Goal
     private static ProgressEventSnapshot SnapshotProgressEvent(ProgressEvent evt) => new(
         evt.GoalId.Value, evt.TaskId?.Value, evt.Kind, evt.Message, evt.OccurredAt, evt.RequeueSkipped,
         evt.OperatorGates, evt.OperatorIntentApplied, evt.HumanInputSuperseded, evt.TickOutcome, evt.Failure,
-        evt.OperatorIntentCreatedAt, evt.PreTesterEvidence, evt.FindingEvidenceRequest);
+        evt.OperatorIntentCreatedAt, evt.PreTesterEvidence, evt.FindingEvidenceRequest,
+        evt.PreReviewMappingSuppression, evt.TaskRetryCause);
 
     private static ProgressEvent RestoreProgressEvent(ProgressEventSnapshot evt) => new(
         new GoalId(evt.GoalId), evt.TaskId is null ? null : new TaskId(evt.TaskId),
         evt.Kind, evt.Message, evt.OccurredAt, evt.RequeueSkipped, evt.OperatorGates,
         evt.OperatorIntentApplied, evt.HumanInputSuperseded, evt.TickOutcome, evt.Failure,
-        evt.OperatorIntentCreatedAt, evt.PreTesterEvidence, evt.FindingEvidenceRequest);
+        evt.OperatorIntentCreatedAt, evt.PreTesterEvidence, evt.FindingEvidenceRequest,
+        evt.PreReviewMappingSuppression, evt.TaskRetryCause);
 
     internal static Goal FromSnapshot(GoalSnapshot snapshot)
     {

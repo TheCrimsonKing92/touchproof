@@ -7,38 +7,31 @@ public sealed partial class AgentOrchestratorKernel
     {
         ReconcileAssignedPassingVerification(goal);
 
-        if (IsTerminalGoalStatus(goal.LifecycleStatus))
-        {
-            return;
-        }
-
-        if (goal.IsExplicitlyParked || goal.Status == GoalStatus.Parked && !allowParkedRefresh)
-        {
-            return;
-        }
-
         if (goal.Status is GoalStatus.Verifying or GoalStatus.AcceptanceFailed)
-        {
             return;
-        }
 
-        if (_humanInputRequests.Values.Any(candidate =>
-                candidate.GoalId == goal.Id &&
-                !candidate.IsCompleted &&
-                candidate.IsCurrentForBrief(goal.AuthoritativeBrief.Version) &&
-                HumanWaitPolicyDefaults.BlocksActiveWork(candidate.Kind)))
-        {
-            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.WaitingForHuman), GoalStatusTransitionRecorder.InternalStateRefreshGoalStatusBlockingHumanWait);
-            return;
-        }
+        var isParked = goal.IsExplicitlyParked || (goal.Status == GoalStatus.Parked && !allowParkedRefresh);
+        var target = DeriveWorkStatus(goal, IsTerminalGoalStatus(goal.LifecycleStatus), isParked, workOccurred: false);
+        if (target == goal.Status) return;
 
-        if (goal.Tasks.All(task => BuildTaskVerificationGate(goal, task).GateStatus == VerificationGateStatus.Passed))
-        {
-            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Verified), GoalStatusTransitionRecorder.InternalStateRefreshGoalStatusAllGatesPassed);
-            return;
-        }
+        if (target == GoalStatus.WaitingForHuman)
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(target), GoalStatusTransitionRecorder.InternalStateRefreshGoalStatusBlockingHumanWait);
+        else if (target == GoalStatus.Verified)
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(target), GoalStatusTransitionRecorder.InternalStateRefreshGoalStatusAllGatesPassed);
+        else
+            GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(target), GoalStatusTransitionRecorder.InternalStateRefreshGoalStatusResumeActive);
+    }
 
-        GoalStatusTransitionRecorder.Record(_eventWriter, goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.InternalStateRefreshGoalStatusResumeActive);
+    private GoalStatus DeriveWorkStatus(Goal goal, bool isProtected, bool isParked, bool workOccurred) =>
+        GoalWorkStatusDerivation.Derive(goal.Status, new GoalWorkStatusFacts(isProtected, isParked,
+            HasBlockingHumanWait(goal), goal.Tasks.All(task => BuildTaskVerificationGate(goal, task).GateStatus == VerificationGateStatus.Passed),
+            workOccurred));
+
+    private bool HasBlockingHumanWait(Goal goal)
+    {
+        lock (_humanInputRequestLock)
+            return _humanInputRequests.Values.Any(request => request.GoalId == goal.Id && !request.IsCompleted &&
+                request.IsCurrentForBrief(goal.AuthoritativeBrief.Version) && HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind));
     }
 
     private static bool IsTerminalGoalStatus(GoalStatus status) =>

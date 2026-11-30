@@ -90,12 +90,12 @@ internal sealed partial class ConductorDriver
 
         if (HasActiveApparatusHold(goal, out _))
             return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.ApparatusHold);
-        if (_soloBaselineRepair?.HasObligations(goal) == true)
-            return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.LandingHeld);
-
-        return GateReadyProjectionCache.ProjectUncached(goal, policy, GetFacts,
-            _isVerificationGateSatisfied, _classifyChangeRisk, _gateReadyCandidateProjector);
+        return GateReadyCandidateProjector.ApplyBaselineRepairHold(
+            ProjectUncachedGateReadyCandidate(goal, policy), goal, _soloBaselineRepair);
     }
+
+    private GateReadyCandidateProjectionResult ProjectUncachedGateReadyCandidate(Goal goal, ConductorAutonomyPolicy policy) =>
+        GateReadyProjectionCache.ProjectUncached(goal, policy, GetFacts, _isVerificationGateSatisfied, _classifyChangeRisk, _gateReadyCandidateProjector);
 
     private static GateReadyCandidateProjectionResult.Excluded ExcludedGateReadyCandidate(
         GateReadyCandidateExclusionReason reason) => new(reason);

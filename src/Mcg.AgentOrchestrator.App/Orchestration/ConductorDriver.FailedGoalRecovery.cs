@@ -142,7 +142,7 @@ internal sealed partial class ConductorDriver
                 FindingEvidenceContinuationCoordinator.RecordObservation(this, goal, targetTaskId, decision, verifyingFindingObservation);
                 return FailedGoalRetryApplicationExecutor.Apply(goal.Id, targetTaskId, decision,
                     () => BuildCriterionRetryFeedback(goal, targetTaskId, decision),
-                    _recordTaskNote, _recordCriterionRetryFeedback, _retryTask);
+                    _recordTaskNote, _recordCriterionRetryFeedback, _retryTask, _retryTaskWithCauseReceipt);
             });
         if (!application.Applied && application.Conflict is null) return MakeResult(goal.Id.Value, goalPrefix, policy, FindingRoundBatchCoordinator.ClosedHold(state, decision.Identity));
         if (application.Conflict is { } conflictMessage)
@@ -280,7 +280,6 @@ internal sealed partial class ConductorDriver
                 ComputeEmptyOutputBackoff(policy, task.EmptyOutputRetryCount),
                 TesterInconclusiveRoundInputsReader.Read(goal, task), BuildTimedOutSelectionFacts(goal, task));
         });
-
         return new FailedGoalRecoveryFacts(
             goal.Id,
             state,
@@ -291,7 +290,8 @@ internal sealed partial class ConductorDriver
             taskFacts,
             BuildTerminalEscalationReason(goal, state),
             transientAttemptsPerCycle: policy.MaxEmptyOutputDispatchRetries,
-            transientRecoveryCycles: policy.MaxEmptyOutputAutoRecoverCycles);
+            transientRecoveryCycles: policy.MaxEmptyOutputAutoRecoverCycles,
+            docsOnlyTesterCriteria: TesterStageApplicability.ReadDocsOnlyTesterCriteria(goal, _executionDirectory, _integrationBranch));
     }
 
     private bool IsFailedGoalRecoveryContextCurrent(

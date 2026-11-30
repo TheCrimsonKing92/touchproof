@@ -1,24 +1,36 @@
 using System.Globalization;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
+
+internal enum ConductorStewardCaseGHold
+{
+    None,
+    LiveGate,
+    QueuedBehindOccupants
+}
 
 internal sealed class ConductorStewardCaseG(
     Func<GoalId, bool>? hasLiveAcceptanceAttempt,
     Func<GoalId, bool>? inUnreconciledGroupedGate,
     Func<Goal, bool>? hasLandingEvidence,
     Func<Goal, string?>? head,
-    Func<GoalId, bool>? queuedBehindOtherOccupants = null)
+    Func<GoalId, bool>? queuedBehindOtherOccupants = null,
+    Action? beginTick = null)
 {
     internal static readonly TimeSpan QuietThreshold = TimeSpan.FromMinutes(30);
 
-    internal static bool IsQueuedBehindOtherOccupants(GoalId goal,
-        IReadOnlyCollection<string> soloAttemptGoalIds,
-        IReadOnlyCollection<IReadOnlyCollection<string>> groupedGateMemberSets, int acceptanceWidth)
+    internal void BeginTick() => beginTick?.Invoke();
+
+    internal static bool? IsQueuedBehindOtherOccupants(GoalId goal,
+        ConductorBatchLoop.LiveAcceptanceCensus census, int acceptanceWidth)
     {
-        var occupants = soloAttemptGoalIds.Where(id => id != goal.Value).Distinct(StringComparer.Ordinal).Count() +
-            groupedGateMemberSets.Count(members => !members.Contains(goal.Value, StringComparer.Ordinal));
-        return occupants > 0 && occupants >= acceptanceWidth;
+        var occupants = census.OccupiedCount - census.Entries.Count(entry =>
+            entry.GoalIds.Contains(goal.Value, StringComparer.OrdinalIgnoreCase));
+        // The known occupants can prove a hold even when the process probe is unavailable.
+        if (occupants > 0 && occupants >= acceptanceWidth) return true;
+        return census.CaptureFailure is null ? false : null;
     }
 
     internal static bool IsStranded(Goal goal, TaskSpec task, DateTimeOffset now) =>
@@ -28,18 +40,38 @@ internal sealed class ConductorStewardCaseG(
         goal.Timeline.Count > 0 &&
         now - goal.Timeline.Max(item => item.OccurredAt) >= QuietThreshold;
 
-    internal IReadOnlyList<ConductorStewardTrigger> Detect(Goal goal, DateTimeOffset now)
+    internal IReadOnlyList<ConductorStewardTrigger> Detect(Goal goal, DateTimeOffset now) =>
+        Detect(goal, now, hasOpenTrigger: false, null, out _);
+
+    internal IReadOnlyList<ConductorStewardTrigger> Detect(Goal goal, DateTimeOffset now, bool hasOpenTrigger,
+        Func<Goal, bool?>? acceptanceHold, out ConductorStewardCaseGHold hold)
     {
+        hold = ConductorStewardCaseGHold.None;
         var task = LastCompleted(goal);
-        if (task is null || !IsStranded(goal, task, now) || hasLiveAcceptanceAttempt is null ||
+        var stranded = task is not null && IsStranded(goal, task, now);
+        if ((!stranded && !(hasOpenTrigger && goal.Status is GoalStatus.Verified or GoalStatus.Verifying)) ||
+            hasLiveAcceptanceAttempt is null ||
             inUnreconciledGroupedGate is null || hasLandingEvidence is null || head is null)
             return [];
         string? sha;
         try
         {
-            if (hasLiveAcceptanceAttempt(goal.Id) || inUnreconciledGroupedGate(goal.Id) ||
-                hasLandingEvidence(goal)) return [];
-            if (queuedBehindOtherOccupants?.Invoke(goal.Id) == true) return [];
+            if (hasLiveAcceptanceAttempt(goal.Id) || inUnreconciledGroupedGate(goal.Id))
+            {
+                hold = ConductorStewardCaseGHold.LiveGate;
+                return [];
+            }
+            if (hasLandingEvidence(goal)) return [];
+            var queued = acceptanceHold is null
+                ? queuedBehindOtherOccupants?.Invoke(goal.Id) ?? false
+                : acceptanceHold(goal);
+            if (queued is null) return [];
+            if (queued.Value)
+            {
+                hold = ConductorStewardCaseGHold.QueuedBehindOccupants;
+                return [];
+            }
+            if (!stranded || task is null) return [];
             sha = head(goal);
         }
         catch { return []; }
@@ -82,4 +114,119 @@ internal sealed class ConductorStewardCaseG(
         .OrderBy(item => item.Task.LastVerification?.CompletedAt ?? DateTimeOffset.MinValue)
         .ThenBy(item => item.Index)
         .LastOrDefault().Task;
+}
+
+internal sealed record LiveAcceptanceOccupant(string Label, IReadOnlyList<string> GoalIds);
+
+internal static class LiveAcceptanceOccupantListing
+{
+    internal static IReadOnlyList<LiveAcceptanceOccupant> ListLiveAcceptanceOccupants(
+        IReadOnlyList<ConductorParallelAcceptanceAttempt> activeAttempts,
+        IReadOnlySet<string> activeAttemptIds,
+        ConductorAcceptanceCapacitySnapshot activeCohorts,
+        IReadOnlyList<GateLoadContextProbe.LiveGateOccupant> liveGates,
+        string? mainVerificationRunId = null)
+    {
+        var occupants = new Dictionary<string, LiveAcceptanceOccupant>(StringComparer.OrdinalIgnoreCase);
+        var claimedProcessIds = new HashSet<int>();
+        var claimedGoalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var claimedRunIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var attemptId in activeAttemptIds.OrderBy(id => id, StringComparer.Ordinal))
+        {
+            if (!string.IsNullOrWhiteSpace(attemptId)) claimedRunIds.Add(attemptId.Trim());
+            var attempt = activeAttempts.FirstOrDefault(candidate =>
+                string.Equals(candidate.AttemptId, attemptId, StringComparison.Ordinal));
+            if (attempt is null)
+            {
+                occupants.TryAdd($"attempt:{attemptId}", new($"attempt:{ConductorBatchLoop.ShortIdentity(attemptId)}", []));
+                continue;
+            }
+
+            var key = attempt.OwnerProcessId > 0
+                ? $"pid:{attempt.OwnerProcessId}"
+                : $"attempt:{attempt.AttemptId}";
+            AddAttributedOccupant(key, $"goal:{ConductorBatchLoop.ShortIdentity(attempt.GoalId)}", [attempt.GoalId]);
+            if (attempt.OwnerProcessId > 0)
+            {
+                claimedProcessIds.Add(attempt.OwnerProcessId);
+            }
+            claimedGoalIds.Add(attempt.GoalId);
+        }
+
+        foreach (var root in activeCohorts.ActiveRoots.OrderBy(root => root.Key, StringComparer.Ordinal))
+        {
+            if (!string.IsNullOrWhiteSpace(root.Key)) claimedRunIds.Add(root.Key.Trim());
+            var memberIds = root.MemberGoalIds.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            AddAttributedOccupant(
+                $"cohort:{root.Key}",
+                memberIds.Length == 0 ? $"root:{ConductorBatchLoop.ShortIdentity(root.Key)}" : $"goal:{ConductorBatchLoop.ShortIdentity(memberIds[0])}",
+                memberIds);
+            claimedGoalIds.UnionWith(memberIds);
+        }
+
+        if (mainVerificationRunId is not null)
+        {
+            claimedRunIds.Add(mainVerificationRunId);
+            occupants.Add(mainVerificationRunId, new("main-full-verification", []));
+        }
+
+        foreach (var gate in liveGates.OrderBy(gate => gate.Identity, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!gate.CountsForOwnProjectAcceptance)
+            {
+                continue;
+            }
+
+            if ((gate.ProcessId is > 0 && claimedProcessIds.Contains(gate.ProcessId.Value)) ||
+                (!string.IsNullOrWhiteSpace(gate.GoalId) && claimedGoalIds.Contains(gate.GoalId)) ||
+                (!string.IsNullOrWhiteSpace(gate.RunId) && claimedRunIds.Contains(gate.RunId.Trim())))
+            {
+                continue;
+            }
+
+            var label = !string.IsNullOrWhiteSpace(gate.GoalId)
+                ? $"goal:{ConductorBatchLoop.ShortIdentity(gate.GoalId)}"
+                : gate.ProcessId is > 0 ? $"pid:{gate.ProcessId.Value}" : $"slot:{gate.SlotIndex}";
+            occupants.TryAdd(LiveAcceptanceOccupantKey.For(gate),
+                new(label, string.IsNullOrWhiteSpace(gate.GoalId) ? [] : [gate.GoalId]));
+        }
+
+        return occupants.Values.OrderBy(value => value.Label, StringComparer.OrdinalIgnoreCase).ToArray();
+
+        void AddAttributedOccupant(string key, string label, IReadOnlyList<string> goalIds)
+        {
+            if (occupants.TryGetValue(key, out var existing))
+                occupants[key] = existing with { GoalIds = existing.GoalIds.Union(goalIds, StringComparer.OrdinalIgnoreCase).ToArray() };
+            else
+                occupants.Add(key, new(label, goalIds));
+        }
+    }
+
+    internal static ConductorBatchLoop.LiveAcceptanceCensus CaptureStewardAcceptanceOccupants(
+        Func<IReadOnlyList<ConductorParallelAcceptanceAttempt>> captureAttempts,
+        Func<ConductorAcceptanceCapacitySnapshot> captureCohorts,
+        Func<string?>? captureMainRunId = null,
+        Func<IReadOnlyList<GateLoadContextProbe.LiveGateOccupant>>? probe = null)
+    {
+        try
+        {
+            var attempts = captureAttempts();
+            var ids = attempts.Select(attempt => attempt.AttemptId).ToHashSet(StringComparer.Ordinal);
+            var cohorts = captureCohorts();
+            var mainRunId = captureMainRunId?.Invoke();
+            try
+            {
+                var liveGates = (probe ?? GateLoadContextProbe.CaptureLiveGateOccupants)();
+                return ConductorBatchLoop.BuildLiveAcceptanceCensus(attempts, ids, cohorts, liveGates, mainRunId);
+            }
+            catch (Exception ex) when (ex is GateLoadContextProbe.LoadProbeUnavailableException or IOException or UnauthorizedAccessException)
+            {
+                return ConductorBatchLoop.BuildLiveAcceptanceCensus(attempts, ids, cohorts, [], mainRunId) with { CaptureFailure = ex };
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return new ConductorBatchLoop.LiveAcceptanceCensus([], ex);
+        }
+    }
 }

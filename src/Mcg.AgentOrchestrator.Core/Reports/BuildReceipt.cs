@@ -15,7 +15,8 @@ public sealed record BuildReceipt(
     [property: JsonRequired] string? CpuMsUnavailableReason,
     [property: JsonRequired] string Cache,
     [property: JsonRequired] int Version = 1,
-    string? RefusalReason = null)
+    string? RefusalReason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TreeOutputStoreMaxBytes = null)
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -36,6 +37,7 @@ public sealed record BuildReceipt(
                 value.Cache is not ("hit" or "miss" or "none") || string.IsNullOrWhiteSpace(value.TreeDigest) ||
                 value.Projects is null || value.Projects.Any(string.IsNullOrWhiteSpace) ||
                 !double.IsFinite(value.WallMs) || value.WallMs < 0 ||
+                value.TreeOutputStoreMaxBytes is < 0 ||
                 (value.CpuMs is { } cpu && (!double.IsFinite(cpu) || cpu < 0)) ||
                 (value.CpuMs is null && string.IsNullOrWhiteSpace(value.CpuMsUnavailableReason))) return false;
             receipt = value;

@@ -94,6 +94,11 @@ public enum MergeTrainGateOutcome
     Invalidated
 }
 
+public enum MergeTrainInvalidationReason
+{
+    BindingChanged
+}
+
 public enum MergeTrainEjectionReason
 {
     RebaseConflict,

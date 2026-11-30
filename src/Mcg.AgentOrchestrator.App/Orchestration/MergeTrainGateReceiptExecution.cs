@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -10,7 +11,7 @@ internal static class MergeTrainGateReceiptExecution
 {
     internal static MergeTrainReceipt Run(IGoalAcceptanceVerifier verifier, string workspacePath,
         MergeTrainIdentity identity, IReadOnlyList<string> changedFiles, MergeTrainAcceptanceStore store,
-        DotnetBuildEnvironmentLease stableSlotLease, AcceptanceRunExecutionOptions options,
+        DotnetBuildEnvironmentLease stableSlotLease, ConductorAutonomyPolicy policy, AcceptanceRunExecutionOptions options,
         Stopwatch clock, Func<DateTimeOffset> utcNow, CancellationToken cancellationToken, string attemptId)
     {
         var members = identity.Members;
@@ -19,7 +20,7 @@ internal static class MergeTrainGateReceiptExecution
             members[0].GoalId,
             stableSlotLease.Environment.BuildPermitIndex,
             cancellationToken,
-            options);
+            options with { TreeOutputStoreMaxBytes = TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes) });
         var verification = AcceptanceExecutionOwnerLifetime.Run(
             executionOwner,
             () =>

@@ -370,7 +370,7 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         var exact = ReadExactRow(rows, finding.Identity);
         if (arms[0].Passed && check.Passed && exact?.Value.Outcome == "Passed" &&
             rows.All(row => row.Value.Outcome != "Failed"))
-            return new("passed", "The original exact identity passed.", artifacts) { LaneEnvironmentVerified = true };
+            return new("passed", SoloBaselineRepairStore.ExactIdentityPassed, artifacts) { LaneEnvironmentVerified = true };
         if (!arms[0].Passed && !check.Passed && exact?.Value.Outcome == "Failed")
         {
             var selector = AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity);
@@ -387,10 +387,28 @@ internal static partial class SoloAcceptanceFailureReceiptReader
     {
         var candidate = ReadRepairCheck(result, FindingEvidenceArm.Candidate, candidateSha, finding, resultsRoot);
         var baseline = ReadRepairCheck(result, FindingEvidenceArm.Baseline, baselineSha, finding, resultsRoot);
-        if (allowCandidatePass && candidate.Outcome == "passed" && result.Passed && baseline.Outcome is "failed" or "passed")
+        if (candidate.Outcome == "passed" && result.Passed && baseline.Outcome is "failed" or "passed")
+        {
+            if (baseline.Outcome == "failed")
+                return baseline with { Outcome = "inherited", CandidateArtifacts = candidate.Artifacts };
             return candidate with { Artifacts = baseline.Artifacts, CandidateArtifacts = candidate.Artifacts };
+        }
+        if (candidate.Outcome == "passed" && result.Passed)
+        {
+            var selector = AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity);
+            var rejection = ReadBaselineAbsenceRejection(result, baselineSha, finding, selector, baseline.Detail);
+            if (rejection is null)
+                return candidate with
+                {
+                    Detail = $"The original exact identity {finding.Identity} was not reproduced. " +
+                        $"Selector {selector} in {finding.Project} was absent at baseline revision {baselineSha}.",
+                    CandidateArtifacts = candidate.Artifacts
+                };
+            return new("unresolved", $"{SoloBaselineRepairStore.CandidateDidNotConfirm(candidateSha, candidate.Detail)} {rejection}",
+                baseline.Artifacts, candidate.Artifacts);
+        }
         if (candidate.Outcome != "failed" || result.Passed)
-            return new("unresolved", $"The candidate arm at {candidateSha} did not confirm the original exact failure: {candidate.Detail}",
+            return new("unresolved", SoloBaselineRepairStore.CandidateDidNotConfirm(candidateSha, candidate.Detail),
                 baseline.Artifacts, candidate.Artifacts);
         return baseline with
         {
@@ -398,6 +416,49 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             CandidateArtifacts = candidate.Artifacts,
             Feedback = candidate.Feedback
         };
+    }
+
+    private static string? ReadBaselineAbsenceRejection(FocusedEvidenceRunResult result, string baselineSha,
+        SoloRepairFinding finding, string selector, string unresolvedDetail)
+    {
+        var arms = result.Arms?.Where(arm => arm.Arm == FindingEvidenceArm.Baseline).ToArray();
+        if (arms is null or [])
+            return "The verifier returned no baseline arm.";
+        if (arms is not [var baseline])
+            return "The verifier returned multiple baseline arms.";
+        if (baseline.Sha != baselineSha)
+            return $"The baseline arm revision {baseline.Sha} does not match the requested revision {baselineSha}.";
+        if (baseline.Checks is [])
+            return "The baseline arm returned no check.";
+        if (baseline.Checks is not [var check])
+            return "The baseline arm returned multiple checks.";
+        if (FocusedEvidenceExecution.IsFocusedEvidenceApparatusFailure(check))
+            return $"The baseline check reported an apparatus failure ({check.FailureClassification}). {unresolvedDetail}";
+        if (check.FailureClassification != AcceptanceFailureClassifications.FocusedSelectionAbsentAtBaseline)
+            return unresolvedDetail;
+        if (check.Passed || check.ExecutedTestCount != 0 || check.TestResultPaths is { Count: > 0 } ||
+            check.Advisory || check.TestResultIsExplicitCrossAttemptReuse)
+            return "The baseline absence check must be a non-advisory, non-passing check with zero executed tests and no result artifacts or reuse.";
+        if (!MatchesRepairProject(finding.Project, check.TestProjectPath))
+            return $"The baseline absence check project {check.TestProjectPath} does not match {finding.Project}.";
+
+        if (check.BaselineSourceAbsence is { } absence)
+        {
+            if (absence.BaselineSha != baselineSha)
+                return $"The baseline absence revision {absence.BaselineSha} does not match the requested revision {baselineSha}.";
+            if (absence.Selector == selector)
+                return null;
+        }
+        else
+        {
+            // The focused verifier records its canonical token in the check name.
+            var suffix = $" [FullyQualifiedName~{selector}]";
+            if (check.Name.EndsWith(suffix, StringComparison.Ordinal) &&
+                (finding.BaselineCheck is null || RepairCheckNameMatches(finding, check.Name[..^suffix.Length])))
+                return null;
+        }
+
+        return $"The baseline absence check does not identify the original selector {selector}.";
     }
 
     internal static bool IsRepairEvidenceError(Exception ex) =>

@@ -126,6 +126,7 @@ public sealed class AttributionOccupancyHeartbeatTests
     {
         using var fixture = new HeartbeatFixture();
         Directory.CreateDirectory(fixture.Storage.RootPath);
+        var orchestratorDirectory = Path.Combine(fixture.Storage.RootPath, ".orchestrator");
         var records = Enumerable.Range(1, 3)
             .Select(index => fixture.Progress(fixture.Clock.GetUtcNow().AddSeconds(index), $"target-{index}"))
             .ToArray();
@@ -137,14 +138,15 @@ public sealed class AttributionOccupancyHeartbeatTests
         for (var index = 0; index < records.Length; index++) Assert.Same(records[index], received[index]);
         received.Clear();
         var withoutSink = AcceptanceExecutionRunner.RunFocusedVerification(verifier, fixture.Storage.RootPath,
-            null, "focused", 0, null, false, TestContext.Current.CancellationToken, "main");
+            null, "focused", 0, null, false, TestContext.Current.CancellationToken, "main", orchestratorDirectory);
         Assert.Same(result, withoutSink);
         Assert.Equal(2, verifier.Calls);
         Assert.Empty(received);
 
         FocusedEvidenceRunResult Run(Action<AcceptanceGateProgress> sink) =>
             AcceptanceExecutionRunner.RunFocusedVerification(verifier, fixture.Storage.RootPath,
-                null, "focused", 0, null, false, TestContext.Current.CancellationToken, "main", progressSink: sink);
+                null, "focused", 0, null, false, TestContext.Current.CancellationToken, "main", orchestratorDirectory,
+                progressSink: sink);
     }
 
     internal sealed class HeartbeatFixture : IDisposable
