@@ -477,9 +477,9 @@ internal sealed partial class ConductorBatchLoop
             // An inline completion can schedule a relaunch before the next candidate.
             if (suppressNewAcceptanceAdmission()) break;
             if (state.Results.ContainsKey(goal.Id.Value)) continue;
-            if (reservation.HoldCompetitor(goal, policy) is { } competitorHold)
+            if (reservation.GetCompetitorHoldReason(goal) is { } competitorHold)
             {
-                state.Results[goal.Id.Value] = competitorHold;
+                state.Results[goal.Id.Value] = new(ParallelAcceptanceHeld(goal, policy, competitorHold, ConductorHoldOwner.AcceptanceQueue), null);
                 continue;
             }
             try
@@ -492,14 +492,15 @@ internal sealed partial class ConductorBatchLoop
             {
                 reservation.RevalidateUnavailableCandidate(goal, soloAdmission.Kind);
                 if (soloAdmission.Kind == SoloAcceptanceAdmissionKind.Capacity) state.DeferredByAdmission++;
-                var hold = ApplySoloAcceptanceHold(soloAdmission, driver, goal, policy, changedGoalLines) ?? reservation.HoldUnavailableCandidate(goal, policy);
+                var hold = ApplySoloAcceptanceHold(soloAdmission, driver, goal, policy, changedGoalLines) ??
+                    (reservation.IsReserved(goal) ? new(ParallelAcceptanceHeld(goal, policy, SoloRepairPassedPairReservation.CandidateUnavailableReason, ConductorHoldOwner.AcceptanceQueue), null) : null);
                 if (hold is not null) state.Results[goal.Id.Value] = hold;
                 continue;
             }
             var candidate = soloAdmission.Candidate!;
-            if (reservation.HoldCandidate(candidate, policy) is { } candidateHold)
+            if (reservation.GetCandidateHoldReason(candidate) is { } candidateHold)
             {
-                state.Results[goal.Id.Value] = candidateHold;
+                state.Results[goal.Id.Value] = new(ParallelAcceptanceHeld(candidate, policy, candidateHold, ConductorHoldOwner.AcceptanceQueue), null);
                 continue;
             }
             var stalledOldestBypass = soloAdmission.StalledOldestBypass;
@@ -677,7 +678,6 @@ internal sealed partial class ConductorBatchLoop
                     changedGoalLines);
             }
             finally { TrainEjectionReport.RefreshHold(driver, goal.Id, state.Results); }
-            if (suppressNewAcceptanceAdmission()) break;
         }
         PassedPairReservation.FinishTick(tick, changedGoalLines);
     }

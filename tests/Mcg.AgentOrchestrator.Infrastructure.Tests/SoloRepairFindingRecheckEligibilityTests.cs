@@ -57,6 +57,39 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     }
 
     [Fact]
+    public void ScopeLogAttributesMultiFileClosureHitToTheSelectingFile()
+    {
+        using var scenario = new SoloRepairFindingRetirementTests.Scenario();
+        const string rulePath = "tools/solo-rule.json";
+        scenario.ReadLiveScope(knownScope: true, fixture =>
+        {
+            var testFile = Path.Combine(fixture.Repo, TestPath);
+            const string declaration = "public class SoloTests {";
+            File.WriteAllText(testFile, File.ReadAllText(testFile).Replace(declaration,
+                $"{declaration}\n    public const string RulePath = \"{rulePath}\";", StringComparison.Ordinal));
+            fixture.Git("add", TestPath);
+        }, rulePath);
+        Assert.True(scenario.Scope.CanSuppress);
+        Assert.Contains(TestClass, scenario.Scope.Selection.TestClassNames);
+        Assert.Contains("notes.md", scenario.Scope.ChangedPaths);
+        Assert.Contains(rulePath, scenario.Scope.ChangedPaths);
+        Assert.DoesNotContain(TestPath, scenario.Scope.ChangedPaths);
+
+        var finding = scenario.Finding(scenario.Candidate, "first");
+        scenario.Retain(finding);
+        scenario.Advance();
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+
+        var row = Assert.Single(scenario.ReadScopeLog(), entry => entry.GetProperty("record").GetString() == "finding");
+        Assert.Equal(finding.Key, row.GetProperty("findingKey").GetString());
+        Assert.Equal("affected", row.GetProperty("outcome").GetString());
+        Assert.Equal("closure-hit", row.GetProperty("reason").GetString());
+        Assert.Equal(rulePath, row.GetProperty("changedPath").GetString());
+    }
+
+    [Fact]
     public void ResolvedDiffAffectsOnlySelectedClassesAndChangedTestFiles()
     {
         Assert.False(IsAffected([ProductionPath], ReverseDependencyTestSelection.Resolved(["Sample.Tests.OtherTests"])));
@@ -291,7 +324,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     }
 
     internal static (string Candidate, string Main, string Checkout) CreateMappedWorktree(SoloAttributedFailureRouteFixture fixture,
-        string changedTestPath = TestPath)
+        string changedTestPath = TestPath, Action<SoloAttributedFailureRouteFixture>? prepareMain = null)
     {
         fixture.Git("checkout", "main");
         const string manifest = "config/acceptance-manifest.json";
@@ -304,6 +337,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
             public class OtherTests { [Xunit.Fact] public void Fails() { } }
             """);
         fixture.Git("add", manifest, otherTestPath);
+        prepareMain?.Invoke(fixture);
         fixture.Git("commit", "-m", "Declare both test classes on main");
         var main = fixture.Git("rev-parse", "HEAD");
 

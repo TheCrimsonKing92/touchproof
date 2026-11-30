@@ -1,5 +1,4 @@
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Core.Conductor;
 using static Mcg.AgentOrchestrator.App.Orchestration.ConductorBatchLoop;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -8,6 +7,7 @@ internal sealed class SoloRepairPassedPairReservation(
     Func<ConductorDriver, Goal, GateReadyCandidateRevisionPair?>? readPassedPair = null)
 {
     internal const string HoldReason = "SoloRepairPassedPairReservation";
+    internal const string CandidateUnavailableReason = "reserved solo acceptance candidate unavailable; retry on next conduct tick";
     internal const int TickBound = ConductorBatchLoop.ParallelAcceptanceOldestWaiterStallTickThreshold;
 
     private readonly Dictionary<GoalId, GateReadyCandidateRevisionPair> _expiredPairs = new();
@@ -53,7 +53,6 @@ internal sealed class SoloRepairPassedPairReservation(
             _resumeOrdinaryAdmission = false;
             return;
         }
-
         Revalidate(driver, heldGoal, record);
         if (GoalId is not null)
         {
@@ -118,7 +117,7 @@ internal sealed class SoloRepairPassedPairReservation(
         try
         {
             return readPassedPair is null
-                ? driver._soloBaselineRepair?.ReadCurrentPassedRetainedFindingPair(goal, ReadCurrentPair)
+                ? driver._soloBaselineRepair?.ReadCurrentPassedRetainedFindingPair(goal, driver.ResolveCurrentMainHeadSha)
                 : readPassedPair(driver, goal);
         }
         catch (Exception ex)
@@ -127,11 +126,6 @@ internal sealed class SoloRepairPassedPairReservation(
             return null;
         }
 
-        GateReadyCandidateRevisionPair ReadCurrentPair(Goal owner)
-        {
-            var (candidate, main) = driver.ResolveCurrentAcceptanceHeads(owner);
-            return new(candidate, main);
-        }
     }
 
     private static GateReadyCandidateRevisionPair ReadCandidatePair(ConductorParallelAcceptanceCandidate candidate) =>
@@ -163,7 +157,7 @@ internal sealed class SoloRepairPassedPairReservation(
         internal IEnumerable<Goal> Order(IReadOnlyList<Goal> eligible) =>
             reservedGoal is null ? eligible : eligible.OrderByDescending(IsReserved);
 
-        internal ParallelLandingOutcome? HoldCompetitor(Goal goal, ConductorAutonomyPolicy policy)
+        internal string? GetCompetitorHoldReason(Goal goal)
         {
             if (IsReserved(goal) || reservedGoal is not { } reserved ||
                 (reservation.GoalId is null && !(_turnUsed && width == 1))) return null;
@@ -171,7 +165,7 @@ internal sealed class SoloRepairPassedPairReservation(
             var prefix = reserved.Value[..8];
             progress.Add($"ADMISSION tick={tick} result=held reason=solo-repair-passed-pair-reservation goal={goal.Id.Value[..8]} " +
                 $"reserved={prefix} age={age}/{TickBound}");
-            return Held(goal, policy, $"{HoldReason} for {prefix}; retry on next conduct tick");
+            return $"{HoldReason} for {prefix}; retry on next conduct tick";
         }
 
         internal void RevalidateUnavailableCandidate(Goal goal, SoloAcceptanceAdmissionKind kind)
@@ -180,16 +174,13 @@ internal sealed class SoloRepairPassedPairReservation(
                 reservation.Revalidate(driver, goal, Record);
         }
 
-        internal ParallelLandingOutcome? HoldUnavailableCandidate(Goal goal, ConductorAutonomyPolicy policy) =>
-            IsReserved(goal) ? Held(goal, policy, "reserved solo acceptance candidate unavailable; retry on next conduct tick") : null;
-
-        internal ParallelLandingOutcome? HoldCandidate(ConductorParallelAcceptanceCandidate candidate, ConductorAutonomyPolicy policy)
+        internal string? GetCandidateHoldReason(ConductorParallelAcceptanceCandidate candidate)
         {
             if (!IsReserved(candidate.Goal)) return null;
             if (!reservation.ValidateAdmissionPair(candidate, Record))
-                return Held(candidate.Goal, policy, "reserved solo acceptance revision pair changed; retry on next conduct tick");
+                return "reserved solo acceptance revision pair changed; retry on next conduct tick";
             return HasPendingTransientRetry(driver, candidate)
-                ? Held(candidate.Goal, policy, "reserved solo acceptance waiting for transient retry; retry on next conduct tick")
+                ? "reserved solo acceptance waiting for transient retry; retry on next conduct tick"
                 : null;
         }
 
@@ -206,8 +197,5 @@ internal sealed class SoloRepairPassedPairReservation(
         }
 
         private void Record(string text) => RecordProgress(tick, progress, text);
-
-        private static ParallelLandingOutcome Held(Goal goal, ConductorAutonomyPolicy policy, string reason) =>
-            new(ParallelAcceptanceHeld(goal, policy, reason, ConductorHoldOwner.AcceptanceQueue), null);
     }
 }

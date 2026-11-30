@@ -4,5 +4,5 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
-    internal (string? BranchHeadSha, string? MainHeadSha) ResolveCurrentAcceptanceHeads(Goal goal) => _resolveAcceptanceHeads(goal);
+    internal string? ResolveCurrentMainHeadSha(Goal goal) => _resolveAcceptanceHeads(goal).MainHeadSha;
 }

@@ -392,11 +392,14 @@ public sealed class SoloRepairFindingRetirementTests
         public IEnumerable<JsonElement> ReadScopeLog() => File.ReadLines(Path.Combine(_workspace.OrchestratorDirectory,
             SoloBaselineRepairCoordinator.RecheckScopeLogFileName)).Select(line => JsonSerializer.Deserialize<JsonElement>(line));
 
-        public void ReadLiveScope(bool knownScope)
+        public void ReadLiveScope(bool knownScope, Action<SoloAttributedFailureRouteFixture>? prepareMain = null,
+            string? mappedPath = null)
         {
             var (_, main, checkout) = SoloRepairFindingRecheckEligibilityTests.CreateMappedWorktree(_fixture,
-                "tests/Sample.Tests/OtherTests.cs");
+                "tests/Sample.Tests/OtherTests.cs", prepareMain);
             var candidate = SoloRepairFindingRecheckEligibilityTests.AddCandidateFile(_fixture, checkout, "notes.md", "Update documentation.");
+            if (mappedPath is not null)
+                candidate = SoloRepairFindingRecheckEligibilityTests.AddCandidateFile(_fixture, checkout, mappedPath, "{}");
             _fixture.Context = new(candidate, main, _fixture.Git("rev-parse", "HEAD^{tree}"), main);
             Scope = SoloRepairRecheckScopeReader.Read(_workspace, Goal, candidate, knownScope ? main : "invalid");
         }
