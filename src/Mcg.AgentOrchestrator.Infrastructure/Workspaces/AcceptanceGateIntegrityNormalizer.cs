@@ -18,14 +18,11 @@ internal static class AcceptanceGateIntegrityNormalizer
     internal static void Normalize(string path, IWorkerIntegrityLabeler? labeler = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        labeler ??= IntegrityLabelerOverrideForTests.Value;
-        if (labeler is null && !OperatingSystem.IsWindows())
+        labeler = ResolveLabeler(labeler);
+        if (labeler is null)
             return;
 
         var report = new AcceptanceGateIntegrityNormalizeReport();
-        labeler ??= new IcaclsIntegrityLabeler();
-        if (labeler is IcaclsIntegrityLabeler native)
-            labeler = new AcceptanceGateIntegrityLabeler(native);
         try
         {
             report.MeasureEntry(".", () => Relabel(path, directory: true));
@@ -92,22 +89,50 @@ internal static class AcceptanceGateIntegrityNormalizer
             owner.PrepareBuildArtifactIntegrity(environment.ArtifactsPath);
         else
             PrepareBuildArtifactRoot(environment.ArtifactsPath);
+
+        // A restore or build can add files after the owner memoizes root preparation.
+        AcceptanceGateLaunchIntegrityVerifier.Verify(environment.ArtifactsPath);
     }
 
     internal static void PrepareBuildArtifactRoot(string artifactsPath)
     {
         // Leased and derived baseline roots can be allocated before their first build.
-        Directory.CreateDirectory(artifactsPath);
+        try
+        {
+            var root = Directory.CreateDirectory(artifactsPath);
+            if (OperatingSystem.IsWindows() && (root.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new AcceptanceGateIntegrityPreparationException(artifactsPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new AcceptanceGateIntegrityPreparationException(artifactsPath, error);
+        }
         Normalize(artifactsPath);
     }
 
-    private static void SetAndConfirm(string path, bool recursive, bool directory, IWorkerIntegrityLabeler labeler)
+    internal static IWorkerIntegrityLabeler? ResolveLabeler(IWorkerIntegrityLabeler? labeler = null)
     {
-        if (!labeler.SetIntegrity(path, directory ? MediumInheritableLevel : "M", recursive))
-            throw new AcceptanceGateIntegrityPreparationException(path);
-        var state = labeler.Query(path);
-        if (!state.Exists || !state.Medium || state.Low || (directory && !state.Inheritable))
-            throw new AcceptanceGateIntegrityPreparationException(path);
+        labeler ??= IntegrityLabelerOverrideForTests.Value;
+        if (labeler is null && OperatingSystem.IsWindows())
+            labeler = new IcaclsIntegrityLabeler();
+        return labeler is IcaclsIntegrityLabeler native ? new AcceptanceGateIntegrityLabeler(native) : labeler;
+    }
+
+    internal static void SetAndConfirm(string path, bool recursive, bool directory, IWorkerIntegrityLabeler labeler)
+    {
+        try
+        {
+            if (!labeler.SetIntegrity(path, directory ? MediumInheritableLevel : "M", recursive))
+                throw new AcceptanceGateIntegrityPreparationException(path);
+            var state = labeler.Query(path);
+            if (!state.Exists || state.NativeQueryError is not null || !state.Medium || state.Low ||
+                (directory && !state.Inheritable))
+                throw new AcceptanceGateIntegrityPreparationException(path);
+        }
+        catch (Exception error) when (error is not AcceptanceGateIntegrityPreparationException)
+        {
+            throw new AcceptanceGateIntegrityPreparationException(path, error);
+        }
     }
 
     private sealed class RestoreAction(Action restore) : IDisposable
