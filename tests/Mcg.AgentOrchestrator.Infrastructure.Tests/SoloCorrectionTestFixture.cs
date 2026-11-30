@@ -72,15 +72,37 @@ internal sealed class SoloCorrectionTestFixture : IDisposable
 
     internal ConductorAdvanceOutcome.Held ReachVerifiedCeiling()
     {
+        PrepareCeilingFailure();
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(Route().Outcome);
+        Assert.Equal(SoloHoldReasons.CorrectionCeiling, held.Decision?.DiscriminatingEvidence);
+        Assert.Equal(GoalStatus.Verified, Goal.Status);
+        return held;
+    }
+
+    internal ConductorAdvanceOutcome.Held ReachDeferredVerifiedCeiling()
+    {
+        PrepareCeilingFailure();
+        // The introduced-failure route can use attributed evidence after LatestAcceptanceFailure is deferred.
+        var failure = SoloAttemptTrxFailureReader.Read(Goal, Attempt);
+        Assert.NotNull(failure);
+        Goal.DeferAcceptanceFailureForRetry();
+        Restart();
+
+        var goal = Goal;
+        var route = AttributedFailureDeveloperRoute.Decide(goal, failure, Context.CandidateSha, Context.MainSha);
+        Assert.True(route.IsRoute, route.DeclineReason);
+        AllowRoute = false;
+        return Assert.IsType<ConductorAdvanceOutcome.Held>(
+            Handler().RouteIntroduced(goal, goal.Id.Value[..8], Policy, failure, route).Outcome);
+    }
+
+    private void PrepareCeilingFailure()
+    {
         for (var i = 0; i < 4; i++)
             Correct($"Tests.Failure{i}", $"candidate-{i}");
 
         RecordFailure(null, AcceptanceFailureOrigin.Introduced);
         Trx("Tests.Unseen");
-        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(Route().Outcome);
-        Assert.Equal(SoloHoldReasons.CorrectionCeiling, held.Decision?.DiscriminatingEvidence);
-        Assert.Equal(GoalStatus.Verified, Goal.Status);
-        return held;
     }
 
     internal SoloAcceptanceFailureReceipt StaleReceipt() => new(1, Goal.Id.Value, "attempt", "old-candidate",
