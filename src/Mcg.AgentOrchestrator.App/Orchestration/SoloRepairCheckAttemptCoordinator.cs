@@ -7,19 +7,34 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed record SoloRepairCheckAttempt(Guid LaunchId, SoloRepairCheckRequest Request,
     string StateDirectory, string ExecutionDirectory, string IntegrationBranch, string? ProjectName,
-    SpawnProcessIdentity? Owner = null, string Outcome = "running", string? Detail = null);
+    SpawnProcessIdentity? Owner = null, string Outcome = "running", string? Detail = null,
+    int? StartingProcessId = null);
+
+internal readonly record struct SoloRepairCheckLaunch(
+    int ProcessId, SpawnProcessIdentity? Identity, Action<Action?>? BeginDrain = null);
 
 internal sealed class SoloRepairCheckAttemptCoordinator(
     OrchestratorWorkspace workspace,
     DotnetBuildStorageRoot buildStorageRoot,
-    Func<string, Guid, SpawnProcessIdentity?>? launch = null,
-    Func<SpawnProcessIdentity, SpawnTrackedProcessStatus>? classifyHolder = null)
+    Func<string, Guid, SoloRepairCheckLaunch>? launch = null,
+    Func<SpawnProcessIdentity, SpawnTrackedProcessStatus>? classifyHolder = null,
+    Func<int, bool>? isProcessAbsent = null)
 {
     internal const string OwnedProcessSubcommandName = "__solo-repair-check-attempt";
     private const string MetadataFile = "attempt.json";
     private readonly string _root = Path.Combine(workspace.OrchestratorDirectory, "solo-repair-check-attempts");
 
-    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request)
+    internal SoloRepairCheckAttemptCoordinator(OrchestratorWorkspace workspace, DotnetBuildStorageRoot buildStorageRoot,
+        Func<string, Guid, SpawnProcessIdentity> launch, Func<SpawnProcessIdentity, SpawnTrackedProcessStatus> classifyHolder)
+        : this(workspace, buildStorageRoot, (path, id) =>
+        {
+            var owner = launch(path, id);
+            return new SoloRepairCheckLaunch(owner.ProcessId, owner);
+        }, classifyHolder)
+    {
+    }
+
+    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request, int maxConcurrentChecks)
     {
         var directory = Path.Combine(_root, SoloBaselineRepairStore.Key(workspace.SqliteStatePath, request.Key));
         using var writer = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
@@ -38,21 +53,38 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         if (!SoloRepairCheckRunner.TryTakeOwnership(execution)) return;
         execution.ReleaseMutex();
 
+        // Serialize admission for this attempt root until the new owner is published.
+        using var admission = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(
+            Path.Combine(_root, ".admission"), TimeSpan.Zero);
+        if (admission is null || CountLiveAttempts() >= maxConcurrentChecks) return;
+
         Directory.CreateDirectory(directory);
         var attempt = new SoloRepairCheckAttempt(Guid.NewGuid(), request, workspace.OrchestratorDirectory,
             workspace.ExecutionDirectory, workspace.IntegrationBranch, OwnedChildWorkspaceResolver.RecordedProjectName(workspace));
         Save(path, attempt);
-        SpawnProcessIdentity? identity;
+        SoloRepairCheckLaunch started;
         try
         {
-            identity = (launch ?? LaunchOwnedProcess)(path, attempt.LaunchId);
+            started = (launch ?? LaunchOwnedProcess)(path, attempt.LaunchId);
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException or UnauthorizedAccessException)
         {
             Save(path, attempt with { Outcome = "launch-failed", Detail = ex.Message });
             return;
         }
-        if (identity is not null) Save(path, attempt with { Owner = identity });
+        try
+        {
+            Save(path, attempt with
+            {
+                Owner = started.Identity,
+                StartingProcessId = started.Identity is null ? started.ProcessId : null
+            });
+        }
+        finally
+        {
+            // Start observing exit after publishing the PID so even an already exited child can clear it.
+            started.BeginDrain?.Invoke(started.Identity is null ? () => ClearExitedStartingProcess(path, attempt.LaunchId) : null);
+        }
     }
 
     internal int CountLiveAttempts()
@@ -65,11 +97,19 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         });
     }
 
-    private bool HasLiveOwner(SoloRepairCheckAttempt? attempt) =>
-        attempt is { Outcome: "running", Owner: { } owner } &&
-        (classifyHolder?.Invoke(owner) ??
-            AcceptanceHolderIdentity.Classify(owner.ProcessId, owner.StartedAt, owner.ImagePath))
-            != SpawnTrackedProcessStatus.DeadOrRecycled;
+    private bool HasLiveOwner(SoloRepairCheckAttempt? attempt)
+    {
+        if (attempt is not { Outcome: "running" }) return false;
+        if (attempt.Owner is { } owner)
+            return (classifyHolder?.Invoke(owner) ??
+                AcceptanceHolderIdentity.Classify(owner.ProcessId, owner.StartedAt, owner.ImagePath))
+                != SpawnTrackedProcessStatus.DeadOrRecycled;
+
+        // A started child can still be waiting for the writer lease. An incomplete identity
+        // retains capacity until the child publishes its identity or outcome, or exit is confirmed.
+        return attempt.StartingProcessId is { } pid &&
+            !(isProcessAbsent ?? AcceptanceHolderIdentity.IsProcessAbsent)(pid);
+    }
 
     internal static int RunOwnedProcess(string metadataPath, Guid launchId)
     {
@@ -95,7 +135,7 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             return 0;
         if (owner is not null)
         {
-            attempt = attempt with { Owner = owner };
+            attempt = attempt with { Owner = owner, StartingProcessId = null };
             Save(metadataPath, attempt);
         }
 
@@ -157,7 +197,7 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         return (claimant, holderLabel);
     }
 
-    private SpawnProcessIdentity? LaunchOwnedProcess(string metadataPath, Guid launchId)
+    private SoloRepairCheckLaunch LaunchOwnedProcess(string metadataPath, Guid launchId)
     {
         var executable = Environment.ProcessPath ?? "dotnet";
         var info = new ProcessStartInfo(executable)
@@ -176,12 +216,12 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         info.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] = buildStorageRoot.RootPath;
 
         var process = HandleListProcessLauncher.StartSuppressed(info);
-        var identity = AcceptanceHolderIdentity.Capture(process.Id);
-        _ = DrainAndReleaseAsync(process);
-        return identity;
+        var pid = process.Id;
+        var identity = AcceptanceHolderIdentity.Capture(pid);
+        return new(pid, identity, onExit => { _ = DrainAndReleaseAsync(process, onExit); });
     }
 
-    private static async Task DrainAndReleaseAsync(HandleListLaunchedProcess process)
+    private static async Task DrainAndReleaseAsync(HandleListLaunchedProcess process, Action? onExit)
     {
         using (process)
         {
@@ -194,8 +234,27 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or Win32Exception)
             {
-                // The child owns execution and publishes its terminal status in metadata.
+                return;
             }
+
+            onExit?.Invoke();
+        }
+    }
+
+    private static void ClearExitedStartingProcess(string metadataPath, Guid launchId)
+    {
+        try
+        {
+            using var writer = StorageRetentionMaintenance.AcquireAttemptWriterLease(Path.GetDirectoryName(metadataPath)!);
+            if (Read(metadataPath) is { Outcome: "running", Owner: null, StartingProcessId: not null } attempt &&
+                attempt.LaunchId == launchId)
+            {
+                Save(metadataPath, attempt with { StartingProcessId = null });
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            Console.Error.WriteLine($"Could not release the solo repair check starting PID for launch {launchId}: {ex.Message}");
         }
     }
 
