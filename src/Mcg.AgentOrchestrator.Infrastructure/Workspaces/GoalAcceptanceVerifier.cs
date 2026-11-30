@@ -2498,7 +2498,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         }, buildRun.Run.Retried || testRun.Retried);
     }
 
-    private async Task<(AcceptanceCheckResult Result, bool Retried)> RunManagedMtpExecutableCheckCoreAsync(
+    internal async Task<(AcceptanceCheckResult Result, bool Retried)> RunManagedMtpExecutableCheckCoreAsync(
         AcceptanceManifestCheck check,
         string worktreePath,
         GoalId? goalId,
@@ -2515,17 +2515,17 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             attemptName,
             stableSlotIndex,
             stableSlotLease);
-        FocusedEvidenceArtifactPreparation.PrepareForLocalMtpLaunch(check, environment, _executionContext);
-        ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
-
         var telemetry = GoalAcceptanceVerifierTestTelemetry.ResolveTestTelemetry(
             check,
             environment,
             AcceptanceAttemptResultsPrefix,
             _invocationContext,
             testResultsDirectoryOverride);
-        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry);
         var arguments = BuildMtpTestArguments(check, EngineSettings, executableEnvironment ?? environment, telemetry, NeedsUnattendedHostIntegrationExclusion(check), TranslateCheckMtpFilter);
+        // MTP arguments begin with the dotnet host followed by the resolved managed assembly.
+        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, managedImagePath: arguments[1]);
+        ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
+        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
         var result = await RunLaneTestHostWithShardPermitAsync(
             arguments,

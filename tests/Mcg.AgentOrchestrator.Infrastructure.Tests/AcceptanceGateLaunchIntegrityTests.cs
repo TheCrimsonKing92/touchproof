@@ -110,7 +110,7 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
     }
 
     [Fact]
-    public async Task FocusedPreparationRepairsLateFileOutsideBin()
+    public async Task SharedPreparationRepairsLateFileOutsideBin()
     {
         var environment = CreateEnvironment();
         var labels = new RecordingLabeler();
@@ -120,11 +120,84 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
         var lateFile = WriteOutput(environment.ArtifactsPath, "obj", "late.dll");
         Assert.True(labels.Query(lateFile).Low);
 
-        FocusedEvidenceArtifactPreparation.PrepareForLocalMtpLaunch(
-            new Check { IsFocusedEvidenceSelection = true }, environment, owner);
+        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, owner);
 
         Assert.True(labels.Query(lateFile).Medium);
         Assert.Single(labels.Relabels, path => path == environment.ArtifactsPath);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task MtpLaunchRefusesSelectedNestedJunctionAndSkipsUnrelatedJunction(
+        bool selectLinkedImage, bool focused)
+    {
+        AcceptanceGateIntegrityTestSupport.RequireWindows();
+        var environment = CreateEnvironment();
+        var labels = new RecordingLabeler();
+        using var labelOverride = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(labels);
+        const string project = "fixture.csproj";
+        var invocation = new AcceptanceMtpInvocation
+        {
+            Project = project,
+            ExecutablePathTemplate = selectLinkedImage
+                ? "bin/linked/debug/fixture{executableExtension}"
+                : "bin/local/debug/fixture{executableExtension}",
+            Arguments = ["{executable}"]
+        };
+        await using var owner = CreateOwner(new AcceptanceGateEngineSettings { MtpInvocations = [invocation] });
+        owner.PrepareBuildArtifactIntegrity(environment.ArtifactsPath);
+
+        var bin = Directory.CreateDirectory(Path.Combine(environment.ArtifactsPath, "bin"));
+        var link = Path.Combine(bin.FullName, "linked");
+        var outside = Directory.CreateDirectory(Path.Combine(root, "outside")).FullName;
+        var outsideImage = WriteOutput(outside, "debug", "fixture.dll");
+        var linkedImage = Path.Combine(link, "debug", "fixture.dll");
+        if (!selectLinkedImage)
+            WriteOutput(bin.FullName, Path.Combine("local", "debug"), "fixture.dll");
+
+        var cancellationToken = TestContext.Current.CancellationToken;
+        try
+        {
+            var created = await WorkerProcessRunner.RunBufferedAsync(new(
+                $"New-Item -ItemType Junction -Path '{link.Replace("'", "''")}' -Target '{outside.Replace("'", "''")}' | Out-Null",
+                root, TimeSpan.FromSeconds(30)), cancellationToken);
+            Assert.False(created.TimedOut);
+            Assert.Equal(0, created.ExitCode);
+            Assert.True(File.Exists(linkedImage));
+            Assert.True((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0);
+
+            var launches = 0;
+            var verifier = WithRunner(owner, () =>
+            {
+                launches++;
+                Assert.True(labels.Query(invocation.ResolveManagedAssemblyPath(environment)).Medium);
+            });
+            var check = new Check { Name = "fixture MTP", Project = project, IsFocusedEvidenceSelection = focused };
+            Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckAsync() =>
+                verifier.RunManagedMtpExecutableCheckCoreAsync(check, root, null, null, null, environment,
+                    "fixture-mtp", cancellationToken);
+
+            if (selectLinkedImage)
+            {
+                var error = await Assert.ThrowsAsync<AcceptanceGateIntegrityPreparationException>(RunCheckAsync);
+                Assert.Contains(link, error.Message);
+                Assert.Equal(0, launches);
+            }
+            else
+            {
+                await RunCheckAsync();
+                Assert.Equal(1, launches);
+            }
+
+            Assert.DoesNotContain(labels.Queries, path => path == linkedImage || path == outsideImage);
+        }
+        finally
+        {
+            if (new DirectoryInfo(link).LinkTarget is not null)
+                Directory.Delete(link);
+        }
     }
 
     public void Dispose() => Directory.Delete(root, recursive: true);
@@ -136,9 +209,9 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
             ["--artifacts-path", artifacts], "fixture-owner");
     }
 
-    private AcceptanceFocusedVerificationOwner CreateOwner() => new(
+    private AcceptanceFocusedVerificationOwner CreateOwner(AcceptanceGateEngineSettings? settings = null) => new(
         new AcceptanceFocusedVerificationIdentity("fixture-focused", "fixture-goal", root,
-            "fixture-candidate", Path.Combine(root, "focused"), SlotIndex: null), new AcceptanceGateEngineSettings());
+            "fixture-candidate", Path.Combine(root, "focused"), SlotIndex: null), settings ?? new AcceptanceGateEngineSettings());
 
     private static GoalAcceptanceVerifier WithRunner(AcceptanceFocusedVerificationOwner owner, Action onLaunch) =>
         new(new GoalAcceptanceVerifier((_, _, _) =>
@@ -163,6 +236,7 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
     private sealed class RecordingLabeler : IWorkerIntegrityLabeler
     {
         internal List<string> Relabels { get; } = [];
+        internal List<string> Queries { get; } = [];
         internal string? UnrepairablePath { get; set; }
         internal bool ReportRepairSuccess { get; set; }
         private readonly HashSet<string> medium = new();
@@ -179,6 +253,7 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
 
         public IntegrityLabelState Query(string path)
         {
+            Queries.Add(path);
             var directory = Directory.Exists(path);
             var isMedium = medium.Contains(path);
             return new IntegrityLabelState(directory || File.Exists(path), Low: !isMedium,

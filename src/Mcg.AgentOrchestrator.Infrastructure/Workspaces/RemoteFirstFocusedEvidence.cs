@@ -4,23 +4,6 @@ using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.Accept
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal static class FocusedEvidenceArtifactPreparation
-{
-    internal static void PrepareForLocalMtpLaunch(
-        Check check, DotnetBuildEnvironment environment, IAcceptanceRunExecutionContext? context)
-    {
-        if (check.IsFocusedEvidenceSelection && OperatingSystem.IsWindows())
-        {
-            // The shared traversal skips links, so reject a linked bin that the fallback would use.
-            var bin = new DirectoryInfo(Path.Combine(environment.ArtifactsPath, "bin"));
-            if (bin.Exists && (bin.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new AcceptanceGateIntegrityPreparationException(bin.FullName);
-        }
-
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, context);
-    }
-}
-
 // A remote verdict owns its check. Only absent verdicts enter the existing local batch.
 internal static class RemoteFirstFocusedEvidence
 {
