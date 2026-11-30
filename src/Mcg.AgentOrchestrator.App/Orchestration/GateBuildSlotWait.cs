@@ -6,12 +6,12 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 /// <summary>
 /// Holds a Verified gate in awaiting-build-slot with one queue ticket and no acceptance attempt
-/// (src/Mcg.AgentOrchestrator.App/Orchestration/GateBuildSlotWait.cs:22-49).
-/// The launch path checks the wait before creating an attempt, including when reserving a regate successor
-/// (src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs:923-946,1430-1466).
+/// (src/Mcg.AgentOrchestrator.App/Orchestration/GateBuildSlotWait.cs:22-69).
+/// Gate launches that require a stable slot check the wait before creating an attempt, including regate successors
+/// (src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs:923-946,1430-1452,1480-1509).
 /// Capacity or the five-minute bound hands the same ticket to lease acquisition and its existing busy fault
-/// (src/Mcg.AgentOrchestrator.App/Orchestration/GateBuildSlotWait.cs:33-60 and
-/// src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs:1992-2032).
+/// (src/Mcg.AgentOrchestrator.App/Orchestration/GateBuildSlotWait.cs:33-69 and
+/// src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs:2018-2074).
 /// </summary>
 internal sealed class GateBuildSlotWait(
     DotnetBuildStorageRoot storageRoot,
@@ -36,9 +36,16 @@ internal sealed class GateBuildSlotWait(
         lock (_sync)
         {
             var snapshot = ObserveCapacity(goalId);
-            if (!snapshot.Readable || snapshot.UnheldPermits > snapshot.WaitingTickets)
+            if (!snapshot.Readable)
             {
-                EndEpisode(goalId, snapshot.Readable ? "slot-free" : "snapshot-unreadable");
+                if (_episodes.TryGetValue(goalId, out var unobserved) && !unobserved.Expired)
+                    EndEpisode(goalId, "snapshot-unreadable");
+                return false;
+            }
+
+            if (snapshot.UnheldPermits > snapshot.WaitingTickets)
+            {
+                EndEpisode(goalId, "slot-free");
                 return false;
             }
 
@@ -62,6 +69,12 @@ internal sealed class GateBuildSlotWait(
         }
     }
 
+    internal void EndForSerialFallback(GoalId goalId)
+    {
+        lock (_sync)
+            EndEpisode(goalId, "serial-fallback");
+    }
+
     internal void ReconcileEligibility()
     {
         if (stateDirectory is null)
@@ -81,7 +94,7 @@ internal sealed class GateBuildSlotWait(
             }
             catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
             {
-                // Retain the last known eligibility while the state store is unavailable.
+                Console.WriteLine($"GATE_BUILD_SLOT_WAIT_RECONCILE_FAILED reason={ex.GetType().Name}");
                 return;
             }
 
@@ -142,7 +155,7 @@ internal sealed class GateBuildSlotWait(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // The queue will expire the unrefreshed ticket if removal remains unavailable.
+            Console.WriteLine($"GATE_BUILD_SLOT_WAIT_TICKET_REMOVE_FAILED claimant={claimant.Key} reason={ex.GetType().Name}");
             return false;
         }
     }

@@ -181,6 +181,103 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
         Assert.Equal(0, lease.Environment.BuildPermitIndex);
     }
 
+    [Fact]
+    public void CapacityHoldDoesNotCountAsMissedActivationAdmission()
+    {
+        using var snapshot = IsolateProcessSnapshot();
+        using var first = HoldSlot(0);
+        using var second = HoldSlot(1);
+        using var probe = new ActivationAdmissionProbeScope(new MemoryStream());
+        ActivationAdmissionProbeScope.Current.Value = probe;
+        var tracker = new ActivationAdmissionProbeTracker();
+        var candidate = CreateCandidate(new AgentOrchestratorKernel());
+        var coordinator = CreateCoordinator();
+
+        probe.Waiting(census => census.Count([candidate.Goal], new Dictionary<string, ParallelLandingOutcome>()));
+        ActivationAdmissionProbeScope.RecordSolo(candidate.Goal.Id, new(ConductorBatchLoop.SoloAcceptanceAdmissionKind.Admissible));
+        AssertHeld(coordinator, candidate);
+
+        var held = probe.Take(tick: 1);
+        Assert.Equal("none", held.Phase);
+        Assert.Equal(0, held.Waiting);
+        tracker.Observe(held.Format(), _clock.GetUtcNow());
+        Assert.Null(tracker.NextDeadline);
+
+        first.Dispose();
+        var launched = Evaluate(coordinator, candidate);
+        var admitted = probe.Take(tick: 2);
+        Assert.Equal("admitted", admitted.Phase);
+        Assert.Equal(launched.Attempt.AttemptId, admitted.Attempt);
+    }
+
+    [Fact]
+    public void SerialFallbackLaunchesWhileStableSlotsAreHeld()
+    {
+        using var snapshot = IsolateProcessSnapshot();
+        using var first = HoldSlot(0);
+        using var second = HoldSlot(1);
+        var candidate = CreateCandidate(new AgentOrchestratorKernel());
+        var coordinator = CreateCoordinator();
+        var ran = false;
+
+        var result = coordinator.Evaluate(candidate, ConductorAutonomyPolicy.Conservative, (c, _, lease, _, _) =>
+        {
+            Assert.Null(lease);
+            ran = true;
+            return Passed(c);
+        }, AcceptanceStableSlotExhaustionPolicy.DegradeToSerial);
+
+        Assert.True(ran);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, result.Attempt.Outcome);
+        Assert.Empty(WaitEvents(candidate));
+        Assert.False(File.Exists(TicketPath(candidate)));
+    }
+
+    [Fact]
+    public void AttemptCreationFailureReleasesTicketForQueuedRepair()
+    {
+        using var snapshot = IsolateProcessSnapshot();
+        using var first = HoldSlot(0);
+        using var second = HoldSlot(1);
+        var candidate = CreateCandidate(new AgentOrchestratorKernel());
+        var coordinator = CreateCoordinator();
+
+        AssertHeld(coordinator, candidate);
+        Queue.Register(Repair);
+        var attemptDirectory = Directory.CreateDirectory(GoalAttemptDirectory(candidate));
+        File.WriteAllText(Path.Combine(attemptDirectory.FullName, "attempt-sequence.txt"), "2147483647");
+        first.Dispose();
+
+        Assert.Throws<OverflowException>(() => Evaluate(coordinator, candidate));
+        Assert.False(File.Exists(TicketPath(candidate)));
+        using var repairLease = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(AcquireRepairSlot()).Lease;
+        Assert.Equal(0, repairLease.Environment.BuildPermitIndex);
+    }
+
+    [Fact]
+    public void OwnedProcessFailureBeforeAcquisitionReleasesTicketForQueuedRepair()
+    {
+        using var snapshot = IsolateProcessSnapshot();
+        using var first = HoldSlot(0);
+        using var second = HoldSlot(1);
+        var candidate = CreateCandidate(new AgentOrchestratorKernel());
+        var coordinator = CreateCoordinator(launchOwnedProcess: _ => new(Environment.ProcessId));
+
+        AssertHeld(coordinator, candidate);
+        Queue.Register(Repair);
+        first.Dispose();
+
+        var launched = Evaluate(coordinator, candidate);
+        Assert.True(File.Exists(TicketPath(candidate)));
+        coordinator.CompleteOwnedProcessFailureForTests(launched.Attempt, new InvalidOperationException("Child setup failed"));
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Failed,
+            coordinator.TryReadLatest(candidate.Goal.Id.Value)?.Outcome);
+        Assert.False(File.Exists(TicketPath(candidate)));
+        using var repairLease = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(AcquireRepairSlot()).Lease;
+        Assert.Equal(0, repairLease.Environment.BuildPermitIndex);
+    }
+
     private ConductorParallelAcceptanceAttemptCoordinator CreateCoordinator(
         Func<ConductorParallelAcceptanceOwnedProcessLaunch, ConductorParallelAcceptanceOwnedProcessLaunchResult>?
             launchOwnedProcess = null)
@@ -237,6 +334,9 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
 
     private ConductEventRecord[] WaitEvents(ConductorParallelAcceptanceCandidate candidate)
     {
+        if (!File.Exists(EventPath))
+            return [];
+
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         return File.ReadLines(EventPath)
             .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, options)!)

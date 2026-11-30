@@ -924,8 +924,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 current.Outcome == ConductorParallelAcceptanceAttemptOutcome.StaleCandidate &&
                 current.SupersessionCause is not null)
             {
-                HoldGateForBuildSlot(candidate, dispatchKind);
-                var successor = CreateAttempt(
+                HoldGateForBuildSlot(candidate, dispatchKind, stableSlotExhaustionPolicy);
+                var successor = CreateLaunchAttempt(
                     candidate,
                     policy,
                     dispatchKind,
@@ -933,8 +933,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     requestContext,
                     stableSlotExhaustionPolicy,
                     BuildRelaunchProvenance(current, candidate, dispatchKind, focusedEvidenceRequest,
-                        requestContext, PreReviewEvidenceRelaunchTrigger.RegateSupersession));
-                CompleteSupersession(current, successor);
+                        requestContext, PreReviewEvidenceRelaunchTrigger.RegateSupersession),
+                    supersededAttempt: current);
                 return Launch(
                     candidate,
                     policy,
@@ -1427,11 +1427,54 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         }
     }
 
-    private void HoldGateForBuildSlot(ConductorParallelAcceptanceCandidate candidate, string dispatchKind)
+    private void HoldGateForBuildSlot(
+        ConductorParallelAcceptanceCandidate candidate,
+        string dispatchKind,
+        AcceptanceStableSlotExhaustionPolicy stableSlotExhaustionPolicy)
     {
-        if (dispatchKind == GateDispatchKind && candidate.Goal.Status == GoalStatus.Verified &&
-            _gateBuildSlotWait?.ShouldWait(candidate.Goal.Id) == true)
-            throw new GateAwaitingBuildSlotException(Path.Combine(_rootDirectory, candidate.Goal.Id.Value));
+        if (dispatchKind != GateDispatchKind || candidate.Goal.Status != GoalStatus.Verified || _gateBuildSlotWait is null)
+            return;
+
+        if (stableSlotExhaustionPolicy == AcceptanceStableSlotExhaustionPolicy.DegradeToSerial)
+        {
+            _gateBuildSlotWait.EndForSerialFallback(candidate.Goal.Id);
+            return;
+        }
+
+        if (!_gateBuildSlotWait.ShouldWait(candidate.Goal.Id))
+            return;
+
+        // A build-capacity hold does not count as a missed admission during activation.
+        if (ActivationAdmissionProbeScope.Current.Value is not null)
+            ActivationAdmissionProbeScope.RecordSolo(candidate.Goal.Id,
+                new(ConductorBatchLoop.SoloAcceptanceAdmissionKind.Capacity));
+
+        throw new GateAwaitingBuildSlotException(Path.Combine(_rootDirectory, candidate.Goal.Id.Value));
+    }
+
+    private ConductorParallelAcceptanceAttempt CreateLaunchAttempt(
+        ConductorParallelAcceptanceCandidate candidate,
+        ConductorAutonomyPolicy policy,
+        string dispatchKind,
+        string? focusedEvidenceRequest,
+        ConductorFocusedEvidenceRequestContext? requestContext,
+        AcceptanceStableSlotExhaustionPolicy stableSlotExhaustionPolicy,
+        PreReviewEvidenceRelaunchProvenance? relaunchProvenance,
+        ConductorParallelAcceptanceAttempt? supersededAttempt = null)
+    {
+        try
+        {
+            var attempt = CreateAttempt(candidate, policy, dispatchKind, focusedEvidenceRequest, requestContext,
+                stableSlotExhaustionPolicy, relaunchProvenance);
+            if (supersededAttempt is not null)
+                CompleteSupersession(supersededAttempt, attempt);
+            return attempt;
+        }
+        catch when (dispatchKind == GateDispatchKind)
+        {
+            ReleaseUnusedGateTicket(candidate.Goal.Id);
+            throw;
+        }
     }
 
     private ConductorParallelAcceptanceAttemptDecision Launch(
@@ -1446,7 +1489,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         PreReviewEvidenceRelaunchProvenance? relaunchProvenance = null)
     {
         if (reservedAttempt is null)
-            HoldGateForBuildSlot(candidate, dispatchKind);
+            HoldGateForBuildSlot(candidate, dispatchKind, stableSlotExhaustionPolicy);
 
         if (dispatchKind == PreReviewEvidenceDispatchKind && reservedAttempt is null &&
             _readPreReviewEvidenceCapacity is not null)
@@ -1456,7 +1499,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 throw new PreReviewEvidenceBuildSlotsBusyException(candidate.Goal.Id, snapshot);
         }
 
-        var attempt = reservedAttempt ?? CreateAttempt(
+        var attempt = reservedAttempt ?? CreateLaunchAttempt(
             candidate,
             policy,
             dispatchKind,
@@ -1787,6 +1830,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         string? stderrDetail = null;
         string? preReviewManifestIdentity = null;
         AcceptanceSelectedExecutionRecord? gateSelection = null;
+        var enteredSlotAcquisition = false;
         using var heartbeatTimer = new Timer(
             _ => WriteHeartbeat(attempt, "running"),
             null,
@@ -1807,6 +1851,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 : null;
             if (run is null)
             {
+                enteredSlotAcquisition = true;
                 run = RunWithAttemptTelemetryContext(
                     attempt,
                     candidate,
@@ -1830,12 +1875,6 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     },
                     selection => gateSelection = selection);
             }
-            else
-            {
-                // A pre-slot result completes the gate without taking over its queue ticket.
-                GateBuildSlotWait.ReleaseUnusedTicket(
-                    _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), _timeProvider, candidate.Goal.Id);
-            }
         }
         catch (OperationCanceledException ex)
         {
@@ -1854,6 +1893,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         {
             try
             {
+                if (attempt.Kind == GateDispatchKind && !enteredSlotAcquisition)
+                    ReleaseUnusedGateTicket(candidate.Goal.Id);
+
                 if (run is not null)
                 {
                     CompleteWithRunResult(attempt, run, stderrDetail, preReviewManifestIdentity, gateSelection);
@@ -2057,6 +2099,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             attempt.StableSlotExhaustionPolicy == AcceptanceStableSlotExhaustionPolicy.DegradeToSerial &&
             ex is DotnetBuildSlotsBusyException or BuildLockBlockedException)
         {
+            if (attempt.Kind == GateDispatchKind)
+                ReleaseUnusedGateTicket(candidate.Goal.Id);
+
             EmitAttemptLeaseReceipt(
                 "degrade",
                 attempt,
@@ -2194,7 +2239,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         }
     }
 
-    private void CompleteWithoutResult(
+    private bool CompleteWithoutResult(
         ConductorParallelAcceptanceAttempt attempt,
         ConductorParallelAcceptanceAttemptOutcome outcome,
         string detail,
@@ -2213,6 +2258,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         WriteTerminalExitReceipt(attempt, claimedTerminal, claimedExitCode: 1);
         TryAppendAttemptLog(attempt.StderrPath, $"{outcome}: {detail}{Environment.NewLine}");
         WriteHeartbeat(attempt, "exiting");
+        return claimedTerminal;
     }
 
     private void CompleteOwnedProcessFailure(
@@ -2221,7 +2267,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     {
         var transient = IsTransientAttemptIo(exception);
         TryAppendAttemptLog(attempt.StderrPath, $"{exception}{Environment.NewLine}");
-        CompleteWithoutResult(
+        var claimedTerminal = CompleteWithoutResult(
             attempt,
             exception is TimeoutException
                 ? ConductorParallelAcceptanceAttemptOutcome.InfrastructureDeferred
@@ -2230,6 +2276,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     : ConductorParallelAcceptanceAttemptOutcome.Failed,
             exception.Message,
             transient: transient);
+        if (claimedTerminal && attempt.Kind == GateDispatchKind)
+            ReleaseUnusedGateTicket(new GoalId(attempt.GoalId));
     }
 
     internal void CompleteOwnedProcessFailureForTests(
@@ -2253,11 +2301,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 ? CountConsecutiveTransientFailures(current) + 1
                 : current.TransientFailureCount
         });
-        if (claimedTerminal && attempt.Kind == GateDispatchKind && _gateBuildSlotWait is not null)
-        {
-            GateBuildSlotWait.ReleaseUnusedTicket(
-                _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), _timeProvider, new GoalId(attempt.GoalId));
-        }
+        if (claimedTerminal && attempt.Kind == GateDispatchKind)
+            ReleaseUnusedGateTicket(new GoalId(attempt.GoalId));
 
         TryAppendAttemptLog(attempt.StderrPath, stderrDetail);
         WriteTerminalExitReceipt(attempt, claimedTerminal, claimedExitCode: 1);
@@ -2269,6 +2314,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             Detail = exception.Message
         };
     }
+
+    private void ReleaseUnusedGateTicket(GoalId goalId) =>
+        GateBuildSlotWait.ReleaseUnusedTicket(
+            _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), _timeProvider, goalId);
 
     internal ConductorParallelAcceptanceAttempt CompleteLaunchFailureForTests(
         ConductorParallelAcceptanceAttempt attempt,
