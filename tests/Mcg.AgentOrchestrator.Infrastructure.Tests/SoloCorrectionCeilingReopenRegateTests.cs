@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: in-memory goals and a collaboration store in each fixture's unique directory.
@@ -39,29 +38,22 @@ public sealed class SoloCorrectionCeilingReopenRegateTests
     public async Task ReopenRegate_RestoredDeferredSoloCeilingHold_AcceptedWithoutWorkerRound()
     {
         using var fixture = new SoloCorrectionTestFixture();
-        var routedHold = fixture.ReachDeferredVerifiedCeiling();
+        var hold = fixture.ReachDeferredVerifiedCeiling();
         var goal = fixture.Goal;
-        Assert.Equal(SoloHoldReasons.CorrectionCeiling, routedHold.Decision?.DiscriminatingEvidence);
+        Assert.Equal(SoloHoldReasons.CorrectionCeiling, hold.Decision?.DiscriminatingEvidence);
+        Assert.Contains("attempt=attempt", hold.Reason);
         Assert.Equal(GoalStatus.Verified, goal.Status);
         Assert.True(goal.AcceptanceFailureDeferredForRetry);
         Assert.Null(goal.LatestAcceptanceFailure);
         Assert.Equal("attempt", goal.RetainedAcceptanceFailure?.AttemptId);
         Assert.Equal(4, goal.AutomaticAcceptanceRetryCount);
 
-        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(
-            fixture.Handler().Hold(goal, goal.Id.Value[..8], fixture.Policy, SoloHoldReasons.CorrectionCeiling).Outcome);
-        Assert.Contains(SoloHoldReasons.CorrectionCeiling, hold.Reason);
-        Assert.Contains("attempt=attempt", hold.Reason);
-
         var task = Assert.Single(goal.Tasks);
-        var tasksBefore = goal.Tasks.Select(item => (item.Id, item.Status, item.LastDispatch)).ToArray();
-        var workerEventsBefore = goal.Timeline
-            .Where(entry => entry.Kind is ProgressKind.TaskRetried or ProgressKind.TaskDispatchRecorded).ToArray();
-        fixture.AllowRoute = false;
+        var tasksBefore = JsonSerializer.Serialize(fixture.Kernel.ExportGoalSnapshot(goal.Id).Tasks);
+        var timelineBefore = goal.Timeline.ToArray();
         var (adjudication, store, intent, payload) = CreateAdjudication(fixture, task);
 
         fixture.Kernel.ValidateAcceptanceGateRetry(goal.Id, payload.Text);
-        Assert.True(SoloAcceptanceCorrectionHold.IsHeld(goal));
         adjudication.Apply(fixture.Kernel, goal, task, intent, payload, DateTimeOffset.UnixEpoch);
 
         var decision = await store.GetDecisionStateAsync($"adjudicate-{intent.Id}");
@@ -71,9 +63,10 @@ public sealed class SoloCorrectionCeilingReopenRegateTests
         Assert.Null(goal.RetainedAcceptanceFailure);
         Assert.False(goal.AcceptanceFailureDeferredForRetry);
         Assert.Equal(0, goal.AutomaticAcceptanceRetryCount);
-        Assert.Equal(tasksBefore, goal.Tasks.Select(item => (item.Id, item.Status, item.LastDispatch)).ToArray());
-        Assert.Equal(workerEventsBefore, goal.Timeline
-            .Where(entry => entry.Kind is ProgressKind.TaskRetried or ProgressKind.TaskDispatchRecorded).ToArray());
+        Assert.Equal(tasksBefore, JsonSerializer.Serialize(fixture.Kernel.ExportGoalSnapshot(goal.Id).Tasks));
+        Assert.Equal(timelineBefore, goal.Timeline.Take(timelineBefore.Length).ToArray());
+        Assert.All(goal.Timeline.Skip(timelineBefore.Length),
+            entry => Assert.Equal(ProgressKind.GoalPolicyDecision, entry.Kind));
     }
 
     [Fact]
@@ -117,20 +110,19 @@ public sealed class SoloCorrectionCeilingReopenRegateTests
         Assert.NotNull(failure);
         Assert.Null(failure.AttemptId);
         Assert.Null(failure.SoloFailureReceipt);
-        Assert.False(SoloAcceptanceCorrectionHold.IsHeld(goal));
-        var before = JsonSerializer.Serialize(fixture.Kernel.ExportGoalSnapshot(goal.Id) with { Timeline = [] });
+        var before = JsonSerializer.Serialize(fixture.Kernel.ExportGoalSnapshot(goal.Id));
         var (adjudication, store, intent, payload) = CreateAdjudication(fixture, task);
 
         var retry = Assert.Throws<InvalidOperationException>(() =>
             fixture.Kernel.ValidateAcceptanceGateRetry(goal.Id, payload.Text));
         Assert.Contains("Verified solo acceptance correction hold", retry.Message);
         var reopen = Assert.Throws<OperatorIntentAdjudicationRejectedException>(() =>
-            adjudication.Apply(fixture.Kernel, goal, task, intent, payload, DateTimeOffset.UnixEpoch));
+            adjudication.Apply(fixture.Kernel, goal, task, intent, payload, DateTimeOffset.UnixEpoch, recordTimeline: false));
         Assert.StartsWith("goal-not-acceptance-failed", reopen.Reason);
 
         var decision = await store.GetDecisionStateAsync($"adjudicate-{intent.Id}");
         Assert.Equal(EffectReceiptStatus.Rejected, decision!.Effect!.Status);
-        Assert.Equal(before, JsonSerializer.Serialize(fixture.Kernel.ExportGoalSnapshot(goal.Id) with { Timeline = [] }));
+        Assert.Equal(before, JsonSerializer.Serialize(fixture.Kernel.ExportGoalSnapshot(goal.Id)));
     }
 
     private static (OperatorIntentAdjudication Adjudication, CollaborationItemStore Store,
