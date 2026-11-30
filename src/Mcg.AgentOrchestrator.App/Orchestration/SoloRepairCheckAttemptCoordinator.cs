@@ -8,21 +8,28 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed record SoloRepairCheckAttempt(Guid LaunchId, SoloRepairCheckRequest Request,
     string StateDirectory, string ExecutionDirectory, string IntegrationBranch, string? ProjectName,
     SpawnProcessIdentity? Owner = null, string Outcome = "running", string? Detail = null,
-    int? StartingProcessId = null);
+    int? StartingProcessId = null, DateTimeOffset? LaunchedAt = null, int? ExitCode = null,
+    DateTimeOffset? ExitedAt = null)
+{
+    public IReadOnlyList<SoloRepairCheckLaunchRecord> PriorLaunches { get; init; } = [];
+}
 
 internal readonly record struct SoloRepairCheckLaunch(
-    int ProcessId, SpawnProcessIdentity? Identity, Action<Action?>? BeginDrain = null);
+    int ProcessId, SpawnProcessIdentity? Identity, Action<Action?>? BeginDrain = null,
+    DateTimeOffset? StartedAt = null);
 
 internal sealed class SoloRepairCheckAttemptCoordinator(
     OrchestratorWorkspace workspace,
     DotnetBuildStorageRoot buildStorageRoot,
     Func<string, Guid, SoloRepairCheckLaunch>? launch = null,
     Func<SpawnProcessIdentity, SpawnTrackedProcessStatus>? classifyHolder = null,
-    Func<int, bool>? isProcessAbsent = null)
+    Func<int, bool>? isProcessAbsent = null,
+    TimeProvider? clock = null)
 {
     internal const string OwnedProcessSubcommandName = "__solo-repair-check-attempt";
     private const string MetadataFile = "attempt.json";
     private readonly string _root = Path.Combine(workspace.OrchestratorDirectory, "solo-repair-check-attempts");
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     internal SoloRepairCheckAttemptCoordinator(OrchestratorWorkspace workspace, DotnetBuildStorageRoot buildStorageRoot,
         Func<string, Guid, SpawnProcessIdentity> launch, Func<SpawnProcessIdentity, SpawnTrackedProcessStatus> classifyHolder)
@@ -57,10 +64,15 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         using var admission = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(
             Path.Combine(_root, ".admission"), TimeSpan.Zero);
         if (admission is null || CountLiveAttempts() >= maxConcurrentChecks) return;
+        if (!SoloBaselineRepairTransitions.AdmitsLaunch(store, request.Key, _clock)) return;
 
         Directory.CreateDirectory(directory);
         var attempt = new SoloRepairCheckAttempt(Guid.NewGuid(), request, workspace.OrchestratorDirectory,
-            workspace.ExecutionDirectory, workspace.IntegrationBranch, OwnedChildWorkspaceResolver.RecordedProjectName(workspace));
+            workspace.ExecutionDirectory, workspace.IntegrationBranch, OwnedChildWorkspaceResolver.RecordedProjectName(workspace))
+        {
+            PriorLaunches = prior is null ? [] :
+                [.. prior.PriorLaunches, new(prior.LaunchId, prior.LaunchedAt, prior.ExitCode, prior.ExitedAt)]
+        };
         Save(path, attempt);
         SoloRepairCheckLaunch started;
         try
@@ -77,7 +89,8 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             Save(path, attempt with
             {
                 Owner = started.Identity,
-                StartingProcessId = started.Identity is null ? started.ProcessId : null
+                StartingProcessId = started.Identity is null ? started.ProcessId : null,
+                LaunchedAt = started.StartedAt ?? _clock.GetUtcNow()
             });
         }
         finally
@@ -126,7 +139,8 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
     }
 
     internal static int RunAttempt(string metadataPath, Guid launchId,
-        Func<SoloRepairCheckAttempt, SoloRepairCheckReceipt> execute, SpawnProcessIdentity? owner = null)
+        Func<SoloRepairCheckAttempt, SoloRepairCheckReceipt> execute, SpawnProcessIdentity? owner = null,
+        TimeProvider? clock = null)
     {
         // A child must still own the published launch when it acquires the writer lease.
         // This also fences a child created just before its parent died recording the PID.
@@ -146,10 +160,18 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         }
         catch (Exception ex)
         {
-            Save(metadataPath, attempt with { Outcome = "failed", Detail = ex.Message });
+            Save(metadataPath, attempt with
+            {
+                Outcome = "failed", Detail = ex.Message, ExitCode = 1,
+                ExitedAt = (clock ?? TimeProvider.System).GetUtcNow()
+            });
             return 1;
         }
-        Save(metadataPath, attempt with { Outcome = receipt.Outcome == "pending" ? "deferred" : "completed" });
+        Save(metadataPath, attempt with
+        {
+            Outcome = receipt.Outcome == "pending" ? "deferred" : "completed", ExitCode = 0,
+            ExitedAt = (clock ?? TimeProvider.System).GetUtcNow()
+        });
         return 0;
     }
 
@@ -216,12 +238,17 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         info.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] = buildStorageRoot.RootPath;
 
         var process = HandleListProcessLauncher.StartSuppressed(info);
+        var startedAt = _clock.GetUtcNow();
         var pid = process.Id;
         var identity = AcceptanceHolderIdentity.Capture(pid);
-        return new(pid, identity, onExit => { _ = DrainAndReleaseAsync(process, onExit); });
+        return new(pid, identity, onExit =>
+        {
+            _ = DrainAndReleaseAsync(process,
+                code => RecordLaunchExit(metadataPath, launchId, code, _clock.GetUtcNow()), onExit);
+        }, startedAt);
     }
 
-    private static async Task DrainAndReleaseAsync(HandleListLaunchedProcess process, Action? onExit)
+    private static async Task DrainAndReleaseAsync(HandleListLaunchedProcess process, Action<int> recordExit, Action? onExit)
     {
         using (process)
         {
@@ -237,7 +264,39 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
                 return;
             }
 
-            onExit?.Invoke();
+            try
+            {
+                recordExit(process.ExitCode);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+            {
+                Console.Error.WriteLine($"Could not read the solo repair check exit code: {ex.Message}");
+            }
+            finally
+            {
+                onExit?.Invoke();
+            }
+        }
+    }
+
+    internal static void RecordLaunchExit(string metadataPath, Guid launchId, int exitCode, DateTimeOffset exitedAt)
+    {
+        try
+        {
+            using var writer = StorageRetentionMaintenance.AcquireAttemptWriterLease(Path.GetDirectoryName(metadataPath)!);
+            if (Read(metadataPath) is not { } attempt || attempt.LaunchId != launchId ||
+                (attempt.ExitCode is not null && attempt.ExitedAt is not null))
+                return;
+
+            Save(metadataPath, attempt with
+            {
+                ExitCode = attempt.ExitCode ?? exitCode,
+                ExitedAt = attempt.ExitedAt ?? exitedAt
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            Console.Error.WriteLine($"Could not record the solo repair check exit for launch {launchId}: {ex.Message}");
         }
     }
 
@@ -263,7 +322,8 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            return JsonSerializer.Deserialize<SoloRepairCheckAttempt>(stream);
+            var attempt = JsonSerializer.Deserialize<SoloRepairCheckAttempt>(stream);
+            return attempt is { PriorLaunches: null } ? attempt with { PriorLaunches = [] } : attempt;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {
