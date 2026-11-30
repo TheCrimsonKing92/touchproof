@@ -27,6 +27,16 @@ internal readonly record struct SoloRepairCheckTransitionOutcome(
 internal static class SoloBaselineRepairTransitions
 {
     private static readonly TimeSpan CheckBudget = TimeSpan.FromMinutes(60);
+    internal static readonly TimeSpan MinimumLaunchBudget = TimeSpan.FromMinutes(10);
+
+    internal static bool AdmitsLaunch(SoloBaselineRepairStore store, string key, TimeProvider clock)
+    {
+        using var db = store.Open();
+        using var transaction = db.BeginTransaction(deferred: true);
+        var row = ReadCheck(transaction, key);
+        return row?.Result is null && (row?.ClaimedAt is not { } claimedAt ||
+            CheckBudget.Ticks - (clock.GetUtcNow().UtcTicks - claimedAt) >= MinimumLaunchBudget.Ticks);
+    }
 
     internal static SoloRepairCheckTransitionOutcome Apply(
         SoloBaselineRepairStore store, SoloRepairCheckEvent checkEvent, TimeProvider clock)
