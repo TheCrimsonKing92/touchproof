@@ -60,6 +60,57 @@ public sealed class MergeTrainReceiptTransitionModelTests
         }
     }
 
+    [Fact]
+    public void ImplicationExcludesExactRevisionAcrossMainAdvanceUntilOriginalDeadline()
+    {
+        var days = Bound(ReadM1(), "Implicated binding", "days");
+        var directory = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            var database = Path.Combine(directory, "train.db");
+            var clock = new ModelClock();
+            var firstMain = new string('c', 40);
+            var secondMain = new string('d', 40);
+            var candidate = ImplicationCandidate('a', 'b', secondMain);
+            var revised = ImplicationCandidate('a', 'e', secondMain);
+            var partner = ImplicationCandidate('f', 'f', secondMain);
+            var revision = new string('b', 40);
+            var key = ConductorAcceptanceCohortAttributedMembers.Key(candidate.GoalId, revision);
+            var store = new MergeTrainAcceptanceStore(database, clock);
+            store.RecordTrainImplicatedCandidate(candidate.GoalId, revision, "original", firstMain);
+
+            var deadline = Start.AddDays(days);
+            clock.Now = deadline.AddTicks(-1);
+            Assert.Equal(key, Assert.Single(store.ReadTrainImplicatedCandidateKeys()));
+            store.RecordTrainImplicatedCandidate(candidate.GoalId, revision, "replay-after-advance", secondMain);
+            var reopened = new MergeTrainAcceptanceStore(database, clock);
+            var keys = reopened.ReadTrainImplicatedCandidateKeys();
+            Assert.Equal(key, Assert.Single(keys));
+            Assert.Null(ConductorMergeTrainSelector.Select([candidate, partner], trainImplicatedMemberKeys: keys));
+            Assert.NotNull(ConductorMergeTrainSelector.Select([revised, partner], trainImplicatedMemberKeys: keys));
+
+            clock.Now = deadline;
+            keys = reopened.ReadTrainImplicatedCandidateKeys();
+            Assert.Empty(keys);
+            Assert.NotNull(ConductorMergeTrainSelector.Select([candidate, partner], trainImplicatedMemberKeys: keys));
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(directory);
+        }
+    }
+
+    private static ConductorSpeculativeAcceptanceCandidate ImplicationCandidate(char goal, char revision, string main)
+    {
+        var id = new GoalId(new string(goal, 32));
+        var projection = new GateReadyCandidateProjection(id, GoalLifecycleState.Verified,
+            GateReadyVerificationState.Satisfied, ChangeRiskTier.Behavior, ConductorTransitionDecision.Auto,
+            [$"src/Member{goal}.cs"], [$"member:{goal}"],
+            new GateReadyMergeEvidence(new string(revision, 40), main,
+                GateReadyMergeStatus.Clean, GateReadyMergeReason.NoConflictsDetected));
+        return new(id, new GateReadyCandidateProjectionResult.Ready(projection));
+    }
+
     private static void Passed(string doc)
     {
         var limit = Bound(doc, "No intent and no active M1 or M4 hold", "owning ticks");
@@ -138,7 +189,7 @@ public sealed class MergeTrainReceiptTransitionModelTests
 
     private static void AssertDurableRelease(string database, MergeTrainReceipt receipt, int releaseTick, bool operatorHold)
     {
-        var clock = new ReleaseClock();
+        var clock = new ModelClock();
         var store = new MergeTrainAcceptanceStore(database, clock);
         receipt = store.SaveGateReceipt(receipt);
         Assert.True(receipt.HasAuthoritativeLandingEvidence);
@@ -217,7 +268,7 @@ public sealed class MergeTrainReceiptTransitionModelTests
             ChangeRiskTier.Behavior, ConductorTransitionDecision.Auto, "Clean", "NoConflictsDetected", revision);
     }
 
-    private sealed class ReleaseClock : TimeProvider
+    private sealed class ModelClock : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = Start;
         public override DateTimeOffset GetUtcNow() => Now;

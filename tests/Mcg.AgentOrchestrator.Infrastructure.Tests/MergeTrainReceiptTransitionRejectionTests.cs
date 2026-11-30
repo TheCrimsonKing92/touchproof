@@ -109,9 +109,6 @@ public sealed class MergeTrainReceiptTransitionRejectionTests : IDisposable
         var secondMain = new string('d', 40);
         store.RecordTrainImplicatedCandidate(goal, candidate, "first", firstMain);
         store.SuppressPair("pair", "first");
-        Assert.Empty(store.ReadTrainImplicatedCandidateKeys(secondMain));
-        store.RecordTrainImplicatedCandidate(goal, candidate, "second", secondMain);
-        Assert.Single(store.ReadTrainImplicatedCandidateKeys(secondMain));
         _clock.Now = Start.AddDays(7).AddTicks(-1);
         store.SuppressPair("pair", "replay");
         Assert.Single(store.ReadSuppressedPairs());
@@ -121,11 +118,15 @@ public sealed class MergeTrainReceiptTransitionRejectionTests : IDisposable
         Assert.Empty(reopened.ReadTrainImplicatedCandidateKeys());
         reopened.SuppressPair("pair", "renewed");
         Assert.Single(reopened.ReadSuppressedPairs());
+        reopened.RecordTrainImplicatedCandidate(goal, candidate, "second", secondMain);
+        Assert.Single(reopened.ReadTrainImplicatedCandidateKeys());
         using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Database};Pooling=False");
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT train_id FROM merge_train_pair_suppressions;";
         Assert.Equal("first", command.ExecuteScalar());
+        command.CommandText = "SELECT observed_main_revision FROM merge_train_implicated_candidates;";
+        Assert.Equal(firstMain, command.ExecuteScalar());
     }
 
     [Theory]

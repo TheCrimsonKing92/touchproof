@@ -20,7 +20,7 @@ Each location identifies the mutation statement, including both branches where a
 | `merge_train_ejections` | Attempt membership ejection, reason and ordinal. | `MergeTrainAcceptanceStore.RecordEjections`, called by train execution. |
 | `merge_train_implicated_candidates` | Original implication of an exact candidate revision, with the main revision recorded as attribution evidence. | `MergeTrainReceiptTransitions.Persistence.RecordImplication`, called by `RecordTrainImplicatedCandidate`. |
 | `merge_train_pair_suppressions` | Original suppression of an exact pair fingerprint. | `MergeTrainReceiptTransitions.Persistence.SuppressPair`, called by `SuppressPair`. |
-| `merge_train_guard_renewals` | Subsequent implication and suppression intervals. | `MergeTrainReceiptTransitions.Persistence.RenewGuard`, called when a distinct binding is implicated or a guard is recorded again after expiry. |
+| `merge_train_guard_renewals` | Subsequent implication and suppression intervals. | `MergeTrainReceiptTransitions.Persistence.RenewGuard`, called when a guard is recorded again after expiry. |
 | `merge_train_bisection_outcomes` | Cached bisection result for receipt and train. | `MergeTrainAcceptanceStore.SaveBisectionOutcome`, called by bisection attempts. |
 | `merge_train_member_rechecks` | Cached member recheck or skip result for receipt and train. | `MergeTrainMemberRecheckOutcomeCache`, called by member recheck and recheck skip. |
 | `MergeTrainReceiptTransitions.HoldLedger` | Qualifying hold count, held members, per-pass observation and release by receipt generation. | `HoldLedger.Update`, called when `Apply` changes a local hold. |
@@ -99,6 +99,8 @@ The store constructor calls `CohortAcceptanceStoreSetup.Setup` at `src/Mcg.Agent
 | Observed this pass | Next pass started | Observation cleared | `MergeTrainReceiptTransitions.Apply` | 1 pass |
 | Held, released or stale-report latch | Process restart | Tracker absent | `MergeTrainReceiptTransitions.Apply` | On restart |
 | Released or stale-report latch | Durable invalidation, finalization or binding retirement | Latch retired | `MergeTrainReceiptTransitions.Apply` | Within 1 owning tick |
+
+Candidate implication follows the exact candidate revision across every main advance, including a passing remainder's landing. Repeated attribution for the same candidate during an active interval preserves its original expiry.
 
 The receipt row retains unused ticks and the first member-wait time across observations and process restarts. The process-local qualifying hold count starts again after a lost observation or a restart. A stale report records a diagnostic before retirement. A deadline can invalidate a receipt, escalate recovery, or retire a guard. Landing authority comes from the exact tested receipt generation and matching Ready selection.
 

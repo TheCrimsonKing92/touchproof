@@ -542,27 +542,21 @@ public sealed class MergeTrainAcceptanceStore
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            SELECT observed_main_revision, recorded_at FROM merge_train_implicated_candidates
+            SELECT recorded_at FROM merge_train_implicated_candidates
             WHERE goal_id=$goal AND candidate_revision=$candidate;
             """;
         command.Parameters.AddWithValue("$goal", goalId.Value);
         command.Parameters.AddWithValue("$candidate", candidateRevision);
         var now = _clock.GetUtcNow();
         var key = $"{goalId.Value}:{candidateRevision}";
-        bool hasOriginal;
-        State guard = new(Stage.Absent);
-        using (var reader = command.ExecuteReader())
-        {
-            hasOriginal = reader.Read();
-            if (hasOriginal)
-                guard = ReadGuard(reader.GetString(1), now, reader.GetString(0) != observedMainRevision);
-        }
-        if (hasOriginal && guard.GuardSince is null)
-            guard = ReadRenewal(connection, transaction, "implication", key, observedMainRevision, now);
+        var since = command.ExecuteScalar() as string;
+        var guard = since is null ? new(Stage.Absent) : ReadGuard(since, now);
+        if (since is not null && guard.GuardSince is null)
+            guard = ReadRenewal(connection, transaction, "implication", key, now);
         var decision = Apply(guard, new GuardAdded(), now);
         if (decision.Result == Result.Applied)
         {
-            if (hasOriginal)
+            if (since is not null)
                 Persistence.RenewGuard(connection, transaction, "implication", key, observedMainRevision, trainId,
                     decision.State.GuardSince!.Value);
             else
@@ -572,24 +566,22 @@ public sealed class MergeTrainAcceptanceStore
         transaction.Commit();
     }
 
-    public IReadOnlySet<string> ReadTrainImplicatedCandidateKeys() => ReadTrainImplicatedCandidateKeys(null);
-
-    internal IReadOnlySet<string> ReadTrainImplicatedCandidateKeys(string? currentMain)
+    public IReadOnlySet<string> ReadTrainImplicatedCandidateKeys()
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT goal_id, candidate_revision, observed_main_revision, recorded_at FROM merge_train_implicated_candidates;";
+        command.CommandText = "SELECT goal_id, candidate_revision, recorded_at FROM merge_train_implicated_candidates;";
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var now = _clock.GetUtcNow();
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
             {
-                if (ReadGuard(reader.GetString(3), now, currentMain is not null && reader.GetString(2) != currentMain).GuardSince is not null)
+                if (ReadGuard(reader.GetString(2), now).GuardSince is not null)
                     keys.Add($"{reader.GetString(0)}:{reader.GetString(1)}");
             }
         }
-        ReadRenewals(connection, "implication", keys, now, currentMain);
+        ReadRenewals(connection, "implication", keys, now);
         return keys;
     }
 
@@ -607,7 +599,7 @@ public sealed class MergeTrainAcceptanceStore
         var since = command.ExecuteScalar() as string;
         var guard = since is null ? new(Stage.Absent) : ReadGuard(since, now);
         if (since is not null && guard.GuardSince is null)
-            guard = ReadRenewal(connection, transaction, "pair", pairFingerprint, "", now);
+            guard = ReadRenewal(connection, transaction, "pair", pairFingerprint, now);
         var decision = Apply(guard, new GuardAdded(), now);
         if (decision.Result == Result.Applied)
         {
@@ -634,43 +626,42 @@ public sealed class MergeTrainAcceptanceStore
                     pairs.Add(reader.GetString(0));
             }
         }
-        ReadRenewals(connection, "pair", pairs, now, null);
+        ReadRenewals(connection, "pair", pairs, now);
         return pairs;
     }
 
-    private static State ReadGuard(string since, DateTimeOffset now, bool bindingChanged = false) =>
+    private static State ReadGuard(string since, DateTimeOffset now) =>
         Apply(new(Stage.Absent, GuardSince: DateTimeOffset.Parse(since, System.Globalization.CultureInfo.InvariantCulture)),
-            new GuardRead(bindingChanged), now).State;
+            new GuardRead(), now).State;
 
     private static State ReadRenewal(SqliteConnection connection, SqliteTransaction transaction,
-        string kind, string key, string binding, DateTimeOffset now)
+        string kind, string key, DateTimeOffset now)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             SELECT recorded_at FROM merge_train_guard_renewals
-            WHERE kind=$kind AND guard_key=$key AND binding=$binding ORDER BY recorded_at DESC LIMIT 1;
+            WHERE kind=$kind AND guard_key=$key ORDER BY recorded_at DESC LIMIT 1;
             """;
         command.Parameters.AddWithValue("$kind", kind);
         command.Parameters.AddWithValue("$key", key);
-        command.Parameters.AddWithValue("$binding", binding);
         return command.ExecuteScalar() is string since ? ReadGuard(since, now) : new(Stage.Absent);
     }
 
     private void ReadRenewals(SqliteConnection connection, string kind, HashSet<string> keys,
-        DateTimeOffset now, string? currentMain)
+        DateTimeOffset now)
     {
         if (!_hasGuardRenewals) return;
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT guard_key, binding, MAX(recorded_at) FROM merge_train_guard_renewals
-            WHERE kind=$kind GROUP BY guard_key, binding;
+            SELECT guard_key, MAX(recorded_at) FROM merge_train_guard_renewals
+            WHERE kind=$kind GROUP BY guard_key;
             """;
         command.Parameters.AddWithValue("$kind", kind);
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            if (ReadGuard(reader.GetString(2), now, currentMain is not null && reader.GetString(1) != currentMain).GuardSince is not null)
+            if (ReadGuard(reader.GetString(1), now).GuardSince is not null)
                 keys.Add(reader.GetString(0));
         }
     }
