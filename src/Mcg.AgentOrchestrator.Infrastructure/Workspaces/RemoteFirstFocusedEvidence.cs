@@ -4,32 +4,6 @@ using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.Accept
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal static class FocusedEvidenceArtifactPreparation
-{
-    internal static void PrepareForLocalMtpLaunch(
-        Check check, DotnetBuildEnvironment environment, IAcceptanceRunExecutionContext? context)
-    {
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, context);
-        if (!check.IsFocusedEvidenceSelection || !OperatingSystem.IsWindows())
-            return;
-
-        // Gate lanes prepare the lease in AcceptanceRunExecutionContext.cs:410-413.
-        // The local focused fallback (GoalAcceptanceVerifier.cs:1243-1245,2513-2535)
-        // can launch after a memoized root preparation and installation of Low files
-        // (TreeBuildOutputStore.cs:159-177,203-215). A Low apphost cannot open the
-        // Medium parent's event (PackageHelperHiddenLaunchTestsLauncherScriptTests.cs:26-28).
-        // Normalize the produced bin tree with the gate's Medium labels so the
-        // children run in the gate context and existing event permissions suffice.
-        var bin = new DirectoryInfo(Path.Combine(environment.ArtifactsPath, "bin"));
-        if (!bin.Exists)
-            return;
-        if ((bin.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new AcceptanceGateIntegrityPreparationException(bin.FullName);
-
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment.DeriveArtifactsPath(bin.FullName), context);
-    }
-}
-
 // A remote verdict owns its check. Only absent verdicts enter the existing local batch.
 internal static class RemoteFirstFocusedEvidence
 {
