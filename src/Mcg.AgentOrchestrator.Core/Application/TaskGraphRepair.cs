@@ -55,7 +55,7 @@ public static class TaskGraphRepair
         foreach (var item in parsed)
             kernel.AddTask(goalId, item.Role, item.Description, beforeRole: item.Before);
         if (goal.Status == GoalStatus.Verified)
-            kernel.RecordGoalStatusTransition(goal.SetStatus(GoalStatus.Active), GoalStatusTransitionRecorder.TaskGraphRepairApply);
+            kernel.RecordGoalStatusTransition(goal.SetStatus(GoalReopenStatusDerivation.Derive(goal.Status, GoalReopenReason.ReopenVerifiedAfterTaskGraphRepair)), GoalStatusTransitionRecorder.TaskGraphRepairApply);
     }
 
     private static bool TryRole(string? value, out AgentRole role) =>
