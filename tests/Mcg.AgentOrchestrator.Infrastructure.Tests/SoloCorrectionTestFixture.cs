@@ -83,6 +83,14 @@ internal sealed class SoloCorrectionTestFixture : IDisposable
         return held;
     }
 
+    internal ConductorAdvanceOutcome.Held ReachDeferredVerifiedCeiling()
+    {
+        var held = ReachVerifiedCeiling();
+        Goal.DeferAcceptanceFailureForRetry();
+        Restart();
+        return held;
+    }
+
     internal SoloAcceptanceFailureReceipt StaleReceipt() => new(1, Goal.Id.Value, "attempt", "old-candidate",
         Context.CandidateTreeSha, Context.MainSha, Context.BaselineSha, Root, new(Path.Combine(Root, "absent.json"), "digest"));
 
