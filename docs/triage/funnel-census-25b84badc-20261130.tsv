@@ -1,0 +1,1201 @@
+served	init	init
+served	init	init -b <value>
+served	config	config <value> <value>
+served	config	config <value> <value>
+served	config	config <value> <value>
+served	config	config <value> <value>
+launched	add	add <value>
+launched	add	add -A
+served	commit	commit -m <value>
+served	commit	commit -m <value>
+launched	branch	branch <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value>
+launched	update-index	update-index <value>
+launched	update-index	update-index <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	update-index	update-index <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain
+launched	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge-base	merge-base <value> <value> <value>
+launched	show-ref	show-ref
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain
+launched	show	show <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain
+launched	worktree	worktree <value> <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	merge	merge <value> -m <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	show	show <value>
+launched	add	add <value>
+launched	show	show <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	symbolic-ref	symbolic-ref <value> <value>
+launched	checkout	checkout <value>
+launched	branch	branch <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	show-ref	show-ref
+launched	merge-base	merge-base <value> <value> <value>
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	revert	revert <value> -m <value> <value>
+launched	show-ref	show-ref
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	merge	merge <value> <value>
+launched	diff	diff <value>
+launched	show	show <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	show-ref	show-ref
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain
+served	commit	commit -m <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	show	show <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+launched	diff	diff <value>
+launched	merge	merge <value> -m <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	revert	revert <value> -m <value> <value>
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	revert	revert <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+launched	merge	merge <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	revert	revert <value> -m <value> <value>
+launched	add	add <value>
+launched	commit	commit -m <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge-base	merge-base <value> <value> <value>
+launched	show	show <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	add	add <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	merge-base	merge-base <value> <value> <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge-base	merge-base <value> <value> <value>
+launched	show	show <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain
+launched	worktree	worktree <value> <value> <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	worktree	worktree <value> --porcelain <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	add	add <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	show-ref	show-ref
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain
+served	commit	commit -m <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+served	add	add <value>
+launched	diff	diff <value>
+served	commit	commit -m <value>
+served	rev-parse	rev-parse <value>
+launched	merge	merge <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	revert	revert <value> <value>
+launched	revert	revert <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	show	show <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	commit	commit -m <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain
+launched	worktree	worktree <value> <value> <value> <value>
+launched	show-ref	show-ref
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	add	add <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value>
+launched	diff	diff <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	show	show <value>
+launched	diff	diff <value>
+launched	merge	merge <value> <value>
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	diff	diff <value>
+launched	show	show <value>
+served	commit	commit -m <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+launched	revert	revert <value> -m <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value>
+launched	show	show <value>
+served	add	add <value>
+served	commit	commit -m <value>
+launched	show	show <value>
+served	rev-parse	rev-parse <value>
+launched	merge	merge <value> <value>
+launched	revert	revert <value> <value>
+launched	add	add <value>
+launched	revert	revert <value> <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	show	show <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	merge-base	merge-base <value> <value> <value>
+launched	show	show <value>
+launched	merge	merge <value> <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	merge	merge <value> <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	revert	revert <value> -m <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	revert	revert <value> -m <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	revert	revert <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+served	add	add <value>
+launched	commit	commit -m <value>
+launched	rev-parse	rev-parse <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	status	status --porcelain
+launched	worktree	worktree <value> --porcelain <value>
+launched	revert	revert <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	add	add <value>
+launched	revert	revert <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+served	add	add <value>
+launched	commit	commit -m <value>
+launched	rev-parse	rev-parse <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	merge	merge <value> <value>
+served	add	add <value>
+served	commit	commit -m <value>
+served	rev-parse	rev-parse <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge-base	merge-base <value> <value> <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	symbolic-ref	symbolic-ref <value> <value>
+launched	checkout	checkout <value>
+launched	branch	branch <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	revert	revert <value> -m <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	rev-list	rev-list <value> <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	diff	diff <value>
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	rev-list	rev-list <value> <value> <value> <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+launched	revert	revert <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	add	add <value>
+launched	show-ref	show-ref
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	diff	diff <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	merge	merge <value> -m <value> <value>
+served	commit	commit -m <value>
+launched	diff	diff <value>
+launched	revert	revert <value> -m <value> <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+served	add	add <value>
+launched	commit	commit -m <value>
+launched	diff	diff <value>
+launched	rev-parse	rev-parse <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	status	status --porcelain
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	revert	revert <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> -m <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	revert	revert <value> -m <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+served	add	add <value>
+launched	commit	commit -m <value>
+launched	rev-parse	rev-parse <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	merge	merge <value> <value>
+served	add	add <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+served	rev-parse	rev-parse <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	merge-base	merge-base <value> <value> <value>
+launched	show	show <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value>
+served	commit	commit -m <value> <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+served	commit	commit -m <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain
+served	commit	commit -m <value> <value> <value>
+launched	status	status --porcelain=<value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value>
+launched	merge	merge <value> -m <value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	revert	revert <value> -m <value> <value>
+launched	diff	diff <value>
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	rev-list	rev-list <value> <value> <value> <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	show-ref	show-ref
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain
+launched	rev-list	rev-list <value> <value> <value> <value>
+launched	show-ref	show-ref
+served	commit	commit -m <value>
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	diff	diff <value>
+launched	add	add <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value>
+launched	status	status --porcelain=<value> <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	add	add <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+served	commit	commit -m <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> -b <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+served	commit	commit -m <value> <value> <value>
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	show-ref	show-ref
+launched	worktree	worktree <value> --porcelain
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	status	status --porcelain=<value> <value>
+launched	diff	diff <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	worktree	worktree <value> --porcelain <value>
+launched	worktree	worktree <value> <value> <value> <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
+launched	add	add <value>
+served	commit	commit -m <value>
