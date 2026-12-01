@@ -13,7 +13,6 @@ internal static class AcceptanceLaneRerunSelection
     internal const string NoClassForm = "no-class-form";
     internal const string UnsafeSelectorCharacter = "unsafe-selector-character";
     internal const string TooManyMethods = "too-many-methods";
-    private const string AssemblyCleanupPrefix = "[Test Assembly Cleanup Failure";
 
     internal sealed record Plan(IReadOnlyList<FocusedEvidenceFilterToken> Tokens, string? FallbackReason)
     {
@@ -33,7 +32,7 @@ internal static class AcceptanceLaneRerunSelection
                 return Plan.WholeLane(BlankIdentity);
             if (identity.Trim().Equals("unknown test", StringComparison.Ordinal))
                 return Plan.WholeLane(UnknownIdentity);
-            if (identity.StartsWith(AssemblyCleanupPrefix, StringComparison.Ordinal))
+            if (AcceptanceSyntheticFixtureRowClassifier.IsAssemblyCleanupIdentity(identity))
                 return Plan.WholeLane(AssemblyCleanupIdentity);
 
             var selector = AcceptanceTrxTestIdentityResolver.NormalizeSelector(identity);
