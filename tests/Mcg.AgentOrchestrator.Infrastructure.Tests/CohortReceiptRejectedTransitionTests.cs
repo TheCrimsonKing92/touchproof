@@ -90,15 +90,6 @@ public sealed class CohortReceiptRejectedTransitionTests
             db.Binding with { PriorIntegration = null }), CohortReceiptRejection.ConflictingIntent);
     }
 
-    [Fact]
-    public void Expired_preparation_retry_cannot_authorize_ref_moves()
-    {
-        using var db = new CohortReceiptTestDatabase();
-        db.Prepare();
-        db.Clock.Advance(TimeSpan.FromMinutes(30));
-        AssertRejectedWithoutWrites(db, new CohortReceiptEvent.Prepare(db.Binding), CohortReceiptRejection.Expired);
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

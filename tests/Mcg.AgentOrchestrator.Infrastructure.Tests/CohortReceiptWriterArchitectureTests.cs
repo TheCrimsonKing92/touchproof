@@ -22,9 +22,6 @@ public sealed class CohortReceiptWriterArchitectureTests
         + Table + @"(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex TableArgument = new(
         "^" + Table + "$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly MethodInfo EnsureColumn = typeof(CohortAcceptanceStoreSetup).GetMethod(
-        "EnsureColumn", BindingFlags.Static | BindingFlags.NonPublic)!;
-
     [Fact]
     public void Production_landing_intent_and_invalidation_writes_belong_to_Apply()
     {
@@ -94,12 +91,18 @@ public sealed class CohortReceiptWriterArchitectureTests
     {
         // The next two operands must be the column and definition strings, followed by the exact DDL helper.
         const int instructionSize = 1 + sizeof(int);
-        return method.DeclaringType == typeof(CohortAcceptanceStoreSetup) &&
-            offset + 3 * instructionSize <= bytes.Length &&
-            bytes[offset] == OpCodes.Ldstr.Value &&
-            bytes[offset + instructionSize] == OpCodes.Ldstr.Value &&
-            bytes[offset + 2 * instructionSize] == OpCodes.Call.Value &&
-            method.Module.ResolveMethod(BitConverter.ToInt32(bytes, offset + 2 * instructionSize + 1)) == EnsureColumn;
+        if (method.DeclaringType != typeof(CohortAcceptanceStoreSetup) ||
+            offset + 3 * instructionSize > bytes.Length ||
+            bytes[offset] != OpCodes.Ldstr.Value ||
+            bytes[offset + instructionSize] != OpCodes.Ldstr.Value ||
+            bytes[offset + 2 * instructionSize] != OpCodes.Call.Value)
+            return false;
+
+        var target = method.Module.ResolveMethod(BitConverter.ToInt32(bytes, offset + 2 * instructionSize + 1));
+        return target is MethodInfo { Name: "EnsureColumn", IsPrivate: true, IsStatic: true } helper &&
+            helper.DeclaringType == typeof(CohortAcceptanceStoreSetup) && helper.ReturnType == typeof(void) &&
+            helper.GetParameters().Select(parameter => parameter.ParameterType)
+                .SequenceEqual([typeof(SqliteConnection), typeof(string), typeof(string), typeof(string)]);
     }
 
     private static class FixtureWriter

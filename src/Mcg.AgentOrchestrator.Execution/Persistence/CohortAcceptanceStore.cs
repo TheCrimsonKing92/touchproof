@@ -407,7 +407,11 @@ public sealed partial class CohortAcceptanceStore
     public void PrepareLanding(
         AcceptanceCohortReceipt receipt,
         string combinedCommitRevision,
-        string? priorIntegrationRevision = null)
+        string? priorIntegrationRevision = null) =>
+        RequireLandingPreparation(TryPrepareLanding(receipt, combinedCommitRevision, priorIntegrationRevision));
+
+    internal CohortReceiptTransition TryPrepareLanding(
+        AcceptanceCohortReceipt receipt, string combinedCommitRevision, string? priorIntegrationRevision)
     {
         ArgumentNullException.ThrowIfNull(receipt);
         var commit = AcceptanceCohortMemberBinding.NormalizeRevision(
@@ -419,7 +423,11 @@ public sealed partial class CohortAcceptanceStore
                 priorIntegrationRevision,
                 nameof(priorIntegrationRevision));
         var binding = new CohortLandingBinding(receipt.Identity.Value, receipt.ReceiptId, commit, priorIntegration);
-        var result = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.Prepare(binding), _clock);
+        return CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.Prepare(binding), _clock);
+    }
+
+    internal static void RequireLandingPreparation(CohortReceiptTransition result)
+    {
         if (result.Kind == CohortReceiptTransitionKind.Rejected)
         {
             var message = result.Rejection == CohortReceiptRejection.NoLandingEvidence
@@ -427,6 +435,25 @@ public sealed partial class CohortAcceptanceStore
                 : $"Cohort landing could not be prepared: {result.Rejection}.";
             throw new InvalidOperationException(message);
         }
+    }
+
+    internal CohortReceiptTransition? CheckLandingDeadline(
+        AcceptanceCohortReceipt receipt, string executionDirectory, string integrationBranch,
+        out CohortLandingBinding? preparedBinding)
+    {
+        var cohortId = receipt.Identity.Value;
+        var receiptId = receipt.ReceiptId;
+        var prepared = CohortReceiptTransitions.ReadPreparedLanding(this, cohortId, receiptId);
+        preparedBinding = prepared?.Binding;
+        var anchor = prepared is { } intent ? intent.PreparedAt : receipt.CompletedAt;
+        if (!CohortReceiptTransitions.IsDue(anchor, _clock.GetUtcNow()))
+            return null;
+
+        var restoration = preparedBinding is null
+            ? CohortRefRestoration.NotApplicable
+            : ObservePreparedLanding(executionDirectory, integrationBranch, preparedBinding);
+        return CohortReceiptTransitions.Apply(this,
+            new CohortReceiptEvent.Deadline(cohortId, receiptId, preparedBinding, restoration), _clock);
     }
 
     public IReadOnlyList<AcceptanceCohortLandingRecovery> RecoverPreparedLandings(string executionDirectory, string integrationBranch)
@@ -466,13 +493,9 @@ public sealed partial class CohortAcceptanceStore
                     intent.CohortId, receipt.ReceiptId, intent, CohortRefRestoration.EvidenceUnavailable), _clock);
                 continue;
             }
-            if (GitCli.Run(
-                    executionDirectory,
-                    "merge-base", "--is-ancestor", intent.Commit, $"refs/heads/{integrationBranch}").ExitCode != 0)
+            var restoration = ObservePreparedLanding(executionDirectory, integrationBranch, intent);
+            if (restoration != CohortRefRestoration.CommitReachable)
             {
-                var restoration = RestoreIntegrationAfterInterruptedLanding(executionDirectory, intent)
-                    ? CohortRefRestoration.Proved
-                    : CohortRefRestoration.Unproved;
                 _ = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.RecoveryInvalidate(
                     intent.CohortId, receipt.ReceiptId, intent, restoration), _clock);
                 continue;
@@ -735,6 +758,18 @@ public sealed partial class CohortAcceptanceStore
         command.Parameters.AddWithValue("$goal", goalId.Value);
         command.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToString("O"));
         command.ExecuteNonQuery();
+    }
+
+    private static CohortRefRestoration ObservePreparedLanding(
+        string executionDirectory, string integrationBranch, CohortLandingBinding intent)
+    {
+        if (GitCli.Run(executionDirectory, "merge-base", "--is-ancestor",
+                intent.Commit, $"refs/heads/{integrationBranch}").ExitCode == 0)
+            return CohortRefRestoration.CommitReachable;
+
+        return RestoreIntegrationAfterInterruptedLanding(executionDirectory, intent)
+            ? CohortRefRestoration.Proved
+            : CohortRefRestoration.Unproved;
     }
 
     private static bool RestoreIntegrationAfterInterruptedLanding(

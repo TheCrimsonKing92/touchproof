@@ -552,6 +552,80 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PreparedLanding_FirstDueRetryRecordsTheRefDisposition(bool canRestore)
+    {
+        var repo = CreateAcceptanceCohortRepository();
+        try
+        {
+            var kernel = new AgentOrchestratorKernel();
+            var first = CreateCompletedGoal(kernel, "First deadline member", repo);
+            var second = CreateCompletedGoal(kernel, "Second deadline member", repo);
+            var firstCandidate = CreateCandidate(repo, first.Id.Value, "src/A.cs", "a");
+            var secondCandidate = CreateCandidate(repo, second.Id.Value, "tests/B.cs", "b");
+            var bindings = new[]
+            {
+                Bind(first.Id, firstCandidate.Revision, "src/A.cs", "resource:a"),
+                Bind(second.Id, secondCandidate.Revision, "tests/B.cs", "resource:b")
+            };
+            var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var main = RunGitOutput(repo, "rev-parse", "main").Trim();
+            using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(
+                repo, main, bindings, workspace.IntegrationBranch);
+            var identity = AcceptanceCohortIdentity.Create(bindings, main, integration.TreeRevision, "manifest-v1");
+            var clock = new CohortReceiptTestDatabase.ManualClock(CohortNormalizedFixture.Now);
+            var databasePath = Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db");
+            var store = new CohortAcceptanceStore(databasePath, clock);
+            var receipt = store.SaveGateReceipt(new AcceptanceCohortReceipt(
+                "deadline-retry-receipt", identity, AcceptanceCohortGateOutcome.Passed, clock.GetUtcNow(),
+                100, [], GateExitCode: 0, GateTestResultPaths: [WritePassingTrx(repo, "deadline-retry.trx")],
+                ValidForLanding: true));
+            store.PrepareLanding(receipt, integration.CommitRevision, main);
+            const string integrationRef = "refs/heads/" + LandingExecutor.IntegrationBranchName;
+            RunGit(repo, "update-ref", integrationRef, integration.CommitRevision);
+            if (!canRestore)
+            {
+                var lockPath = RunGitOutput(repo, "rev-parse", "--git-path", integrationRef + ".lock").Trim();
+                File.WriteAllText(Path.GetFullPath(lockPath, repo), "");
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(30));
+            var result = LandingExecutor.ExecuteCohort(kernel, [first, second], workspace, receipt,
+                integration.CommitRevision, store, ConductorAutonomyPolicy.Permissive);
+
+            Assert.Equal(canRestore ? AcceptanceCohortLandingOutcome.StateInvalidated : AcceptanceCohortLandingOutcome.RetryableHold,
+                result.Outcome);
+            Assert.Equal(main, RunGitOutput(repo, "rev-parse", "main").Trim());
+            Assert.Equal(canRestore ? main : integration.CommitRevision,
+                RunGitOutput(repo, "rev-parse", integrationRef).Trim());
+            var stored = Assert.IsType<AcceptanceCohortReceipt>(store.TryReadReceipt(identity.Value));
+            Assert.False(stored.HasAuthoritativeLandingEvidence);
+            Assert.Equal(canRestore ? AcceptanceCohortInvalidationReason.LandingStateChanged
+                : AcceptanceCohortInvalidationReason.RecoveryEvidenceUnavailable, stored.Invalidation?.Reason);
+            Assert.Contains(canRestore ? "safely restored" : "RecoveryEscalated", result.Message, StringComparison.Ordinal);
+
+            using var connection = store.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT state, receipt_id, combined_commit_revision, prior_integration_revision
+                FROM cohort_landing_intents WHERE cohort_id=$cohort;
+                """;
+            command.Parameters.AddWithValue("$cohort", identity.Value);
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+            Assert.Equal(canRestore ? "invalidated" : "prepared", reader.GetString(0));
+            Assert.Equal(receipt.ReceiptId, reader.GetString(1));
+            Assert.Equal(integration.CommitRevision, reader.GetString(2));
+            Assert.Equal(main, reader.GetString(3));
+        }
+        finally
+        {
+            DeleteDirectory(repo);
+        }
+    }
+
     [Fact]
     public void ConstructorRecovery_DefersEntireCohortUntilReplacementLeaseIsReleased()
     {
@@ -860,6 +934,9 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
                 Assert.Equal(HumanInputAnswerOrigin.Worker, typed.AuthoritativeAnswer!.Origin);
             }
 
+            var prepared = CohortReceiptTransitions.ReadPreparedLanding(store, identity.Value, held.Receipt!.ReceiptId);
+            if (scenario == "late-legacy")
+                Assert.NotNull(prepared);
             driver.LandingMutationBlocker = null;
             var landed = driver.RunAcceptanceCohort(
                 selection,
@@ -872,6 +949,8 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             Assert.Equal(identity.Value, landed.Receipt?.Identity.Value);
             Assert.All(landed.MemberResults.Values, result => Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome));
             Assert.Equal(2, landings.Count);
+            if (prepared is { } original)
+                Assert.Equal(original.Binding.Commit, RunGitOutput(repo, "rev-parse", "main").Trim());
             Assert.False(unrelatedWait.IsCompleted);
             if (wait is not null) Assert.Equal("Operator verified required receipt", wait.Answer);
             Assert.Equal(identity.CombinedTreeRevision, RunGitOutput(repo, "rev-parse", "main^{tree}").Trim());

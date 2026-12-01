@@ -115,14 +115,11 @@ internal static class CohortReceiptTransitions
 
         if (intent is not null)
         {
+            if (IsDue(intent.PreparedAt, now))
+                return Reject(state, CohortReceiptRejection.Expired, receipt);
             if (intent.Binding != prepare.Binding)
                 return Reject(state, CohortReceiptRejection.ConflictingIntent, receipt);
-
-            // An expired retry cannot authorize ref moves. Recovery owns the ref observation needed
-            // to distinguish a landed commit, a safe restoration and a failed restoration.
-            return IsDue(intent.PreparedAt, now)
-                ? Reject(state, CohortReceiptRejection.Expired, receipt)
-                : new(CohortReceiptTransitionKind.Replayed, state, Receipt: receipt);
+            return new(CohortReceiptTransitionKind.Replayed, state, Receipt: receipt);
         }
 
         if (IsDue(receipt.CompletedAt, now))
@@ -144,11 +141,13 @@ internal static class CohortReceiptTransitions
         SqliteConnection connection, SqliteTransaction transaction, AcceptanceCohortReceipt receipt,
         Intent? intent, CohortReceiptState state, CohortReceiptEvent.Invalidate invalidate, DateTimeOffset now)
     {
-        if (state is CohortReceiptState.Finalized or CohortReceiptState.RecoveryEscalated)
+        if (state == CohortReceiptState.RecoveryEscalated)
             return Reject(state, CohortReceiptRejection.TerminalBinding, receipt);
-        if (state == CohortReceiptState.Prepared && intent!.Binding.ReceiptId != receipt.ReceiptId)
+        if (intent is not null && intent.Binding.ReceiptId != receipt.ReceiptId)
             return Reject(state, CohortReceiptRejection.ReceiptMismatch, receipt);
 
+        // An explicit invalidation can withdraw evidence for a completed landing.
+        // Preserve the finalized intent as the record of the effects that already ran.
         return RecordDisposition(connection, transaction, receipt,
             state == CohortReceiptState.Prepared ? intent : null, invalidate.Reason, invalidate.Detail, now);
     }
@@ -280,7 +279,7 @@ internal static class CohortReceiptTransitions
         };
     }
 
-    private static bool IsDue(DateTimeOffset? anchor, DateTimeOffset now) =>
+    internal static bool IsDue(DateTimeOffset? anchor, DateTimeOffset now) =>
         anchor is null || now - anchor.Value >= LandingDispositionBudget;
 
     private static bool IsClosed(CohortReceiptState state) =>
@@ -293,6 +292,7 @@ internal static class CohortReceiptTransitions
     private static CohortReceiptState ReadState(AcceptanceCohortReceipt receipt, Intent? intent) =>
         intent?.State switch
         {
+            "finalized" when receipt.Invalidation is not null => CohortReceiptState.Invalidated,
             "finalized" => CohortReceiptState.Finalized,
             "invalidated" => CohortReceiptState.Invalidated,
             "prepared" => receipt.Invalidation is null ? CohortReceiptState.Prepared : CohortReceiptState.RecoveryEscalated,
@@ -302,15 +302,29 @@ internal static class CohortReceiptTransitions
             _ => throw new InvalidDataException($"Unknown cohort landing state '{intent.State}'.")
         };
 
-    private static Intent? ReadIntent(SqliteConnection connection, SqliteTransaction transaction, string cohortId)
+    internal static (CohortLandingBinding Binding, DateTimeOffset? PreparedAt)? ReadPreparedLanding(
+        CohortAcceptanceStore store, string cohortId, string receiptId)
+    {
+        using var connection = store.Open();
+        var intent = ReadIntent(connection, null, cohortId, preparedOnly: true);
+        return intent is not null && intent.Binding.ReceiptId == receiptId
+            ? (intent.Binding, intent.PreparedAt)
+            : null;
+    }
+
+    private static Intent? ReadIntent(
+        SqliteConnection connection, SqliteTransaction? transaction, string cohortId, bool preparedOnly = false)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             SELECT receipt_id, combined_commit_revision, prior_integration_revision, state, updated_at
-            FROM cohort_landing_intents WHERE cohort_id=$cohort;
+            FROM cohort_landing_intents WHERE cohort_id=$cohort AND
+                ($preparedOnly=0 OR (state='prepared' AND NOT EXISTS
+                    (SELECT 1 FROM cohort_invalidations WHERE cohort_id=$cohort)));
             """;
         command.Parameters.AddWithValue("$cohort", cohortId);
+        command.Parameters.AddWithValue("$preparedOnly", preparedOnly);
         using var reader = command.ExecuteReader();
         if (!reader.Read())
             return null;
