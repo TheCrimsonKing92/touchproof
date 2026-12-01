@@ -110,7 +110,7 @@ public sealed class ConductorBatchLoopTestsLoopSchedulingPolicy : ConductorBatch
             var profiles = WorkerProfileCatalog.Default();
             Goal? currentGoal = null;
             var intakeTask = Task.Run(() => CliPersistentStateRunner.ExecuteCommand(
-                ["goal", "Create a goal while the conductor remains live"],
+                ["goal", "Create a goal while the conductor remains live", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 repository,
                 workspace,
                 ref agents,

@@ -24,7 +24,8 @@ public sealed class CliCommandResourceHelperCoverageTests
     {
         "ClearWorkerSandboxEnv", "BacklogItemFor", "NormalizeVolatileTimes", "SubscriptionPlanner",
         "SubscriptionDeveloper", "ReadyBlockedLines", "CountLinesContaining", "CountNonEmptyLines",
-        "SingleLineContaining", "TestAgent", "AssignedAgentId", "WithGoalStatus", "BuildTaskStatusProjectionJson"
+        "SingleLineContaining", "TestAgent", "AssignedAgentId", "WithGoalStatus", "BuildTaskStatusProjectionJson",
+        "SeedCreationEpic"
     };
 
     [Fact]

@@ -45,7 +45,7 @@ public sealed class GraphRepairPersistenceTests : CliCommandTestBase
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
         var args = command == "backlog-intake"
-            ? new[] { command, item.Id, "--create-simple-goal", "--backlog-coverage", "slice" }
+            ? new[] { command, item.Id, "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace) }
             : new[] { command, "--apply", "--confirm-acceptance-queue" };
 
         Assert.True(AcceptanceStableSlotTestSupport.ExecuteWithIsolatedStableSlot(
@@ -89,7 +89,7 @@ public sealed class GraphRepairPersistenceTests : CliCommandTestBase
         Goal? currentGoal = null;
 
         var error = Assert.Throws<InvalidOperationException>(() => CliPersistentStateRunner.ExecuteCommand(
-            ["backlog-intake", items[0].Id, items[1].Id, "--create-simple-goal", "--backlog-coverage", "slice"],
+            ["backlog-intake", items[0].Id, items[1].Id, "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
             repository, workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref currentGoal));
 
         Assert.Equal(failAt, commits);
@@ -246,7 +246,7 @@ public sealed class GraphRepairPersistenceTests : CliCommandTestBase
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
-        string[] args = ["backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice"];
+        string[] args = ["backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)];
         Assert.True(CliPersistentStateRunner.ExecuteCommand(args, repository, workspace, ref agents,
             new InMemoryModelProviderRegistry([]), ref profiles, ref currentGoal));
         var createdId = Assert.Single((await repository.LoadAsync()).Goals).Id;

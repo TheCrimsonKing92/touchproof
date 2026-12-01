@@ -31,8 +31,9 @@ public sealed class RemovalReferenceCensusIntakeTests : CliCommandTestBase
         Goal? currentGoal = null;
         var changed = false;
 
+        var epicId = SeedCreationEpic(workspace);
         var output = CaptureConsole(() => changed = CliPersistentStateRunner.ExecuteCommand(
-            ["goal", "--brief-file", briefPath, "--pipeline", "scout"], repository, workspace, ref agents,
+            ["goal", "--brief-file", briefPath, "--pipeline", "scout", "--epic", epicId], repository, workspace, ref agents,
             new InMemoryModelProviderRegistry([]), ref profiles, ref currentGoal));
 
         Assert.True(changed);

@@ -232,6 +232,7 @@ public sealed class BacklogIntakeContinuationTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root);
         var backlog = new BacklogStore(workspace.BacklogStorePath);
         var item = await backlog.AddAsync("Continue the settings acceptance slice");
+        SeedCreationEpic(workspace, item.Id);
         var fixture = new Fixture(workspace, item, default);
         var repository = OpenRepository(fixture);
         if (recordOnly)

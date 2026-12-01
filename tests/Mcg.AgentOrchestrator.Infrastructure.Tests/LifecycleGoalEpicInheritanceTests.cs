@@ -30,7 +30,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         var launchCalls = 0;
         var factoryCalls = 0;
         var args = Parts(command);
-        args.Add("--confirm-readiness-risk");
+        args.AddRange(["--confirm-readiness-risk", "--epic", SeedCreationEpic(workspace)]);
 
         CaptureConsole(() =>
         {
@@ -100,8 +100,10 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         var profiles = fixture.Context.WorkerProfiles;
         Goal? current = null;
         var saves = 0;
+        var args = Parts(command);
+        args.AddRange(["--epic", SeedCreationEpic(workspace)]);
         CaptureConsole(() => Assert.Throws<CreationRejected>(() => CliPersistentStateRunner.ExecuteCommand(
-            Parts(command), repository, workspace, ref agents, fixture.Context.Providers, ref profiles, ref current,
+            args, repository, workspace, ref agents, fixture.Context.Providers, ref profiles, ref current,
             createLifecycleContext: (loaded, _) => CreateLifecycleContext(fixture.Root,
                 new FakeGoalWorktreeService(fixture.Root), FakeAcceptanceVerifier.Passed(),
                 fiveRole: command == "lifecycle-goal", loadedKernel: loaded,
@@ -110,7 +112,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         Assert.Equal(1, saves);
         Assert.Empty(repository.LoadAsync().GetAwaiter().GetResult().Goals);
         Assert.Null(GoalOperationJournal.TryFindLifecycleGoal(
-            workspace.ExecutionDirectory, command, Parts(command)[1]));
+            workspace.ExecutionDirectory, command, args[1]));
     }
 
     private sealed class CreationRejected : Exception;
@@ -178,7 +180,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
         var parts = Parts(command);
         parts.AddRange(["--epic", ambiguous ? "Duplicate board" : "Missing board"]);
 
-        CaptureConsole(() => Assert.Throws<InvalidOperationException>(() =>
+        CaptureConsole(() => Assert.Throws<GoalEpicRequiredException>(() =>
             CliCommandHandlers.Execute(parts, fixture.Context)));
 
         Assert.Empty(fixture.Context.Kernel.Goals);
@@ -190,7 +192,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
     [InlineData("lifecycle-simple-goal", false)]
     [InlineData("lifecycle-goal", true)]
     [InlineData("lifecycle-simple-goal", true)]
-    public void NoEpic_DoesNotRegisterOrCreatePortfolio(string command, bool linked)
+    public void NoEpic_RefusesWithoutCreatingGoalOrPortfolio(string command, bool linked)
     {
         using var fixture = new Fixture(command);
         var item = linked
@@ -198,16 +200,15 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
             : null;
         Assert.False(File.Exists(fixture.Context.Workspace.PortfolioStorePath));
 
-        var output = CaptureConsole(() => Assert.True(CliCommandHandlers.Execute(
-            Parts(command, item?.Id), fixture.Context)));
+        var refusal = Assert.Throws<GoalEpicRequiredException>(() => CliCommandHandlers.Execute(
+            Parts(command, item?.Id), fixture.Context));
 
-        var goal = Assert.Single(fixture.Context.Kernel.Goals);
-        Assert.Equal(item?.Id, goal.SourceBacklogItemId);
+        Assert.StartsWith("GOAL_EPIC_REQUIRED ", refusal.Message);
+        Assert.Empty(fixture.Context.Kernel.Goals);
         Assert.Empty(fixture.Actions);
         // No membership can exist without its store; constructing PortfolioStore here
         // would create that file and invalidate the absent-store control.
         Assert.False(File.Exists(fixture.Context.Workspace.PortfolioStorePath));
-        Assert.DoesNotContain("Assigned goal", output);
     }
 
     [Theory]
@@ -258,7 +259,7 @@ public sealed class LifecycleGoalEpicInheritanceTests : CliCommandTestBase
 
         var invalid = Parts(command);
         invalid.AddRange(["--epic", "Missing board"]);
-        CaptureConsole(() => Assert.Throws<InvalidOperationException>(() =>
+        CaptureConsole(() => Assert.Throws<GoalEpicRequiredException>(() =>
             CliCommandHandlers.Execute(invalid, fixture.Context)));
         Assert.Same(goal, Assert.Single(fixture.Context.Kernel.Goals));
         Assert.Empty(fixture.Actions);

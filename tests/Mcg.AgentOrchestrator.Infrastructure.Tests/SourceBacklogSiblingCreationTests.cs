@@ -28,7 +28,7 @@ public sealed class SourceBacklogSiblingCreationTests : CliCommandTestBase
         Goal? currentGoal = null;
 
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", "Implement first active slice", "--backlog-item", item.Id, "--backlog-coverage", "slice"],
+            ["goal", "Implement first active slice", "--backlog-item", item.Id, "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -40,7 +40,7 @@ public sealed class SourceBacklogSiblingCreationTests : CliCommandTestBase
         Xunit.Assert.Equal(GoalStatus.Active, incumbent.Status);
 
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", "Implement second active slice", "--backlog-item", item.Id, "--backlog-coverage", "slice"],
+            ["goal", "Implement second active slice", "--backlog-item", item.Id, "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -82,7 +82,7 @@ public sealed class SourceBacklogSiblingCreationTests : CliCommandTestBase
             try
             {
                 _ = CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", objective, "--backlog-item", item.Id, "--backlog-coverage", "full"],
+                    ["goal", objective, "--backlog-item", item.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                     repository,
                     workspace,
                     ref localAgents,

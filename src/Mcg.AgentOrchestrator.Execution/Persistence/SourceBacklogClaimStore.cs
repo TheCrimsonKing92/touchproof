@@ -109,6 +109,41 @@ public sealed class SourceBacklogClaimStore(string databasePath)
     public GoalReplacementAuditSnapshot? FindAudit(Guid requestId) =>
         WithReadConnection(connection => ReadAudit(connection, requestId));
 
+    internal (string PredecessorGoalId, string BacklogItemId)? FindNewReplacementSource(
+        string predecessorPrefix, Guid? replayRequestId)
+    {
+        using var connection = StateDbConnectionFactory.Open(_databasePath, StateDbConnectionProfile.MigrationProbeRead);
+        using var command = connection.CreateCommand();
+        if (replayRequestId is { } requestId)
+        {
+            command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'goal_replacement_audit'";
+            if (command.ExecuteScalar() is not null)
+            {
+                command.CommandText = "SELECT 1 FROM goal_replacement_audit WHERE request_id = $request_id";
+                command.Parameters.AddWithValue("$request_id", requestId.ToString("D"));
+                if (command.ExecuteScalar() is not null)
+                    return null;
+                command.Parameters.Clear();
+            }
+        }
+
+        command.CommandText = "SELECT 1 FROM pragma_table_info('goals') WHERE name = 'source_backlog_item_id'";
+        if (command.ExecuteScalar() is null)
+            return null;
+
+        command.CommandText = """
+            SELECT id, source_backlog_item_id FROM goals
+            WHERE substr(id, 1, length($prefix)) = $prefix COLLATE NOCASE
+            LIMIT 2
+            """;
+        command.Parameters.AddWithValue("$prefix", predecessorPrefix);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read() || reader.IsDBNull(1))
+            return null;
+        var source = (PredecessorGoalId: reader.GetString(0), BacklogItemId: reader.GetString(1));
+        return reader.Read() ? null : source;
+    }
+
     [StoreSchemaSource("orchestrator-state", "src/Mcg.AgentOrchestrator.Execution/Persistence/SourceBacklogClaimStore.cs")]
     internal SourceBacklogContinuationLineage? TransferContinuation(
         SourceBacklogClaimSnapshot expected, string successorGoalId)
