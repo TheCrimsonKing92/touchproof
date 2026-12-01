@@ -24,10 +24,24 @@ internal static class ConductorDependencyHoldEvaluator
         out GoalId? terminalDependencyId,
         out string? terminalDependencyStatus,
         IReadOnlySet<string>? dependencyEscalatedGoals = null)
+        => Evaluate(goal, completedGoals, escalatedGoals, kernel, out requiresPerson,
+            out terminalDependencyId, out terminalDependencyStatus, out _, dependencyEscalatedGoals);
+
+    internal static string? Evaluate(
+        Goal goal,
+        HashSet<string> completedGoals,
+        HashSet<string> escalatedGoals,
+        AgentOrchestratorKernel kernel,
+        out bool requiresPerson,
+        out GoalId? terminalDependencyId,
+        out string? terminalDependencyStatus,
+        out IReadOnlyList<GoalId> waitingOn,
+        IReadOnlySet<string>? dependencyEscalatedGoals = null)
     {
         requiresPerson = true;
         terminalDependencyId = null;
         terminalDependencyStatus = null;
+        waitingOn = [];
         foreach (var depId in goal.DependsOn)
         {
             var producer = kernel.Goals.FirstOrDefault(candidate => candidate.Id == depId);
@@ -59,12 +73,10 @@ internal static class ConductorDependencyHoldEvaluator
             {
                 requiresPerson = knownStatus.Equals(GoalStatus.Parked.ToString(), StringComparison.OrdinalIgnoreCase) ||
                     knownStatus.Equals(GoalStatus.WaitingForHuman.ToString(), StringComparison.OrdinalIgnoreCase);
-                if (knownStatus.Equals(GoalStatus.Parked.ToString(), StringComparison.OrdinalIgnoreCase))
-                    return $"waiting on dependency {depId.Value[..8]}";
             }
 
-            var depPrefix = kernel.Goals.FirstOrDefault(g => g.Id == depId)?.Id.Value[..8] ?? depId.Value[..8];
-            return $"waiting on dependency {depPrefix}";
+            waitingOn = [depId];
+            return $"waiting on dependency {depId.Value[..8]}";
         }
 
         return null;
