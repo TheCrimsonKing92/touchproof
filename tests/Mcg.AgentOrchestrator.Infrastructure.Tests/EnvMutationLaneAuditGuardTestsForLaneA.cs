@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 // Reads candidate source and assembly metadata only, so it can run in parallel.
+[LiveTreeStructural]
 public sealed class EnvMutationLaneAuditGuardTestsForLaneA
 {
     private const string AuditedLane = "Worker dispatch fixtures A";

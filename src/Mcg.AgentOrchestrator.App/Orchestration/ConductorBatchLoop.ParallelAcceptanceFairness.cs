@@ -1,14 +1,17 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorBatchLoop
 {
-    private static readonly object ParallelAcceptanceFairnessGate = new();
-    private static string? s_parallelAcceptanceOldestWaiter;
-    private static int s_parallelAcceptanceConsecutiveOvertakes;
-    private static string? s_parallelAcceptanceObservedOldestWaiter;
-    private static int s_parallelAcceptanceObservedOldestWaiterConsecutiveTicks;
+    private static readonly object FairnessGate = new();
+    private static string? s_fairnessHead;
+    private static int s_consecutiveOvertakes;
+    private static string? s_observedWaiter;
+    private static int s_consecutiveObservedTicks;
+
+    internal SoloRepairBypassSeniority BypassSeniority { get; init; } = new();
 
     internal static Goal? SelectOldestParallelAcceptanceWaiter(
         IReadOnlyList<Goal> orderedEligible,
@@ -20,129 +23,115 @@ internal sealed partial class ConductorBatchLoop
         IReadOnlySet<string> liveAttemptGoalIds)
     {
         var waiter = SelectOldestParallelAcceptanceWaiter(orderedEligible, liveAttemptGoalIds);
-        lock (ParallelAcceptanceFairnessGate)
+        lock (FairnessGate)
         {
             if (waiter is null)
             {
-                s_parallelAcceptanceObservedOldestWaiter = null;
-                s_parallelAcceptanceObservedOldestWaiterConsecutiveTicks = 0;
-                return new ParallelAcceptanceOldestWaiterObservation(null, 0);
+                s_observedWaiter = null;
+                s_consecutiveObservedTicks = 0;
+            }
+            else if (!string.Equals(s_observedWaiter, waiter.Id.Value, StringComparison.Ordinal))
+            {
+                s_observedWaiter = waiter.Id.Value;
+                s_consecutiveObservedTicks = 1;
+            }
+            else if (s_consecutiveObservedTicks < int.MaxValue)
+            {
+                s_consecutiveObservedTicks++;
             }
 
-            if (!string.Equals(
-                    s_parallelAcceptanceObservedOldestWaiter,
-                    waiter.Id.Value,
-                    StringComparison.Ordinal))
-            {
-                s_parallelAcceptanceObservedOldestWaiter = waiter.Id.Value;
-                s_parallelAcceptanceObservedOldestWaiterConsecutiveTicks = 1;
-            }
-            else if (s_parallelAcceptanceObservedOldestWaiterConsecutiveTicks < int.MaxValue)
-            {
-                s_parallelAcceptanceObservedOldestWaiterConsecutiveTicks++;
-            }
-
-            return new ParallelAcceptanceOldestWaiterObservation(
-                waiter,
-                s_parallelAcceptanceObservedOldestWaiterConsecutiveTicks);
+            return new(waiter, s_consecutiveObservedTicks);
         }
     }
 
     internal static bool ShouldDeferForParallelAcceptanceFairness(string oldestGoalId)
     {
-        lock (ParallelAcceptanceFairnessGate)
+        lock (FairnessGate)
         {
-            if (!string.Equals(s_parallelAcceptanceOldestWaiter, oldestGoalId, StringComparison.Ordinal))
-            {
-                s_parallelAcceptanceOldestWaiter = oldestGoalId;
-                s_parallelAcceptanceConsecutiveOvertakes = 0;
-                return false;
-            }
-
-            return s_parallelAcceptanceConsecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit;
+            SelectFairnessHead(oldestGoalId);
+            return s_consecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit;
         }
     }
 
     internal static void ResetParallelAcceptanceFairnessForTests()
     {
-        lock (ParallelAcceptanceFairnessGate)
+        lock (FairnessGate)
         {
-            s_parallelAcceptanceOldestWaiter = null;
-            s_parallelAcceptanceConsecutiveOvertakes = 0;
-            s_parallelAcceptanceObservedOldestWaiter = null;
-            s_parallelAcceptanceObservedOldestWaiterConsecutiveTicks = 0;
+            s_fairnessHead = null;
+            s_consecutiveOvertakes = 0;
+            s_observedWaiter = null;
+            s_consecutiveObservedTicks = 0;
         }
     }
 
     private static void RecordParallelAcceptanceFairnessGrant(string goalId, string? oldestGoalId)
     {
-        if (string.IsNullOrWhiteSpace(oldestGoalId))
+        if (string.IsNullOrWhiteSpace(oldestGoalId)) return;
+        lock (FairnessGate)
         {
-            return;
-        }
-
-        lock (ParallelAcceptanceFairnessGate)
-        {
+            SelectFairnessHead(oldestGoalId);
             if (string.Equals(goalId, oldestGoalId, StringComparison.Ordinal))
-            {
-                s_parallelAcceptanceOldestWaiter = oldestGoalId;
-                s_parallelAcceptanceConsecutiveOvertakes = 0;
-                return;
-            }
-
-            if (!string.Equals(s_parallelAcceptanceOldestWaiter, oldestGoalId, StringComparison.Ordinal))
-            {
-                s_parallelAcceptanceOldestWaiter = oldestGoalId;
-                s_parallelAcceptanceConsecutiveOvertakes = 0;
-            }
-
-            s_parallelAcceptanceConsecutiveOvertakes++;
+                s_consecutiveOvertakes = 0;
+            else
+                s_consecutiveOvertakes++;
         }
     }
 
-    private static void RecordParallelAcceptanceFairnessCapIfReached(
-        Goal goal,
-        Goal? oldestWaiter,
-        int tick,
-        List<string> changedGoalLines)
+    private static void SelectFairnessHead(string oldestGoalId)
     {
-        if (oldestWaiter is null ||
-            goal.Id == oldestWaiter.Id ||
-            !IsParallelAcceptanceFairnessAtLimit(oldestWaiter.Id.Value))
-        {
-            return;
-        }
-
-        RecordParallelAcceptanceProgress(
-            $"ADMISSION tick={tick} result=cap-reached reason=parallel-acceptance-fairness goal={goal.Id.Value[..8]} oldest={oldestWaiter.Id.Value[..8]} limit={ParallelAcceptanceBoundedOvertakeLimit}",
-            changedGoalLines);
+        if (string.Equals(s_fairnessHead, oldestGoalId, StringComparison.Ordinal)) return;
+        s_fairnessHead = oldestGoalId;
+        s_consecutiveOvertakes = 0;
     }
 
-    private static void RecordParallelAcceptanceFairnessAdmission(
+    private void RecordParallelAcceptanceFairnessAdmission(
         Goal goal,
         Goal? oldestWaiter,
         ParallelAcceptanceOldestWaiterObservation? stalledOldestBypass,
         int tick,
-        List<string> changedGoalLines)
+        List<string> changedGoalLines, bool admitted)
     {
-        if (stalledOldestBypass is { } bypass && bypass.Waiter is not null)
+        if (admitted) BypassSeniority.RecordAdmission(goal.Id, stalledOldestBypass?.Waiter?.Id, tick, changedGoalLines);
+        if (stalledOldestBypass is { Waiter: { } bypassed } bypass)
         {
             RecordParallelAcceptanceProgress(
-                $"ADMISSION tick={tick} result=admitted reason=parallel-acceptance-stalled-oldest-bypass goal={goal.Id.Value[..8]} bypassedOldest={bypass.Waiter.Id.Value[..8]} stalledTicks={bypass.ConsecutiveTicks} threshold={ParallelAcceptanceOldestWaiterStallTickThreshold}",
+                $"ADMISSION tick={tick} result=admitted reason=parallel-acceptance-stalled-oldest-bypass goal={goal.Id.Value[..8]} bypassedOldest={bypassed.Id.Value[..8]} stalledTicks={bypass.ConsecutiveTicks} threshold={ParallelAcceptanceOldestWaiterStallTickThreshold}",
                 changedGoalLines);
             return;
         }
 
-        RecordParallelAcceptanceFairnessCapIfReached(goal, oldestWaiter, tick, changedGoalLines);
+        lock (FairnessGate)
+        {
+            if (oldestWaiter is not null && goal.Id != oldestWaiter.Id &&
+                string.Equals(s_fairnessHead, oldestWaiter.Id.Value, StringComparison.Ordinal) &&
+                s_consecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit)
+            {
+                RecordParallelAcceptanceProgress(
+                    $"ADMISSION tick={tick} result=cap-reached reason=parallel-acceptance-fairness goal={goal.Id.Value[..8]} oldest={oldestWaiter.Id.Value[..8]} limit={ParallelAcceptanceBoundedOvertakeLimit}",
+                    changedGoalLines);
+            }
+        }
     }
 
-    private static bool IsParallelAcceptanceFairnessAtLimit(string oldestGoalId)
+    private bool ResolveBeforeSoloAdmission(ParallelAcceptanceBatchState state, SoloRepairPassedPairReservation.SoloAdmissionPass reservation,
+        Goal goal, ConductorDriver driver, ConductorAutonomyPolicy policy, int tick, List<string> progress, HashSet<GoalId> changedGoalIds)
     {
-        lock (ParallelAcceptanceFairnessGate)
-        {
-            return string.Equals(s_parallelAcceptanceOldestWaiter, oldestGoalId, StringComparison.Ordinal) &&
-                s_parallelAcceptanceConsecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit;
-        }
+        if (state.Results.ContainsKey(goal.Id.Value) || BypassSeniority.ResumeDeferredSoloReceiptReplay(goal, driver, policy,
+            () => _acceptanceEngineCircuit?.Read(), state.Results, changedGoalIds, tick, progress, RecordParallelAcceptanceProgress)) return true;
+        if (BypassSeniority.GoalId is not null || reservation.GetCompetitorHoldReason(goal) is not { } reason) return false;
+        state.Results[goal.Id.Value] = new(ParallelAcceptanceHeld(goal, policy, reason, ConductorHoldOwner.AcceptanceQueue), null);
+        return true;
+    }
+
+    private ParallelAcceptanceOldestWaiterObservation ObserveOldestWaiterForAdmission(
+        ParallelAcceptanceBatchState state, bool admissionSuppressed, int tick, List<string> progress)
+    {
+        if (BypassSeniority.GoalId is { } senior &&
+            (admissionSuppressed || !state.OrderedEligible.Any(BypassSeniority.IsSenior)))
+            BypassSeniority.ExpireIfDue(senior, tick, progress);
+
+        return admissionSuppressed ? new(null, 0) : ConductorTickStepLedger.Measure("prep-oldest-waiter", () =>
+            ObserveOldestParallelAcceptanceWaiter(state.OrderedEligible, state.LiveAttemptGoalIds));
     }
 
     private static void RecordParallelAcceptanceProgress(string line, List<string> changedGoalLines) =>

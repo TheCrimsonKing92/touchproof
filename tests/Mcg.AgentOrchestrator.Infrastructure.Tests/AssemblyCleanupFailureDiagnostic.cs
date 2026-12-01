@@ -26,9 +26,27 @@ internal static class AssemblyCleanupFailureDiagnostic
         }
     }
 
+    internal static void RunBestEffortStep(string fixture, string step, Action action, TextWriter? diagnostics)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception)
+        {
+            TryWrite(diagnostics, () => Format(
+                fixture, exception.GetType().FullName ?? exception.GetType().Name,
+                exception.Message, exception.StackTrace ?? "unavailable", step));
+        }
+    }
+
     internal static void TryWriteReleaseFailure(
         TextWriter? diagnostics, string fixture, TempRootDeleteOutcome outcome, string message) =>
-        TryWrite(diagnostics, () => Format(fixture, outcome.ExceptionType ?? "unknown", message, "unavailable"));
+        TryWriteReleaseFailure(diagnostics, fixture, outcome, () => message);
+
+    internal static void TryWriteReleaseFailure(
+        TextWriter? diagnostics, string fixture, TempRootDeleteOutcome outcome, Func<string> message) =>
+        TryWrite(diagnostics, () => Format(fixture, outcome.ExceptionType ?? "unknown", message(), "unavailable"));
 
     internal static void TryWrite(TextWriter? diagnostics, Func<string> format)
     {
@@ -42,9 +60,11 @@ internal static class AssemblyCleanupFailureDiagnostic
         }
     }
 
-    private static string Format(string fixture, string exceptionType, string message, string stackTrace) =>
-        $"{Prefix} fixture={Encode(fixture)} exceptionType={Encode(exceptionType)} " +
-        $"message={Encode(message)} stackTrace={Encode(stackTrace)}";
+    private static string Format(
+        string fixture, string exceptionType, string message, string stackTrace, string? step = null) =>
+        $"{Prefix} fixture={Encode(fixture)}" +
+        (step is null ? string.Empty : $" step={Encode(step)}") +
+        $" exceptionType={Encode(exceptionType)} message={Encode(message)} stackTrace={Encode(stackTrace)}";
 
     private static string Encode(string value) => JsonSerializer.Serialize(value, FieldEncoding);
 }
