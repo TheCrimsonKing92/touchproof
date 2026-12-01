@@ -40,7 +40,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
                 ValidForLanding: true,
                 GateExitCode: 0,
                 GateTestResultPaths: [WritePassingTrx(root, "cohort.trx")]);
-            var store = new CohortAcceptanceStore(databasePath);
+            var store = new CohortAcceptanceStore(databasePath, new CohortReceiptTestDatabase.ManualClock(receipt.CompletedAt));
 
             var persistedReceipt = store.SaveGateReceipt(receipt);
             Assert.True(persistedReceipt.HasAuthoritativeLandingEvidence);
@@ -486,7 +486,8 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
                 Bind(second.GoalId, second.Revision, "tests/B.cs", "resource:b")
             };
             var databasePath = Path.Combine(repo, ".orchestrator", "cohort-acceptance.db");
-            var store = new CohortAcceptanceStore(databasePath);
+            var clock = new CohortReceiptTestDatabase.ManualClock(CohortNormalizedFixture.Now);
+            var store = new CohortAcceptanceStore(databasePath, clock);
             using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(repo, main, bindings, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
             var identity = AcceptanceCohortIdentity.Create(
                 bindings, main, integration.TreeRevision, "manifest-v1");
@@ -494,7 +495,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
                 "recoverable-receipt",
                 identity,
                 AcceptanceCohortGateOutcome.Passed,
-                DateTimeOffset.UtcNow,
+                clock.GetUtcNow(),
                 100,
                 [],
                 GateExitCode: 0,
@@ -513,7 +514,18 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             Assert.Equal(
                 main,
                 RunGitOutput(repo, "rev-parse", $"refs/heads/{LandingExecutor.IntegrationBranchName}").Trim());
-            store.PrepareLanding(receipt, integration.CommitRevision, main);
+            Assert.Equal(AcceptanceCohortInvalidationReason.LandingStateChanged,
+                store.TryReadReceipt(identity.Value)?.Invalidation?.Reason);
+            Assert.Throws<InvalidOperationException>(() => store.PrepareLanding(receipt, integration.CommitRevision, main));
+            var reachableIdentity = AcceptanceCohortIdentity.Create(bindings, main, integration.TreeRevision, "manifest-v2");
+            var reachableReceipt = store.SaveGateReceipt(receipt with
+            {
+                ReceiptId = "reachable-receipt",
+                Identity = reachableIdentity,
+                GateTestResultPaths = [WritePassingTrx(repo, "reachable-receipt.trx")],
+                GateEvidenceArtifacts = []
+            });
+            store.PrepareLanding(reachableReceipt, integration.CommitRevision, main);
             RunGit(
                 repo,
                 "update-ref",
@@ -521,16 +533,17 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
                 integration.CommitRevision,
                 main);
             RunGit(repo, "merge", "--ff-only", integration.CommitRevision);
+            clock.Advance(TimeSpan.FromMinutes(30));
             var recovery = Assert.Single(store.RecoverPreparedLandings(repo, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default));
-            Assert.Equal(identity.Value, recovery.Receipt.Identity.Value);
-            store.CompleteLandingEffects(identity.Value, receipt.ReceiptId);
+            Assert.Equal(reachableIdentity.Value, recovery.Receipt.Identity.Value);
+            store.CompleteLandingEffects(reachableIdentity.Value, reachableReceipt.ReceiptId);
             Assert.Empty(store.RecoverPreparedLandings(repo, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default));
 
             using var connection = new SqliteConnection($"Data Source={databasePath};Pooling=False");
             connection.Open();
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM cohort_members WHERE cohort_id=$cohort AND landed=1;";
-            command.Parameters.AddWithValue("$cohort", identity.Value);
+            command.Parameters.AddWithValue("$cohort", reachableIdentity.Value);
             Assert.Equal(2, Convert.ToInt32(command.ExecuteScalar()));
         }
         finally

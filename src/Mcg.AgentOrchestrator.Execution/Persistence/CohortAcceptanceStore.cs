@@ -33,15 +33,20 @@ public sealed record AcceptanceCohortLandingRecovery(
 public sealed partial class CohortAcceptanceStore
 {
     private readonly string _databasePath;
+    private readonly TimeProvider _clock;
 
-    public CohortAcceptanceStore(string databasePath)
+    public CohortAcceptanceStore(string databasePath) : this(databasePath, TimeProvider.System)
+    {
+    }
+
+    internal CohortAcceptanceStore(string databasePath, TimeProvider clock)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        _clock = clock;
         _databasePath = Path.GetFullPath(databasePath);
         Directory.CreateDirectory(Path.GetDirectoryName(_databasePath)!);
         CohortAcceptanceStoreSetup.Setup(_databasePath);
-        using var connection = Open();
-        EnsureSchema(connection);
+        EnsureSchema();
     }
 
     public AcceptanceCohortReceipt SaveGateReceipt(AcceptanceCohortReceipt receipt)
@@ -395,56 +400,8 @@ public sealed partial class CohortAcceptanceStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cohortId);
         ArgumentException.ThrowIfNullOrWhiteSpace(detail);
-        using var connection = Open();
-        using var transaction = connection.BeginTransaction();
-        var receipt = ReadReceipt(connection, cohortId, transaction) ??
-            throw new InvalidOperationException("Cohort receipt was missing during invalidation.");
-        var orderedBindings = receipt.Identity.Members.Select((member, ordinal) =>
-            $"{ordinal}:{member.GoalId.Value}:{member.BranchRevision}:{member.CandidateRevision}").ToArray();
-        var invalidatedAt = DateTimeOffset.UtcNow;
-        var invalidationPayload = string.Join('\n',
-            cohortId,
-            reason.ToString(),
-            receipt.Identity.ObservedMainRevision,
-            receipt.Identity.CombinedTreeRevision,
-            receipt.Identity.ManifestIdentity,
-            string.Join('\n', orderedBindings));
-        var invalidationId = $"cohort-invalidation-v1-{Convert.ToHexStringLower(
-            SHA256.HashData(Encoding.UTF8.GetBytes(invalidationPayload)))}";
-        using (var command = connection.CreateCommand())
-        {
-            command.Transaction = transaction;
-            command.CommandText = """
-                INSERT INTO cohort_invalidations(
-                    invalidation_id, cohort_id, reason, detail, invalidated_at,
-                    observed_main_revision, combined_tree_revision, manifest_identity,
-                    ordered_member_bindings_json)
-                VALUES ($id, $cohort, $reason, $detail, $at, $main, $tree, $manifest, $members)
-                ON CONFLICT(invalidation_id) DO NOTHING;
-                """;
-            command.Parameters.AddWithValue("$id", invalidationId);
-            command.Parameters.AddWithValue("$cohort", cohortId);
-            command.Parameters.AddWithValue("$reason", reason.ToString());
-            command.Parameters.AddWithValue("$detail", detail.Length <= 1024 ? detail : detail[..1024]);
-            command.Parameters.AddWithValue("$at", invalidatedAt.ToUniversalTime().ToString("O"));
-            command.Parameters.AddWithValue("$main", receipt.Identity.ObservedMainRevision);
-            command.Parameters.AddWithValue("$tree", receipt.Identity.CombinedTreeRevision);
-            command.Parameters.AddWithValue("$manifest", receipt.Identity.ManifestIdentity);
-            command.Parameters.AddWithValue("$members", JsonSerializer.Serialize(receipt.Identity.Members));
-            command.ExecuteNonQuery();
-        }
-        using (var invalidateIntent = connection.CreateCommand())
-        {
-            invalidateIntent.Transaction = transaction;
-            invalidateIntent.CommandText = "UPDATE cohort_landing_intents SET state='invalidated', updated_at=$updated WHERE cohort_id=$cohort;";
-            invalidateIntent.Parameters.AddWithValue("$cohort", cohortId);
-            invalidateIntent.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToString("O"));
-            invalidateIntent.ExecuteNonQuery();
-        }
-        receipt = ReadReceipt(connection, cohortId, transaction) ??
-            throw new InvalidOperationException("Cohort receipt disappeared during invalidation.");
-        transaction.Commit();
-        return receipt;
+        var result = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.Invalidate(cohortId, reason, detail), _clock);
+        return result.Receipt ?? throw new InvalidOperationException("Cohort receipt was missing during invalidation.");
     }
 
     public void PrepareLanding(
@@ -453,11 +410,6 @@ public sealed partial class CohortAcceptanceStore
         string? priorIntegrationRevision = null)
     {
         ArgumentNullException.ThrowIfNull(receipt);
-        if (!receipt.HasAuthoritativeLandingEvidence)
-        {
-            throw new InvalidOperationException(
-                "Cohort landing cannot be prepared without authoritative positive gate evidence.");
-        }
         var commit = AcceptanceCohortMemberBinding.NormalizeRevision(
             combinedCommitRevision,
             nameof(combinedCommitRevision));
@@ -466,45 +418,36 @@ public sealed partial class CohortAcceptanceStore
             : AcceptanceCohortMemberBinding.NormalizeRevision(
                 priorIntegrationRevision,
                 nameof(priorIntegrationRevision));
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO cohort_landing_intents(
-                cohort_id, receipt_id, combined_commit_revision, prior_integration_revision, state, updated_at)
-            VALUES ($cohort, $receipt, $commit, $priorIntegration, 'prepared', $updated)
-            ON CONFLICT(cohort_id) DO UPDATE SET
-                receipt_id=excluded.receipt_id,
-                combined_commit_revision=excluded.combined_commit_revision,
-                prior_integration_revision=excluded.prior_integration_revision,
-                state='prepared',
-                updated_at=excluded.updated_at;
-            """;
-        command.Parameters.AddWithValue("$cohort", receipt.Identity.Value);
-        command.Parameters.AddWithValue("$receipt", receipt.ReceiptId);
-        command.Parameters.AddWithValue("$commit", commit);
-        command.Parameters.AddWithValue("$priorIntegration", (object?)priorIntegration ?? DBNull.Value);
-        command.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToString("O"));
-        command.ExecuteNonQuery();
+        var binding = new CohortLandingBinding(receipt.Identity.Value, receipt.ReceiptId, commit, priorIntegration);
+        var result = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.Prepare(binding), _clock);
+        if (result.Kind == CohortReceiptTransitionKind.Rejected)
+        {
+            var message = result.Rejection == CohortReceiptRejection.NoLandingEvidence
+                ? "Cohort landing cannot be prepared without authoritative positive gate evidence."
+                : $"Cohort landing could not be prepared: {result.Rejection}.";
+            throw new InvalidOperationException(message);
+        }
     }
 
     public IReadOnlyList<AcceptanceCohortLandingRecovery> RecoverPreparedLandings(string executionDirectory, string integrationBranch)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executionDirectory);
-        var prepared = new List<(string CohortId, string ReceiptId, string Commit, string? PriorIntegration)>();
+        ExpireUnpreparedPassedReceipts();
+        var prepared = new List<CohortLandingBinding>();
         using (var connection = Open())
         using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cohort_id, receipt_id, combined_commit_revision, prior_integration_revision
-                FROM cohort_landing_intents WHERE state='prepared' ORDER BY cohort_id;
+                SELECT li.cohort_id, li.receipt_id, li.combined_commit_revision, li.prior_integration_revision
+                FROM cohort_landing_intents li WHERE li.state='prepared'
+                  AND NOT EXISTS (SELECT 1 FROM cohort_invalidations i WHERE i.cohort_id=li.cohort_id)
+                ORDER BY li.cohort_id;
                 """;
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                prepared.Add((
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    reader.GetString(2),
+                prepared.Add(new CohortLandingBinding(
+                    reader.GetString(0), reader.GetString(1), reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetString(3)));
             }
         }
@@ -513,33 +456,57 @@ public sealed partial class CohortAcceptanceStore
         foreach (var intent in prepared)
         {
             var receipt = TryReadReceipt(intent.CohortId);
-            if (receipt is null ||
-                !receipt.ReceiptId.Equals(intent.ReceiptId, StringComparison.Ordinal) ||
-                !receipt.HasAuthoritativeLandingEvidence)
+            if (receipt is null || receipt.Invalidation is not null)
             {
-                if (receipt is not null)
-                {
-                    _ = InvalidateLanding(
-                        intent.CohortId,
-                        AcceptanceCohortInvalidationReason.RecoveryEvidenceUnavailable,
-                        "Prepared cohort landing no longer has its exact authoritative receipt evidence.");
-                }
+                continue;
+            }
+            if (receipt.ReceiptId != intent.ReceiptId || !receipt.HasAuthoritativeLandingEvidence)
+            {
+                _ = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.RecoveryInvalidate(
+                    intent.CohortId, receipt.ReceiptId, intent, CohortRefRestoration.EvidenceUnavailable), _clock);
                 continue;
             }
             if (GitCli.Run(
                     executionDirectory,
                     "merge-base", "--is-ancestor", intent.Commit, $"refs/heads/{integrationBranch}").ExitCode != 0)
             {
-                if (RestoreIntegrationAfterInterruptedLanding(executionDirectory, intent))
-                {
-                    MarkLandingIntentState(intent.CohortId, intent.ReceiptId, "invalidated", expectedState: "prepared");
-                }
+                var restoration = RestoreIntegrationAfterInterruptedLanding(executionDirectory, intent)
+                    ? CohortRefRestoration.Proved
+                    : CohortRefRestoration.Unproved;
+                _ = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.RecoveryInvalidate(
+                    intent.CohortId, receipt.ReceiptId, intent, restoration), _clock);
                 continue;
             }
             var coverage = FinalizeLanding(intent.CohortId, intent.ReceiptId);
             recovered.Add(new AcceptanceCohortLandingRecovery(receipt, intent.Commit, coverage));
         }
         return recovered;
+    }
+
+    private void ExpireUnpreparedPassedReceipts()
+    {
+        var candidates = new List<CohortReceiptEvent.Deadline>();
+        using (var connection = Open())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT r.cohort_id, r.receipt_id, r.completed_at FROM cohort_receipts r
+                WHERE r.outcome='Passed' AND r.valid_for_landing=1 AND r.gate_exit_code=0
+                  AND NOT EXISTS (SELECT 1 FROM cohort_landing_intents li WHERE li.cohort_id=r.cohort_id)
+                  AND NOT EXISTS (SELECT 1 FROM cohort_invalidations i WHERE i.cohort_id=r.cohort_id);
+                """;
+            using var reader = command.ExecuteReader();
+            var now = _clock.GetUtcNow();
+            while (reader.Read())
+            {
+                var completed = DateTimeOffset.Parse(reader.GetString(2), System.Globalization.CultureInfo.InvariantCulture);
+                if (now - completed >= CohortReceiptTransitions.LandingDispositionBudget)
+                    candidates.Add(new CohortReceiptEvent.Deadline(reader.GetString(0), reader.GetString(1)));
+            }
+        }
+
+        foreach (var deadline in candidates)
+            _ = CohortReceiptTransitions.Apply(this, deadline, _clock);
     }
 
     public IReadOnlyList<AcceptanceCohortCoverage> FinalizeLanding(string cohortId, string receiptId)
@@ -585,8 +552,12 @@ public sealed partial class CohortAcceptanceStore
         return coverage;
     }
 
-    public void CompleteLandingEffects(string cohortId, string receiptId) =>
-        MarkLandingIntentState(cohortId, receiptId, "finalized", expectedState: "prepared");
+    public void CompleteLandingEffects(string cohortId, string receiptId)
+    {
+        var result = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.CompleteEffects(cohortId, receiptId), _clock);
+        if (result.Kind == CohortReceiptTransitionKind.Rejected)
+            throw new InvalidOperationException("Cohort landing intent could not transition to 'finalized'.");
+    }
 
     public CohortAdmissionFairnessTransition ApplyAdmissionFairness(
         IReadOnlyCollection<GoalId> admittedGoalIds,
@@ -768,7 +739,7 @@ public sealed partial class CohortAcceptanceStore
 
     private static bool RestoreIntegrationAfterInterruptedLanding(
         string executionDirectory,
-        (string CohortId, string ReceiptId, string Commit, string? PriorIntegration) intent)
+        CohortLandingBinding intent)
     {
         const string integrationRef = "refs/heads/integration";
         var current = GitCli.Run(executionDirectory, "rev-parse", "--verify", "--quiet", integrationRef);
@@ -788,41 +759,7 @@ public sealed partial class CohortAcceptanceStore
         return rollback.ExitCode == 0;
     }
 
-    private void MarkLandingIntentState(
-        string cohortId,
-        string receiptId,
-        string state,
-        string? expectedState = null)
-    {
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = expectedState is null
-            ? "UPDATE cohort_landing_intents SET state=$state, updated_at=$updated WHERE cohort_id=$cohort AND receipt_id=$receipt;"
-            : "UPDATE cohort_landing_intents SET state=$state, updated_at=$updated WHERE cohort_id=$cohort AND receipt_id=$receipt AND state=$expected;";
-        command.Parameters.AddWithValue("$cohort", cohortId);
-        command.Parameters.AddWithValue("$receipt", receiptId);
-        command.Parameters.AddWithValue("$state", state);
-        command.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToString("O"));
-        if (expectedState is not null)
-        {
-            command.Parameters.AddWithValue("$expected", expectedState);
-        }
-        if (command.ExecuteNonQuery() == 1)
-        {
-            return;
-        }
-
-        using var read = connection.CreateCommand();
-        read.CommandText = "SELECT state FROM cohort_landing_intents WHERE cohort_id=$cohort AND receipt_id=$receipt;";
-        read.Parameters.AddWithValue("$cohort", cohortId);
-        read.Parameters.AddWithValue("$receipt", receiptId);
-        if (!string.Equals(read.ExecuteScalar() as string, state, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException($"Cohort landing intent could not transition to '{state}'.");
-        }
-    }
-
-    private SqliteConnection Open()
+    internal SqliteConnection Open()
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -992,17 +929,8 @@ public sealed partial class CohortAcceptanceStore
             content.LongLength);
     }
 
-    private static void EnsureSchema(SqliteConnection connection)
-    {
-        using var invalidateLegacy = connection.CreateCommand();
-        invalidateLegacy.CommandText = """
-            UPDATE cohort_landing_intents
-            SET state='invalidated', updated_at=$updated
-            WHERE cohort_id NOT LIKE 'cohort-v2-%' AND state='prepared';
-            """;
-        invalidateLegacy.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToString("O"));
-        invalidateLegacy.ExecuteNonQuery();
-    }
+    private void EnsureSchema() =>
+        _ = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.LegacySchemaUpgrade(), _clock);
 
     private static void EnsureReusablePartitionReceiptSchema(SqliteConnection connection)
     {
@@ -1056,7 +984,7 @@ public sealed partial class CohortAcceptanceStore
         alter.ExecuteNonQuery();
     }
 
-    private static AcceptanceCohortReceipt? ReadReceipt(
+    internal static AcceptanceCohortReceipt? ReadReceipt(
         SqliteConnection connection,
         string cohortId,
         SqliteTransaction? transaction)
