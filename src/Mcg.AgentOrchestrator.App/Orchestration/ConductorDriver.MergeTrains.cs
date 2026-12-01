@@ -313,7 +313,7 @@ internal sealed partial class ConductorDriver
                     goals,
                     _cohortWorkspace,
                     receipt,
-                    workspace.CommitRevision,
+                    _mergeTrainAcceptanceStore.ReadPreparedCommitForReplay(receipt) ?? workspace.CommitRevision,
                     _mergeTrainAcceptanceStore,
                     policy,
                     _cohortEventWriter,
@@ -484,7 +484,7 @@ internal sealed partial class ConductorDriver
             candidates, ineligibleGoalIds, onStale, onBlocked, observationGoals,
             receiptObservationGoalIds, resolveReceiptHeads ?? _resolveAcceptanceHeads,
             (_cohortKernel ?? _conductorTickKernel)?.Goals,
-            _mergeTrainAcceptanceStore.ReadPassedReceiptsForGoal, ReadSuppressedCohortPairs,
+            _mergeTrainAcceptanceStore.ReadReplayCandidatesForGoal, ReadSuppressedGroupedPairs,
             HasCurrentPassedMergeTrainIdentity, _integrationBranch);
     }
 

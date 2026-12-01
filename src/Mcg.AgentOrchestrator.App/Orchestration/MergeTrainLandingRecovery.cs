@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using PreparedLanding = Mcg.AgentOrchestrator.Infrastructure.MergeTrainLandingRecovery;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -17,13 +18,15 @@ internal static class MergeTrainLandingRecovery
         Action<Goal, LandingResult> afterSuccessfulLanding)
     {
         var goalsById = kernel.Goals.ToDictionary(goal => goal.Id);
-        foreach (var recovery in store.RecoverPreparedLandings(workspace.ExecutionDirectory, workspace.IntegrationBranch))
+        foreach (var recovery in store.RecoverPreparedLandings(
+                     workspace.ExecutionDirectory, workspace.IntegrationBranch, LandingExecutor.IntegrationBranchName, Console.WriteLine))
         {
             var goals = recovery.Receipt.Identity.Members
                 .Select(member => goalsById.TryGetValue(member.GoalId, out var goal) ? goal : null)
                 .ToArray();
             if (goals.Any(goal => goal is null))
             {
+                ReportBlockedRecovery(recovery, "A prepared landing member is missing.");
                 continue;
             }
 
@@ -42,6 +45,7 @@ internal static class MergeTrainLandingRecovery
                 }
                 if (evidenceMutationLeases.Count != resolvedGoals.Length)
                 {
+                    ReportBlockedRecovery(recovery, "An evidence mutation lease is unavailable.");
                     continue;
                 }
 
@@ -58,7 +62,8 @@ internal static class MergeTrainLandingRecovery
                     workspace.ExecutionDirectory);
                 if (evidenceDiagnostic is not null)
                 {
-                    Console.WriteLine($"MERGE_TRAIN_RECOVERY_HELD train={recovery.Receipt.Identity.Value} detail={evidenceDiagnostic}");
+                    if (!ReportBlockedRecovery(recovery, evidenceDiagnostic))
+                        Console.WriteLine($"MERGE_TRAIN_RECOVERY_HELD train={recovery.Receipt.Identity.Value} detail={evidenceDiagnostic}");
                     continue;
                 }
                 foreach (var goal in resolvedGoals)
@@ -103,6 +108,13 @@ internal static class MergeTrainLandingRecovery
                     lease.Dispose();
                 }
             }
+        }
+
+        bool ReportBlockedRecovery(PreparedLanding recovery, string detail)
+        {
+            if (store.RecordBlockedRecovery(recovery, detail) is not { } escalation) return false;
+            Console.WriteLine(escalation);
+            return true;
         }
     }
 }
