@@ -1,0 +1,171 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
+
+// Parallel-safe: each integration case owns its dispatch artifacts, repository and stores.
+public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
+{
+    private const string Identity = "Sample.Tests.SoloTests.Fails(value: 1)";
+    private const string Check = "solo tests";
+    private const string Baseline = "baseline-revision";
+    private const string Request = "Sample.Tests: FullyQualifiedName~Sample.Tests.SoloTests.Fails";
+    private const string ReviewerOwnership = "Reviewer owns; Reviewer executes.";
+
+    [Fact]
+    public void Build_DeclaresFourOwnedCriteria()
+    {
+        var brief = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request);
+
+        Assert.StartsWith(
+            "Repair baseline test failure Sample.Tests.SoloTests.Fails(value: 1) in solo tests on revision baseline-revision. " +
+            "Reproduce using Sample.Tests: FullyQualifiedName~Sample.Tests.SoloTests.Fails and make the original exact case pass on the integration branch.\n\n" +
+            "## Acceptance criteria\n", brief, StringComparison.Ordinal);
+        var criteria = AcceptanceCriteriaParser.ParseDeclared(brief);
+        string[] owners =
+        [
+            "Developer owns; Reviewer executes.",
+            "Developer owns; Acceptance executes.",
+            ReviewerOwnership,
+            "Developer owns; Acceptance executes."
+        ];
+        Assert.Equal(owners.Length, criteria.Count);
+        for (var i = 0; i < owners.Length; i++)
+        {
+            Assert.EndsWith(owners[i], criteria[i], StringComparison.Ordinal);
+            Assert.Equal(owners[i], AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criteria[i]));
+        }
+    }
+
+    [Fact]
+    public void TypedAccept_RevisesOnlyCriterionThreeAndKeepsItsOwner()
+    {
+        const string proposed = "Preserve every original assertion in the failing case, including the expected values and the scope of the test, " +
+            "unless the brief documents a deliberate contract change and describes what the replacement assertions must prove.";
+        const string note = "Accept the Planner's clarification of the original assertions.";
+        var objective = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request);
+        var original = AcceptanceCriteriaParser.ParseDeclared(objective);
+        var root = CreateTempDirectory();
+        try
+        {
+            var kernel = new AgentOrchestratorKernel();
+            var planner = new TaskSpec(TaskId.New(), "Plan the baseline repair.", AgentRole.Planner);
+            var goal = kernel.CreateGoal(objective, [planner, new TaskSpec(TaskId.New(), "Implement the repair.", AgentRole.Developer)]);
+            kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Preserve the behavior of the original case.", original,
+                VerificationClass.TestVerifiable, [], []));
+            kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+            Assert.Equal(1, goal.AuthoritativeBrief.Version);
+
+            var request = RaisePlannerAmendment(kernel, goal, planner, root, proposed);
+            Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+            Assert.Equal(3, request.Amendment!.CriterionIndex);
+            Assert.Equal(proposed, request.Amendment.ProposedText);
+
+            kernel.SubmitHumanInput(request.Id, note, amendmentDisposition: PlannerBriefAmendmentDisposition.Accept);
+
+            var brief = kernel.GetGoal(goal.Id).AuthoritativeBrief;
+            Assert.Equal(2, brief.Version);
+            Assert.Equal(note, brief.Reason);
+            Assert.True(request.IsCompleted);
+            string[] expected = [original[0], original[1], proposed + " " + ReviewerOwnership, original[3]];
+            Assert.Equal(expected, AcceptanceCriteriaParser.ParseDeclared(brief.Text));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TryAdvance_PassesBuiltBriefToRepairIntake()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.ReplaceProof(proof => proof with { Checks = proof.Checks.Select(check => check with { Artifacts = [] }).ToArray() });
+        fixture.Record(fixture.Summary);
+        var original = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        fixture.Git("commit", "--allow-empty", "-m", "Move only the candidate");
+        fixture.Context = fixture.Context with { CandidateSha = fixture.Git("rev-parse", "HEAD") };
+        var verifier = new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root)
+        {
+            Finding = original,
+            AttributionCandidatePass = false,
+            AttributionBaselinePass = false
+        };
+        var intake = new RecordingRepairIntake(new CliSoloBaselineRepairIntake(workspace));
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
+            _ => new(fixture.Context.CandidateSha, fixture.Context.MainSha), _ => fixture.Context,
+            () => throw new InvalidOperationException("The inherited failure must use repair intake."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, message, _) => throw new InvalidOperationException(message),
+            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            repairIntake: intake);
+
+        var goal = fixture.Goal;
+        var prefix = goal.Id.Value[..8];
+        coordinator.TryAdvance(goal, prefix, ConductorAutonomyPolicy.Permissive);
+        coordinator.TryAdvance(goal, prefix, ConductorAutonomyPolicy.Permissive);
+
+        var objective = Assert.Single(intake.Objectives);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var finding = Assert.Single(store.ReadFindings(goal.Id.Value).Where(row => row.Inherited));
+        Assert.Equal(SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request), objective);
+        Assert.Equal(4, AcceptanceCriteriaParser.ParseDeclared(objective).Count);
+        var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(finding.GroupKey));
+        Assert.Equal(objective, JsonSerializer.Deserialize<GoalCreationOperatorIntentPayload>(group.IntakePayload, OperatorIntentJson.Options)?.Objective);
+    }
+
+    private static HumanInputRequest RaisePlannerAmendment(
+        AgentOrchestratorKernel kernel, Goal goal, TaskSpec planner, string root, string proposed)
+    {
+        var stdout = Path.Combine(root, "planner.out.log");
+        var stderr = Path.Combine(root, "planner.err.log");
+        var exit = Path.Combine(root, "planner.exit.txt");
+        var plan = PlannerContractPlanFixture().Replace(PlannerContractAcceptanceMappingBody,
+            """
+            1. disposition=planned; plan=reproduce the baseline failure
+            2. disposition=planned; plan=verify the original case passes
+            3. disposition=planned; plan=obtain a ruling on the assertion contract
+            4. disposition=planned; plan=report the results
+            """, StringComparison.Ordinal);
+        var amendment = JsonSerializer.Serialize(new
+        {
+            criterion_index = 3,
+            defect = "The assertions to preserve need clarification.",
+            evidence = "seed.txt:1",
+            proposed_text = proposed
+        });
+        File.WriteAllText(stdout, plan + Environment.NewLine +
+            $"PLANNER_BRIEF_AMENDMENT: {amendment}" + Environment.NewLine +
+            WorkerResultBlock("none", "source inspection", "not-run - Planner role", commit: "none"));
+        File.WriteAllText(stderr, string.Empty);
+        File.WriteAllText(exit, "0");
+        var now = DateTimeOffset.UtcNow;
+        kernel.RecordTaskDispatch(goal.Id, planner.Id, new TaskDispatchRecord("planner-worker", "planner.exe", root, now));
+        kernel.RecordTaskProcessStarted(goal.Id, planner.Id,
+            new TaskProcessRecord(4242, "planner.exe", root, stdout, stderr, exit, now, null, null));
+        new BackgroundDispatchRunner(isStillRunning: _ => false).RefreshLatestProcess(kernel, goal.Id, planner.Id);
+        return Assert.Single(kernel.GetPendingHumanInput(goal.Id));
+    }
+
+    private sealed class RecordingRepairIntake(ISoloBaselineRepairIntake inner) : ISoloBaselineRepairIntake
+    {
+        internal List<string> Objectives { get; } = [];
+
+        public GoalCreationOperatorIntentPayload PrepareRepair(string requestKey, string objective, string epicId)
+        {
+            Objectives.Add(objective);
+            return inner.PrepareRepair(requestKey, objective, epicId);
+        }
+
+        public void ApplyReservedRepair(AgentOrchestratorKernel kernel, GoalCreationOperatorIntentPayload payload) =>
+            inner.ApplyReservedRepair(kernel, payload);
+    }
+}
