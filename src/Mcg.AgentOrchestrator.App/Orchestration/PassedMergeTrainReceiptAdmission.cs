@@ -24,7 +24,8 @@ internal static class PassedMergeTrainReceiptAdmission
         Action<MergeTrainReceipt, AcceptanceRevalidationReceipt?>? RecordRevalidation = null,
         Func<string, IReadOnlyList<MergeTrainEjection>>? ReadAttemptEjections = null,
         Action<GoalId, string>? RecordDecision = null,
-        Func<Goal, ConductorAutonomyPolicy, ConductorAdvanceResult?>? TryHoldRefusedCarry = null);
+        Func<Goal, ConductorAutonomyPolicy, ConductorAdvanceResult?>? TryHoldRefusedCarry = null,
+        MergeTrainAcceptanceStore? ReceiptStore = null);
 
     internal static (Goal[] Eligible, ConductorSpeculativeAcceptanceCandidate[] Candidates) Apply(
         ConductorDriver driver,
@@ -53,7 +54,8 @@ internal static class PassedMergeTrainReceiptAdmission
                     OrchestratorWorkspace.ForDirectory(driver.ExecutionDirectory).OrchestratorDirectory,
                     "merge-train-acceptance.db")).ReadAttemptEjections(attemptId),
                 (goalId, reason) => kernel.RecordGoalPolicyDecision(goalId, reason),
-                (goal, autonomy) => driver.TryHoldRepeatSoloAcceptance(goal, autonomy, bindingOnly: true)),
+                (goal, autonomy) => driver.TryHoldRepeatSoloAcceptance(goal, autonomy, bindingOnly: true),
+                driver.MergeTrainReceiptStore),
             policy, eligible, candidates, scopedGoals, results, tick, changedGoalLines, holds,
             reportedStaleReceiptIds, emitProgress, recordProgress, heldResult);
 
@@ -81,12 +83,11 @@ internal static class PassedMergeTrainReceiptAdmission
         void ReportStale(MergeTrainReceipt receipt, string moved)
         {
             holds.PendingLandings.Release(receipt.ReceiptId);
-            if (reportedStaleReceiptIds.Add(receipt.ReceiptId))
+            if (holds.ReportStaleOnce(reportedStaleReceiptIds, receipt))
             {
-                if (AcceptanceRevalidationReceipt.TryReport(receipt, moved, candidates, operations, tick, emitProgress))
-                    return;
-                emitProgress($"TRAIN_RECEIPT_STALE tick={tick} train={receipt.Identity.Value} " +
-                    $"receipt={receipt.ReceiptId} moved={moved}");
+                if (!AcceptanceRevalidationReceipt.TryReport(receipt, moved, candidates, operations, tick, emitProgress))
+                    emitProgress($"TRAIN_RECEIPT_STALE tick={tick} train={receipt.Identity.Value} " +
+                        $"receipt={receipt.ReceiptId} moved={moved}");
             }
         }
         foreach (var (selection, receipt) in operations.Find(
@@ -112,7 +113,7 @@ internal static class PassedMergeTrainReceiptAdmission
                              }
                          }
                          var decision = holds.Observe(receipt,
-                             observation with { LandingHeldRequestIds = landingHeldRequestIds });
+                             observation with { LandingHeldRequestIds = landingHeldRequestIds }, operations.ReceiptStore);
                          if (decision.Released || decision.Moved is not null)
                              holds.PendingLandings.Release(receipt.ReceiptId);
                          if (decision.Moved is not null)
@@ -200,11 +201,14 @@ internal static class PassedMergeTrainReceiptAdmission
             recordProgress(
                 $"ADMISSION tick={tick} result=held {reason} goal={goal.Id.Value[..8]}", changedGoalLines);
         }
+        var activePendingLandings = holds.PendingLandings.Active(receipt =>
+            recordProgress($"PENDING_LANDING_HOLD_EXPIRED tick={tick} receipt={receipt.ReceiptId} " +
+                "reason=hold-limit limitMinutes=30", changedGoalLines));
+        if (operations.ReceiptStore is { } store)
+            holds.Reconcile(store, activePendingLandings, reportedStaleReceiptIds);
         foreach (var decision in PendingLandingAdmissionHold.Evaluate(
                      eligible.Where(goal => !results.ContainsKey(goal.Id.Value)).ToArray(),
-                     candidates, heldReceipts.Values.Concat(holds.PendingLandings.Active(receipt =>
-                         recordProgress($"PENDING_LANDING_HOLD_EXPIRED tick={tick} receipt={receipt.ReceiptId} " +
-                             "reason=hold-limit limitMinutes=30", changedGoalLines))),
+                     candidates, heldReceipts.Values.Concat(activePendingLandings),
                      goal => operations.Project(goal, policy)))
         {
             var goal = eligible.Single(goal => goal.Id == decision.GoalId);
