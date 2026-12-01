@@ -6,7 +6,6 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class AcceptanceAssemblyCleanupEvidence
 {
-    private const string CleanupRowPrefix = "[Test Assembly Cleanup Failure (";
     private const string StderrLinePrefix = "assembly-temp-cleanup";
     private const int MaxStderrLines = 20;
     private const string NoDiagnosticLines =
@@ -30,8 +29,8 @@ internal static class AcceptanceAssemblyCleanupEvidence
         var hasCleanupRows = false;
         foreach (var result in results)
         {
-            var isCleanup = (result.Attribute("testName")?.Value.Trim() ?? string.Empty)
-                .StartsWith(CleanupRowPrefix, StringComparison.Ordinal);
+            var isCleanup = AcceptanceSyntheticFixtureRowClassifier.IsAssemblyCleanupRowName(
+                result.Attribute("testName")?.Value);
             hasCleanupRows |= isCleanup;
             var outcome = result.Attribute("outcome")?.Value.Trim();
             if (string.Equals(outcome, "Passed", StringComparison.OrdinalIgnoreCase))
@@ -99,23 +98,60 @@ internal static class AcceptanceAssemblyCleanupEvidence
         return lines;
     }
 
+    internal static AcceptanceCheckResult AttachUnclassifiedFixtureDiagnostics(AcceptanceCheckResult check)
+    {
+        var diagnostics = (check.FailingTestIdentities ?? [])
+            .Concat(check.LaneRerun?.FirstFailingTestIdentities ?? [])
+            .Where(AcceptanceSyntheticFixtureRowClassifier.IsUnclassifiedFixtureRow)
+            .Distinct(StringComparer.Ordinal)
+            .Select(identity => $"unclassified-fixture-row: {identity}")
+            .ToArray();
+        if (diagnostics.Length == 0) return check;
+
+        var existing = check.OutputTail?.Split(Environment.NewLine) ?? [];
+        return check with
+        {
+            OutputTail = string.Join(Environment.NewLine, existing.Concat(diagnostics.Except(existing, StringComparer.Ordinal)))
+        };
+    }
+
+    internal static AcceptanceCheckResult RetainFailureAfterLaneRerun(
+        AcceptanceCheckResult firstRun, AcceptanceCheckResult result)
+    {
+        if (!result.Passed || result.LaneRerun is not { Outcome: AcceptanceLaneRerunEvidence.Flake } ||
+            !AcceptanceSyntheticFixtureRowClassifier.AreAllAssemblyCleanup(firstRun.FailingTestIdentities))
+        {
+            return result;
+        }
+
+        // The passing rerun supports apparatus recovery. Keep the original failure and both receipts.
+        return firstRun with { LaneRerun = result.LaneRerun, ResultSummary = result.ResultSummary };
+    }
+
     internal static AcceptanceCheckResult AttachCleanupCause(AcceptanceCheckResult check)
     {
+        if (check.Passed || check.FailureCauseEvidence is not null) return check;
+
+        var syntheticOnly = AcceptanceSyntheticFixtureRowClassifier.AreAllAssemblyCleanup(check.FailingTestIdentities);
         var classification = string.IsNullOrWhiteSpace(check.FailureClassification)
             ? null : check.FailureClassification.Trim();
+        if (syntheticOnly && classification is AcceptanceShardCompletionPredicates.FailingTrx or
+            AcceptanceShardCompletionPredicates.IncompleteExecution)
+        {
+            classification = AcceptanceFailureClassifications.AssemblyCleanupFailure;
+        }
         // Rerun relabelling preserves the original decision and stderr on the first-run verdict.
         var relabelledCleanup = classification == AcceptanceFailureClassifications.SharedGateApparatusInvalidated &&
-            check.CompletionDecision?.FailedPredicate == AcceptanceShardCompletionPredicates.AssemblyCleanupFailure;
-        if (check.Passed || check.FailureCauseEvidence is not null ||
-            classification is not null &&
+            (syntheticOnly || check.CompletionDecision?.FailedPredicate == AcceptanceShardCompletionPredicates.AssemblyCleanupFailure);
+        if (classification is not null &&
             classification != AcceptanceFailureClassifications.AssemblyCleanupFailure && !relabelledCleanup)
         {
             return check;
         }
 
-        var cleanupOnly = check.CompletionDecision is { } decision
+        var cleanupOnly = syntheticOnly || (check.CompletionDecision is { } decision
             ? !decision.Passed && decision.FailedPredicate == AcceptanceShardCompletionPredicates.AssemblyCleanupFailure
-            : InspectReceipts(check.TestResultPaths).IsCleanupOnly;
+            : InspectReceipts(check.TestResultPaths).IsCleanupOnly);
         if (!cleanupOnly) return check;
 
         classification ??= AcceptanceFailureClassifications.AssemblyCleanupFailure;

@@ -26,8 +26,101 @@ internal readonly record struct SoloRepairCheckTransitionOutcome(
 
 internal static class SoloBaselineRepairTransitions
 {
+    internal const int RevisionWaitTickLimit = 10;
     private static readonly TimeSpan CheckBudget = TimeSpan.FromMinutes(60);
     internal static readonly TimeSpan MinimumLaunchBudget = TimeSpan.FromMinutes(10);
+
+    internal static SoloRepairRevisionWaitTransitionOutcome Apply(
+        SoloBaselineRepairStore store, SoloRepairRevisionWaitEvent waitEvent)
+    {
+        using var db = store.Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var outcome = ApplyRevisionWait(transaction, waitEvent);
+        transaction.Commit();
+        return outcome;
+    }
+
+    internal static SoloRepairMissingRevisions? ReadEscalatedRevisionWait(SoloBaselineRepairStore store, string goal)
+    {
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT missing FROM solo_repair_revision_wait WHERE goal = $key AND state = $state
+            """, ("$key", goal), ("$state", nameof(SoloRepairRevisionWaitState.RevisionWaitEscalated)));
+        return command.ExecuteScalar() is long missing ? (SoloRepairMissingRevisions)missing : null;
+    }
+
+    private static SoloRepairRevisionWaitTransitionOutcome ApplyRevisionWait(
+        SqliteTransaction transaction, SoloRepairRevisionWaitEvent waitEvent)
+    {
+        var row = ReadRevisionWait(transaction, waitEvent.Goal);
+        var state = row?.State ?? SoloRepairRevisionWaitState.Absent;
+        var missing = row?.Missing ?? SoloRepairMissingRevisions.None;
+        var ticks = row?.Ticks ?? [];
+
+        if (waitEvent is SoloRepairRevisionWaitEvent.MissingObserved observation)
+        {
+            if (observation.Missing == SoloRepairMissingRevisions.None ||
+                (observation.Missing & ~(SoloRepairMissingRevisions.Candidate | SoloRepairMissingRevisions.Integration)) != 0)
+                throw new ArgumentOutOfRangeException(nameof(waitEvent), "A missing revision observation must name the missing roles.");
+
+            var previous = Array.Find(ticks, tick => tick.Tick == observation.Tick);
+            if (previous is not null)
+                return previous.Missing == observation.Missing
+                    ? new(SoloRepairCheckTransitionKind.Replayed, state, ticks.Length, missing)
+                    : new(SoloRepairCheckTransitionKind.Rejected, state, ticks.Length, missing,
+                        SoloRepairRevisionWaitRejection.ConflictingObservation);
+        }
+
+        if (state == SoloRepairRevisionWaitState.RevisionWaitEscalated)
+            return new(SoloRepairCheckTransitionKind.Rejected, state, ticks.Length, missing,
+                SoloRepairRevisionWaitRejection.AlreadyEscalated);
+
+        switch (waitEvent)
+        {
+            case SoloRepairRevisionWaitEvent.Resolved when state != SoloRepairRevisionWaitState.AwaitingCurrentRevisions:
+                return new(SoloRepairCheckTransitionKind.Replayed, state, ticks.Length, missing);
+            case SoloRepairRevisionWaitEvent.Resolved:
+                state = SoloRepairRevisionWaitState.Resolved;
+                missing = SoloRepairMissingRevisions.None;
+                break;
+            case SoloRepairRevisionWaitEvent.MissingObserved tick:
+                var counted = new RevisionWaitTick(tick.Tick, tick.Missing);
+                ticks = state == SoloRepairRevisionWaitState.AwaitingCurrentRevisions ? [.. ticks, counted] : [counted];
+                state = ticks.Length == RevisionWaitTickLimit
+                    ? SoloRepairRevisionWaitState.RevisionWaitEscalated
+                    : SoloRepairRevisionWaitState.AwaitingCurrentRevisions;
+                missing = tick.Missing;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(waitEvent));
+        }
+
+        Write(transaction, """
+            INSERT INTO solo_repair_revision_wait (goal, state, missing, counted_ticks)
+            VALUES ($key, $state, $missing, $ticks)
+            ON CONFLICT(goal) DO UPDATE SET state = excluded.state, missing = excluded.missing, counted_ticks = excluded.counted_ticks
+            """, waitEvent.Goal, ("$state", state.ToString()), ("$missing", (int)missing),
+            ("$ticks", JsonSerializer.Serialize(ticks)));
+        return new(SoloRepairCheckTransitionKind.Applied, state, ticks.Length, missing);
+    }
+
+    private static RevisionWaitRow? ReadRevisionWait(SqliteTransaction transaction, string goal)
+    {
+        using var command = SoloBaselineRepairStore.Command(transaction.Connection!, """
+            SELECT state, missing, counted_ticks FROM solo_repair_revision_wait WHERE goal = $key
+            """, ("$key", goal));
+        command.Transaction = transaction;
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return null;
+
+        return new(Enum.Parse<SoloRepairRevisionWaitState>(reader.GetString(0)), (SoloRepairMissingRevisions)reader.GetInt32(1),
+            JsonSerializer.Deserialize<RevisionWaitTick[]>(reader.GetString(2))
+                ?? throw new JsonException("Solo repair revision wait ticks are missing."));
+    }
+
+    private sealed record RevisionWaitTick(Guid Tick, SoloRepairMissingRevisions Missing);
+    private sealed record RevisionWaitRow(
+        SoloRepairRevisionWaitState State, SoloRepairMissingRevisions Missing, RevisionWaitTick[] Ticks);
 
     internal static bool AdmitsLaunch(SoloBaselineRepairStore store, string key, TimeProvider clock)
     {
