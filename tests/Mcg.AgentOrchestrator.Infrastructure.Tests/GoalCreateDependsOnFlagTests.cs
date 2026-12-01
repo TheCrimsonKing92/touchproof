@@ -386,7 +386,7 @@ public sealed class GoalCreateDependsOnFlagTests : CliCommandTestBase
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
         var providers = new InMemoryModelProviderRegistry([new FixtureRefinerProvider()]);
-        _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(parts, repository, workspace,
+        _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand([..parts, "--epic", SeedCreationEpic(workspace)], repository, workspace,
             ref agents, providers, ref profiles, ref currentGoal));
         return currentGoal;
     }

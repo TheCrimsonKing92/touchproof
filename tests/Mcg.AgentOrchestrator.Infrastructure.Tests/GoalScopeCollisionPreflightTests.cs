@@ -26,7 +26,7 @@ public sealed class GoalScopeCollisionPreflightTests : CliCommandTestBase
         Goal? currentGoal = null;
 
         var output = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", $"Change shared feature\n\n{BacklogIntakePlanner.TargetScopeHeadingLine}\n- src/Feature/File.cs"],
+            ["goal", $"Change shared feature\n\n{BacklogIntakePlanner.TargetScopeHeadingLine}\n- src/Feature/File.cs", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,

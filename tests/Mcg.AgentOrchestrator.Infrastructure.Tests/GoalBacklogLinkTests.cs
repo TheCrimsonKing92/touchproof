@@ -22,7 +22,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         CliCommandDispatcher.ExecuteCommand(
-            ["backlog-intake", "My Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", "My Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.True(currentGoal is not null);
@@ -49,7 +49,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var output = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Implement explicit direct link", "--backlog-item", item.Id[..8], "--backlog-coverage", "full"],
+            ["simple-goal", "Implement explicit direct link", "--backlog-item", item.Id[..8], "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
         Assert.NotNull(currentGoal);
@@ -86,7 +86,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Implement one slice", "--backlog-item", item.Id[..8], "--backlog-coverage", "slice"],
+            ["simple-goal", "Implement one slice", "--backlog-item", item.Id[..8], "--backlog-coverage", "slice", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.NotNull(currentGoal);
@@ -179,7 +179,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Promote dependent", "--backlog-item", dependentItem.Id[..8], "--backlog-coverage", "full"],
+            ["simple-goal", "Promote dependent", "--backlog-item", dependentItem.Id[..8], "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
         Assert.NotNull(currentGoal);
@@ -205,7 +205,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var error = Assert.Throws<InvalidOperationException>(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Promote dependent", "--backlog-item", dependentItem.Id[..8], "--backlog-coverage", "full"],
+            ["simple-goal", "Promote dependent", "--backlog-item", dependentItem.Id[..8], "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
         Assert.Contains("waiting on open prerequisite", error.Message, StringComparison.Ordinal);
@@ -230,7 +230,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Promote dependent", "--backlog-item", dependentItem.Id[..8], "--backlog-coverage", "full"],
+            ["simple-goal", "Promote dependent", "--backlog-item", dependentItem.Id[..8], "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
         Assert.NotNull(currentGoal);
@@ -256,7 +256,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var changed = CliCommandDispatcher.ExecuteCommand(
-            ["backlog-intake", decoy.Title, "--backlog-item", item.Id[..8], "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", decoy.Title, "--backlog-item", item.Id[..8], "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.True(changed);
@@ -281,7 +281,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var changed = CliCommandDispatcher.ExecuteCommand(
-            ["goal", "Wrong alias link", "--from-backlog", "--backlog-item", item.Id[..8], "--create-simple-goal", "--backlog-coverage", "full"],
+            ["goal", "Wrong alias link", "--from-backlog", "--backlog-item", item.Id[..8], "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.True(changed);
@@ -304,7 +304,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", $"(backlog {item.Id[..8]}) Implement prose direct link", "--backlog-coverage", "full"],
+            ["simple-goal", $"(backlog {item.Id[..8]}) Implement prose direct link", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.NotNull(currentGoal);
@@ -323,7 +323,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Implement unlinked direct goal"],
+            ["simple-goal", "Implement unlinked direct goal", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.NotNull(currentGoal);
@@ -345,7 +345,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var output = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Implement done direct link", "--backlog-item", item.Id[..8], "--backlog-coverage", "full"],
+            ["simple-goal", "Implement done direct link", "--backlog-item", item.Id[..8], "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
         Assert.NotNull(currentGoal);
@@ -367,7 +367,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var changed = CliCommandDispatcher.ExecuteCommand(
-            ["backlog-intake", "Five Role Feature", "--create-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", "Five Role Feature", "--create-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         var seededId = new BacklogStore(workspace.BacklogStorePath)
@@ -423,7 +423,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var ex = Xunit.Assert.ThrowsAny<FileNotFoundException>(() => CliCommandDispatcher.ExecuteCommand(
-            ["backlog-intake", "Legacy Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", "Legacy Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
         Assert.Contains("backlog.db", ex.Message);
@@ -469,7 +469,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var changed = CliCommandDispatcher.ExecuteCommand(
-            ["backlog-intake", "Indexed Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", "Indexed Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.True(changed);
@@ -518,14 +518,14 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var firstChanged = CliCommandDispatcher.ExecuteCommand(
-            ["backlog-intake", "Retry Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", "Retry Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
         var firstGoal = currentGoal!;
 
         var output = CaptureConsole(() =>
         {
             var secondChanged = CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", "Retry Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+                ["backlog-intake", "Retry Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
             Assert.False(secondChanged);
         });
@@ -550,14 +550,14 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         var firstChanged = CliPersistentStateRunner.ExecuteCommand(
-            ["backlog-intake", "Persistent Retry Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", "Persistent Retry Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             repository, workspace, ref agents, providers, ref profiles, ref currentGoal);
         var firstGoalId = currentGoal!.Id.Value;
 
         var secondOutput = CaptureConsole(() =>
         {
             var secondChanged = CliPersistentStateRunner.ExecuteCommand(
-                ["backlog-intake", "Persistent Retry Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+                ["backlog-intake", "Persistent Retry Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 repository, workspace, ref agents, providers, ref profiles, ref currentGoal);
             Assert.False(secondChanged);
         });
@@ -591,7 +591,7 @@ public sealed class GoalBacklogLinkTests
         var output = CaptureConsole(() =>
         {
             var changed = CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", "Active Retry Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+                ["backlog-intake", "Active Retry Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
             Assert.False(changed);
         });
@@ -666,7 +666,7 @@ public sealed class GoalBacklogLinkTests
         var output = CaptureConsole(() =>
         {
             var changed = CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", "Logged Retry Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+                ["backlog-intake", "Logged Retry Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
             Assert.False(changed);
         });
@@ -691,7 +691,7 @@ public sealed class GoalBacklogLinkTests
         Goal? currentGoal = null;
 
         CliCommandDispatcher.ExecuteCommand(
-            ["backlog-intake", "Alpha Feature", "Beta Feature", "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", "Alpha Feature", "Beta Feature", "--create-simple-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
 
         Assert.Equal(2, kernel.Goals.Count);

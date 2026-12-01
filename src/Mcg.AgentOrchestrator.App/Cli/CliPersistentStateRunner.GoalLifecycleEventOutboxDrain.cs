@@ -7,7 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static partial class CliPersistentStateRunner
 {
-    private static void DrainGoalLifecycleEventOutbox(
+    internal static void DrainGoalLifecycleEventOutbox(
         ITransactionalOrchestratorStateRepository repository,
         OrchestratorWorkspace workspace)
     {

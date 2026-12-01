@@ -14,7 +14,7 @@ internal interface IGoalIntentConstruction
         OrchestratorWorkspace workspace,
         IGoalLifecycleEventWriter eventWriter,
         CollaborationItemRaise raiseCollaborationItem,
-        Action<Goal, IReadOnlyCollection<string>?> finalize);
+        Action<Goal, string, IReadOnlyCollection<string>?> finalize);
 
     void ValidatePrepared(
         AgentOrchestratorKernel currentKernel,
@@ -74,12 +74,13 @@ internal sealed class GoalCreationOperatorIntentHandler(
                         return Task.FromResult((false, (current, true), (IReadOnlyList<OrchestratorStateOutboxMessage>)[]));
 
                     ValidatePrepared(kernel, prepared, payload, preparedGoalId);
+                    EpicMembershipAssignment.AssignNewGoalInStateTransaction(workspace, prepared.Snapshot.Id, prepared.EpicId);
                     kernel.ReplaceGoalWithSnapshot(prepared.Snapshot);
                     var bound = _requests.MarkCreated(payload.RequestKey, payload.Fingerprint, prepared.Snapshot.Id);
                     IReadOnlyList<OrchestratorStateOutboxMessage> outbox =
                     [
                         GoalCreationSideEffectDelivery.CreateMessage(preparedGoalId,
-                            prepared.Collaboration.SnapshotEffects(), prepared.Events.SnapshotEffects()),
+                            prepared.Collaboration.SnapshotEffects(), prepared.Events.SnapshotEffects(), prepared.EpicId),
                         GoalRefinementWorkCoordinator.CreateMessage(preparedGoalId)
                     ];
                     return Task.FromResult((true, (bound, false), outbox));
@@ -92,6 +93,9 @@ internal sealed class GoalCreationOperatorIntentHandler(
         {
             // Preparation is detached, and a failure during validation rolls back the state transaction.
             var cause = ex.InnerException!;
+            if (cause is GoalEpicRequiredException)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cause).Throw();
+
             try
             {
                 receipt = _requests.MarkFailed(payload.RequestKey, payload.Fingerprint,
@@ -158,19 +162,18 @@ internal sealed class GoalCreationOperatorIntentHandler(
         var constructionKernel = AgentOrchestratorKernel.FromSnapshot(workingKernel.ExportSnapshot());
         HydrateConstructionInputs(constructionKernel, payload);
         var events = new DeferredGoalLifecycleEventWriter();
-        var collaboration = new DeferredGoalCreationCollaborationWriter(CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory));
-        GoalSnapshot? prepared = null;
-        IReadOnlyCollection<string>? sourceDependencies = null;
+        var collaboration = new DeferredGoalCreationCollaborationWriter(workspace.OrchestratorDirectory);
+        PreparedCreation? prepared = null;
         try
         {
             try
             {
                 construction.Build(payload, constructionKernel, workspace, events, collaboration.RaiseAsync,
-                    (goal, dependencies) =>
+                    (goal, selectedEpicId, dependencies) =>
                     {
                         GoalRefinementWorkCoordinator.RecordPending(constructionKernel, goal.Id);
-                        prepared = constructionKernel.ExportGoalSnapshot(goal.Id);
-                        sourceDependencies = dependencies;
+                        prepared = new(constructionKernel.ExportGoalSnapshot(goal.Id), selectedEpicId, dependencies,
+                            collaboration, events);
                         // The shared CLI handler would next deliver side effects or start work.
                         // End construction here so those steps can only run after commit.
                         throw new ConstructionReadyException();
@@ -185,7 +188,7 @@ internal sealed class GoalCreationOperatorIntentHandler(
             throw new ConstructionFailedException(ex);
         }
 
-        return new(prepared, sourceDependencies, collaboration, events);
+        return prepared;
     }
 
     private void HydrateConstructionInputs(AgentOrchestratorKernel kernel, GoalCreationOperatorIntentPayload payload)
@@ -205,8 +208,8 @@ internal sealed class GoalCreationOperatorIntentHandler(
         BacklogItem? sourceItem = null;
         try
         {
-            if (backlogPrefix.Length > 0)
-                sourceItem = new BacklogStore(workspace.BacklogStorePath)
+            if (backlogPrefix.Length > 0 && File.Exists(workspace.BacklogStorePath))
+                sourceItem = BacklogStore.OpenReadOnly(workspace.BacklogStorePath)
                     .GetByIdPrefixAsync(backlogPrefix).GetAwaiter().GetResult();
         }
         catch (InvalidOperationException ex)
@@ -321,6 +324,7 @@ internal sealed class GoalCreationOperatorIntentHandler(
 
     private sealed record PreparedCreation(
         GoalSnapshot Snapshot,
+        string EpicId,
         IReadOnlyCollection<string>? SourceDependencies,
         DeferredGoalCreationCollaborationWriter Collaboration,
         DeferredGoalLifecycleEventWriter Events);

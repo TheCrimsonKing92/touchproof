@@ -11,7 +11,8 @@ public sealed class GoalRepositoriesIntakeTests
         using var fixture = new GoalRepositoriesTestFixture();
         var context = fixture.Context();
         Assert.True(CliCommandHandlers.Execute(["goal", "Implement a fixture change", "--pipeline",
-            "developer-reviewer", "--repositories", "default,crosswalk"], context));
+            "developer-reviewer", "--repositories", "default,crosswalk", "--epic",
+            CliCommandTestBase.SeedCreationEpic(fixture.Workspace)], context));
         var goal = Assert.IsType<Mcg.AgentOrchestrator.Core.Goal>(context.CurrentGoal);
         Assert.Equal(["crosswalk", "default"], goal.Repositories!.Repositories.Keys);
         Assert.Equal(fixture.Home.CheckoutPath, goal.Repositories.CheckoutRoots["default"]);
@@ -48,7 +49,8 @@ public sealed class GoalRepositoriesIntakeTests
     {
         using var fixture = new GoalRepositoriesTestFixture();
         var context = fixture.Context();
-        var parts = new List<string> { "goal", "Implement a fixture change", "--pipeline", "developer-reviewer" };
+        var parts = new List<string> { "goal", "Implement a fixture change", "--pipeline", "developer-reviewer",
+            "--epic", CliCommandTestBase.SeedCreationEpic(fixture.Workspace) };
         if (explicitDefault) parts.AddRange(["--repositories", "default"]);
         Assert.True(CliCommandHandlers.Execute(parts, context));
         Assert.Null(context.CurrentGoal!.Repositories);

@@ -33,7 +33,7 @@ public sealed class CliCommandTestsScoutGoalCreation : CliCommandTestBase
         Xunit.Assert.False(automaticPlan.PipelineDecision.IsOverride);
 
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", objective, "--pipeline", pipeline],
+            ["goal", objective, "--pipeline", pipeline, "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,

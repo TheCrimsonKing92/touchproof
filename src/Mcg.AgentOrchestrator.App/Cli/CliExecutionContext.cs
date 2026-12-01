@@ -29,11 +29,11 @@ internal sealed class CliExecutionContext(
     bool? isStandardInputRedirected = null,
     Action? registerAcceptanceGuardAbort = null,
     Func<AcceptanceMergeGuardPreflightRequest, AcceptanceMergeGuardPreflightResult>? prepareAcceptanceMergeGuard = null,
-    Action<Goal, IReadOnlyCollection<string>?>? finalizeGoalCreation = null,
+    Action<Goal, string, IReadOnlyCollection<string>?>? finalizeGoalCreation = null,
     CollaborationItemRaise? refinementCollaborationItemRaise = null,
     Func<AgentOrchestratorKernel, IReadOnlyCollection<GoalId>, IReadOnlyList<GoalSnapshotCheckpointResult>>? checkpointGoalKernel = null,
     TransientSqliteLoadHold? initialConductLoopLoadHold = null,
-    Action<Goal, GoalReplacementCommand>? finalizeGoalReplacement = null,
+    Action<Goal, GoalReplacementCommand, string>? finalizeGoalReplacement = null,
     Action? reportGoalCreationProgress = null,
     Action<AgentOrchestratorKernel, IReadOnlyCollection<GoalId>>? persistCriticalGoalKernel = null,
     Action<GoalSnapshot>? recordDurableGoalBaseline = null,
@@ -75,6 +75,21 @@ public AgentOrchestratorKernel ReloadResolvedParkedHumanWaitKernel() =>
 public void PersistCheckpoint(AgentOrchestratorKernel checkpointKernel) => persistKernel?.Invoke(checkpointKernel);
 
 public bool HasCheckpointPersistence => persistKernel is not null;
+
+internal Action<Goal, string?>? CommitLifecycleCreation { private get; init; }
+
+internal void PersistLifecycleCreation(Goal goal, string? epicId)
+{
+    if (CommitLifecycleCreation is { } commit)
+    {
+        commit(goal, epicId);
+        return;
+    }
+
+    PersistCheckpoint(Kernel);
+    if (epicId is not null)
+        EpicAtCreation.AssignGoalAfterCommit(this, goal, epicId);
+}
 
 public void PersistGoalCheckpoint(AgentOrchestratorKernel checkpointKernel, IReadOnlyCollection<GoalId> changedGoalIds) =>
     persistGoalKernel?.Invoke(checkpointKernel, changedGoalIds);
@@ -238,8 +253,13 @@ public AcceptanceMergeGuardPreflightResult PrepareAcceptanceMergeGuard(Acceptanc
 
 public void RegisterAcceptanceGuardAbort() => registerAcceptanceGuardAbort?.Invoke();
 
-public void FinalizeGoalCreation(Goal goal, IReadOnlyCollection<string>? preparedSourceBacklogDependencies = null) =>
-    finalizeGoalCreation?.Invoke(goal, preparedSourceBacklogDependencies);
+public void FinalizeGoalCreation(Goal goal, string epicId, IReadOnlyCollection<string>? preparedSourceBacklogDependencies = null)
+{
+    if (finalizeGoalCreation is null)
+        EpicAtCreation.AssignGoalAfterCommit(this, goal, epicId);
+    else
+        finalizeGoalCreation(goal, epicId, preparedSourceBacklogDependencies);
+}
 
 public bool HasGoalCreationFinalizer => finalizeGoalCreation is not null;
 
@@ -247,8 +267,10 @@ public bool HasGoalReplacementFinalizer => finalizeGoalReplacement is not null;
 
 public void ReportGoalCreationProgress() => reportGoalCreationProgress?.Invoke();
 
-public void FinalizeGoalReplacement(Goal goal, GoalReplacementCommand command) =>
-    (finalizeGoalReplacement ?? throw new InvalidOperationException("goal-replace requires durable replacement support."))(goal, command);
+internal Action<Goal, string>? CommitBacklogIntakeGoal { get; init; }
+
+public void FinalizeGoalReplacement(Goal goal, GoalReplacementCommand command, string epicId) =>
+    (finalizeGoalReplacement ?? throw new InvalidOperationException("goal-replace requires durable replacement support."))(goal, command, epicId);
 
 public AcceptanceHostStopResult StopAcceptanceHosts(AcceptanceHostStopRequest request) =>
     stopAcceptanceHosts?.Invoke(request) ?? AcceptanceHostStopper.Stop(request);

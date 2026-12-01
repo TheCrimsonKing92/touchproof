@@ -328,10 +328,16 @@ try
     // This command validates its own arguments without echoing possibly sensitive values.
     if (!CliProviderConnectionsCommand.IsCommand(startupArgs))
         CliCommandHelp.ThrowIfInvalidFlags(startupArgs);
+    startupArgs = EpicAtCreation.ValidateCreationBeforeStartup(startupArgs, workspace);
 }
 catch (ArgumentException ex)
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
+    return 1;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(ProgramStartupErrorFormatter.Format(ex));
     return 1;
 }
 
