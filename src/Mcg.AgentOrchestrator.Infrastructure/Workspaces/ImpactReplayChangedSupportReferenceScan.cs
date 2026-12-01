@@ -88,8 +88,7 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
             var changedModel = compilation.GetSemanticModel(changedTree);
             var root = (CompilationUnitSyntax)changedTree.GetRoot();
             var hasAssemblyAttributes = root.AttributeLists.Any(ImpactReplayChangedSupportReferrerClosure.IsAssemblyOrModuleAttributeList);
-            var declared = root.DescendantNodes()
-                .Where(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+            var declared = ImpactReplayChangedSupportReferrerClosure.TypeDeclarations(root)
                 .Select(n => changedModel.GetDeclaredSymbol(n)).OfType<INamedTypeSymbol>()
                 .Select(type => type.OriginalDefinition)
                 .ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
@@ -189,14 +188,14 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
 
         void MatchDirect(ChangedFile[] changed, ISet<string> runnable, ImpactReplayChangedSupportReferrerClosure graph)
         {
-            var names = new ImpactReplayChangedSupportNameFilter(changed.SelectMany(file => file.Declared), trees.Values);
+            var references = graph.DirectReferences(changed.SelectMany(file => file.Declared));
             foreach (var tree in trees.Values)
             {
                 probe?.EnterTree(tree.FilePath);
-                var model = compilation.GetSemanticModel(tree);
-                foreach (var node in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
+                foreach (var declaration in graph.Declarations(tree))
                 {
-                    if (model.GetDeclaredSymbol(node) is not INamedTypeSymbol owner) continue;
+                    if (declaration.Node is not ClassDeclarationSyntax) continue;
+                    var owner = declaration.Symbol;
                     var name = ImpactReplayChangedTestSupportSelection.FullName(owner);
                     if (!runnable.Contains(name)) continue;
                     owner = owner.OriginalDefinition;
@@ -208,13 +207,12 @@ internal sealed class ImpactReplayChangedSupportReferenceScan
                         classes.Add(identity);
                         var matched = changed.Select(file => file.Declared.Contains(owner) && owners[file.FullPath].Contains(project)).ToArray();
                         var pending = matched.Count(value => !value);
-                        foreach (var reference in node.DescendantNodes().OfType<NameSyntax>())
+                        foreach (var reference in references[declaration])
                         {
                             if (pending == 0) break;
-                            if (!names.Matches(reference)) continue;
                             probe?.Bound(name, ImpactReplayChangedSupportNameFilter.RightmostIdentifier(reference),
                                 ImpactReplayChangedSupportNameFilter.IsAttributeName(reference));
-                            foreach (var type in ImpactReplayChangedSupportReferrerClosure.ReferencedTypes(model, reference))
+                            foreach (var type in ImpactReplayChangedSupportReferrerClosure.ReferencedTypes(declaration.Model, reference))
                             {
                                 for (var index = 0; index < changed.Length; index++)
                                 {
