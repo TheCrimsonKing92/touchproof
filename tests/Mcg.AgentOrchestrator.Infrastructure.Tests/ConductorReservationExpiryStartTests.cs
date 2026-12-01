@@ -16,18 +16,23 @@ public sealed class ConductorReservationExpiryStartTests
     public async Task FirstExpiredTickStartsThePreparedDispatch(bool ownerOnEarlierDispatch)
     {
         using var fixture = new Fixture(ownerOnEarlierDispatch);
-        var attempts = 0;
+        var sawOwnerRefusal = false;
+        var expiredStartAttempts = 0;
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             startRecordedDispatches: goal =>
             {
-                attempts++;
-                var result = fixture.Start(goal, refreshBeforeStart: attempts > 1);
-                if (attempts == 1)
+                // The driver can retry a refused start during remediation in the same tick.
+                if (fixture.Clock.UtcNow >= fixture.ExpiresAt)
+                    expiredStartAttempts++;
+
+                var result = fixture.Start(goal, refreshBeforeStart: sawOwnerRefusal);
+                if (!sawOwnerRefusal)
                 {
                     var refusal = Assert.Single(result.StartRefusals!);
                     Assert.Contains("Prepared retry reservation is owned until", refusal.Reason, StringComparison.Ordinal);
                     Assert.Null(fixture.Task.LastProcess);
+                    sawOwnerRefusal = true;
                     return ConductorDriver.ClassifySubscriptionStartForConductor(new SubscriptionStartResult(
                         [new WorkerProfileDispatchResult(fixture.Task, "unused-prompt.md")],
                         result, new ParallelExecutionPlan([], []), []));
@@ -36,10 +41,18 @@ public sealed class ConductorReservationExpiryStartTests
             });
 
         var summary = fixture.Run(driver, 2, afterSleep: () =>
-            fixture.Clock.UtcNow = ownerOnEarlierDispatch ? fixture.ExpiresAt.AddTicks(1) : fixture.ExpiresAt);
+        {
+            if (fixture.Clock.UtcNow >= fixture.ExpiresAt)
+                return;
+
+            Assert.True(sawOwnerRefusal);
+            Assert.Equal(WorkTaskStatus.Running, fixture.Task.Status);
+            Assert.Null(fixture.Task.LastProcess);
+            fixture.Clock.UtcNow = ownerOnEarlierDispatch ? fixture.ExpiresAt.AddTicks(1) : fixture.ExpiresAt;
+        });
 
         Assert.Equal(2, summary.Ticks);
-        Assert.Equal(2, attempts);
+        Assert.Equal(1, expiredStartAttempts);
         var process = Assert.IsType<TaskProcessRecord>(fixture.Task.LastProcess);
         Assert.Equal(fixture.Process!.Id, process.ProcessId);
         Assert.Equal(fixture.DispatchAt, fixture.Task.LastDispatch!.DispatchedAt);
