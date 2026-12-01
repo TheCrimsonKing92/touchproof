@@ -1277,7 +1277,7 @@ internal sealed partial class ConductorDriver
                 state is GoalLifecycleState.Verifying or GoalLifecycleState.Verified) is { } environmentHold) return environmentHold;
 
         if (state is GoalLifecycleState.AcceptanceFailed or GoalLifecycleState.Verified or GoalLifecycleState.Verifying &&
-            _soloBaselineRepair?.TryAdvance(goal, goalPrefix, policy) is { } repairHold) return repairHold;
+            _soloBaselineRepair?.TryAdvanceOnPass(goal, goalPrefix, policy, _soloBaselineRepair.OwningPass.ForTick(_isConductorTick, _conductorTick), CohortAttributionRevisionReader) is { } repairHold) return repairHold;
         if (AcceptanceAttributionPendingHandler.TryHoldRetained(goal, goalPrefix, policy, RecordEscalation) is { } pendingAttribution) return pendingAttribution;
         if (TryDecideLifecycleEntry(goal, goalPrefix, policy, state, out var lifecycleEntryResult, out var lifecycleEntryDecision))
             return lifecycleEntryResult;

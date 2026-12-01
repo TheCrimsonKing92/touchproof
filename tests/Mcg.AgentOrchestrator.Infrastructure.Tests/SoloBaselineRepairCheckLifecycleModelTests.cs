@@ -32,9 +32,9 @@ public sealed class SoloBaselineRepairCheckLifecycleModelTests
             row.Contains("effect acknowledged"));
         Assert.Contains("Requested has no persisted row or deadline", section);
         Assert.Contains("No background sweep expires idle requests", section);
-        Assert.Contains("Revision wait, intake, binding, dependency and attribution disposition remain pending", section);
+        Assert.Contains("Intake, binding, dependency and attribution disposition remain pending", section);
         var pendingRows = section.Split('\n').Where(line => line.Contains("| Pending follow-up |")).ToArray();
-        foreach (var transition in new[] { "RevisionWaitEscalated", "IntakeEscalated", "RepairEscalated",
+        foreach (var transition in new[] { "IntakeEscalated", "RepairEscalated",
                      "obligation deadline", "AttributionEscalated" })
             Assert.Contains(pendingRows, row => row.Contains(transition, StringComparison.Ordinal));
     }
