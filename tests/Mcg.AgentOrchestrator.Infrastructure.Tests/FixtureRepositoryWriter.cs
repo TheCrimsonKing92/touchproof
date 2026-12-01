@@ -407,13 +407,14 @@ internal sealed class FixtureRepositoryWriter
 
     internal bool TryScanWorktree(Dictionary<string, string> staged, bool ignoreCase,
         out (HashSet<string> Files, HashSet<string> Directories, HashSet<string> Ignored,
-            HashSet<string> TrackedDirectories, bool HasIgnoreFiles) scan)
+            HashSet<string> TrackedDirectories, HashSet<string> NestedWorktrees, bool HasIgnoreFiles) scan)
     {
         var files = new HashSet<string>(StringComparer.Ordinal);
         var directories = new HashSet<string>(StringComparer.Ordinal);
         var ignored = new HashSet<string>(StringComparer.Ordinal);
         var trackedDirectories = new HashSet<string>(StringComparer.Ordinal);
-        scan = (files, directories, ignored, trackedDirectories, false);
+        var nestedWorktrees = new HashSet<string>(StringComparer.Ordinal);
+        scan = (files, directories, ignored, trackedDirectories, nestedWorktrees, false);
 
         var rules = new List<(string Directory, Regex Pattern, bool Negated, bool DirectoryOnly)>();
         if (!PushIgnoreRules(Path.Combine(CommonDirectory, "info", "exclude"), "")) return false;
@@ -463,6 +464,13 @@ internal sealed class FixtureRepositoryWriter
                 if (isDirectory)
                 {
                     directories.Add(relative);
+                    var dotGit = Path.Combine(path, ".git");
+                    if (File.Exists(dotGit))
+                    {
+                        if (trackedDirectories.Contains(relative) || !IsRegisteredWorktree(path, dotGit)) return false;
+                        nestedWorktrees.Add(relative);
+                        continue;
+                    }
                     if (!Visit(path, relative)) return false;
                 }
                 else files.Add(relative);
@@ -513,6 +521,21 @@ internal sealed class FixtureRepositoryWriter
             }
             return false;
         }
+    }
+
+    private static bool IsRegisteredWorktree(string root, string dotGit)
+    {
+        if ((File.GetAttributes(dotGit) & FileAttributes.ReparsePoint) != 0) return false;
+        var nested = new FixtureRepositoryWriter(root);
+        var registration = nested.GitDirectory;
+        var backlink = Path.Combine(registration, "gitdir");
+        return nested.IsLinkedWorktree &&
+            string.Equals(Path.GetDirectoryName(registration), Path.Combine(nested.CommonDirectory, "worktrees"),
+                StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(backlink) && (File.GetAttributes(backlink) & FileAttributes.ReparsePoint) == 0 &&
+            string.Equals(ReadDirectoryPointer(backlink), dotGit, StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(Path.Combine(nested.CommonDirectory, "objects")) &&
+            Directory.Exists(Path.Combine(nested.CommonDirectory, "refs")) && nested.ReadHeadId() is not null;
     }
 
     internal bool TryReadTracked(IEnumerable<string> paths, out Dictionary<string, byte[]> content)

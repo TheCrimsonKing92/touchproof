@@ -174,7 +174,9 @@ internal static class InProcessGitFunnel
         var censusCommand = args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
         if (censusCommand && !censusShapeEligible) return false;
         if (writer.IsLinkedWorktree && args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
-        if (!SafeRepository(writer, out var config, allowDetached: censusCommand)) return false;
+        var allowAutoMergeTree = args[0] is "add" or "status" or "diff";
+        if (!SafeRepository(writer, out var config, allowDetached: censusCommand, allowAutoMergeTree: allowAutoMergeTree))
+            return false;
         if (args[0] == "worktree")
             return PlanWorktree(writer, args, environment, config, out action, out output, out error, out shape);
         if (args[0] == "config")
@@ -214,7 +216,8 @@ internal static class InProcessGitFunnel
         {
             if (detached)
             {
-                if (HasCommitInProgress(writer.GitDirectory) || writer.ReadHeadId() is not { } detachedId) return false;
+                if (HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+                    writer.ReadHeadId() is not { } detachedId) return false;
                 writer.ReadObject(detachedId, "commit");
                 if (args.Count == 2 && !args[1].StartsWith('-') && SafeFixturePath(args[1]) &&
                     SafeFileLocation(writer.Root, args[1]) &&
@@ -427,7 +430,8 @@ internal static class InProcessGitFunnel
         if (!status && (Path.Exists(Path.Combine(writer.Root, "HEAD")) ||
             new[] { "refs/HEAD", "refs/heads/HEAD", "refs/tags/HEAD", "refs/remotes/HEAD" }
                 .Any(path => Path.Exists(Path.Combine(writer.CommonDirectory, path))))) return false;
-        if (HasCommitInProgress(writer.GitDirectory) || HasCommitInProgress(writer.CommonDirectory) ||
+        if (HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+            HasCommitInProgress(writer.CommonDirectory, allowAutoMergeTree: true) ||
             Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs"))) return false;
         var head = writer.ReadHeadId();
         if (head is null) return false;
@@ -439,7 +443,7 @@ internal static class InProcessGitFunnel
         {
             if (!writer.TryScanWorktree(staged, config.GetValueOrDefault("core.ignorecase") == "true", out var scan) ||
                 !TryFormatStatus(writer, head, writer.HeadReference()?[11..], branchHeader, committed, staged,
-                    content, UntrackedPaths(scan.Files, scan.TrackedDirectories, staged), out output)) return false;
+                    content, UntrackedPaths(scan.Files, scan.NestedWorktrees, scan.TrackedDirectories, staged), out output)) return false;
             shape = indexMatchesHead && content.Count == staged.Count && !scan.HasIgnoreFiles
                 ? "status-porcelain" : "status-porcelain-general";
         }
@@ -452,9 +456,9 @@ internal static class InProcessGitFunnel
         return true;
     }
 
-    private static string[] UntrackedPaths(HashSet<string> files, HashSet<string> trackedDirectories,
+    private static string[] UntrackedPaths(HashSet<string> files, HashSet<string> nestedWorktrees, HashSet<string> trackedDirectories,
         Dictionary<string, string> staged) =>
-        files.Where(path => !staged.ContainsKey(path))
+        files.Where(path => !staged.ContainsKey(path)).Concat(nestedWorktrees.Select(path => path + "/"))
             .Select(path =>
             {
                 for (var slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
@@ -622,7 +626,7 @@ internal static class InProcessGitFunnel
     }
 
     private static bool SafeRepository(FixtureRepositoryWriter writer, out Dictionary<string, string> config,
-        bool allowDetached = false)
+        bool allowDetached, bool allowAutoMergeTree)
     {
         config = new(StringComparer.OrdinalIgnoreCase);
         var git = writer.GitDirectory;
@@ -630,7 +634,7 @@ internal static class InProcessGitFunnel
         if (!Directory.Exists(git) || !Directory.Exists(common) || !SafeLocation(writer.Root, ".git") ||
             new[] { "objects/info/alternates", "objects/info/http-alternates", "info/attributes", "info/grafts",
                 "info/sparse-checkout", "shallow", "refs/replace" }.Any(name => Path.Exists(Path.Combine(common, name)))) return false;
-        if (writer.IsLinkedWorktree && !SafeLinkedWorktree(writer)) return false;
+        if (writer.IsLinkedWorktree && !SafeLinkedWorktree(writer, allowAutoMergeTree)) return false;
         // Check the metadata we consume, not every historical loose object on every call.
         foreach (var name in new[] { "HEAD", "index" })
             if (!SafeLocation(git, name)) return false;
@@ -670,7 +674,7 @@ internal static class InProcessGitFunnel
         return true;
     }
 
-    private static bool SafeLinkedWorktree(FixtureRepositoryWriter writer)
+    private static bool SafeLinkedWorktree(FixtureRepositoryWriter writer, bool allowAutoMergeTree = false)
     {
         var git = writer.GitDirectory;
         var common = writer.CommonDirectory;
@@ -683,11 +687,15 @@ internal static class InProcessGitFunnel
             return false;
         return !new[] { "config.worktree", "info/sparse-checkout", "refs/bisect", "refs/worktree", "refs/rewritten",
                 "logs/refs", "hooks", "packed-refs", "objects" }.Any(name => Path.Exists(Path.Combine(git, name))) &&
-            !Path.Exists(Path.Combine(common, "packed-refs")) && !HasCommitInProgress(git) && !HasCommitInProgress(common);
+            !Path.Exists(Path.Combine(common, "packed-refs")) &&
+            !HasCommitInProgress(git, allowAutoMergeTree) && !HasCommitInProgress(common, allowAutoMergeTree);
     }
 
-    private static bool HasCommitInProgress(string git) =>
-        new[] { "MERGE_HEAD", "MERGE_MODE", "MERGE_AUTOSTASH", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+    private static bool HasCommitInProgress(string git, bool allowAutoMergeTree = false) =>
+        // A successful revert can leave AUTO_MERGE. Index operations and comparisons
+        // against HEAD do not use that tree, and still refuse active operation markers.
+        (!allowAutoMergeTree && Path.Exists(Path.Combine(git, "AUTO_MERGE"))) ||
+        new[] { "MERGE_HEAD", "MERGE_MODE", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD",
             "SQUASH_MSG", "REBASE_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START" }
             .Any(name => Path.Exists(Path.Combine(git, name)));
 
@@ -748,7 +756,8 @@ internal static class InProcessGitFunnel
         Dictionary<string, string> staged, Dictionary<string, string> config, out Action? action, out string shape)
     {
         action = null; shape = "";
-        if (args.Count < 2 || HasCommitInProgress(writer.GitDirectory) || HasCommitInProgress(writer.CommonDirectory))
+        if (args.Count < 2 || HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+            HasCommitInProgress(writer.CommonDirectory, allowAutoMergeTree: true))
             return false;
         var all = args is ["add", "-A" or "--all" or "."];
         (string Path, bool RequiresDirectory)[] operands = all ? [] : args.Skip(1)
@@ -765,6 +774,10 @@ internal static class InProcessGitFunnel
         }
 
         bool Selected(string path) => all || operands.Any(operand => path == operand.Path || Contains(operand.Path, path));
+        // Selecting a nested checkout may stage a gitlink. Only disjoint pathspecs
+        // can use this regular-file staging plan.
+        if (scan.NestedWorktrees.Any(nested => Selected(nested) ||
+            operands.Any(operand => Contains(nested, operand.Path)))) return false;
         var tracked = staged.Keys.Where(Selected).ToArray();
         if (!writer.TryReadTracked(tracked, out var content)) return false;
         foreach (var path in scan.Files.Where(path => Selected(path) && !staged.ContainsKey(path)))

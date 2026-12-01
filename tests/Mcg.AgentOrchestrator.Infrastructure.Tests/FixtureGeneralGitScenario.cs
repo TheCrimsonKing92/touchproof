@@ -40,6 +40,15 @@ internal static class FixtureGeneralGitScenario
                 RunReal(main, "worktree", "add", "--detach", linked, "HEAD");
                 Write(linked, "later.txt", "detached candidate work\n");
                 return (linked, ["add", "-A"]);
+            case "add-beside-nested-worktree":
+            case "status-nested-worktree":
+                var nested = Path.Combine(main, ".orchestrator-worktrees", "candidate");
+                RunReal(main, "worktree", "add", "-b", "topic", nested, "main");
+                Write(main, ".gitignore", ".orchestrator/\n");
+                Write(main, "later.txt", "new work beside the linked checkout\n");
+                return (main, variant == "add-beside-nested-worktree"
+                    ? ["add", "later.txt"]
+                    : ["status", "--porcelain=v2", "--branch"]);
             case "status-v1":
             case "status-v2":
             case "status-linked":
@@ -80,6 +89,17 @@ internal static class FixtureGeneralGitScenario
             case "diff-delete":
                 File.Delete(Path.Combine(main, "seed.txt"));
                 return (main, ["diff", "HEAD"]);
+            case "status-with-auto-merge-tree":
+            case "diff-with-auto-merge-tree":
+                RunReal(main, "worktree", "add", "-b", "topic", linked, "main");
+                // Revert can leave the auto-merge tree in the common directory.
+                // Seed it explicitly to cover that state across Git versions.
+                RunReal(main, "update-ref", "AUTO_MERGE", "HEAD^{tree}");
+                Write(linked, "seed.txt", "modified after revert\n");
+                Write(linked, ".gitignore", ".orchestrator/\n");
+                return (linked, variant == "status-with-auto-merge-tree"
+                    ? ["status", "--porcelain=v2", "--branch"]
+                    : ["diff", "HEAD"]);
             default:
                 throw new ArgumentOutOfRangeException(nameof(variant), variant, null);
         }

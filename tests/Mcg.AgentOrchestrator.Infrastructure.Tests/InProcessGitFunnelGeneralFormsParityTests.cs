@@ -12,13 +12,17 @@ public sealed class InProcessGitFunnelGeneralFormsParityTests
         { "add-all", "add-ignore-aware" },
         { "add-linked", "add-ignore-aware" },
         { "add-detached-all", "add-ignore-aware" },
+        { "add-beside-nested-worktree", "add-ignore-aware" },
         { "status-v1", "status-porcelain-general" },
         { "status-v2", "status-porcelain-general" },
         { "status-linked", "status-porcelain-general" },
+        { "status-nested-worktree", "status-porcelain-general" },
+        { "status-with-auto-merge-tree", "status-porcelain-general" },
         { "diff-context", "diff-head-patch" },
         { "diff-no-newline", "diff-head-patch" },
         { "diff-add", "diff-head-patch" },
-        { "diff-delete", "diff-head-patch" }
+        { "diff-delete", "diff-head-patch" },
+        { "diff-with-auto-merge-tree", "diff-head-patch" }
     };
 
     [Theory]
@@ -81,6 +85,8 @@ public sealed class InProcessGitFunnelGeneralFormsParityTests
             state.Add(RunReal(directory, "rev-parse", "HEAD"));
             state.Add(RunReal(directory, "ls-files", "--stage"));
             state.Add(RunReal(directory, "status", "--porcelain=v2", "--branch"));
+            var autoMerge = Path.Combine(writer.GitDirectory, "AUTO_MERGE");
+            state.Add(File.Exists(autoMerge) ? File.ReadAllText(autoMerge) : "");
         }
         foreach (var path in Directory.EnumerateFiles(git, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
