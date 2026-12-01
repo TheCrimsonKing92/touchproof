@@ -215,7 +215,8 @@ internal static class InProcessGitFunnel
             {
                 if (HasCommitInProgress(writer.GitDirectory) || writer.ReadHeadId() is not { } detachedId) return false;
                 writer.ReadObject(detachedId, "commit");
-                if (args.Count == 2 && SafeFixturePath(args[1]) && SafeFileLocation(writer.Root, args[1]) &&
+                if (args.Count == 2 && !args[1].StartsWith('-') && SafeFixturePath(args[1]) &&
+                    SafeFileLocation(writer.Root, args[1]) &&
                     PlanAdd(writer, args, staged, out action, out _))
                 {
                     shape = "add-detached-path";

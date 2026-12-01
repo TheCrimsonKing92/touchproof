@@ -38,7 +38,7 @@ public sealed class InProcessGitFunnelGeneralFormsParityTests
             Assert.Empty(actual.Launched);
             Assert.Null(actual.Result.ChildProcessId);
             Assert.Empty(expected.Served);
-            Assert.Equal(new[] { expected.Result.Arguments![0] }, expected.Launched);
+            Assert.Equal(new[] { expected.Command }, expected.Launched);
             Assert.NotNull(expected.Result.ChildProcessId);
             Assert.True(expected.Result.Succeeded, expected.Result.ToString());
             Assert.Equal(expected.Result.ExitCode, actual.Result.ExitCode);
@@ -52,7 +52,7 @@ public sealed class InProcessGitFunnelGeneralFormsParityTests
         finally { SharedTestSupport.RemoveTempDirectory(root); }
     }
 
-    private static (GitProbeResult Result, string[] Served, string[] Launched, string[] State)
+    private static (GitProbeResult Result, string Command, string[] Served, string[] Launched, string[] State)
         Run(string root, string variant, bool realOnly)
     {
         var (checkout, arguments) = FixtureGeneralGitScenario.SeedForm(root, variant);
@@ -89,6 +89,6 @@ public sealed class InProcessGitFunnelGeneralFormsParityTests
                 relative.StartsWith("worktrees/", StringComparison.Ordinal) && Path.GetFileName(path) is "ORIG_HEAD" or "gitdir" or "commondir")
                 state.Add(relative + "=" + File.ReadAllText(path));
         }
-        return (result, served, launched, state.ToArray());
+        return (result, arguments[0], served, launched, state.ToArray());
     }
 }
