@@ -97,6 +97,7 @@ public static partial class WorkerProfileDispatcher
     private const string HighRiskReviewerReasoningEffort = "xhigh";
     private const string SubscriptionLimitReviewFinding = "blocked: repeated recoverable subscription limits require operator review";
     private const string RepositoryWorkerPolicyPath = "docs/worker-policy.md";
+    private const string RepositoryWorkerPolicyIdentity = "policy/worker-policy.md";
     private static readonly WorkerProviderCatalog DefaultProviders = WorkerProviderCatalog.Default();
     private static readonly IReadOnlyDictionary<string, RegistryArtifactSource> RegistryArtifactSources =
         new Dictionary<string, RegistryArtifactSource>(StringComparer.Ordinal)
@@ -291,15 +292,9 @@ public static partial class WorkerProfileDispatcher
         var brief = usesTypedContextPackage
             ? briefSource.ToTaskBrief(string.Empty)
             : briefSource.ProjectLegacyMarkedTextV1();
-        if (suppressesRepositoryPolicy && !usesTypedContextPackage)
-        {
-            var policy = ReadOptionalPolicy(repositoryWorkerPolicyPath) ??
-                ReadOptionalPolicy(Path.Combine(contextDirectory, "AGENTS.md"));
-            if (policy is not null)
-            {
-                brief = brief with { Content = brief.Content + "\n\n" + Encoding.UTF8.GetString(policy) };
-            }
-        }
+        if (suppressesRepositoryPolicy && !usesTypedContextPackage &&
+            (ReadOptionalPolicy(repositoryWorkerPolicyPath) ?? ReadOptionalPolicy(Path.Combine(contextDirectory, "AGENTS.md"))) is { } policy)
+            brief = brief with { Content = brief.Content + "\n\n" + Encoding.UTF8.GetString(policy) };
         if (!usesTypedContextPackage && linkedBacklogPointer is not null)
             brief = brief with { Content = brief.Content + "\n\n" + linkedBacklogPointer };
         if (!usesTypedContextPackage && preparationFindings.Count > 0)
@@ -1772,12 +1767,13 @@ public static partial class WorkerProfileDispatcher
                 identityValue is not (CriterionWaiverProjection.SpecificationHistoryArtifactIdentity or CriterionWaiverProjection.ArtifactIdentity))
                 bytes = ApplyHumanInputRetractions(bytes, goalHumanInputRequests, clarificationAnswerHistory);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
-            if (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
-                (mode == ContextDeliveryMode.MandatoryFile && priorContextPackageReceipt is { ValidatedForIdempotentReuse: true } &&
-                 priorContextPackageReceipt.Sections.Any(section =>
-                     section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
-                     section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
-                     section.ContractVersion == ContextContractVersion.V1.Value)))
+            if ((deliveryMode, identityValue) is not (ContextDeliveryMode.MandatoryFile, RepositoryWorkerPolicyIdentity or "context/AGENTS.md") &&
+                (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
+                 (mode == ContextDeliveryMode.MandatoryFile && priorContextPackageReceipt is { ValidatedForIdempotentReuse: true } &&
+                  priorContextPackageReceipt.Sections.Any(section =>
+                      section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
+                      section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
+                      section.ContractVersion == ContextContractVersion.V1.Value))))
             {
                 mode = ContextDeliveryMode.OnDemandFile;
             }
@@ -1971,22 +1967,23 @@ public static partial class WorkerProfileDispatcher
             AddSource(WorkerContextSemanticSource.PriorTaskVerificationOutput, identity.Value, ContextArtifactKind.PriorTaskEvidence, Encoding.UTF8.GetBytes(output));
         }
 
-        var workerPolicy = workerProfile is { HasCompleteRepositoryPolicySuppressionContract: true }
-            ? ReadOptionalPolicy(Path.Combine(workingDirectory, RepositoryWorkerPolicyPath))
-            : null;
+        var suppressesRepositoryPolicy = workerProfile is { HasCompleteRepositoryPolicySuppressionContract: true };
+        var compactRepositoryPolicy = suppressesRepositoryPolicy && reviewFindingProjection is not null;
+        var workerPolicy = suppressesRepositoryPolicy ? ReadOptionalPolicy(Path.Combine(workingDirectory, RepositoryWorkerPolicyPath)) : null;
         if (workerPolicy is not null)
         {
             AddSource(
                 WorkerContextSemanticSource.RepositoryWorkerPolicy,
-                "policy/worker-policy.md",
+                RepositoryWorkerPolicyIdentity,
                 ContextArtifactKind.OperatorInstructions,
                 workerPolicy,
-                deliveryMode: ContextDeliveryMode.InlineFull);
+                deliveryMode: compactRepositoryPolicy ? ContextDeliveryMode.MandatoryFile : ContextDeliveryMode.InlineFull);
         }
 
         foreach (var entry in registry.Artifacts.OrderBy(item => item.Path, StringComparer.Ordinal))
         {
-            if (workerPolicy is not null && entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+            var isRootPolicy = entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase);
+            if (workerPolicy is not null && isRootPolicy)
             {
                 continue;
             }
@@ -2030,11 +2027,10 @@ public static partial class WorkerProfileDispatcher
                 source.Kind,
                 promptBytes,
                 visibility,
-                entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) &&
-                workerProfile is { HasCompleteRepositoryPolicyAutoLoadContract: true } &&
+                isRootPolicy && workerProfile is { HasCompleteRepositoryPolicyAutoLoadContract: true } &&
                 bytes.Length <= workerProfile.RepositoryPolicyMaxBytes
                     ? ContextDeliveryMode.OnDemandFile
-                    : deliveryMode);
+                    : isRootPolicy && compactRepositoryPolicy ? ContextDeliveryMode.MandatoryFile : deliveryMode);
         }
 
         foreach (var recovered in WorkerCompatibilityHandoffSource.ResolveArtifacts(goal, task, workingDirectory, generatedHandoff))
