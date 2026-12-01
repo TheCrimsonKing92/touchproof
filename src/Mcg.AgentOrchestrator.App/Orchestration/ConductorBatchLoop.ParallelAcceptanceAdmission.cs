@@ -30,11 +30,13 @@ internal sealed partial class ConductorBatchLoop
         state.OrderedEligible = OrderParallelAcceptanceEligibleGoals(eligible
             .Where(goal => IsParallelAcceptanceInputEligible(goal, driver, kernel, completedGoals, escalatedGoals))
             .ToArray());
+        BypassSeniority.BeginTick(state.OrderedEligible, tick, changedGoalLines);
         var activeReservations = BuildActiveParallelAcceptanceReservations(
             driver.ParallelAcceptanceAttemptCoordinator,
             kernel.Goals.ToArray());
         if (activeReservations.Failure is { } capacityFailure)
         {
+            BypassSeniority.ExpireIfDue(BypassSeniority.GoalId, tick, changedGoalLines);
             PassedPairReservation.ObserveBlockedTick(driver, state.OrderedEligible, tick, changedGoalLines);
             var reason =
                 $"acceptance capacity state unavailable; retry on next conduct tick: {SanitizeReason(capacityFailure.Message)}";
@@ -92,12 +94,12 @@ internal sealed partial class ConductorBatchLoop
             try
             {
             var sameGoalAttempts = driver.ParallelAcceptanceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value]);
-            if (reconcileOnly && sameGoalAttempts.Count == 0)
+            if (sameGoalAttempts.Count == 0)
+            {
+                if (!reconcileOnly) BypassSeniority.ReplayPassedSoloReceipt(goal, driver, policy, () => _acceptanceEngineCircuit?.Read(),
+                    state.Results, changedGoalIds, tick, changedGoalLines, RecordParallelAcceptanceProgress);
                 continue;
-            if (PassedAcceptanceReceiptReplay.TryBeforeAdmission(sameGoalAttempts.Count, goal, driver, policy,
-                    () => _acceptanceEngineCircuit?.Read(), state.Results, changedGoalIds, tick, changedGoalLines,
-                    RecordParallelAcceptanceProgress))
-                continue;
+            }
 
             var (running, retainedTerminal) = ParallelAcceptanceAttemptReconciliation.ObserveAndReconcileSiblings(
                 driver.ParallelAcceptanceAttemptCoordinator, goal, sameGoalAttempts);
@@ -311,14 +313,12 @@ internal sealed partial class ConductorBatchLoop
             driver, policy, kernel, state.CohortEligible, state.ProductionCandidates, scopedGoals, preWalkIntentChangedGoalIds,
             goal => IsParallelAcceptanceInputEligible(goal, driver, kernel, completedGoals, escalatedGoals),
             state.LiveAttemptGoalIds.Concat(activeCohortMemberGoalIds).ToHashSet(StringComparer.Ordinal),
-            state.Results, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), suppressNewAcceptanceAdmission,
+            state.Results, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), () => suppressNewAcceptanceAdmission() || BypassSeniority.BlocksGroupedAdmissionThisTick,
             goal => IsAcceptanceEngineCircuitHoldRequired(goal.Status, _acceptanceEngineCircuit?.Read()), changedGoalIds, _utcNow()));
-        (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () => LandPassedMergeTrainReceiptsBeforeAdmission(
-            driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));
+        (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () => BypassSeniority.BlocksGroupedAdmissionThisTick ? (state.CohortEligible, state.ProductionCandidates) :
+            LandPassedMergeTrainReceiptsBeforeAdmission(driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));
         state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
-        state.OldestWaiterObservation = suppressNewAcceptanceAdmission()
-            ? new ParallelAcceptanceOldestWaiterObservation(null, 0)
-            : ConductorTickStepLedger.Measure("prep-oldest-waiter", () => ObserveOldestParallelAcceptanceWaiter(state.OrderedEligible, state.LiveAttemptGoalIds));
+        state.OldestWaiterObservation = ObserveOldestWaiterForAdmission(state, suppressNewAcceptanceAdmission(), tick, changedGoalLines);
         var selectorInventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(
             _declaredInventoryStore, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
         PassedPairReservation.Observe(driver, heldGoal, state.OrderedEligible,
@@ -344,12 +344,12 @@ internal sealed partial class ConductorBatchLoop
             .Where(goal => !interactionOnlyGoalIds.Contains(goal.Id.Value) && !workspaceProbeBackoffGoalIds.Contains(goal.Id.Value)).ToArray();
         state.ProductionCandidates = state.ProductionCandidates
             .Where(candidate => !interactionOnlyGoalIds.Contains(candidate.GoalId.Value) && !workspaceProbeBackoffGoalIds.Contains(candidate.GoalId.Value)).ToArray();
-        if (PassedPairReservation.GoalId is null)
+        if (PassedPairReservation.GoalId is null && !BypassSeniority.BlocksGroupedAdmissionThisTick)
             state.InteractionOnlyPriorityGoal = SelectInteractionOnlyPriorityGoal(state, interactionOnlyGoalIds, kernel, driver, policy,
                 tick, changedGoalLines, suppressNewAcceptanceAdmission);
         else
-            state.ProductionCandidates = []; // A grouped gather hold must not take the reserved solo turn.
-        state.GroupedAdmissionOpen = PassedPairReservation.GoalId is null && !suppressNewAcceptanceAdmission() &&
+            state.ProductionCandidates = []; // A grouped gather hold must not take a protected solo turn.
+        state.GroupedAdmissionOpen = PassedPairReservation.GoalId is null && !BypassSeniority.BlocksGroupedAdmissionThisTick && !suppressNewAcceptanceAdmission() &&
             state.TransientRetryPriorityGoal is null && state.InteractionOnlyPriorityGoal is null &&
             trainAdmission.IsAdmitted &&
             driver.MergeTrainsEnabled &&
@@ -472,24 +472,20 @@ internal sealed partial class ConductorBatchLoop
         var oldestServedThisTick = false;
         var selectorInventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(
             _declaredInventoryStore, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
-        foreach (var goal in reservation.Order(state.OrderedEligible))
+        foreach (var goal in BypassSeniority.Prioritize(reservation.Order(state.OrderedEligible)))
         {
             // An inline completion can schedule a relaunch before the next candidate.
             if (suppressNewAcceptanceAdmission()) break;
-            if (state.Results.ContainsKey(goal.Id.Value)) continue;
-            if (reservation.GetCompetitorHoldReason(goal) is { } competitorHold)
-            {
-                state.Results[goal.Id.Value] = new(ParallelAcceptanceHeld(goal, policy, competitorHold, ConductorHoldOwner.AcceptanceQueue), null);
-                continue;
-            }
             try
             {
+            if (ResolveBeforeSoloAdmission(state, reservation, goal, driver, policy, tick, changedGoalLines, changedGoalIds)) continue;
             var soloAdmission = ActivationAdmissionProbeScope.RecordSolo(goal.Id, EvaluateSoloAcceptanceAdmissibility(
                 kernel, driver, goal, policy, state.AcceptanceCensus, state.ConfiguredAcceptanceWidth,
                 state.ActiveAttemptSlotIndexes, state.ActiveCandidates, state.LiveAttemptGoalIds,
                 state.OldestWaiterObservation, oldestServedThisTick || reservation.IsReserved(goal), tick, selectorInventory));
             if (soloAdmission.Kind != SoloAcceptanceAdmissionKind.Admissible)
             {
+                if (soloAdmission.OldestRepairPending) BypassSeniority.RecordRepairPendingOldest(goal.Id);
                 reservation.RevalidateUnavailableCandidate(goal, soloAdmission.Kind);
                 if (soloAdmission.Kind == SoloAcceptanceAdmissionKind.Capacity) state.DeferredByAdmission++;
                 var hold = ApplySoloAcceptanceHold(soloAdmission, driver, goal, policy, changedGoalLines) ??
@@ -562,7 +558,7 @@ internal sealed partial class ConductorBatchLoop
                                 oldestWaiter,
                                 stalledOldestBypass,
                                 tick,
-                                changedGoalLines);
+                                changedGoalLines, admitted: terminalDecision.Run?.Acceptance is not null);
                             state.Results[candidate.Goal.Id.Value] = new ParallelLandingOutcome(terminalResult, candidate.SlotIndex);
                             RecordParallelAcceptanceProgress(
                                 AcceptanceLifecycleEventFormatter.Format(candidate.GoalPrefix, candidate.SlotIndex, AcceptanceRunDisposition(terminalRun), terminalDecision.Attempt.AttemptId, tick),
@@ -609,7 +605,7 @@ internal sealed partial class ConductorBatchLoop
                         oldestWaiter,
                         stalledOldestBypass,
                         tick,
-                        changedGoalLines);
+                        changedGoalLines, admitted: decision.Run?.Acceptance is not null);
                     state.Results[candidate.Goal.Id.Value] = new ParallelLandingOutcome(result, candidate.SlotIndex);
                     RecordParallelAcceptanceProgress(
                         AcceptanceLifecycleEventFormatter.Format(candidate.GoalPrefix, candidate.SlotIndex, AcceptanceRunDisposition(run), decision.Attempt.AttemptId, tick),
@@ -642,7 +638,7 @@ internal sealed partial class ConductorBatchLoop
                     state.ActiveCandidates, state.ActiveAttemptIds, state.ActiveAttemptSlotIndexes);
                 oldestServedThisTick |= goal.Id == oldestWaiter?.Id;
                 RecordParallelAcceptanceFairnessGrant(goal.Id.Value, oldestWaiter?.Id.Value);
-                RecordParallelAcceptanceFairnessAdmission(goal, oldestWaiter, stalledOldestBypass, tick, changedGoalLines);
+                RecordParallelAcceptanceFairnessAdmission(goal, oldestWaiter, stalledOldestBypass, tick, changedGoalLines, admitted: started || BypassSeniority.IsSenior(goal));
                 var hold = started
                     ? ParallelAcceptanceHeld(candidate, policy, "acceptance verification running in background")
                     : ParallelAcceptanceHeld(candidate, policy, "acceptance verification still running in background", ConductorHoldOwner.BackgroundAttempt);
@@ -677,7 +673,11 @@ internal sealed partial class ConductorBatchLoop
                     $"ADMISSION tick={tick} result=escalated reason=parallel-acceptance-fault goal={goal.Id.Value[..8]} detail={SanitizeReason(reason)}",
                     changedGoalLines);
             }
-            finally { TrainEjectionReport.RefreshHold(driver, goal.Id, state.Results); }
+            finally
+            {
+                BypassSeniority.ExpireIfDue(goal.Id, tick, changedGoalLines);
+                TrainEjectionReport.RefreshHold(driver, goal.Id, state.Results);
+            }
         }
         PassedPairReservation.FinishTick(tick, changedGoalLines);
     }

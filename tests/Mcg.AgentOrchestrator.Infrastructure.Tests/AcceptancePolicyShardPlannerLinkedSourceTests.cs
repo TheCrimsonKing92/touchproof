@@ -2,6 +2,7 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: read-only project inspection; the control changes only an in-memory document.
+[LiveTreeStructural]
 public sealed class AcceptancePolicyShardPlannerLinkedSourceTests
 {
     private static readonly AcceptanceShardPolicySwitches Scoped = new(FullShards: false, ChangeScoped: true);
