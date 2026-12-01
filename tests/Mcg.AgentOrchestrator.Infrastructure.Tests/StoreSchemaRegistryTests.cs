@@ -4,6 +4,7 @@ using Microsoft.Data.Sqlite;
 using Xunit;
 
 // Parallel-safe: version probes own private in-memory connections; inventory reads the explicit source root.
+[LiveTreeStructural]
 public sealed class StoreSchemaRegistryTests
 {
     [Fact]
