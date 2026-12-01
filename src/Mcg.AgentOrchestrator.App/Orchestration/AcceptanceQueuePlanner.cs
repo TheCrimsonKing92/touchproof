@@ -60,7 +60,7 @@ public static class AcceptanceQueuePlanner
             return new AcceptanceQueuePlan(policy, []);
         }
 
-        var gitFacts = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner);
+        using var gitFacts = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner);
         Func<string, IReadOnlyList<string>, GitCli.GitResult> probeRunner =
             gitRunner ?? ((directory, args) => GitCli.Run(directory, args.ToArray()));
         var items = goals
