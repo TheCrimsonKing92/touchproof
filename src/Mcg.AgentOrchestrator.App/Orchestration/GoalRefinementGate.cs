@@ -186,7 +186,12 @@ internal static class GoalRefinementGate
         IEnumerable<GoalId> goalIds)
     {
         var scopedGoalIds = goalIds.Distinct().ToArray();
-        var itemsByGoalId = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory)
+        var results = new HashSet<GoalId>();
+        var storePath = Path.Combine(workspace.OrchestratorDirectory, StoreSchemaRegistry.CollaborationItems.Database);
+        if (scopedGoalIds.Length == 0 || !File.Exists(storePath))
+            return results;
+
+        var itemsByGoalId = CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory)
             .ListForGoalIdsAsync(scopedGoalIds.Select(goalId => goalId.Value))
             .GetAwaiter()
             .GetResult()
@@ -197,7 +202,6 @@ internal static class GoalRefinementGate
                 group => (IReadOnlyList<CollaborationItem>)group.ToArray(),
                 StringComparer.Ordinal);
 
-        var results = new HashSet<GoalId>();
         foreach (var goalId in scopedGoalIds)
         {
             if (itemsByGoalId.TryGetValue(goalId.Value, out var items) &&

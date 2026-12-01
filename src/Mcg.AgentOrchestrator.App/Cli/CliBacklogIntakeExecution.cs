@@ -20,8 +20,15 @@ internal static class CliBacklogIntakeExecution
         var initialGoalSnapshots = kernel.ExportSnapshot().Goals.ToDictionary(snapshot => snapshot.Id, StringComparer.Ordinal);
         currentGoal = CliPersistentStateRunner.ResolveCurrentGoal(kernel, currentGoal?.Id.Value);
 
-        var persistCheckpoint = CliPersistentStateRunner.CreateCommandCheckpoint(stateRepository, workspace, kernel, initialGoalSnapshots);
+        var persistCheckpoint = CliCommandCheckpoint.CreateSave(stateRepository, workspace, kernel, initialGoalSnapshots);
         void Persist(AgentOrchestratorKernel checkpoint) => persistCheckpoint(checkpoint);
+        void CommitBacklogIntakeGoal(Goal goal, string epicId)
+        {
+            var delivery = GoalCreationSideEffectDelivery.CreateMessage(goal.Id, [], [], epicId);
+            persistCheckpoint(kernel, (goal.Id, epicId, delivery), backlogIntakeItemId: goal.SourceBacklogItemId);
+            CliPersistentStateRunner.DeliverGoalCreationSideEffects(
+                (IOrchestratorStateOutboxRepository)stateRepository, workspace, kernel, goal.Id);
+        }
 
         var correctionFinalizer = args.Contains("--force-reclaim", StringComparer.OrdinalIgnoreCase) &&
             args.Contains("--create-goal", StringComparer.OrdinalIgnoreCase) &&
@@ -43,7 +50,8 @@ internal static class CliBacklogIntakeExecution
             recordDurableGoalBaseline: snapshot => initialGoalSnapshots[snapshot.Id] = snapshot,
             backlogContinuation: stateRepository is IOrchestratorStateOutboxRepository outbox
                 ? new BacklogIntakeContinuationHost(outbox, Hooks: continuationHooks)
-                : null);
+                : null,
+            commitBacklogIntakeGoal: CommitBacklogIntakeGoal);
 
         if (shouldSave)
         {

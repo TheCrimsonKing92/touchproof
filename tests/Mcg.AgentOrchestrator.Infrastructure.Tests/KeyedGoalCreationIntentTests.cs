@@ -17,7 +17,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         const string key = "empty-workspace";
 
-        var output = Execute(workspace, "goal", "Implement leased workspace intake", "--request-key", key);
+        var output = Execute(workspace, "goal", "Implement leased workspace intake", "--request-key", key, "--epic", SeedCreationEpic(workspace));
         Assert.Contains("\"state\":\"still-committing\"", output);
         Assert.Contains("conductor apply-intents --workspace", output);
         Assert.Empty(await repository.ListGoalMetadataAsync());
@@ -58,7 +58,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         const string key = "offline-scope";
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace,
-            "goal", "Add scoped offline goal intake", "--request-key", key));
+            "goal", "Add scoped offline goal intake", "--request-key", key, "--epic", SeedCreationEpic(workspace)));
 
         var inbox = OpenInbox(workspace);
         var queued = Assert.Single(await inbox.ListForGoalAsync(OperatorIntentScopes.Workspace));
@@ -88,7 +88,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         const string key = "restart";
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace,
-            "goal", "Add a durable restart receipt", "--pipeline", "scout", "--request-key", key));
+            "goal", "Add a durable restart receipt", "--pipeline", "scout", "--request-key", key, "--epic", SeedCreationEpic(workspace)));
 
         // Simulate interruption after claiming but before application starts.
         var claimed = await OpenInbox(workspace).ClaimNextAsync(OperatorIntentScopes.Workspace, OperatorIntentCoordinator.ClaimOwner);
@@ -135,6 +135,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         const string key = "failed-construction";
         var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Add durable status rendering");
+        SeedCreationEpic(workspace, item.Id);
         string[] args = ["simple-goal", "Add durable status rendering", "--backlog-item", item.Id,
             "--backlog-coverage", "full", "--request-key", key];
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace, args));
@@ -210,31 +211,29 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
-        using var ready = new CountdownEvent(2);
-        using var release = new ManualResetEventSlim(false);
-
+        var epicId = SeedCreationEpic(workspace);
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
-        Task<string> Start() => Task.Run(() =>
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task<string> SubmitAsync()
         {
             IReadOnlyList<AgentDefinition> localAgents = AgentCatalog.Default().Agents;
             var localProfiles = WorkerProfileCatalog.Default();
             Goal? localGoal = null;
-            ready.Signal();
-            release.Wait();
+            await release.Task.ConfigureAwait(false);
             return CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                ["simple-goal", "Concurrent keyed task", "--request-key", "concurrent-goal-key"],
+                ["simple-goal", "Concurrent keyed task", "--request-key", "concurrent-goal-key", "--epic", epicId],
                 new SqliteOrchestratorStateRepository(workspace.SqliteStatePath),
                 workspace,
                 ref localAgents,
                 new InMemoryModelProviderRegistry([]),
                 ref localProfiles,
                 ref localGoal));
-        });
+        }
 
-        var first = Start();
-        var second = Start();
-        Assert.True(ready.Wait(TimeSpan.FromSeconds(15)), "Both goal attempts did not reach the event gate.");
-        release.Set();
+        var first = SubmitAsync();
+        var second = SubmitAsync();
+        release.SetResult();
         var receipts = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.All(receipts, receipt => Assert.Contains("\"state\":\"still-committing\"", receipt));
@@ -262,6 +261,7 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Track scoped intent creation");
+        SeedCreationEpic(workspace, item.Id);
         var stored = new AgentOrchestratorKernel();
         var dependency = stored.CreateGoal("Explicit dependency");
         var owner = stored.CreateGoal("Existing source claim owner");
@@ -354,9 +354,10 @@ public sealed class KeyedGoalCreationIntentTests : CliCommandTestBase
         await repository.SaveAsync(stored);
         var working = new AgentOrchestratorKernel();
 
+        var epicId = SeedCreationEpic(workspace);
         const string key = "stored-dependency-prefix";
         Assert.Contains("\"state\":\"still-committing\"", Execute(workspace, "goal", "Create a goal with a stored dependency",
-            "--depends-on", dependency.Id.Value[..12].ToUpperInvariant(), "--request-key", key));
+            "--depends-on", dependency.Id.Value[..12].ToUpperInvariant(), "--request-key", key, "--epic", epicId));
         var coordinator = OperatorIntentCoordinator.CreateDefault(workspace,
             new GoalCreationOperatorIntentHandler(workspace, new CliGoalIntentConstruction(), repository));
         using (ConductorLoopLease.Acquire(workspace.OrchestratorDirectory))

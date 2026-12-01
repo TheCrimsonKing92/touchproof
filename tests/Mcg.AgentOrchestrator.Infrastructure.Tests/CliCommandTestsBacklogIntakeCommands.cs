@@ -263,7 +263,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
         var output = CaptureConsole(() =>
         {
             changed = CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", "build/test broker", "--create-simple-goal", "--backlog-coverage", "full"],
+                ["backlog-intake", "build/test broker", "--create-simple-goal", "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -303,7 +303,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
 
         var output = CaptureConsole(() =>
             CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", "Update CLI help label", "--create-goal", "--backlog-coverage", "full"],
+                ["backlog-intake", "Update CLI help label", "--create-goal", "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -344,7 +344,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
 
         var output = CaptureConsole(() =>
             CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", "Update forced CLI help label", "--create-goal", "--pipeline", pipeline, "--backlog-coverage", "full"],
+                ["backlog-intake", "Update forced CLI help label", "--create-goal", "--pipeline", pipeline, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -388,7 +388,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
 
         var exception = Xunit.Assert.Throws<InvalidOperationException>(() =>
             CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", items[0].Heading, items[1].Heading, "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full"],
+                ["backlog-intake", items[0].Heading, items[1].Heading, "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -447,7 +447,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
 
         var exception = Xunit.Assert.Throws<InvalidOperationException>(() =>
             CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", item.Heading, "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full"],
+                ["backlog-intake", item.Heading, "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -491,7 +491,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
 
         var output = CaptureConsole(() =>
             changed = CliCommandDispatcher.ExecuteCommand(
-                ["backlog-intake", item.Heading, "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full"],
+                ["backlog-intake", item.Heading, "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -684,7 +684,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
         var output = CaptureConsole(() =>
         {
             changed = CliCommandDispatcher.ExecuteCommand(
-                ["intent-template", "test-hardening", "Expose failure triage in the goal page", "--create-simple-goal"],
+                ["intent-template", "test-hardening", "Expose failure triage in the goal page", "--create-simple-goal", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -761,7 +761,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
         var output = CaptureConsole(() =>
         {
             changed = CliCommandDispatcher.ExecuteCommand(
-                ["goal-plan", "--create-simple-goals", "--backlog-coverage", "full"],
+                ["goal-plan", "--create-simple-goals", "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -1607,7 +1607,7 @@ public sealed class CliCommandTestsBacklogIntakeCommands : CliCommandTestBase
         await store.CloseAsync(items[6].Id);
         var kernel = new AgentOrchestratorKernel();
         ExecuteCliAndCapture(
-            ["backlog-intake", items[2].Title, "--create-simple-goal", "--backlog-coverage", "full"],
+            ["backlog-intake", items[2].Title, "--create-simple-goal", "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace);
         var linkedGoal = Xunit.Assert.Single(kernel.Goals);

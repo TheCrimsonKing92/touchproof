@@ -67,6 +67,8 @@ internal sealed class SoloBaselineRepairStore
                 request_key TEXT PRIMARY KEY, result TEXT, claimed_at_utc_ticks INTEGER);
             CREATE TABLE IF NOT EXISTS solo_repair_check_execution (
                 request_key TEXT PRIMARY KEY, result TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS solo_repair_revision_wait (
+                goal TEXT PRIMARY KEY, state TEXT NOT NULL, missing INTEGER NOT NULL, counted_ticks TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS solo_repair_conflicting_proof (
                 goal TEXT NOT NULL, identity_key TEXT NOT NULL, proof TEXT NOT NULL,
                 PRIMARY KEY (goal, identity_key, proof));

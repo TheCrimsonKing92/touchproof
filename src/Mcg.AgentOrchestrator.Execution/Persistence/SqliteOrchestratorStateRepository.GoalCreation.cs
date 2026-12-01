@@ -16,7 +16,7 @@ public sealed partial class SqliteOrchestratorStateRepository
         CancellationToken cancellationToken = default)
     {
         var write = await BeginWriteAsync(
-            ResolveOperationTag(nameof(TransactGoalCreationWithOutboxAsync)), cancellationToken);
+            ResolveOperationTag(nameof(TransactGoalCreationWithOutboxAsync)), cancellationToken, allowUriAttachments: true);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
         T result = default!;

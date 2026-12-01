@@ -28,6 +28,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     Func<Goal, string, string, SoloRepairRecheckScope>? readRecheckScope = null)
 {
     internal const string RecheckScopeLogFileName = "solo-repair-recheck-scope.jsonl";
+    private const string CurrentRevisionsRequired = "Current candidate and integration revisions are required.";
     private static readonly object RecheckScopeLogLock = new();
     private readonly SoloBaselineRepairStore _store = new(
         Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
@@ -36,15 +37,26 @@ internal sealed class SoloBaselineRepairCoordinator(
     private ISoloBaselineRepairIntake RepairIntake => repairIntake
         ?? throw new InvalidOperationException("This conductor host cannot create a baseline repair goal.");
 
+    internal ConductorAdvanceResult? TryAdvanceOnPass(
+        Goal goal, string prefix, ConductorAutonomyPolicy policy, Guid? pass,
+        Func<Goal, GateReadyCandidateRevisionPair?>? revisionReader, AcceptanceVerificationSummary? completion = null) =>
+        TryAdvance(goal, prefix, policy, completion, pass,
+            revisionReader ?? ReadCurrentRevisionObservation);
+
     internal ConductorAdvanceResult? TryAdvance(Goal goal, string prefix, ConductorAutonomyPolicy policy,
-        AcceptanceVerificationSummary? completion = null)
+        AcceptanceVerificationSummary? completion = null, Guid? pass = null,
+        Func<Goal, GateReadyCandidateRevisionPair?>? readRevisionObservation = null)
     {
         RetainSoloRepairPartition(_store, goal, () => readContext(goal), () => readCurrentRevisions(goal), completion);
+        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is { } escalatedMissing)
+            return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
+
         var (retained, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
         var introducedFindings = _store.ReadFindings(goal.Id.Value, introduced: true);
         if (retained.Count == 0 && focusedRetired.Count == 0 && introducedFindings.Count == 0) return null;
-        var current = readCurrentRevisions(goal);
-        (retained, current) = RetireSuperseded(goal, retained, current);
+        var observeRevisions = readRevisionObservation ?? readCurrentRevisions;
+        var current = observeRevisions(goal);
+        (retained, current) = RetireSuperseded(goal, retained, current, observeRevisions);
         var scope = new Lazy<SoloRepairRecheckScope?>(() => current is { BranchRevision: { } candidate, MainRevision: { } main }
             ? ReadRecheckScope(goal, candidate, main) : null);
         var eligibility = new Lazy<SoloRepairFindingRecheckEligibility?>(() => scope.Value is { } value ? new(value) : null);
@@ -63,13 +75,14 @@ internal sealed class SoloBaselineRepairCoordinator(
         {
             retained = retained.Concat(affected.Select(retirement => retirement.Finding)).ToArray();
         }
-        if (retained.Count == 0 && introducedFindings.Count == 0) return null;
         var currentIntroduced = CurrentIntroduced(_store, goal, introducedFindings, current?.BranchRevision, current?.MainRevision);
         var findings = retained.Select(finding => CheckRetainedProof(_store, goal, finding))
             .Concat(currentIntroduced.Where(finding => finding.Reason is not null)).ToArray();
         var introduced = SoloAcceptanceFailureReceiptReader.RestoreIntroduced(currentIntroduced);
-        var repair = findings.Length == 0 ? null :
-            ReconcileSoloRepairs(goal, prefix, policy, findings, current, eligibility, scope, allowFreshGate: introduced is null);
+        var repair = ReconcileSoloRepairs(goal, prefix, policy, findings, current, eligibility, scope,
+            allowFreshGate: introduced is null, pass, out var revisionWaitEscalated);
+        if (revisionWaitEscalated) return repair;
+
         introduced = ReadIntroduced(goal, current);
         if (introduced is not null && current is not null && readCurrentRevisions(goal) == current &&
             AttributedFailureDeveloperRoute.Decide(goal, introduced, current.BranchRevision, current.MainRevision) is { IsRoute: true } route)
@@ -78,9 +91,10 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private (IReadOnlyList<SoloRepairFinding> Findings, GateReadyCandidateRevisionPair? Pair) RetireSuperseded(
-        Goal goal, IReadOnlyList<SoloRepairFinding> retained, GateReadyCandidateRevisionPair? current)
+        Goal goal, IReadOnlyList<SoloRepairFinding> retained, GateReadyCandidateRevisionPair? current,
+        Func<Goal, GateReadyCandidateRevisionPair?> observeRevisions)
     {
-        if (current?.BranchRevision is not { } candidate ||
+        if (current is not { BranchRevision: { } candidate, MainRevision: not null } ||
             !retained.Any(finding => SoloRepairFindingRetirementPolicy.IsOlderFinding(finding, candidate)))
             return (retained, current);
 
@@ -98,7 +112,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (retirements.Count == 0) return (retained, current);
         foreach (var retirement in retirements)
         {
-            var observed = readCurrentRevisions(goal);
+            var observed = observeRevisions(goal);
             if (observed != current)
                 return (_store.ReadFindings(goal.Id.Value), observed);
 
@@ -223,13 +237,34 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     private ConductorAdvanceResult? ReconcileSoloRepairs(Goal goal, string prefix, ConductorAutonomyPolicy policy,
         IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current,
-        Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope, bool allowFreshGate)
+        Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope,
+        bool allowFreshGate, Guid? pass, out bool revisionWaitEscalated)
     {
         ConductorAdvanceResult Hold(string reason, string detail) => SoloRepairHold(goal, prefix, policy, reason, detail,
             scope.IsValueCreated ? scope.Value?.Reason : null);
 
+        revisionWaitEscalated = false;
+        if (pass is { } tick)
+        {
+            var missingRevisions = SoloRepairMissingRevisions.None;
+            if (current?.BranchRevision is null) missingRevisions |= SoloRepairMissingRevisions.Candidate;
+            if (current?.MainRevision is null) missingRevisions |= SoloRepairMissingRevisions.Integration;
+            if (findings.Count == 0 && missingRevisions != SoloRepairMissingRevisions.None) return null;
+
+            SoloRepairRevisionWaitEvent observation = missingRevisions == SoloRepairMissingRevisions.None
+                ? new SoloRepairRevisionWaitEvent.Resolved(goal.Id.Value, tick)
+                : new SoloRepairRevisionWaitEvent.MissingObserved(goal.Id.Value, tick, missingRevisions);
+            var wait = SoloBaselineRepairTransitions.Apply(_store, observation);
+            if (wait.State == SoloRepairRevisionWaitState.RevisionWaitEscalated)
+            {
+                revisionWaitEscalated = true;
+                return HoldForEscalatedRevisionWait(goal, prefix, policy, wait.Missing);
+            }
+        }
+
+        if (findings.Count == 0) return null;
         if (current?.BranchRevision is not { } candidate || current.MainRevision is not { } main)
-            return Hold(SoloHoldReasons.RepairEvidenceRequired, "Current candidate and integration revisions are required.");
+            return Hold(SoloHoldReasons.RepairEvidenceRequired, CurrentRevisionsRequired);
 
         string? waiting = null;
         string? missing = null;
@@ -395,8 +430,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 .ToArray();
             if (owners.Length != 1)
                 return (null, false, $"Designate one baseline-maintenance epic for {finding.Check}, {finding.Identity} on {finding.Baseline}.");
-            var objective = $"Repair baseline test failure {finding.Identity} in {finding.Check} on revision {finding.Baseline}. " +
-                $"Reproduce using {finding.Request} and make the original exact case pass on the integration branch.";
+            var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request);
             var payload = RepairIntake.PrepareRepair(requestPrefix + finding.GroupKey, objective, owners[0].Id);
             group = _store.ReserveGroup(finding.GroupKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options));
         }
@@ -605,6 +639,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     {
         var (active, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
         if (active.Count > 0) return true;
+        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null) return true;
         if (focusedRetired.Count == 0) return false;
         var current = readCurrentRevisions(goal);
         var eligibility = RecheckEligibility(goal, current?.BranchRevision, current?.MainRevision, ReadRecheckScope);
@@ -613,6 +648,12 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal bool TryDeclineAdmission(Goal goal, string? candidate, string? main, out string? reason)
     {
+        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null)
+        {
+            reason = SoloHoldReasons.RepairEvidenceRequired;
+            return true;
+        }
+
         var ready = _store.IsEvidenceCurrent(goal.Id.Value,
             SoloRepairFindings(_store, goal, candidate, main, ReadRecheckScope), candidate, main);
         reason = ready ? null : SoloHoldReasons.RepairPending;
@@ -626,7 +667,9 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         if (readCurrentRevisions(goal)?.BranchRevision is not { } candidate || readAdmissionMain(goal) is not { } main) return null;
         var findings = SoloRepairFindings(_store, goal, candidate, main, ReadRecheckScope);
-        return findings.Count > 0 && _store.IsEvidenceCurrent(goal.Id.Value, findings, candidate, main) ? new(candidate, main) : null;
+        return findings.Count > 0 && _store.IsEvidenceCurrent(goal.Id.Value, findings, candidate, main) &&
+            SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is null
+            ? new(candidate, main) : null;
     }
 
     private (IReadOnlyList<SoloRepairFinding> Findings, string? ScopeReason) ReadFindingsWithScopeReason(
@@ -640,6 +683,9 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal ConductorAdvanceResult? HoldIfUnprepared(Goal goal, string prefix, ConductorAutonomyPolicy policy)
     {
+        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is { } escalatedMissing)
+            return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
+
         if (!HasObligations(goal) && _store.ReadFindings(goal.Id.Value, introduced: true).Count == 0) return null;
         var current = readCurrentRevisions(goal);
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, current?.BranchRevision, current?.MainRevision);
@@ -653,6 +699,9 @@ internal sealed class SoloBaselineRepairCoordinator(
         AcceptanceVerificationSummary acceptance)
     {
         if (!acceptance.Passed || acceptance.RequiredUnmetCriteria.Count > 0) return null;
+        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is { } escalatedMissing)
+            return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
+
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, acceptance.BranchHeadSha, acceptance.MainHeadSha);
         if (findings.Count == 0) return null;
         if (acceptance.BranchHeadSha is not { } candidate || acceptance.MainHeadSha is not { } main ||
@@ -719,6 +768,25 @@ internal sealed class SoloBaselineRepairCoordinator(
     private static bool IsConductorAcceptance(GoalOperationJournalEntry entry) =>
         string.Equals(entry.Operation, "conductor:acceptance", StringComparison.OrdinalIgnoreCase);
 
+    private ConductorAdvanceResult HoldForEscalatedRevisionWait(Goal goal, string prefix, ConductorAutonomyPolicy policy,
+        SoloRepairMissingRevisions missing)
+    {
+        var revisions = missing switch
+        {
+            SoloRepairMissingRevisions.Candidate => "candidate revision",
+            SoloRepairMissingRevisions.Integration => "integration revision",
+            SoloRepairMissingRevisions.Candidate | SoloRepairMissingRevisions.Integration => "candidate and integration revisions",
+            _ => throw new InvalidOperationException($"Unexpected missing revisions on an escalated wait: {missing}.")
+        };
+        var state = GoalLifecycle.ResolveState(goal, getFacts(goal));
+        PublishSoloRepairEscalation(goal, state,
+            $"Solo baseline repair revision wait escalated after {SoloBaselineRepairTransitions.RevisionWaitTickLimit} owning ticks. " +
+            $"Required revision evidence still missing at escalation ({revisions}).",
+            SoloBaselineRepairStore.Key("revision-wait", goal.Id.Value));
+        var hold = CreateSoloRepairHold(state, SoloHoldReasons.RepairEvidenceRequired, CurrentRevisionsRequired);
+        return new(goal.Id.Value, prefix, policy.Name, hold);
+    }
+
     private ConductorAdvanceResult SoloRepairHold(Goal goal, string prefix, ConductorAutonomyPolicy policy, string reason,
         string detail, string? scopeReason = null)
     {
@@ -768,6 +836,41 @@ internal sealed class SoloBaselineRepairCoordinator(
             }
         }
         finally { ownership.ReleaseMutex(); }
+    }
+
+    private GateReadyCandidateRevisionPair? ReadCurrentRevisionObservation(Goal goal)
+    {
+        if (GoalWorktrees.TryResolve(workspace.ExecutionDirectory, goal.Id) is not { } path) return null;
+
+        return new(ReadCommit("HEAD"), ReadCommit($"{workspace.IntegrationBranch}^{{commit}}"));
+
+        string? ReadCommit(string reference)
+        {
+            try { return ConductorGitRevisionReader.ReadRequiredCommit(path, reference); }
+            catch (InvalidOperationException) { return null; }
+        }
+    }
+
+    internal SoloRepairOwningPass OwningPass { get; } = new();
+}
+
+internal sealed class SoloRepairOwningPass
+{
+    private readonly object _sync = new();
+    private (int Tick, Guid Identity)? _current;
+
+    internal Guid? ForTick(bool inConductorTick, int tick)
+    {
+        if (!inConductorTick) return null;
+        lock (_sync)
+        {
+            // Acceptance reconciliation and the goal walk both begin the same tick.
+            if (_current is { } current && current.Tick == tick) return current.Identity;
+
+            var identity = Guid.NewGuid();
+            _current = (tick, identity);
+            return identity;
+        }
     }
 }
 

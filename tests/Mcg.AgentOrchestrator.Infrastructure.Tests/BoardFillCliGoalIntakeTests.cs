@@ -20,6 +20,7 @@ public sealed class BoardFillCliGoalIntakeTests : CliCommandTestBase
             AgentCatalogStore.Save(workspace.AgentCatalogPath, AgentCatalog.Default());
             WorkerProfileStore.Save(workspace.WorkerProfilePath, WorkerProfileCatalog.Default());
             var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("File this tested backlog slice");
+            SeedCreationEpic(workspace, item.Id);
             var path = Path.Combine(root, "draft.md");
             File.WriteAllText(path, BoardFillAssessmentTestFixture.Brief);
             var request = new BoardFillIntakeRequest("draft-identity", path, item.Id);

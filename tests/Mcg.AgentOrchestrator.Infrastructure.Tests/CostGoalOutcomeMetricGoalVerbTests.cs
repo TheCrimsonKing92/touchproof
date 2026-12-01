@@ -274,7 +274,10 @@ public sealed class CostGoalOutcomeMetricGoalVerbTests : CliCommandTestBase
     {
         var path = Path.Combine(workspace.ExecutionDirectory, "brief.md");
         File.WriteAllText(path, brief);
-        string[] parts = fileFlag is null ? ["goal", brief, .. flags] : ["goal", fileFlag, path, .. flags];
+        var epicId = SeedCreationEpic(workspace);
+        string[] parts = fileFlag is null
+            ? ["goal", brief, "--epic", epicId, .. flags]
+            : ["goal", fileFlag, path, "--epic", epicId, .. flags];
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var profiles = WorkerProfileCatalog.Default();
         var providers = new InMemoryModelProviderRegistry([new FixtureRefinerProvider()]);

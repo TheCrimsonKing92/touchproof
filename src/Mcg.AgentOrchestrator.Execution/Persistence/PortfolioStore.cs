@@ -314,6 +314,31 @@ public sealed class PortfolioStore
     public Task AssignGoalToEpicAsync(string goalId, string epicId, string actor = "operator", CancellationToken cancellationToken = default) =>
         AssignMemberAsync("goal_epic_memberships", "goal_id", goalId, epicId, actor, cancellationToken);
 
+    public static bool TryAssignNewGoalInStateTransaction(string statePath, string portfolioPath, string goalId, string epicId) =>
+        StateDbWriteSession.TryExecute(statePath, connection =>
+        {
+            using var attached = connection.CreateCommand();
+            attached.CommandText = "SELECT 1 FROM pragma_database_list WHERE name = 'goal_creation_portfolio'";
+            if (attached.ExecuteScalar() is null)
+            {
+                using var attach = connection.CreateCommand();
+                attach.CommandText = "ATTACH DATABASE $path AS goal_creation_portfolio";
+                attach.Parameters.AddWithValue("$path", new Uri(Path.GetFullPath(portfolioPath)).AbsoluteUri + "?mode=rw");
+                attach.ExecuteNonQuery();
+            }
+
+            using var insert = connection.CreateCommand();
+            insert.CommandText = """
+                INSERT INTO goal_creation_portfolio.goal_epic_memberships (goal_id, epic_id, created_at, created_by)
+                SELECT $goal, id, $createdAt, 'operator' FROM goal_creation_portfolio.epics WHERE id = $epic
+                """;
+            insert.Parameters.AddWithValue("$goal", goalId);
+            insert.Parameters.AddWithValue("$epic", epicId);
+            insert.Parameters.AddWithValue("$createdAt", DateTimeOffset.UtcNow.ToString("O"));
+            if (insert.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException($"EPIC_ASSIGN_FAILED goal {goalId} epic={epicId} reason=membership-not-inserted");
+        });
+
     public Task AssignBacklogItemToEpicAsync(string backlogItemId, string epicId, string actor = "operator", CancellationToken cancellationToken = default) =>
         AssignMemberAsync("backlog_epic_memberships", "backlog_item_id", backlogItemId, epicId, actor, cancellationToken);
 

@@ -55,7 +55,8 @@ internal sealed record GoalCreationDeliveryReceipt(
     string GoalId,
     GoalCreationDeliveryDisposition Disposition,
     IReadOnlyList<GoalCreationCollaborationEffect> CollaborationEffects,
-    IReadOnlyList<GoalCreationLifecycleEffect> LifecycleEffects);
+    IReadOnlyList<GoalCreationLifecycleEffect> LifecycleEffects,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EpicId = null);
 
 internal sealed record GoalCreationDeliveryResult(
     string GoalId,
@@ -145,14 +146,15 @@ internal static class GoalCreationSideEffectDelivery
     public static OrchestratorStateOutboxMessage CreateMessage(
         GoalId goalId,
         IReadOnlyList<GoalCreationCollaborationEffect> collaborationEffects,
-        IReadOnlyList<GoalCreationLifecycleEffect> lifecycleEffects)
+        IReadOnlyList<GoalCreationLifecycleEffect> lifecycleEffects,
+        string? epicId = null)
     {
         var receipt = new GoalCreationDeliveryReceipt(
             Version: 1,
             goalId.Value,
             GoalCreationDeliveryDisposition.Pending,
             collaborationEffects,
-            lifecycleEffects);
+            lifecycleEffects, epicId);
         return new OrchestratorStateOutboxMessage(
             MessageId(goalId.Value),
             OutboxKind,
@@ -177,6 +179,30 @@ internal static class GoalCreationSideEffectDelivery
         }
 
         return receipt;
+    }
+
+    internal static void ReplayPendingEpic(
+        IOrchestratorStateRepository repository, OrchestratorWorkspace workspace, string goalId)
+    {
+        if (repository is not IOrchestratorStateOutboxRepository outbox)
+            return;
+
+        OrchestratorStateOutboxState? delivery;
+        try
+        {
+            delivery = outbox.GetOutboxStateAsync(MessageId(goalId)).GetAwaiter().GetResult();
+        }
+        catch (NotSupportedException)
+        {
+            // Exact outbox reads are optional. The created-goal receipt is still available.
+            return;
+        }
+
+        if (delivery is { Status: not OrchestratorStateOutboxStatus.Quarantined } &&
+            Deserialize(delivery.Message).EpicId is { } epicId)
+        {
+            EpicMembershipAssignment.AssignGoalIfMissing(workspace, goalId, epicId);
+        }
     }
 
     internal static GoalCreationDeliveryResult DeliverPending(
@@ -255,6 +281,9 @@ internal static class GoalCreationSideEffectDelivery
             BeforeEffectDelivery(effect.DeliveryId);
             effect.DeliverIdempotently(lifecycleWriter);
         }
+
+        if (receipt.EpicId is { } epicId)
+            EpicMembershipAssignment.AssignGoalIfMissing(workspace, receipt.GoalId, epicId, reportExisting: true);
     }
 
     internal static string SerializePayload<T>(T payload) => JsonSerializer.Serialize(payload, JsonOptions);
@@ -558,10 +587,12 @@ internal sealed class DeferredGoalLifecycleEventWriter : IGoalLifecycleEventWrit
 /// Defers clarification raises while goal state is only prepared in memory. The durable outbox
 /// receipt carries these idempotent, correlation-keyed effects across process failure.
 /// </summary>
-internal sealed class DeferredGoalCreationCollaborationWriter(ICollaborationItemStore store)
+internal sealed class DeferredGoalCreationCollaborationWriter(string orchestratorDirectory)
 {
     private readonly object _gate = new();
     private readonly List<GoalCreationCollaborationEffect> _pending = [];
+    private readonly Lazy<CollaborationItemStore> _store = new(
+        () => CollaborationItemStore.ForDirectory(orchestratorDirectory));
     private bool _committed;
 
     public Task<CollaborationItem> RaiseAsync(
@@ -576,7 +607,7 @@ internal sealed class DeferredGoalCreationCollaborationWriter(ICollaborationItem
         lock (_gate)
         {
             if (_committed)
-                return store.RaiseAsync(type, goalId, subject, body, correlationKey, cancellationToken);
+                return _store.Value.RaiseAsync(type, goalId, subject, body, correlationKey, cancellationToken);
 
             if (string.IsNullOrWhiteSpace(correlationKey))
             {

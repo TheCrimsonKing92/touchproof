@@ -446,7 +446,7 @@ public sealed class SliceBatchExecutionTests
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["plan", "Implement three slices", "--slice-batch", "--confirm-plan"],
+            ["plan", "Implement three slices", "--slice-batch", "--confirm-plan", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,

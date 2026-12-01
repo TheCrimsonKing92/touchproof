@@ -29,7 +29,7 @@ public sealed class GoalWorktreeFastTests
             var context = CreateLifecycleContext(root, worktrees, verifier);
 
             var output = CaptureConsole(() => CliCommandHandlers.Execute(
-                ["lifecycle-simple-goal", "Ship a small echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                ["lifecycle-simple-goal", "Ship a small echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(context.Workspace)],
                 context));
             AssertCollaborationStoreReleased(root);
 
@@ -61,7 +61,7 @@ public sealed class GoalWorktreeFastTests
             var context = CreateLifecycleContext(root, worktrees, verifier, fiveRole: true);
 
             CliCommandHandlers.Execute(
-                ["lifecycle-goal", "Ship a scout echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                ["lifecycle-goal", "Ship a scout echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(context.Workspace)],
                 context);
 
             var goal = context.CurrentGoal!;
@@ -94,7 +94,7 @@ public sealed class GoalWorktreeFastTests
             var output = CaptureConsole(() =>
             {
                 var ex = Xunit.Assert.ThrowsAny<InvalidOperationException>(() => CliCommandHandlers.Execute(
-                    ["lifecycle-simple-goal", "Run but fail acceptance", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                    ["lifecycle-simple-goal", "Run but fail acceptance", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(context.Workspace)],
                     context));
                 Xunit.Assert.Contains("acceptance", ex.Message);
             });
@@ -126,7 +126,7 @@ public sealed class GoalWorktreeFastTests
             var context = CreateLifecycleContext(root, worktrees, verifier);
 
             var ex = Xunit.Assert.ThrowsAny<InvalidOperationException>(() => CliCommandHandlers.Execute(
-                ["lifecycle-simple-goal", "Run but verifier throws", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                ["lifecycle-simple-goal", "Run but verifier throws", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(context.Workspace)],
                 context));
 
             var goal = context.CurrentGoal!;
@@ -157,7 +157,7 @@ public sealed class GoalWorktreeFastTests
             var output = CaptureConsole(() =>
             {
                 var ex = Xunit.Assert.ThrowsAny<InvalidOperationException>(() => CliCommandHandlers.Execute(
-                    ["lifecycle-simple-goal", "Run but time out acceptance", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                    ["lifecycle-simple-goal", "Run but time out acceptance", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(context.Workspace)],
                     context));
                 Xunit.Assert.Contains("acceptance", ex.Message);
             });
