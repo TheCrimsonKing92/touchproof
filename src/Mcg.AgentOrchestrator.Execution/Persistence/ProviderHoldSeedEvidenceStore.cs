@@ -24,6 +24,32 @@ internal static class ProviderHoldSeedEvidenceStore
         return (long)(await command.ExecuteScalarAsync(token))! != 0;
     }
 
+    internal static async Task<ProviderHoldIndexRead?> TryReadIndexedAsync(SqliteConnection connection,
+        string snapshotPath, IReadOnlyCollection<GoalId> ids, bool waitForIndex, JsonSerializerOptions options,
+        Action<GoalSnapshotReadObservation>? observer, CancellationToken token)
+    {
+        if (ProviderHoldIndexPass.Current is not { } pass ||
+            ProviderHoldIndexStamp.TryRead(connection, token) is { IsValid: true } ||
+            !await HasArchiveAsync(connection, token))
+            return null;
+
+        await using var archived = connection.CreateCommand();
+        archived.CommandText = "SELECT EXISTS (SELECT 1 FROM goal_snapshot_archive)";
+        if ((long)(await archived.ExecuteScalarAsync(token))! == 0)
+            return null;
+
+        try
+        {
+            return await pass.ReadAsync(connection, snapshotPath, ids, waitForIndex, options, observer, token);
+        }
+        catch (Exception exception) when (!waitForIndex &&
+            exception is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            // A non-waiting read can still project canonically if local acceleration is unavailable.
+            return null;
+        }
+    }
+
     internal static async Task<IReadOnlyList<ProviderUsageGoalEvidence>> ReadAsync(SqliteConnection connection,
         IReadOnlyCollection<GoalId> ids, JsonSerializerOptions options, CancellationToken cancellationToken,
         Action<GoalSnapshotReadObservation>? observer = null)

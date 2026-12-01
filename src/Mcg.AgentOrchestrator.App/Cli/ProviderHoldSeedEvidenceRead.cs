@@ -19,4 +19,21 @@ internal static class ProviderHoldSeedEvidenceRead
             return null;
         }
     }
+
+    internal static ProviderHoldIndexRead? TryReadIndexed(
+        IOrchestratorStateRepository repository, IReadOnlyCollection<GoalId> candidates, bool waitForIndex)
+    {
+        if (repository is not SqliteOrchestratorStateRepository sqlite)
+            return candidates.Count == 0 ? new([]) : TryRead(repository, candidates) is { } evidence ? new(evidence) : null;
+
+        try
+        {
+            return sqlite.ReadProviderHoldSeedEvidenceAsync(candidates, waitForIndex).GetAwaiter().GetResult();
+        }
+        catch (Exception exception) when (!waitForIndex && exception is not OperationCanceledException)
+        {
+            // Let the existing full-read fallback handle any missing candidates.
+            return null;
+        }
+    }
 }
