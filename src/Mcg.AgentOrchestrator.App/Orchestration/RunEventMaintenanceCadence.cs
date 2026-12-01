@@ -424,7 +424,10 @@ internal static class RunEventMaintenanceCadence
         var status = ArtifactRetentionStatus(result, reclaimedBytes, deferred, retainedUndecidable);
         var actions = FormatDecisionCounts(result.Decisions, decision => decision.Action.ToString());
         var reasons = FormatDecisionCounts(result.Decisions, decision => decision.Reason);
-        return $"STORAGE_RETENTION policyVersion={EvidenceRetentionPolicy.Version} sweepId={result.SweepId} status={status} durationMs={result.Duration.TotalMilliseconds:F0} decisions={result.Decisions.Count} reclaimedBytes={reclaimedBytes} retainedUndecidable={retainedUndecidable} nonTerminalUnbounded={nonTerminalUnbounded} mtpUnreclaimableDirectoriesUnmeasured={mtpUnreclaimableDirectoriesUnmeasured} mtpUnattributedExamined={mtpUnattributed.Examined} mtpUnattributedReclaimed={mtpUnattributed.Reclaimed} mtpUnattributedRetainedLive={mtpUnattributed.RetainedLive} mtpUnattributedRetainedYoung={mtpUnattributed.RetainedYoung} mtpUnattributedBytesReclaimed={mtpUnattributed.BytesReclaimed} deferred={deferred} actions={actions} reasons={reasons}";
+        var retainedBytesByReason = string.Join(",", result.RetainedBytesByReason
+            .OrderBy(total => total.Key, StringComparer.Ordinal)
+            .Select(total => $"{total.Key}:{total.Value.ToString(CultureInfo.InvariantCulture)}"));
+        return $"STORAGE_RETENTION policyVersion={EvidenceRetentionPolicy.Version} sweepId={result.SweepId} status={status} durationMs={result.Duration.TotalMilliseconds:F0} decisions={result.Decisions.Count} reclaimedBytes={reclaimedBytes} retainedUndecidable={retainedUndecidable} nonTerminalUnbounded={nonTerminalUnbounded} mtpUnreclaimableDirectoriesUnmeasured={mtpUnreclaimableDirectoriesUnmeasured} mtpUnattributedExamined={mtpUnattributed.Examined} mtpUnattributedReclaimed={mtpUnattributed.Reclaimed} mtpUnattributedRetainedLive={mtpUnattributed.RetainedLive} mtpUnattributedRetainedYoung={mtpUnattributed.RetainedYoung} mtpUnattributedBytesReclaimed={mtpUnattributed.BytesReclaimed} deferred={deferred} actions={actions} reasons={reasons} retainedBytesByReason={retainedBytesByReason}";
     }
 
     internal static void AppendArtifactRetentionReceipt(
@@ -496,7 +499,8 @@ internal static class RunEventMaintenanceCadence
                 decisionsTruncated = truncated,
                 destructiveDecisionsDropped = destructive.Length - keptDestructive.Length,
                 totalDecisionCount = result.Decisions.Count,
-                decisions
+                decisions,
+                retainedBytesByReason = result.RetainedBytesByReason
             }),
             OccurredAt: occurredAt))
             .GetAwaiter()

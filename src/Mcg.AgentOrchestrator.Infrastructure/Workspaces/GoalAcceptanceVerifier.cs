@@ -1091,7 +1091,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     }
 
     internal static AcceptanceCheckResult AttachFailureCauseEvidence(AcceptanceCheckResult check) =>
-        AcceptanceFailureCauseAdjudicator.Attach(check);
+        AcceptanceFailureCauseAdjudicator.Attach(AcceptanceAssemblyCleanupEvidence.AttachUnclassifiedFixtureDiagnostics(check));
 
     private static bool ShouldCaptureGateEngineFault(Exception exception) =>
         exception is not AcceptanceGateEngineException and
@@ -1519,7 +1519,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             var finalResult = await AcceptanceLaneTestFailureRerun.ForAttempt(cacheContext, worktreePath).RunAsync(
                 check, fresh.Result, RunNarrowedCheckAsync, result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId),
                 cacheContext.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
-            fresh = (finalResult, fresh.Retried || finalResult.LaneRerun is not null);
+            fresh = (AcceptanceAssemblyCleanupEvidence.RetainFailureAfterLaneRerun(fresh.Result, finalResult), fresh.Retried || finalResult.LaneRerun is not null);
         }
         var attemptIdentity = (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity;
         fresh = (AcceptanceLaneRerunAttributionReader.Attach(fresh.Result, goalId?.Value,
@@ -1529,7 +1529,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             cacheContext?.VerifyingCommitSha ?? attemptIdentity?.VerifyingCommitSha,
             cacheContext?.MainSha ?? attemptIdentity?.MainSha), fresh.Retried);
         cacheContext?.RecordExecution(check, fresh.Result,
-            fresh.Result.LaneRerun?.Outcome == AcceptanceLaneRerunEvidence.Flake ? "lane_rerun_pass" : "first_run");
+            fresh.Result.Passed && fresh.Result.LaneRerun?.Outcome == AcceptanceLaneRerunEvidence.Flake ? "lane_rerun_pass" : "first_run");
         AcceptanceGateLaneProgress.CheckCompleted(goalId, fresh.Result, EmitGateProgress);
 
         return fresh;
