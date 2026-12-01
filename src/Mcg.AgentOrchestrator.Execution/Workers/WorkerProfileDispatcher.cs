@@ -263,10 +263,9 @@ public static partial class WorkerProfileDispatcher
         var changedExistingTests = ReviewerChangedExistingTestScope.Read(kernel, goal, task, workingDirectory, reviewerScopeMergeBase, targetContext?.HeadCommit, reviewerScopeChangedFiles);
         var workerToolsDirectory = retainedDispatch is null ? workerTools?.ResolveForDispatch(kernel, goal.Id, task) : retainedDispatch.WorkerToolsDirectory;
         var suppressesRepositoryPolicy = profile.HasCompleteRepositoryPolicySuppressionContract;
-        // Ideation uses the legacy brief. Typed context contract v1 covers the other SDLC roles.
-        var usesTypedContextPackage = (suppressesRepositoryPolicy && task.RequiredRole != AgentRole.Ideation) ||
-            WorkerContextHelpers.UsesTypedContextPackage(
-                task.RequiredRole, providerName, modelName);
+        var repositoryWorkerPolicyPath = Path.Combine(workingDirectory, RepositoryWorkerPolicyPath);
+        var usesTypedContextPackage = WorkerContextHelpers.UsesTypedContextPackage(task.RequiredRole, providerName, modelName) ||
+            (suppressesRepositoryPolicy && task.RequiredRole != AgentRole.Ideation && File.Exists(repositoryWorkerPolicyPath));
         var briefSource = kernel.BuildTaskBriefSource(
             goal.Id,
             task.Id,
@@ -294,7 +293,7 @@ public static partial class WorkerProfileDispatcher
             : briefSource.ProjectLegacyMarkedTextV1();
         if (suppressesRepositoryPolicy && !usesTypedContextPackage)
         {
-            var policy = ReadOptionalPolicy(Path.Combine(workingDirectory, RepositoryWorkerPolicyPath)) ??
+            var policy = ReadOptionalPolicy(repositoryWorkerPolicyPath) ??
                 ReadOptionalPolicy(Path.Combine(contextDirectory, "AGENTS.md"));
             if (policy is not null)
             {
