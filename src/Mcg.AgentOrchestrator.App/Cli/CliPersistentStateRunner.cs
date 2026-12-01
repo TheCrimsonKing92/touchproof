@@ -1491,7 +1491,7 @@ internal static partial class CliPersistentStateRunner
             return [onlyGoalId];
         }
 
-        var gitFacts = GoalGitFactIndex.Build(executionDirectory, integrationBranch);
+        using var gitFacts = GoalGitFactIndex.Build(executionDirectory, integrationBranch);
         return summaries
             .Where(summary => IsConductLoopTerminalStatus(summary.Status))
             .Select(summary => new GoalId(summary.Id))
