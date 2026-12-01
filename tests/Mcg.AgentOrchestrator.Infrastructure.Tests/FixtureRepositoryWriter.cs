@@ -188,6 +188,52 @@ internal sealed class FixtureRepositoryWriter
         AtomicWrite(Path.Combine(GitDirectory, "HEAD"), Encoding.ASCII.GetBytes($"ref: refs/heads/{branch}\n"));
     }
 
+    internal string? ReadHeadId()
+    {
+        if (HeadReference() is { } reference) return ReadRef(reference);
+        var id = File.ReadAllText(Path.Combine(GitDirectory, "HEAD")).Trim();
+        ValidateId(id);
+        return id;
+    }
+
+    internal void CreateLinkedWorktree(string target, string registration, string? reference, string commit,
+        IReadOnlyDictionary<string, byte[]> contents, IReadOnlyDictionary<string, string> blobs, Identity identity)
+    {
+        var dotGit = Path.Combine(target, ".git");
+        Directory.CreateDirectory(target);
+        Directory.CreateDirectory(Path.GetDirectoryName(registration)!);
+        // A second writer racing to register the same name must not overwrite its pointers.
+        using var registrationLock = new FileStream(registration + ".lock", FileMode.CreateNew, FileAccess.Write);
+        try
+        {
+            if (Path.Exists(registration)) throw new IOException("Fixture worktree registration already exists.");
+            WriteLine(Path.Combine(registration, "gitdir"), dotGit.Replace('\\', '/'));
+            WriteLine(Path.Combine(registration, "commondir"), "../..");
+            WriteLine(Path.Combine(registration, "HEAD"), reference is null ? commit : "ref: " + reference);
+            WriteLine(dotGit, "gitdir: " + registration.Replace('\\', '/'));
+            foreach (var (path, bytes) in contents)
+            {
+                var file = Path.Combine(target, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                using var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write);
+                stream.Write(bytes);
+            }
+            var linked = new FixtureRepositoryWriter(target);
+            linked.WriteIndex(blobs);
+            WriteLine(Path.Combine(registration, "ORIG_HEAD"), commit);
+            linked.AppendReflog("HEAD", null, commit, identity, "");
+            if (reference is not null)
+                linked.AppendReflog("HEAD", commit, commit, identity, "reset: moving to HEAD");
+        }
+        finally
+        {
+            registrationLock.Dispose();
+            File.Delete(registration + ".lock");
+        }
+
+        static void WriteLine(string path, string line) => AtomicWrite(path, Encoding.UTF8.GetBytes(line + "\n"));
+    }
+
     internal void WriteRef(string reference, string id)
     {
         ValidateRef(reference);
