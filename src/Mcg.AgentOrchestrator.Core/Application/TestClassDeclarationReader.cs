@@ -303,12 +303,12 @@ internal static class CSharpTestClassScanner
     internal static bool TryReadClassNames(string source, out IReadOnlyList<string> classNames)
     {
         classNames = [];
-        if (!TryReadSourceSymbols(source, out var symbols))
+        if (!TryTokenize(source, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
         {
             return false;
         }
 
-        classNames = symbols.TestClassNames;
+        classNames = ReadClassNames(tokens, declarations, FindTopLevelDeclarations(declarations));
         return true;
     }
 
@@ -320,18 +320,8 @@ internal static class CSharpTestClassScanner
             return false;
         }
 
-        var topLevelDeclarations = declarations
-            .Where(declaration => !declarations.Any(parent =>
-                parent.OpenBraceIndex < declaration.KeywordIndex &&
-                declaration.KeywordIndex < parent.CloseBraceIndex))
-            .ToArray();
-        var classNames = topLevelDeclarations
-            .Where(declaration => declaration.IsQualifyingClass)
-            .Where(declaration => ContainsTestMethodAttribute(tokens, declaration, declarations))
-            .Select(declaration => declaration.Name)
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+        var topLevelDeclarations = FindTopLevelDeclarations(declarations);
+        var classNames = ReadClassNames(tokens, declarations, topLevelDeclarations);
         var declarationNameIndexes = declarations
             .Select(declaration => declaration.NameIndex)
             .ToHashSet();
@@ -435,8 +425,37 @@ internal static class CSharpTestClassScanner
         }
     }
 
+    private static List<TypeDeclaration> FindTopLevelDeclarations(List<TypeDeclaration> declarations)
+    {
+        if (declarations.Count <= 1) return declarations;
+
+        // A declaration can only be contained by a body that opened before its keyword.
+        var byOpening = declarations.OrderBy(declaration => declaration.OpenBraceIndex).ToArray();
+        var topLevel = new List<TypeDeclaration>();
+        var furthestClose = -1;
+        var nextBody = 0;
+        foreach (var declaration in declarations)
+        {
+            while (nextBody < byOpening.Length && byOpening[nextBody].OpenBraceIndex < declaration.KeywordIndex)
+            {
+                furthestClose = Math.Max(furthestClose, byOpening[nextBody++].CloseBraceIndex);
+            }
+
+            if (declaration.KeywordIndex >= furthestClose)
+                topLevel.Add(declaration);
+        }
+        return topLevel;
+    }
+
+    private static string[] ReadClassNames(
+        List<Token> tokens, List<TypeDeclaration> declarations, List<TypeDeclaration> topLevelDeclarations) =>
+        topLevelDeclarations.Where(declaration => declaration.IsQualifyingClass)
+            .Where(declaration => ContainsTestMethodAttribute(tokens, declaration, declarations))
+            .Select(declaration => declaration.Name)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
     private static int ReadMember(
-        IReadOnlyList<Token> tokens,
+        List<Token> tokens,
         TypeDeclaration owner,
         IReadOnlyDictionary<int, TypeDeclaration> declarationsByKeyword,
         int start,
@@ -553,7 +572,7 @@ internal static class CSharpTestClassScanner
     }
 
     private static void ReadNamedSegments(
-        IReadOnlyList<Token> tokens,
+        List<Token> tokens,
         int start,
         int end,
         Action<string, int, int> addMember,
@@ -596,7 +615,7 @@ internal static class CSharpTestClassScanner
         }
     }
 
-    private static int FindGroupEnd(IReadOnlyList<Token> tokens, int index, bool includeAngles)
+    private static int FindGroupEnd(List<Token> tokens, int index, bool includeAngles)
     {
         var close = tokens[index].Value switch
         {
@@ -610,8 +629,8 @@ internal static class CSharpTestClassScanner
     }
 
     private static bool TryFindDeclarations(
-        IReadOnlyList<Token> tokens,
-        out IReadOnlyList<TypeDeclaration> declarations)
+        List<Token> tokens,
+        out List<TypeDeclaration> declarations)
     {
         var found = new List<TypeDeclaration>();
         for (var index = 0; index < tokens.Count; index++)
@@ -727,7 +746,7 @@ internal static class CSharpTestClassScanner
         return BracesAreBalanced(tokens);
     }
 
-    private static bool StartsAtDeclarationBoundary(IReadOnlyList<Token> tokens, int keywordIndex)
+    private static bool StartsAtDeclarationBoundary(List<Token> tokens, int keywordIndex)
     {
         var start = FindDeclarationStart(tokens, keywordIndex);
         var previous = start - 1;
@@ -745,7 +764,7 @@ internal static class CSharpTestClassScanner
         return tokens[previous].Value == "#" && previousLine < tokens[start].Line;
     }
 
-    private static int FindBodyOpenBrace(IReadOnlyList<Token> tokens, int startIndex)
+    private static int FindBodyOpenBrace(List<Token> tokens, int startIndex)
     {
         for (var index = startIndex; index < tokens.Count; index++)
         {
@@ -763,7 +782,7 @@ internal static class CSharpTestClassScanner
         return -1;
     }
 
-    private static int FindDeclarationStart(IReadOnlyList<Token> tokens, int keywordIndex)
+    private static int FindDeclarationStart(List<Token> tokens, int keywordIndex)
     {
         var start = keywordIndex;
         while (start > 0)
@@ -788,7 +807,7 @@ internal static class CSharpTestClassScanner
         return start;
     }
 
-    private static HashSet<string> ReadModifiers(IReadOnlyList<Token> tokens, int keywordIndex)
+    private static HashSet<string> ReadModifiers(List<Token> tokens, int keywordIndex)
     {
         var modifiers = new HashSet<string>(StringComparer.Ordinal);
         for (var index = keywordIndex - 1; index >= 0; index--)
@@ -805,25 +824,25 @@ internal static class CSharpTestClassScanner
     }
 
     private static bool ContainsTestMethodAttribute(
-        IReadOnlyList<Token> tokens,
+        List<Token> tokens,
         TypeDeclaration declaration,
-        IReadOnlyList<TypeDeclaration> declarations)
+        List<TypeDeclaration> declarations)
     {
+        var nestedDeclarations = declarations.Where(candidate =>
+            declaration.OpenBraceIndex < candidate.KeywordIndex &&
+            candidate.KeywordIndex < declaration.CloseBraceIndex).ToArray();
         for (var index = declaration.OpenBraceIndex + 1; index < declaration.CloseBraceIndex; index++)
         {
-            var nested = declarations.FirstOrDefault(candidate =>
-                candidate.KeywordIndex > declaration.OpenBraceIndex &&
-                candidate.KeywordIndex < declaration.CloseBraceIndex &&
-                candidate.OpenBraceIndex <= index &&
-                index <= candidate.CloseBraceIndex);
-            if (nested is not null)
+            if (tokens[index].Value != "[")
             {
-                index = nested.CloseBraceIndex;
                 continue;
             }
 
-            if (tokens[index].Value != "[")
+            var nested = nestedDeclarations.FirstOrDefault(candidate =>
+                candidate.OpenBraceIndex <= index && index <= candidate.CloseBraceIndex);
+            if (nested is not null)
             {
+                index = nested.CloseBraceIndex;
                 continue;
             }
 
@@ -856,7 +875,7 @@ internal static class CSharpTestClassScanner
         return false;
     }
 
-    private static bool BracesAreBalanced(IReadOnlyList<Token> tokens)
+    private static bool BracesAreBalanced(List<Token> tokens)
     {
         var depth = 0;
         foreach (var token in tokens)
@@ -875,7 +894,7 @@ internal static class CSharpTestClassScanner
     }
 
     private static int FindMatching(
-        IReadOnlyList<Token> tokens,
+        List<Token> tokens,
         int openIndex,
         string openToken,
         string closeToken)
@@ -896,22 +915,15 @@ internal static class CSharpTestClassScanner
         return -1;
     }
 
-    private static bool TryTokenize(string source, out IReadOnlyList<Token> tokens)
+    private static bool TryTokenize(string source, out List<Token> tokens)
     {
         var found = new List<Token>();
         var line = 1;
-        var lineCursor = 0;
-        Token At(string value, bool isIdentifier, int position)
-        {
-            // Count skipped comments and literals as well as whitespace, once per character.
-            while (lineCursor < position)
-                if (source[lineCursor++] == '\n') line++;
-            return new Token(value, isIdentifier, line);
-        }
         for (var index = 0; index < source.Length;)
         {
             if (char.IsWhiteSpace(source[index]))
             {
+                if (source[index] == '\n') line++;
                 index++;
                 continue;
             }
@@ -935,14 +947,17 @@ internal static class CSharpTestClassScanner
                     return false;
                 }
 
+                line += source.AsSpan(index, end + 2 - index).Count('\n');
                 index = end + 2;
                 continue;
             }
 
+            var literalStart = index;
             if (TrySkipStringOrCharacter(source, ref index, out var recognized))
             {
                 // A literal contributes no identifiers, but can end a positional parameter.
-                found.Add(At("literal", false, index - 1));
+                line += source.AsSpan(literalStart, index - literalStart).Count('\n');
+                found.Add(new Token("literal", false, line));
                 continue;
             }
 
@@ -961,18 +976,18 @@ internal static class CSharpTestClassScanner
                     index++;
                 }
 
-                found.Add(At(source[start..index], true, start));
+                found.Add(new Token(source[start..index], true, line));
                 continue;
             }
 
             if (source[index] == '=' && index + 1 < source.Length && source[index + 1] == '>')
             {
-                found.Add(At("=>", false, index));
+                found.Add(new Token("=>", false, line));
                 index += 2;
                 continue;
             }
 
-            found.Add(At(source[index].ToString(), false, index));
+            found.Add(new Token(source[index].ToString(), false, line));
             index++;
         }
 
@@ -1126,7 +1141,7 @@ internal static class CSharpTestClassScanner
         return false;
     }
 
-    private sealed record Token(string Value, bool IsIdentifier, int Line);
+    private readonly record struct Token(string Value, bool IsIdentifier, int Line);
 
     private sealed record TypeDeclaration(
         int KeywordIndex,

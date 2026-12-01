@@ -1,4 +1,3 @@
-using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -13,17 +12,25 @@ internal static class ImpactReplayDeclaredGuardSelection
             .Order(StringComparer.Ordinal).ToArray();
         var membershipChanges = changed.Where(IsAssemblyInput).ToArray();
         var selected = new List<ImpactReplayDeclaredGuard>();
-        var declarations = sources.Trees.SelectMany(tree => tree.GetRoot().DescendantNodes()
-                .OfType<ClassDeclarationSyntax>().Select(node => (Tree: tree, Node: node)))
-            .ToLookup(item => ImpactReplayTestSourceIndex.ClassName(item.Node), StringComparer.Ordinal);
+        var candidates = new List<(ClassDeclarationSyntax Node, string Name)>();
+        var globalAliases = new List<UsingDirectiveSyntax>();
+        // The inventory only needs declarations and aliases from declaration containers.
+        foreach (var tree in sources.Trees)
+        foreach (var node in tree.GetRoot().DescendantNodes(static node =>
+                     node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax))
+        {
+            if (node is ClassDeclarationSyntax declaration)
+                candidates.Add((declaration, ImpactReplayTestSourceIndex.ClassName(declaration)));
+            else if (node is UsingDirectiveSyntax { GlobalKeyword.ValueText: "global", Alias: not null } alias)
+                globalAliases.Add(alias);
+        }
+        var declarations = candidates.ToLookup(item => item.Name, item => item.Node, StringComparer.Ordinal);
         if (classes.FirstOrDefault(item => !declarations.Contains(item.FullName)) is { } missing)
             return new([], $"Declared guard source inventory is incomplete: {missing.FullName} has no candidate declaration.");
-        var globalAliases = sources.Trees.SelectMany(tree => tree.GetRoot().DescendantNodes()
-            .OfType<UsingDirectiveSyntax>().Where(node => node.GlobalKeyword.ValueText == "global" && node.Alias is not null)).ToArray();
-        foreach (var tree in sources.Trees)
-        foreach (var declaration in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
+        foreach (var (declaration, name) in candidates)
         foreach (var attribute in declaration.AttributeLists.SelectMany(list => list.Attributes))
         {
+            var path = declaration.SyntaxTree.FilePath;
             // Match the existing structural declaration seam's qualified/suffixed marker syntax.
             var kind = MarkerKind(attribute.Name);
             if (kind is null && attribute.Name is IdentifierNameSyntax alias)
@@ -32,23 +39,22 @@ internal static class ImpactReplayDeclaredGuardSelection
                     .Concat(globalAliases).Where(node => node.Alias?.Name.Identifier.ValueText == alias.Identifier.ValueText).ToArray();
                 var kinds = aliases.Select(node => node.Name is { } target ? MarkerKind(target) : null).Distinct().ToArray();
                 if (kinds.Length > 1 && kinds.Any(value => value is not null))
-                    return new(selected, $"Declared guard attribute alias is ambiguous: {alias} in {Display(tree.FilePath)}.");
+                    return new(selected, $"Declared guard attribute alias is ambiguous: {alias} in {Display(path)}.");
                 kind = kinds.SingleOrDefault();
             }
             if (kind is null) continue;
-            var name = ImpactReplayTestSourceIndex.ClassName(declaration);
             if (attribute.ArgumentList is { Arguments.Count: > 0 })
-                return new(selected, $"Declared guard metadata is malformed: {name} in {Display(tree.FilePath)}.");
+                return new(selected, $"Declared guard metadata is malformed: {name} in {Display(path)}.");
             if (classes.Count(item => item.FullName == name) != 1)
-                return new(selected, $"Declared guard class identity is missing or ambiguous: {name} in {Display(tree.FilePath)}.");
+                return new(selected, $"Declared guard class identity is missing or ambiguous: {name} in {Display(path)}.");
             // Resolve every part of this identity together. Equal fully qualified class names in
             // different assemblies cannot safely be flattened into the lane scanner's name set.
             var owners = sources.Projects?.Where(project => declarations[name].Any(part =>
-                    project.Sources.Contains(part.Tree.FilePath, StringComparer.OrdinalIgnoreCase)))
+                    project.Sources.Contains(part.SyntaxTree.FilePath, StringComparer.OrdinalIgnoreCase)))
                 .Select(project => Display(project.Path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
             if (owners.Length != 1 || declarations[name].Any(part => !sources.Projects!.Any(project =>
-                    project.Sources.Contains(part.Tree.FilePath, StringComparer.OrdinalIgnoreCase))))
-                return new(selected, $"Declared guard project ownership is missing or ambiguous: {name} in {Display(tree.FilePath)}.");
+                    project.Sources.Contains(part.SyntaxTree.FilePath, StringComparer.OrdinalIgnoreCase))))
+                return new(selected, $"Declared guard project ownership is missing or ambiguous: {name} in {Display(path)}.");
             // A topology declaration has no complete narrower scope: every changed repository path
             // invalidates it. Membership includes all source edits (even in an existing file), not
             // just added filenames. Removed and renamed paths need no candidate file to exist.
@@ -56,7 +62,7 @@ internal static class ImpactReplayDeclaredGuardSelection
             // for source/build inputs, including inputs outside the test project's directory.
             var triggers = kind == "live-tree-structural" ? changed : membershipChanges;
             if (triggers.Length == 0) continue;
-            selected.Add(new(owners[0], name, kind, Display(tree.FilePath), triggers,
+            selected.Add(new(owners[0], name, kind, Display(path), triggers,
                 kind == "live-tree-structural" ? "Repository tree changed; declared topology input may change."
                     : "Source or build input changed; declared test-assembly membership may change."));
         }

@@ -11,41 +11,45 @@ internal sealed class ImpactReplayChangedSupportReferrerClosure
 
     internal readonly record struct ProjectType(INamedTypeSymbol Type, Project Project);
 
+    internal sealed record Declaration(SyntaxNode Node, INamedTypeSymbol Symbol, SemanticModel Model);
+
     private readonly UsingDirectiveSyntax[] _aliases;
-    private readonly ILookup<string, (INamedTypeSymbol Owner, SemanticModel Model, NameSyntax Reference)> _references;
+    private readonly ILookup<string, (Declaration Declaration, NameSyntax Reference)> _references;
     private readonly ILookup<ProjectType, Project> _assemblyHookReferrers;
     private readonly Dictionary<string, ILookup<ProjectType, ProjectType>> _bound = new(StringComparer.Ordinal);
     private readonly Dictionary<INamedTypeSymbol, Project[]> _declaringProjects = new(SymbolEqualityComparer.Default);
     private readonly ILookup<string, Project> _owners;
+    private readonly ILookup<SyntaxTree, Declaration> _declarations;
 
     internal ImpactReplayChangedSupportReferrerClosure(CSharpCompilation compilation, IEnumerable<SyntaxTree> trees,
         ILookup<string, Project> owners)
     {
         _owners = owners;
-        var declarations = trees.SelectMany(tree =>
+        _declarations = trees.SelectMany(tree =>
         {
             var model = compilation.GetSemanticModel(tree);
-            return tree.GetRoot().DescendantNodes().Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
-                .Select(node => (Node: node, Model: model, Symbol: model.GetDeclaredSymbol(node)));
-        }).ToArray();
-        _aliases = ImpactReplayChangedSupportNameFilter.ReadAliases(trees);
-        var filter = new ImpactReplayChangedSupportNameFilter(declarations.Select(item => item.Symbol)
-            .OfType<INamedTypeSymbol>(), _aliases);
-        _references = declarations.Where(item => item.Symbol is INamedTypeSymbol)
-            .SelectMany(item => item.Node.DescendantNodes().OfType<NameSyntax>().Where(filter.Matches)
-                .SelectMany(reference => ReferenceNames(reference, filter.Names).Select(name =>
-                    (Name: name, Owner: ((INamedTypeSymbol)item.Symbol!).OriginalDefinition, item.Model, Reference: reference))))
-            .ToLookup(item => item.Name, item => (item.Owner, item.Model, item.Reference), StringComparer.Ordinal);
+            return TypeDeclarations(tree.GetRoot())
+                .Select(node => model.GetDeclaredSymbol(node) is INamedTypeSymbol symbol ? new Declaration(node, symbol, model) : null)
+                .OfType<Declaration>();
+        }).ToLookup(item => item.Model.SyntaxTree);
+        _aliases = trees.SelectMany(tree => ((CompilationUnitSyntax)tree.GetRoot()).Usings.Concat(tree.GetRoot()
+                .DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax)
+                .OfType<BaseNamespaceDeclarationSyntax>().SelectMany(node => node.Usings)))
+            .Where(directive => directive.Alias is not null).ToArray();
+        var declarations = _declarations.SelectMany(group => group).ToArray();
+        var filter = new ImpactReplayChangedSupportNameFilter(declarations.Select(item => item.Symbol), _aliases);
+        _references = IndexReferences(declarations, filter.Names)
+            .ToLookup(item => item.Name, item => (item.Declaration, item.Reference), StringComparer.Ordinal);
 
         var moduleInitializer = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute")!;
         var initializerNames = new ImpactReplayChangedSupportNameFilter([moduleInitializer], _aliases);
-        var initializers = declarations.Where(item => item.Symbol is INamedTypeSymbol &&
+        var initializers = declarations.Where(item =>
             item.Node is TypeDeclarationSyntax type && type.Members.OfType<MethodDeclarationSyntax>()
                 .SelectMany(method => method.AttributeLists.SelectMany(list => list.Attributes))
                 .Any(attribute => initializerNames.Matches(attribute.Name) &&
                     SymbolEqualityComparer.Default.Equals(item.Model.GetTypeInfo(attribute).Type, moduleInitializer)))
             .SelectMany(item => owners[item.Model.SyntaxTree.FilePath].Select(project =>
-                (Target: new ProjectType(((INamedTypeSymbol)item.Symbol!).OriginalDefinition, project), HookProject: project)));
+                (Target: new ProjectType(item.Symbol.OriginalDefinition, project), HookProject: project)));
         // File-level registrations can reference support from another file or project without a containing type.
         var registrations = trees.SelectMany(tree => ((CompilationUnitSyntax)tree.GetRoot()).AttributeLists
             .Where(IsAssemblyOrModuleAttributeList).SelectMany(list => list.DescendantNodes().OfType<NameSyntax>())
@@ -53,6 +57,35 @@ internal sealed class ImpactReplayChangedSupportReferrerClosure
             .SelectMany(target => owners[tree.FilePath].SelectMany(project => ReferenceProjects(target, project)
                 .Select(targetProject => (Target: new ProjectType(target, targetProject), HookProject: project)))));
         _assemblyHookReferrers = initializers.Concat(registrations).ToLookup(item => item.Target, item => item.HookProject);
+    }
+
+    internal static IEnumerable<SyntaxNode> TypeDeclarations(SyntaxNode root) => root
+        .DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax)
+        .Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax);
+
+    internal IEnumerable<Declaration> Declarations(SyntaxTree tree) => _declarations[tree];
+
+    internal ILookup<Declaration, NameSyntax> DirectReferences(IEnumerable<INamedTypeSymbol> types)
+    {
+        var names = new ImpactReplayChangedSupportNameFilter(types, _aliases);
+        return names.Names.SelectMany(name => _references[name])
+            .Where(item => item.Declaration.Node is ClassDeclarationSyntax)
+            .Distinct()
+            .OrderBy(item => item.Reference.SpanStart).ThenByDescending(item => item.Reference.Span.Length)
+            .ToLookup(item => item.Declaration, item => item.Reference);
+    }
+
+    private static IEnumerable<(string Name, Declaration Declaration, NameSyntax Reference)> IndexReferences(
+        IEnumerable<Declaration> declarations, IReadOnlySet<string> names)
+    {
+        foreach (var declaration in declarations)
+        foreach (var reference in declaration.Node.DescendantNodes().OfType<NameSyntax>())
+        {
+            var identifier = ImpactReplayChangedSupportNameFilter.RightmostIdentifier(reference);
+            if (names.Contains(identifier)) yield return (identifier, declaration, reference);
+            if (ImpactReplayChangedSupportNameFilter.IsAttributeName(reference) && names.Contains(identifier + "Attribute"))
+                yield return (identifier + "Attribute", declaration, reference);
+        }
     }
 
     internal static bool IsAssemblyOrModuleAttributeList(AttributeListSyntax list) =>
@@ -81,10 +114,10 @@ internal sealed class ImpactReplayChangedSupportReferrerClosure
             {
                 if (!_bound.TryGetValue(name, out var edges))
                 {
-                    edges = _references[name].SelectMany(item => ReferencedTypes(item.Model, item.Reference)
-                        .SelectMany(target => _owners[item.Model.SyntaxTree.FilePath].SelectMany(project =>
+                    edges = _references[name].SelectMany(item => ReferencedTypes(item.Declaration.Model, item.Reference)
+                        .SelectMany(target => _owners[item.Declaration.Model.SyntaxTree.FilePath].SelectMany(project =>
                             ReferenceProjects(target, project).Select(targetProject =>
-                                (Target: new ProjectType(target, targetProject), Owner: new ProjectType(item.Owner, project))))))
+                                (Target: new ProjectType(target, targetProject), Owner: new ProjectType(item.Declaration.Symbol.OriginalDefinition, project))))))
                         .ToLookup(item => item.Target, item => item.Owner);
                     _bound.Add(name, edges);
                 }
@@ -109,14 +142,6 @@ internal sealed class ImpactReplayChangedSupportReferrerClosure
         // Prefer the referrer's own declaration, then consider only referenced assemblies.
         if (projects.Contains(referrer)) return [referrer];
         return referrer.References is { } references ? projects.Where(project => references.Contains(project.Path)) : projects;
-    }
-
-    private static IEnumerable<string> ReferenceNames(NameSyntax reference, IReadOnlySet<string> names)
-    {
-        var identifier = ImpactReplayChangedSupportNameFilter.RightmostIdentifier(reference);
-        if (names.Contains(identifier)) yield return identifier;
-        if (ImpactReplayChangedSupportNameFilter.IsAttributeName(reference) && names.Contains(identifier + "Attribute"))
-            yield return identifier + "Attribute";
     }
 
     // In the source-only compilation overload resolution can fail on external parameter types.
