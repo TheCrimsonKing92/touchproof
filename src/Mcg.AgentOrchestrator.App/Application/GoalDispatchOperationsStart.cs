@@ -547,9 +547,11 @@ internal sealed partial class GoalDispatchOperations
             throw new InvalidOperationException("Retry admission requires a prepared dispatch.");
         var fingerprint = dispatch.RetryContextFingerprint ??
             throw new InvalidOperationException("Prepared subscription dispatch is missing its retry-context fingerprint.");
-        var recordedAt = DateTimeOffset.UtcNow;
+        var recordedAt = kernel.UtcNow;
         var reservationOwnerId = Guid.NewGuid().ToString("n");
         var reservationLeaseExpiresAt = recordedAt.AddMinutes(1);
+        reservationRecoveryConfirmed |= PreparedRetryReservation.FindBlockingOwner(task) is { } blockingOwner &&
+            PreparedRetryReservation.IsExpiredUnstarted(task, blockingOwner, recordedAt);
         var retryMarkerAt = task.LatestRetryAt;
         if (task.LatestRetryAt is not null && dispatch.PaidRoute == PaidRouteClassification.Unknown)
         {
@@ -632,6 +634,9 @@ internal sealed partial class GoalDispatchOperations
             candidate.LinkedDispatchAt == dispatch.DispatchedAt &&
             candidate.WorkerStartedAt is null &&
             candidate.Decision is RetryAdmissionDecision.Allowed or RetryAdmissionDecision.ResumedReservation);
+        if (receipt is null && PreparedRetryReservation.FindBlockingOwner(task) is { } owner)
+            return owner.WorkerStartClaimedAt is null && owner.WorkerStartedAt is null;
+
         if (receipt is null || receipt.WorkerStartClaimedAt is null)
             return receipt is not null;
 
