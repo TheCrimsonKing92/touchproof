@@ -73,10 +73,83 @@ guard cache directory disabled and an empty reverse-dependency index at each ses
 | Four file groups | 127654.20 | 58092.60 | Resolved, 22 lanes |
 
 The experiment took 15.63 seconds longer over the session interval and was discarded. It measured
-one candidate and compared outcome and lane count. Optimizing the measured dominant computation
-directly requires scope for `SourceReadingGuardTestClasses.cs`. The next largest sampled path is
-the changed-test support scan in `ImpactReplayChangedSupportReferenceScan.cs`.
+one candidate and compared outcome and lane count.
 
-Live selection calls `AcceptanceImpactSelectionReader.Read` from `ReadLive`. Impact replay
-calls the same `Read` method with cache bypass. The source guard analysis precedes that shared
-composition on both paths.
+## Guard extraction
+
+`SourceReadingGuardTestClasses.cs` owns guard semantic extraction. Its original extractor bound
+each invocation, member access and explicit object creation in a tracked declaration. The
+optimized extractor gathers possible member names from the candidate syntax and binds expressions
+with one of those names, snapshot operation names or operator metadata spellings. It also binds
+constructors and complex call targets. A lookup that is skipped contributes an empty invocation
+target list in its original position, keeping the graph evaluator and stored fact shape compatible.
+
+The extractor uses one Roslyn compilation for the candidate, with at most eight file analyses
+in flight. It writes each result in input order and reports errors in that same order. A narrower
+syntax walk gathers the declarations, and the expression walk records invocation text and flags
+possible root and process seeds. All name filtering and work scheduling are invocation-local.
+The next largest sampled path is the changed-test support scan in
+`ImpactReplayChangedSupportReferenceScan.cs`.
+
+Live selection calls `AcceptanceImpactSelectionReader.ReadLive`, which calls the shared
+`AcceptanceImpactSelectionReader.Read` composition. `ImpactReplay` calls the same `Read`
+method with cache bypass. The source guard analysis precedes that shared composition on both paths.
+At CLI entry, `ImpactReplay.Read` selects `ScopedHistoryExecutionSource` for the default adapter.
+
+## Matched session replays
+
+The timing replay loads the candidate settings, creates a session in Enforce mode with the Git
+diff above, passes the infrastructure lanes and both whole-project checks to `Transform`, then
+reads `SelectionMilliseconds` from `Observe`. The interval includes Git diff reads, test
+inventory and guard analysis, the initial index and any additional reach reads, and plan assembly.
+Each invocation starts with fresh source-analysis stores with disk reuse disabled and an empty
+reverse-dependency index. The frozen reader uses explicit cache bypass. The optimized session
+uses the live reader from a cold index, as a fresh gate process does.
+
+The unprofiled comparison ran one frozen and one optimized session per candidate, each in its
+own Release process on the host above. Candidate files were already on disk from prior replays,
+so filesystem state was warm. Process startup, collection before the session, checkout setup,
+and settings load are outside the reported interval. A same-process pilot was excluded because
+the process-wide parsed-root store can retain trees across invocations.
+
+| Candidate | Frozen median (ms) | Optimized median (ms) | Both outcomes |
+| --- | ---: | ---: | --- |
+| e86739bf | 113380.29 | 61335.75 | Abandoned, UnmappedTestClass: ConductorSelfRelaunchTests |
+| 9ead607f | 85763.43 | 72172.10 | Resolved, 22 lanes |
+| 21fa63ec | 79512.82 | 57737.28 | Resolved, 22 lanes |
+| Cohort median | 85763.43 | 61335.75 | |
+
+The equally weighted cohort median fell by **28.48%**. This misses the 60% target. The
+SHA-256 of each serialized selection record matched its paired run after setting
+`SelectionMilliseconds` to zero. The record includes the selected and skipped classes,
+lane dispositions, guard classes, support summaries, coverage, and fallback reason.
+
+## Follow-up profile
+
+The optimized build was sampled with the original EventPipe settings over all three candidates.
+The main selection thread owns the running interval and waits for its file workers. Worker
+thread samples do not add to that interval. The baseline below comes from the original
+recorded profile. Its guard store could reuse facts. This follow-up disabled guard-store reuse,
+as in the unprofiled comparison.
+
+| Phase (sampled thread time) | Frozen share | Optimized share |
+| --- | ---: | ---: |
+| File reads and hashing | 1.32% | 2.15% |
+| Parsing | 3.10% | 6.07% |
+| Index assembly | 0.06% | 0.04% |
+| Closure walk | 0.10% | 0.18% |
+| Git reads | 0.22% | 0.40% |
+| Residual | 95.20% | 91.16% |
+| Guard semantic extraction (within residual) | 53.16% | 19.09% |
+| Changed-test support scan (within residual) | 15.24% | 24.77% |
+| Guard graph evaluation (within residual) | 8.97% | 21.68% |
+
+Changed-test support scanning and guard graph evaluation account for 46.45% of optimized
+session samples. Syntax descendant enumeration alone accounted for approximately 10.8 seconds
+of sampled support time and 13.5 seconds of sampled guard graph time across this cohort.
+Within those phases, `ImpactReplayChangedSupportReferrerClosure` construction accounted for
+21.90 seconds of sampled time and `WholeTreeSourceReaderDetector.Read` for 28.02 seconds.
+
+A diagnostic replay of `9ead607f` with the same filtered extractor and two file workers
+took 60875.08 ms. The eight-worker run took 56396.77 ms. Both produced the same stable
+selection record. These single-candidate runs are separate from the cohort medians.

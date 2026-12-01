@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -22,23 +23,41 @@ internal static class SourceReadingGuardTestClasses
     internal static SourceReaderAnalysisCache.Analysis Analyze(ImpactReplayTestSourceIndex sources) =>
         SourceReaderAnalysisCache.Current.GetOrAnalyze(sources, Extract, Evaluate);
 
-    internal static SourceReaderFileFacts[] Extract(ImpactReplayTestSourceIndex sources, HashSet<string>? paths)
+    internal static SourceReaderFileFacts[] Extract(ImpactReplayTestSourceIndex sources, HashSet<string>? paths) =>
+        Extract(sources, paths, null);
+
+    internal static SourceReaderFileFacts[] Extract(ImpactReplayTestSourceIndex sources, HashSet<string>? paths,
+        Action<ExpressionSyntax>? observeBinding)
     {
         // Bind checkout declarations against core runtime types, without loading or building test assemblies.
         // Candidate symbols are included conservatively when external dependencies prevent overload resolution.
         var compilation = CSharpCompilation.Create("ImpactReplaySources", sources.Trees,
-            references: [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            references: [ImpactReplayChangedSupportReferenceScan.CoreLib.Reference],
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var files = new List<SourceReaderFileFacts>();
         var pathsByTree = sources.Trees.Distinct().ToDictionary(tree => tree, tree => SourceReaderFileFacts.RelativePath(sources, tree));
-        foreach (var tree in sources.Trees)
+        var candidates = sources.Trees.Where(tree => paths is null || paths.Contains(pathsByTree[tree])).ToArray();
+        var names = GuardBindingNames(sources);
+        var files = new SourceReaderFileFacts[candidates.Length];
+        var faults = new ExceptionDispatchInfo?[candidates.Length];
+        Parallel.For(0, candidates.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 },
+            index =>
+            {
+                try { files[index] = ExtractFile(candidates[index]); }
+                catch (Exception error) { faults[index] = ExceptionDispatchInfo.Capture(error); }
+            });
+        // The session reports the first failure in source order, as with serial extraction.
+        faults.FirstOrDefault(fault => fault is not null)?.Throw();
+        return files;
+
+        SourceReaderFileFacts ExtractFile(SyntaxTree tree)
         {
             var description = SourceReaderFileFacts.Describe(sources, tree);
-            if (paths is not null && !paths.Contains(description.Path)) continue;
             var model = compilation.GetSemanticModel(tree);
+            var root = tree.GetRoot();
+            var text = tree.GetText();
             var types = new List<SourceReaderFileFacts.TypeFact>();
             var typeIds = new List<string>();
-            foreach (var declaration in tree.GetRoot().DescendantNodes()
+            foreach (var declaration in root.DescendantNodes(ContainsDeclarations)
                          .Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax))
             {
                 if (model.GetDeclaredSymbol(declaration) is not INamedTypeSymbol type) continue;
@@ -50,23 +69,47 @@ internal static class SourceReadingGuardTestClasses
             }
             var members = new List<SourceReaderFileFacts.MemberFact>();
             var ordinal = 0;
-            foreach (var declaration in SourceReaderFileFacts.Declarations(tree.GetRoot()))
+            foreach (var declaration in GuardDeclarations(root))
             {
                 var position = ordinal++;
                 var owner = declaration.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault();
+                if (owner is null) continue;
                 var symbol = model.GetDeclaredSymbol(declaration)?.OriginalDefinition;
-                if (owner is null || symbol is null) continue;
+                if (symbol is null) continue;
                 var name = ImpactReplayTestSourceIndex.ClassName(owner);
                 var calls = new HashSet<string>(StringComparer.Ordinal);
                 var snapshot = false;
+                var mayReadRoot = false;
+                var mayStartProcess = false;
                 var invocations = new List<string[]>();
+                var invocationTexts = new List<string>();
                 foreach (var expression in declaration.DescendantNodes().OfType<ExpressionSyntax>()
                              .Where(node => node is InvocationExpressionSyntax or MemberAccessExpressionSyntax or ObjectCreationExpressionSyntax))
                 {
-                    var info = model.GetSymbolInfo(expression);
-                    var targets = new List<string>();
-                    foreach (var target in info.Symbol is { } resolved ? new[] { resolved } : info.CandidateSymbols.ToArray())
+                    var invocation = expression as InvocationExpressionSyntax;
+                    if (invocation is not null)
                     {
+                        invocationTexts.Add(text.ToString(invocation.Span));
+                        if (invocation.Expression is MemberAccessExpressionSyntax access)
+                        {
+                            mayReadRoot |= access.Name.Identifier.ValueText == "Find";
+                            mayStartProcess |= access.Name.Identifier.ValueText == "Start";
+                        }
+                    }
+                    mayStartProcess |= expression is ObjectCreationExpressionSyntax creation &&
+                        text.ToString(creation.Type.Span).Split('.').Last() is "Process" or "ProcessStartInfo";
+                    if (!MayBindGuardSymbol(expression, names))
+                    {
+                        if (invocation is not null) invocations.Add([]);
+                        continue;
+                    }
+                    observeBinding?.Invoke(expression);
+                    var info = model.GetSymbolInfo(expression);
+                    List<string>? invocationTargets = null;
+                    var symbolCount = info.Symbol is null ? info.CandidateSymbols.Length : 1;
+                    for (var i = 0; i < symbolCount; i++)
+                    {
+                        var target = info.Symbol ?? info.CandidateSymbols[i];
                         var canonical = (target is IMethodSymbol { ReducedFrom: { } unreduced }
                             ? unreduced : target).OriginalDefinition;
                         snapshot |= IsSnapshotRead(canonical);
@@ -80,25 +123,72 @@ internal static class SourceReadingGuardTestClasses
                                 !node.Ancestors().OfType<ClassDeclarationSyntax>().Any()) continue;
                             var id = Qualify(Id(canonical), path);
                             calls.Add(id);
-                            targets.Add(id);
+                            if (invocation is not null) (invocationTargets ??= []).Add(id);
                         }
                     }
-                    if (expression is InvocationExpressionSyntax) invocations.Add(targets.Distinct(StringComparer.Ordinal).ToArray());
+                    if (invocation is not null)
+                        invocations.Add(invocationTargets?.Distinct(StringComparer.Ordinal).ToArray() ?? []);
                 }
                 members.Add(new(Qualify(Id(symbol), description.Path), symbol.Name, name, Id(symbol.ContainingType!), position,
                     symbol is IFieldSymbol { IsStatic: false } or IMethodSymbol { MethodKind: MethodKind.Constructor } ||
                     declaration is MethodDeclarationSyntax method && method.AttributeLists.SelectMany(list => list.Attributes)
                         .Any(attribute => attribute.Name.ToString().Split('.').Last() is "Fact" or "FactAttribute" or "Theory" or "TheoryAttribute"),
-                    snapshot, WholeTreeSourceReaderDetector.RootSeed(declaration), WholeTreeSourceReaderDetector.ProcessSeed(declaration),
+                    snapshot, mayReadRoot && WholeTreeSourceReaderDetector.RootSeed(declaration),
+                    mayStartProcess && WholeTreeSourceReaderDetector.ProcessSeed(declaration),
                     symbol is IMethodSymbol callable ? callable.Parameters.Select(parameter => parameter.Name).ToArray() : [],
-                    calls.Order(StringComparer.Ordinal).ToArray(), declaration.DescendantNodes().OfType<InvocationExpressionSyntax>()
-                        .Select(call => call.ToString()).ToArray(), invocations.ToArray()));
+                    calls.Order(StringComparer.Ordinal).ToArray(), invocationTexts.ToArray(), invocations.ToArray()));
             }
-            files.Add(description with { Types = types.ToArray(), Members = members.ToArray(),
+            return description with { Types = types.ToArray(), Members = members.ToArray(),
                 DeclaredSymbolIds = typeIds.Concat(members.Select(member => member.Id))
-                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() });
+                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() };
         }
-        return files.ToArray();
+    }
+
+    // Guard declarations cannot occur inside a body or initializer. Keep the same declaration
+    // order as SourceReaderFileFacts.Declarations, which defines the persisted member ordinals.
+    private static bool ContainsDeclarations(SyntaxNode node) =>
+        node is not (BlockSyntax or ArrowExpressionClauseSyntax or EqualsValueClauseSyntax);
+
+    private static IEnumerable<SyntaxNode> GuardDeclarations(SyntaxNode root) => root.DescendantNodes(ContainsDeclarations)
+        .Where(node => node is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax ||
+            node is VariableDeclaratorSyntax { Parent: { Parent: BaseFieldDeclarationSyntax } });
+
+    private static HashSet<string> GuardBindingNames(ImpactReplayTestSourceIndex sources)
+    {
+        // A named lookup can contribute a tracked member or a snapshot operation.
+        var names = new HashSet<string>(StringComparer.Ordinal)
+            { "Get", "EnumerateFiles", "GetText", "GetLines", "GetSyntaxTree" };
+        foreach (var tree in sources.Trees)
+        foreach (var declaration in GuardDeclarations(tree.GetRoot()))
+        {
+            var identifier = declaration switch
+            {
+                MethodDeclarationSyntax method => method.Identifier,
+                PropertyDeclarationSyntax property => property.Identifier,
+                EventDeclarationSyntax @event => @event.Identifier,
+                VariableDeclaratorSyntax variable => variable.Identifier,
+                _ => default
+            };
+            if (identifier.RawKind != 0) names.Add(identifier.ValueText);
+        }
+        return names;
+    }
+
+    private static bool MayBindGuardSymbol(ExpressionSyntax expression, HashSet<string> names)
+    {
+        var target = expression is InvocationExpressionSyntax call ? call.Expression : expression;
+        var name = target switch
+        {
+            SimpleNameSyntax simple => simple,
+            MemberAccessExpressionSyntax access => access.Name,
+            MemberBindingExpressionSyntax binding => binding.Name,
+            _ => null
+        };
+        // Constructors and complex targets need semantic lookup. Erroneous explicit calls
+        // to operators can also surface a source operator as a candidate.
+        if (name is null) return true;
+        var identifier = name.Identifier.ValueText;
+        return names.Contains(identifier) || identifier.StartsWith("op_", StringComparison.Ordinal);
     }
 
     // Documentation ids contain no spaces; preserve their prefix and use the declaration's path.

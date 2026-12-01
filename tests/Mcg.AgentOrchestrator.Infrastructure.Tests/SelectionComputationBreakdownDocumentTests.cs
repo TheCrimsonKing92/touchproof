@@ -29,6 +29,16 @@ public sealed class SelectionComputationBreakdownDocumentTests
         Assert.NotEmpty(sampled);
         var dominant = sampled.MaxBy(row => Percent(row[1]))!;
         Assert.Contains($"**{dominant[0]}** dominates the full selection session.", lines);
+
+        var comparison = rows.SkipWhile(row => row[0] != "Phase (sampled thread time)").Skip(2).ToArray();
+        var pairedPhases = phaseNames.Append("residual").Select(name =>
+            Assert.Single(comparison, row => row[0].Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
+        foreach (var column in new[] { 1, 2 })
+        {
+            var shares = pairedPhases.Select(row => Percent(row[column])).ToArray();
+            Assert.All(shares, share => Assert.InRange(share, 0, 100));
+            Assert.InRange(shares.Sum(), 99.9, 100.1);
+        }
     }
 
     private static bool IsCommit(string cell) => cell.Length == 40 && cell.All(Uri.IsHexDigit);
