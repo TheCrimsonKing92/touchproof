@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Xunit;
 
 // Parallel-safe: reads only the explicitly resolved repository and constructs immutable guidance text.
+[LiveTreeStructural]
 public sealed class GuidanceTextBudgetTests
 {
     private sealed record GuidanceBudget(string Name, int Ceiling, Func<string> Text);
