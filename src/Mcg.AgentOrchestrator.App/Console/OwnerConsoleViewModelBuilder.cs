@@ -135,11 +135,13 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
             _boardGoals = loaded;
             _ranked = rankedSource;
             var queuePosition = 0;
+            var dependencyWaits = new Dictionary<string, string[]>(StringComparer.Ordinal);
             foreach (var (goal, key, title) in ranked)
             {
                 var stage = OwnerConsoleStageDescriber.Describe(goal, key,
                     key.Rank == OwnerConsoleAttention.WaitingForGate && gate?.ForMember(goal.Id.Value) is null ? queuePosition + 1 : null,
-                    now, gate, candidateGate);
+                    now, gate, candidateGate, out var dependencyIds);
+                if (dependencyIds is not null) dependencyWaits.Add(goal.Id.Value, dependencyIds);
                 var passedHeld = stage.StartsWith("passed gate, held:", StringComparison.Ordinal) ||
                     stage.StartsWith("gate passed, landing held:", StringComparison.Ordinal);
                 if (key.Rank == OwnerConsoleAttention.WaitingForGate && !passedHeld &&
@@ -156,6 +158,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
                 foreach (var line in stage.Split('\n'))
                     board.Add(row with { Stage = line, StageWithoutQuestion = line });
             }
+            OwnerConsoleStageDescriber.ResolveDependencyStages(board, loaded, dependencyWaits, now, gate, candidateGate);
         }
         else
         {
