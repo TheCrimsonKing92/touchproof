@@ -94,12 +94,22 @@ internal static partial class AssemblyTempRedirect
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             var outcome = ReleaseOwnedRoot(AssemblyTempRootCleanupOwner.ProcessExitFallback);
-            if (outcome?.Status == TempRootDeleteStatus.Failed)
-            {
-                Environment.ExitCode = 1;
-            }
+            Environment.ExitCode = CompleteProcessExitFallback(outcome, Environment.ExitCode, Console.Error);
         };
         TryPublishTimingDiagnostic(timingDiagnostic);
+    }
+
+    internal static int CompleteProcessExitFallback(
+        TempRootDeleteOutcome? outcome, int currentExitCode, TextWriter diagnostics)
+    {
+        if (outcome?.Status == TempRootDeleteStatus.Failed)
+        {
+            AssemblyCleanupFailureDiagnostic.TryWriteReleaseFailure(
+                diagnostics, $"{nameof(AssemblyTempRedirect)}.{nameof(AssemblyTempRootCleanupOwner.ProcessExitFallback)}",
+                outcome, outcome.ExceptionMessage ?? "message unavailable");
+        }
+
+        return currentExitCode;
     }
 
     internal static IReadOnlyList<string> SelectReapableRoots(
