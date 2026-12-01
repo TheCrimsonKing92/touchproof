@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Decides per-pass reservations; receipt holds own their lifetime.
+// Proposes per-pass reservations for the transition owner to validate.
 internal static class PendingLandingAdmissionHold
 {
     internal sealed record Decision(GoalId GoalId, MergeTrainReceipt Receipt, string Reason);
