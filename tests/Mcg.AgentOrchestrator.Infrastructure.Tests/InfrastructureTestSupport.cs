@@ -132,7 +132,7 @@ internal static WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult RunGit
             () => ResolveNativeGitExecutable(null), out var fixtureAnswer))
         return fixtureAnswer;
 
-    InProcessGitFunnel.RecordLaunch(arguments);
+    InProcessGitFunnel.RecordLaunch(arguments, GitProbeLaunchCounterScope.Value is not null);
     RecordGitProbeLaunch();
     var seam = GitProbeSeamScope.Value;
     inheritedEnvironment ??= seam?.InheritedEnvironment;
