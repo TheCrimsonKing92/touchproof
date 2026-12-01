@@ -47,7 +47,7 @@ public sealed class InProcessGitFunnelCensusShapeFallbackTests
                 "worktree-add" => ["worktree", "add", "--quiet", "--detach", linked, "HEAD"],
                 "add" => ["add", "--force", "seed.txt"],
                 "status" => ["status", "--short"],
-                _ => ["diff", "HEAD"]
+                _ => ["diff", "--stat", "HEAD"]
             };
 
             var root = Path.GetDirectoryName(main)!;

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 /// <summary>
 /// Writes SHA-1 loose blobs, nested trees, commits, loose refs, symbolic HEAD, reflogs,
@@ -13,6 +14,8 @@ using System.Text;
 /// </summary>
 internal sealed class FixtureRepositoryWriter
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
     internal FixtureRepositoryWriter(string repository)
     {
         Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repository));
@@ -400,6 +403,179 @@ internal sealed class FixtureRepositoryWriter
             offset += 8 + (int)size;
         }
         return offset == bytes.Length - 20;
+    }
+
+    internal bool TryScanWorktree(Dictionary<string, string> staged, bool ignoreCase,
+        out (HashSet<string> Files, HashSet<string> Directories, HashSet<string> Ignored,
+            HashSet<string> TrackedDirectories, HashSet<string> NestedWorktrees, bool HasIgnoreFiles) scan)
+    {
+        var files = new HashSet<string>(StringComparer.Ordinal);
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        var ignored = new HashSet<string>(StringComparer.Ordinal);
+        var trackedDirectories = new HashSet<string>(StringComparer.Ordinal);
+        var nestedWorktrees = new HashSet<string>(StringComparer.Ordinal);
+        scan = (files, directories, ignored, trackedDirectories, nestedWorktrees, false);
+
+        var rules = new List<(string Directory, Regex Pattern, bool Negated, bool DirectoryOnly)>();
+        if (!PushIgnoreRules(Path.Combine(CommonDirectory, "info", "exclude"), "")) return false;
+        var hasIgnoreFiles = rules.Count > 0;
+        var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in staged.Keys)
+        {
+            if (!SafeFixturePath(path) || IsAttributesFile(path)) return false;
+            for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1))
+            {
+                var directory = path[..slash];
+                if (staged.ContainsKey(directory) || !MatchSpelling(directory)) return false;
+                trackedDirectories.Add(directory);
+            }
+            if (!MatchSpelling(path)) return false;
+        }
+
+        if (!Visit(Root, "")) return false;
+        scan.HasIgnoreFiles = hasIgnoreFiles;
+        return true;
+
+        bool Visit(string directory, string relativeDirectory)
+        {
+            var inheritedRuleCount = rules.Count;
+            var ignoreFile = Path.Combine(directory, ".gitignore");
+            hasIgnoreFiles |= Path.Exists(ignoreFile);
+            if (!PushIgnoreRules(ignoreFile, relativeDirectory)) return false;
+            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            {
+                var name = Path.GetFileName(path);
+                if (relativeDirectory.Length == 0 && name == ".git") continue;
+                var relative = relativeDirectory.Length == 0 ? name : relativeDirectory + "/" + name;
+                var attributes = File.GetAttributes(path);
+                var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                if (name.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+                    IsAttributesFile(relative) ||
+                    name.Any(c => c > 127) ||
+                    !MatchSpelling(relative) ||
+                    (isDirectory ? staged.ContainsKey(relative) : trackedDirectories.Contains(relative))) return false;
+
+                if (!staged.ContainsKey(relative) && IsIgnored(relative, isDirectory))
+                {
+                    ignored.Add(relative);
+                    continue;
+                }
+                if (!SafeFixturePath(relative) || (attributes & FileAttributes.ReparsePoint) != 0) return false;
+                if (isDirectory)
+                {
+                    directories.Add(relative);
+                    var dotGit = Path.Combine(path, ".git");
+                    if (File.Exists(dotGit))
+                    {
+                        if (trackedDirectories.Contains(relative) || !IsRegisteredWorktree(path, dotGit)) return false;
+                        nestedWorktrees.Add(relative);
+                        continue;
+                    }
+                    if (!Visit(path, relative)) return false;
+                }
+                else files.Add(relative);
+            }
+            rules.RemoveRange(inheritedRuleCount, rules.Count - inheritedRuleCount);
+            return true;
+        }
+
+        bool MatchSpelling(string path) => spellings.TryAdd(path, path) || spellings[path] == path;
+
+        bool PushIgnoreRules(string file, string directory)
+        {
+            if (!Path.Exists(file)) return true;
+            if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) return false;
+            var text = StrictUtf8.GetString(File.ReadAllBytes(file)).TrimStart('\uFEFF');
+            foreach (var line in text.Split('\n'))
+            {
+                var pattern = (line.EndsWith('\r') ? line[..^1] : line).TrimEnd(' ');
+                if (pattern.Length == 0 || pattern[0] == '#') continue;
+                var negated = pattern[0] == '!';
+                if (negated) pattern = pattern[1..];
+                var directoryOnly = pattern.EndsWith('/');
+                if (directoryOnly) pattern = pattern[..^1];
+                var anchored = pattern.StartsWith('/');
+                if (anchored) pattern = pattern[1..];
+                if (pattern.Length == 0) continue;
+                if (pattern.Length > 128 || pattern.IndexOfAny(['\\', '[']) >= 0 || pattern.Contains("**", StringComparison.Ordinal) ||
+                    pattern.Any(c => c < ' ' || c > '~')) return false;
+
+                var expression = Regex.Escape(pattern).Replace("\\*", "[^/]*", StringComparison.Ordinal)
+                    .Replace("\\?", "[^/]", StringComparison.Ordinal);
+                var options = RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+                if (ignoreCase) options |= RegexOptions.IgnoreCase;
+                if (!anchored && !pattern.Contains('/')) expression = "(?:[\\s\\S]*/)?" + expression;
+                rules.Add((directory, new Regex("\\A" + expression + "\\z", options), negated, directoryOnly));
+            }
+            return true;
+        }
+
+        bool IsIgnored(string path, bool directory)
+        {
+            for (var i = rules.Count - 1; i >= 0; i--)
+            {
+                var rule = rules[i];
+                if (rule.DirectoryOnly && !directory) continue;
+                var relative = rule.Directory.Length == 0 ? path : path[(rule.Directory.Length + 1)..];
+                if (rule.Pattern.IsMatch(relative)) return !rule.Negated;
+            }
+            return false;
+        }
+    }
+
+    private static bool IsRegisteredWorktree(string root, string dotGit)
+    {
+        if ((File.GetAttributes(dotGit) & FileAttributes.ReparsePoint) != 0) return false;
+        var nested = new FixtureRepositoryWriter(root);
+        var registration = nested.GitDirectory;
+        var backlink = Path.Combine(registration, "gitdir");
+        return nested.IsLinkedWorktree &&
+            string.Equals(Path.GetDirectoryName(registration), Path.Combine(nested.CommonDirectory, "worktrees"),
+                StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(backlink) && (File.GetAttributes(backlink) & FileAttributes.ReparsePoint) == 0 &&
+            string.Equals(ReadDirectoryPointer(backlink), dotGit, StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(Path.Combine(nested.CommonDirectory, "objects")) &&
+            Directory.Exists(Path.Combine(nested.CommonDirectory, "refs")) && nested.ReadHeadId() is not null;
+    }
+
+    internal bool TryReadTracked(IEnumerable<string> paths, out Dictionary<string, byte[]> content)
+    {
+        content = new(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            if (!SafeFixturePath(path) || IsAttributesFile(path) || HasWorkingAttributes(path)) return false;
+            // An absent ancestor is a deletion. A reparse point or a directory/file replacement
+            // needs git's type-change handling, even when the original leaf is no longer present.
+            var absolute = Root;
+            var parts = path.Split('/');
+            for (var i = 0; i < parts.Length; i++)
+            {
+                absolute = Path.Combine(absolute, parts[i]);
+                if (!Path.Exists(absolute)) break;
+                var attributes = File.GetAttributes(absolute);
+                var isLeaf = i == parts.Length - 1;
+                if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                    ((attributes & FileAttributes.Directory) != 0) == isLeaf) return false;
+                if (isLeaf) content.Add(path, File.ReadAllBytes(absolute));
+            }
+        }
+        return true;
+    }
+
+    internal static bool SafeFixturePath(string path) => path.Split('/').All(part =>
+        Regex.IsMatch(part, "^[a-zA-Z0-9_.-]+$") && part is not ("." or "..") &&
+        !part.EndsWith('.') && !part.Equals(".git", StringComparison.OrdinalIgnoreCase) &&
+        !Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", RegexOptions.IgnoreCase));
+
+    internal static bool IsAttributesFile(string path) =>
+        Path.GetFileName(path).Equals(".gitattributes", StringComparison.OrdinalIgnoreCase);
+
+    internal bool HasWorkingAttributes(string path)
+    {
+        for (var directory = Path.GetDirectoryName(Path.Combine(Root, path)); directory is not null;
+             directory = directory == Root ? null : Path.GetDirectoryName(directory))
+            if (File.Exists(Path.Combine(directory, ".gitattributes"))) return true;
+        return false;
     }
 
     internal static void AtomicWrite(string path, byte[] bytes)

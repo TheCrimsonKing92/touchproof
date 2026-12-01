@@ -171,7 +171,7 @@ public sealed class InProcessGitFunnelEquivalenceTests
         WithRepository(root =>
         {
             BuildSeed(root);
-            if (state == "gitignore") File.WriteAllText(Path.Combine(root, ".gitignore"), "ignored\n");
+            if (state == "gitignore") File.WriteAllText(Path.Combine(root, ".gitignore"), "\\#ignored\n");
             if (state == "hook") File.WriteAllText(Path.Combine(root, ".git", "hooks", "post-checkout"), "#!/bin/sh\nexit 0\n");
             if (state == "info-attributes") File.WriteAllText(Path.Combine(root, ".git", "info", "attributes"), "*.txt binary\n");
             if (state == "working-attributes")
