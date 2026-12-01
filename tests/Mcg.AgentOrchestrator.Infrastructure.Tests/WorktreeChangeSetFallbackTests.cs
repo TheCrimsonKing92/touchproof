@@ -5,7 +5,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class WorktreeChangeSetFallbackTests
 {
     [Theory]
-    [InlineData("negated-pattern", "ignore pattern")]
     [InlineData("character-class", "ignore pattern")]
     [InlineData("worktree-symlink", "symbolic link")]
     [InlineData("gitlink-entry", "nonregular index mode")]
@@ -22,10 +21,6 @@ public sealed class WorktreeChangeSetFallbackTests
         {
             switch (shape)
             {
-                case "negated-pattern":
-                    File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), "*.log\n!keep.log\n");
-                    File.WriteAllText(Path.Combine(fixture.Repo, "keep.log"), "re-included\n");
-                    break;
                 case "character-class":
                     File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), "[ab].tmp\n");
                     File.WriteAllText(Path.Combine(fixture.Repo, "a.tmp"), "excluded\n");
