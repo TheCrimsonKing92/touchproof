@@ -267,7 +267,9 @@ public sealed partial class AgentOrchestratorKernel
             : $"{countText}{request.Kind} can be dismissed or resumed with `{request.ResumeCommand}`.";
     }
 
-    private static ProcessBatchPlanItem BuildProcessBatchPlanItem(TaskSpec task, ProcessBatchActionKind action)
+    public DateTimeOffset UtcNow => _clock.UtcNow;
+
+    private ProcessBatchPlanItem BuildProcessBatchPlanItem(TaskSpec task, ProcessBatchActionKind action)
     {
         var (status, reason) = action switch
         {
@@ -286,7 +288,7 @@ public sealed partial class AgentOrchestratorKernel
             reason);
     }
 
-    private static (ProcessBatchItemStatus Status, string Reason) GetStartDispatchReadiness(TaskSpec task)
+    private (ProcessBatchItemStatus Status, string Reason) GetStartDispatchReadiness(TaskSpec task)
     {
         if (task.RetryAdmissionHoldRoute is { } holdRoute &&
             holdRoute != RetryAdmissionRoute.ReservationLease)
@@ -294,19 +296,14 @@ public sealed partial class AgentOrchestratorKernel
             return (ProcessBatchItemStatus.Skipped, $"Retry admission is held for route {holdRoute}.");
         }
 
-        if (task.RetryAdmissionHoldRoute == RetryAdmissionRoute.ReservationLease &&
-            task.RetryAdmissionHistory.LastOrDefault(receipt =>
-                receipt.Route == RetryAdmissionRoute.ReservationLease &&
-                receipt.ReservationLeaseExpiresAt is not null) is { } reservation &&
-            reservation.ReservationLeaseExpiresAt is { } leaseExpiresAt &&
-            DateTimeOffset.UtcNow < leaseExpiresAt)
-        {
-            return (ProcessBatchItemStatus.Skipped, $"Prepared retry reservation is owned until {leaseExpiresAt:u}.");
-        }
-
         if (task.RetryAdmissionHoldRoute == RetryAdmissionRoute.ReservationLease)
         {
-            return (ProcessBatchItemStatus.Skipped, $"Retry admission is held for route {RetryAdmissionRoute.ReservationLease}.");
+            var owner = PreparedRetryReservation.FindBlockingOwner(task);
+            var now = UtcNow;
+            if (owner?.ReservationLeaseExpiresAt is { } expiry && now < expiry)
+                return (ProcessBatchItemStatus.Skipped, $"Prepared retry reservation is owned until {expiry:u}.");
+            if (owner is null || !PreparedRetryReservation.IsExpiredUnstarted(task, owner, now))
+                return (ProcessBatchItemStatus.Skipped, $"Retry admission is held for route {RetryAdmissionRoute.ReservationLease}.");
         }
 
         if (task.Status != WorkTaskStatus.Running)

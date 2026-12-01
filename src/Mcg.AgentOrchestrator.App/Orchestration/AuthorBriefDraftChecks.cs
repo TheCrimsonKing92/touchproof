@@ -120,6 +120,7 @@ internal static class AuthorBriefDraftChecks
             AuthorBriefDraftProseObligationCheck.Run(markdown),
             .. AuthorBriefDraftTargetChecks.Run(markdown, mainHead, repository),
             AuthorBriefDraftMeasurementOnlyCheck.Run(markdown, measureTagged),
+            AuthorBriefDraftSwitchEnablingPathCheck.Run(markdown),
             CostGoalOutcomeMetric.Check(markdown, costGoal)
         ];
 

@@ -150,7 +150,15 @@ public static class RetryAdmissionSnapshotReservation
             preparedDispatch.FindingEvidenceReviewContinuation);
         result = RetryAdmissionReceiptContext.Enrich(goal, task, preparedDispatch, result);
         if (result.AllowsProcessStart)
+        {
+            if (result.Decision == RetryAdmissionDecision.ResumedReservation &&
+                PreparedRetryReservation.FindBlockingOwner(task) is { } owner &&
+                owner.LinkedDispatchAt != preparedDispatch.DispatchedAt &&
+                owner.LinkedDispatchAt == result.Receipt.PriorAttemptAt &&
+                PreparedRetryReservation.IsExpiredUnstarted(task, owner, recordedAt))
+                task.ReleaseUnstartedRetryAdmission(owner.LinkedDispatchAt, recordedAt);
             task.BindPreparedDispatch(preparedDispatch);
+        }
         task.RecordRetryAdmission(result.Receipt);
         if (!result.AllowsProcessStart)
             task.SetRetryAdmissionHold(result.Receipt.Route);
@@ -574,6 +582,16 @@ public static class RetryAdmissionPolicy
             : null;
         if (activeSameContextReservation is not null)
         {
+            if (!string.IsNullOrWhiteSpace(reservationOwnerId) && reservationRecoveryConfirmed &&
+                task.LastDispatch?.DispatchedAt == linkedDispatchAt &&
+                PreparedRetryReservation.FindBlockingOwner(task)?.ReceiptId == activeSameContextReservation.ReceiptId &&
+                PreparedRetryReservation.IsExpiredUnstarted(task, activeSameContextReservation, recordedAt))
+            {
+                return Create(task, fingerprint, paidRoute, cause, RetryAdmissionDecision.ResumedReservation,
+                    activeSameContextReservation.Route, linkedDispatchAt, recordedAt, activeSameContextReservation.LinkedDispatchAt,
+                    reservationOwnerId, reservationLeaseExpiresAt);
+            }
+
             var startWasClaimed = activeSameContextReservation.WorkerStartClaimedAt is not null;
             return Create(
                 task,

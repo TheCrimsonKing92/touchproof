@@ -4,6 +4,15 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class RetryReservationReadmission
 {
+    internal static ProgressEvent RecordReadmission(
+        AgentOrchestratorKernel kernel, Goal goal, TaskSpec task, RetryAdmissionReceipt receipt)
+    {
+        kernel.RecordGoalPolicyDecision(goal.Id,
+            $"Batch loop re-admitted goal after retry reservation expired: task={task.Id.Value[..8]}; " +
+            $"receipt={receipt.ReceiptId}; expired={receipt.ReservationLeaseExpiresAt:O}.");
+        return goal.Timeline[^1];
+    }
+
     internal static bool TrySelectExpired(
         Goal goal,
         DateTimeOffset now,
@@ -16,19 +25,9 @@ internal static class RetryReservationReadmission
 
         foreach (var candidateTask in goal.Tasks.OrderBy(candidate => candidate.Id.Value, StringComparer.Ordinal))
         {
-            if (candidateTask.RetryAdmissionHoldRoute != RetryAdmissionRoute.ReservationLease ||
-                candidateTask.LastDispatch is not { } dispatch)
-            {
-                continue;
-            }
-
-            var candidateReceipt = candidateTask.RetryAdmissionHistory.LastOrDefault(candidate =>
-                candidate.LinkedDispatchAt == dispatch.DispatchedAt &&
-                candidate.Decision is RetryAdmissionDecision.Allowed or RetryAdmissionDecision.ResumedReservation &&
-                candidate.Route == RetryAdmissionRoute.ReservationLease &&
-                candidate.ReservationLeaseExpiresAt is not null);
-            if (candidateReceipt?.ReservationLeaseExpiresAt is not { } expiresAt ||
-                now < expiresAt ||
+            var candidateReceipt = PreparedRetryReservation.FindBlockingOwner(candidateTask);
+            if (candidateReceipt is null ||
+                !PreparedRetryReservation.IsExpiredUnstarted(candidateTask, candidateReceipt, now) ||
                 alreadyReadmittedReceiptIds.Contains(candidateReceipt.ReceiptId))
             {
                 continue;

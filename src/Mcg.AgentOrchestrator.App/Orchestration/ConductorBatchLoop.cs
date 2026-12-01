@@ -324,6 +324,7 @@ internal sealed partial class ConductorBatchLoop
         var setAsideGoals = new Dictionary<string, BatchSetAsideEntry>(StringComparer.Ordinal);
         var selfClearedSetAsideEntries = new Dictionary<string, BatchSetAsideEntry>(StringComparer.Ordinal);
         var readmittedRetryReservations = new HashSet<string>(StringComparer.Ordinal);
+        var reservationBlockedStartBound = new ReservationBlockedStartBound();
         var completedGoals = new HashSet<string>(StringComparer.Ordinal);
         var escalatedGoals = new HashSet<string>(StringComparer.Ordinal);
         var dependencyEscalatedGoals = new HashSet<string>(StringComparer.Ordinal);
@@ -900,12 +901,23 @@ internal sealed partial class ConductorBatchLoop
             using var resolverTick = resolverObservation?.BeginTick(policy.PreTesterResolverObservationWindowId, _utcNow);
             RunJanitorialPhase("readmit-resolved-set-aside-goals", nextTick, () =>
             {
+                var now = _utcNow();
                 var decisions = ReadmitResolvedSetAsideGoals(
                     kernel, driver, sweepResult, onlyGoalId, setAsideGoals, selfClearedSetAsideEntries,
-                    excludedGoals, escalatedGoals, reapedGoals, goalProjectionCache, _utcNow(), readmittedRetryReservations);
+                    excludedGoals, escalatedGoals, reapedGoals, goalProjectionCache, now, readmittedRetryReservations);
+                if (observeTickWithoutDispatch is null && !drain.IsDraining)
+                    reservationBlockedStartBound.Observe(kernel, driver, _workspace, onlyGoalId,
+                        id => !checkpointHeldGoals.ContainsKey(id.Value) && !intentBoundary.UnavailableGoalIds.Contains(id.Value),
+                        id =>
+                        {
+                            goalProjectionCache.Invalidate(id);
+                            return checkpointGoalTick is null ||
+                                ApplyCheckpointOutcomes(checkpointGoalTick(kernel, [id]), [id], checkpointHeldGoals,
+                                    nextTick, ReservationBlockedStartRecovery.DecisionStage, preTickTimingLines).Contains(id);
+                        }, now, setAsideGoals, escalatedGoals, reapedGoals);
                 ReadmitRecoveredSetAsideGoals(kernel, onlyGoalId, setAsideGoals, completedGoals,
                     escalatedGoals, dependencyEscalatedGoals, reapedGoals, advanceFaultRetries, goalProjectionCache);
-                return GoalPolicyDecisionCheckpoint.Persist(kernel, decisions.Select(decision => decision.GoalId).ToArray(), decisions, checkpointGoalTick, (outcomes, ids) => ApplyCheckpointOutcomes(outcomes, ids, checkpointHeldGoals, nextTick, "set-aside-readmission", preTickTimingLines), line => EmitProgress(line, preTickTimingLines));
+                return GoalPolicyDecisionCheckpoint.Persist(kernel, decisions.Select(decision => decision.GoalId).Distinct().ToArray(), decisions, checkpointGoalTick, (outcomes, ids) => ApplyCheckpointOutcomes(outcomes, ids, checkpointHeldGoals, nextTick, "set-aside-readmission", preTickTimingLines), line => EmitProgress(line, preTickTimingLines));
             });
             RunJanitorialPhase("mark-completed-dependency-goals", nextTick, () =>
             {
@@ -2454,20 +2466,8 @@ internal sealed partial class ConductorBatchLoop
         HashSet<string> excludedGoals,
         HashSet<string> reapedGoals, int tick, List<string>? tickLines)
     {
-        foreach (var goal in kernel.Goals)
-        {
-            if (onlyGoalId is not null && goal.Id.Value != onlyGoalId)
-            {
-                continue;
-            }
-
-            if (excludedGoals.Contains(goal.Id.Value) || ConductorWorkingSet.IsTerminalGoal(goal))
-            {
-                continue;
-            }
-
+        foreach (var goal in NonTerminalCleanupGoals(kernel, onlyGoalId, excludedGoals))
             ReapGoalOnce(kernel, goal, reapedGoals, tick, tickLines);
-        }
     }
 
     private void DetachNonTerminalEligibleGoals(
@@ -2478,21 +2478,14 @@ internal sealed partial class ConductorBatchLoop
         HashSet<string> reapedGoals)
     {
         driver.PrepareAcceptanceHolderDetach();
-        foreach (var goal in kernel.Goals)
-        {
-            if (onlyGoalId is not null && goal.Id.Value != onlyGoalId)
-            {
-                continue;
-            }
-
-            if (excludedGoals.Contains(goal.Id.Value) || ConductorWorkingSet.IsTerminalGoal(goal))
-            {
-                continue;
-            }
-
+        foreach (var goal in NonTerminalCleanupGoals(kernel, onlyGoalId, excludedGoals))
             DetachGoalOnce(kernel, goal, reapedGoals);
-        }
     }
+
+    private static IEnumerable<Goal> NonTerminalCleanupGoals(
+        AgentOrchestratorKernel kernel, string? onlyGoalId, IReadOnlySet<string> excludedGoals) =>
+        kernel.Goals.Where(goal => (onlyGoalId is null || goal.Id.Value == onlyGoalId) &&
+            !excludedGoals.Contains(goal.Id.Value) && !ConductorWorkingSet.IsTerminalGoal(goal));
 
     private void DetachGoalOnce(AgentOrchestratorKernel kernel, Goal goal, HashSet<string> reapedGoals)
     {
