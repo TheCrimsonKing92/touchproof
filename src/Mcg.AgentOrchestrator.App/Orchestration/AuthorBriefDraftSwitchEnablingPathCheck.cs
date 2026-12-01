@@ -19,10 +19,11 @@ internal static class AuthorBriefDraftSwitchEnablingPathCheck
     private static readonly Regex CallerBefore = new(
         @"\b(?:(?:caller|call\s+site)(?:\s+(?:at|in|is))?|(?:is\s+)?enabled\s+by|" +
         @"enables?\s+(?:[\w\x60-]+\s+){0,4}(?:at|in|from))\s*[:=]?\s*\x60?$", Prose);
+    private const string ExplicitArgument = @"(?:\x60[^\x60]+\x60|[A-Za-z_]\w*\s*:\s*\w+(?:\.\w+)*|true|false)";
     private static readonly Regex CallerAfter = new(
         @"^\x60?\s*(?:[:,\-\u2013\u2014]\s*)?(?:(?:is\s+(?:the\s+)?)?" +
         @"(?:non-test\s+|live\s+|enabling\s+)*(?:caller|call\s+site)|enables|" +
-        @"passes\s+\x60[^\x60]+\x60\s+to\s+(?:\x60\w+(?:\.\w+)*\x60|\w+(?:\.\w+)*)" +
+        $@"passes\s+{ExplicitArgument}\s+to\s+(?:\x60\w+(?:\.\w+)*\x60|\w+(?:\.\w+)*)" +
         @"\s+to\s+(?:enable|turn\s+on))\b", Prose);
     private static readonly Regex ClauseBoundary = new(@"[.!?;](?=\s|$)", Prose);
 
