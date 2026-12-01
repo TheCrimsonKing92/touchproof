@@ -233,6 +233,25 @@ PassedPairPeerHeld is a pass-local hold on new competing admissions derived from
 
 Pending exits on release, main movement or expiration. Reserved decisions are produced and consumed within the same admission pass. Either an active M4 pending receipt or an M1 member-held receipt may be an input to peer reservations. Expiration of M4 removes only its own authority to reserve. A fresh valid M1 hold follows M1's distinct bound. Expired entries must not keep a goal in pending observations after the proposed retirement transition.
 
+## M5. Dispatch-start reservation holds
+
+Each episode binds a goal, task, latest prepared dispatch and the reservation receipt that blocked its start. The refusal points back to the owner receipt, which can belong to an earlier dispatch with the same retry context.
+
+| From | Event and guard | To |
+| --- | --- | --- |
+| Prepared | Admission and launch record a process | Started |
+| Prepared | Admission refuses a start while another owner holds the reservation | Owner held |
+| Owner held | The first conductor tick observes the owner's expiry at or before the current time and finds neither a claim nor a start | Eligible |
+| Eligible | Recovery confirmation and admission allow the start and the process is recorded | Started |
+| Eligible | The dispatch remains Running without a process or start claim | Stalled |
+| Stalled | A worker start is recorded | Started |
+| Stalled | The third qualifying tick still sees the same expired, unclaimed episode at the recovery boundary | Re-derived |
+| Prepared, Owner held, Eligible or Stalled | The dispatch or receipt is released or replaced, or the task leaves Running | Released |
+
+`ConductorBatchLoop.ReadmitResolvedSetAsideGoals` owns re-admission to the same tick's dispatch-start walk in [ConductorBatchLoop.DependencyReadmission.cs:85](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.DependencyReadmission.cs#L85). The normal start path still validates reservation takeover.
+
+`ReservationBlockedStartBound` counts qualifying ticks independently of set-aside selection. The first expired tick counts as one, and the first two ticks allow the start path to proceed. On tick three the conductor rechecks the episode in the same goal state store used by dispatch-start claims. One transaction returns the task to assignment and records the typed policy decision with the goal, task, receipt and tick count. A recorded start or an outstanding start claim closes the episode to automatic re-derivation. Tick counts are local to the active conductor run.
+
 ## Gaps
 
 1. **96061fbd, M1 Released with a persisted Passed receipt.** The tick limit releases the in-memory hold, but the stored pass has no invalidation writer. Restart also loses the release latch. Apply the [M1 durable invalidation on release](#m1-merge-train-receipts-and-holds) within one tick.
