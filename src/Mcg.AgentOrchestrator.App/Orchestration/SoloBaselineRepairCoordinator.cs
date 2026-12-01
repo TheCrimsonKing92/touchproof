@@ -241,7 +241,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         bool allowFreshGate, Guid? pass, out bool revisionWaitEscalated)
     {
         var pending = new Dictionary<string, SoloRepairCheckRequest>(StringComparer.Ordinal);
-        var result = ReconcileSoloRepairFindings(goal, prefix, policy, findings, current, eligibility, scope, allowFreshGate, pending);
+        var result = ReconcileSoloRepairFindings(goal, prefix, policy, findings, current, eligibility, scope, allowFreshGate,
+            pending, pass, out revisionWaitEscalated);
         if (checkAttempts is null || pending.Count == 0) return result;
 
         var batches = SoloRepairCheckBatch.Plan(goal.Id.Value, pending.Values,
@@ -259,7 +260,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     private ConductorAdvanceResult? ReconcileSoloRepairFindings(Goal goal, string prefix, ConductorAutonomyPolicy policy,
         IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current,
         Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope, bool allowFreshGate,
-        Dictionary<string, SoloRepairCheckRequest> pending)
+        Dictionary<string, SoloRepairCheckRequest> pending, Guid? pass, out bool revisionWaitEscalated)
     {
         ConductorAdvanceResult Hold(string reason, string detail) => SoloRepairHold(goal, prefix, policy, reason, detail,
             scope.IsValueCreated ? scope.Value?.Reason : null);

@@ -275,15 +275,22 @@ internal static class SoloRepairCheckRunner
 
         var names = covered.SelectMany(item => item.CheckNames).ToHashSet(StringComparer.Ordinal);
         var request = member.Request;
-        var candidate = ReadBatchArm(result, FindingEvidenceArm.Candidate, request.CheckoutSha, member, names, artifacts);
+        var candidate = ReadBatchArm(result, FindingEvidenceArm.Candidate, request.CheckoutSha, member, names, artifacts, out _);
         if (!request.RunBaseline) return candidate;
-        var baseline = ReadBatchArm(result, FindingEvidenceArm.Baseline, request.BaselineSha, member, names, artifacts);
+        var baseline = ReadBatchArm(result, FindingEvidenceArm.Baseline, request.BaselineSha, member, names, artifacts,
+            out var absentAtBaseline);
 
         // Route only exact failures as inherited or introduced. A mapped check can fail on a sibling row.
         if (IsMappedCheckFailure(candidate)) return candidate;
         if (IsMappedCheckFailure(baseline)) return baseline with { CandidateArtifacts = candidate.Artifacts };
         if (candidate.Outcome == "passed" && baseline.Outcome == "passed")
             return candidate with { Artifacts = baseline.Artifacts, CandidateArtifacts = candidate.Artifacts };
+        if (candidate.Outcome == "passed" && absentAtBaseline)
+            return candidate with
+            {
+                Detail = $"{candidate.Detail} The original selector was absent at baseline revision {request.BaselineSha}.",
+                CandidateArtifacts = candidate.Artifacts
+            };
         if (candidate.Outcome is "passed" or "failed" && baseline.Outcome == "failed")
             return baseline with { Outcome = "inherited", CandidateArtifacts = candidate.Artifacts,
                 Feedback = candidate.Outcome == "failed" ? candidate.Feedback : baseline.Feedback };
@@ -296,17 +303,24 @@ internal static class SoloRepairCheckRunner
     }
 
     private static SoloRepairCheckReceipt ReadBatchArm(FocusedEvidenceRunResult result, FindingEvidenceArm armKind, string revision,
-        SoloRepairCheckBatch.Member member, HashSet<string> names, string artifacts)
+        SoloRepairCheckBatch.Member member, HashSet<string> names, string artifacts, out bool absentAtBaseline)
     {
+        absentAtBaseline = false;
         if (result.Arms?.Where(arm => arm.Arm == armKind).ToArray() is not [{ Accepted: true } arm] || arm.Sha != revision)
             return new("unresolved", "The focused batch arm did not execute on " + revision, []);
 
-        var mapped = arm.Checks.Where(check => names.Contains(check.Name) &&
+        var projectChecks = arm.Checks.Where(check =>
             string.Equals(member.Project, check.TestProjectPath?.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)).ToArray();
-        var allMappedChecksReturned = names.SetEquals(mapped.Select(check => check.Name));
+        var finding = SoloAcceptanceFailureReceiptReader.BindRetainedRepairRequest(member.Request.Finding);
+        var selector = $"FullyQualifiedName~{AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity)}";
+        var mapped = names.Select(name => projectChecks.SingleOrDefault(check => check.Name == name) ??
+                (armKind == FindingEvidenceArm.Baseline ? FindPartitionedBaselineCheck(projectChecks, member.Project, name, selector) : null))
+            .OfType<AcceptanceCheckResult>().ToArray();
+        var allMappedChecksReturned = names.Count == mapped.Length;
+        absentAtBaseline = armKind == FindingEvidenceArm.Baseline && names.Count == 1 && mapped is [var only] &&
+            only.Name == $"{names.Single()} [{selector}]" && IsBaselineSourceAbsence(only);
         var failed = mapped.Where(check => !check.Passed).ToArray();
         SoloRepairCheckReceipt? failure = null;
-        var finding = SoloAcceptanceFailureReceiptReader.BindRetainedRepairRequest(member.Request.Finding);
         foreach (var check in failed.Length > 0 ? failed : mapped)
         {
             var projected = arm with
@@ -325,6 +339,37 @@ internal static class SoloRepairCheckRunner
 
         return failure ?? new("unresolved", "The focused batch did not execute a conclusive check for the original selection on " + revision, []);
     }
+
+    private static AcceptanceCheckResult? FindPartitionedBaselineCheck(IReadOnlyList<AcceptanceCheckResult> checks,
+        string project, string originalName, string selector)
+    {
+        // The baseline planner names absence records from the original check and executes the surviving filter under a new name.
+        var absence = checks.SingleOrDefault(check => IsBaselineSourceAbsence(check) && check.Name == $"{originalName} [{selector}]");
+        if (absence is not null) return absence;
+
+        var labels = new[] { GoalAcceptanceVerifier.ProjectLabel(project), project };
+        var prefix = labels.Select(label => FocusedEvidenceManifestChecks.FocusedTestCheckName(label, string.Empty))
+            .FirstOrDefault(prefix => originalName.StartsWith(prefix, StringComparison.Ordinal));
+        if (prefix is null) return null;
+
+        var tokens = originalName[prefix.Length..].Split('|');
+        if (!tokens.Contains(selector, StringComparer.Ordinal) ||
+            tokens.Any(token => !token.StartsWith("FullyQualifiedName~", StringComparison.Ordinal) ||
+                token.IndexOfAny(['&', '(', ')']) >= 0)) return null;
+
+        var survivors = tokens.Where(token => !checks.Any(check => IsBaselineSourceAbsence(check) &&
+            check.Name == $"{originalName} [{token}]")).ToArray();
+        if (survivors.Length == tokens.Length || survivors.Length == 0) return null;
+
+        var filter = string.Join("|", survivors);
+        return checks.SingleOrDefault(check => labels.Any(label =>
+            check.Name == FocusedEvidenceManifestChecks.FocusedTestCheckName(label, filter)));
+    }
+
+    private static bool IsBaselineSourceAbsence(AcceptanceCheckResult check) =>
+        check.FailureClassification == AcceptanceFailureClassifications.FocusedSelectionAbsentAtBaseline &&
+        !check.Passed && check.ExecutedTestCount == 0 && check.TestResultPaths is not { Count: > 0 } &&
+        !check.Advisory && !check.TestResultIsExplicitCrossAttemptReuse;
 
     internal static bool IsMappedCheckFailure(SoloRepairCheckReceipt receipt) =>
         receipt.Detail.StartsWith(MappedCheckFailure, StringComparison.Ordinal);
