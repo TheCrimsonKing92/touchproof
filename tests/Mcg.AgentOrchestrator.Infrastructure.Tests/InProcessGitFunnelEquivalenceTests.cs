@@ -465,6 +465,15 @@ public sealed class InProcessGitFunnelEquivalenceTests
         File.WriteAllText(bigFile, bigContent, new UTF8Encoding(false));
         Call("add", "big.txt");
         Call("commit", "-m", "Add big file");
+        var linked = Path.Combine(root, "linked");
+        Call("worktree", "add", "--detach", linked, "HEAD");
+        Call("worktree", "list", "--porcelain");
+        Call("diff", "HEAD");
+        var detachedAdd = RunGitProbe(linked, ["add", "big.txt"], FixedEnvironment);
+        Assert.True(detachedAdd.Succeeded, detachedAdd.ToString());
+        calls.Add((detachedAdd.ExitCode, detachedAdd.StandardOutput));
+        RealGit(root, "worktree", "remove", linked);
+        Call("status", "--porcelain=v2", "--branch");
         File.WriteAllText(bigFile, bigContent[..30], new UTF8Encoding(false));
         Call("add", "big.txt");
         var launchesBeforeRewrite = launched;
