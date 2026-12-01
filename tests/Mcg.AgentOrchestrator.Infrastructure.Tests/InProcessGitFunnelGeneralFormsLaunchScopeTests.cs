@@ -85,4 +85,33 @@ public sealed class InProcessGitFunnelGeneralFormsLaunchScopeTests
         }
         finally { SharedTestSupport.RemoveTempDirectory(root); }
     }
+
+    [Fact]
+    public void TrailingSlashOnTrackedFile_DeclinesWithoutWritesThenLaunchesGit()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            Seed(root);
+            File.WriteAllText(Path.Combine(root, "seed.txt"), "changed\n");
+            var index = Path.Combine(root, ".git", "index");
+            var before = File.ReadAllBytes(index);
+            var staged = RunReal(root, "ls-files", "--stage");
+            string[] arguments = ["add", "seed.txt/"];
+
+            using var observation = InProcessGitFunnel.Observe();
+            Assert.False(InProcessGitFunnel.TryServe(root, arguments, IdentityDates,
+                () => throw new InvalidOperationException("Unexpected Git executable resolution."), out _));
+            Assert.Equal(before, File.ReadAllBytes(index));
+
+            var result = InfrastructureTestSupport.RunGitProbe(root, arguments, IdentityDates);
+            Assert.True(result.Succeeded, result.ToString());
+            Assert.NotNull(result.ChildProcessId);
+            Assert.Equal(new[] { "add" }, observation.Launched);
+            Assert.Empty(observation.Served);
+            Assert.Equal(staged, RunReal(root, "ls-files", "--stage"));
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
 }

@@ -585,16 +585,20 @@ internal static class InProcessGitFunnel
         if (args.Count < 2 || HasCommitInProgress(writer.GitDirectory) || HasCommitInProgress(writer.CommonDirectory))
             return false;
         var all = args is ["add", "-A" or "--all" or "."];
-        string[] operands = all ? [] : args.Skip(1).Select(path => path.EndsWith('/') ? path[..^1] : path).ToArray();
-        if (operands.Any(path => path.StartsWith('-') || !SafeFixturePath(path)) ||
+        (string Path, bool RequiresDirectory)[] operands = all ? [] : args.Skip(1)
+            .Select(path => path.EndsWith('/') ? (path[..^1], true) : (path, false)).ToArray();
+        if (operands.Any(operand => operand.Path.StartsWith('-') || !SafeFixturePath(operand.Path)) ||
             !FixtureWorktreeScan.TryScan(writer, staged, config.GetValueOrDefault("core.ignorecase") == "true", out var scan))
             return false;
         bool Contains(string directory, string path) => path.StartsWith(directory + "/", StringComparison.Ordinal);
-        if (operands.Any(path => scan.Ignored.Any(ignored => path == ignored || Contains(ignored, path)) ||
-            !scan.Files.Contains(path) && !staged.ContainsKey(path) &&
-            !scan.Directories.Contains(path) && !scan.TrackedDirectories.Contains(path))) return false;
+        foreach (var (path, requiresDirectory) in operands)
+        {
+            if (scan.Ignored.Any(ignored => path == ignored || Contains(ignored, path))) return false;
+            if (scan.Directories.Contains(path) || scan.TrackedDirectories.Contains(path)) continue;
+            if (requiresDirectory || !scan.Files.Contains(path) && !staged.ContainsKey(path)) return false;
+        }
 
-        bool Selected(string path) => all || operands.Any(operand => path == operand || Contains(operand, path));
+        bool Selected(string path) => all || operands.Any(operand => path == operand.Path || Contains(operand.Path, path));
         var tracked = staged.Keys.Where(Selected).ToArray();
         if (!FixtureWorktreeScan.TryReadTracked(writer, tracked, out var content)) return false;
         foreach (var path in scan.Files.Where(path => Selected(path) && !staged.ContainsKey(path)))
