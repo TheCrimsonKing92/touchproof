@@ -142,15 +142,14 @@ public sealed class OwnerConsoleLandingBlockerViewTests
     }
 
     [Theory]
-    [InlineData("stage/one-two/three-four", "three four", 59, "0m")]
-    [InlineData("plain-kind", "plain kind", 3600, "1h0m")]
-    [InlineData("untyped/Owner-Name", "owner name", -60, "0m")]
-    public void Board_KindAndAgeEdges_UseRecordedLabelAndClampedMinutes(
-        string kind, string label, int seconds, string age)
+    [InlineData("stage/one-two/three-four", 59, "0m")]
+    [InlineData("plain-kind", 3600, "1h0m")]
+    [InlineData("untyped/Owner-Name", -60, "0m")]
+    public void Board_UnknownKind_UsesRecordedReasonAndClampedMinutes(string kind, int seconds, string age)
     {
         var goal = Fixture(GoalStatus.Verified, Typed with { Kind = kind }).Kernel.Goals.Single();
 
-        Assert.Equal($"{label}, {age}", OwnerConsoleLandingBlockerText.Board(goal, Since.AddSeconds(seconds)));
+        Assert.Equal($"acceptance width 2 of 2 in use, {age}", OwnerConsoleLandingBlockerText.Board(goal, Since.AddSeconds(seconds)));
     }
 
     [Fact]

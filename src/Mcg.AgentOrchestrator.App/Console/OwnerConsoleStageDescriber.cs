@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -10,8 +11,15 @@ internal static class OwnerConsoleStageDescriber
 
     internal static string Describe(Goal goal, OwnerConsoleBoardSortKey key, int? queuePosition, DateTimeOffset now,
         OwnerConsoleGateProgress? gate = null,
-        Func<Goal, (string? Candidate, IReadOnlyList<GoalOperationJournalEntry> Attempts)?>? candidateGate = null)
+        Func<Goal, (string? Candidate, IReadOnlyList<GoalOperationJournalEntry> Attempts)?>? candidateGate = null) =>
+        Describe(goal, key, queuePosition, now, gate, candidateGate, out _);
+
+    internal static string Describe(Goal goal, OwnerConsoleBoardSortKey key, int? queuePosition, DateTimeOffset now,
+        OwnerConsoleGateProgress? gate,
+        Func<Goal, (string? Candidate, IReadOnlyList<GoalOperationJournalEntry> Attempts)?>? candidateGate,
+        out string[]? dependencyIds)
     {
+        dependencyIds = null;
         if (OwnerConsoleRoutingHold.Describe(goal, now) is { } routingHold) return routingHold;
         if (key.Rank is OwnerConsoleAttention.GateRunning or OwnerConsoleAttention.WaitingForGate &&
             gate?.ForMember(goal.Id.Value) is { } live)
@@ -28,6 +36,8 @@ internal static class OwnerConsoleStageDescriber
         if (OwnerConsoleDeliveredForReviewText.For(goal) is { } delivered) return delivered;
         if (gate?.ForMember(goal.Id.Value) is null && !(goal.Status == GoalStatus.Verifying && gate is null))
         {
+            var held = OwnerConsoleLandingBlockerText.Board(goal, now, queuePosition, out dependencyIds);
+            if (dependencyIds is not null) return held!;
             if (goal.Status == GoalStatus.Verified && goal.LandingBlocker is not null)
             {
                 try
@@ -38,7 +48,7 @@ internal static class OwnerConsoleStageDescriber
                 }
                 catch { /* Unavailable acceptance evidence keeps the existing blocker phrase. */ }
             }
-            if (OwnerConsoleLandingBlockerText.Board(goal, now, queuePosition) is { } held) return held;
+            if (held is not null) return held;
         }
         switch (key.Rank)
         {
@@ -68,6 +78,46 @@ internal static class OwnerConsoleStageDescriber
                     (OwnerHoldReason.FirstLine(reason) ?? "The reason was not recorded.");
             case OwnerConsoleAttention.Other: return Labelled(goal, OwnerConsoleGoalDetail.Stage(goal));
             default: throw new ArgumentOutOfRangeException(nameof(key), key.Rank, "Unknown board attention rank.");
+        }
+    }
+
+    internal static void ResolveDependencyStages(ImmutableArray<OwnerConsoleBoardRow>.Builder board,
+        IReadOnlyCollection<Goal> loaded, Dictionary<string, string[]> dependencyWaits, DateTimeOffset now,
+        OwnerConsoleGateProgress? gate,
+        Func<Goal, (string? Candidate, IReadOnlyList<GoalOperationJournalEntry> Attempts)?>? candidateGate)
+    {
+        if (dependencyWaits.Count == 0) return;
+
+        var goals = loaded.ToDictionary(goal => goal.Id.Value, StringComparer.Ordinal);
+        var stages = board.GroupBy(row => row.GoalId, StringComparer.Ordinal)
+            .ToDictionary(rows => rows.Key, rows => string.Join("; ", rows.Select(row => row.Stage)), StringComparer.Ordinal);
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < board.Count; index++)
+        {
+            var row = board[index];
+            if (!dependencyWaits.ContainsKey(row.GoalId)) continue;
+            var stage = Resolve(row.GoalId)!;
+            board[index] = row with { Stage = stage, StageWithoutQuestion = stage };
+        }
+
+        string? Resolve(string id)
+        {
+            if (!goals.TryGetValue(id, out var goal)) return null;
+            if (!stages.TryGetValue(id, out var stage))
+            {
+                stage = Describe(goal, OwnerConsoleBoardSortKey.For(goal), null, now, gate, candidateGate, out var ids)
+                    .Replace("\n", "; ", StringComparison.Ordinal);
+                stages.Add(id, stage);
+                if (ids is not null) dependencyWaits.Add(id, ids);
+            }
+            if (!dependencyWaits.TryGetValue(id, out var dependencies)) return stage;
+            if (!visiting.Add(id))
+                return OwnerConsoleLandingBlockerText.UsableHoldReason(goal.LandingBlocker?.Detail) ??
+                    OwnerConsoleLandingBlockerText.UsableHoldReason(goal.CurrentHold?.Blocker) ?? "held";
+
+            var resolved = OwnerConsoleLandingBlockerText.DependencyWait(dependencies, Resolve);
+            visiting.Remove(id);
+            return resolved;
         }
     }
 
