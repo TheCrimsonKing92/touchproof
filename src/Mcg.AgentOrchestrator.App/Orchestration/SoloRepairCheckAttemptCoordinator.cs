@@ -12,6 +12,8 @@ internal sealed record SoloRepairCheckAttempt(Guid LaunchId, SoloRepairCheckRequ
     DateTimeOffset? ExitedAt = null)
 {
     public IReadOnlyList<SoloRepairCheckLaunchRecord> PriorLaunches { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SoloRepairCheckBatch? Batch { get; init; }
 }
 
 internal readonly record struct SoloRepairCheckLaunch(
@@ -41,35 +43,65 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
     {
     }
 
-    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request, int maxConcurrentChecks)
+    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request, int maxConcurrentChecks) =>
+        StartOrObserve(store, [request], batch: null, maxConcurrentChecks);
+
+    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckBatch batch, int maxConcurrentChecks) =>
+        StartOrObserve(store, batch.Members.Select(member => member.Request).ToArray(), batch, maxConcurrentChecks);
+
+    private void StartOrObserve(SoloBaselineRepairStore store, IReadOnlyList<SoloRepairCheckRequest> requests,
+        SoloRepairCheckBatch? batch, int maxConcurrentChecks)
     {
-        var directory = Path.Combine(_root, SoloBaselineRepairStore.Key(workspace.SqliteStatePath, request.Key));
+        // Serialize member admission and process publication, including across conductors.
+        using var admission = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(
+            Path.Combine(_root, ".admission"), TimeSpan.Zero);
+        if (admission is null) return;
+
+        var attempts = InspectAttempts().ToArray();
+        var owned = attempts.Where(item => item.Live && item.Attempt is not null)
+            .SelectMany(item => Members(item.Attempt!)).Select(member => member.Key).ToHashSet(StringComparer.Ordinal);
+        var eligible = requests.Where(request => !owned.Contains(request.Key) &&
+            store.ReadVerifiedCheck(request.Key, request.ProofIdentity) is null).ToArray();
+        if (eligible.Length == 0) return;
+
+        // A failed child may have staged member results before cleanup or completion failed.
+        var identities = eligible.ToLookup(request => request.Key, request => request.ProofIdentity, StringComparer.Ordinal);
+        foreach (var item in attempts.Where(item => !item.Live && item.Attempt?.Outcome == "failed"))
+        {
+            var priorMembers = Members(item.Attempt!).ToArray();
+            if (priorMembers.FirstOrDefault(member => identities[member.Key].Contains(member.ProofIdentity)) is { } failed &&
+                priorMembers.All(member => store.ReadCheckExecution(member.Key) is null &&
+                    store.ReadVerifiedCheck(member.Key, member.ProofIdentity) is null))
+                throw new InvalidOperationException($"Solo repair check {failed.Key} failed to execute. {item.Attempt!.Detail}");
+        }
+
+        if (attempts.Count(item => item.Live) >= maxConcurrentChecks) return;
+        eligible = eligible.Where(request => CanAdmit(store, request)).ToArray();
+        if (eligible is []) return;
+
+        var request = eligible[0];
+        if (batch is not null)
+        {
+            var keys = eligible.Select(member => member.Key).ToHashSet(StringComparer.Ordinal);
+            batch = eligible.Length == 1 ? null : batch with
+            {
+                Members = batch.Members.Where(member => keys.Contains(member.Request.Key)).ToArray()
+            };
+        }
+
+        var directory = Path.Combine(_root, SoloBaselineRepairStore.Key(workspace.SqliteStatePath, batch?.Key ?? request.Key));
         using var writer = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
         if (writer is null) return;
 
         var path = Path.Combine(directory, MetadataFile);
         var prior = Read(path);
-        if (HasLiveOwner(prior) || store.ReadVerifiedCheck(request.Key, request.ProofIdentity) is not null)
-            return;
-        // A failed child may have staged its result before cleanup or completion failed.
-        if (prior is { Outcome: "failed" } && prior.Request.ProofIdentity == request.ProofIdentity &&
-            store.ReadCheckExecution(request.Key) is null)
-            throw new InvalidOperationException($"Solo repair check {request.Key} failed to execute. {prior.Detail}");
-
-        using var execution = SoloRepairCheckRunner.OpenOwnership(workspace.SqliteStatePath, request.Key);
-        if (!SoloRepairCheckRunner.TryTakeOwnership(execution)) return;
-        execution.ReleaseMutex();
-
-        // Serialize admission for this attempt root until the new owner is published.
-        using var admission = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(
-            Path.Combine(_root, ".admission"), TimeSpan.Zero);
-        if (admission is null || CountLiveAttempts() >= maxConcurrentChecks) return;
-        if (!SoloBaselineRepairTransitions.AdmitsLaunch(store, request.Key, _clock)) return;
+        if (HasLiveOwner(prior)) return;
 
         Directory.CreateDirectory(directory);
         var attempt = new SoloRepairCheckAttempt(Guid.NewGuid(), request, workspace.OrchestratorDirectory,
             workspace.ExecutionDirectory, workspace.IntegrationBranch, OwnedChildWorkspaceResolver.RecordedProjectName(workspace))
         {
+            Batch = batch,
             PriorLaunches = prior is null ? [] :
                 [.. prior.PriorLaunches, new(prior.LaunchId, prior.LaunchedAt, prior.ExitCode, prior.ExitedAt)]
         };
@@ -100,14 +132,28 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         }
     }
 
-    internal int CountLiveAttempts()
+    private bool CanAdmit(SoloBaselineRepairStore store, SoloRepairCheckRequest request)
     {
-        if (!Directory.Exists(_root)) return 0;
-        return Directory.EnumerateDirectories(_root).Count(directory =>
+        using var execution = SoloRepairCheckRunner.OpenOwnership(workspace.SqliteStatePath, request.Key);
+        if (!SoloRepairCheckRunner.TryTakeOwnership(execution)) return false;
+        try { return SoloBaselineRepairTransitions.AdmitsLaunch(store, request.Key, _clock); }
+        finally { execution.ReleaseMutex(); }
+    }
+
+    private static IEnumerable<SoloRepairCheckRequest> Members(SoloRepairCheckAttempt attempt) =>
+        attempt.Batch is { } batch ? batch.Members.Select(member => member.Request) : [attempt.Request];
+
+    internal int CountLiveAttempts() => InspectAttempts().Count(item => item.Live);
+
+    private IEnumerable<(SoloRepairCheckAttempt? Attempt, bool Live)> InspectAttempts()
+    {
+        if (!Directory.Exists(_root)) yield break;
+        foreach (var directory in Directory.EnumerateDirectories(_root))
         {
             using var writer = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
-            return writer is null || HasLiveOwner(Read(Path.Combine(directory, MetadataFile)));
-        });
+            var attempt = Read(Path.Combine(directory, MetadataFile));
+            yield return (attempt, writer is null || HasLiveOwner(attempt));
+        }
     }
 
     private bool HasLiveOwner(SoloRepairCheckAttempt? attempt)
@@ -195,14 +241,15 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
                 childWorkspace.OrchestratorDirectory);
             var store = new SoloBaselineRepairStore(Path.Combine(childWorkspace.OrchestratorDirectory,
                 SoloBaselineRepairStore.FileName));
-            return SoloRepairCheckRunner.Run(childWorkspace, store, verifier, (key, token) =>
+            DotnetBuildEnvironmentLease AcquireSlot(string key, CancellationToken token)
             {
                 var (claimant, holderLabel) = RepairCheckSlotClaim(key);
                 return DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
                     DotnetBuildEnvironmentManager.DefaultSlotBusyPollTimeout, cancellationToken: token,
                     slotCount: DotnetBuildEnvironmentManager.StableSlotCount, storageRoot: storageRoot,
                     holderLabel: holderLabel, claimant: claimant);
-            }, attempt.Request);
+            }
+            return ExecuteAttempt(childWorkspace, store, verifier, AcquireSlot, attempt);
         }
         finally
         {
@@ -210,6 +257,12 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             Console.SetError(originalError);
         }
     }
+
+    internal static SoloRepairCheckReceipt ExecuteAttempt(OrchestratorWorkspace workspace, SoloBaselineRepairStore store,
+        IGoalAcceptanceVerifier verifier, Func<string, CancellationToken, DotnetBuildEnvironmentLease> acquireSlot,
+        SoloRepairCheckAttempt attempt) => attempt.Batch is { } batch
+        ? SoloRepairCheckRunner.RunBatch(workspace, store, verifier, acquireSlot, batch)
+        : SoloRepairCheckRunner.Run(workspace, store, verifier, acquireSlot, attempt.Request);
 
     internal static (BuildPermitClaimant Claimant, string HolderLabel) RepairCheckSlotClaim(string requestKey)
     {

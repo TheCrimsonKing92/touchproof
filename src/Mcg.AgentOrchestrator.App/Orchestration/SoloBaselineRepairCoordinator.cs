@@ -225,6 +225,27 @@ internal sealed class SoloBaselineRepairCoordinator(
         IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current,
         Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope, bool allowFreshGate)
     {
+        var pending = new Dictionary<string, SoloRepairCheckRequest>(StringComparer.Ordinal);
+        var result = ReconcileSoloRepairFindings(goal, prefix, policy, findings, current, eligibility, scope, allowFreshGate, pending);
+        if (checkAttempts is null || pending.Count == 0) return result;
+
+        var batches = SoloRepairCheckBatch.Plan(goal.Id.Value, pending.Values,
+            checkout => SoloRepairCheckBatch.ReadSettings(workspace, checkout)).ToArray();
+        foreach (var batch in batches)
+        {
+            checkAttempts.StartOrObserve(_store, batch, policy.MaxConcurrentSoloRepairChecks);
+            foreach (var member in batch.Members) pending.Remove(member.Request.Key);
+        }
+        foreach (var request in pending.Values)
+            checkAttempts.StartOrObserve(_store, request, policy.MaxConcurrentSoloRepairChecks);
+        return result;
+    }
+
+    private ConductorAdvanceResult? ReconcileSoloRepairFindings(Goal goal, string prefix, ConductorAutonomyPolicy policy,
+        IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current,
+        Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope, bool allowFreshGate,
+        Dictionary<string, SoloRepairCheckRequest> pending)
+    {
         ConductorAdvanceResult Hold(string reason, string detail) => SoloRepairHold(goal, prefix, policy, reason, detail,
             scope.IsValueCreated ? scope.Value?.Reason : null);
 
@@ -265,7 +286,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                             "Preparing the candidate for focused attribution on current main.");
                 var (requestKey, allowCandidatePass) = _store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main);
                 var result = RunSoloRepairCheck(requestKey, finding, candidate, main,
-                    policy.MaxConcurrentSoloRepairChecks, runBaseline: true, allowCandidatePass: allowCandidatePass);
+                    pending, runBaseline: true, allowCandidatePass: allowCandidatePass);
                 if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
                 if (result.Outcome == "passed")
                 {
@@ -333,11 +354,13 @@ internal sealed class SoloBaselineRepairCoordinator(
 
             var validation = _store.ReadRepairValidation(finding, main) ??
                 RunSoloRepairCheck(SoloBaselineRepairStore.ValidationKey(finding, main), finding, main, main,
-                    policy.MaxConcurrentSoloRepairChecks, runBaseline: false);
+                    pending, runBaseline: false);
             if (validation.Outcome == "pending") waiting ??= finding.Request;
             else if (validation.Outcome == "failed")
-                missing ??= $"The original test {finding.Identity} executed and still fails on refreshed baseline {main} " +
-                    $"in {validation.Detail}. Decide whether to reopen repair {landed} or designate a follow-up repair.";
+                missing ??= SoloRepairCheckRunner.IsMappedCheckFailure(validation)
+                    ? $"Refreshed baseline {main}, check {finding.Check}, test {finding.Identity}: {validation.Detail}"
+                    : $"The original test {finding.Identity} executed and still fails on refreshed baseline {main} " +
+                        $"in {validation.Detail}. Decide whether to reopen repair {landed} or designate a follow-up repair.";
             else if (validation.Outcome != "passed")
                 missing ??= $"Refreshed baseline {main}, check {finding.Check}, test {finding.Identity}: {validation.Detail}";
         }
@@ -468,7 +491,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private SoloRepairCheckReceipt RunSoloRepairCheck(string key, SoloRepairFinding finding, string checkoutSha,
-        string baselineSha, int maxConcurrentChecks, bool runBaseline, bool allowCandidatePass = false)
+        string baselineSha, Dictionary<string, SoloRepairCheckRequest> pending, bool runBaseline, bool allowCandidatePass = false)
     {
         var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, checkoutSha, baselineSha,
             runBaseline, allowCandidatePass);
@@ -485,7 +508,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             return _store.ReadVerifiedCheck(key, proofIdentity)
                 ?? throw new InvalidOperationException($"Missing terminal Solo repair check {key}.");
 
-        checkAttempts.StartOrObserve(_store, request, maxConcurrentChecks);
+        pending.TryAdd(key, request);
         return new("pending", key, []);
     }
 

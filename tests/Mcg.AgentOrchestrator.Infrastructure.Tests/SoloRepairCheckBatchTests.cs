@@ -1,0 +1,267 @@
+using System.Text.Json;
+using System.Xml.Linq;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
+using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
+using static SoloAttributedFailureRouteFixture;
+
+// Each test owns its repository, attempt root, SQLite store, and fake processes.
+public sealed class SoloRepairCheckBatchTests
+{
+    [Fact]
+    public void TwentyFourFindingsLaunchOneAttemptPerGoalAndProjectWithinTheBound()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = OpenStore(workspace);
+        var policy = ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 2 };
+        var launches = new AttemptHarness(workspace);
+        var projects = new[] { Project, CoreTestsProject, InfrastructureTestsProject };
+        var goals = Enumerable.Range(0, 3).Select(goal => new
+        {
+            Id = $"goal-{goal}",
+            Requests = Enumerable.Range(0, 8).Select(index =>
+            {
+                var project = projects[(goal + index / 4) % projects.Length];
+                var finding = Finding(fixture, project, $"Tests.Case{goal}.Test{index}");
+                if (project == CoreTestsProject && index % 2 == 0)
+                    finding = finding with { Request = $"Core: FullyQualifiedName~{finding.Identity}" };
+                return Check($"{goal}-{index}", finding);
+            }).ToArray()
+        }).ToArray();
+        var batches = goals.SelectMany(goal => SoloRepairCheckBatch.Plan(goal.Id, goal.Requests,
+            sha => SoloRepairCheckBatch.ReadSettings(workspace, sha))).ToArray();
+        var expected = goals.SelectMany(goal => goal.Requests.Select(request => (goal.Id, request.Finding.Project)))
+            .Distinct().Count();
+        var checks = batches.SelectMany(batch => batch.Members).ToDictionary(member => member.Targets.Single(),
+            member => member.Request.Finding, StringComparer.Ordinal);
+        var verifier = new FocusedVerifier((request, sha, _) =>
+        {
+            var executed = request.Split(';', StringSplitOptions.TrimEntries).Select(target =>
+                (Target: target, Check: WriteCheck(fixture.Root, checks[target], target, true))).ToArray();
+            return BatchResult(request, sha, executed.Select(item => item.Check).ToArray(),
+                executed.Select(item => new FocusedEvidenceTargetCoverage(item.Target, [item.Check.Name])).ToArray());
+        });
+
+        foreach (var batch in batches) launches.Coordinator.StartOrObserve(store, batch, policy.MaxConcurrentSoloRepairChecks);
+        Assert.Equal(policy.MaxConcurrentSoloRepairChecks, launches.Coordinator.CountLiveAttempts());
+        Assert.Equal(policy.MaxConcurrentSoloRepairChecks, launches.Launched.Count);
+        foreach (var batch in batches.Skip(policy.MaxConcurrentSoloRepairChecks))
+        {
+            launches.CompleteNext(store, verifier);
+            launches.Coordinator.StartOrObserve(store, batch, policy.MaxConcurrentSoloRepairChecks);
+        }
+        while (launches.Live > 0) launches.CompleteNext(store, verifier);
+
+        Assert.Equal(24, goals.Sum(goal => goal.Requests.Length));
+        Assert.Equal(expected, launches.Launched.Count);
+        Assert.Equal(expected, launches.Launched.Select(item => item.Path).Distinct().Count());
+        Assert.Equal(expected, verifier.Requests.Count);
+        Assert.InRange(launches.Peak, 1, policy.MaxConcurrentSoloRepairChecks);
+        Assert.Equal(0, launches.Coordinator.CountLiveAttempts());
+        foreach (var request in goals.SelectMany(goal => goal.Requests)) AssertReceipt(store, request, "passed");
+    }
+
+    [Fact]
+    public void OneBatchWritesPassedFailedAndUnresolvedReceiptsForItsOwnFindingKeys()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = OpenStore(workspace);
+        var requests = new[] { "passed", "failed", "uncovered", "dropped", "shared" }
+            .Select(key => Check(key, Finding(fixture, Project, "Tests.Batch." + key))).ToArray();
+        var batch = Assert.Single(SoloRepairCheckBatch.Plan(fixture.Goal.Id.Value, requests,
+            sha => SoloRepairCheckBatch.ReadSettings(workspace, sha)));
+        string Target(string key) => Assert.Single(batch.Members.Single(member => member.Request.Key == key).Targets);
+        var launches = new AttemptHarness(workspace);
+        var verifier = new FocusedVerifier((request, sha, _) =>
+        {
+            var pass = WriteCheck(fixture.Root, requests[0].Finding, "packed-green", true);
+            var fail = WriteCheck(fixture.Root, requests[1].Finding, "packed-red", false);
+            return BatchResult(request, sha, [pass, fail],
+                [new(Target("passed"), [pass.Name]), new(Target("failed"), [fail.Name]),
+                 new(Target("uncovered"), ["not-executed"]), new(Target("dropped"), [pass.Name]), new(Target("shared"), [fail.Name])],
+                [new(Target("dropped"), Project, requests[3].Finding.Identity, ["trait exclusion"])]);
+        });
+
+        launches.Coordinator.StartOrObserve(store, batch, 2);
+        // A later single-finding observation must see the batch's ownership before the child starts.
+        launches.Coordinator.StartOrObserve(store, requests[0], 2);
+        Assert.Single(launches.Launched);
+        launches.CompleteNext(store, verifier);
+
+        Assert.Single(launches.Launched);
+        Assert.Equal(batch.CombinedRequest, Assert.Single(verifier.Requests));
+        var outcomes = new[] { "passed", "failed", "unresolved", "unresolved", "failed" };
+        for (var i = 0; i < requests.Length; i++) AssertReceipt(store, requests[i], outcomes[i]);
+        Assert.True(SoloRepairCheckRunner.IsMappedCheckFailure(store.ReadCheck(requests[^1].Key)!));
+    }
+
+    [Fact]
+    public void EligiblePairBatchesWhileProjectOutlierAndMissingRequestKeepLegacyBehavior()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = OpenStore(workspace);
+        var goal = fixture.Goal;
+        var findings = new[]
+        {
+            Finding(fixture, Project, First), Finding(fixture, Project, Long),
+            Finding(fixture, CoreTestsProject, "Tests.Outlier.Exact"),
+            Finding(fixture, Project, Unknown) with { Request = null }
+        };
+        store.Retain(goal.Id.Value, findings);
+        var attempts = new AttemptHarness(workspace);
+        var pair = new GateReadyCandidateRevisionPair(fixture.Context.CandidateSha, fixture.Context.MainSha);
+        var verifier = new FocusedVerifier((request, sha, runBaseline) =>
+        {
+            Assert.True(runBaseline);
+            var items = request.Split(';', StringSplitOptions.TrimEntries).Select(target =>
+            {
+                var finding = findings.Single(item => item.Request == target);
+                return (Target: target, Check: WriteCheck(fixture.Root, finding, finding.BaselineCheck!, true));
+            }).ToArray();
+            var result = BatchResult(request, sha, items.Select(item => item.Check).ToArray(),
+                items.Select(item => new FocusedEvidenceTargetCoverage(item.Target, [item.Check.Name])).ToArray());
+            return result with { Arms = [result.Arms![0], result.Arms[0] with { Arm = FindingEvidenceArm.Baseline, Sha = pair.MainRevision! }] };
+        });
+        DotnetBuildEnvironmentLease Acquire(string key, CancellationToken token) => Lease(workspace);
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier, _ => pair, _ => null,
+            () => throw new InvalidOperationException("Unexpected developer route."), _ => new(true, false, false, false, false, false),
+            (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks, Acquire,
+            checkAttempts: attempts.Coordinator);
+
+        var advance = coordinator.TryAdvance(goal, goal.Id.Value[..8],
+            ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 2 });
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(advance?.Outcome);
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, held.Decision?.DiscriminatingEvidence);
+        Assert.Contains("needs exact verifier evidence", held.Reason, StringComparison.Ordinal);
+        Assert.Equal(2, attempts.Launched.Count);
+        var batch = Assert.IsType<SoloRepairCheckBatch>(attempts.CompleteNext(store, verifier).Batch);
+        Assert.Equal(2, batch.Members.Count);
+        var single = attempts.CompleteNext(store, verifier);
+        Assert.Null(single.Batch);
+        Assert.Equal(findings[2].Identity, single.Request.Finding.Identity);
+        Assert.Equal(findings[2].Request, single.Request.Finding.Request);
+        Assert.Equal(2, verifier.Requests.Count);
+
+        var actual = AssertReceipt(store, single.Request, "passed");
+        var inline = SoloRepairCheckRunner.Run(workspace,
+            new SoloBaselineRepairStore(Path.Combine(fixture.Root, "inline-checks.db")), verifier, Acquire, single.Request);
+        Assert.Equal(inline.Outcome, actual.Outcome);
+        Assert.Equal(inline.Detail, actual.Detail);
+        Assert.Equal(inline.LaneEnvironmentVerified, actual.LaneEnvironmentVerified);
+        Assert.Equal(TrxContent(Assert.Single(inline.Artifacts)), TrxContent(Assert.Single(actual.Artifacts)));
+        var (missingKey, _) = store.ResolveAttributionRequest(goal.Id.Value, findings[3], pair.BranchRevision!, pair.MainRevision!);
+        Assert.Null(store.ReadCheck(missingKey));
+    }
+
+    private static string TrxContent(SoloAcceptanceArtifact artifact)
+    {
+        var trx = XElement.Load(artifact.Path);
+        trx.Attribute("id")?.Remove();
+        return trx.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static SoloRepairFinding Finding(SoloAttributedFailureRouteFixture fixture, string project, string identity)
+    {
+        var sha = fixture.Context;
+        var filter = $"FullyQualifiedName~{identity}";
+        return new(sha.CandidateSha, sha.MainSha, sha.MainSha, "original check", identity, project, $"{project}: {filter}",
+            FocusedEvidenceManifestChecks.FocusedTestCheckName(GoalAcceptanceVerifier.ProjectLabel(project), filter),
+            false, "original-attempt", null, [], [], "needs attribution");
+    }
+
+    private static SoloRepairCheckRequest Check(string key, SoloRepairFinding finding) => new(key, finding,
+        finding.Main, finding.Main, false, false,
+        SoloBaselineRepairStore.FocusedProofIdentity(key, finding, finding.Main, finding.Main, false, false));
+
+    private static FocusedEvidenceRunResult BatchResult(string request, string sha, IReadOnlyList<AcceptanceCheckResult> checks,
+        IReadOnlyList<FocusedEvidenceTargetCoverage> coverage, IReadOnlyList<FocusedEvidenceDroppedSelection>? dropped = null)
+    {
+        var passed = checks.All(check => check.Passed);
+        return new(request, true, passed, "focused batch", checks, new(coverage, DroppedSelections: dropped),
+            [new(FindingEvidenceArm.Candidate, sha, passed ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red,
+                true, passed, "focused arm", checks)]);
+    }
+
+    private static AcceptanceCheckResult WriteCheck(string root, SoloRepairFinding finding, string name, bool passed)
+    {
+        var trx = Path.Combine(root, Guid.NewGuid().ToString("N") + ".trx");
+        WriteTrx(trx, passed, finding.Identity);
+        return new(name, passed, passed ? 0 : 1, null, TestResultPaths: [trx], ExecutedTestCount: 1,
+            FailingTestIdentities: passed ? [] : [finding.Identity], TestProjectPath: finding.Project) { LaneToolResolution = new() };
+    }
+
+    private static SoloRepairCheckReceipt AssertReceipt(SoloBaselineRepairStore store, SoloRepairCheckRequest request, string outcome)
+    {
+        var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(request.Key, request.ProofIdentity));
+        Assert.Equal(outcome, receipt.Outcome);
+        var path = Path.Combine(store.ResultDirectory(request.Key), "focused-result.json");
+        Assert.Equal(path, receipt.Proof?.Path);
+        var envelope = Assert.IsType<SoloRepairVerifierResult>(JsonSerializer.Deserialize<SoloRepairVerifierResult>(File.ReadAllBytes(path)));
+        Assert.Equal(request.ProofIdentity, envelope.Identity);
+        return receipt;
+    }
+
+    private static SoloBaselineRepairStore OpenStore(OrchestratorWorkspace workspace) =>
+        new(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+
+    private static DotnetBuildEnvironmentLease Lease(OrchestratorWorkspace workspace) =>
+        AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory);
+
+    private sealed class AttemptHarness
+    {
+        private readonly OrchestratorWorkspace _workspace;
+        private int _completed;
+        internal SoloRepairCheckAttemptCoordinator Coordinator { get; }
+        internal List<(string Path, Guid Id)> Launched { get; } = [];
+        internal int Live => Launched.Count - _completed;
+        internal int Peak { get; private set; }
+
+        internal AttemptHarness(OrchestratorWorkspace workspace)
+        {
+            _workspace = workspace;
+            Coordinator = new(workspace, new DotnetBuildStorageRoot(Path.Combine(workspace.OrchestratorDirectory, "build")),
+                (path, id) =>
+                {
+                    Launched.Add((path, id));
+                    Peak = Math.Max(Peak, Live);
+                    return new SpawnProcessIdentity(Launched.Count, DateTimeOffset.UnixEpoch, "batch-child");
+                }, _ => SpawnTrackedProcessStatus.LiveMatch);
+        }
+
+        internal SoloRepairCheckAttempt CompleteNext(SoloBaselineRepairStore store, FocusedVerifier verifier)
+        {
+            var (path, launch) = Launched[_completed];
+            SoloRepairCheckAttempt? executed = null;
+            var code = SoloRepairCheckAttemptCoordinator.RunAttempt(path, launch, attempt =>
+            {
+                executed = attempt;
+                return SoloRepairCheckAttemptCoordinator.ExecuteAttempt(_workspace, store, verifier, (_, _) => Lease(_workspace), attempt);
+            });
+            Assert.True(code == 0, File.ReadAllText(path));
+            _completed++;
+            return Assert.IsType<SoloRepairCheckAttempt>(executed);
+        }
+    }
+
+    private sealed class FocusedVerifier(Func<string, string, bool, FocusedEvidenceRunResult> respond) : IGoalAcceptanceVerifier
+    {
+        internal List<string> Requests { get; } = [];
+
+        public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(string worktreePath, GoalId? goalId,
+            string request, IAcceptanceFocusedVerificationOwner executionOwner, int? stableSlotIndex = null,
+            DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
+        {
+            Requests.Add(request);
+            return Task.FromResult(respond(request, GoalWorktrees.ResolveRequiredRef(worktreePath, "HEAD"), runBaselineArm));
+        }
+
+        public Task<AcceptanceVerificationResult> RunOwnedAsync(string worktreePath, GoalId? goalId,
+            IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
+            IAcceptanceAttemptExecutionOwner executionOwner) => throw new InvalidOperationException("Unexpected full acceptance run.");
+    }
+}
