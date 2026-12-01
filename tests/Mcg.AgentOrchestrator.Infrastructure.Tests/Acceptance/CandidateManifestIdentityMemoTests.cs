@@ -207,6 +207,11 @@ public sealed class CandidateManifestIdentityMemoTests
             return result.Output.Trim();
         }
 
-        public void Dispose() => Directory.Delete(_root, recursive: true);
+        public void Dispose()
+        {
+            var cleanup = TempRootJanitor.DeleteTreeWithRetry(_root);
+            Assert.True(cleanup.Status is TempRootJanitorDeleteStatus.Deleted or TempRootJanitorDeleteStatus.AlreadyAbsent,
+                $"Could not remove candidate fixture '{cleanup.Path}': {cleanup.ExceptionType}: {cleanup.ExceptionMessage}");
+        }
     }
 }

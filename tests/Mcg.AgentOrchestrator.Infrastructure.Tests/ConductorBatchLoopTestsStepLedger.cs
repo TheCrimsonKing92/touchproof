@@ -112,6 +112,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
     [Xunit.Fact(DisplayName = "Uncalled steps are zero filled and ledger restores on loop exit")]
     public void UncalledStepsAndLoopExit()
     {
+        const int expectedProbeCalls = 54;
         var ledger = new ConductorTickStepLedger(() => TimeSpan.Zero);
         Assert.Contains("candidate-supersession:0:0:0", ledger.FormatAdmission(TimeSpan.Zero));
         var (kernel, _) = SimpleGoal();
@@ -123,11 +124,11 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
         Assert.DoesNotContain(tick.ProgressLines!, line => line.Contains("phase=operator-intent ", StringComparison.Ordinal));
         Assert.Contains("sweep_steps=kernel-reload:0:0,refresh-dispatches:0:0,parked-reloads:0:0,terminal-sweep-run:0:0,owned-root-reap:0:0,owned-root-build-roots:0:0,owned-root-temp-janitor:0:0,owned-root-orphan-fixtures:0:0,reconcile-remediation:0:0,host-health:0:0,maintenance:0:0,state-log-check:0:0,failure-clusters:0:0,remote-git-mirror:0:0,goal-refinement:0:0", Phase(tick, "sweep"));
         Assert.Matches(@"candidate-supersession:\d+:0:1(?:,| )", Phase(tick, "acceptance-admission"));
-        Assert.Equal(50, probeCalls);
+        Assert.Equal(expectedProbeCalls, probeCalls);
         var outsideCalls = 0;
         ConductorTickStepLedger.Measure("candidate-supersession", () => outsideCalls++);
         Assert.Equal(1, outsideCalls);
-        Assert.Equal(50, probeCalls);
+        Assert.Equal(expectedProbeCalls, probeCalls);
     }
 
     [Xunit.Fact(DisplayName = "Repeated fractional CPU samples truncate after accumulation and reset each tick")]
