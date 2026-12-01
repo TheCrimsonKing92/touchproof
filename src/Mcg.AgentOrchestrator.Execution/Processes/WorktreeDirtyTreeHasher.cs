@@ -16,7 +16,7 @@ internal static class WorktreeDirtyTreeHasher
     private static readonly Lazy<GitExecutable.GitInstallation?> Installation = new(
         () => GitExecutable.Recognize(HandleListProcessLauncher.ResolveApplication("git")));
 
-    private sealed record Entry(string Mode, string Id);
+    internal sealed record Entry(string Mode, string Id);
     private sealed class Tree
     {
         internal readonly Dictionary<string, Tree> Directories = new(StringComparer.Ordinal);
@@ -43,7 +43,20 @@ internal static class WorktreeDirtyTreeHasher
             var entries = ReadHead(root, head.ToLowerInvariant(), run);
             if (entries is null || !AttributeSourcesAreSafe(root, common, environment, entries, touched.Keys))
                 return false;
+            return TryCompute(root, touched, entries, head, fileMode, out treeId);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { return false; }
+    }
 
+    internal static bool TryCompute(string root, WorktreeChangeSetScanner.Result changeSet, out string treeId) =>
+        TryCompute(root, changeSet.Touched, changeSet.HeadEntries, changeSet.Head, changeSet.FileMode, out treeId);
+
+    private static bool TryCompute(string root, IReadOnlyDictionary<string, string?> touched,
+        IReadOnlyDictionary<string, Entry> entries, string head, bool fileMode, out string treeId)
+    {
+        treeId = string.Empty;
+        try
+        {
             // Conservative even on case-sensitive filesystems: status/path aliasing must be unambiguous.
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (entries.Keys.Any(path => !paths.Add(path))) return false;
@@ -73,28 +86,35 @@ internal static class WorktreeDirtyTreeHasher
                     mode = (File.GetUnixFileMode(fullPath) & UnixFileMode.UserExecute) != 0 ? "100755" : "100644";
                 }
                 if (mode is not ("100644" or "100755")) return false;
-                using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete);
-                var length = stream.Length;
-                using var hash = NewHash(head.Length);
-                hash.AppendData(Utf8.GetBytes("blob " + length.ToString(CultureInfo.InvariantCulture) + "\0"));
-                var buffer = new byte[65536];
-                long total = 0;
-                int count;
-                while ((count = stream.Read(buffer)) != 0)
-                {
-                    // No CR means text/eol/crlf/autocrlf conversion is the identity function.
-                    if (buffer.AsSpan(0, count).Contains((byte)'\r')) return false;
-                    hash.AppendData(buffer.AsSpan(0, count));
-                    total += count;
-                }
-                if (total != length || stream.Length != length) return false;
-                updated[path] = new(mode, Convert.ToHexStringLower(hash.GetHashAndReset()));
+                if (!TryHashBlob(fullPath, head.Length, out var id)) return false;
+                updated[path] = new(mode, id);
             }
             treeId = HashTree(BuildTree(updated), head.Length);
             return true;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { return false; }
+    }
+
+    internal static bool TryHashBlob(string path, int idLength, out string id)
+    {
+        id = string.Empty;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var length = stream.Length;
+        using var hash = NewHash(idLength);
+        hash.AppendData(Utf8.GetBytes("blob " + length.ToString(CultureInfo.InvariantCulture) + "\0"));
+        var buffer = new byte[65536];
+        long total = 0;
+        int count;
+        while ((count = stream.Read(buffer)) != 0)
+        {
+            // No CR means text/eol/crlf/autocrlf conversion is the identity function.
+            if (buffer.AsSpan(0, count).Contains((byte)'\r')) return false;
+            hash.AppendData(buffer.AsSpan(0, count));
+            total += count;
+        }
+        if (total != length || stream.Length != length) return false;
+        id = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return true;
     }
 
     private static bool TryParseStatus(string output, out Dictionary<string, string?> touched)
@@ -132,7 +152,7 @@ internal static class WorktreeDirtyTreeHasher
         return touched.Count > 0;
     }
 
-    private static bool ValidPath(string path) => path.Length > 0 && !path.Contains('\uFFFD') &&
+    internal static bool ValidPath(string path) => path.Length > 0 && !path.Contains('\uFFFD') &&
         !path.Contains('\\') && !path.Contains(':') && !path.Contains('\0') &&
         path.Split('/').All(part => part.Length > 0 && part is not ("." or "..") &&
             !part.TrimEnd(' ', '.').Equals(".git", StringComparison.OrdinalIgnoreCase) &&
@@ -140,7 +160,7 @@ internal static class WorktreeDirtyTreeHasher
 
     private static bool IsId(string id, int length) => length is 40 or 64 && id.Length == length && id.All(Uri.IsHexDigit);
 
-    private static Dictionary<string, Entry>? ReadHead(string root, string id,
+    internal static IReadOnlyDictionary<string, Entry>? ReadHead(string root, string id,
         Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep> run)
     {
         lock (CacheLock)
@@ -304,10 +324,29 @@ internal static class WorktreeDirtyTreeHasher
 
     private static bool ConfigurationIsSafe(Func<string, string?> environment)
     {
+        if (!TryGetConfigurationSources(environment, out var sources)) return false;
+        foreach (var path in sources)
+        {
+            if (path.Equals("NUL", StringComparison.OrdinalIgnoreCase) || path == "/dev/null") continue;
+            if (!OptionalText(path, out var text)) return false;
+            // Includes and attribute configuration (including attr.tree) require Git's parser.
+            // Driver configuration itself has no effect; filter assignments are declined below.
+            if (text.Contains("include", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("safecrlf", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("attr", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("sparsecheckout", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("worktree", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains('\\')) return false;
+        }
+        return true;
+    }
+
+    internal static bool TryGetConfigurationSources(Func<string, string?> environment, out List<string> sources)
+    {
+        sources = [];
         if (environment("GIT_ATTR_SOURCE") is not null || environment("GIT_CONFIG") is not null) return false;
         var home = EffectiveHome(environment);
         if (string.IsNullOrEmpty(home)) return false;
-        var sources = new List<string>();
         var global = environment("GIT_CONFIG_GLOBAL");
         if (global is not null) sources.Add(global);
         else
@@ -327,19 +366,6 @@ internal static class WorktreeDirtyTreeHasher
             if (OperatingSystem.IsWindows()) sources.Add(Path.Combine(environment("PROGRAMDATA") ??
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Git", "config"));
         }
-        foreach (var path in sources)
-        {
-            if (path.Equals("NUL", StringComparison.OrdinalIgnoreCase) || path == "/dev/null") continue;
-            if (!OptionalText(path, out var text)) return false;
-            // Includes and attribute configuration (including attr.tree) require Git's parser.
-            // Driver configuration itself has no effect; filter assignments are declined below.
-            if (text.Contains("include", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("safecrlf", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("attr", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("sparsecheckout", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("worktree", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains('\\')) return false;
-        }
         return true;
     }
 
@@ -347,7 +373,7 @@ internal static class WorktreeDirtyTreeHasher
         (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
          value.Equals("yes", StringComparison.OrdinalIgnoreCase) || value.Equals("on", StringComparison.OrdinalIgnoreCase));
 
-    private static string? EffectiveHome(Func<string, string?> environment)
+    internal static string? EffectiveHome(Func<string, string?> environment)
     {
         if (!string.IsNullOrEmpty(environment("HOME"))) return environment("HOME");
         if (!OperatingSystem.IsWindows()) return null;
@@ -359,8 +385,10 @@ internal static class WorktreeDirtyTreeHasher
         return environment("USERPROFILE");
     }
 
-    private static bool AttributeSourcesAreSafe(string root, string common, Func<string, string?> environment,
-        Dictionary<string, Entry> entries, IEnumerable<string> touched)
+    internal delegate bool ReadOptionalText(string path, out string text);
+
+    internal static bool AttributeSourcesAreSafe(string root, string common, Func<string, string?> environment,
+        IReadOnlyDictionary<string, Entry> entries, IEnumerable<string> touched, ReadOptionalText? readText = null)
     {
         var sources = new HashSet<string>(StringComparer.Ordinal);
         var home = EffectiveHome(environment);
@@ -394,7 +422,7 @@ internal static class WorktreeDirtyTreeHasher
         }
         foreach (var source in sources)
         {
-            if (!OptionalText(source, out var text)) return false;
+            if (!(readText ?? OptionalText)(source, out var text)) return false;
             foreach (var raw in text.Split('\n'))
             {
                 var line = raw.Trim().TrimStart('\uFEFF');

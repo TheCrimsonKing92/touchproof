@@ -20,17 +20,30 @@ internal static class WorktreeCleanTreeFastPath
     internal static bool TryMatchClean(string root, Func<string, string?> environment,
         Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep> run,
         Func<string, Func<string, string?>, string?>? resolveHeadTree, out string treeId)
-        => TryMatchClean(root, environment, run, resolveHeadTree, out treeId, out _);
+        => TryMatchClean(root, environment, run, resolveHeadTree, out treeId, out _, out _);
 
     internal static bool TryMatchClean(string root, Func<string, string?> environment,
         Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep> run,
-        Func<string, Func<string, string?>, string?>? resolveHeadTree, out string treeId, out string? dirtyStatus)
+        Func<string, Func<string, string?>, string?>? resolveHeadTree, out string treeId, out string? dirtyStatus,
+        out WorktreeChangeSetScanner.Result? dirtyChangeSet)
     {
         treeId = string.Empty;
         dirtyStatus = null;
+        dirtyChangeSet = null;
         if (resolveHeadTree is null) return false;
         try
         {
+            if (WorktreeChangeSetScanner.TryScan(root, environment, resolveHeadTree,
+                id => WorktreeDirtyTreeHasher.ReadHead(root, id, run), out var changeSet))
+            {
+                if (changeSet.Touched.Count != 0)
+                {
+                    dirtyChangeSet = changeSet;
+                    return false;
+                }
+                treeId = changeSet.Head;
+                return true;
+            }
             var status = run(root, new() { ["GIT_OPTIONAL_LOCKS"] = "0" },
                 ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none"]);
             if (status.ExitCode != 0 || status.TimedOut) return false;
