@@ -20,14 +20,17 @@ internal static class WorktreeChangeSetScanner
     internal static string? LastDeclineReason => lastDeclineReason;
 
     internal sealed record Result(string Head, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry> HeadEntries,
-        IReadOnlyDictionary<string, string?> Touched, bool FileMode);
+        IReadOnlyDictionary<string, string?> Touched, bool FileMode)
+    {
+        internal IReadOnlyList<string> IgnoredFiles { get; init; } = [];
+    }
 
     internal static bool TryScan(string root, Func<string, string?> environment,
         Func<string, Func<string, string?>, string?> resolveHeadTree,
         Func<string, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry>?> readHead,
-        [NotNullWhen(true)] out Result? result)
+        [NotNullWhen(true)] out Result? result, Func<string, bool>? ignoredFilePredicate = null)
     {
-        var scan = new Scan(root);
+        var scan = new Scan(root, ignoredFilePredicate);
         lastDeclineReason = null;
         try
         {
@@ -44,13 +47,15 @@ internal static class WorktreeChangeSetScanner
         return false;
     }
 
-    private sealed class Scan(string root)
+    private sealed class Scan(string root, Func<string, bool>? ignoredFilePredicate)
     {
         private readonly Dictionary<string, FileState> observed = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> spellings = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> trackedDirectories = new(StringComparer.Ordinal);
         private readonly HashSet<string> trackedFiles = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string?> touched = new(StringComparer.Ordinal);
+        private readonly List<string>? ignoredFiles = ignoredFilePredicate is null ? null : [];
+        private string? cacheTreeRoot;
         private bool fileMode = true;
         private bool ignoreCase;
 
@@ -119,7 +124,12 @@ internal static class WorktreeChangeSetScanner
             if (head is null || head.Length != 40 || !head.All(Uri.IsHexDigit))
                 return Decline("HEAD tree identity or object format");
             head = head.ToLowerInvariant();
-            var headEntries = readHead(head);
+            // A valid root cache-tree for this index identifies the same entries as HEAD.
+            // In reporting mode this can satisfy a process-free caller on a cold tree cache.
+            var headEntries = cacheTreeRoot == head
+                ? index.ToDictionary(pair => pair.Key,
+                    pair => new WorktreeDirtyTreeHasher.Entry(pair.Value.Mode, pair.Value.Id), StringComparer.Ordinal)
+                : readHead(head);
             if (headEntries is null) return Decline("unsupported HEAD listing");
             foreach (var path in index.Keys.Concat(headEntries.Keys))
                 if (!RegisterTracked(path)) return false;
@@ -156,7 +166,10 @@ internal static class WorktreeChangeSetScanner
             if (!string.Equals(head, resolveHeadTree(root, environment), StringComparison.OrdinalIgnoreCase) ||
                 !observed.All(pair => ReadState(pair.Key) == pair.Value))
                 return Decline("HEAD, index or filesystem changed during scan");
-            result = new(head, headEntries, touched, fileMode);
+            result = new(head, headEntries, touched, fileMode)
+            {
+                IgnoredFiles = (IReadOnlyList<string>?)ignoredFiles ?? Array.Empty<string>(),
+            };
             return true;
         }
 
@@ -259,13 +272,13 @@ internal static class WorktreeChangeSetScanner
                     return Decline("unmodeled index extension");
                 var size = ReadUInt(bytes, offset + 4);
                 if (size > end - offset - 8) return Decline("index extension length");
-                if (!ReadCacheTree(bytes.AsSpan(offset + 8, (int)size))) return false;
+                if (!ReadCacheTree(bytes.AsSpan(offset + 8, (int)size), index.Count)) return false;
                 if (offset + 8 + size != end) return Decline("additional index extension");
             }
             return true;
         }
 
-        private bool ReadCacheTree(ReadOnlySpan<byte> bytes)
+        private bool ReadCacheTree(ReadOnlySpan<byte> bytes, int indexEntryCount)
         {
             var pending = new Stack<int>();
             pending.Push(1);
@@ -289,6 +302,8 @@ internal static class WorktreeChangeSetScanner
                     return Decline("cache tree counts");
                 var headerSize = headerEnd + 1 + (entries >= 0 ? 20 : 0);
                 if (headerSize > bytes.Length) return Decline("cache tree object id");
+                if (ignoredFilePredicate is not null && rootNode && entries == indexEntryCount)
+                    cacheTreeRoot = Convert.ToHexStringLower(bytes.Slice(headerEnd + 1, 20));
                 bytes = bytes[headerSize..];
                 pending.Push(remaining - 1);
                 pending.Push(children);
@@ -347,7 +362,9 @@ internal static class WorktreeChangeSetScanner
             {
                 var fullDirectory = FullPath(directory.Relative);
                 var rules = directory.Rules;
-                if (directory.Relative.Length > 0)
+                // Ignore rules in a subtree entered only for reporting cannot re-include its entries.
+                if (directory.Relative.Length > 0 &&
+                    (ignoredFilePredicate is null || !directory.Ignored || trackedDirectories.Contains(directory.Relative)))
                 {
                     rules = [.. rules];
                     if (!ReadRules(Path.Combine(fullDirectory, ".gitignore"), directory.Relative + "/", rules)) return false;
@@ -367,9 +384,13 @@ internal static class WorktreeChangeSetScanner
                     var ignored = directory.Ignored || IsIgnored(path, isDirectory, rules);
                     if (isDirectory)
                     {
-                        if (!ignored || trackedDirectories.Contains(path)) pending.Push((path, rules, ignored));
+                        if (!ignored || trackedDirectories.Contains(path) || ignoredFilePredicate is not null)
+                            pending.Push((path, rules, ignored));
                     }
                     else if (!ignored && !trackedFiles.Contains(path)) touched[path] = null;
+                    else if (ignored && ignoredFilePredicate is not null && !trackedFiles.Contains(path) &&
+                        ignoredFilePredicate(path))
+                        ignoredFiles!.Add(path);
                 }
             }
             return true;
