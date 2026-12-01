@@ -27,9 +27,10 @@ internal static class ProviderUsageHoldReader
             var projected = history.Evidence.Where(row => ids.Contains(new GoalId(row.GoalId)))
                 .ToDictionary(row => new GoalId(row.GoalId));
             var remaining = ids.Where(id => !projected.ContainsKey(id)).ToArray();
-            if (remaining.Length != 0)
-                foreach (var row in ProviderHoldSeedEvidenceRead.TryRead(repository, remaining) ?? [])
-                    projected.Add(new GoalId(row.GoalId), row);
+            // History may supply all the evidence for this read while the archive index still needs work.
+            var indexed = ProviderHoldSeedEvidenceRead.TryReadIndexed(repository, remaining, waitForIndex: false);
+            foreach (var row in indexed?.Evidence ?? [])
+                projected.Add(new GoalId(row.GoalId), row);
             var evidence = projected.Values.Where(row => row.Tasks.Count != 0)
                 .Select(ProviderHoldSeedPruning.Adapt).ToDictionary(goal => goal.Id);
             var missing = ids.Where(id => !evidence.ContainsKey(id)).ToArray();

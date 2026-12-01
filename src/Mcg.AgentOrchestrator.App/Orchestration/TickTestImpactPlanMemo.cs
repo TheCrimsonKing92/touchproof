@@ -231,13 +231,28 @@ internal sealed class TickTestImpactPlanMemo(
     private static RepositoryRecheckTestSelection Freeze(RepositoryRecheckTestSelection selection) =>
         selection with { TestClasses = Array.AsReadOnly(selection.TestClasses.ToArray()) };
 
-    internal static bool CanReuse(Candidate candidate, IEnumerable<string> paths)
+    internal static bool CanReuse(Candidate candidate, IEnumerable<string> paths) =>
+        CanReuse(candidate, paths, Environment.GetEnvironmentVariable);
+
+    internal static bool CanReuse(Candidate candidate, IEnumerable<string> paths, Func<string, string?> environment)
+    {
+        var changedPaths = paths.Select(path => path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (PlanMemoWorktreeInspector.TryInspect(candidate.WorktreePath, changedPaths, environment, out var inspection))
+        {
+            return !inspection.IsDirty &&
+                !HasIgnoredPlanningInputs(candidate.WorktreePath, string.Join('\0', inspection.IgnoredFiles), changedPaths) &&
+                string.Equals(inspection.Head, candidate.Head, StringComparison.Ordinal);
+        }
+
+        return CanReuseWithGit(candidate, changedPaths);
+    }
+
+    private static bool CanReuseWithGit(Candidate candidate, HashSet<string> changedPaths)
     {
         // Git's clean status omits ignored files. The planners also inspect project/source
         // files and the presence of changed paths on disk.
         if (GitCli.IsWorktreeDirty(candidate.WorktreePath))
             return false;
-        var changedPaths = paths.Select(path => path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var ignored = GitCli.RunWithRawUtf8Output(candidate.WorktreePath,
             ["--icase-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
                 "*.cs", "*.csproj", .. changedPaths.Select(path => $":(literal){path}")]);
@@ -252,7 +267,7 @@ internal sealed class TickTestImpactPlanMemo(
             return values.GetValueOrDefault(key);
     }
 
-    private static bool HasIgnoredPlanningInputs(string worktreePath, string ignoredPaths, HashSet<string> changedPaths)
+    internal static bool HasIgnoredPlanningInputs(string worktreePath, string ignoredPaths, HashSet<string> changedPaths)
     {
         if (ignoredPaths.Length == 0)
             return false;
