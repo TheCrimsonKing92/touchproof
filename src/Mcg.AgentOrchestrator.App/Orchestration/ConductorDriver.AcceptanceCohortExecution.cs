@@ -297,13 +297,13 @@ internal sealed partial class ConductorDriver
             {
                 if (landing.Outcome == AcceptanceCohortLandingOutcome.StateInvalidated)
                 {
-                    receipt = _cohortAcceptanceStore.InvalidateLanding(
+                    receipt = landing.DisposedReceipt ?? _cohortAcceptanceStore.InvalidateLanding(
                         identity.Value,
                         AcceptanceCohortInvalidationReason.LandingStateChanged,
                         landing.Message);
                     return CohortReprojection(receipt, $"{landing.Message} fresh Ready projection required");
                 }
-                return CohortHeld(goals, policy, receipt, landing.Message) with { CriterionEvidenceBlockedGoalIds = landing.CriterionEvidenceBlockedGoalIds };
+                return CohortHeld(goals, policy, landing.DisposedReceipt ?? receipt, landing.Message) with { CriterionEvidenceBlockedGoalIds = landing.CriterionEvidenceBlockedGoalIds };
             }
 
             foreach (var goal in goals)
