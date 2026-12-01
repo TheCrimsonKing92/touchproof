@@ -11,11 +11,13 @@ internal static class AcceptanceImpactSelectionReader
     {
         var settings = engineSettings ?? AcceptanceGateEngineSettings.Load(checkout);
         var routing = new ImpactReplayChangedSourceRouting(checkout);
+        var parsedSources = new ImpactReplayTestSourceIndex.ParsedSources();
+        string[] testFiles;
         IReadOnlyList<AcceptanceTestClassDescriptor> classes;
         try
         {
-            classes = sourceTexts is null ? AcceptanceTestClassSourceScanner.Scan(checkout)
-                : AcceptanceTestClassSourceScanner.Scan(checkout, sourceTexts);
+            testFiles = LaneTestSourceRootResolver.SourceFiles(checkout, LaneTestSourceRootResolver.Resolve(checkout));
+            classes = AcceptanceTestClassSourceScanner.Scan(checkout, testFiles, sourceTexts, parsedSources);
         }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
         {
@@ -28,8 +30,7 @@ internal static class AcceptanceImpactSelectionReader
                 inventoryFailure, settings.SupportClosureClassThreshold);
             return new(ReverseDependencyTestSelection.Unreadable(inventoryFailure), [], [], SupportSelections: support.SupportSelections);
         }
-        var sources = new ImpactReplayTestSourceIndex(LaneTestSourceRootResolver.SourceFiles(checkout,
-            LaneTestSourceRootResolver.Resolve(checkout)), routing.TestProjects, checkout);
+        var sources = new ImpactReplayTestSourceIndex(testFiles, routing.TestProjects, checkout, parsedSources);
         var guards = SourceReadingGuardTestClasses.Read(sources, classes, out var scanFiles);
         var (changedLineRanges, scanChanges) = ReadCandidateDiff(checkout, integrationBranch, changedFiles, scanFiles.Count > 0);
         var impact = Read(checkout, changedFiles, routing, sources, classes, guards,

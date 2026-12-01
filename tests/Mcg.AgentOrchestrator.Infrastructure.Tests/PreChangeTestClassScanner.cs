@@ -1,0 +1,859 @@
+using Mcg.AgentOrchestrator.Core;
+
+namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
+
+// Frozen CSharpTestClassScanner from 665440c48 for selection replay parity.
+internal static class PreChangeTestClassScanner
+{
+    internal sealed record SourceTypeDeclaration(
+        string Name,
+        bool IsPartial,
+        IReadOnlySet<string> ReferencedIdentifiers,
+        int StartLine,
+        int EndLine,
+        IReadOnlyList<SourceMemberDeclaration> Members,
+        IReadOnlyList<SourceTypeDeclaration> NestedTypes,
+        IReadOnlySet<string>? UnattributedIdentifiers = null,
+        IReadOnlySet<int>? UnattributedLines = null);
+
+    internal sealed record SourceSymbols(
+        IReadOnlyList<SourceTypeDeclaration> DeclaredTypes,
+        IReadOnlyList<string> TestClassNames);
+
+    internal static bool TryReadClassNames(string source, out IReadOnlyList<string> classNames)
+    {
+        classNames = [];
+        if (!TryReadSourceSymbols(source, out var symbols))
+        {
+            return false;
+        }
+
+        classNames = symbols.TestClassNames;
+        return true;
+    }
+
+    internal static bool TryReadSourceSymbols(string source, out SourceSymbols symbols)
+    {
+        symbols = new SourceSymbols([], []);
+        if (!TryTokenize(source, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
+        {
+            return false;
+        }
+
+        var topLevelDeclarations = declarations
+            .Where(declaration => !declarations.Any(parent =>
+                parent.OpenBraceIndex < declaration.KeywordIndex &&
+                declaration.KeywordIndex < parent.CloseBraceIndex))
+            .ToArray();
+        var classNames = topLevelDeclarations
+            .Where(declaration => declaration.IsQualifyingClass)
+            .Where(declaration => ContainsTestMethodAttribute(tokens, declaration, declarations))
+            .Select(declaration => declaration.Name)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var declarationNameIndexes = declarations
+            .Select(declaration => declaration.NameIndex)
+            .ToHashSet();
+        var declarationsByKeyword = declarations.ToDictionary(declaration => declaration.KeywordIndex);
+        var sourceTypeDeclarations = topLevelDeclarations
+            .Select(ReadSourceTypeDeclaration)
+            .OrderBy(declaration => declaration.Name, StringComparer.Ordinal)
+            .ToArray();
+        symbols = new SourceSymbols(
+            sourceTypeDeclarations,
+            classNames);
+        return true;
+
+        bool IsReferencedIdentifier(int index) => tokens[index].IsIdentifier && !declarationNameIndexes.Contains(index);
+
+        SourceTypeDeclaration ReadSourceTypeDeclaration(TypeDeclaration declaration)
+        {
+            var members = new List<SourceMemberDeclaration>();
+            var nestedTypes = new List<SourceTypeDeclaration>();
+            var declarationStart = FindDeclarationStart(tokens, declaration.KeywordIndex);
+            var memberTokens = new bool[declaration.CloseBraceIndex - declarationStart + 1];
+            void AddMember(string name, int start, int end)
+            {
+                var identifiers = new HashSet<string>(StringComparer.Ordinal);
+                for (var index = start; index <= end; index++)
+                {
+                    memberTokens[index - declarationStart] = true;
+                    if (IsReferencedIdentifier(index))
+                        identifiers.Add(tokens[index].Value);
+                }
+
+                members.Add(new SourceMemberDeclaration(name, tokens[start].Line, tokens[end].Line, identifiers));
+            }
+
+            Action<string, int, int> addMember = AddMember;
+            if (tokens[declaration.KeywordIndex].Value == "record")
+            {
+                var parameterStart = declaration.NameIndex + 1;
+                if (tokens[parameterStart].Value == "<")
+                {
+                    parameterStart = FindMatching(tokens, parameterStart, "<", ">") + 1;
+                }
+
+                if (parameterStart > declaration.NameIndex && tokens[parameterStart].Value == "(")
+                {
+                    var parameterEnd = FindMatching(tokens, parameterStart, "(", ")");
+                    if (parameterEnd > parameterStart && parameterEnd <= declaration.CloseBraceIndex)
+                    {
+                        ReadNamedSegments(tokens, parameterStart + 1, parameterEnd, addMember);
+                    }
+                }
+            }
+
+            for (var start = declaration.OpenBraceIndex + 1; start < declaration.CloseBraceIndex;)
+            {
+                if (tokens[start].Value == "#")
+                {
+                    var directiveLine = tokens[start].Line;
+                    do { start++; } while (start < declaration.CloseBraceIndex &&
+                                          tokens[start].Line == directiveLine);
+                    continue;
+                }
+
+                var end = ReadMember(tokens, declaration, declarationsByKeyword, start, addMember, out var nested);
+                if (nested is not null)
+                {
+                    nestedTypes.Add(ReadSourceTypeDeclaration(nested));
+                }
+
+                start = end + 1;
+            }
+
+            var referencedIdentifiers = new HashSet<string>(StringComparer.Ordinal);
+            var unattributedIdentifiers = new HashSet<string>(StringComparer.Ordinal);
+            var unattributedLines = new HashSet<int>();
+            for (var index = declarationStart; index <= declaration.CloseBraceIndex; index++)
+            {
+                var token = tokens[index];
+                var unattributed = !memberTokens[index - declarationStart];
+                if (unattributed)
+                    unattributedLines.Add(token.Line);
+
+                if (IsReferencedIdentifier(index))
+                {
+                    referencedIdentifiers.Add(token.Value);
+                    if (unattributed)
+                        unattributedIdentifiers.Add(token.Value);
+                }
+            }
+
+            return new SourceTypeDeclaration(
+                declaration.Name,
+                declaration.IsPartial,
+                referencedIdentifiers,
+                tokens[declarationStart].Line,
+                tokens[declaration.CloseBraceIndex].Line,
+                members.Count == 0 ? [] : members.ToArray(),
+                nestedTypes.Count == 0 ? [] : nestedTypes.ToArray(),
+                unattributedIdentifiers,
+                unattributedLines);
+        }
+    }
+
+    private static int ReadMember(
+        IReadOnlyList<Token> tokens,
+        TypeDeclaration owner,
+        IReadOnlyDictionary<int, TypeDeclaration> declarationsByKeyword,
+        int start,
+        Action<string, int, int> addMember,
+        out TypeDeclaration? nested)
+    {
+        nested = null;
+        var end = owner.CloseBraceIndex;
+        var methodName = -1;
+        var genericName = -1;
+        var propertyName = -1;
+        var constantStart = -1;
+        var hasExpression = false;
+        var excluded = false;
+
+        for (var index = start; index < owner.CloseBraceIndex; index++)
+        {
+            var value = tokens[index].Value;
+            if (!hasExpression && declarationsByKeyword.TryGetValue(index, out var candidate) &&
+                candidate.CloseBraceIndex < owner.CloseBraceIndex &&
+                FindDeclarationStart(tokens, index) == start)
+            {
+                addMember(candidate.Name, start, candidate.CloseBraceIndex);
+                nested = candidate;
+                return candidate.CloseBraceIndex;
+            }
+
+            if (!hasExpression && (value is "event" or "operator" or "~") &&
+                (index == start || tokens[index - 1].Value != "@"))
+            {
+                excluded = true;
+            }
+
+            if (!hasExpression && value == "const" && (index == start || tokens[index - 1].Value != "@"))
+            {
+                constantStart = index + 1;
+            }
+
+            if (value == ";")
+            {
+                end = index;
+                break;
+            }
+
+            if (value is "=" or "=>")
+            {
+                if (!hasExpression && value == "=>" && index > start && tokens[index - 1].IsIdentifier)
+                {
+                    propertyName = index - 1;
+                }
+
+                hasExpression = true;
+                continue;
+            }
+
+            var groupEnd = FindGroupEnd(tokens, index, includeAngles: !hasExpression && !excluded);
+            if (groupEnd < 0 || groupEnd >= owner.CloseBraceIndex)
+            {
+                continue;
+            }
+
+            if (!hasExpression && value == "<")
+            {
+                genericName = tokens[groupEnd + 1].Value == "(" ? index - 1 : -1;
+            }
+            else if (!hasExpression && value == "(" && methodName < 0 && index > start &&
+                     tokens[groupEnd + 1].Value is "where" or ":" or ";" or "{" or "=>")
+            {
+                var nameIndex = genericName >= 0 ? genericName : index - 1;
+                if (tokens[nameIndex].IsIdentifier)
+                {
+                    methodName = nameIndex;
+                }
+
+                genericName = -1;
+            }
+            else if (!hasExpression && value == "{")
+            {
+                if (index > start && tokens[index - 1].IsIdentifier)
+                {
+                    propertyName = index - 1;
+                }
+
+                end = groupEnd;
+                if (tokens[groupEnd + 1].Value != "=")
+                {
+                    break;
+                }
+            }
+
+            index = groupEnd;
+        }
+
+        if (end >= owner.CloseBraceIndex || excluded)
+        {
+            return end;
+        }
+
+        if (constantStart >= 0)
+        {
+            ReadNamedSegments(tokens, constantStart, end, addMember, (start, end));
+        }
+        else if (methodName < 0 || tokens[methodName].Value != owner.Name ||
+                 (methodName > start && tokens[methodName - 1].Value == "."))
+        {
+            var nameIndex = methodName >= 0 ? methodName : propertyName;
+            if (nameIndex >= 0)
+            {
+                addMember(tokens[nameIndex].Value, start, end);
+            }
+        }
+
+        return end;
+    }
+
+    private static void ReadNamedSegments(
+        IReadOnlyList<Token> tokens,
+        int start,
+        int end,
+        Action<string, int, int> addMember,
+        (int Start, int End)? sharedSpan = null)
+    {
+        var segmentStart = start;
+        var nameIndex = -1;
+        var hasDefault = false;
+        for (var index = start; index <= end; index++)
+        {
+            if (index == end || tokens[index].Value == ",")
+            {
+                if (nameIndex >= 0)
+                {
+                    var (memberStart, memberEnd) = sharedSpan ?? (segmentStart, index - 1);
+                    addMember(tokens[nameIndex].Value, memberStart, memberEnd);
+                }
+
+                segmentStart = index + 1;
+                nameIndex = -1;
+                hasDefault = false;
+                continue;
+            }
+
+            if (tokens[index].Value == "=")
+            {
+                hasDefault = true;
+            }
+
+            var groupEnd = FindGroupEnd(tokens, index, includeAngles: true);
+            if (groupEnd > index && groupEnd < end &&
+                (!hasDefault || tokens[index].Value != "<" || tokens[groupEnd + 1].Value == "."))
+            {
+                index = groupEnd;
+            }
+            else if (!hasDefault && tokens[index].IsIdentifier)
+            {
+                nameIndex = index;
+            }
+        }
+    }
+
+    private static int FindGroupEnd(IReadOnlyList<Token> tokens, int index, bool includeAngles)
+    {
+        var close = tokens[index].Value switch
+        {
+            "(" => ")",
+            "[" => "]",
+            "{" => "}",
+            "<" when includeAngles => ">",
+            _ => null
+        };
+        return close is null ? -1 : FindMatching(tokens, index, tokens[index].Value, close);
+    }
+
+    private static bool TryFindDeclarations(
+        IReadOnlyList<Token> tokens,
+        out IReadOnlyList<TypeDeclaration> declarations)
+    {
+        var found = new List<TypeDeclaration>();
+        for (var index = 0; index < tokens.Count; index++)
+        {
+            var keyword = tokens[index].Value;
+            if (keyword is not ("class" or "record" or "struct" or "interface" or "enum"))
+            {
+                continue;
+            }
+
+            if (keyword is "class" or "struct" && index > 0 && tokens[index - 1].Value == "record")
+            {
+                continue;
+            }
+
+            var nameIndex = index + 1;
+            var isRecordStruct = keyword == "record" &&
+                nameIndex < tokens.Count &&
+                tokens[nameIndex].Value == "struct";
+            var isRecordClass = keyword == "record" &&
+                nameIndex < tokens.Count &&
+                tokens[nameIndex].Value == "class";
+            if (isRecordStruct || isRecordClass)
+            {
+                nameIndex++;
+            }
+
+            if (nameIndex >= tokens.Count || !tokens[nameIndex].IsIdentifier)
+            {
+                continue;
+            }
+
+            var openBraceIndex = FindBodyOpenBrace(tokens, nameIndex + 1);
+            int closeBraceIndex;
+            if (openBraceIndex < 0)
+            {
+                var parameterListIndex = nameIndex + 1;
+                if (parameterListIndex < tokens.Count && tokens[parameterListIndex].Value == "<")
+                {
+                    var genericEndIndex = FindMatching(tokens, parameterListIndex, "<", ">");
+                    if (genericEndIndex < 0)
+                    {
+                        continue;
+                    }
+
+                    parameterListIndex = genericEndIndex + 1;
+                }
+
+                if (parameterListIndex >= tokens.Count)
+                {
+                    continue;
+                }
+
+                var headerEndIndex = parameterListIndex;
+                if (tokens[parameterListIndex].Value == "(")
+                {
+                    var parameterEndIndex = FindMatching(tokens, parameterListIndex, "(", ")");
+                    if (parameterEndIndex < 0)
+                    {
+                        continue;
+                    }
+
+                    headerEndIndex = parameterEndIndex + 1;
+                }
+                else if (keyword != "record" ||
+                    tokens[parameterListIndex].Value is not (";" or ":" or "where") ||
+                    !found.Exists(parent => parent.OpenBraceIndex < index && index < parent.CloseBraceIndex) ||
+                    !StartsAtDeclarationBoundary(tokens, index))
+                {
+                    continue;
+                }
+
+                var endIndex = nameIndex + 1;
+                while (endIndex < tokens.Count && tokens[endIndex].Value is not ("{" or ";" or "=>"))
+                {
+                    endIndex++;
+                }
+
+                if (endIndex >= tokens.Count || tokens[endIndex].Value != ";" || headerEndIndex > endIndex)
+                {
+                    continue;
+                }
+
+                // An empty body span keeps nesting and test-method detection unchanged.
+                openBraceIndex = closeBraceIndex = endIndex;
+            }
+            else
+            {
+                closeBraceIndex = FindMatching(tokens, openBraceIndex, "{", "}");
+                if (closeBraceIndex < 0)
+                {
+                    declarations = [];
+                    return false;
+                }
+            }
+
+            var modifiers = ReadModifiers(tokens, index);
+            found.Add(new TypeDeclaration(
+                index,
+                nameIndex,
+                openBraceIndex,
+                closeBraceIndex,
+                tokens[nameIndex].Value,
+                modifiers.Contains("partial"),
+                IsQualifyingClass: keyword is "class" or "record" &&
+                    !isRecordStruct &&
+                    modifiers.Contains("public") &&
+                    !modifiers.Contains("abstract") &&
+                    !modifiers.Contains("static")));
+        }
+
+        declarations = found;
+        return BracesAreBalanced(tokens);
+    }
+
+    private static bool StartsAtDeclarationBoundary(IReadOnlyList<Token> tokens, int keywordIndex)
+    {
+        var start = FindDeclarationStart(tokens, keywordIndex);
+        var previous = start - 1;
+        if (previous < 0 || tokens[previous].Value is "{" or "}" or ";")
+        {
+            return true;
+        }
+
+        var previousLine = tokens[previous].Line;
+        while (previous > 0 && tokens[previous - 1].Line == previousLine)
+        {
+            previous--;
+        }
+
+        return tokens[previous].Value == "#" && previousLine < tokens[start].Line;
+    }
+
+    private static int FindBodyOpenBrace(IReadOnlyList<Token> tokens, int startIndex)
+    {
+        for (var index = startIndex; index < tokens.Count; index++)
+        {
+            if (tokens[index].Value == "{")
+            {
+                return index;
+            }
+
+            if (tokens[index].Value is ";" or "=>")
+            {
+                return -1;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int FindDeclarationStart(IReadOnlyList<Token> tokens, int keywordIndex)
+    {
+        var start = keywordIndex;
+        while (start > 0)
+        {
+            if (tokens[start - 1].Value is "public" or "internal" or "private" or "protected" or
+                "abstract" or "sealed" or "static" or "partial" or "readonly" or "ref" or "unsafe" or "new" or "file")
+            {
+                start--;
+                continue;
+            }
+            if (tokens[start - 1].Value != "]") break;
+            var depth = 1;
+            var index = start - 2;
+            for (; index >= 0; index--)
+            {
+                if (tokens[index].Value == "]") depth++;
+                if (tokens[index].Value == "[" && --depth == 0) break;
+            }
+            if (index < 0) break;
+            start = index;
+        }
+        return start;
+    }
+
+    private static HashSet<string> ReadModifiers(IReadOnlyList<Token> tokens, int keywordIndex)
+    {
+        var modifiers = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = keywordIndex - 1; index >= 0; index--)
+        {
+            if (tokens[index].Value is "{" or "}" or ";")
+            {
+                break;
+            }
+
+            modifiers.Add(tokens[index].Value);
+        }
+
+        return modifiers;
+    }
+
+    private static bool ContainsTestMethodAttribute(
+        IReadOnlyList<Token> tokens,
+        TypeDeclaration declaration,
+        IReadOnlyList<TypeDeclaration> declarations)
+    {
+        for (var index = declaration.OpenBraceIndex + 1; index < declaration.CloseBraceIndex; index++)
+        {
+            var nested = declarations.FirstOrDefault(candidate =>
+                candidate.KeywordIndex > declaration.OpenBraceIndex &&
+                candidate.KeywordIndex < declaration.CloseBraceIndex &&
+                candidate.OpenBraceIndex <= index &&
+                index <= candidate.CloseBraceIndex);
+            if (nested is not null)
+            {
+                index = nested.CloseBraceIndex;
+                continue;
+            }
+
+            if (tokens[index].Value != "[")
+            {
+                continue;
+            }
+
+            var closeBracket = FindMatching(tokens, index, "[", "]");
+            if (closeBracket < 0 || closeBracket >= declaration.CloseBraceIndex)
+            {
+                return false;
+            }
+
+            for (var attributeIndex = index + 1; attributeIndex < closeBracket; attributeIndex++)
+            {
+                if (!tokens[attributeIndex].IsIdentifier)
+                {
+                    continue;
+                }
+
+                var name = tokens[attributeIndex].Value;
+                if (name.EndsWith("Fact", StringComparison.Ordinal) ||
+                    name.EndsWith("Theory", StringComparison.Ordinal) ||
+                    name.EndsWith("FactAttribute", StringComparison.Ordinal) ||
+                    name.EndsWith("TheoryAttribute", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            index = closeBracket;
+        }
+
+        return false;
+    }
+
+    private static bool BracesAreBalanced(IReadOnlyList<Token> tokens)
+    {
+        var depth = 0;
+        foreach (var token in tokens)
+        {
+            if (token.Value == "{")
+            {
+                depth++;
+            }
+            else if (token.Value == "}" && --depth < 0)
+            {
+                return false;
+            }
+        }
+
+        return depth == 0;
+    }
+
+    private static int FindMatching(
+        IReadOnlyList<Token> tokens,
+        int openIndex,
+        string openToken,
+        string closeToken)
+    {
+        var depth = 0;
+        for (var index = openIndex; index < tokens.Count; index++)
+        {
+            if (tokens[index].Value == openToken)
+            {
+                depth++;
+            }
+            else if (tokens[index].Value == closeToken && --depth == 0)
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool TryTokenize(string source, out IReadOnlyList<Token> tokens)
+    {
+        var found = new List<Token>();
+        var line = 1;
+        var lineCursor = 0;
+        Token At(string value, bool isIdentifier, int position)
+        {
+            // Count skipped comments and literals as well as whitespace, once per character.
+            while (lineCursor < position)
+                if (source[lineCursor++] == '\n') line++;
+            return new Token(value, isIdentifier, line);
+        }
+        for (var index = 0; index < source.Length;)
+        {
+            if (char.IsWhiteSpace(source[index]))
+            {
+                index++;
+                continue;
+            }
+
+            if (source[index] == '/' && index + 1 < source.Length && source[index + 1] == '/')
+            {
+                index += 2;
+                while (index < source.Length && source[index] is not ('\r' or '\n'))
+                {
+                    index++;
+                }
+                continue;
+            }
+
+            if (source[index] == '/' && index + 1 < source.Length && source[index + 1] == '*')
+            {
+                var end = source.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    tokens = [];
+                    return false;
+                }
+
+                index = end + 2;
+                continue;
+            }
+
+            if (TrySkipStringOrCharacter(source, ref index, out var recognized))
+            {
+                // A literal contributes no identifiers, but can end a positional parameter.
+                found.Add(At("literal", false, index - 1));
+                continue;
+            }
+
+            if (recognized)
+            {
+                tokens = [];
+                return false;
+            }
+
+            if (char.IsLetter(source[index]) || source[index] == '_')
+            {
+                var start = index++;
+                while (index < source.Length &&
+                    (char.IsLetterOrDigit(source[index]) || source[index] == '_'))
+                {
+                    index++;
+                }
+
+                found.Add(At(source[start..index], true, start));
+                continue;
+            }
+
+            if (source[index] == '=' && index + 1 < source.Length && source[index + 1] == '>')
+            {
+                found.Add(At("=>", false, index));
+                index += 2;
+                continue;
+            }
+
+            found.Add(At(source[index].ToString(), false, index));
+            index++;
+        }
+
+        tokens = found;
+        return true;
+    }
+
+    private static bool TrySkipStringOrCharacter(string source, ref int index, out bool recognized)
+    {
+        recognized = false;
+        var start = index;
+        if (source[index] == '\'')
+        {
+            recognized = true;
+            index++;
+            while (index < source.Length)
+            {
+                if (source[index] == '\\')
+                {
+                    index += 2;
+                }
+                else if (source[index++] == '\'')
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        var prefixIndex = index;
+        var verbatim = false;
+        var interpolated = false;
+        while (prefixIndex < source.Length && source[prefixIndex] == '$')
+        {
+            interpolated = true;
+            prefixIndex++;
+        }
+        if (prefixIndex < source.Length && source[prefixIndex] == '@')
+        {
+            verbatim = true;
+            prefixIndex++;
+            if (prefixIndex < source.Length && source[prefixIndex] == '$')
+            {
+                interpolated = true;
+                prefixIndex++;
+            }
+        }
+        else if (prefixIndex == index && source[prefixIndex] == '@')
+        {
+            verbatim = true;
+            prefixIndex++;
+            if (prefixIndex < source.Length && source[prefixIndex] == '$')
+            {
+                interpolated = true;
+                prefixIndex++;
+            }
+        }
+
+        if (prefixIndex >= source.Length || source[prefixIndex] != '"')
+        {
+            return false;
+        }
+
+        recognized = true;
+        var quoteCount = 0;
+        while (prefixIndex + quoteCount < source.Length && source[prefixIndex + quoteCount] == '"')
+        {
+            quoteCount++;
+        }
+
+        if (quoteCount >= 3 && !verbatim)
+        {
+            index = prefixIndex + quoteCount;
+            while (index < source.Length)
+            {
+                var closingQuotes = 0;
+                while (index + closingQuotes < source.Length && source[index + closingQuotes] == '"')
+                {
+                    closingQuotes++;
+                }
+                if (closingQuotes >= quoteCount)
+                {
+                    index += quoteCount;
+                    return true;
+                }
+
+                index++;
+            }
+
+            return false;
+        }
+
+        index = prefixIndex + 1;
+        var interpolationDepth = 0;
+        while (index < source.Length)
+        {
+            if (interpolated && interpolationDepth > 0)
+            {
+                if (TrySkipStringOrCharacter(source, ref index, out var nestedRecognized))
+                {
+                    continue;
+                }
+
+                if (nestedRecognized)
+                {
+                    index = start;
+                    return false;
+                }
+            }
+
+            if (interpolated && source[index] == '{')
+            {
+                if (interpolationDepth == 0 &&
+                    index + 1 < source.Length && source[index + 1] == '{')
+                {
+                    index += 2;
+                }
+                else
+                {
+                    interpolationDepth++;
+                    index++;
+                }
+            }
+            else if (interpolated && interpolationDepth > 0 && source[index] == '}')
+            {
+                interpolationDepth--;
+                index++;
+            }
+            else if (interpolationDepth == 0 && verbatim && source[index] == '"' &&
+                index + 1 < source.Length && source[index + 1] == '"')
+            {
+                index += 2;
+            }
+            else if (interpolationDepth == 0 && !verbatim && source[index] == '\\')
+            {
+                index += 2;
+            }
+            else if (interpolationDepth == 0 && source[index] == '"')
+            {
+                index++;
+                return true;
+            }
+            else
+            {
+                index++;
+            }
+        }
+
+        index = start;
+        return false;
+    }
+
+    private sealed record Token(string Value, bool IsIdentifier, int Line);
+
+    private sealed record TypeDeclaration(
+        int KeywordIndex,
+        int NameIndex,
+        int OpenBraceIndex,
+        int CloseBraceIndex,
+        string Name,
+        bool IsPartial,
+        bool IsQualifyingClass);
+}
