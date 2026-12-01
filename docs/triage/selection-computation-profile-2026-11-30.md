@@ -91,6 +91,18 @@ possible root and process seeds. All name filtering and work scheduling are invo
 The next largest sampled path is the changed-test support scan in
 `ImpactReplayChangedSupportReferenceScan.cs`.
 
+The support scan now reuses the referrer closure's index for direct matches. The index records
+the declaring syntax and semantic model with each reference. Direct matching reads the buckets
+for changed-type names and restores source order within each class. The closure builds its type
+and alias inventories from declaration syntax, without visiting method bodies for those inventories.
+
+`WholeTreeSourceReaderDetector` uses the existing invocation text and process facts to decide
+which declarations require a syntax walk. The directory check admits Unicode escapes and
+non-ASCII spellings before applying the original syntax predicate. Git traversal examines
+process seeds and follows recorded invocation targets. The graph reuses invocation nodes when
+it reaches one body through multiple call paths. Guard extraction also reuses qualified target
+IDs within one source file. All these data structures live for one analysis.
+
 Live selection calls `AcceptanceImpactSelectionReader.ReadLive`, which calls the shared
 `AcceptanceImpactSelectionReader.Read` composition. `ImpactReplay` calls the same `Read`
 method with cache bypass. The source guard analysis precedes that shared composition on both paths.
@@ -106,50 +118,57 @@ Each invocation starts with fresh source-analysis stores with disk reuse disable
 reverse-dependency index. The frozen reader uses explicit cache bypass. The optimized session
 uses the live reader from a cold index, as a fresh gate process does.
 
-The unprofiled comparison ran one frozen and one optimized session per candidate, each in its
-own Release process on the host above. Candidate files were already on disk from prior replays,
-so filesystem state was warm. Process startup, collection before the session, checkout setup,
-and settings load are outside the reported interval. A same-process pilot was excluded because
-the process-wide parsed-root store can retain trees across invocations.
+The unprofiled comparison uses one frozen and one optimized session per candidate, each in its
+own Release process on the host above. The frozen runs preceded the final support and guard
+changes. The optimized runs used the same checkout paths, runtime settings, and warm filesystem
+conditions. Process startup, collection before the session, checkout setup, and settings load
+are outside the reported interval. A same-process pilot was excluded because the process-wide
+parsed-root store can retain trees across invocations.
 
 | Candidate | Frozen median (ms) | Optimized median (ms) | Both outcomes |
 | --- | ---: | ---: | --- |
-| e86739bf | 113380.29 | 61335.75 | Abandoned, UnmappedTestClass: ConductorSelfRelaunchTests |
-| 9ead607f | 85763.43 | 72172.10 | Resolved, 22 lanes |
-| 21fa63ec | 79512.82 | 57737.28 | Resolved, 22 lanes |
-| Cohort median | 85763.43 | 61335.75 | |
+| e86739bf | 95085.82 | 56398.42 | Abandoned, UnmappedTestClass: ConductorSelfRelaunchTests |
+| 9ead607f | 115371.19 | 47741.24 | Resolved, 22 lanes |
+| 21fa63ec | 75502.44 | 47705.03 | Resolved, 22 lanes |
+| Cohort median | 95085.82 | 47741.24 | |
 
-The equally weighted cohort median fell by **28.48%**. This misses the 60% target. The
+The equally weighted cohort median fell by **49.79%**. The 60% target requires a median no
+greater than 38034.33 ms, leaving a 9706.92 ms gap in this comparison. The
 SHA-256 of each serialized selection record matched its paired run after setting
 `SelectionMilliseconds` to zero. The record includes the selected and skipped classes,
 lane dispositions, guard classes, support summaries, coverage, and fallback reason.
 
 ## Follow-up profile
 
-The optimized build was sampled with the original EventPipe settings over all three candidates.
+The final build was sampled with the original EventPipe settings over all three candidates.
 The main selection thread owns the running interval and waits for its file workers. Worker
-thread samples do not add to that interval. The baseline below comes from the original
-recorded profile. Its guard store could reuse facts. This follow-up disabled guard-store reuse,
-as in the unprofiled comparison.
+thread samples do not add to that interval. The frozen shares come from the original recorded
+profile, which could reuse stored guard facts. The final sample disabled guard-store reuse, as
+in the unprofiled comparison. The profiled selection times were 117227.68, 133088.94, and
+93538.51 ms in candidate order. The timing comparison above uses the separate unprofiled runs.
 
 | Phase (sampled thread time) | Frozen share | Optimized share |
 | --- | ---: | ---: |
-| File reads and hashing | 1.32% | 2.15% |
-| Parsing | 3.10% | 6.07% |
-| Index assembly | 0.06% | 0.04% |
-| Closure walk | 0.10% | 0.18% |
-| Git reads | 0.22% | 0.40% |
-| Residual | 95.20% | 91.16% |
-| Guard semantic extraction (within residual) | 53.16% | 19.09% |
-| Changed-test support scan (within residual) | 15.24% | 24.77% |
-| Guard graph evaluation (within residual) | 8.97% | 21.68% |
+| File reads and hashing | 1.32% | 3.45% |
+| Parsing | 3.10% | 4.13% |
+| Index assembly | 0.06% | 0.05% |
+| Closure walk | 0.10% | 0.14% |
+| Git reads | 0.22% | 0.25% |
+| Residual | 95.20% | 91.98% |
+| Guard semantic extraction (within residual) | 53.16% | 29.12% |
+| Changed-test support scan (within residual) | 15.24% | 17.07% |
+| Guard graph evaluation (within residual) | 8.97% | 11.81% |
+| Selection augmentation (within residual) | 4.81% | 15.16% |
+| Class inventory (within residual) | 5.65% | 11.19% |
 
-Changed-test support scanning and guard graph evaluation account for 46.45% of optimized
-session samples. Syntax descendant enumeration alone accounted for approximately 10.8 seconds
-of sampled support time and 13.5 seconds of sampled guard graph time across this cohort.
-Within those phases, `ImpactReplayChangedSupportReferrerClosure` construction accounted for
-21.90 seconds of sampled time and `WholeTreeSourceReaderDetector.Read` for 28.02 seconds.
+The intermediate profile after guard extraction alone put changed-test support scanning and
+guard graph evaluation at 46.45% of samples. Syntax descendant enumeration accounted for about
+10.8 seconds of sampled support time and 13.5 seconds of sampled guard graph time across that
+cohort. Those two phases account for 28.88% of samples after the additional cuts.
 
-A diagnostic replay of `9ead607f` with the same filtered extractor and two file workers
-took 60875.08 ms. The eight-worker run took 56396.77 ms. Both produced the same stable
-selection record. These single-candidate runs are separate from the cohort medians.
+Semantic binding remains the largest cost. `SemanticModel.GetSymbolInfo` accounts for 72.61
+seconds of the 99.65 seconds of sampled guard extraction. Within the other phases,
+`AcceptanceTestClassSourceCache.Extract` accounts for 36.51 seconds of sampled class inventory.
+`AssemblyScanningGuardTestClasses` and `ImpactReplayDeclaredGuardSelection` account for 24.84
+and 21.76 seconds of sampled selection augmentation. These three paths together account for
+about 24.3% of the final session samples.

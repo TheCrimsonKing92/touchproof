@@ -74,7 +74,7 @@ internal static class PreChangeImpactSelectionReader
             ? ReverseDependencyTestSelection.Resolved([])
             : PreChangeSelectionReference.Read(checkout, productionSources, bypassCache: bypassCache,
                 propagateShippingSourceReach: true, changedLineRanges: changedLineRanges, sourceTexts: sourceTexts);
-        var augmented = ImpactReplayChangedTestClassSelection.Read(checkout, changedTests, selection.TestClassNames, routing,
+        var augmented = PreChangeChangedTestClassSelection.Read(checkout, changedTests, selection.TestClassNames, routing,
             supportClosureThreshold, sources: sources);
         selection = ImpactReplaySelectionAugmentation.Apply(selection, changedFiles, sources, classes, guards,
             out var declaredGuards, scopeChangedTestsByProject ? null : augmented.QualifiedClasses,

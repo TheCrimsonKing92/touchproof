@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -89,7 +90,7 @@ internal static class PreChangeSelectionSourceGuards
                     symbol is IFieldSymbol { IsStatic: false } or IMethodSymbol { MethodKind: MethodKind.Constructor } ||
                     declaration is MethodDeclarationSyntax method && method.AttributeLists.SelectMany(list => list.Attributes)
                         .Any(attribute => attribute.Name.ToString().Split('.').Last() is "Fact" or "FactAttribute" or "Theory" or "TheoryAttribute"),
-                    snapshot, WholeTreeSourceReaderDetector.RootSeed(declaration), WholeTreeSourceReaderDetector.ProcessSeed(declaration),
+                    snapshot, PreChangeWholeTreeSourceReaderDetector.RootSeed(declaration), PreChangeWholeTreeSourceReaderDetector.ProcessSeed(declaration),
                     symbol is IMethodSymbol callable ? callable.Parameters.Select(parameter => parameter.Name).ToArray() : [],
                     calls.Order(StringComparer.Ordinal).ToArray(), declaration.DescendantNodes().OfType<InvocationExpressionSyntax>()
                         .Select(call => call.ToString()).ToArray(), invocations.ToArray()));
@@ -121,8 +122,8 @@ internal static class PreChangeSelectionSourceGuards
             group => group.Select(member => member.Id).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
         var readers = members.Where(member => hasSnapshotCache && member.SnapshotSeed)
             .Select(member => member.Id).ToHashSet(StringComparer.Ordinal);
-        WholeTreeSourceReaderDetector.Propagate(readers, edges);
-        readers.UnionWith(WholeTreeSourceReaderDetector.Read(sources, files, edges));
+        PreChangeWholeTreeSourceReaderDetector.Propagate(readers, edges);
+        readers.UnionWith(PreChangeWholeTreeSourceReaderDetector.Read(sources, files, edges));
         // A concrete test can inherit its runnable method and initialization without declaring a member itself.
         var types = files.SelectMany(file => file.Types).GroupBy(type => type.Id, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);

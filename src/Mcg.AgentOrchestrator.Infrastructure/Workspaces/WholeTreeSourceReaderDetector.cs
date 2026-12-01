@@ -7,20 +7,28 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // A reader reaches both a root lookup and a repository-wide enumeration. Neither alone is sufficient.
 internal static class WholeTreeSourceReaderDetector
 {
-    private sealed record Body(SourceReaderFileFacts.MemberFact Facts, SyntaxNode Node);
+    private sealed class Body(SourceReaderFileFacts.MemberFact facts, Lazy<SyntaxNode[]> declarations)
+    {
+        internal SourceReaderFileFacts.MemberFact Facts { get; } = facts;
+        internal SyntaxNode Node => declarations.Value[Facts.Ordinal];
+        internal InvocationExpressionSyntax[] Calls => _calls ??=
+            Node.DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
+
+        private InvocationExpressionSyntax[]? _calls;
+    }
 
     internal static HashSet<string> Read(ImpactReplayTestSourceIndex sources, SourceReaderFileFacts[] files,
-        Dictionary<string, HashSet<string>> edges)
+        Dictionary<string, HashSet<string>> edges, Action<string>? onDirectoryScan = null)
     {
         var declarations = new Dictionary<string, List<Body>>(StringComparer.Ordinal);
         // The merged facts follow candidate tree order, including full-only inputs with empty paths.
         foreach (var (tree, file) in sources.Trees.Zip(files))
         {
-            var nodes = SourceReaderFileFacts.Declarations(tree.GetRoot()).ToArray();
+            var nodes = new Lazy<SyntaxNode[]>(() => SourceReadingGuardTestClasses.GuardDeclarations(tree.GetRoot()).ToArray());
             foreach (var member in file.Members)
             {
                 if (!declarations.TryGetValue(member.Id, out var bodies)) declarations[member.Id] = bodies = [];
-                bodies.Add(new(member, nodes[member.Ordinal]));
+                bodies.Add(new(member, nodes));
             }
         }
         var roots = new HashSet<string>(StringComparer.Ordinal);
@@ -31,10 +39,8 @@ internal static class WholeTreeSourceReaderDetector
         foreach (var (member, nodes) in declarations)
         foreach (var body in nodes)
         {
-            var node = body.Node;
-            var calls = node.DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
             if (body.Facts.RootSeed) roots.Add(member);
-            if (calls.Any(call => IsWholeDirectoryTraversal(call, node, member, edges, declarations)) ||
+            if (ReadsWholeDirectory(body, member) ||
                 gitCallers.Contains(member) && GitThroughHelpers(member, body, new Dictionary<string, ExpressionSyntax>(),
                     new HashSet<string>(StringComparer.Ordinal), gitCallers, declarations))
                 traversals.Add(member);
@@ -43,6 +49,16 @@ internal static class WholeTreeSourceReaderDetector
         Propagate(traversals, edges);
         roots.IntersectWith(traversals);
         return roots;
+
+        bool ReadsWholeDirectory(Body body, string member)
+        {
+            // The receiver must spell Directory. Keep spellings the lexer may normalize.
+            if (!body.Facts.InvocationTexts.Any(text => text.Contains("Directory", StringComparison.Ordinal) ||
+                    text.Contains("\\u", StringComparison.Ordinal) || text.Contains("\\U", StringComparison.Ordinal) ||
+                    text.AsSpan().IndexOfAnyExceptInRange('\0', '\x7f') >= 0)) return false;
+            onDirectoryScan?.Invoke(member);
+            return body.Calls.Any(call => IsWholeDirectoryTraversal(call, body.Node, member, edges, declarations));
+        }
     }
 
     internal static bool RootSeed(SyntaxNode node) => node.DescendantNodes().OfType<InvocationExpressionSyntax>()
@@ -60,12 +76,14 @@ internal static class WholeTreeSourceReaderDetector
         Dictionary<string, ExpressionSyntax> bindings, HashSet<string> active, HashSet<string> gitCallers,
         Dictionary<string, List<Body>> declarations)
     {
+        if (!body.Facts.ProcessSeed && !body.Facts.InvocationTargets.Any(targets => targets.Any(gitCallers.Contains)))
+            return false;
         if (!active.Add(symbol)) return false;
         try
         {
             var member = body.Node;
-            var calls = member.DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
-            if (IsGitTraversal(member, calls, bindings)) return true;
+            var calls = body.Calls;
+            if (body.Facts.ProcessSeed && IsGitTraversal(member, calls, bindings)) return true;
             for (var callIndex = 0; callIndex < calls.Length; callIndex++)
             {
                 var call = calls[callIndex];

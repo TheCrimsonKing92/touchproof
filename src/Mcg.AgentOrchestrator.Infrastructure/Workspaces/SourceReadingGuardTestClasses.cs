@@ -68,6 +68,7 @@ internal static class SourceReadingGuardTestClasses
                     owner.BaseList?.WithoutTrivia().ToFullString() ?? ""));
             }
             var members = new List<SourceReaderFileFacts.MemberFact>();
+            var trackedTargets = new Dictionary<ISymbol, string[]>(ReferenceEqualityComparer.Instance);
             var ordinal = 0;
             foreach (var declaration in GuardDeclarations(root))
             {
@@ -113,15 +114,14 @@ internal static class SourceReadingGuardTestClasses
                         var canonical = (target is IMethodSymbol { ReducedFrom: { } unreduced }
                             ? unreduced : target).OriginalDefinition;
                         snapshot |= IsSnapshotRead(canonical);
-                        // Metadata and untracked local-function/accessor symbols cannot seed this graph.
-                        foreach (var reference in canonical.DeclaringSyntaxReferences)
+                        if (canonical.DeclaringSyntaxReferences.IsEmpty) continue;
+                        if (!trackedTargets.TryGetValue(canonical, out var ids))
                         {
-                            if (!pathsByTree.TryGetValue(reference.SyntaxTree, out var path) ||
-                                reference.GetSyntax() is not { } node ||
-                                !(node is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax ||
-                                  node is VariableDeclaratorSyntax { Parent: { Parent: BaseFieldDeclarationSyntax } }) ||
-                                !node.Ancestors().OfType<ClassDeclarationSyntax>().Any()) continue;
-                            var id = Qualify(Id(canonical), path);
+                            ids = ReadTrackedIds(canonical);
+                            trackedTargets.Add(canonical, ids);
+                        }
+                        foreach (var id in ids)
+                        {
                             calls.Add(id);
                             if (invocation is not null) (invocationTargets ??= []).Add(id);
                         }
@@ -141,6 +141,23 @@ internal static class SourceReadingGuardTestClasses
             return description with { Types = types.ToArray(), Members = members.ToArray(),
                 DeclaredSymbolIds = typeIds.Concat(members.Select(member => member.Id))
                     .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() };
+
+            string[] ReadTrackedIds(ISymbol canonical)
+            {
+                List<string>? ids = null;
+                string? id = null;
+                // Local-function and accessor symbols cannot contribute edges to this graph.
+                foreach (var reference in canonical.DeclaringSyntaxReferences)
+                {
+                    if (!pathsByTree.TryGetValue(reference.SyntaxTree, out var path) ||
+                        reference.GetSyntax() is not { } node ||
+                        !(node is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax ||
+                          node is VariableDeclaratorSyntax { Parent: { Parent: BaseFieldDeclarationSyntax } }) ||
+                        !node.Ancestors().OfType<ClassDeclarationSyntax>().Any()) continue;
+                    (ids ??= []).Add(Qualify(id ??= Id(canonical), path));
+                }
+                return ids?.ToArray() ?? [];
+            }
         }
     }
 
@@ -149,7 +166,7 @@ internal static class SourceReadingGuardTestClasses
     private static bool ContainsDeclarations(SyntaxNode node) =>
         node is not (BlockSyntax or ArrowExpressionClauseSyntax or EqualsValueClauseSyntax);
 
-    private static IEnumerable<SyntaxNode> GuardDeclarations(SyntaxNode root) => root.DescendantNodes(ContainsDeclarations)
+    internal static IEnumerable<SyntaxNode> GuardDeclarations(SyntaxNode root) => root.DescendantNodes(ContainsDeclarations)
         .Where(node => node is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax ||
             node is VariableDeclaratorSyntax { Parent: { Parent: BaseFieldDeclarationSyntax } });
 
