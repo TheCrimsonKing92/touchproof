@@ -19,10 +19,6 @@
     <Compile Include="..\GitProbeRefFileFastPath.cs" Link="GitProbeRefFileFastPath.cs" />
     <Compile Include="..\FixtureRepositoryWriter.cs" Link="FixtureRepositoryWriter.cs" />
     <Compile Include="..\InProcessGitFunnel.cs" Link="InProcessGitFunnel.cs" />
-    <Compile Include="..\FixtureIgnoreRules.cs" Link="FixtureIgnoreRules.cs" />
-    <Compile Include="..\FixtureStatusFormatter.cs" Link="FixtureStatusFormatter.cs" />
-    <Compile Include="..\FixtureUnifiedDiff.cs" Link="FixtureUnifiedDiff.cs" />
-    <Compile Include="..\FixtureWorktreeScan.cs" Link="FixtureWorktreeScan.cs" />
     <Compile Include="..\ConsoleCapture.cs" Link="ConsoleCapture.cs" />
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.cs" />
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" />
