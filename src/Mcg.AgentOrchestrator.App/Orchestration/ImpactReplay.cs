@@ -177,10 +177,11 @@ internal static class ImpactReplay
             var checkNames = settings.DeclaredDotnetTestChecks.Where(check => check.Project is { } project &&
                     Path.GetFileName(project.Replace('\\', '/')).Equals("Mcg.AgentOrchestrator.Infrastructure.Tests.csproj", StringComparison.OrdinalIgnoreCase))
                 .Select(check => check.Name).ToArray();
-            var classes = AcceptanceTestClassSourceScanner.Scan(checkout);
+            var testFiles = LaneTestSourceRootResolver.SourceFiles(checkout, LaneTestSourceRootResolver.Resolve(checkout));
+            var parsedSources = new ImpactReplayTestSourceIndex.ParsedSources();
+            var classes = AcceptanceTestClassSourceScanner.Scan(checkout, testFiles, sourceTexts: null, parsedSources);
             var routing = new ImpactReplayChangedSourceRouting(checkout);
-            var testSources = new ImpactReplayTestSourceIndex(LaneTestSourceRootResolver.SourceFiles(checkout,
-                LaneTestSourceRootResolver.Resolve(checkout)), routing.TestProjects, checkout);
+            var testSources = new ImpactReplayTestSourceIndex(testFiles, routing.TestProjects, checkout, parsedSources);
             var guards = SourceReadingGuardTestClasses.Read(testSources, classes);
             context.GuardClasses = guards?.Classes.ToArray();
             var lanes = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, classes);

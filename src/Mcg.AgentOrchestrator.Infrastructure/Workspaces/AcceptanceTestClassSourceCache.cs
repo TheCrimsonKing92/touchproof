@@ -36,7 +36,9 @@ internal sealed class AcceptanceTestClassSourceCache
     internal IReadOnlyList<AcceptanceTestClassSourceScanner.FileExtract> Extract(
         string worktreePath, IReadOnlyList<string> paths,
         Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractFile = null,
-        SelectionSourceTexts? sourceTexts = null)
+        SelectionSourceTexts? sourceTexts = null,
+        ImpactReplayTestSourceIndex.ParsedSources? parsedSources = null,
+        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText = null)
     {
         var root = Path.GetFullPath(worktreePath);
         object gate;
@@ -56,7 +58,7 @@ internal sealed class AcceptanceTestClassSourceCache
             // but retain enumeration order for cross-file resolution and deterministic errors.
             Parallel.For(0, paths.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, index =>
             {
-                try { parsed[index] = ReadFile(paths[index], previous, store, extractFile, sourceTexts); }
+                try { parsed[index] = ReadFile(paths[index], previous, store, extractFile, sourceTexts, parsedSources, extractText); }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
                     errors[index] = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
@@ -93,7 +95,8 @@ internal sealed class AcceptanceTestClassSourceCache
     private CachedFile ReadFile(string inputPath, WorktreeEntry? previous,
         AcceptanceTestClassSourceExtractStore? store,
         Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractFile,
-        SelectionSourceTexts? sourceTexts)
+        SelectionSourceTexts? sourceTexts, ImpactReplayTestSourceIndex.ParsedSources? parsedSources,
+        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText)
     {
         var path = Path.GetFullPath(inputPath);
         // Stat before reading: never associate old contents with a later write's metadata.
@@ -116,7 +119,9 @@ internal sealed class AcceptanceTestClassSourceCache
             if (hash is not null && store!.TryRead(hash, out extract))
                 return new CachedFile(length, lastWriteUtc, extract, parses);
             // Hash and parse the same decoded string, even if the file changes during extraction.
-            extract = AcceptanceTestClassSourceScanner.ExtractText(text);
+            extract = parsedSources is not null
+                ? AcceptanceTestClassSourceScanner.ExtractRoot(parsedSources.Parse(path, text, length, lastWriteUtc))
+                : (extractText ?? AcceptanceTestClassSourceScanner.ExtractText)(text);
             if (hash is not null) store!.Write(hash, extract);
         }
         Interlocked.Increment(ref _parsedFileCount);

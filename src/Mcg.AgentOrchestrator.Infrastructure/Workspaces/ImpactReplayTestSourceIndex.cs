@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -10,10 +11,11 @@ internal sealed class ImpactReplayTestSourceIndex
     internal IReadOnlyList<ImpactReplayChangedSourceRouting.Project>? Projects { get; }
     internal string? RepositoryRoot { get; }
     internal ImpactReplayTestSourceIndex(IEnumerable<string> files,
-        IReadOnlyList<ImpactReplayChangedSourceRouting.Project>? projects = null, string? repositoryRoot = null)
+        IReadOnlyList<ImpactReplayChangedSourceRouting.Project>? projects = null, string? repositoryRoot = null,
+        ParsedSources? parsedSources = null)
         : this(files.Distinct(StringComparer.Ordinal).Select(file =>
         {
-            var tree = CSharpSourceFileRootReader.Read(file).SyntaxTree;
+            var tree = parsedSources?.FindCurrentTree(file) ?? CSharpSourceFileRootReader.Read(file).SyntaxTree;
             return tree.FilePath.Equals(file, StringComparison.Ordinal) ? tree : tree.WithFilePath(file);
         }), projects, repositoryRoot)
     {
@@ -29,6 +31,30 @@ internal sealed class ImpactReplayTestSourceIndex
         foreach (var tree in Trees)
             if (tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
                 throw new InvalidDataException($"Cannot parse test source '{tree.FilePath}'.");
+    }
+
+    // Pass cold inventory parses directly to the guard index for this invocation. Existing
+    // extract and parsed-root caches still own their own hits and lifetimes.
+    internal sealed class ParsedSources
+    {
+        private readonly ConcurrentDictionary<string, ParsedSource> _sources = new(StringComparer.Ordinal);
+
+        internal SyntaxNode Parse(string path, string text, long length, DateTime lastWriteUtc)
+        {
+            var tree = AcceptanceTestClassSourceScanner.ParseText(text, path);
+            _sources[path] = new(tree, length, lastWriteUtc);
+            return tree.GetRoot();
+        }
+
+        internal SyntaxTree? FindCurrentTree(string path)
+        {
+            if (!_sources.TryGetValue(path, out var source)) return null;
+            var file = new FileInfo(path);
+            return file.Exists && file.Length == source.Length && file.LastWriteTimeUtc == source.LastWriteUtc
+                ? source.Tree : null;
+        }
+
+        private sealed record ParsedSource(SyntaxTree Tree, long Length, DateTime LastWriteUtc);
     }
 
     internal static string ClassName(ClassDeclarationSyntax declaration)

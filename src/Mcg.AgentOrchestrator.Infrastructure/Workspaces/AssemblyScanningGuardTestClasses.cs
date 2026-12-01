@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Microsoft.CodeAnalysis;
@@ -97,7 +98,7 @@ internal static class AssemblyScanningGuardTestClasses
     private static string RepositoryPath(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 
     // Separate compilations preserve assembly identities and Roslyn's ambiguity and alias handling.
-    // Their trees come from the same parsed-root cache as the test-source index.
+    // Test sources use the indexed trees so scan positions bind against the same syntax.
     private sealed class ProjectGraph(string root, IReadOnlyList<ImpactReplayChangedSourceRouting.Project> tests,
         IReadOnlyDictionary<string, SyntaxTree> trees, IReadOnlyList<string> changed)
     {
@@ -139,12 +140,36 @@ internal static class AssemblyScanningGuardTestClasses
             if (_compilations.TryGetValue(path, out var compilation)) return compilation;
             var project = Read(path);
             var references = References(path).Select(pair => Compile(pair.Key).ToMetadataReference(pair.Value));
-            var sourceTrees = project.Sources.Where(File.Exists).Select(source =>
-                trees.TryGetValue(source, out var tree) ? tree : CSharpSourceFileRootReader.Read(source).SyntaxTree);
+            // Compilation needs the candidate text and path. Reading through the focused-evidence
+            // cache would also hash each cold file and index declaration names that binding never uses.
+            var sourceTrees = ReadProjectTrees(project);
             compilation = CSharpCompilation.Create(project.AssemblyName, sourceTrees, references.Prepend(_runtime),
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             _paths.Add(compilation, path);
             return _compilations[path] = compilation;
+        }
+
+        private SyntaxTree[] ReadProjectTrees(Project project)
+        {
+            var paths = project.Sources.Where(File.Exists).ToArray();
+            var sourceTrees = new SyntaxTree[paths.Length];
+            var faults = new ExceptionDispatchInfo?[paths.Length];
+            Parallel.For(0, paths.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 }, index =>
+            {
+                var path = paths[index];
+                try
+                {
+                    sourceTrees[index] = trees.TryGetValue(path, out var tree)
+                        ? tree
+                        : CSharpSyntaxTree.ParseText(File.ReadAllText(path), path: path);
+                }
+                catch (Exception error)
+                {
+                    faults[index] = ExceptionDispatchInfo.Capture(error);
+                }
+            });
+            faults.FirstOrDefault(fault => fault is not null)?.Throw();
+            return sourceTrees;
         }
 
         private Project Read(string path)

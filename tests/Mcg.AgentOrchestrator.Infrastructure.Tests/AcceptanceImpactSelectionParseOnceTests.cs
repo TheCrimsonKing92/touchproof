@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
+// Parallel-safe: each replay owns its checkout and observes only its own parse operations.
 public sealed class AcceptanceImpactSelectionParseOnceTests
 {
     private const string TestRoot = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
@@ -15,15 +16,16 @@ public sealed class AcceptanceImpactSelectionParseOnceTests
     {
         using var fixture = new GitWorkspaceLaunchFixture();
         var checkout = CreateCheckout(fixture, AlphaWithReference);
-        using var parses = FocusedEvidenceParsedRootCache.Observe(checkout);
+        using var cache = AcceptanceTestClassSourceCache.Use(new AcceptanceTestClassSourceCache(null));
+        using var inventoryParses = AcceptanceTestClassSourceScanner.CountParsesForTests();
+        using var indexParses = FocusedEvidenceParsedRootCache.Observe(checkout);
 
         var result = AcceptanceImpactSelectionReader.ReadLive(checkout, [Support]);
 
         Assert.Equal(["SampleTests.AlphaTests"], result.SupportProjectClasses![Project]);
         Assert.Equal(1, Assert.Single(result.SupportSelections!).DirectMatchCount);
-        foreach (var path in new[] { Support, Alpha, Beta })
-            Assert.Equal(1L, parses.CountFor(Path.Combine(checkout, path)));
-        Assert.Equal(3L, parses.Total);
+        Assert.Equal(3, inventoryParses.Count);
+        Assert.Equal(0L, indexParses.Total);
     }
 
     [Fact]

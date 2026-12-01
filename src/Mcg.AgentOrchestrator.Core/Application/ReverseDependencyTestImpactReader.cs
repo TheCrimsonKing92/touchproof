@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
@@ -612,20 +613,37 @@ internal static class ReverseDependencyTestImpactReader
     {
         failure = null;
         reparsedFileCount = 0;
-        var files = new Dictionary<string, IndexedSourceFile>(StringComparer.OrdinalIgnoreCase);
-        foreach (var source in snapshot.Sources)
+        var sources = snapshot.Sources;
+        var parsed = new CSharpTestClassScanner.SourceSymbols?[sources.Count];
+        var faults = new ExceptionDispatchInfo?[sources.Count];
+        Parallel.For(0, sources.Count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, index =>
+        {
+            try
+            {
+                if (CSharpTestClassScanner.TryReadSourceSymbols(sources[index].Source, out var symbols))
+                    parsed[index] = symbols;
+            }
+            catch (Exception error)
+            {
+                faults[index] = ExceptionDispatchInfo.Capture(error);
+            }
+        });
+
+        var files = new Dictionary<string, IndexedSourceFile>(sources.Count, StringComparer.OrdinalIgnoreCase);
+        // Publish only in source order so the first parsing failure and its receipt stay stable.
+        for (var index = 0; index < sources.Count; index++)
         {
             reparsedFileCount++;
-            if (!CSharpTestClassScanner.TryReadSourceSymbols(source.Source, out var symbols))
+            var source = sources[index];
+            faults[index]?.Throw();
+            if (parsed[index] is not { } symbols)
             {
                 failure =
                     $"Reverse-dependency source could not be parsed: {ToRepositoryPath(repositoryRoot, source.Path)}";
                 return null;
             }
 
-            files.Add(
-                source.Path,
-                new IndexedSourceFile(source.Path, source.IsTargetTestProject, symbols));
+            files.Add(source.Path, new IndexedSourceFile(source.Path, source.IsTargetTestProject, symbols));
         }
 
         var knownMembersByType = files.Values
