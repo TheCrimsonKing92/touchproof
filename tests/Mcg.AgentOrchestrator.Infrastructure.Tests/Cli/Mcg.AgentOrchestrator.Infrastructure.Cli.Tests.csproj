@@ -20,6 +20,7 @@
     <Compile Include="..\FailureClusterTestData.cs" Link="FailureClusterTestData.cs" />
     <Compile Include="..\VerifiedRepositoryRoot.cs" Link="VerifiedRepositoryRoot.cs" />
     <Compile Include="..\AssemblyTempRedirect.cs" Link="AssemblyTempRedirect.cs" />
+    <Compile Include="..\AssemblyCleanupFailureDiagnostic.cs" Link="AssemblyCleanupFailureDiagnostic.cs" />
     <Compile Include="..\AssemblyTempRootCleanupFixture.cs" Link="AssemblyTempRootCleanupFixture.cs" />
     <Compile Include="..\AssemblyTestClassCpuActivity.cs" Link="AssemblyTestClassCpuActivity.cs" />
     <Compile Include="..\AssemblyTempRootCleanupHolderDiagnostics.cs" Link="AssemblyTempRootCleanupHolderDiagnostics.cs" />

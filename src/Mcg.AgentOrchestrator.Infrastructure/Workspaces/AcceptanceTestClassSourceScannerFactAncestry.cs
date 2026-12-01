@@ -16,10 +16,18 @@ internal static class AcceptanceTestClassSourceScannerFactAncestry
 
     internal static AncestryFile Extract(SyntaxNode root)
     {
-        var globals = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
+        var declarations = root.DescendantNodes()
+            .Where(node => node is ClassDeclarationSyntax or UsingDirectiveSyntax).ToArray();
+        return Extract(declarations, declarations.OfType<ClassDeclarationSyntax>().ToArray());
+    }
+
+    internal static AncestryFile Extract(IReadOnlyList<SyntaxNode> declarations,
+        IReadOnlyList<ClassDeclarationSyntax> classNodes)
+    {
+        var globals = declarations.OfType<UsingDirectiveSyntax>()
             .Where(item => item.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))
             .Select(ExtractUsing).ToArray();
-        var classes = root.DescendantNodes().OfType<ClassDeclarationSyntax>().Select(node =>
+        var classes = classNodes.Select(node =>
         {
             var fullName = AcceptanceTestClassSourceScanner.NameOf(node);
             var directives = node.Ancestors().Where(item => item is BaseNamespaceDeclarationSyntax or CompilationUnitSyntax)

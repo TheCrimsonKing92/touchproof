@@ -39,7 +39,10 @@ public sealed class OrchestratorAttemptRootLeakGuardFixture : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() =>
+        AssemblyCleanupFailureDiagnostic.RunAsync(nameof(OrchestratorAttemptRootLeakGuardFixture), DisposeCore);
+
+    private ValueTask DisposeCore()
     {
         if (repositoryRoot is null)
         {
