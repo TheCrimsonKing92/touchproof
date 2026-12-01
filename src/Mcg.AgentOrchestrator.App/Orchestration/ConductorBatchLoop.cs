@@ -33,10 +33,10 @@ internal sealed partial class ConductorBatchLoop
     internal const int JanitorialFailureEscalationThreshold = 3;
     internal const int ParallelAcceptanceTransientFailureCap = 3;
     internal const int ParallelAcceptanceBoundedOvertakeLimit = 1;
-    // Tick 1 permits the single bounded overtake, tick 2 preserves the oldest waiter's
-    // guaranteed turn, and tick 3 is the first bypass. A waiter with a live attempt is
-    // excluded by the selector; admission on the threshold tick sets the served guard.
+    // Tick 1 permits one overtake, tick 2 protects the oldest waiter's turn, and tick 3 permits bypass.
+    // A live attempt excludes a waiter, and admission on the threshold tick sets the served guard.
     internal const int ParallelAcceptanceOldestWaiterStallTickThreshold = 3;
+    internal const int SoloRepairBypassSeniorityMaxTicks = 6;
     // Parallel-acceptance WIDTH governs logical, per-tick landing-gate admission. BuildConcurrencySlotCount
     // separately governs isolated build environments and their OS file-lock permits, which a gate holds only
     // for its shared prebuild. Both defaults remain 2 by current tuning, not by derivation. Before raising width,
@@ -1036,11 +1036,11 @@ internal sealed partial class ConductorBatchLoop
                 {
                     totalTicks++;
                     var intentTickLines = new List<string>();
+                    BypassSeniority.BeginTick(eligible, totalTicks, preWalkIntentLines);
                     foreach (var line in preTickTimingLines.Concat(preWalkIntentLines))
                     {
                         EmitProgress(line, intentTickLines);
                     }
-
                     EmitProgress(
                         $"TICK_END tick={totalTicks} advanced=0 held={preWalkIntentChangedGoalIds.Count} escalated=0 done=0",
                         intentTickLines);

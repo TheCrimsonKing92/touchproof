@@ -8,7 +8,7 @@ internal sealed partial class ConductorBatchLoop
     internal enum SoloAcceptanceAdmissionKind
     {
         Admissible, Completed, VerificationGate, EngineCircuit, SlotSettings,
-        Capacity, Fairness, CandidateUnavailable, ResourceConflict, WorkspaceProbeBackoff, UnresolvedObligationSelector
+        Capacity, Fairness, CandidateUnavailable, ResourceConflict, WorkspaceProbeBackoff, UnresolvedObligationSelector, Seniority
     }
 
     internal sealed record SoloAcceptanceAdmission(
@@ -17,7 +17,8 @@ internal sealed partial class ConductorBatchLoop
         string? Reason = null,
         string? ProgressLine = null,
         LiveAcceptanceAdmissionDecision? CapacityDecision = null,
-        ParallelAcceptanceOldestWaiterObservation? StalledOldestBypass = null);
+        ParallelAcceptanceOldestWaiterObservation? StalledOldestBypass = null,
+        bool OldestRepairPending = false);
 
     // Observe without escalating or holding: grouped selection and solo admission share every skip.
     private SoloAcceptanceAdmission EvaluateSoloAcceptanceAdmissibility(
@@ -73,6 +74,12 @@ internal sealed partial class ConductorBatchLoop
                 ProgressLine: $"ADMISSION tick={tick} result=escalated reason=parallel-acceptance-slot-settings goal={goal.Id.Value[..8]} detail={SanitizeReason(ex.Message)}");
         }
 
+        var hasLiveAttempt = liveGoalIds.Contains(goal.Id.Value);
+        if (!hasLiveAttempt && BypassSeniority.CompetitorHold(goal) is { } competitorHold)
+            return new(SoloAcceptanceAdmissionKind.Seniority,
+                Reason: $"solo baseline repair seniority waiting for {competitorHold}",
+                ProgressLine: $"ADMISSION tick={tick} result=held reason=solo-baseline-repair-seniority-held goal={goal.Id.Value[..8]} {competitorHold}");
+
         var capacity = DecideLiveAcceptanceAdmission(census, slotCount);
         if (!capacity.IsAdmitted)
         {
@@ -80,19 +87,21 @@ internal sealed partial class ConductorBatchLoop
         }
 
         var oldestWaiter = oldestObservation.Waiter;
-        var fairnessApplies = !liveGoalIds.Contains(goal.Id.Value) &&
-            oldestWaiter is not null && goal.Id != oldestWaiter.Id &&
+        var fairnessApplies = !BypassSeniority.IsSenior(goal) && !hasLiveAttempt && oldestWaiter is not null && goal.Id != oldestWaiter.Id &&
             !oldestServedThisTick && ShouldDeferForParallelAcceptanceFairness(oldestWaiter.Id.Value);
         var candidate = TryBuildParallelAcceptanceCandidate(driver, goal, policy,
             SelectAvailableParallelAcceptanceSlot(activeSlots, slotCount), out var buildException, out var declineReason);
         if (candidate is null)
         {
+            var oldestRepairPending = goal.Id == oldestWaiter?.Id && BypassSeniority.IsRepairPendingHold(goal, declineReason);
             return buildException is null
                 ? new(SoloAcceptanceAdmissionKind.CandidateUnavailable,
-                    ProgressLine: $"ADMISSION tick={tick} result=held reason=parallel-acceptance-candidate-none goal={goal.Id.Value[..8]} detail={declineReason}")
+                    ProgressLine: $"ADMISSION tick={tick} result=held reason=parallel-acceptance-candidate-none goal={goal.Id.Value[..8]} detail={declineReason}",
+                    OldestRepairPending: oldestRepairPending)
                 : new(SoloAcceptanceAdmissionKind.CandidateUnavailable,
                     Reason: FormatParallelAcceptanceCandidateUnavailable(buildException),
-                    ProgressLine: $"ADMISSION tick={tick} result=held reason=parallel-acceptance-candidate goal={goal.Id.Value[..8]} detail={FormatParallelAcceptanceCandidateUnavailableDetail(buildException)}");
+                    ProgressLine: $"ADMISSION tick={tick} result=held reason=parallel-acceptance-candidate goal={goal.Id.Value[..8]} detail={FormatParallelAcceptanceCandidateUnavailableDetail(buildException)}",
+                    OldestRepairPending: oldestRepairPending);
         }
         if (driver.ParallelAcceptanceAttemptCoordinator.TryReadWorkspaceProbeBackoff(candidate, out var notBefore))
         {
@@ -146,6 +155,8 @@ internal sealed partial class ConductorBatchLoop
                 ParallelAcceptanceHeld(admission.Candidate!, policy, admission.Reason!),
             SoloAcceptanceAdmissionKind.Fairness or SoloAcceptanceAdmissionKind.ResourceConflict =>
                 ParallelAcceptanceHeld(admission.Candidate!, policy, admission.Reason!, ConductorHoldOwner.AcceptanceQueue),
+            SoloAcceptanceAdmissionKind.Seniority =>
+                ParallelAcceptanceHeld(goal, policy, admission.Reason!, ConductorHoldOwner.AcceptanceQueue),
             SoloAcceptanceAdmissionKind.Completed or SoloAcceptanceAdmissionKind.EngineCircuit =>
                 ParallelAcceptanceHeld(goal, policy, admission.Reason!),
             SoloAcceptanceAdmissionKind.CandidateUnavailable when admission.Reason is not null =>

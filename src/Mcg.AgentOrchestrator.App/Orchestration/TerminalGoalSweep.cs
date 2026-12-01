@@ -464,7 +464,7 @@ internal static partial class TerminalGoalSweep
             buildRootReapIntervalSeconds: buildRootReapIntervalSeconds));
         ownedRootTiming.Stop();
         var gitIndexTiming = System.Diagnostics.Stopwatch.StartNew();
-        var branchFactIndex = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner, cache?.BranchContentStates, cache?.GitFactSnapshots);
+        using var branchFactIndex = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner, cache?.BranchContentStates, cache?.GitFactSnapshots);
         gitIndexTiming.Stop();
         var evidenceTiming = System.Diagnostics.Stopwatch.StartNew();
         integrationEvidenceResolver ??= cache?.GetIntegrationEvidenceResolver(executionDirectory, integrationBranch, branchFactIndex.MainSha, gitRunnerIdentity, gitRunner)
@@ -1466,7 +1466,7 @@ internal static partial class TerminalGoalSweep
         Func<string, IReadOnlyList<string>, GitCli.GitResult>? gitRunner = null)
     {
         var results = new List<TerminalGoalSweepGoalResult>();
-        var branchFactIndex = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner);
+        using var branchFactIndex = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner);
 
         foreach (var goal in kernel.Goals.Where(goal => onlyGoalId is null || goal.Id == onlyGoalId).ToArray())
         {

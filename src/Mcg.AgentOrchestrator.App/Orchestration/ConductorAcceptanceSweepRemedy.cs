@@ -15,8 +15,11 @@ internal static class ConductorAcceptanceSweepRemedy
         ReconcileSweepOptions options) =>
         new(new ReconcileSweepRemediationStore(workspace.SqliteStatePath), options,
             remedy => Execute(kernel, driver, remedy, policy),
-            remedy => GoalGitFactIndex.Build(workspace.ExecutionDirectory, workspace.IntegrationBranch)
-                .TryGetGoalBranchTip(remedy.GoalId));
+            remedy =>
+            {
+                using var gitFacts = GoalGitFactIndex.Build(workspace.ExecutionDirectory, workspace.IntegrationBranch);
+                return gitFacts.TryGetGoalBranchTip(remedy.GoalId);
+            });
 
     internal static TerminalGoalRemedyExecutionResult Execute(
         AgentOrchestratorKernel kernel,
