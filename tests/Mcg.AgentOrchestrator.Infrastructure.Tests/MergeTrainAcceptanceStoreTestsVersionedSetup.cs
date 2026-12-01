@@ -58,7 +58,8 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
 
         using (var connection = Open(Db()))
         {
-            Assert.Equal(OriginalTables.Concat(["merge_train_bisection_outcomes", "merge_train_member_rechecks", "merge_train_receipt_members", "store_schema_versions"])
+            Assert.Equal(OriginalTables.Concat(["merge_train_bisection_outcomes", "merge_train_guard_renewals",
+                    "merge_train_member_rechecks", "merge_train_receipt_members", "store_schema_versions"])
                 .Order(StringComparer.Ordinal), Tables(connection));
             Assert.Equal(2, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
         }
@@ -137,6 +138,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
         {
             Assert.Equal(rows, OriginalRows(connection));
             Assert.Contains("merge_train_bisection_outcomes", Tables(connection));
+            Assert.Contains("merge_train_guard_renewals", Tables(connection));
             Assert.Equal(2, StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
             AssertMembers(connection, receipts);
         }
@@ -200,6 +202,7 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
         using var current = Open(Db());
         Assert.Equal(schema, Schema(current));
         Assert.DoesNotContain("merge_train_bisection_outcomes", Tables(current));
+        Assert.DoesNotContain("merge_train_guard_renewals", Tables(current));
         Assert.DoesNotContain("merge_train_member_rechecks", Tables(current));
         Assert.DoesNotContain("merge_train_receipt_members", Tables(current));
         Assert.Null(StoreSchemaVersions.Read(current, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
@@ -261,9 +264,11 @@ public sealed class MergeTrainAcceptanceStoreTestsVersionedSetup : IDisposable
             INSERT INTO merge_train_implicated_candidates VALUES ('goal', 'candidate', 'train', 'main', 'original');
             INSERT INTO merge_train_pair_suppressions VALUES ('pair', 'train', 'original');
             DROP TABLE merge_train_bisection_outcomes;
+            DROP TABLE merge_train_guard_renewals;
             DROP TABLE merge_train_member_rechecks;
             DROP TABLE merge_train_receipt_members;
             DROP TABLE store_schema_versions;
+            DROP INDEX ix_merge_train_pass_reconciliation;
             """);
         Assert.Equal(OriginalTables, Tables(connection));
         Assert.Null(StoreSchemaVersions.Read(connection, StoreSchemaRegistry.MergeTrainAcceptance.StoreName));
