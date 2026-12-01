@@ -8,7 +8,12 @@ internal static class AuthorBriefDraftSwitchEnablingPathCheck
 
     private const RegexOptions Prose = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private const string Policy = @"\b(?:typed[ \t]+)?conductor[- \t]+policy\b(?:\.json\x60?)?";
-    private const string Setting = @"(?:\x60[A-Za-z_]\w*(?:[.:][A-Za-z_]\w*)*\x60|(?-i:[A-Z_]\w*|[a-z]\w*[A-Z]\w*|[a-z]\w*(?:[.:][A-Za-z_]\w*)+))";
+    private const string SettingIdentifier = @"[A-Za-z_]\w*";
+    private const string SettingQualifier = $@"(?:[.:]{SettingIdentifier})";
+    private const string Setting =
+        $@"(?:\x60{SettingIdentifier}{SettingQualifier}*\x60|" +
+        $@"(?-i:(?<![\w./\\:\x60])(?:{SettingIdentifier}{SettingQualifier}+|" +
+        @"(?=[A-Za-z_])[A-Z0-9_]*[a-z][a-z0-9_]*[A-Z]\w*)\b))";
     private static readonly Regex Heading = new(@"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", Prose);
     private static readonly Regex Trigger = new(@"\b(?:opt\s*[-\u2010-\u2014\u2212]\s*in|behind\s+a\s+flag|switch)\b", Prose);
     private static readonly Regex PolicySetting = new(

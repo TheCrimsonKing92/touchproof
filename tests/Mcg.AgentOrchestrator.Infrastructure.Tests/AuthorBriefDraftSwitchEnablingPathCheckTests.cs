@@ -38,6 +38,9 @@ public sealed class AuthorBriefDraftSwitchEnablingPathCheckTests
     [InlineData("`tests/App/Dispatcher.cs:42` passes `enabled: true` to `Dispatch` to turn on the new behavior.")]
     [InlineData("The reporter reads the input at `src/App/Reader.cs:42`.")]
     [InlineData("A typed conductor policy setting is required.")]
+    [InlineData("Settings in the conductor policy are validated.")]
+    [InlineData("Nothing in the conductor policy changes.")]
+    [InlineData("The typed conductor policy setting is TBD.")]
     [InlineData("## Scope\nThe enabling caller is `src/App/Dispatcher.cs:42`.")]
     public void Evidence_must_name_an_enabling_path_in_a_relevant_section(string evidence)
     {
@@ -65,6 +68,10 @@ public sealed class AuthorBriefDraftSwitchEnablingPathCheckTests
     [InlineData("Wire in the non-test call site at src/App/Dispatcher.cs:42.")]
     [InlineData("The `.orchestrator/conductor-policy.json` setting `EnableWidget` controls it.")]
     [InlineData("The typed conductor policy setting is `EnableWidget`.")]
+    [InlineData("The typed conductor policy setting is EnableWidget.")]
+    [InlineData("Use enableWidget from the conductor policy.")]
+    [InlineData("Use WidgetOptions.enabled in the conductor policy.")]
+    [InlineData("Use the typed conductor policy setting `Enabled`.")]
     public void Enabling_paths_accept_explicit_caller_and_policy_wording(string evidence)
     {
         Assert.True(AuthorBriefDraftSwitchEnablingPathCheck.Run("## What to build\nAdd the switch.\n" + evidence).Passed);
