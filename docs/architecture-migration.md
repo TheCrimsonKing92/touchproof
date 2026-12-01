@@ -169,16 +169,15 @@ names its goal. Landed:
 - Repository attribution ratchet: `56614dde` (`d36c6edbf`),
   `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkflowDecisionCoverageRatchetTests.cs`.
   The stage contract in `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkflowDecisionStageConventionTests.cs`
-  now covers the four named stage executors plus landing completion's escalation factory, with
+  now covers the four named stage executors, with
   reasoned, sorted exceptions, per-member site counts, stale-entry checks and fixture negative controls.
 - Latest-decision reader: `src/Mcg.AgentOrchestrator.Core/Reports/LatestPolicyDecisionReader.cs`.
   `src/Mcg.AgentOrchestrator.Core/Reports/OwnerDigestReport.cs` applies the digest window;
   `src/Mcg.AgentOrchestrator.App/Cli/CliOwnerDigestCommand.cs` exposes **Latest decisions** in text
   and JSON, retaining the latest decided tick when a later tick has no decision.
 - Remaining: failed-dispatch recovery in `ConductorDriver.cs::ExecuteDispatchAndStart` still
-  delegates without a decision, and `ConductorDriver.LandingCompletion.cs::Escalate` still leaves
-  attribution to callers (both under `src/Mcg.AgentOrchestrator.App/Orchestration`). These are the
-  two pinned stage exceptions. Pre-review evidence **escalations** in
+  delegates without a decision (under `src/Mcg.AgentOrchestrator.App/Orchestration`). This is the
+  one pinned stage exception. Pre-review evidence **escalations** in
   `src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.PreReviewEvidence.cs::TryRunPreReviewEvidenceStage`
   still lack decisions; its pending holds use `PreReviewEvidenceHold`. The repository ratchet's
   `AllowList` is the complete remaining member inventory; shrink it entry by entry, together with
