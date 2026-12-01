@@ -5,17 +5,16 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
+    internal MergeTrainAcceptanceStore? MergeTrainReceiptStore => _mergeTrainAcceptanceStore;
+
+    // The passing remainder can advance main while the ejected revision still needs exclusion.
     internal IReadOnlySet<string> ReadTrainImplicatedMemberKeys() =>
         _mergeTrainAcceptanceStore?.ReadTrainImplicatedCandidateKeys() ??
         new HashSet<string>(StringComparer.Ordinal);
 
-    internal IReadOnlySet<string> ReadSuppressedGroupedPairs()
-    {
-        var pairs = new HashSet<string>(ReadSuppressedCohortPairs(), StringComparer.Ordinal);
-        if (_mergeTrainAcceptanceStore is not null)
-            pairs.UnionWith(_mergeTrainAcceptanceStore.ReadSuppressedPairs());
-        return pairs;
-    }
+    internal IReadOnlySet<string> ReadSuppressedGroupedPairs() =>
+        ReadSuppressedCohortPairs().Concat(_mergeTrainAcceptanceStore?.ReadSuppressedPairs() ?? Enumerable.Empty<string>())
+            .ToHashSet(StringComparer.Ordinal);
 
     private void RecordTrainImplicatedMember(
         MergeTrainMemberBinding dropped, MergeTrainReceipt redReceipt, IReadOnlyList<string> subjects, string attributionSource)
