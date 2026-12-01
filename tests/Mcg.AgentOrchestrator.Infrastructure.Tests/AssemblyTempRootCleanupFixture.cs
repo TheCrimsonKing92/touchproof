@@ -63,7 +63,10 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() =>
+        AssemblyCleanupFailureDiagnostic.RunAsync(nameof(AssemblyTempRootCleanupFixture), DisposeCore, diagnostics);
+
+    private ValueTask DisposeCore()
     {
         try
         {
@@ -74,15 +77,8 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                try
-                {
-                    (diagnostics ?? Console.Error).WriteLine(
-                        $"assembly-temp-cleanup-reader-dispose-failed exception={ex.GetType().Name}");
-                }
-                catch
-                {
-                    // Preserve the root-release outcome even if diagnostics fail.
-                }
+                AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics,
+                    () => $"assembly-temp-cleanup-reader-dispose-failed exception={ex.GetType().Name}");
             }
             foreach (var line in LaunchLockTelemetry.FormatTeardownLines(
                          LaunchLockTelemetry.Process.Snapshot(), attribution, Environment.ProcessId))
@@ -91,38 +87,30 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
             if (outcome?.Status == TempRootDeleteStatus.Failed)
             {
                 var openConnections = connectionTracker.FindWithin(outcome.Path);
-                Console.Error.WriteLine(
+                AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, () =>
                     $"state-db-connection-tracking source=StateDbConnectionFactory " +
                     $"root={Quote(outcome.Path)} open_count={openConnections.Count}");
                 foreach (var connection in openConnections.Take(8))
                 {
-                    Console.Error.WriteLine(connection.FormatDiagnostic());
+                    AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, connection.FormatDiagnostic);
                 }
                 if (openConnections.Count > 8)
                 {
-                    Console.Error.WriteLine($"state-db-open-connection omitted_count={openConnections.Count - 8}");
+                    AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics,
+                        () => $"state-db-open-connection omitted_count={openConnections.Count - 8}");
                 }
-            }
 
-            AssemblyTempRootCleanupHolderReport? report = null;
-            if (outcome?.Status == TempRootDeleteStatus.Failed)
-            {
-                report = AssemblyTempRootCleanupHolderDiagnostics.Describe(
+                var report = AssemblyTempRootCleanupHolderDiagnostics.Describe(
                     outcome.Path, processSnapshot, currentDirectoryReader);
-                try
+                foreach (var line in report.DiagnosticLines)
                 {
-                    foreach (var line in report.DiagnosticLines)
-                    {
-                        (diagnostics ?? Console.Error).WriteLine(line);
-                    }
+                    AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, () => line);
                 }
-                catch
-                {
-                    // A diagnostic writer failure must not replace the cleanup failure.
-                }
+
+                AssemblyCleanupFailureDiagnostic.TryWriteReleaseFailure(
+                    diagnostics, nameof(AssemblyTempRootCleanupFixture), outcome, DescribeFailure(outcome, report.MessageText)!);
             }
 
-            EnsureSuccessful(outcome, report?.MessageText);
             return ValueTask.CompletedTask;
         }
         finally
@@ -241,24 +229,20 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
             value.Length <= maximumLength ? value : value[..maximumLength];
     }
 
-    internal static void EnsureSuccessful(TempRootDeleteOutcome? outcome)
-        => EnsureSuccessful(outcome, null);
-
-    private static void EnsureSuccessful(TempRootDeleteOutcome? outcome, string? holderDiagnostics)
+    internal static string? DescribeFailure(TempRootDeleteOutcome? outcome, string? holderDiagnostics = null)
     {
         if (outcome?.Status != TempRootDeleteStatus.Failed)
         {
-            return;
+            return null;
         }
 
-        throw new InvalidOperationException(
-            $"Assembly temp-root cleanup failed for '{outcome.Path}' " +
+        return $"Assembly temp-root cleanup failed for '{outcome.Path}' " +
             $"({outcome.ExceptionType ?? "unknown"}, " +
             $"hresult={FormatHResult(outcome.ExceptionHResult)}, " +
             $"attempts={outcome.DeleteAttempts}, " +
             $"at '{outcome.FailurePath ?? "unknown"}'): " +
             $"{outcome.ExceptionMessage ?? "message unavailable"}" +
-            (holderDiagnostics is null ? string.Empty : Environment.NewLine + holderDiagnostics));
+            (holderDiagnostics is null ? string.Empty : Environment.NewLine + holderDiagnostics);
     }
 
     private static string FormatHResult(int? hresult) =>
