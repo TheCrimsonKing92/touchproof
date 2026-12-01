@@ -124,15 +124,16 @@ internal static WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult RunGit
     else if (GitProbeRefFileFastPath.TryAnswer(workingDirectory, arguments, hasSeamOverrideOrHook, out var answer))
         return answer;
 
+    var hasLaunchCounter = GitProbeLaunchCounterScope.Value is not null;
     if (InProcessGitFunnel.Eligible(
             GitProbeSeamScope.Value is not null || startProcess is not null || inheritedEnvironment is not null ||
             verificationEnvironment is not null || beforeOwnedCaptureRead is not null || beforeOwnedExitObservation is not null,
-            GitProbeLaunchCounterScope.Value is not null, commandEnvironment) &&
+            hasLaunchCounter, commandEnvironment) &&
         InProcessGitFunnel.TryServe(workingDirectory, arguments, commandEnvironment,
             () => ResolveNativeGitExecutable(null), out var fixtureAnswer))
         return fixtureAnswer;
 
-    InProcessGitFunnel.RecordLaunch(arguments);
+    InProcessGitFunnel.RecordLaunch(arguments, hasLaunchCounter);
     RecordGitProbeLaunch();
     var seam = GitProbeSeamScope.Value;
     inheritedEnvironment ??= seam?.InheritedEnvironment;
