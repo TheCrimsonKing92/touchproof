@@ -364,22 +364,16 @@ internal sealed partial class ConductorDriver
         ConductorAutonomyPolicy policy,
         string reason,
         PolicyDecisionRecord decision,
-        ConductorEscalationKind? kind = null)
-    {
-        var result = Escalate(candidate.Goal, candidate.GoalPrefix, policy, GoalLifecycleState.Verified, reason, kind);
-        return result with { Outcome = ((ConductorAdvanceOutcome.Escalated)result.Outcome) with { Decision = decision } };
-    }
+        ConductorEscalationKind? kind = null) =>
+        Escalate(candidate.Goal, candidate.GoalPrefix, policy, GoalLifecycleState.Verified, reason, kind, decision);
 
     internal ConductorAdvanceResult EscalateParallelLandingAcceptance(
         Goal goal,
         ConductorAutonomyPolicy policy,
         string reason,
         PolicyDecisionRecord decision,
-        ConductorEscalationKind? kind = null)
-    {
-        var result = Escalate(goal, goal.Id.Value[..8], policy, GoalLifecycleState.Verified, reason, kind);
-        return result with { Outcome = ((ConductorAdvanceOutcome.Escalated)result.Outcome) with { Decision = decision } };
-    }
+        ConductorEscalationKind? kind = null) =>
+        Escalate(goal, goal.Id.Value[..8], policy, GoalLifecycleState.Verified, reason, kind, decision);
 
     internal static AcceptanceVerificationSummary NormalizeNamedFailedChecksForRetry(AcceptanceVerificationSummary acceptance) =>
         ParallelAcceptanceFailureChecks.NormalizeNamedFailedChecksForRetry(acceptance);
