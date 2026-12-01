@@ -81,6 +81,7 @@ internal sealed partial class ConductorBatchLoop
                 continue;
             }
 
+            // Return an expired reservation to this tick's dispatch-start walk.
             if (entry.Condition == BatchSetAsideCondition.LifecycleEscalation &&
                 RetryReservationReadmission.TrySelectExpired(
                     goal,
@@ -94,10 +95,7 @@ internal sealed partial class ConductorBatchLoop
                 setAsideGoals.Remove(entry.GoalId);
                 escalatedGoals.Remove(entry.GoalId);
                 reapedGoals.Remove(entry.GoalId);
-                kernel.RecordGoalPolicyDecision(
-                    goal.Id,
-                    $"Batch loop re-admitted goal after retry reservation expired: task={expiredTask.Id.Value[..8]}; " +
-                    $"receipt={expiredReceipt.ReceiptId}; expired={expiredReceipt.ReservationLeaseExpiresAt:O}.");
+                decisions.Add(RetryReservationReadmission.RecordReadmission(kernel, goal, expiredTask, expiredReceipt));
                 continue;
             }
 
