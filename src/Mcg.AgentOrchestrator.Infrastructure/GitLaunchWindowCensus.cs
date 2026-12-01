@@ -11,13 +11,17 @@ internal sealed class GitLaunchWindowCensus : IDisposable
 {
     internal sealed record Measure(long Launches, long Timed, double WallMs);
     internal sealed record Totals(string Name, Measure Total,
-        IReadOnlyDictionary<string, Measure> Subcommands, IReadOnlyDictionary<string, Measure> CallSites);
+        IReadOnlyDictionary<string, Measure> Subcommands, IReadOnlyDictionary<string, Measure> CallSites,
+        long TreeContentFallbacks = 0);
     internal sealed record Tick(int Number, double ElapsedMs, long Launches, double WallMs, long Timed,
-        IReadOnlyDictionary<string, long> Subcommands, IReadOnlyDictionary<string, long> CallSites);
+        IReadOnlyDictionary<string, long> Subcommands, IReadOnlyDictionary<string, long> CallSites,
+        long TreeContentFallbacks = 0);
 
+    private static Action? treeContentFallbackObserver;
     private readonly AsyncLocal<Window?> current = new();
     private Action<string>? launchHook, priorLaunch;
     private Func<string, Action<GitCli.GitProcessTiming>?>? completionHook, priorCompletion;
+    private Action? fallbackHook, priorFallback;
     private int disposed;
 
     private Window? ActiveWindow
@@ -61,6 +65,18 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             };
         } while (Interlocked.CompareExchange(ref GitCli.CompletionObserver, census.completionHook, previous) != previous);
         census.priorCompletion = previous;
+        Action? fallback;
+        do
+        {
+            fallback = Volatile.Read(ref treeContentFallbackObserver);
+            var captured = fallback;
+            census.fallbackHook = () =>
+            {
+                try { census.RecordTreeContentFallback(); }
+                finally { captured?.Invoke(); }
+            };
+        } while (Interlocked.CompareExchange(ref treeContentFallbackObserver, census.fallbackHook, fallback) != fallback);
+        census.priorFallback = fallback;
         return census;
     }
 
@@ -80,6 +96,15 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         caller = MethodName(caller ?? ResolveCaller());
         for (var window = active; window is not null; window = window.Parent)
             window.Record(MethodName(subcommand), caller, null);
+    }
+
+    internal static void NotifyTreeContentFallback() => Volatile.Read(ref treeContentFallbackObserver)?.Invoke();
+
+    internal void RecordTreeContentFallback()
+    {
+        if (Volatile.Read(ref disposed) != 0) return;
+        for (var window = ActiveWindow; window is not null; window = window.Parent)
+            window.RecordTreeContentFallback();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -105,6 +130,7 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         if (launchHook is not null) Interlocked.CompareExchange(ref GitCli.LaunchObserver, priorLaunch, launchHook);
         if (completionHook is not null) Interlocked.CompareExchange(ref GitCli.CompletionObserver, priorCompletion, completionHook);
+        if (fallbackHook is not null) Interlocked.CompareExchange(ref treeContentFallbackObserver, priorFallback, fallbackHook);
     }
 
     internal sealed class Window(GitLaunchWindowCensus owner, string name, Window? parent) : IDisposable
@@ -112,6 +138,7 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         private readonly object sync = new();
         private readonly Dictionary<string, Measure> commands = new(StringComparer.Ordinal), sites = new(StringComparer.Ordinal);
         private Measure total = new(0, 0, 0);
+        private long treeContentFallbacks;
         private Totals? closed;
         internal Window? Parent => parent;
         internal bool IsClosed { get { lock (sync) return closed is not null; } }
@@ -127,6 +154,14 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             }
         }
 
+        internal void RecordTreeContentFallback()
+        {
+            lock (sync)
+            {
+                if (closed is null) treeContentFallbacks++;
+            }
+        }
+
         private static Measure Add(Measure value, double? wall) => wall is { } ms
             ? value with { Timed = value.Timed + 1, WallMs = value.WallMs + ms }
             : value with { Launches = value.Launches + 1 };
@@ -136,7 +171,7 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             lock (sync)
             {
                 closed ??= new(name, total, new ReadOnlyDictionary<string, Measure>(new Dictionary<string, Measure>(commands)),
-                    new ReadOnlyDictionary<string, Measure>(new Dictionary<string, Measure>(sites)));
+                    new ReadOnlyDictionary<string, Measure>(new Dictionary<string, Measure>(sites)), treeContentFallbacks);
                 if (ReferenceEquals(owner.current.Value, this)) owner.current.Value = parent;
                 return closed;
             }
@@ -183,7 +218,7 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             .Take(top).Select(p => $"{MethodName(p.Key)}:{p.Value.ToString(CultureInfo.InvariantCulture)}"));
 
     internal static string FormatTick(int tick, double elapsedMs, Totals totals) => FormattableString.Invariant(
-        $"TICK_GIT_CENSUS tick={tick} elapsed_ms={elapsedMs:0.###} git_launches={totals.Total.Launches} git_wall_ms={totals.Total.WallMs:0.###} git_timed={totals.Total.Timed} git_subcommands={FormatCounts(totals.Subcommands.ToDictionary(p => p.Key, p => p.Value.Launches))} git_call_sites={FormatCounts(totals.CallSites.ToDictionary(p => p.Key, p => p.Value.Launches))}");
+        $"TICK_GIT_CENSUS tick={tick} elapsed_ms={elapsedMs:0.###} git_launches={totals.Total.Launches} git_wall_ms={totals.Total.WallMs:0.###} git_timed={totals.Total.Timed} git_subcommands={FormatCounts(totals.Subcommands.ToDictionary(p => p.Key, p => p.Value.Launches))} git_call_sites={FormatCounts(totals.CallSites.ToDictionary(p => p.Key, p => p.Value.Launches))} treeContentFallbacks={totals.TreeContentFallbacks}");
 
     internal static bool TryParseTick(string detail, out Tick? tick)
     {
@@ -204,7 +239,11 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             !Count("git_launches", out var launches) || !Number("git_wall_ms", out var wall) ||
             !Count("git_timed", out var timed) || timed > launches ||
             !Counts("git_subcommands", out var commands) || !Counts("git_call_sites", out var sites)) return false;
-        tick = new((int)n, elapsed, launches, wall, timed, commands, sites);
+        long fallbacks = 0;
+        if (fields.TryGetValue("treeContentFallbacks", out var fallbackText) &&
+            (!fallbackText.All(char.IsAsciiDigit) ||
+             !long.TryParse(fallbackText, NumberStyles.None, CultureInfo.InvariantCulture, out fallbacks))) return false;
+        tick = new((int)n, elapsed, launches, wall, timed, commands, sites, fallbacks);
         return true;
 
         bool Counts(string key, out IReadOnlyDictionary<string, long> result)
