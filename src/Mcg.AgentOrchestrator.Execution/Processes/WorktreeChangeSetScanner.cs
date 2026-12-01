@@ -388,8 +388,14 @@ internal static class WorktreeChangeSetScanner
             {
                 var line = (raw.EndsWith('\r') ? raw[..^1] : raw).TrimEnd(' ');
                 if (line.Length == 0 || line[0] == '#') continue;
-                if (line.Length > 1024 || line[0] == '!' || line.IndexOfAny(['[', '\\']) >= 0 ||
+                if (line.Length > 1024 || line.IndexOfAny(['[', '\\']) >= 0 ||
                     line.Any(c => c < ' ' || c > '~')) return Decline("unsupported ignore pattern");
+                var negated = line[0] == '!';
+                if (negated)
+                {
+                    line = line[1..];
+                    if (line.Length == 0) continue;
+                }
                 var directoryOnly = line.EndsWith('/');
                 if (directoryOnly) line = line[..^1];
                 var fullPath = line.Contains('/');
@@ -398,7 +404,7 @@ internal static class WorktreeChangeSetScanner
                     return Decline("unsupported ignore path");
                 if (!TryCompilePattern(ignoreCase ? FoldAscii(line) : line, out var pattern)) return false;
                 // A leading **/ consumes zero or more directories relative to the ignore file.
-                rules.Add(new(prefix, directoryOnly, fullPath, pattern));
+                rules.Add(new(prefix, directoryOnly, fullPath, pattern, negated));
             }
             return true;
         }
@@ -438,15 +444,17 @@ internal static class WorktreeChangeSetScanner
 
         private bool IsIgnored(string path, bool directory, List<IgnoreRule> rules)
         {
-            foreach (var rule in rules)
+            // ReadRules appends in precedence order, so the first match from the end wins.
+            for (var i = rules.Count - 1; i >= 0; i--)
             {
+                var rule = rules[i];
                 if ((rule.DirectoryOnly && !directory) || !path.StartsWith(rule.Prefix, StringComparison.Ordinal)) continue;
                 var relative = path[rule.Prefix.Length..];
                 if (!rule.FullPath) relative = relative[(relative.LastIndexOf('/') + 1)..];
                 if (ignoreCase) relative = FoldAscii(relative);
                 // Git's '?' consumes one UTF-8 byte, including when a name contains non-ASCII characters.
                 if (relative.Any(c => !char.IsAscii(c))) relative = Encoding.Latin1.GetString(Utf8.GetBytes(relative));
-                if (rule.Pattern.IsMatch(relative)) return true;
+                if (rule.Pattern.IsMatch(relative)) return !rule.Negated;
             }
             return false;
         }
@@ -493,7 +501,7 @@ internal static class WorktreeChangeSetScanner
         }
     }
 
-    private sealed record IgnoreRule(string Prefix, bool DirectoryOnly, bool FullPath, Regex Pattern);
+    private sealed record IgnoreRule(string Prefix, bool DirectoryOnly, bool FullPath, Regex Pattern, bool Negated);
 
     private sealed record IndexEntry(string Mode, string Id, Timestamp Creation, Timestamp Write,
         uint Device, uint Inode, uint Uid, uint Gid, uint Size)

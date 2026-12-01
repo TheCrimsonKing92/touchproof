@@ -10,17 +10,18 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
     private readonly StateDbOpenConnectionTracker connectionTracker = new();
     private readonly Func<TempRootDeleteOutcome?> releaseOwnedRoot;
     private readonly TextWriter? diagnostics;
-    private readonly Func<ProcessCommandLineSnapshot> processSnapshot;
-    private readonly Func<int, ProcessCurrentDirectoryReadResult>? currentDirectoryReader;
     private readonly IDisposable? sharedReaders;
     private readonly LaunchLockAttribution? attribution;
-    private readonly LaunchLockInProcessCpuSampler? cpuSampler;
+    private readonly Action? flushCpuSampler;
+    private readonly Func<string, IReadOnlyList<OpenConnection>> findOpenConnections;
+    private readonly Func<string, AssemblyTempRootCleanupHolderReport> describeHolders;
 
     public AssemblyTempRootCleanupFixture()
         : this(() => AssemblyTempRedirect.ReleaseOwnedRoot(AssemblyTempRootCleanupOwner.AssemblyFixture), null,
             sharedReaders: ResolveSharedGitReaders(), attribution: InstallLaunchAttribution())
     {
-        cpuSampler = LaunchLockInProcessCpuSampler.StartLive();
+        var cpuSampler = LaunchLockInProcessCpuSampler.StartLive();
+        flushCpuSampler = () => cpuSampler?.StopAndFlush();
     }
 
     internal AssemblyTempRootCleanupFixture(
@@ -29,15 +30,22 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
         Func<ProcessCommandLineSnapshot>? processSnapshot = null,
         Func<int, ProcessCurrentDirectoryReadResult>? currentDirectoryReader = null,
         IDisposable? sharedReaders = null,
-        LaunchLockAttribution? attribution = null)
+        LaunchLockAttribution? attribution = null,
+        Action? flushCpuSampler = null,
+        Func<string, IReadOnlyList<OpenConnection>>? findOpenConnections = null,
+        Func<string, AssemblyTempRootCleanupHolderReport>? describeHolders = null)
     {
         this.releaseOwnedRoot = releaseOwnedRoot;
         this.diagnostics = diagnostics;
-        this.processSnapshot = processSnapshot ?? ProcessCommandLines.Snapshot;
-        this.currentDirectoryReader = currentDirectoryReader;
         this.sharedReaders = sharedReaders;
         this.attribution = attribution;
+        this.flushCpuSampler = flushCpuSampler;
+        this.findOpenConnections = findOpenConnections ?? connectionTracker.FindWithin;
+        this.describeHolders = describeHolders ?? (root => AssemblyTempRootCleanupHolderDiagnostics.Describe(
+            root, processSnapshot ?? ProcessCommandLines.Snapshot, currentDirectoryReader));
     }
+
+    internal bool IsConnectionTrackerDisposed => connectionTracker.IsDisposed;
 
     private static LaunchLockAttribution InstallLaunchAttribution()
     {
@@ -68,9 +76,13 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
 
     private ValueTask DisposeCore()
     {
+        void RunStep(string step, Action action) =>
+            AssemblyCleanupFailureDiagnostic.RunBestEffortStep(
+                nameof(AssemblyTempRootCleanupFixture), step, action, diagnostics);
+
         try
         {
-            cpuSampler?.StopAndFlush();
+            RunStep("cpu-sampler-flush", () => flushCpuSampler?.Invoke());
             try
             {
                 sharedReaders?.Dispose();
@@ -80,42 +92,56 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
                 AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics,
                     () => $"assembly-temp-cleanup-reader-dispose-failed exception={ex.GetType().Name}");
             }
-            foreach (var line in LaunchLockTelemetry.FormatTeardownLines(
-                         LaunchLockTelemetry.Process.Snapshot(), attribution, Environment.ProcessId))
-                (diagnostics ?? Console.Error).WriteLine(line);
-            var outcome = releaseOwnedRoot();
+            RunStep("teardown-telemetry", () =>
+            {
+                foreach (var line in LaunchLockTelemetry.FormatTeardownLines(
+                             LaunchLockTelemetry.Process.Snapshot(), attribution, Environment.ProcessId))
+                {
+                    (diagnostics ?? Console.Error).WriteLine(line);
+                }
+            });
+
+            TempRootDeleteOutcome? outcome = null;
+            RunStep("temp-root-release", () => outcome = releaseOwnedRoot());
             if (outcome?.Status == TempRootDeleteStatus.Failed)
             {
-                var openConnections = connectionTracker.FindWithin(outcome.Path);
-                AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, () =>
-                    $"state-db-connection-tracking source=StateDbConnectionFactory " +
-                    $"root={Quote(outcome.Path)} open_count={openConnections.Count}");
-                foreach (var connection in openConnections.Take(8))
+                RunStep("open-connection-report", () =>
                 {
-                    AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, connection.FormatDiagnostic);
-                }
-                if (openConnections.Count > 8)
-                {
-                    AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics,
-                        () => $"state-db-open-connection omitted_count={openConnections.Count - 8}");
-                }
+                    var openConnections = findOpenConnections(outcome.Path);
+                    AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, () =>
+                        $"state-db-connection-tracking source=StateDbConnectionFactory " +
+                        $"root={Quote(outcome.Path)} open_count={openConnections.Count}");
+                    foreach (var connection in openConnections.Take(8))
+                    {
+                        AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, connection.FormatDiagnostic);
+                    }
+                    if (openConnections.Count > 8)
+                    {
+                        AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics,
+                            () => $"state-db-open-connection omitted_count={openConnections.Count - 8}");
+                    }
+                });
 
-                var report = AssemblyTempRootCleanupHolderDiagnostics.Describe(
-                    outcome.Path, processSnapshot, currentDirectoryReader);
-                foreach (var line in report.DiagnosticLines)
+                AssemblyTempRootCleanupHolderReport? report = null;
+                RunStep("holder-report", () =>
                 {
-                    AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, () => line);
-                }
+                    report = describeHolders(outcome.Path);
+                    foreach (var line in report.DiagnosticLines)
+                    {
+                        AssemblyCleanupFailureDiagnostic.TryWrite(diagnostics, () => line);
+                    }
+                });
 
                 AssemblyCleanupFailureDiagnostic.TryWriteReleaseFailure(
-                    diagnostics, nameof(AssemblyTempRootCleanupFixture), outcome, DescribeFailure(outcome, report.MessageText)!);
+                    diagnostics, nameof(AssemblyTempRootCleanupFixture), outcome,
+                    () => DescribeFailure(outcome, report?.MessageText)!);
             }
 
             return ValueTask.CompletedTask;
         }
         finally
         {
-            connectionTracker.Dispose();
+            RunStep("connection-tracker-dispose", connectionTracker.Dispose);
         }
     }
 
@@ -132,6 +158,17 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
         public StateDbOpenConnectionTracker()
         {
             StateDbConnectionFactory.ConnectionOpenedForDiagnostics += ObserveConnection;
+        }
+
+        internal bool IsDisposed
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return disposed;
+                }
+            }
         }
 
         internal IReadOnlyList<OpenConnection> FindWithin(string root)
