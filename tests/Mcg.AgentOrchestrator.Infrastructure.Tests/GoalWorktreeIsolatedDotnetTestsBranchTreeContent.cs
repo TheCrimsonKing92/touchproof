@@ -39,17 +39,17 @@ public sealed class GoalWorktreeIsolatedDotnetTestsBranchTreeContent
         Assert.Equal(2, cherry.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Count(line => line.StartsWith("+ ")));
 
         var cache = new GoalBranchContentStateCache();
-        var index = GoalGitFactIndex.Build(repo.Root, "main", branchContentStateCache: cache);
+        using var index = GoalGitFactIndex.Build(repo.Root, "main", branchContentStateCache: cache);
         Assert.Equal(tip, index.TryGetGoalBranchTip(goal.Id));
         Assert.Equal(GoalBranchContentState.EquivalentToMain, index.BuildGoalBranchFacts(goal).ContentState);
         Assert.Equal(GoalBranchContentState.AbsentFromMain, index.BuildReplacementFacts(goal).ContentState);
         var completed = Goal.FromSnapshot(goal.ToSnapshot() with { Status = GoalStatus.Completed });
-        var completedIndex = GoalGitFactIndex.Build(repo.Root, "main", branchContentStateCache: cache);
+        using var completedIndex = GoalGitFactIndex.Build(repo.Root, "main", branchContentStateCache: cache);
         Assert.Equal(GoalBranchContentState.AbsentFromMain, completedIndex.BuildGoalBranchFacts(completed).ContentState);
 
         File.WriteAllText(Path.Combine(repo.Root, "a.txt"), "later main edit\n");
         CommitAll(repo, "edit landed path on main");
-        var advanced = GoalGitFactIndex.Build(repo.Root, "main", branchContentStateCache: cache);
+        using var advanced = GoalGitFactIndex.Build(repo.Root, "main", branchContentStateCache: cache);
         Assert.NotEqual(index.MainSha, advanced.MainSha);
         Assert.Equal(GoalBranchContentState.AbsentFromMain, advanced.BuildGoalBranchFacts(goal).ContentState);
         Assert.Equal(GoalBranchContentState.AbsentFromMain, Detect(repo, advanced.MainSha!, branch, tip));
@@ -73,7 +73,7 @@ public sealed class GoalWorktreeIsolatedDotnetTestsBranchTreeContent
         var cherry = GitCli.Run(repo.Root, "cherry", "main", branch);
         Assert.Equal(GoalBranchContentState.AbsentFromMain, GoalGitFactIndex.ClassifyCherryResult(cherry));
 
-        var index = GoalGitFactIndex.Build(repo.Root, "main");
+        using var index = GoalGitFactIndex.Build(repo.Root, "main");
         Assert.Equal(GoalBranchContentState.AbsentFromMain, index.BuildGoalBranchFacts(goal).ContentState);
         Assert.Equal(GoalBranchContentState.AbsentFromMain, Detect(repo, index.MainSha!, branch, index.TryGetGoalBranchTip(goal.Id)!));
     }

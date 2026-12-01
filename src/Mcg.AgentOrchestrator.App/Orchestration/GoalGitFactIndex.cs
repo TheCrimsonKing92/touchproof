@@ -31,12 +31,24 @@ internal sealed class GoalGitFactIndex(
     string? mainSha,
     bool evidenceAvailable = true,
     Func<string, IReadOnlyList<string>, GitCli.GitResult>? gitRunner = null,
-    GoalBranchContentStateCache? branchContentStateCache = null)
+    GoalBranchContentStateCache? branchContentStateCache = null,
+    Func<string, GoalBranchObjectReader>? objectReaderFactory = null) : IDisposable
 {
     internal const string GoalBranchRefPrefix = "refs/heads/goal/";
     private readonly Dictionary<string, GoalBranchContentState> branchContentStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GoalBranchContentState> treeContentStates = new(StringComparer.Ordinal);
     private readonly Func<string, IReadOnlyList<string>, GitCli.GitResult> _gitRunner = gitRunner ?? RunGitCli;
+    private bool disposed;
+
+    internal GoalBranchObjectReader? ObjectReader { get; private set; }
+    internal int TreeContentFallbackCount { get; private set; }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        ObjectReader?.Dispose();
+    }
 
     internal static GitCli.GitResult RunGitCli(string workingDirectory, IReadOnlyList<string> args) =>
         GitCli.Run(workingDirectory, args.ToArray());
@@ -52,16 +64,18 @@ internal sealed class GoalGitFactIndex(
     internal static GoalGitFactIndex FromSnapshot(
         GoalGitFactSnapshot snapshot, string executionDirectory,
         Func<string, IReadOnlyList<string>, GitCli.GitResult> gitRunner,
-        GoalBranchContentStateCache? branchContentStateCache = null) =>
+        GoalBranchContentStateCache? branchContentStateCache = null,
+        Func<string, GoalBranchObjectReader>? objectReaderFactory = null) =>
         new(executionDirectory, snapshot.IsGitWorkTree, snapshot.GoalBranchTips,
             snapshot.MergedGoalBranches, snapshot.RegisteredWorktreePaths, snapshot.MainSha,
-            snapshot.EvidenceAvailable, gitRunner, branchContentStateCache);
+            snapshot.EvidenceAvailable, gitRunner, branchContentStateCache, objectReaderFactory);
 
     public static GoalGitFactIndex Build(
         string executionDirectory, string integrationBranch,
         Func<string, IReadOnlyList<string>, GitCli.GitResult>? gitRunner = null,
         GoalBranchContentStateCache? branchContentStateCache = null,
-        GoalGitFactSnapshotCache? snapshotCache = null)
+        GoalGitFactSnapshotCache? snapshotCache = null,
+        Func<string, GoalBranchObjectReader>? objectReaderFactory = null)
     {
         gitRunner ??= RunGitCli;
         var fullExecutionDirectory = Path.GetFullPath(executionDirectory);
@@ -71,7 +85,7 @@ internal sealed class GoalGitFactIndex(
         if (snapshotCache is not null &&
             snapshotCache.TryGet(fullExecutionDirectory, integrationBranch, fingerprint, out var snapshot))
         {
-            return FromSnapshot(snapshot, fullExecutionDirectory, gitRunner, branchContentStateCache);
+            return FromSnapshot(snapshot, fullExecutionDirectory, gitRunner, branchContentStateCache, objectReaderFactory);
         }
 
         var branchResult = RunGit(gitRunner, fullExecutionDirectory, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", GoalBranchRefPrefix, $"refs/heads/{integrationBranch}");
@@ -100,7 +114,8 @@ internal sealed class GoalGitFactIndex(
                                worktreeResult.ExitCode == 0 &&
                                resolvedMainSha is not null,
             gitRunner,
-            branchContentStateCache);
+            branchContentStateCache,
+            objectReaderFactory);
         if (snapshotCache is not null && fingerprint is not null)
         {
             snapshotCache.Store(fullExecutionDirectory, integrationBranch, fingerprint, index.Snapshot);
@@ -196,10 +211,21 @@ internal sealed class GoalGitFactIndex(
         // a tree comparison belongs to the Verified lookup of this immutable snapshot.
         if (!treeContentStates.TryGetValue(branch, out var state))
         {
-            var detected = GoalBranchTreeContentDetector.Classify(
-                executionDirectory, mainSha, branch, goalBranchTips.GetValueOrDefault(branch), _gitRunner);
-            state = detected == GoalBranchContentState.EquivalentToMain ? detected : cherryState;
-            treeContentStates[branch] = state;
+            var reader = disposed ? null : (ObjectReader ??=
+                objectReaderFactory?.Invoke(executionDirectory) ?? new GoalBranchObjectReader(executionDirectory));
+            var usedFallback = false;
+            try
+            {
+                var detected = GoalBranchTreeContentDetector.Classify(
+                    executionDirectory, mainSha, branch, goalBranchTips.GetValueOrDefault(branch), _gitRunner,
+                    reader, out usedFallback);
+                state = detected == GoalBranchContentState.EquivalentToMain ? detected : cherryState;
+                treeContentStates[branch] = state;
+            }
+            finally
+            {
+                if (usedFallback) TreeContentFallbackCount++;
+            }
         }
         return state;
     }
