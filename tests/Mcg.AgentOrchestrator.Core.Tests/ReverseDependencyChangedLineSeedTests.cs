@@ -69,10 +69,12 @@ public sealed class ReverseDependencyChangedLineSeedTests
         Assert.Equal(["ChangedTypeTests", "UntouchedTypeTests"], both.TestClassNames);
     }
 
-    private sealed class Repository : IDisposable
+    internal sealed class Repository : IDisposable
     {
         internal const string Source = "src/Fixture/Types.cs";
         private string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-line-seed-{Guid.NewGuid():N}");
+        private ReverseDependencyIndexCache Cache { get; } = new();
+
         internal Repository()
         {
             Write("src/Fixture/Fixture.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
@@ -86,7 +88,11 @@ public sealed class ReverseDependencyChangedLineSeedTests
         internal ReverseDependencyTestSelection Read(
             IReadOnlyDictionary<string, IReadOnlyList<(int StartLine, int EndLine)>>? ranges = null,
             bool bypassCache = true) => ReverseDependencyTestImpactReader.Read(Root, [Source],
-                bypassCache: bypassCache, changedLineRanges: ranges);
+                bypassCache: bypassCache, changedLineRanges: ranges, cache: Cache);
+
+        internal ReverseDependencyTestSelection ReadThroughDefaultCache() =>
+            ReverseDependencyTestImpactReader.Read(Root, [Source]);
+
         private void Write(string path, string text)
         {
             var absolute = Path.Combine(Root, path);
