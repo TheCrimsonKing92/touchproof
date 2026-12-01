@@ -289,9 +289,10 @@ public sealed class RelaunchDrainV1GroupedGateScenarioTests : AcceptanceCohortWo
                     .BindMembers(id => _kernel.GetGoal(id).AuthoritativeBrief.Version),
                 attempt.MainRevision, attempt.CombinedTreeRevision, attempt.ManifestIdentity);
             Assert.Equal(attempt.IdentityValue, identity.Value);
+            // The driver's receipt store checks landing deadlines against the system clock.
             new CohortAcceptanceStore(Path.Combine(Workspace.OrchestratorDirectory, "cohort-acceptance.db"))
                 .SaveGateReceipt(new AcceptanceCohortReceipt("relaunch-adopted", identity,
-                    AcceptanceCohortGateOutcome.Passed, Now, 1, [], 0,
+                    AcceptanceCohortGateOutcome.Passed, DateTimeOffset.UtcNow, 1, [], 0,
                     [WritePassingTrx(Repo, "relaunch-adopted.trx")], ValidForLanding: true));
             File.WriteAllText(attempt.ResultPath, "passed");
             File.WriteAllText(attempt.ExitCodePath, "0");
