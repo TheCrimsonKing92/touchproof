@@ -67,6 +67,7 @@ public sealed class GoalRepositoryWorktreeProvisionerFixtureSeedTests
         private readonly ConcurrentQueue<string> commands = new();
         private readonly Action<string>? previous;
         private readonly Action<string> observer;
+        private readonly IDisposable measurement;
 
         internal string[] Commands => commands.ToArray();
 
@@ -87,11 +88,13 @@ public sealed class GoalRepositoryWorktreeProvisionerFixtureSeedTests
             previous = prior;
             observer = wrapper;
             active.Value = true;
+            measurement = InProcessGitFunnel.PreserveCensusLaunches();
         }
 
         public void Dispose()
         {
             active.Value = false;
+            measurement.Dispose();
             // Preserve another test's observer if it has stacked on this one.
             Interlocked.CompareExchange(ref GitCli.LaunchObserver, previous, observer);
         }
