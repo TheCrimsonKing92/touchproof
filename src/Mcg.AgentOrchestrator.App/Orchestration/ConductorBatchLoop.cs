@@ -1352,7 +1352,7 @@ internal sealed partial class ConductorBatchLoop
                 var dependencyRequiresPerson = true;
                 var depHoldReason = HasStartedGoalWork(goal)
                     ? null
-                    : ConductorDependencyEdgeReconciler.Evaluate(goal, completedGoals, escalatedGoals, kernel, out dependencyRequiresPerson, dependencyEscalatedGoals, changedGoalIds);
+                    : ConductorDependencyEdgeReconciler.Evaluate(goal, completedGoals, escalatedGoals, kernel, out dependencyRequiresPerson, dependencyEscalatedGoals, changedGoalIds, observedAt: _utcNow());
                 if (depHoldReason is not null)
                 {
                     var progressLine = $"GOAL goal={label} result=held reason={SanitizeReason(depHoldReason)}";

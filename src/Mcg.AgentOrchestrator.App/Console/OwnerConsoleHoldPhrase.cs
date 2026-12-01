@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
@@ -17,18 +18,25 @@ internal static class OwnerConsoleHoldPhrase
         ["gate-start-infrastructure-deferred"] = "gate start deferred",
         ["gate-start-build-slots-busy"] = "waiting for a build slot",
         ["gate-start-build-lock-blocked"] = "waiting for the build lock",
-        ["attempt-running-in-background"] = "focused tests running"
+        ["attempt-running-in-background"] = "focused tests running",
+        [ConductorLandingBlockerRecorder.DependencyWaitSlug] = "waiting on a dependency"
     };
 
-    internal static string For(string kind, int? queuePosition = null)
+    internal static string For(string kind, int? queuePosition = null) =>
+        TryKnown(kind, queuePosition, includeUnowned: true) ?? Plain(Slug(kind));
+
+    internal static string? TryKnown(string kind, int? queuePosition = null, bool includeUnowned = false)
     {
-        var slug = kind[(kind.LastIndexOf('/') + 1)..];
+        var slug = Slug(kind);
         if (Typed.TryGetValue(slug, out var phrase)) return phrase;
         if (kind.StartsWith("untyped/", StringComparison.Ordinal) &&
-            Enum.TryParse<ConductorHoldOwner>(slug, out var owner) && Enum.IsDefined(owner))
+            Enum.TryParse<ConductorHoldOwner>(slug, out var owner) && Enum.IsDefined(owner) &&
+            (includeUnowned || owner != ConductorHoldOwner.None))
             return ForOwner(owner, queuePosition);
-        return Plain(slug);
+        return null;
     }
+
+    private static string Slug(string kind) => kind[(kind.LastIndexOf('/') + 1)..];
 
     internal static string ForOwner(ConductorHoldOwner owner, int? queuePosition = null) => owner switch
     {
