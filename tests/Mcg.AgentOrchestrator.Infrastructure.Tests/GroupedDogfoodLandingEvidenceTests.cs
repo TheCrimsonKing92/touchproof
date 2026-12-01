@@ -217,7 +217,7 @@ public sealed class GroupedDogfoodLandingEvidenceTests : AcceptanceCohortWorkflo
         using var fixture = new CohortNormalizedFixture();
         var receipt = fixture.Save(fixture.Verification(fixture.Normalized()));
         Assert.True(receipt.HasAuthoritativeLandingEvidence);
-        var store = new CohortAcceptanceStore(fixture.StorePath);
+        var store = new CohortAcceptanceStore(fixture.StorePath, new CohortReceiptTestDatabase.ManualClock(receipt.CompletedAt));
         var promoted = new string('e', 40);
         store.PrepareLanding(receipt, promoted);
         store.FinalizeLanding(receipt.Identity.Value, receipt.ReceiptId);
