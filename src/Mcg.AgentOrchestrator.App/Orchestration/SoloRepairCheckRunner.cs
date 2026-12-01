@@ -170,7 +170,9 @@ internal static class SoloRepairCheckRunner
             {
                 Directory.CreateDirectory(artifacts);
                 var focusedFinding = SoloAcceptanceFailureReceiptReader.BindRetainedRepairRequest(finding);
-                ExecuteFocused(workspace, verifier, key, checkout, checkoutSha, focusedFinding.Request!, runBaseline, lease,
+                using var qos = HostedVerifierRunQos.Begin(workspace);
+                PrepareCheckout(workspace, key, checkout, checkoutSha);
+                ExecuteFocusedInCheckout(workspace, verifier, checkout, focusedFinding.Request!, runBaseline, lease,
                     result =>
                     {
                         observedResult = true;
@@ -199,27 +201,37 @@ internal static class SoloRepairCheckRunner
         string checkout, DotnetBuildEnvironmentLease lease)
     {
         var request = batch.Members[0].Request;
-        var combined = batch.CombinedRequest;
+        IReadOnlyList<SoloRepairCheckBatch.Member> combinedMembers = claimed;
+        IReadOnlyList<SoloRepairCheckBatch.Member> singleMembers = [];
         var staged = new List<(SoloRepairCheckRequest Request, SoloRepairCheckReceipt Receipt)>(claimed.Count);
         var observedResult = false;
         try
         {
-            ExecuteFocused(workspace, verifier, batch.Key, checkout, request.CheckoutSha, combined, request.RunBaseline, lease, result =>
+            using var qos = HostedVerifierRunQos.Begin(workspace);
+            PrepareCheckout(workspace, batch.Key, checkout, request.CheckoutSha);
+            var eligible = claimed.Where(member => member.CanRunInBatch(checkout)).ToArray();
+            combinedMembers = eligible.Length > 1 ? eligible : [];
+            singleMembers = claimed.Except(combinedMembers).ToArray();
+            if (combinedMembers.Count > 0)
             {
-                observedResult = true;
-                foreach (var member in claimed)
+                var combined = (batch with { Members = combinedMembers }).CombinedRequest;
+                ExecuteFocusedInCheckout(workspace, verifier, checkout, combined, request.RunBaseline, lease, result =>
                 {
-                    var artifacts = store.ResultDirectory(member.Request.Key);
-                    Directory.CreateDirectory(artifacts);
-                    var receipt = Interpret(() => ReadBatchMember(result, combined, member, artifacts));
-                    Stage(member.Request, WriteSoloRepairResult(artifacts, member.Request.ProofIdentity, receipt));
-                }
-            });
+                    observedResult = true;
+                    foreach (var member in combinedMembers)
+                    {
+                        var artifacts = store.ResultDirectory(member.Request.Key);
+                        Directory.CreateDirectory(artifacts);
+                        var receipt = Interpret(() => ReadBatchMember(result, combined, member, artifacts));
+                        Stage(member.Request, WriteSoloRepairResult(artifacts, member.Request.ProofIdentity, receipt));
+                    }
+                });
+            }
         }
         catch (Exception ex) when (!observedResult && ex is not (DotnetBuildSlotsBusyException or CohortStableSlotsDeferredException) &&
             SoloAcceptanceFailureReceiptReader.IsRepairEvidenceError(ex))
         {
-            foreach (var member in claimed)
+            foreach (var member in combinedMembers)
             {
                 var artifacts = store.ResultDirectory(member.Request.Key);
                 Directory.CreateDirectory(artifacts);
@@ -229,6 +241,16 @@ internal static class SoloRepairCheckRunner
         finally { RemoveSoloRepairCheckout(workspace.ExecutionDirectory, checkout); }
 
         foreach (var (member, receipt) in staged) CompleteCheck(store, member, receipt);
+        foreach (var member in singleMembers)
+        {
+            var single = member.Request;
+            var (receipt, stage) = ExecuteSoloRepairCheck(workspace, store, verifier, single.Key, single.Finding,
+                CheckoutPath(workspace, single.Key), single.CheckoutSha, single.BaselineSha, single.RunBaseline,
+                single.AllowCandidatePass, store.ResultDirectory(single.Key), single.ProofIdentity, lease);
+            if (CanReadTerminal(stage)) continue;
+            RequireCheckTransition(stage, single.Key);
+            CompleteCheck(store, single, receipt);
+        }
 
         void Stage(SoloRepairCheckRequest member, SoloRepairCheckReceipt receipt)
         {
@@ -316,14 +338,17 @@ internal static class SoloRepairCheckRunner
         }
     }
 
-    private static void ExecuteFocused(OrchestratorWorkspace workspace, IGoalAcceptanceVerifier verifier, string key,
-        string checkout, string checkoutSha, string request, bool runBaseline, DotnetBuildEnvironmentLease lease,
-        Action<FocusedEvidenceRunResult> observe)
+    private static void PrepareCheckout(OrchestratorWorkspace workspace, string key, string checkout, string checkoutSha)
     {
-        using var qos = HostedVerifierRunQos.Begin(workspace);
         var added = GitCli.Run(workspace.ExecutionDirectory, "worktree", "add", "--detach", "--quiet", checkout, checkoutSha);
         if (!added.Succeeded || added.DrainTimedOut || GoalWorktrees.ResolveRequiredRef(checkout, "HEAD") != checkoutSha)
             throw new InvalidOperationException($"Could not prepare exact revision {checkoutSha} for request {key}.");
+    }
+
+    private static void ExecuteFocusedInCheckout(OrchestratorWorkspace workspace, IGoalAcceptanceVerifier verifier,
+        string checkout, string request, bool runBaseline, DotnetBuildEnvironmentLease lease,
+        Action<FocusedEvidenceRunResult> observe)
+    {
         AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null, request,
             lease.Environment.BuildPermitIndex, lease, runBaseline, CancellationToken.None,
             workspace.IntegrationBranch, workspace.OrchestratorDirectory,

@@ -19,14 +19,17 @@ public sealed class SoloRepairCheckBatchTests
         var policy = ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = 2 };
         var launches = new AttemptHarness(workspace);
         var projects = new[] { Project, CoreTestsProject, InfrastructureTestsProject };
-        var goals = Enumerable.Range(0, 3).Select(goal => new
+        var selections = Enumerable.Range(0, 3).Select(goal => Enumerable.Range(0, 8)
+            .Select(index => (Project: projects[(goal + index / 4) % projects.Length], Identity: $"Tests.Case{goal}.Test{index}"))
+            .ToArray()).ToArray();
+        CommitTestSources(fixture, selections.SelectMany(group => group));
+        var goals = selections.Select((targets, goal) => new
         {
             Id = $"goal-{goal}",
-            Requests = Enumerable.Range(0, 8).Select(index =>
+            Requests = targets.Select((target, index) =>
             {
-                var project = projects[(goal + index / 4) % projects.Length];
-                var finding = Finding(fixture, project, $"Tests.Case{goal}.Test{index}");
-                if (project == CoreTestsProject && index % 2 == 0)
+                var finding = Finding(fixture, target.Project, target.Identity);
+                if (target.Project == CoreTestsProject && index % 2 == 0)
                     finding = finding with { Request = $"Core: FullyQualifiedName~{finding.Identity}" };
                 return Check($"{goal}-{index}", finding);
             }).ToArray()
@@ -37,7 +40,7 @@ public sealed class SoloRepairCheckBatchTests
             .Distinct().Count();
         var checks = batches.SelectMany(batch => batch.Members).ToDictionary(member => member.Targets.Single(),
             member => member.Request.Finding, StringComparer.Ordinal);
-        var verifier = new FocusedVerifier((request, sha, _) =>
+        var verifier = new FocusedVerifier((request, sha, _, _) =>
         {
             var executed = request.Split(';', StringSplitOptions.TrimEntries).Select(target =>
                 (Target: target, Check: WriteCheck(fixture.Root, checks[target], target, true))).ToArray();
@@ -70,13 +73,14 @@ public sealed class SoloRepairCheckBatchTests
         using var fixture = new SoloAttributedFailureRouteFixture();
         var workspace = SoloRepairWorkflowTests.Workspace(fixture);
         var store = OpenStore(workspace);
-        var requests = new[] { "passed", "failed", "uncovered", "dropped", "shared" }
-            .Select(key => Check(key, Finding(fixture, Project, "Tests.Batch." + key))).ToArray();
+        var keys = new[] { "passed", "failed", "uncovered", "dropped", "shared" };
+        CommitTestSources(fixture, keys.Select(key => (Project, "Tests.Batch." + key)));
+        var requests = keys.Select(key => Check(key, Finding(fixture, Project, "Tests.Batch." + key))).ToArray();
         var batch = Assert.Single(SoloRepairCheckBatch.Plan(fixture.Goal.Id.Value, requests,
             sha => SoloRepairCheckBatch.ReadSettings(workspace, sha)));
         string Target(string key) => Assert.Single(batch.Members.Single(member => member.Request.Key == key).Targets);
         var launches = new AttemptHarness(workspace);
-        var verifier = new FocusedVerifier((request, sha, _) =>
+        var verifier = new FocusedVerifier((request, sha, _, _) =>
         {
             var pass = WriteCheck(fixture.Root, requests[0].Finding, "packed-green", true);
             var fail = WriteCheck(fixture.Root, requests[1].Finding, "packed-red", false);
@@ -115,7 +119,7 @@ public sealed class SoloRepairCheckBatchTests
         store.Retain(goal.Id.Value, findings);
         var attempts = new AttemptHarness(workspace);
         var pair = new GateReadyCandidateRevisionPair(fixture.Context.CandidateSha, fixture.Context.MainSha);
-        var verifier = new FocusedVerifier((request, sha, runBaseline) =>
+        var verifier = new FocusedVerifier((request, sha, runBaseline, _) =>
         {
             Assert.True(runBaseline);
             var items = request.Split(';', StringSplitOptions.TrimEntries).Select(target =>
@@ -158,6 +162,79 @@ public sealed class SoloRepairCheckBatchTests
         Assert.Null(store.ReadCheck(missingKey));
     }
 
+    [Fact]
+    public void StaleSelectorRunsAloneWhileResolvableCompanionsShareAnAttempt()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = OpenStore(workspace);
+        const string staleIdentity = "Sample.Tests.StaleTests.Removed";
+        // The conductor's working tree can contain a declaration absent from the exact candidate.
+        File.WriteAllText(Path.Combine(fixture.Repo, Path.GetDirectoryName(Project)!, "StaleTests.cs"),
+            "namespace Sample.Tests; public class StaleTests { [Xunit.Fact] public void Removed() { } }");
+        var first = Check("first", Finding(fixture, Project, First));
+        var second = Check("second", Finding(fixture, Project, Long));
+        var stale = Check("stale", Finding(fixture, Project, staleIdentity));
+        var batch = Assert.Single(SoloRepairCheckBatch.Plan(fixture.Goal.Id.Value, [first, second, stale],
+            sha => SoloRepairCheckBatch.ReadSettings(workspace, sha)));
+        var rejections = new List<FocusedEvidenceRejection>();
+        var verifier = new FocusedVerifier((request, sha, _, checkout) =>
+        {
+            Assert.Equal(fixture.Context.CandidateSha, sha);
+            if (!FocusedEvidenceRequestResolver.TryBuildFocusedEvidenceChecks(request,
+                    AcceptanceGateEngineSettings.Load(checkout, workspace.ProjectHomeDirectoryOrNull),
+                    checkout, out var checks, out var coverage, out var rejection))
+            {
+                rejections.Add(rejection);
+                return new(request, false, false, rejection.Detail, [], Rejection: rejection);
+            }
+
+            var check = Assert.Single(checks);
+            var trx = Path.Combine(fixture.Root, "packed-green.trx");
+            WriteTrx(trx, true, First, Long);
+            var executed = new AcceptanceCheckResult(check.Name, true, 0, null, TestResultPaths: [trx],
+                ExecutedTestCount: 2, TestProjectPath: check.Project) { LaneToolResolution = new() };
+            return BatchResult(request, sha, [executed], coverage.TargetToChecks);
+        });
+
+        var launches = new AttemptHarness(workspace);
+        launches.Coordinator.StartOrObserve(store, batch, 2);
+        launches.CompleteNext(store, verifier);
+
+        Assert.Single(launches.Launched);
+        Assert.Equal(new[] { $"{first.Finding.Request}; {second.Finding.Request}", stale.Finding.Request }, verifier.Requests);
+        Assert.Equal(FocusedEvidenceRejectionCode.UnresolvableSelection, Assert.Single(rejections).Code);
+        AssertReceipt(store, first, "passed");
+        AssertReceipt(store, second, "passed");
+        var legacy = AssertReceipt(store, stale, "unresolved");
+        Assert.Equal("The verifier did not execute a conclusive selection on " + stale.CheckoutSha, legacy.Detail);
+    }
+
+    private static void CommitTestSources(SoloAttributedFailureRouteFixture fixture,
+        IEnumerable<(string Project, string Identity)> selections)
+    {
+        foreach (var project in selections.GroupBy(selection => selection.Project, StringComparer.Ordinal))
+        {
+            var projectFile = Path.Combine(fixture.Repo, project.Key);
+            var directory = Path.GetDirectoryName(projectFile)!;
+            Directory.CreateDirectory(directory);
+            if (!File.Exists(projectFile)) File.WriteAllText(projectFile, "<Project />");
+            foreach (var type in project.GroupBy(selection => selection.Identity[..selection.Identity.LastIndexOf('.')]))
+            {
+                var separator = type.Key.LastIndexOf('.');
+                var className = type.Key[(separator + 1)..];
+                var methods = type.Select(selection => "[Xunit.Fact] public void " +
+                    selection.Identity[(type.Key.Length + 1)..] + "() { }");
+                File.WriteAllText(Path.Combine(directory, className + ".cs"),
+                    $"namespace {type.Key[..separator]}; public class {className} {{ {string.Join(" ", methods)} }}");
+            }
+        }
+
+        fixture.Git("add", "tests");
+        fixture.Git("commit", "-m", "Add focused selection declarations");
+        fixture.Context = fixture.Context with { CandidateSha = fixture.Git("rev-parse", "HEAD") };
+    }
+
     private static string TrxContent(SoloAcceptanceArtifact artifact)
     {
         var trx = XElement.Load(artifact.Path);
@@ -175,8 +252,8 @@ public sealed class SoloRepairCheckBatchTests
     }
 
     private static SoloRepairCheckRequest Check(string key, SoloRepairFinding finding) => new(key, finding,
-        finding.Main, finding.Main, false, false,
-        SoloBaselineRepairStore.FocusedProofIdentity(key, finding, finding.Main, finding.Main, false, false));
+        finding.Candidate, finding.Main, false, false,
+        SoloBaselineRepairStore.FocusedProofIdentity(key, finding, finding.Candidate, finding.Main, false, false));
 
     private static FocusedEvidenceRunResult BatchResult(string request, string sha, IReadOnlyList<AcceptanceCheckResult> checks,
         IReadOnlyList<FocusedEvidenceTargetCoverage> coverage, IReadOnlyList<FocusedEvidenceDroppedSelection>? dropped = null)
@@ -248,7 +325,7 @@ public sealed class SoloRepairCheckBatchTests
         }
     }
 
-    private sealed class FocusedVerifier(Func<string, string, bool, FocusedEvidenceRunResult> respond) : IGoalAcceptanceVerifier
+    private sealed class FocusedVerifier(Func<string, string, bool, string, FocusedEvidenceRunResult> respond) : IGoalAcceptanceVerifier
     {
         internal List<string> Requests { get; } = [];
 
@@ -257,7 +334,7 @@ public sealed class SoloRepairCheckBatchTests
             DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
         {
             Requests.Add(request);
-            return Task.FromResult(respond(request, GoalWorktrees.ResolveRequiredRef(worktreePath, "HEAD"), runBaselineArm));
+            return Task.FromResult(respond(request, GoalWorktrees.ResolveRequiredRef(worktreePath, "HEAD"), runBaselineArm, worktreePath));
         }
 
         public Task<AcceptanceVerificationResult> RunOwnedAsync(string worktreePath, GoalId? goalId,

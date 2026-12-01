@@ -394,7 +394,7 @@ internal static partial class FocusedEvidenceRequestResolver
         out string project) =>
         FocusedEvidenceProjectResolver.TryResolve(alias, engineSettings, out project);
 
-    private static bool TryNormalizeFocusedEvidenceFilter(
+    internal static bool TryNormalizeFocusedEvidenceFilter(
         string expression,
         bool allowMappedProject,
         string worktreePath,

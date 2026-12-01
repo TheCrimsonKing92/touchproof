@@ -7,7 +7,22 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // combines compatible filters by resolved project. Each member retains its own proof identity.
 internal sealed record SoloRepairCheckBatch(string GoalId, IReadOnlyList<SoloRepairCheckBatch.Member> Members)
 {
-    internal sealed record Member(SoloRepairCheckRequest Request, string Project, IReadOnlyList<string> Targets);
+    internal sealed record Member(SoloRepairCheckRequest Request, string Project, IReadOnlyList<string> Targets)
+    {
+        internal bool CanRunInBatch(string checkout)
+        {
+            try
+            {
+                // Exact project targets skip project expansion and use the planner's filter validation.
+                return Targets.All(target => FocusedEvidenceRequestResolver.TryNormalizeFocusedEvidenceFilter(
+                    target[(Project.Length + 1)..], allowMappedProject: true, checkout, Project, out _, out _, out _));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
 
     [JsonIgnore]
     public string Key => SoloBaselineRepairStore.Key(
