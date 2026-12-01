@@ -28,6 +28,7 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
             childEnvironment["GIT_CONFIG_GLOBAL"] = configPath;
         }
         childEnvironment["GIT_CONFIG_NOSYSTEM"] = "1";
+        childEnvironment["GIT_ATTR_NOSYSTEM"] = "1";
         childEnvironment["GIT_AUTHOR_NAME"] = childEnvironment["GIT_COMMITTER_NAME"] = "Digest Fixture";
         childEnvironment["GIT_AUTHOR_EMAIL"] = childEnvironment["GIT_COMMITTER_EMAIL"] = "digest@example.test";
         GitCli.StartInfoObserver = Observe;
