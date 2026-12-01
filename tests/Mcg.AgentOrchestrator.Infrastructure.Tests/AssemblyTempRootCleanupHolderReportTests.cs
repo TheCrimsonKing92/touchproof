@@ -1,33 +1,55 @@
-using System.Text;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class AssemblyTempRootCleanupHolderReportTests
 {
     [Fact]
-    public async Task FailedCleanup_WritesHolderBeforeThrow()
+    public async Task FailedCleanup_WritesHolderBeforeFailureDiagnostic()
     {
         var root = Root();
         using var writer = new StringWriter();
         var fixture = Fixture(root, writer);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.DisposeAsync().AsTask());
+        await fixture.DisposeAsync();
 
-        var line = Assert.Single(writer.ToString().Split(Environment.NewLine)
-            .Where(value => value.StartsWith("assembly-temp-cleanup-holder pid=424242 ", StringComparison.Ordinal)));
-        Assert.Contains("match=cmd", line);
-        Assert.Contains("parent_pid=31337 parent_live=false", line);
-        Assert.StartsWith("Assembly temp-root cleanup failed for", exception.Message);
-        Assert.Contains("pid=424242", exception.Message);
+        var lines = writer.ToString().Split(Environment.NewLine);
+        var holder = Assert.Single(lines,
+            value => value.StartsWith("assembly-temp-cleanup-holder pid=424242 ", StringComparison.Ordinal));
+        var failure = Assert.Single(lines,
+            value => value.StartsWith(AssemblyCleanupFailureDiagnostic.Prefix, StringComparison.Ordinal));
+        Assert.True(Array.IndexOf(lines, holder) < Array.IndexOf(lines, failure));
+        Assert.Contains("match=cmd", holder);
+        Assert.Contains("parent_pid=31337 parent_live=false", holder);
+        var message = AssemblyCleanupFailureDiagnosticTests.ReadField(failure, "message");
+        Assert.StartsWith("Assembly temp-root cleanup failed for", message);
+        Assert.Contains("pid=424242", message);
     }
 
     [Fact]
-    public async Task FailedCleanup_HolderWriterThrows_PreservesCleanupException()
+    public async Task FailedCleanup_HolderWriterThrows_StillWritesFailureDiagnostic()
     {
-        var fixture = Fixture(Root(), new HolderThrowingWriter());
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.DisposeAsync().AsTask());
-        Assert.StartsWith("Assembly temp-root cleanup failed for", exception.Message);
-        Assert.Contains("pid=424242", exception.Message);
-        Assert.Contains("hresult=0x80070020, attempts=6", exception.Message);
+        using var writer = new FailingWriter("assembly-temp-cleanup-holder");
+        var fixture = Fixture(Root(), writer);
+
+        await fixture.DisposeAsync();
+
+        Assert.True(writer.WriteAttempted);
+        var failure = Assert.Single(writer.ToString().Split(Environment.NewLine),
+            value => value.StartsWith(AssemblyCleanupFailureDiagnostic.Prefix, StringComparison.Ordinal));
+        var message = AssemblyCleanupFailureDiagnosticTests.ReadField(failure, "message");
+        Assert.StartsWith("Assembly temp-root cleanup failed for", message);
+        Assert.Contains("pid=424242", message);
+        Assert.Contains("hresult=0x80070020, attempts=6", message);
+    }
+
+    [Fact]
+    public async Task FailedCleanup_FailureWriterThrows_CompletesNormally()
+    {
+        using var writer = new FailingWriter(AssemblyCleanupFailureDiagnostic.Prefix);
+        var fixture = Fixture(Root(), writer);
+
+        await fixture.DisposeAsync();
+
+        Assert.True(writer.WriteAttempted);
     }
 
     [Fact]
@@ -117,13 +139,19 @@ public sealed class AssemblyTempRootCleanupHolderReportTests
     private static ProcessCommandLineSnapshot Snapshot(params ProcessInspectionRecord[] records) =>
         new(records.ToDictionary(process => process.ProcessId));
 
-    private sealed class HolderThrowingWriter : TextWriter
+    private sealed class FailingWriter(string prefix) : StringWriter
     {
-        public override Encoding Encoding => Encoding.UTF8;
+        public bool WriteAttempted { get; private set; }
+
         public override void WriteLine(string? value)
         {
-            if (value?.StartsWith("assembly-temp-cleanup-holder", StringComparison.Ordinal) == true)
+            if (value?.StartsWith(prefix, StringComparison.Ordinal) == true)
+            {
+                WriteAttempted = true;
                 throw new IOException("writer closed");
+            }
+
+            base.WriteLine(value);
         }
     }
 }
