@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -12,6 +13,7 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
     private readonly object sync = new();
     private readonly Dictionary<string, Commit> commits = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyDictionary<string, TreeEntry>> trees = new(StringComparer.Ordinal);
+    private FrozenSet<string> shallowCommits = FrozenSet<string>.Empty;
     private HandleListLaunchedProcess? process;
     private GitCli.ProcessCompletion? completion;
     private PipeDrain? errors;
@@ -155,7 +157,8 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
                 throw new InvalidDataException("Invalid committer date.");
             date = seconds;
         }
-        var commit = new Commit(tree, parents, date ?? throw new InvalidDataException("Missing committer date."));
+        var commit = new Commit(tree, shallowCommits.Contains(id) ? [] : parents,
+            date ?? throw new InvalidDataException("Missing committer date."));
         commits.Add(id, commit);
         return commit;
     }
@@ -283,6 +286,16 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
         if (!Directory.Exists(commonDirectory) || HasHistoryOverrides(commonDirectory) ||
             (gitDirectory != commonDirectory && HasHistoryOverrides(gitDirectory))) return false;
 
+        if (gitDirectory != commonDirectory &&
+            GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(gitDirectory, "shallow"))) return false;
+
+        var shallowPath = Path.Combine(commonDirectory, "shallow");
+        if (GitRevisionReader.WorkTreeMetadataEntryExists(shallowPath))
+        {
+            try { shallowCommits = ReadShallowCommits(shallowPath); }
+            catch (InvalidDataException) { return false; }
+        }
+
         var packed = Path.Combine(commonDirectory, "packed-refs");
         return !GitRevisionReader.WorkTreeMetadataEntryExists(packed) ||
             !File.ReadLines(packed).Any(line =>
@@ -294,10 +307,25 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
     }
 
     private static bool HasHistoryOverrides(string directory) =>
-        GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(directory, "shallow")) ||
         GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(directory, "info", "grafts")) ||
         GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(directory, "refs", "replace")) ||
         GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(directory, "reftable"));
+
+    private static FrozenSet<string> ReadShallowCommits(string path)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ReadOnlySpan<byte> remaining = File.ReadAllBytes(path);
+        while (!remaining.IsEmpty)
+        {
+            var newline = remaining.IndexOf((byte)'\n');
+            var line = newline < 0 ? remaining : remaining[..newline];
+            if (newline >= 0 && line.EndsWith("\r"u8)) line = line[..^1];
+            ids.Add(ParseObjectId(line, []));
+            if (newline < 0) break;
+            remaining = remaining[(newline + 1)..];
+        }
+        return ids.ToFrozenSet(ids.Comparer);
+    }
 
     private static byte[] Exchange(HandleListLaunchedProcess child, string id, string type)
     {

@@ -30,6 +30,7 @@ public sealed class ConductorBatchLoopTestsTickGitCensus(ITestOutputHelper outpu
                     {
                         var sink = census.BeginTiming("status", "Example.Read");
                         census.RecordLaunch("status", "Example.Read");
+                        census.RecordTreeContentFallback();
                         Assert.NotNull(sink);
                         sink(new("status", 0, 12.5, null));
                     }
@@ -50,6 +51,7 @@ public sealed class ConductorBatchLoopTestsTickGitCensus(ITestOutputHelper outpu
                 Assert.Equal(launch ? 1 : 0, tick.Launches);
                 Assert.Equal(launch ? 12.5 : 0, tick.WallMs);
                 Assert.Equal(launch ? 1 : 0, tick.Timed);
+                Assert.Equal(launch ? 1 : 0, tick.TreeContentFallbacks);
                 if (launch)
                 {
                     Assert.Equal(1, tick.CallSites["Example.Read"]);
