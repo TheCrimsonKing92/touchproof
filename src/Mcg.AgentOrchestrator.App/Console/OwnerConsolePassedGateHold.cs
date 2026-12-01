@@ -25,7 +25,8 @@ internal static class OwnerConsolePassedGateHold
             !LatestAttemptPassedFor(candidateSha, attempts)) return null;
         if (PassedGateHoldClassifier.Classify(goal, "journal", candidateSha!) is { } classified)
             return $"passed gate, held: {classified.CategoryText}";
-        var reason = OwnerHoldReason.FirstLine(blocker.Detail) ?? OwnerConsoleHoldPhrase.For(blocker.Kind);
+        var reason = OwnerConsoleLandingBlockerText.UsableHoldReason(blocker.Detail) ??
+            OwnerConsoleHoldPhrase.TryKnown(blocker.Kind) ?? "held";
         return $"gate passed, landing held: {reason}, {OwnerConsoleLandingBlockerText.Age(blocker.Since, now)}";
     }
 }
