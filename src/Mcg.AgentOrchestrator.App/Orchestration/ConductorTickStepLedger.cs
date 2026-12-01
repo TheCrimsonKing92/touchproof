@@ -27,6 +27,13 @@ internal sealed class ConductorTickStepLedger
         "walk-hold-entry-gates",
         "walk-hold-lifecycle-reconcile",
         "walk-hold-lifecycle-facts",
+        "walk-hold-entry-holds",
+        "walk-hold-lifecycle-entry",
+        "walk-hold-deferred-no-change",
+        "walk-hold-recovery-routing",
+        "walk-dispatch-admission-holds",
+        "walk-dispatch-workspace-integration",
+        "walk-dispatch-candidate-holds",
         "walk-running-hold-reason",
         "walk-changed-files",
         "walk-candidate-context",
@@ -135,16 +142,47 @@ internal sealed class ConductorTickStepLedger
     internal static T MeasureWithinWalk<T>(string name, Func<T> action)
     {
         var ledger = Current.Value;
-        if (ledger is null) return action();
-        bool withinWalk;
-        lock (ledger._gate)
-            withinWalk = ledger._active && Environment.CurrentManagedThreadId == ledger._ownerThread &&
-                ledger._frames.Any(frame => WalkNames.Contains(frame.Name));
-        return withinWalk ? Measure(name, action) : action();
+        return ledger is not null && ledger.HasOwnedWalkFrame() ? Measure(name, action) : action();
     }
 
     internal static void MeasureWithinWalk(string name, Action action) =>
         MeasureWithinWalk(name, () => { action(); return true; });
+
+    internal static WalkStepSequence? BeginWalkSteps(string name)
+    {
+        var ledger = Current.Value;
+        return ledger is not null && ledger.HasOwnedWalkFrame() ? new(ledger, name) : null;
+    }
+
+    private bool HasOwnedWalkFrame()
+    {
+        lock (_gate)
+            return _active && Environment.CurrentManagedThreadId == _ownerThread &&
+                _frames.Any(frame => WalkNames.Contains(frame.Name));
+    }
+
+    // Transitions close the previous scope before opening its sibling. The caller can
+    // retain leases across transitions and close the final scope before dispatch begins.
+    internal sealed class WalkStepSequence(ConductorTickStepLedger ledger, string name) : IDisposable
+    {
+        private string _name = name;
+        private IDisposable? _scope = OpenScope(name);
+
+        internal void MoveTo(string next)
+        {
+            Dispose();
+            _name = next;
+            _scope = OpenScope(next);
+        }
+
+        public void Dispose()
+        {
+            var scope = _scope;
+            _scope = null;
+            if (scope is null) return;
+            using (scope) ledger._probe?.Invoke(_name);
+        }
+    }
 
     internal static T MeasureKernelReload<T>(string name, Func<T> action)
     {

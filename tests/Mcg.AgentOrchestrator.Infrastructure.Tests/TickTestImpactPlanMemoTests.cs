@@ -24,8 +24,8 @@ public sealed class TickTestImpactPlanMemoTests
         var driver = fixture.CreateDriver(kernel);
         var reviewer = Assert.Single(goal.Tasks);
 
-        // Exercise each production entry with a cold memo so a direct-planner
-        // bypass cannot hide behind a different consumer's cache miss.
+        // Advance main before each cold tick so neither the cross-tick candidate
+        // identity nor the tick planner result can hide a direct-planner bypass.
         Action[] consumers =
         [
             () =>
@@ -43,6 +43,7 @@ public sealed class TickTestImpactPlanMemoTests
         ];
         foreach (var consumer in consumers)
         {
+            Git(fixture.Root, "commit", "--allow-empty", "-m", "Advance main for cold tick");
             using var coldTick = driver.BeginTestImpactPlanTick();
             driver.BeginTick();
             var before = fixture.PlannerCalls;
