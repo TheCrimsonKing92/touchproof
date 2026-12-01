@@ -39,7 +39,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
             before = ReadUnrelatedRows(conn, unrelated.Id, request.Id.Value);
         GoalId? created = null;
 
-        _ = CaptureConsole(() => created = ExecuteGoal(repository, workspace, ["goal", "Create independent goal"]));
+        _ = CaptureConsole(() => created = ExecuteGoal(repository, workspace, ["goal", "Create independent goal", "--epic", SeedCreationEpic(workspace)]));
 
         Assert.NotNull(created);
         var restored = await repository.LoadAsync();
@@ -76,7 +76,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
             try
             {
                 ExecuteGoal(repository, workspace,
-                    ["goal", objective, "--backlog-item", item.Id, "--backlog-coverage", "full"]);
+                    ["goal", objective, "--backlog-item", item.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)]);
                 return null;
             }
             catch (Exception ex) { return ex; }
@@ -129,6 +129,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
         var workspace = CreateWorkspace();
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Legacy ambiguous source");
+        var epicId = SeedCreationEpic(workspace);
         var legacy = new AgentOrchestratorKernel();
         var first = legacy.CreateGoal("First legacy owner");
         var second = legacy.CreateGoal("Second legacy owner");
@@ -144,7 +145,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
         {
             error = Assert.Throws<InvalidOperationException>(() => CaptureConsole(() => ExecuteGoal(
                 repository, workspace,
-                ["goal", "Reject ambiguous legacy owners", "--backlog-item", item.Id, "--backlog-coverage", "full"])));
+                ["goal", "Reject ambiguous legacy owners", "--backlog-item", item.Id, "--backlog-coverage", "full", "--epic", epicId])));
         }
 
         Assert.True(hookRan);
@@ -171,10 +172,10 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
         GoalId? prerequisiteGoal = null;
         GoalId? dependentGoal = null;
         _ = CaptureConsole(() => prerequisiteGoal = ExecuteGoal(repository, workspace,
-            ["goal", "Implement prerequisite", "--backlog-item", prerequisite.Id, "--backlog-coverage", "full"]));
+            ["goal", "Implement prerequisite", "--backlog-item", prerequisite.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)]));
 
         _ = CaptureConsole(() => dependentGoal = ExecuteGoal(repository, workspace,
-            ["goal", "Implement dependent", "--backlog-item", source.Id, "--backlog-coverage", "full"]));
+            ["goal", "Implement dependent", "--backlog-item", source.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)]));
 
         Assert.NotNull(prerequisiteGoal);
         Assert.NotNull(dependentGoal);

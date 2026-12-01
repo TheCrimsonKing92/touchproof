@@ -442,7 +442,7 @@ public sealed class FundamentalAliasTests
         CaptureConsole(() =>
         {
             var changed = CliCommandDispatcher.ExecuteCommand(
-                ["goal", "Add a simple helper to docs/usage.md", "--simple"],
+                ["goal", "Add a simple helper to docs/usage.md", "--simple", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 kernel, workspace, ref agents, providers, ref profiles, ref currentGoal);
             Xunit.Assert.True(changed);
         });
@@ -506,8 +506,8 @@ public sealed class FundamentalAliasTests
         Goal? currentGoal = null;
 
         string[] args = pipelineBeforeFilter
-            ? ["goal", "--pipeline", "scout", "--from-backlog", "Update alias help", "--create-goal", "--backlog-coverage", "full"]
-            : ["goal", "Update alias help", "--from-backlog", "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full"];
+            ? ["goal", "--pipeline", "scout", "--from-backlog", "Update alias help", "--create-goal", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)]
+            : ["goal", "Update alias help", "--from-backlog", "--create-goal", "--pipeline", "scout", "--backlog-coverage", "full", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)];
         var output = CaptureConsole(() =>
             CliCommandDispatcher.ExecuteCommand(
                 args,

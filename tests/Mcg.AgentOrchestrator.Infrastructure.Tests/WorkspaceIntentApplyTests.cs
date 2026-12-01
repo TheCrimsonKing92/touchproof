@@ -42,9 +42,10 @@ public sealed class WorkspaceIntentApplyTests(ITestOutputHelper output) : Conduc
         var workspace = CreateRefinedWorkspace(fixture.Workspace.RootDirectory);
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         var inbox = OpenInbox(workspace);
+        var epicId = CliCommandTestBase.SeedCreationEpic(workspace);
         Goal? currentGoal = null;
         CaptureConsole(() => CliKeyedGoalCreationSubmission.Submit(
-            ["goal", "Create a goal alongside a driver registration", "--request-key", "mixed-workspace"],
+            ["goal", "Create a goal alongside a driver registration", "--request-key", "mixed-workspace", "--epic", epicId],
             repository, workspace, AgentCatalog.Default().Agents, ref currentGoal,
             CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli, allowTerminalSourceClaimTakeover: false));
         var goalCreation = Assert.Single(await inbox.ListForGoalAsync(OperatorIntentScopes.Workspace));

@@ -49,7 +49,7 @@ public static class BacklogIntakePlanner
 
         var repositoryRoot = ResolveRepositoryRoot(backlogStorePath);
         var scopeContext = new GoalFileScopeDerivationContext(repositoryRoot);
-        var store = new BacklogStore(backlogStorePath);
+        var store = BacklogStore.OpenReadOnly(backlogStorePath);
         var eligibleItems = store.ListAsync().GetAwaiter().GetResult()
             .Where(item => !item.Title.StartsWith("Decision record", StringComparison.OrdinalIgnoreCase))
             .ToArray();

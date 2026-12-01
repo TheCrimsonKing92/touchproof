@@ -1087,7 +1087,7 @@ public sealed class GoalWorktreeTestsAcceptanceLanding : GoalWorktreeTestBase
             var output = CaptureConsole(() =>
             {
                 var ex = Assert.ThrowsAny<InvalidOperationException>(() => CliCommandHandlers.Execute(
-                    ["lifecycle-simple-goal", "Ship but pause before merge", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--autonomy", "safe-auto"],
+                    ["lifecycle-simple-goal", "Ship but pause before merge", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--autonomy", "safe-auto", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                     context));
                 Assert.True(ex.Message.Contains("stopped before acceptance", StringComparison.Ordinal));
             });
@@ -1182,7 +1182,7 @@ public sealed class GoalWorktreeTestsAcceptanceLanding : GoalWorktreeTestBase
             var output = CaptureConsole(() =>
             {
                 var ex = Xunit.Assert.ThrowsAny<InvalidOperationException>(() => CliCommandHandlers.Execute(
-                    ["lifecycle-simple-goal", "Run but fail acceptance", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                    ["lifecycle-simple-goal", "Run but fail acceptance", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                     context));
                 Xunit.Assert.Contains("acceptance", ex.Message);
             });
@@ -1221,7 +1221,7 @@ public sealed class GoalWorktreeTestsAcceptanceLanding : GoalWorktreeTestBase
             };
 
             var ex = Xunit.Assert.ThrowsAny<InvalidOperationException>(() => CliCommandHandlers.Execute(
-                ["lifecycle-simple-goal", "Run but verifier throws", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                ["lifecycle-simple-goal", "Run but verifier throws", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 context));
 
             var goal = context.CurrentGoal!;

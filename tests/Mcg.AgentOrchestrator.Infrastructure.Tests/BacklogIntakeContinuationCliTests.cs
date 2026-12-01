@@ -19,6 +19,7 @@ public sealed class BacklogIntakeContinuationCliTests : CliCommandTestBase
             var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
             var claims = new SourceBacklogClaimStore(workspace.SqliteStatePath);
             var item = await backlog.AddAsync("Exercise the reopened continuation CLI");
+            SeedCreationEpic(workspace, item.Id);
             await Run(workspace, "backlog-intake", item.Id, "--create-goal", "--pipeline", "developer-reviewer",
                 "--backlog-coverage", "slice");
             var kernel = await repository.LoadAsync();

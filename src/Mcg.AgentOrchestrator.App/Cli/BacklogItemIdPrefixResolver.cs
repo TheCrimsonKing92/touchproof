@@ -19,7 +19,9 @@ internal static class BacklogItemIdPrefixResolver
 
         try
         {
-            var item = new BacklogStore(backlogStorePath).GetByIdPrefixAsync(trimmed).GetAwaiter().GetResult();
+            var item = File.Exists(backlogStorePath)
+                ? BacklogStore.OpenReadOnly(backlogStorePath).GetByIdPrefixAsync(trimmed).GetAwaiter().GetResult()
+                : null;
             if (item is null && explicitFlag)
             {
                 throw new InvalidOperationException($"No backlog item found with id prefix '{trimmed}'.");

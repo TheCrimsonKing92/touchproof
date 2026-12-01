@@ -230,7 +230,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                 "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                 "--reason-file", reasonPath, "--request-id", Guid.NewGuid().ToString(),
                 "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                "--pipeline", "scout"
+                "--pipeline", "scout", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)
             ],
             repository,
             workspace,
@@ -302,7 +302,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                     "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                     "--reason-file", reasonPath, "--request-id", Guid.NewGuid().ToString(),
                     "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                    "--pipeline", "scout"
+                    "--pipeline", "scout", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)
                 ],
                 repository,
                 workspace,

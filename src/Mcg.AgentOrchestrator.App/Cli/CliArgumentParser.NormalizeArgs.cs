@@ -256,10 +256,15 @@ public static IReadOnlyList<string> NormalizeArgs(string[] args)
         return NormalizeObjectiveCommandWithFlags(args);
     }
 
+    // Each positional argument is a separate filter for batch intake.
+    if (command.Equals("backlog-intake", StringComparison.OrdinalIgnoreCase))
+    {
+        return args;
+    }
+
     if (command.Equals("lifecycle-simple-goal", StringComparison.OrdinalIgnoreCase) ||
         command.Equals("lifecycle-goal", StringComparison.OrdinalIgnoreCase) ||
         command.Equals("goal-plan", StringComparison.OrdinalIgnoreCase) ||
-        command.Equals("backlog-intake", StringComparison.OrdinalIgnoreCase) ||
         command.Equals("intent-template", StringComparison.OrdinalIgnoreCase))
     {
         return NormalizeObjectiveCommandWithFlags(args);

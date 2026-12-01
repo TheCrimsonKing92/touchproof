@@ -34,12 +34,12 @@ public static bool ExecuteCommand(
     bool? isStandardInputRedirected = null,
     Action? registerAcceptanceGuardAbort = null,
     Func<AcceptanceMergeGuardPreflightRequest, AcceptanceMergeGuardPreflightResult>? prepareAcceptanceMergeGuard = null,
-    Action<Goal, IReadOnlyCollection<string>?>? finalizeGoalCreation = null,
+    Action<Goal, string, IReadOnlyCollection<string>?>? finalizeGoalCreation = null,
     IGoalLifecycleEventWriter? eventWriter = null,
     CollaborationItemRaise? refinementCollaborationItemRaise = null,
     Func<AgentOrchestratorKernel, IReadOnlyCollection<GoalId>, IReadOnlyList<GoalSnapshotCheckpointResult>>? checkpointGoalKernel = null,
     TransientSqliteLoadHold? initialConductLoopLoadHold = null,
-    Action<Goal, GoalReplacementCommand>? finalizeGoalReplacement = null,
+    Action<Goal, GoalReplacementCommand, string>? finalizeGoalReplacement = null,
     Action? reportGoalCreationProgress = null,
     Action<AgentOrchestratorKernel, IReadOnlyCollection<GoalId>>? persistCriticalGoalKernel = null,
     Action<GoalSnapshot>? recordDurableGoalBaseline = null,
@@ -47,7 +47,8 @@ public static bool ExecuteCommand(
     IClock? diagnosticsClock = null,
     Action<Action>? registerPostCommitAction = null,
     Func<IReadOnlyCollection<GoalId>, AgentOrchestratorKernel>? loadOperatorIntentTargets = null,
-    BacklogIntakeContinuationHost? backlogContinuation = null)
+    BacklogIntakeContinuationHost? backlogContinuation = null,
+    Action<Goal, string>? commitBacklogIntakeGoal = null)
 {
     CliCommandHelp.ValidateGoalCreationOptions(parts);
     if (RecordControlReceiptCommand.IsCommand(parts))
@@ -104,6 +105,7 @@ public static bool ExecuteCommand(
     {
         EventWriter = eventWriter,
         BacklogContinuation = backlogContinuation,
+        CommitBacklogIntakeGoal = commitBacklogIntakeGoal,
         AcceptanceVerifier = acceptanceVerifier ?? new GoalAcceptanceVerifier(
             CrosswalkExecutableComposition.ForProcess,
             operationCleanupContext.Hooks.BuildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(),

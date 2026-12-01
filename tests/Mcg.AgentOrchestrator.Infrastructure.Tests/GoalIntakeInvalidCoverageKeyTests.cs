@@ -72,6 +72,7 @@ public sealed class GoalIntakeInvalidCoverageKeyTests : CliCommandTestBase
         Assert.Null(requests.Get(requestKey));
         Assert.Empty((await repository.LoadAsync()).Goals);
 
+        SeedCreationEpic(workspace, item.Id);
         args[^1] = "slice";
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
             args, repository, workspace, ref agents, providers, ref profiles, ref currentGoal));

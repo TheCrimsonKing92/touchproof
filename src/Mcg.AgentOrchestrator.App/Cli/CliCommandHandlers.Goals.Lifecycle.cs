@@ -14,32 +14,12 @@ internal static partial class CliCommandHandlers
 private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyList<string> parts, bool simple)
 {
     var commandName = simple ? "lifecycle-simple-goal" : "lifecycle-goal";
-    var requestedEpic = EpicAtCreation.HasArgument(parts)
-        ? EpicAtCreation.ResolveRequested(context.Workspace, GetFlagValue(parts, "--epic"))
-        : null;
     var policy = ResolveCliAutonomyPolicy(parts);
     Console.WriteLine($"Autonomy policy: {policy.Name}");
     policy.ThrowIfDisallowed(AutonomyAction.DispatchStart, commandName);
-    CliArgumentParser.RequirePartCount(
-        parts,
-        2,
-        $"{commandName} <objective> --confirm-batch-start [{SubscriptionPromptCostGuard.CliConfirmationFlag}]");
-    EnsureCliConfirmation(
-        parts,
-        "--confirm-batch-start",
-        $"{commandName} requires --confirm-batch-start because it starts worker processes.");
-    EnsureCliConfirmation(
-        parts,
-        SubscriptionPromptCostGuard.CliConfirmationFlag,
-        $"{commandName} requires {SubscriptionPromptCostGuard.CliConfirmationFlag} because it can start large paid subscription prompts.");
+    var objective = CliLifecycleGoalExecution.ResolveObjective(parts, commandName);
 
-    var objective = parts[1].Trim();
-    if (string.IsNullOrWhiteSpace(objective))
-    {
-        throw new ArgumentException(
-            $"Usage: {commandName} <objective> --confirm-batch-start [{SubscriptionPromptCostGuard.CliConfirmationFlag}]");
-    }
-
+    var requestedEpic = EpicAtCreation.ResolveGoalArgument(context.Workspace, parts);
     var objectivePlan = BuildGoalObjectivePlan(context, objective, simple);
     GoalObjectivePlanner.ThrowIfBlocked(objectivePlan);
     GoalObjectivePlanTextView.PrintGoalObjectivePlan(objectivePlan);
@@ -48,6 +28,9 @@ private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyLi
 
     var existingGoalId = GoalOperationJournal.TryFindLifecycleGoal(context.Workspace.ExecutionDirectory, commandName, objective);
     var existingGoal = context.Kernel.Goals.FirstOrDefault(goal => goal.Id == existingGoalId);
+    var epicId = existingGoal is null
+        ? EpicAtCreation.RequireGoalEpic(context.Workspace, requestedEpic, sourceBacklogLink?.Item.Id)
+        : null;
     context.CurrentGoal = existingGoal is not null
         ? existingGoal
         : simple
@@ -62,11 +45,9 @@ private static void HandleLifecycleGoal(CliExecutionContext context, IReadOnlyLi
         CliLifecycleReadiness.EnsureBeforeCreation(context, goal, HasCliConfirmation(parts, "--confirm-readiness-risk"));
     // The persistent lifecycle route runs outside a wrapping write transaction.
     // Commit creation before publishing success, recording the replay journal or starting work.
-    context.PersistCheckpoint(context.Kernel);
+    context.PersistLifecycleCreation(goal, epicId);
     goal = context.Kernel.GetGoal(goal.Id);
     context.CurrentGoal = goal;
-    if (existingGoal is null)
-        EpicAtCreation.InheritAfterCommit(context, goal, requestedEpic, sourceBacklogLink?.Item.Id);
     var goalPrefix = goal.Id.Value[..8];
     Console.WriteLine($"Lifecycle goal: {goal.Id.Value}");
     if (existingGoal is not null)
