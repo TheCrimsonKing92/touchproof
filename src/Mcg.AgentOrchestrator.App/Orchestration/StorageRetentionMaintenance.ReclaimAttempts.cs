@@ -9,12 +9,12 @@ internal static partial class StorageRetentionMaintenance
 
     private static int SweepOperatorAttemptEntries(
         string directory, EvidenceArtifactFamily family, DateTimeOffset now,
-        StorageRetentionReclaimOptions options, List<EvidenceRetentionDecision> decisions)
+        StorageRetentionReclaimOptions options, AttemptRetentionDecisions decisions)
     {
         var deleted = 0;
-        if (options.OwnerlessAttemptMaxAge is null)
+        if (options.OwnerlessAttemptMaxAge is not { } ageLimit)
         {
-            decisions.Add(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
+            decisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                 directory, null, EvidenceOwnerResolution.Unrecorded,
                 "goal-directory-has-no-unique-full-id-owner"));
             return 0;
@@ -30,33 +30,38 @@ internal static partial class StorageRetentionMaintenance
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            decisions.Add(new EvidenceRetentionDecision(family, EvidenceRetentionAction.DeferredLocked,
+            decisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.DeferredLocked,
                 directory, null, EvidenceOwnerResolution.Unrecorded,
                 "operator-attempt-enumeration-failed", FailureExceptionType: ex.GetType().Name));
             return 0;
         }
         foreach (var entry in entries)
         {
-            deleted += ReclaimAgedEntry(entry, family, null, EvidenceOwnerResolution.Unrecorded,
-                "ownerless-operator-attempt-past-age", options.OwnerlessAttemptMaxAge, now, decisions);
+            var (decision, bytes) = ReclaimAgedEntry(entry, family, null, EvidenceOwnerResolution.Unrecorded,
+                "ownerless-operator-attempt-past-age", ageLimit, now);
+            decisions.AddEntry(decision, entry, bytes);
+            if (decision.Action == EvidenceRetentionAction.Deleted) deleted++;
         }
-        TryRemoveEmptyAttemptDirectory(directory, family, null, decisions);
+        TryRemoveEmptyAttemptDirectory(directory, family, null, decisions.Decisions);
         return deleted;
     }
 
     private static int TryReclaimUnknownGoalDirectory(
         string directory, EvidenceArtifactFamily family, DateTimeOffset now,
-        StorageRetentionReclaimOptions options, List<EvidenceRetentionDecision> decisions)
+        StorageRetentionReclaimOptions options, AttemptRetentionDecisions decisions)
     {
-        if (options.OwnerlessAttemptMaxAge is null)
+        if (options.OwnerlessAttemptMaxAge is not { } ageLimit)
         {
-            decisions.Add(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
+            decisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                 directory, null, EvidenceOwnerResolution.Unmatched,
                 "goal-directory-has-no-unique-full-id-owner"));
             return 0;
         }
-        return ReclaimAgedEntry(new DirectoryInfo(directory), family, null, EvidenceOwnerResolution.Unmatched,
-            "unknown-goal-directory-past-age", options.OwnerlessAttemptMaxAge, now, decisions);
+        var entry = new DirectoryInfo(directory);
+        var (decision, bytes) = ReclaimAgedEntry(entry, family, null, EvidenceOwnerResolution.Unmatched,
+            "unknown-goal-directory-past-age", ageLimit, now);
+        decisions.AddEntry(decision, entry, bytes);
+        return decision.Action == EvidenceRetentionAction.Deleted ? 1 : 0;
     }
 
     private static int ReclaimTerminalGoalAttempts(
@@ -65,7 +70,7 @@ internal static partial class StorageRetentionMaintenance
         StorageRetentionReclaimOptions options, List<EvidenceRetentionDecision> decisions,
         ISet<string> retainedAttemptIds, IReadOnlySet<string> retainedMtpAttemptOwnerKeys)
     {
-        if (options.TerminalGoalAttemptMaxAge is null) return 0;
+        if (options.TerminalGoalAttemptMaxAge is not { } ageLimit) return 0;
         var deleted = 0;
         var protectedAttemptIds = EvidenceRetentionPolicy.ProtectedAttemptIds(attempts);
         foreach (var attempt in attempts.OrderByDescending(item => item.AttemptId.Length))
@@ -104,8 +109,7 @@ internal static partial class StorageRetentionMaintenance
                     "terminal-attempt-measure-failed", attempt.AttemptId, attempt.Ordinal));
                 continue;
             }
-            if (now - measurements.Max(measurement => measurement.Newest) <=
-                MaxAttemptGrace(options.TerminalGoalAttemptMaxAge.Value))
+            if (now - measurements.Max(measurement => measurement.Newest) <= MaxAttemptGrace(ageLimit))
             {
                 retainedAttemptIds.Add(attempt.AttemptId);
                 continue;
@@ -116,11 +120,15 @@ internal static partial class StorageRetentionMaintenance
             {
                 if (payloadDeleteFailed && entry.Name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase))
                     continue;
-                var removed = ReclaimAgedEntry(entry, family, goal.GoalId,
+                var (decision, _) = ReclaimAgedEntry(entry, family, goal.GoalId,
                     EvidenceOwnerResolution.UniqueTerminal, "terminal-goal-attempt-past-age",
-                    options.TerminalGoalAttemptMaxAge, now, decisions, attempt);
-                deleted += removed;
-                if (removed == 0)
+                    ageLimit, now, attempt);
+                decisions.Add(decision);
+                if (decision.Action == EvidenceRetentionAction.Deleted)
+                {
+                    deleted++;
+                }
+                else
                 {
                     payloadDeleteFailed = true;
                     retainedAttemptIds.Add(attempt.AttemptId);
@@ -166,36 +174,37 @@ internal static partial class StorageRetentionMaintenance
         }
     }
 
-    private static int ReclaimAgedEntry(
+    private static (EvidenceRetentionDecision Decision, long? RetainedBytes) ReclaimAgedEntry(
         FileSystemInfo entry, EvidenceArtifactFamily family, string? goalId,
-        EvidenceOwnerResolution owner, string reason, TimeSpan? ageLimit, DateTimeOffset now,
-        List<EvidenceRetentionDecision> decisions, RetentionAttemptIdentity? attempt = null)
+        EvidenceOwnerResolution owner, string reason, TimeSpan ageLimit, DateTimeOffset now,
+        RetentionAttemptIdentity? attempt = null)
     {
-        if (ageLimit is null) return 0;
         var measure = TryMeasureEntry(entry);
         if (!measure.Success)
         {
-            decisions.Add(new EvidenceRetentionDecision(family, EvidenceRetentionAction.DeferredLocked,
+            return (new EvidenceRetentionDecision(family, EvidenceRetentionAction.DeferredLocked,
                 entry.FullName, goalId, owner, "attempt-measure-failed",
-                attempt?.AttemptId, attempt?.Ordinal, FailureExceptionType: measure.ExceptionType));
-            return 0;
+                attempt?.AttemptId, attempt?.Ordinal, FailureExceptionType: measure.ExceptionType),
+                entry is DirectoryInfo ? null : measure.Bytes);
         }
-        if (now - measure.Newest <= MaxAttemptGrace(ageLimit.Value))
+        if (now - measure.Newest <= MaxAttemptGrace(ageLimit))
         {
-            decisions.Add(new EvidenceRetentionDecision(family, EvidenceRetentionAction.Preserved,
-                entry.FullName, goalId, owner, "within-grace-period", attempt?.AttemptId, attempt?.Ordinal));
-            return 0;
+            return (new EvidenceRetentionDecision(family, EvidenceRetentionAction.Preserved,
+                entry.FullName, goalId, owner, "within-grace-period", attempt?.AttemptId, attempt?.Ordinal),
+                measure.Bytes);
         }
-        var deletion = entry is DirectoryInfo
+        var isDirectory = entry is DirectoryInfo;
+        var deletion = isDirectory
             ? TryDeleteAttemptDirectory(entry.FullName)
             : DeleteMeasuredFile(entry.FullName, measure.Bytes);
-        decisions.Add(new EvidenceRetentionDecision(family,
+        // Recursive deletion can remove some children before failing. Record the remaining directory bytes.
+        long? retainedBytes = deletion.Success ? 0 : isDirectory ? null : measure.Bytes;
+        return (new EvidenceRetentionDecision(family,
             deletion.Success ? EvidenceRetentionAction.Deleted : EvidenceRetentionAction.DeferredLocked,
             entry.FullName, goalId, owner, deletion.Success ? reason : "attempt-delete-failed",
             attempt?.AttemptId, attempt?.Ordinal, BytesAttempted: measure.Bytes,
             BytesReclaimed: deletion.Success ? measure.Bytes : 0,
-            FailureExceptionType: deletion.ExceptionType));
-        return deletion.Success ? 1 : 0;
+            FailureExceptionType: deletion.ExceptionType), retainedBytes);
     }
 
     private static TimeSpan MaxGrace(TimeSpan configured) =>
