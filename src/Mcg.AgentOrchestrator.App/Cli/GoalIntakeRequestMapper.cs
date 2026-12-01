@@ -14,6 +14,25 @@ internal sealed record GoalIntakeRequestDescriptor(
     string Objective,
     string? RequestedEpicId)
 {
+    // Resolve inherited membership only for a new reservation. An existing key can
+    // replay its receipt after the source backlog membership has changed.
+    internal string? SelectEpicBeforeReserve(
+        GoalIntakeRequestStore requests, IReadOnlyList<string> args,
+        OrchestratorWorkspace workspace, AgentOrchestratorKernel? kernel = null)
+    {
+        if (RequestedEpicId is not null || requests.Get(RequestKey) is not null)
+            return RequestedEpicId;
+
+        var backlogItemId = Mode.StartsWith("backlog-", StringComparison.Ordinal)
+            ? GoalIntakeRequestMapper.ResolveBacklogItem(args, workspace).Id
+            : CliCommandHandlers.ResolveSourceBacklogItem(workspace, args, Objective)?.Id;
+        var parentGoalId = kernel is not null && backlogItemId is not null &&
+            CliCommandHandlers.HasCliConfirmation(args, "--force-reclaim")
+            ? new SourceBacklogClaimStore(workspace.SqliteStatePath).ResolveClaim(kernel, backlogItemId)?.OwnerGoalId
+            : null;
+        return EpicAtCreation.RequireGoalEpic(workspace, null, backlogItemId, parentGoalId);
+    }
+
     public GoalIntakeReservation Reserve(GoalIntakeRequestStore store)
     {
         try
@@ -65,12 +84,9 @@ internal static class GoalIntakeRequestMapper
         var mode = fromBacklog
             ? simple ? "backlog-simple" : "backlog-full"
             : simple ? "simple" : "full";
-        var requestedEpicId = command == "goal" && mode == "full" && !HasFlag(args, "--run") &&
-            EpicAtCreation.HasArgument(args)
-            ? EpicAtCreation.ResolveRequested(workspace, CliCommandHandlers.GetFlagValue(args, "--epic") ?? "")?.Id
-            : null;
+        var requestedEpicId = EpicAtCreation.ResolveGoalArgument(workspace, args)?.Id;
         var objective = fromBacklog
-            ? ResolveBacklogObjective(args, workspace)
+            ? ResolveBacklogItem(args, workspace).SuggestedObjective
             : ResolveObjective(args);
 
         var roleOverrides = args
@@ -149,7 +165,7 @@ internal static class GoalIntakeRequestMapper
         throw new ArgumentException("Goal intake requires an objective.");
     }
 
-    private static string ResolveBacklogObjective(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
+    internal static BacklogIntakeItem ResolveBacklogItem(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
     {
         var filters = BacklogFilters(args, workspace);
         if (filters.Count > 1)
@@ -159,7 +175,7 @@ internal static class GoalIntakeRequestMapper
         if (plan.Items.Count != 1)
             throw new InvalidOperationException(
                 $"Keyed backlog intake requires exactly one resolved item; matched={plan.Items.Count}.");
-        return plan.Items[0].SuggestedObjective;
+        return plan.Items[0];
     }
 
     private static IReadOnlyList<string> BacklogFilters(IReadOnlyList<string> args, OrchestratorWorkspace workspace)
@@ -218,6 +234,6 @@ internal static class GoalIntakeRequestMapper
 
     private static bool IsValueFlag(string value) => value.ToLowerInvariant() is
         "--request-key" or "--brief-file" or "--text-file" or "--pipeline" or "--depends-on" or "--repositories" or
-        "--backlog-item" or "--backlog-coverage" or "--ideation" or "--researcher" or
+        "--backlog-item" or "--backlog-coverage" or "--epic" or "--ideation" or "--researcher" or
         "--planner" or "--developer" or "--tester" or "--reviewer";
 }

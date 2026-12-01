@@ -208,8 +208,9 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             if (string.IsNullOrWhiteSpace(reason))
                 throw new ArgumentException("--reason-file must contain a non-empty reason.");
 
-            var backlogItem = new BacklogStore(context.Workspace.BacklogStorePath)
-                .GetByExactIdAsync(backlogItemId).GetAwaiter().GetResult();
+            var backlogItem = File.Exists(context.Workspace.BacklogStorePath)
+                ? BacklogStore.OpenReadOnly(context.Workspace.BacklogStorePath).GetByExactIdAsync(backlogItemId).GetAwaiter().GetResult()
+                : null;
             if (backlogItem is null)
                 throw new InvalidOperationException($"GOAL_REPLACE_VALIDATION_REJECTED backlogItem={backlogItemId} reason=source-backlog-missing");
             if (backlogItem.Status != BacklogItemStatus.Open)
@@ -225,6 +226,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                  !string.Equals(priorAttempt.PredecessorGoalId, predecessor.Id.Value, StringComparison.Ordinal)))
                 throw new SourceBacklogClaimConflictException(backlogItemId, predecessor.Id.Value, claim.OwnerGoalId, claim.Version);
 
+            var replacementEpicId = EpicAtCreation.RequireGoalEpic(context.Workspace,
+                EpicAtCreation.ResolveGoalArgument(context.Workspace, parts), backlogItemId, predecessor.Id.Value);
             var pipelineRequest = ResolveGoalIntakePipelineRequest(parts);
             var plan = BuildGoalObjectivePlan(context, replacementObjective, simple: false, pipelineRequest);
             GoalObjectivePlanner.ThrowIfBlocked(plan);
@@ -265,7 +268,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     claim.OwnerGoalId,
                     claim.Version,
                     (pipelineRequest ?? GoalIntakePipelineRequest.Auto).ToCanonicalValue(),
-                    requestedAgentOverrides));
+                    requestedAgentOverrides),
+                replacementEpicId);
             return true;
         }
 
@@ -279,13 +283,6 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
 
         case "goal":
             var goalDraftCheckArguments = ResolveGoalDraftCheckArguments(parts);
-            if (EpicAtCreation.HasArgument(parts) &&
-                (HasCliConfirmation(parts, "--simple") || HasCliConfirmation(parts, "--run") || HasCliConfirmation(parts, "--from-backlog")))
-            {
-                throw new ArgumentException("--epic is supported only by goal <objective>, goal --text-file <path> and goal --brief-file <path>; it cannot be combined with --simple, --run or --from-backlog.");
-            }
-            var requestedEpic = EpicAtCreation.ResolveRequested(context.Workspace,
-                EpicAtCreation.HasArgument(parts) ? GetFlagValue(parts, "--epic") ?? "" : null);
             var goalPipelineRequest = ResolveGoalIntakePipelineRequest(parts);
             var goalDependsOn = CliGoalDependencyCommands.ResolveAtCreation(context, parts);
             var goalRepositories = GoalRepositoriesArgument.Resolve(parts, context.Workspace, context.ProjectRegistry);
@@ -302,7 +299,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             // --from-backlog: delegate to backlog-intake (objective used as heading filter)
             if (HasCliConfirmation(parts, "--from-backlog"))
             {
-                var backlogFilter = ResolveBacklogIntakeFilter(context, parts, "--from-backlog");
+                var backlogFilter = ResolveBacklogIntakeFilter(context.Workspace, parts, "--from-backlog");
                 var backlogAliasParts = new List<string> { "backlog-intake" };
                 if (backlogFilter is not null)
                     backlogAliasParts.Add(backlogFilter);
@@ -317,6 +314,9 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     "--confirm-batch-start",
                     "run-goal requires --confirm-batch-start because it starts worker processes.");
                 var runObjective = ResolveBriefObjective(parts, "goal <objective> --run | goal --brief-file <path> --run | goal --text-file <path> --run");
+                var runSourceBacklogLink = ResolveSourceBacklogItemLink(context, parts, runObjective);
+                var runEpicId = EpicAtCreation.RequireGoalEpic(context.Workspace,
+                    EpicAtCreation.ResolveGoalArgument(context.Workspace, parts), runSourceBacklogLink?.Item.Id);
                 var runObjectivePlan = BuildGoalObjectivePlan(context, runObjective, simple: false, goalPipelineRequest);
                 GoalObjectivePlanner.ThrowIfBlocked(runObjectivePlan);
                 var runAgents = ApplyRoleAgentOverrides(parts, context.Agents, context.Workspace, context.WorkerProfiles);
@@ -324,9 +324,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 GoalObjectivePlanTextView.PrintGoalObjectivePlan(runObjectivePlan);
                 GoalScopeCollisionAdvisory.Print(context, runObjective);
                 PrintBriefLintAdvisory(runObjective, context.Workspace.ExecutionDirectory);
-                var runSourceBacklogLink = ResolveSourceBacklogItemLink(context, parts, runObjective);
                 PrintClosedSourceBacklogWarning(runSourceBacklogLink);
-                var runEpicId = EpicAtCreation.ResolveGoalEpic(context.Workspace, null, runSourceBacklogLink?.Item.Id);
                 context.ReportGoalCreationProgress();
                 context.CurrentGoal = GoalLifecycleCommands.CreateAndActivateGoal(
                     context.Kernel,
@@ -337,13 +335,13 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     context.EventWriter,
                     context.RefinementCollaborationItemRaise);
                 ApplySourceBacklogItemLink(context, context.CurrentGoal, runSourceBacklogLink);
-                context.FinalizeGoalCreation(context.CurrentGoal);
-                EpicAtCreation.AssignAfterCommit(context.Workspace, PortfolioMemberKind.Goal, context.CurrentGoal.Id.Value, runEpicId);
+                context.FinalizeGoalCreation(context.CurrentGoal, runEpicId);
                 GoalTextView.PrintGoal(context.CurrentGoal);
                 var runParts = new List<string> { "run-goal", context.CurrentGoal.Id.Value[..8] };
-                AppendGoalAliasFlags(parts, runParts, includeRoleAgentFlags: false, "--run", "--brief-file", "--text-file", "--pipeline", "--profile");
+                AppendGoalAliasFlags(parts, runParts, includeRoleAgentFlags: false, "--run", "--brief-file", "--text-file", "--pipeline", "--profile", "--epic");
                 return TryExecuteGoalCommand("run-goal", runParts, context);
             }
+            var goalRequestedEpic = EpicAtCreation.ResolveGoalArgument(context.Workspace, parts);
             var goalObjective = ResolveBriefObjective(parts, "goal <objective> [--simple] [--from-backlog] [--run] | goal --brief-file <path> | goal --text-file <path>");
             var goalObjectivePlan = BuildGoalObjectivePlan(context, goalObjective, simple: false, goalPipelineRequest);
             var summary = GoalCreationSummaryView.IsRequested(parts);
@@ -361,8 +359,9 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             PrintBriefLintAdvisory(goalObjective, context.Workspace.ExecutionDirectory);
             var goalSourceBacklogLink = ResolveSourceBacklogItemLink(context, parts, goalObjective);
             PrintClosedSourceBacklogWarning(goalSourceBacklogLink);
+            var goalEpicId = EpicAtCreation.RequireGoalEpic(context.Workspace,
+                goalRequestedEpic, goalSourceBacklogLink?.Item.Id);
             var outcomeFiling = CostGoalOutcomeMetric.CaptureAtFiling(goalDraftCheckArguments.Source, goalObjective, goalSourceBacklogLink?.Item, context.Workspace, goalDraftCheckArguments.OverrideReason);
-            var goalEpicId = EpicAtCreation.ResolveGoalEpic(context.Workspace, requestedEpic, goalSourceBacklogLink?.Item.Id);
             context.ReportGoalCreationProgress();
             context.CurrentGoal = GoalLifecycleCommands.CreateAndActivateGoal(
                 context.Kernel,
@@ -376,8 +375,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             ApplySourceBacklogItemLink(context, context.CurrentGoal, goalSourceBacklogLink);
             var preparedSourceBacklogDependencies = CliGoalDependencyCommands.ApplyAtCreation(context.Kernel, context.CurrentGoal, goalDependsOn);
             if (goalRepositories is not null) context.Kernel.DeclareGoalRepositories(context.CurrentGoal.Id, goalRepositories);
-            context.FinalizeGoalCreation(context.CurrentGoal, preparedSourceBacklogDependencies);
-            EpicAtCreation.AssignAfterCommit(context.Workspace, PortfolioMemberKind.Goal, context.CurrentGoal.Id.Value, goalEpicId);
+            context.FinalizeGoalCreation(context.CurrentGoal, goalEpicId, preparedSourceBacklogDependencies);
             GoalCitedDefectAdvisory.Warn(goalObjective, () => context.Kernel.Goals, context.CurrentGoal, context.Workspace.ConductEventsLogPath);
             if (summary)
                 GoalCreationSummaryView.Print(context.CurrentGoal, "created", context.Workspace.PortfolioStorePath);
@@ -387,6 +385,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
 
         case "simple-goal":
             RejectPipelineForSimpleGoal(ResolveGoalIntakePipelineRequest(parts));
+            var simpleRequestedEpic = EpicAtCreation.ResolveGoalArgument(context.Workspace, parts);
             var simpleObjective = ResolveBriefObjective(parts, "simple-goal <objective> | simple-goal --brief-file <path> | simple-goal --text-file <path>");
             var simpleObjectivePlan = BuildGoalObjectivePlan(context, simpleObjective, simple: true);
             GoalObjectivePlanner.ThrowIfBlocked(simpleObjectivePlan);
@@ -394,7 +393,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             GoalScopeCollisionAdvisory.Print(context, simpleObjective);
             var simpleSourceBacklogLink = ResolveSourceBacklogItemLink(context, parts, simpleObjective);
             PrintClosedSourceBacklogWarning(simpleSourceBacklogLink);
-            var simpleEpicId = EpicAtCreation.ResolveGoalEpic(context.Workspace, null, simpleSourceBacklogLink?.Item.Id);
+            var simpleEpicId = EpicAtCreation.RequireGoalEpic(context.Workspace,
+                simpleRequestedEpic, simpleSourceBacklogLink?.Item.Id);
             context.ReportGoalCreationProgress();
             var simpleAgents = ApplyRoleAgentOverrides(parts, context.Agents, context.Workspace, context.WorkerProfiles);
             context.CurrentGoal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(
@@ -413,8 +413,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     "--confirm-dispatch-start",
                     "simple-goal --dispatch requires --confirm-dispatch-start as the certainty signal.");
             }
-            context.FinalizeGoalCreation(context.CurrentGoal);
-            EpicAtCreation.AssignAfterCommit(context.Workspace, PortfolioMemberKind.Goal, context.CurrentGoal.Id.Value, simpleEpicId);
+            context.FinalizeGoalCreation(context.CurrentGoal, simpleEpicId);
             GoalTextView.PrintGoal(context.CurrentGoal);
             if (HasCliConfirmation(parts, "--dispatch"))
             {

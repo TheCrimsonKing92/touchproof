@@ -266,7 +266,7 @@ public sealed class GoalWorktreeTestsRemoveCleanupLifecycleCommands : GoalWorktr
             };
 
             var output = CaptureConsole(() => CliCommandHandlers.Execute(
-                ["lifecycle-simple-goal", "Ship a small echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                ["lifecycle-simple-goal", "Ship a small echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                 context));
 
             var goal = context.CurrentGoal!;
@@ -312,7 +312,7 @@ public sealed class GoalWorktreeTestsRemoveCleanupLifecycleCommands : GoalWorktr
             var output = CaptureConsole(() =>
             {
                 invocationError = Record.Exception(() => CliCommandHandlers.Execute(
-                    ["lifecycle-goal", "Ship a scout echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start"],
+                    ["lifecycle-goal", "Ship a scout echo change", "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--epic", CliCommandTestBase.SeedCreationEpic(workspace)],
                     context));
             });
             Assert.True(invocationError is null, $"{invocationError}{Environment.NewLine}{output}");

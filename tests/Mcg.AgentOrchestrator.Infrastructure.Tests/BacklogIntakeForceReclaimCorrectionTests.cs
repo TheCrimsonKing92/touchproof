@@ -160,6 +160,7 @@ public sealed class BacklogIntakeForceReclaimCorrectionTests : CliCommandTestBas
         var workspace = await PrepareWorkspace();
         var (item, ownerId) = await PrepareOwner(workspace, "Correct mixed batch pipeline", true);
         var fresh = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Create fresh mixed batch goal");
+        SeedCreationEpic(workspace, fresh.Id);
         var ids = correctionFirst ? new[] { item.Id, fresh.Id } : new[] { fresh.Id, item.Id };
 
         Execute(workspace, ["backlog-intake", .. ids, "--force-reclaim", "--create-goal",
@@ -383,6 +384,7 @@ public sealed class BacklogIntakeForceReclaimCorrectionTests : CliCommandTestBas
         OrchestratorWorkspace workspace, string title, bool recorded, string? protection = null)
     {
         var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync(title);
+        SeedCreationEpic(workspace, item.Id);
         Execute(workspace, ["backlog-intake", item.Id, "--create-goal", "--pipeline", "developer-reviewer",
             "--backlog-coverage", "slice"]);
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);

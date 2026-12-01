@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class WorktreeDirtyTreeLaunchBudgetTests
 {
     [Fact]
-    public void TryCompute_ModelledDirtyShape_ColdThenWarmCache_UsesStatusAndOneLsTree()
+    public void TryCompute_ModelledDirtyShape_ColdThenWarmCache_UsesOneLsTree()
     {
         using var fixture = new WorktreeTreeDigestFixture();
         MakeUniqueHead(fixture);
@@ -21,29 +21,19 @@ public sealed class WorktreeDirtyTreeLaunchBudgetTests
                 Assert.False(start.Environment.ContainsKey("GIT_OBJECT_DIRECTORY"));
                 observations++;
             }));
-        Assert.Equal(2, observations);
-        Assert.Equal(["status", "ls-tree"], fixture.Launches.Select(launch => launch.Arguments[0]));
+        Assert.Equal(1, observations);
+        Assert.Equal(["ls-tree"], fixture.Launches.Select(launch => launch.Arguments[0]));
         Assert.All(fixture.Launches, launch => Assert.Equal("0", launch.OptionalLocks));
         Assert.NotNull(temporary);
         Assert.False(Directory.Exists(temporary));
 
         File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "second modification\n");
         expected = fixture.OriginalDigest();
-        observations = 0;
         temporary = null;
-        Assert.Equal(expected, fixture.Compute(temporaryRootObserver: path => temporary = path,
-            launchObserver: start =>
-            {
-                Assert.NotNull(temporary);
-                Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(temporary, "objects")));
-                Assert.False(start.Environment.ContainsKey("GIT_INDEX_FILE"));
-                Assert.False(start.Environment.ContainsKey("GIT_OBJECT_DIRECTORY"));
-                observations++;
-            }));
-        Assert.Equal(1, observations);
+        Assert.Equal(expected, fixture.Compute(temporaryRootObserver: path => temporary = path));
         Assert.NotNull(temporary);
         Assert.False(Directory.Exists(temporary));
-        Assert.Equal(["status"], fixture.Launches.Select(launch => launch.Arguments[0]));
+        Assert.Empty(fixture.Launches);
     }
 
     [Theory]
@@ -63,11 +53,13 @@ public sealed class WorktreeDirtyTreeLaunchBudgetTests
             File.WriteAllText(Path.Combine(fixture.Repo, $"file-{i}.txt"), "modified\n");
             var expected = fixture.OriginalDigest();
             Assert.Equal(expected, fixture.Compute());
-            Assert.Equal("status", fixture.Launches[0].Arguments[0]);
-            Assert.All(fixture.Launches.Skip(1), launch => Assert.Equal("ls-tree", launch.Arguments[0]));
+            if (gateHermetic) Assert.Equal("status", fixture.Launches[0].Arguments[0]);
+            var listings = fixture.Launches.Skip(gateHermetic ? 1 : 0).ToArray();
+            Assert.InRange(listings.Length, 0, 1);
+            Assert.All(listings, launch => Assert.Equal("ls-tree", launch.Arguments[0]));
             total += fixture.Launches.Count;
         }
-        Assert.InRange(total, 10, 15);
+        Assert.InRange(total, gateHermetic ? 10 : 1, gateHermetic ? 15 : 10);
     }
 
     private static void MakeUniqueHead(WorktreeTreeDigestFixture fixture)

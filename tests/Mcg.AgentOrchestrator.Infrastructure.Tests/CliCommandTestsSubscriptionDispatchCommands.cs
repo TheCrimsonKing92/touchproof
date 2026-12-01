@@ -3363,7 +3363,7 @@ public sealed class CliCommandTestsSubscriptionDispatchCommands : CliCommandTest
 
         var exception = Xunit.Assert.Throws<InvalidOperationException>(() =>
             CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-                ["simple-goal", "Implement src/Test.cs with tests coverage", "--dispatch", "--confirm-dispatch-start"],
+                ["simple-goal", "Implement src/Test.cs with tests coverage", "--dispatch", "--confirm-dispatch-start", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -3392,7 +3392,7 @@ public sealed class CliCommandTestsSubscriptionDispatchCommands : CliCommandTest
         Goal? currentGoal = null;
 
         CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Inspect docs/usage.md and summarize"],
+            ["simple-goal", "Inspect docs/usage.md and summarize", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,

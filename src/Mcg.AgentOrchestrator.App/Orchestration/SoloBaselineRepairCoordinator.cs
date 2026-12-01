@@ -395,8 +395,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 .ToArray();
             if (owners.Length != 1)
                 return (null, false, $"Designate one baseline-maintenance epic for {finding.Check}, {finding.Identity} on {finding.Baseline}.");
-            var objective = $"Repair baseline test failure {finding.Identity} in {finding.Check} on revision {finding.Baseline}. " +
-                $"Reproduce using {finding.Request} and make the original exact case pass on the integration branch.";
+            var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request);
             var payload = RepairIntake.PrepareRepair(requestPrefix + finding.GroupKey, objective, owners[0].Id);
             group = _store.ReserveGroup(finding.GroupKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options));
         }

@@ -235,12 +235,13 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
     // a WAL read/lock slot, so a later writer meets "database is locked" that busy_timeout cannot wait
     // out (it is not a plain lock-wait). The sibling CollaborationItemStore already does this; the
     // state repo did not, which let a goal-create issued during a conduct --loop tick crash the loop.
-    private SqliteConnection OpenConnection(int? busyTimeoutMilliseconds = null) =>
+    private SqliteConnection OpenConnection(int? busyTimeoutMilliseconds = null, bool allowUriAttachments = false) =>
         StateDbConnectionFactory.Open(
             _dbPath,
             _connectionProfile,
             busyTimeoutMilliseconds ?? _writeTelemetry.Options.BusyTimeoutMilliseconds,
-            _statementObserver);
+            _statementObserver,
+            allowUriAttachments);
 
     // Shared bounded retry for transient SQLITE_BUSY/LOCKED during write-lock acquisition. Callers
     // must keep the operation limited to acquisition so a side-effecting transaction body is never
@@ -298,7 +299,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
     // Opens a connection and acquires the write lock (BEGIN IMMEDIATE) with bounded retry. Only the
     // lock ACQUISITION is retried — once it returns, the caller runs its body exactly once, so no
     // side-effecting transaction delegate is ever re-executed.
-    private async Task<WriteConnection> BeginWriteAsync(string operation, CancellationToken cancellationToken)
+    private async Task<WriteConnection> BeginWriteAsync(
+        string operation, CancellationToken cancellationToken, bool allowUriAttachments = false)
     {
         var startedAt = _writeTelemetry.Options.MonotonicMilliseconds();
         TimeSpan Elapsed() => TimeSpan.FromMilliseconds(Math.Max(
@@ -315,7 +317,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                 var remainingMilliseconds = Math.Max(
                     1,
                     (int)Math.Ceiling((retryBudget - Elapsed()).TotalMilliseconds));
-                var conn = OpenConnection(remainingMilliseconds);
+                var conn = OpenConnection(remainingMilliseconds, allowUriAttachments);
                 try
                 {
                     await RunNonQueryAsync(
@@ -1249,7 +1251,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
     {
         var write = await BeginWriteAsync(
             ResolveOperationTag(nameof(TransactWithOutboxAsync)),
-            cancellationToken);
+            cancellationToken, allowUriAttachments: true);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
         T result = default!;

@@ -49,7 +49,7 @@ public sealed class GoalCitedDefectAdvisoryCliTests : CliCommandTestBase
         var stdout = "";
         var stderr = CaptureConsoleError(() =>
             stdout = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                ["goal", "--brief-file", briefPath], repository, workspace,
+                ["goal", "--brief-file", briefPath, "--epic", SeedCreationEpic(workspace)], repository, workspace,
                 ref agents, providers, ref profiles, ref currentGoal)));
 
         Assert.NotNull(currentGoal);
