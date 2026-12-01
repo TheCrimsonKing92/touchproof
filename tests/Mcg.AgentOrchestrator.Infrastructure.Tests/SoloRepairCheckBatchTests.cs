@@ -221,9 +221,10 @@ public sealed class SoloRepairCheckBatchTests
         var batch = Assert.Single(SoloRepairCheckBatch.Plan(fixture.Goal.Id.Value, requests,
             sha => SoloRepairCheckBatch.ReadSettings(workspace, sha)));
         var selections = new List<string[]>();
-        var verifier = new GoalAcceptanceVerifier(new GoalAcceptanceVerifierTestOverrides
+        var storage = new DotnetBuildStorageRoot(Path.Combine(fixture.Root, "dotnet"));
+        var verifier = VstestCompleteOutputFixture.Verifier(new GoalAcceptanceVerifierTestOverrides
         {
-            BuildStorageRootForTests = new(Path.Combine(fixture.Root, "dotnet")),
+            BuildStorageRootForTests = storage,
             ShardPermitRootForTests = Path.Combine(fixture.Root, "permits"),
             PartitionVerdictWithinAttemptRerunEnabled = false,
             MainBaselineDiscoveryCacheEnabled = false
@@ -254,7 +255,10 @@ public sealed class SoloRepairCheckBatchTests
 
         var launches = new AttemptHarness(workspace);
         launches.Coordinator.StartOrObserve(store, batch, 2);
-        launches.CompleteNext(store, verifier);
+        launches.CompleteNext(store, verifier, (_, cancellationToken) =>
+            DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+                DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0, storageRoot: storage),
+                cancellationToken, timeout: TimeSpan.Zero));
 
         Assert.Single(launches.Launched);
         Assert.Collection(selections,
@@ -372,14 +376,16 @@ public sealed class SoloRepairCheckBatchTests
                 }, _ => SpawnTrackedProcessStatus.LiveMatch);
         }
 
-        internal SoloRepairCheckAttempt CompleteNext(SoloBaselineRepairStore store, IGoalAcceptanceVerifier verifier)
+        internal SoloRepairCheckAttempt CompleteNext(SoloBaselineRepairStore store, IGoalAcceptanceVerifier verifier,
+            Func<string, CancellationToken, DotnetBuildEnvironmentLease>? acquireSlot = null)
         {
             var (path, launch) = Launched[_completed];
             SoloRepairCheckAttempt? executed = null;
             var code = SoloRepairCheckAttemptCoordinator.RunAttempt(path, launch, attempt =>
             {
                 executed = attempt;
-                return SoloRepairCheckAttemptCoordinator.ExecuteAttempt(_workspace, store, verifier, (_, _) => Lease(_workspace), attempt);
+                return SoloRepairCheckAttemptCoordinator.ExecuteAttempt(_workspace, store, verifier,
+                    acquireSlot ?? ((_, _) => Lease(_workspace)), attempt);
             });
             Assert.True(code == 0, File.ReadAllText(path));
             _completed++;
