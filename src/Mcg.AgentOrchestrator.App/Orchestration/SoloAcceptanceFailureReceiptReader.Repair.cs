@@ -58,6 +58,8 @@ internal static partial class SoloAcceptanceFailureReceiptReader
                 var identities = (check.FailingTestIdentities ?? []).DefaultIfEmpty("").Distinct(StringComparer.Ordinal);
                 foreach (var identity in identities)
                 {
+                    if (AcceptanceSyntheticFixtureRowClassifier.IsSyntheticIdentity(identity)) continue;
+
                     var finding = BindRepairSelection(NewUnresolvedFinding(receipt.CandidateSha, receipt.MainSha,
                         receipt.BaselineSha, receipt.AttemptId, receipt.Evidence, check.Name, identity, check.TestProjectPath,
                         SoloHoldReasons.BaselineInheritedOrUncovered), check) with { CandidateArtifacts = item.Artifacts };
@@ -125,6 +127,8 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             var check = checks is [{ Passed: false, Advisory: false } only] ? only : null;
             foreach (var identity in (check?.FailingTestIdentities ?? []).DefaultIfEmpty("").Distinct(StringComparer.Ordinal))
             {
+                if (AcceptanceSyntheticFixtureRowClassifier.IsSyntheticIdentity(identity)) continue;
+
                 var finding = NewUnresolvedFinding(candidate ?? "", main ?? "", "",
                     attempt ?? "", proof, name, identity, check?.TestProjectPath, reason);
                 yield return check is null ? finding : BindRepairSelection(finding, check) with
