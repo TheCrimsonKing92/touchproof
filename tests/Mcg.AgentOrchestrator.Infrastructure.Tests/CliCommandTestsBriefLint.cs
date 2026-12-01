@@ -26,7 +26,8 @@ public sealed class CliCommandTestsBriefLint : CliCommandTestBase
         var brief = hasTrap ? "Create the .git-keep marker." : "Update the display label.";
         var path = Path.Combine(root, "brief.md");
         File.WriteAllText(path, brief);
-        string[] parts = source == "inline" ? ["goal", brief] : ["goal", source, path];
+        var epicId = SeedCreationEpic(workspace);
+        string[] parts = source == "inline" ? ["goal", brief, "--epic", epicId] : ["goal", source, path, "--epic", epicId];
         var repository = new InMemoryTransactionalStateRepository(new AgentOrchestratorKernel());
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var profiles = WorkerProfileCatalog.Default();

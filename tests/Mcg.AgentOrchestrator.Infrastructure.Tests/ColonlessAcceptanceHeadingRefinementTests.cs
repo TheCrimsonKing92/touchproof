@@ -246,7 +246,7 @@ public sealed class ColonlessAcceptanceHeadingRefinementTests
             try
             {
                 CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", "--brief-file", briefPath], repository, workspace, ref agents,
+                    ["goal", "--brief-file", briefPath, "--epic", CliCommandTestBase.SeedCreationEpic(workspace)], repository, workspace, ref agents,
                     providers, ref profiles, ref currentGoal));
             }
             finally

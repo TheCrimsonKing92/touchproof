@@ -21,7 +21,8 @@ public sealed class CliReadOnlyStartupHydrationTests : CliTaskQueryTestSupport
             var kernel = new AgentOrchestratorKernel();
             var goal = kernel.CreateGoal("Created replay fixture");
             var repository = new ProbeStateRepository(kernel) { ThrowOnOutbox = true };
-            string[] args = [command, "Add targeted receipt lookup", "--request-key", key];
+            var epic = await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("Receipt fixtures");
+            string[] args = [command, "Add targeted receipt lookup", "--request-key", key, "--epic", epic.Id];
             var startup = await CliReadOnlyStartupHydration.PrepareStartupAsync(args, repository);
             Xunit.Assert.False(startup.Hydrated);
             Xunit.Assert.Null(startup.CurrentGoal);
@@ -50,7 +51,7 @@ public sealed class CliReadOnlyStartupHydrationTests : CliTaskQueryTestSupport
             Xunit.Assert.Equal(goal.Id, currentGoal!.Id);
             Xunit.Assert.Equal(1, repository.LoadGoalCount);
 
-            string[] failed = [command, "Add terminal failure lookup", "--request-key", "hydration-failed"];
+            string[] failed = [command, "Add terminal failure lookup", "--request-key", "hydration-failed", "--epic", epic.Id];
             Xunit.Assert.Contains("\"state\":\"still-committing\"", Invoke(failed));
             var failureRecord = store.Get("hydration-failed")!;
             store.MarkFailed(failureRecord.RequestKey, failureRecord.Fingerprint, "FIXTURE", "terminal failure");

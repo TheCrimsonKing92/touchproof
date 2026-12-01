@@ -52,7 +52,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Goal? currentGoal = null;
 
         Xunit.Assert.True(CliPersistentStateRunner.ExecuteCommand(
-            ["backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice"],
+            ["backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -83,7 +83,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Xunit.Assert.True(CliPersistentStateRunner.ExecuteCommand(
             [
                 "backlog-intake", first.Id, second.Id,
-                "--create-simple-goal", "--backlog-coverage", "slice"
+                "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)
             ],
             repository,
             workspace,
@@ -128,7 +128,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             ref profiles,
             ref currentGoal));
         Xunit.Assert.False(CliPersistentStateRunner.ExecuteCommand(
-            ["backlog-intake", busy.Id, "--create-simple-goal", "--backlog-coverage", "slice"],
+            ["backlog-intake", busy.Id, "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -142,7 +142,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task GoalIntake_same_key_replays_one_goal_and_task_graph(bool withEpic)
+    public async Task GoalIntake_same_key_replays_one_goal_and_task_graph(bool fullGoal)
     {
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
@@ -150,12 +150,8 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         var providers = new InMemoryModelProviderRegistry([]);
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
-        var args = new[] { withEpic ? "goal" : "simple-goal", "Implement one keyed task", "--request-key", "sequential-key" };
-        if (withEpic)
-        {
-            var epic = await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("Replay epic");
-            args = [..args, "--epic", epic.Id];
-        }
+        string[] args = [fullGoal ? "goal" : "simple-goal", "Implement one keyed task",
+            "--request-key", "sequential-key", "--epic", SeedCreationEpic(workspace)];
 
         var firstOutput = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
             args, repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
@@ -193,7 +189,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["simple-goal", "Original keyed task", "--request-key", "conflict-key"],
+            ["simple-goal", "Original keyed task", "--request-key", "conflict-key", "--epic", SeedCreationEpic(workspace)],
             repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
         KeyedGoalCreationIntentTests.ApplyWorkspace(workspace);
         var store = new GoalIntakeRequestStore(workspace.SqliteStatePath);
@@ -205,7 +201,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
 
         var error = Xunit.Assert.Throws<InvalidOperationException>(() =>
             CliPersistentStateRunner.ExecuteCommand(
-                ["simple-goal", "Changed keyed task", "--request-key", "conflict-key"],
+                ["simple-goal", "Changed keyed task", "--request-key", "conflict-key", "--epic", SeedCreationEpic(workspace)],
                 repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
         Xunit.Assert.Contains("GOAL_INTAKE_PAYLOAD_CONFLICT", error.Message);
@@ -249,7 +245,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         for (var index = 0; index < 2; index++)
         {
             _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                ["simple-goal", "Same unkeyed objective"],
+                ["simple-goal", "Same unkeyed objective", "--epic", SeedCreationEpic(workspace)],
                 repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
         }
 
@@ -293,7 +289,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Goal? currentGoal = null;
 
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["plan", "Implement three disjoint feature slices", "--slice-batch", "--confirm-plan"],
+            ["plan", "Implement three disjoint feature slices", "--slice-batch", "--confirm-plan", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -324,7 +320,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         var args = new[]
         {
             "backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice",
-            "--request-key", "backlog-key"
+            "--request-key", "backlog-key", "--epic", SeedCreationEpic(workspace)
         };
 
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
@@ -352,7 +348,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Goal? currentGoal = null;
         var unkeyedArgs = new[]
         {
-            "backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice"
+            "backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)
         };
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
             unkeyedArgs, repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
@@ -387,7 +383,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             CliPersistentStateRunner.ExecuteCommand(
                 [
                     "backlog-intake", item.Id, "--create-simple-goal", "--backlog-coverage", "slice",
-                    "--request-key", "in-progress-backlog-key"
+                    "--request-key", "in-progress-backlog-key", "--epic", SeedCreationEpic(workspace)
                 ],
                 repository, workspace, ref agents, providers, ref profiles, ref currentGoal));
 
@@ -473,7 +469,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         try
         {
             var createTask = Task.Run(() => CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                ["goal", "Implement deterministic unlocked goal refinement"],
+                ["goal", "Implement deterministic unlocked goal refinement", "--epic", SeedCreationEpic(workspace)],
                 repository,
                 workspace,
                 ref agents,
@@ -544,7 +540,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         {
             error = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
                 CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", "Create one linked goal", "--backlog-item", item.Id, "--backlog-coverage", "full"],
+                    ["goal", "Create one linked goal", "--backlog-item", item.Id, "--backlog-coverage", "full", "--epic", SeedCreationEpic(workspace)],
                     repository,
                     workspace,
                     ref agents,
@@ -587,7 +583,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Goal? currentGoal = null;
 
         var output = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", "Create a goal whose ambiguous API contract needs an operator decision"],
+            ["goal", "Create a goal whose ambiguous API contract needs an operator decision", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -658,7 +654,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
             "--reason-file", reasonPath, "--request-id", requestId.ToString(),
             "--disposition", "zero-work-correction", "--confirm-goal-replace",
-            "--pipeline", pipeline
+            "--pipeline", pipeline, "--epic", SeedCreationEpic(workspace)
         ];
 
         var error = Xunit.Record.Exception(() => CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
@@ -866,7 +862,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                     "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                     "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                     "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                    "--pipeline", "scout"
+                    "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                 ],
                 repository,
                 workspace,
@@ -889,7 +885,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                     "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                     "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                     "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                    "--pipeline", "scout"
+                    "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                 ],
                 repository,
                 workspace,
@@ -939,7 +935,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                         "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -1007,7 +1003,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                         "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -1092,7 +1088,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
             "--reason-file", reasonPath, "--request-id", requestId.ToString(),
             "--disposition", "zero-work-correction", "--confirm-goal-replace",
-            "--pipeline", "scout"
+            "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
         };
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
         var refiner = new ClarifyingGoalRefinerProvider();
@@ -1179,7 +1175,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                         "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -1257,7 +1253,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                 "goal-replace", predecessor.Id.Value,
                 "--request-id", testCase.RequestId.ToString(),
                 "--disposition", testCase.Disposition,
-                "--confirm-goal-replace"
+                "--confirm-goal-replace", "--epic", SeedCreationEpic(workspace)
             ];
             if (testCase.Brief is not null)
                 command.AddRange(["--brief-file", testCase.Brief]);
@@ -1312,7 +1308,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                     "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                     "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                     "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                    "--pipeline", "scout"
+                    "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                 ],
                 repository,
                 workspace,
@@ -1380,7 +1376,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                         "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -1464,7 +1460,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                     "goal-replace", predecessor.Id.Value, "--brief-file", secondBrief,
                     "--reason-file", reasonPath, "--request-id", secondRequest.ToString(),
                     "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                    "--pipeline", "scout"
+                    "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                 ],
                 CreateMigratedStateRepository(workspace.SqliteStatePath),
                 workspace,
@@ -1489,7 +1485,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", firstBrief,
                         "--reason-file", reasonPath, "--request-id", firstRequest.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -1658,7 +1654,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", brief,
                         "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -1779,7 +1775,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                     "goal-replace", predecessor.Id.Value, "--brief-file", brief,
                     "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                     "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                    "--pipeline", "scout"
+                    "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                 ],
                 CreateMigratedStateRepository(workspace.SqliteStatePath),
                 workspace,
@@ -1881,7 +1877,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                         "--reason-file", reasonPath, "--request-id", Guid.NewGuid().ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -1944,7 +1940,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                         "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -2007,7 +2003,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                         "goal-replace", predecessor.Id.Value, "--brief-file", briefPath,
                         "--reason-file", reasonPath, "--request-id", requestId.ToString(),
                         "--disposition", "zero-work-correction", "--confirm-goal-replace",
-                        "--pipeline", "scout"
+                        "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)
                     ],
                     repository,
                     workspace,
@@ -2055,7 +2051,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
 
         var exception = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
             CliPersistentStateRunner.ExecuteCommand(
-                ["goal", "Update src/Mcg.AgentOrchestrator.App/Cli/CliCommandHelp.cs", "--pipeline", "scout"],
+                ["goal", "Update src/Mcg.AgentOrchestrator.App/Cli/CliCommandHelp.cs", "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)],
                 repository,
                 workspace,
                 ref agents,
@@ -2094,7 +2090,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", "Create a goal with durably retryable clarification delivery"],
+            ["goal", "Create a goal with durably retryable clarification delivery", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -2249,7 +2245,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         var profiles = WorkerProfileCatalog.Default();
         Goal? currentGoal = null;
         _ = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", "Create a goal whose delivery runs outside the state transaction"],
+            ["goal", "Create a goal whose delivery runs outside the state transaction", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -2380,7 +2376,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         {
             error = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
                 CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", "Fail after unlocked analysis and before state commit"],
+                    ["goal", "Fail after unlocked analysis and before state commit", "--epic", SeedCreationEpic(workspace)],
                     repository,
                     workspace,
                     ref agents,
@@ -2431,7 +2427,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         {
             error = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
                 CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", "Create dependent goal", "--backlog-item", source.Id, "--backlog-coverage", "slice"],
+                    ["goal", "Create dependent goal", "--backlog-item", source.Id, "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
                     repository,
                     workspace,
                     ref agents,
@@ -2487,7 +2483,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         {
             error = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
                 CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", "Reject missing dependency target", "--backlog-item", source.Id, "--backlog-coverage", "slice"],
+                    ["goal", "Reject missing dependency target", "--backlog-item", source.Id, "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
                     repository,
                     workspace,
                     ref agents,
@@ -2521,7 +2517,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Goal? currentGoal = null;
 
         var output = CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-            ["goal", $"Change shared feature\n\n{BacklogIntakePlanner.TargetScopeHeadingLine}\n- src/Feature/File.cs"],
+            ["goal", $"Change shared feature\n\n{BacklogIntakePlanner.TargetScopeHeadingLine}\n- src/Feature/File.cs", "--epic", SeedCreationEpic(workspace)],
             repository,
             workspace,
             ref agents,
@@ -2548,7 +2544,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
     {
         const string objective = "Create deterministic goal output for stdout compatibility";
 
-        (string Output, Goal Goal) Run(bool persistent)
+        (string Output, Goal Goal, string EpicId) Run(bool persistent)
         {
             var root = CreateTempDirectory();
             var workspace = CreateRefinedWorkspace(root);
@@ -2563,9 +2559,11 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
             var profiles = WorkerProfileCatalog.Default();
             var providers = new InMemoryModelProviderRegistry([new DeterministicGoalRefinerProvider()]);
             Goal? currentGoal = null;
+            var epicId = SeedCreationEpic(workspace);
+            string[] args = ["goal", objective, "--epic", epicId];
             var output = persistent
                 ? CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
-                    ["goal", objective],
+                    args,
                     new InMemoryTransactionalStateRepository(new AgentOrchestratorKernel()),
                     workspace,
                     ref agents,
@@ -2573,22 +2571,24 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
                     ref profiles,
                     ref currentGoal))
                 : CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-                    ["goal", objective],
+                    args,
                     new AgentOrchestratorKernel(),
                     workspace,
                     ref agents,
                     providers,
                     ref profiles,
                     ref currentGoal));
-            return (output, Xunit.Assert.IsType<Goal>(currentGoal));
+            return (output, Xunit.Assert.IsType<Goal>(currentGoal), epicId);
         }
 
-        static string PrecommitOutput((string Output, Goal Goal) result)
+        static string PrecommitOutput((string Output, Goal Goal, string EpicId) result)
         {
+            var assignment = $"Assigned goal {result.Goal.Id.Value[..8]} to epic {result.EpicId[..8]}{Environment.NewLine}";
+            var assignmentIndex = result.Output.IndexOf(assignment, StringComparison.Ordinal);
             var goalOutput = $"Goal {result.Goal.Id.Value}";
             var goalIndex = result.Output.IndexOf(goalOutput, StringComparison.Ordinal);
-            Xunit.Assert.True(goalIndex > 0, result.Output);
-            return result.Output[..goalIndex];
+            Xunit.Assert.True(assignmentIndex > 0 && goalIndex > assignmentIndex, result.Output);
+            return result.Output[..assignmentIndex];
         }
 
         var ambientTransactionBaseline = Run(persistent: false);
@@ -2627,7 +2627,7 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
 
         var error = Xunit.Assert.Throws<InvalidOperationException>(() => CaptureConsole(() =>
             CliPersistentStateRunner.ExecuteCommand(
-                ["goal", "Reject a stale missing backlog source", "--backlog-item", item.Id, "--backlog-coverage", "slice"],
+                ["goal", "Reject a stale missing backlog source", "--backlog-item", item.Id, "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
                 repository,
                 workspace,
                 ref agents,

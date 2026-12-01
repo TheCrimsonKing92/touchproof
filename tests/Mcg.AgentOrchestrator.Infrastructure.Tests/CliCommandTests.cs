@@ -36,6 +36,23 @@ public abstract class CliCommandTestBase : HostCapacityBoundTestBase
         return workspace;
     }
 
+    private static readonly object CreationEpicLock = new();
+
+    internal static string SeedCreationEpic(OrchestratorWorkspace workspace, params string[] backlogItemIds)
+    {
+        const string title = "Fixture creation epic";
+        PortfolioEpic epic;
+        var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
+        lock (CreationEpicLock)
+        {
+            epic = portfolio.ResolveEpicAsync(title).GetAwaiter().GetResult()
+                ?? portfolio.AddEpicAsync(title).GetAwaiter().GetResult();
+        }
+        foreach (var itemId in backlogItemIds)
+            portfolio.AssignBacklogItemToEpicAsync(itemId, epic.Id).GetAwaiter().GetResult();
+        return epic.Id;
+    }
+
     private protected static IDisposable ClearWorkerSandboxEnv()
     {
         var previous = Environment.GetEnvironmentVariable(WorkerSandboxOptions.EnabledVariable);
