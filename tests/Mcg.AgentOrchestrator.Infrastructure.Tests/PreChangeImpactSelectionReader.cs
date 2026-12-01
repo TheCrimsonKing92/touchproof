@@ -76,7 +76,7 @@ internal static class PreChangeImpactSelectionReader
                 propagateShippingSourceReach: true, changedLineRanges: changedLineRanges, sourceTexts: sourceTexts);
         var augmented = PreChangeChangedTestClassSelection.Read(checkout, changedTests, selection.TestClassNames, routing,
             supportClosureThreshold, sources: sources);
-        selection = ImpactReplaySelectionAugmentation.Apply(selection, changedFiles, sources, classes, guards,
+        selection = PreChangeImpactReplaySelectionAugmentation.Apply(selection, changedFiles, sources, classes, guards,
             out var declaredGuards, scopeChangedTestsByProject ? null : augmented.QualifiedClasses,
             testProjectDirectories, out var assemblyScans, scanFiles, scanChanges);
         return (selection, declaredGuards, augmented, assemblyScans);

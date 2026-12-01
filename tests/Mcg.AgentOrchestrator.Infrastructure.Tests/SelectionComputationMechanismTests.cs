@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
-// Parallel-safe: the guard extractor reads immutable in-memory syntax trees.
+// Parallel-safe: the tests use in-memory trees or a private checkout.
 public sealed class SelectionComputationMechanismTests
 {
     [Fact]
@@ -77,5 +79,50 @@ public sealed class SelectionComputationMechanismTests
         Assert.Equal(reader.Id, Assert.Single(expected));
         Assert.Equal(reader.Id, Assert.Single(actual));
         Assert.Equal(reader.Id, Assert.Single(scanned));
+    }
+
+    [Fact]
+    public void AssemblyBinding_SkipsFocusedEvidenceDeclarationIndex()
+    {
+        var checkout = Directory.CreateTempSubdirectory("mcg-assembly-binding-");
+        try
+        {
+            checkout.CreateSubdirectory("Production");
+            checkout.CreateSubdirectory("Tests");
+            var production = Path.Combine(checkout.FullName, "Production", "Marker.cs");
+            File.WriteAllText(production, $"namespace Production; public class Marker {{}} // {checkout.Name}", Encoding.Unicode);
+            File.WriteAllText(Path.Combine(checkout.FullName, "Production", "Production.csproj"), "<Project />");
+
+            var project = Path.Combine(checkout.FullName, "Tests", "Tests.csproj");
+            File.WriteAllText(project, """
+                <Project><ItemGroup><ProjectReference Include="../Production/Production.csproj" /></ItemGroup></Project>
+                """);
+            var sourcePath = Path.Combine(checkout.FullName, "Tests", "Guard.cs");
+            const string source = """
+                class DependencyIndexCache { public static void Get(System.Reflection.Assembly assembly) {} }
+                class Guard { void Check() => DependencyIndexCache.Get(typeof(Production.Marker).Assembly); }
+                """;
+            File.WriteAllText(sourcePath, source);
+            var tree = CSharpSyntaxTree.ParseText(source, path: sourcePath);
+            var sources = new ImpactReplayTestSourceIndex([tree], [new(project, true, [sourcePath])], checkout.FullName);
+            var call = Assert.Single(tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>());
+            var scans = new AssemblyScanningGuardTestClasses.ScanFile(SourceReaderFileFacts.Hash(source), source.Length, [call.SpanStart]);
+            var classes = new AcceptanceTestClassDescriptor("Guard", null, null);
+            string[] changed = ["Production/Marker.cs"];
+
+            using var focusedParses = FocusedEvidenceParsedRootCache.Observe(checkout.FullName);
+            var actual = AssemblyScanningGuardTestClasses.Match(sources, [scans], [classes], changed);
+            Assert.Equal(0L, focusedParses.CountFor(production));
+
+            var expected = PreChangeAssemblyScanningGuardTestClasses.Match(sources, [scans], [classes], changed);
+            Assert.Equal(1L, focusedParses.CountFor(production));
+            var reason = Assert.Single(actual);
+            Assert.Equal(Assert.Single(expected), reason);
+            Assert.Equal(new("Guard", "assembly-scan", "Production/Production.csproj"), reason);
+        }
+        finally
+        {
+            checkout.Delete(recursive: true);
+        }
     }
 }

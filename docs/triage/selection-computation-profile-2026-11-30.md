@@ -138,9 +138,9 @@ SHA-256 of each serialized selection record matched its paired run after setting
 `SelectionMilliseconds` to zero. The record includes the selected and skipped classes,
 lane dispositions, guard classes, support summaries, coverage, and fallback reason.
 
-## Follow-up profile
+## Profile after the support and graph cuts
 
-The final build was sampled with the original EventPipe settings over all three candidates.
+The build at `d1570b7f0` was sampled with the original EventPipe settings over all three candidates.
 The main selection thread owns the running interval and waits for its file workers. Worker
 thread samples do not add to that interval. The frozen shares come from the original recorded
 profile, which could reuse stored guard facts. The final sample disabled guard-store reuse, as
@@ -171,4 +171,60 @@ seconds of the 99.65 seconds of sampled guard extraction. Within the other phase
 `AcceptanceTestClassSourceCache.Extract` accounts for 36.51 seconds of sampled class inventory.
 `AssemblyScanningGuardTestClasses` and `ImpactReplayDeclaredGuardSelection` account for 24.84
 and 21.76 seconds of sampled selection augmentation. These three paths together account for
-about 24.3% of the final session samples.
+about 24.3% of the session samples.
+
+## Assembly binding and declared guard inventory
+
+`AssemblyScanningGuardTestClasses` now parses each unindexed project source directly for Roslyn
+binding. This removes the focused-evidence hash and declaration-name index from that path.
+Indexed test trees still supply the exact syntax used to locate the scan sites.
+`ImpactReplayDeclaredGuardSelection` gathers class declarations and global aliases in one
+declaration-only walk per syntax tree, preserving candidate order for ownership and diagnostics.
+Both changes keep their working data within one selection invocation.
+
+The frozen reference also retains the original assembly binding and declared guard inventory.
+The same three checkouts were replayed in individual Release processes with the same settings
+and empty reverse-dependency indexes. Each candidate had one unprofiled run per variant, optimized
+first and frozen second. The replay order was `9ead607f`, `21fa63ec`, then `e86739bf`.
+Candidate weights and timing boundaries are the same as in the earlier comparison.
+
+| Candidate | Frozen median (ms) | Optimized median (ms) | Both outcomes |
+| --- | ---: | ---: | --- |
+| e86739bf | 77647.83 | 59182.00 | Abandoned, UnmappedTestClass: ConductorSelfRelaunchTests |
+| 9ead607f | 79951.48 | 50703.47 | Resolved, 22 lanes |
+| 21fa63ec | 71490.42 | 47161.83 | Resolved, 22 lanes |
+| Cohort median | 77647.83 | 50703.47 | |
+
+The fresh cohort median fell by **34.70%**. The target for this comparison is 31059.13 ms,
+leaving a 19644.33 ms gap. The earlier 49.79% result used a separate timing run, whose frozen
+median was 95085.82 ms. Each fresh pair produced the same stable selection record SHA-256,
+including the unmapped-class fallback.
+
+Separate EventPipe runs used the same sampling settings in a fresh process per candidate.
+The profiled selection times were 46102.88, 46641.74, and 43200.24 ms in table order.
+The shares below assign each sampled stack to one owning phase of the selection thread.
+Subphases within the residual are shown separately.
+
+| Sampled phase | Share at `d1570b7f0` | Share after guard inventory and assembly cuts |
+| --- | ---: | ---: |
+| Snapshot file reads and hashing | 3.45% | 5.08% |
+| Index input parsing | 4.13% | 6.14% |
+| Reverse-dependency index assembly | 0.05% | 0.06% |
+| Dependency closure walk | 0.14% | 0.15% |
+| Candidate Git reads | 0.25% | 0.41% |
+| Residual selection work | 91.98% | 88.16% |
+| Guard semantic extraction | 29.12% | 26.99% |
+| Changed-test support scan | 17.07% | 9.88% |
+| Guard graph evaluation | 11.81% | 11.95% |
+| Selection augmentation | 15.16% | 10.82% |
+| Class inventory | 11.19% | 13.91% |
+| Test-source tree inventory | 3.83% | 12.33% |
+
+Declared guards accounted for 0.07% of the latest samples, down from 6.36% in the preceding
+profile. Assembly scanning accounted for 9.98%, up from 7.26%. Total sampled session time
+differs between the profile runs. The unprofiled cohort above supplies the timing comparison.
+Guard semantic binding remains the largest single cost. Class extraction through
+`AcceptanceTestClassSourceCache.Extract` and tree construction through
+`ImpactReplayTestSourceIndex` together account for 25.69% of sampled session time. Class
+extraction still walks executable syntax for declaration-only facts, and live selection
+builds the tree inventory separately from the initial class extraction.

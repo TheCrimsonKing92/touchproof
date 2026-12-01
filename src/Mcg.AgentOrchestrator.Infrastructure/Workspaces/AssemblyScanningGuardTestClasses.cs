@@ -97,7 +97,7 @@ internal static class AssemblyScanningGuardTestClasses
     private static string RepositoryPath(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 
     // Separate compilations preserve assembly identities and Roslyn's ambiguity and alias handling.
-    // Their trees come from the same parsed-root cache as the test-source index.
+    // Test sources use the indexed trees so scan positions bind against the same syntax.
     private sealed class ProjectGraph(string root, IReadOnlyList<ImpactReplayChangedSourceRouting.Project> tests,
         IReadOnlyDictionary<string, SyntaxTree> trees, IReadOnlyList<string> changed)
     {
@@ -139,8 +139,10 @@ internal static class AssemblyScanningGuardTestClasses
             if (_compilations.TryGetValue(path, out var compilation)) return compilation;
             var project = Read(path);
             var references = References(path).Select(pair => Compile(pair.Key).ToMetadataReference(pair.Value));
+            // Compilation needs the candidate text and path. Reading through the focused-evidence
+            // cache would also hash each cold file and index declaration names that binding never uses.
             var sourceTrees = project.Sources.Where(File.Exists).Select(source =>
-                trees.TryGetValue(source, out var tree) ? tree : CSharpSourceFileRootReader.Read(source).SyntaxTree);
+                trees.TryGetValue(source, out var tree) ? tree : CSharpSyntaxTree.ParseText(File.ReadAllText(source), path: source));
             compilation = CSharpCompilation.Create(project.AssemblyName, sourceTrees, references.Prepend(_runtime),
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             _paths.Add(compilation, path);
