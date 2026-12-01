@@ -8,26 +8,49 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class AssemblyTempRedirectTests
 {
     [Fact]
-    public void AssemblyFixtureCleanupRejectsFailedDeletionAndRetainsCause()
+    public async Task AssemblyFixtureCleanupRecordsFailedDeletionWithoutThrowing()
     {
+        var root = Path.Combine(Path.GetTempPath(), "cleanup-failure-probe");
         var failure = TempRootDeleteOutcome.Failure(
-            "owned-root",
-            "IOException",
-            "owned-root/locked.file",
-            readOnlyAttributesCleared: 0);
+            root, nameof(IOException), Path.Combine(root, "locked.file"), 0,
+            "known held handle", unchecked((int)0x80070020), 6);
+        using var stderr = new StringWriter();
+        var fixture = new AssemblyTempRootCleanupFixture(() => failure, stderr,
+            () => ProcessCommandLineSnapshot.Empty);
 
-        var exception = Assert.Throws<InvalidOperationException>(
-            () => AssemblyTempRootCleanupFixture.EnsureSuccessful(failure));
+        var exception = await Record.ExceptionAsync(() => fixture.DisposeAsync().AsTask());
 
-        Assert.Contains("IOException", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("locked.file", exception.Message, StringComparison.Ordinal);
+        Assert.Null(exception);
+        var line = Assert.Single(stderr.ToString().Split('\n'),
+            line => line.StartsWith(AssemblyCleanupFailureDiagnostic.Prefix, StringComparison.Ordinal));
+        Assert.Contains("fixture=\"AssemblyTempRootCleanupFixture\"", line, StringComparison.Ordinal);
+        Assert.Contains("exceptionType=\"IOException\"", line, StringComparison.Ordinal);
+        Assert.Contains("known held handle", line, StringComparison.Ordinal);
+        Assert.Contains("locked.file", line, StringComparison.Ordinal);
     }
 
     [Fact]
     public void AssemblyFixtureCleanupAcceptsDeletedOrUnownedRoot()
     {
-        AssemblyTempRootCleanupFixture.EnsureSuccessful(null);
-        AssemblyTempRootCleanupFixture.EnsureSuccessful(TempRootDeleteOutcome.Deleted("owned-root"));
+        Assert.Null(AssemblyTempRootCleanupFixture.DescribeFailure(null));
+        Assert.Null(AssemblyTempRootCleanupFixture.DescribeFailure(TempRootDeleteOutcome.Deleted("owned-root")));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public void ProcessExitFallbackLeavesExitCodeUntouchedOnFailedRelease(int currentExitCode)
+    {
+        var failure = TempRootDeleteOutcome.Failure("owned-root", new IOException("known exit cleanup failure"));
+        using var stderr = new StringWriter();
+
+        var exitCode = AssemblyTempRedirect.CompleteProcessExitFallback(failure, currentExitCode, stderr);
+
+        Assert.Equal(currentExitCode, exitCode);
+        var line = Assert.Single(stderr.ToString().Split('\n'),
+            line => line.StartsWith(AssemblyCleanupFailureDiagnostic.Prefix, StringComparison.Ordinal));
+        Assert.Contains("fixture=\"AssemblyTempRedirect.ProcessExitFallback\"", line, StringComparison.Ordinal);
+        Assert.Contains("known exit cleanup failure", line, StringComparison.Ordinal);
     }
 
     [Fact]

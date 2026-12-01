@@ -39,11 +39,11 @@ public sealed class TempRootJanitorDeleteTests
             Assert.Contains($"failure_path=\"{child}\"", diagnostic, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("exception_message=\"", diagnostic, StringComparison.Ordinal);
 
-            var exception = Assert.Throws<InvalidOperationException>(
-                () => AssemblyTempRootCleanupFixture.EnsureSuccessful(outcome));
-            Assert.Contains(outcome.ExceptionMessage!, exception.Message, StringComparison.Ordinal);
-            Assert.Contains($"0x{unchecked((uint)outcome.ExceptionHResult!.Value):X8}", exception.Message, StringComparison.Ordinal);
-            Assert.Contains(child, exception.Message, StringComparison.OrdinalIgnoreCase);
+            var message = AssemblyTempRootCleanupFixture.DescribeFailure(outcome);
+            Assert.NotNull(message);
+            Assert.Contains(outcome.ExceptionMessage!, message, StringComparison.Ordinal);
+            Assert.Contains($"0x{unchecked((uint)outcome.ExceptionHResult!.Value):X8}", message, StringComparison.Ordinal);
+            Assert.Contains(child, message, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
