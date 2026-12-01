@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -19,6 +20,14 @@ public sealed record WorkerProfile(
         CommandTemplate.Contains(
             $"project_doc_max_bytes={RepositoryPolicyMaxBytes}",
             StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool HasCompleteRepositoryPolicySuppressionContract =>
+        !AutoLoadsRepositoryPolicy &&
+        RepositoryPolicyMaxBytes == 0 &&
+        (Name.Equals(WorkerProfileDispatcher.OpenAiSubscriptionProfileName, StringComparison.OrdinalIgnoreCase) ||
+         Name.Equals(WorkerProfileDispatcher.OpenAiLunaSubscriptionProfileName, StringComparison.OrdinalIgnoreCase)) &&
+        Regex.IsMatch(CommandTemplate, @"(?:^|\s)-c\s+project_doc_max_bytes=0(?=\s|$)", RegexOptions.CultureInvariant);
 
     // Measured `--bare` startup at this repo: system prompt plus tool schemas,
     // without the workspace-init dump. Default (non-bare) startup is ~25728 tokens.
@@ -642,11 +651,13 @@ public sealed record WorkerProfileCatalog(IReadOnlyList<WorkerProfile> Profiles)
 
     public static WorkerProfileCatalog Default()
     {
+        const string codexSubscriptionTemplate =
+            "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} -c project_doc_max_bytes=0 --sandbox {sandboxMode} --cd {workingDirectory}";
         return new WorkerProfileCatalog(
         [
             new WorkerProfile("local-echo", "Write-Output {promptPath}"),
-            new WorkerProfile("codex-cli", "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} -c project_doc_max_bytes=65536 --sandbox {sandboxMode} --cd {workingDirectory}", AutoLoadsRepositoryPolicy: true, RepositoryPolicyMaxBytes: 65_536),
-            new WorkerProfile(WorkerProfileDispatcher.OpenAiLunaSubscriptionProfileName, "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} -c project_doc_max_bytes=65536 --sandbox {sandboxMode} --cd {workingDirectory}", AutoLoadsRepositoryPolicy: true, RepositoryPolicyMaxBytes: 65_536),
+            new WorkerProfile(WorkerProfileDispatcher.OpenAiSubscriptionProfileName, codexSubscriptionTemplate),
+            new WorkerProfile(WorkerProfileDispatcher.OpenAiLunaSubscriptionProfileName, codexSubscriptionTemplate),
             new WorkerProfile("codex-oss-cli", "codex exec --skip-git-repo-check --oss --local-provider ollama --model {subscriptionModelName} --sandbox {sandboxMode} --cd {workingDirectory}"),
             new WorkerProfile(WorkerProfile.QwenCodeCliName, "$env:OPENAI_BASE_URL={openaiBaseUrl}; $env:OPENAI_API_KEY={openaiApiKey}; $env:OPENAI_MODEL={subscriptionModelName}; Set-Location {workingDirectory}; qwen --bare --approval-mode {approvalMode} --input-format text"),
             // -p = headless print mode; without it Claude opens the interactive REPL and emits nothing (exits 0 empty, so the task is wrongly classified Failed). The prompt is piped via stdin and --session-id is appended by the spawn layer.
@@ -780,15 +791,19 @@ public static class WorkerProfileStore
                 "codex exec --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} --sandbox {sandboxMode} --cd {workingDirectory}";
             const string legacyRepositoryPolicyTemplate =
                 "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} --sandbox {sandboxMode} --cd {workingDirectory}";
+            const string supersededAutoLoadRepositoryPolicyTemplate =
+                "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} -c project_doc_max_bytes=65536 --sandbox {sandboxMode} --cd {workingDirectory}";
             var missingStructuredOutputFromKnownBuiltIn =
                 !profile.CommandTemplate.Contains("--json", StringComparison.OrdinalIgnoreCase) &&
                 profile.CommandTemplate.Equals(legacyStructuredOutputTemplate, StringComparison.OrdinalIgnoreCase);
             var missingRepositoryPolicyBudgetFromKnownBuiltIn =
                 !profile.HasCompleteRepositoryPolicyAutoLoadContract &&
+                !profile.HasCompleteRepositoryPolicySuppressionContract &&
                 profile.CommandTemplate.Equals(legacyRepositoryPolicyTemplate, StringComparison.OrdinalIgnoreCase);
             return !profile.CommandTemplate.Contains("{sandboxMode}", StringComparison.OrdinalIgnoreCase) ||
                 missingStructuredOutputFromKnownBuiltIn ||
                 missingRepositoryPolicyBudgetFromKnownBuiltIn ||
+                profile.CommandTemplate.Equals(supersededAutoLoadRepositoryPolicyTemplate, StringComparison.OrdinalIgnoreCase) ||
                 !profile.CommandTemplate.Contains("--cd", StringComparison.OrdinalIgnoreCase) ||
                 !profile.CommandTemplate.Contains("--model {subscriptionModelName}", StringComparison.OrdinalIgnoreCase) ||
                 !profile.CommandTemplate.Contains("model_reasoning_effort={subscriptionReasoningEffort}", StringComparison.OrdinalIgnoreCase) ||

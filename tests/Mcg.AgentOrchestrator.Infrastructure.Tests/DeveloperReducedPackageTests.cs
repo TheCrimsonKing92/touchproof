@@ -43,11 +43,11 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
         Assert.Equal(expected, DeveloperReducedPackagePolicy.Applies(role, identity, enabled));
 
     [Xunit.Theory]
-    [Xunit.InlineData(AgentRole.Developer, false, ContextDeliveryMode.MandatoryFile)]
-    [Xunit.InlineData(AgentRole.Developer, true, ContextDeliveryMode.OnDemandFile)]
-    [Xunit.InlineData(AgentRole.Planner, true, ContextDeliveryMode.MandatoryFile)]
+    [Xunit.InlineData(AgentRole.Developer, false, ContextDeliveryMode.MandatoryFile, AgentCatalog.OpenAiSolSubscriptionModelAlias)]
+    [Xunit.InlineData(AgentRole.Developer, true, ContextDeliveryMode.OnDemandFile, "another-codex-model")]
+    [Xunit.InlineData(AgentRole.Planner, true, ContextDeliveryMode.MandatoryFile, AgentCatalog.OpenAiSolSubscriptionModelAlias)]
     public void PrepareTaskForwardsOptInToTheRecordedPackage(
-        AgentRole role, bool enabled, ContextDeliveryMode expectedMode)
+        AgentRole role, bool enabled, ContextDeliveryMode expectedMode, string modelName)
     {
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
@@ -56,15 +56,26 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
             var task = new TaskSpec(TaskId.New(), "Preserve complete context.", role);
             var goal = kernel.CreateGoal("Preserve complete context.", [task]);
             kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            File.WriteAllText(Path.Combine(root, "docs", "worker-policy.md"), "WORKER_POLICY_SENTINEL");
+            File.WriteAllText(Path.Combine(root, "AGENTS.md"), "ROOT_AGENTS_SENTINEL");
             var prepared = WorkerProfileDispatcher.PrepareTask(kernel, goal, task,
-                new WorkerProfile("codex-cli", "codex exec --sandbox {sandboxMode} --cd {workingDirectory}"),
+                WorkerProfileCatalog.Default().GetRequired("codex-cli"),
                 Path.Combine(root, "prompts"), root, RecordedAt,
-                providerName: "OpenAI", modelName: AgentCatalog.OpenAiSolSubscriptionModelAlias,
+                variables: new Dictionary<string, string?>
+                {
+                    ["subscriptionModelName"] = modelName,
+                    ["subscriptionReasoningEffort"] = "high"
+                },
+                providerName: "OpenAI", modelName: modelName,
                 integrationBranch: "main", reducedDeveloperPackage: enabled);
 
             var receipt = Assert.IsType<WorkerContextPackageReceipt>(prepared.Task.LastDispatch?.ContextPackageReceipt);
             Assert.Equal(enabled, receipt.ReducedDeveloperPackage);
             Assert.Equal(expectedMode, Section(receipt, Timeline).DeliveryMode);
+            var policy = Section(receipt, "policy/worker-policy.md");
+            Assert.Equal(ContextDeliveryMode.InlineFull, policy.DeliveryMode);
+            Assert.DoesNotContain(receipt.Sections, section => section.LogicalIdentity == Guidance);
 
             File.Delete(prepared.PromptPath);
             WorkerProfileDispatcher.RestorePreparedContextIfMissing(kernel, goal, prepared.Task, "main");
@@ -73,6 +84,10 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
             var restored = Assert.IsType<WorkerContextPackageReceipt>(prepared.Task.LastDispatch?.ContextPackageReceipt);
             Assert.Equal(enabled, restored.ReducedDeveloperPackage);
             Assert.Equal(expectedMode, Section(restored, Timeline).DeliveryMode);
+            var restoredPolicy = Section(restored, "policy/worker-policy.md");
+            Assert.Equal(policy.ContentHash, restoredPolicy.ContentHash);
+            Assert.Equal(ContextDeliveryMode.InlineFull, restoredPolicy.DeliveryMode);
+            Assert.DoesNotContain(restored.Sections, section => section.LogicalIdentity == Guidance);
         }
         finally
         {
@@ -200,7 +215,10 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
     public void DefaultAndDisabledMatchTodayAndEnabledMovesFourSections(bool autoLoad, bool reviewHistory)
     {
         using var fixture = new Fixture(AgentRole.Developer, reviewHistory);
-        var profile = autoLoad ? WorkerProfileCatalog.Default().Profiles.Single(p => p.Name == "codex-cli") : null;
+        var profile = autoLoad
+            ? new WorkerProfile("codex-cli", "codex exec -c project_doc_max_bytes=65536",
+                AutoLoadsRepositoryPolicy: true, RepositoryPolicyMaxBytes: 65_536)
+            : null;
         var brief = fixture.Brief();
         var defaultPackage = WorkerProfileDispatcher.BuildContextPackage(
             fixture.Goal, fixture.Task, fixture.Root, fixture.ContextDirectory, brief, workerProfile: profile);

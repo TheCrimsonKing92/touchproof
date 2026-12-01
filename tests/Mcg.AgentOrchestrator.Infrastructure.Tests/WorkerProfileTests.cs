@@ -8,7 +8,7 @@ using System.Net.Sockets;
 public sealed class WorkerProfileTests
 {
     [Xunit.Fact]
-    public void BuiltInCodexProfilesDeclareCompleteRepositoryPolicyAutoLoad()
+    public void BuiltInCodexProfilesDeclareCompleteRepositoryPolicySuppression()
     {
         var profiles = WorkerProfileCatalog.Default().Profiles;
         var fallback = Assert.Single(profiles, profile => profile.Name == "claude-cli");
@@ -16,11 +16,14 @@ public sealed class WorkerProfileTests
         foreach (var profileName in new[] { "codex-cli", "codex-luna" })
         {
             var codex = Assert.Single(profiles, profile => profile.Name == profileName);
-            Assert.True(codex.HasCompleteRepositoryPolicyAutoLoadContract);
-            Assert.True(codex.RepositoryPolicyMaxBytes >= 65_536);
-            Assert.Contains("project_doc_max_bytes=65536", codex.CommandTemplate, StringComparison.Ordinal);
+            Assert.True(codex.HasCompleteRepositoryPolicySuppressionContract);
+            Assert.False(codex.AutoLoadsRepositoryPolicy);
+            Assert.False(codex.HasCompleteRepositoryPolicyAutoLoadContract);
+            Assert.Equal(0, codex.RepositoryPolicyMaxBytes);
+            Assert.Contains("-c project_doc_max_bytes=0 ", codex.CommandTemplate, StringComparison.Ordinal);
         }
         Assert.False(fallback.AutoLoadsRepositoryPolicy);
+        Assert.False(fallback.HasCompleteRepositoryPolicySuppressionContract);
         Assert.Equal(0, fallback.RepositoryPolicyMaxBytes);
     }
 
@@ -239,32 +242,36 @@ public sealed class WorkerProfileTests
     Assert.DoesNotContain("{promptPath}", restored.GetRequired("claude-cli").CommandTemplate, StringComparison.Ordinal);
 }
 
-    [Xunit.Fact(DisplayName = "WorkerProfileStore_load_repairs_codex_profile_without_repository_policy_budget")]
-    public void WorkerProfileStoreLoadRepairsCodexProfileWithoutRepositoryPolicyBudget()
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void WorkerProfileStoreLoadRepairsSupersededCodexPolicyTemplates(bool autoLoad)
     {
         var root = CreateTempDirectory();
         var path = Path.Combine(root, "workers.json");
-        const string staleTemplate =
-            "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} --sandbox {sandboxMode} --cd {workingDirectory}";
+        var policyArgument = autoLoad ? " -c project_doc_max_bytes=65536" : string.Empty;
+        var staleTemplate =
+            "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort}" +
+            policyArgument + " --sandbox {sandboxMode} --cd {workingDirectory}";
         var saved = WorkerProfileCatalog.Default();
         foreach (var profileName in new[] { "codex-cli", "codex-spark" })
         {
-            saved = saved.Upsert(new WorkerProfile(profileName, staleTemplate));
+            saved = saved.Upsert(new WorkerProfile(profileName, staleTemplate, autoLoad, autoLoad ? 65_536 : 0));
         }
 
         WorkerProfileStore.Save(path, saved);
-        Assert.DoesNotContain(
-            "hasCompleteRepositoryPolicyAutoLoadContract",
-            File.ReadAllText(path),
-            StringComparison.OrdinalIgnoreCase);
+        var persisted = File.ReadAllText(path);
+        Assert.DoesNotContain("hasCompleteRepositoryPolicyAutoLoadContract", persisted, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("hasCompleteRepositoryPolicySuppressionContract", persisted, StringComparison.OrdinalIgnoreCase);
         var restored = WorkerProfileStore.Load(path);
 
         foreach (var profileName in new[] { "codex-cli", "codex-spark" })
         {
             var profile = restored.GetRequired(profileName);
-            Assert.True(profile.HasCompleteRepositoryPolicyAutoLoadContract);
-            Assert.Equal(65_536, profile.RepositoryPolicyMaxBytes);
-            Assert.Contains("project_doc_max_bytes=65536", profile.CommandTemplate, StringComparison.Ordinal);
+            Assert.True(profile.HasCompleteRepositoryPolicySuppressionContract);
+            Assert.False(profile.AutoLoadsRepositoryPolicy);
+            Assert.Equal(0, profile.RepositoryPolicyMaxBytes);
+            Assert.Contains("-c project_doc_max_bytes=0 ", profile.CommandTemplate, StringComparison.Ordinal);
         }
     }
 
@@ -283,6 +290,17 @@ public sealed class WorkerProfileTests
 
         Assert.Equal(customTemplate, restored.CommandTemplate);
         Assert.False(restored.HasCompleteRepositoryPolicyAutoLoadContract);
+        Assert.False(restored.HasCompleteRepositoryPolicySuppressionContract);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("codex exec")]
+    [Xunit.InlineData("codex exec -c project_doc_max_bytes=0123")]
+    [Xunit.InlineData("codex exec -c project_doc_max_bytes=0.5")]
+    [Xunit.InlineData("codex exec --custom-project_doc_max_bytes=0")]
+    public void CodexPolicySuppressionRequiresAnExplicitZeroSetting(string command)
+    {
+        Assert.False(new WorkerProfile("codex-cli", command).HasCompleteRepositoryPolicySuppressionContract);
     }
 
     [Xunit.Fact(DisplayName = "WorkerProfileStore_load_repairs_qwen_code_profile_baked_backend_url")]

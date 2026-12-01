@@ -96,6 +96,7 @@ public static partial class WorkerProfileDispatcher
     public const string UnsupportedClaudeReasoningEffortErrorCode = "unsupported-claude-reasoning-effort";
     private const string HighRiskReviewerReasoningEffort = "xhigh";
     private const string SubscriptionLimitReviewFinding = "blocked: repeated recoverable subscription limits require operator review";
+    private const string RepositoryWorkerPolicyPath = "docs/worker-policy.md";
     private static readonly WorkerProviderCatalog DefaultProviders = WorkerProviderCatalog.Default();
     private static readonly IReadOnlyDictionary<string, RegistryArtifactSource> RegistryArtifactSources =
         new Dictionary<string, RegistryArtifactSource>(StringComparer.Ordinal)
@@ -261,9 +262,11 @@ public static partial class WorkerProfileDispatcher
             : null;
         var changedExistingTests = ReviewerChangedExistingTestScope.Read(kernel, goal, task, workingDirectory, reviewerScopeMergeBase, targetContext?.HeadCommit, reviewerScopeChangedFiles);
         var workerToolsDirectory = retainedDispatch is null ? workerTools?.ResolveForDispatch(kernel, goal.Id, task) : retainedDispatch.WorkerToolsDirectory;
-        var usesTypedContextPackage = WorkerContextHelpers.UsesTypedContextPackage(
-            task.RequiredRole,
-            providerName, modelName);
+        var suppressesRepositoryPolicy = profile.HasCompleteRepositoryPolicySuppressionContract;
+        // Ideation uses the legacy brief. Typed context contract v1 covers the other SDLC roles.
+        var usesTypedContextPackage = (suppressesRepositoryPolicy && task.RequiredRole != AgentRole.Ideation) ||
+            WorkerContextHelpers.UsesTypedContextPackage(
+                task.RequiredRole, providerName, modelName);
         var briefSource = kernel.BuildTaskBriefSource(
             goal.Id,
             task.Id,
@@ -289,6 +292,15 @@ public static partial class WorkerProfileDispatcher
         var brief = usesTypedContextPackage
             ? briefSource.ToTaskBrief(string.Empty)
             : briefSource.ProjectLegacyMarkedTextV1();
+        if (suppressesRepositoryPolicy && !usesTypedContextPackage)
+        {
+            var policy = ReadOptionalPolicy(Path.Combine(workingDirectory, RepositoryWorkerPolicyPath)) ??
+                ReadOptionalPolicy(Path.Combine(contextDirectory, "AGENTS.md"));
+            if (policy is not null)
+            {
+                brief = brief with { Content = brief.Content + "\n\n" + Encoding.UTF8.GetString(policy) };
+            }
+        }
         if (!usesTypedContextPackage && linkedBacklogPointer is not null)
             brief = brief with { Content = brief.Content + "\n\n" + linkedBacklogPointer };
         if (!usesTypedContextPackage && preparationFindings.Count > 0)
@@ -1757,7 +1769,7 @@ public static partial class WorkerProfileDispatcher
             ContextDeliveryMode? deliveryMode = null)
         {
             var identity = new LogicalArtifactIdentity(identityValue);
-            if (source != WorkerContextSemanticSource.DeferredNoChangeEvidence &&
+            if (source is not (WorkerContextSemanticSource.DeferredNoChangeEvidence or WorkerContextSemanticSource.RepositoryWorkerPolicy) &&
                 identityValue is not (CriterionWaiverProjection.SpecificationHistoryArtifactIdentity or CriterionWaiverProjection.ArtifactIdentity))
                 bytes = ApplyHumanInputRetractions(bytes, goalHumanInputRequests, clarificationAnswerHistory);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
@@ -1960,8 +1972,26 @@ public static partial class WorkerProfileDispatcher
             AddSource(WorkerContextSemanticSource.PriorTaskVerificationOutput, identity.Value, ContextArtifactKind.PriorTaskEvidence, Encoding.UTF8.GetBytes(output));
         }
 
+        var workerPolicy = workerProfile is { HasCompleteRepositoryPolicySuppressionContract: true }
+            ? ReadOptionalPolicy(Path.Combine(workingDirectory, RepositoryWorkerPolicyPath))
+            : null;
+        if (workerPolicy is not null)
+        {
+            AddSource(
+                WorkerContextSemanticSource.RepositoryWorkerPolicy,
+                "policy/worker-policy.md",
+                ContextArtifactKind.OperatorInstructions,
+                workerPolicy,
+                deliveryMode: ContextDeliveryMode.InlineFull);
+        }
+
         foreach (var entry in registry.Artifacts.OrderBy(item => item.Path, StringComparer.Ordinal))
         {
+            if (workerPolicy is not null && entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             if (entry.Path == LinkedBacklogRecordEvidence.FileName)
             {
                 LinkedBacklogRecordEvidence.AddArtifacts(goal, task, workingDirectory, contextDirectory,
@@ -2048,6 +2078,9 @@ public static partial class WorkerProfileDispatcher
         };
         return FinalizeContextPackageWithManifest(builder, preparedWithoutManifest, observedSources);
     }
+
+    private static byte[]? ReadOptionalPolicy(string path) =>
+        File.Exists(path) ? File.ReadAllBytes(path) : null;
 
     private static void AddCompleteReviewerScopeArtifactWhenPreviewIsCapped(
         WorkerContextSemanticSource source,
@@ -2262,6 +2295,7 @@ public static partial class WorkerProfileDispatcher
         LastVerificationOutput,
         LastVerificationError,
         PriorTaskVerificationOutput,
+        RepositoryWorkerPolicy,
         RegistryArtifact,
         LegacyHandoffArtifact,
         HeaderResidual,
@@ -2321,79 +2355,7 @@ public static partial class WorkerProfileDispatcher
         ProviderKind providerKind,
         IReadOnlyDictionary<string, string?> dispatchVariables,
         Action<string>? diagnosticSink = null,
-        bool allowClaudePlannerWorkerTools = false)
-    {
-        // Superseded built-in claude-cli commands are repaired at invocation time and in memory only: the
-        // resolved profile drives this one command construction and is never handed to the profile store.
-        // A custom template comes back unchanged and keeps taking the legacy path below.
-        var resolved = ClaudeCliEffortPolicy.ResolveInvocationProfile(profile, providerKind, diagnosticSink);
-
-        if (!ShouldUseTypedBuiltInCommand(resolved, providerKind) ||
-            !HasRequiredBuiltInVariables(providerKind, dispatchVariables))
-        {
-            // Missing variables must remain as placeholders so the legacy preparation path
-            // reports them before it writes the prompt or mutates dispatch state.
-            return resolved.CommandTemplate;
-        }
-
-        return string.Join(
-            ' ',
-            ProviderCommandBuilder.Build(
-                providerKind,
-                GetDispatchVariable(dispatchVariables, "subscriptionModelName"),
-                GetDispatchVariable(dispatchVariables, "subscriptionReasoningEffort"),
-                GetDispatchVariable(dispatchVariables, "permissionMode"),
-                GetDispatchVariable(dispatchVariables, "sandboxMode"),
-                GetDispatchVariable(dispatchVariables, "workingDirectory"),
-                openaiBaseUrl: GetDispatchVariable(dispatchVariables, "openaiBaseUrl"),
-                openaiApiKey: GetDispatchVariable(dispatchVariables, "openaiApiKey"),
-                approvalMode: GetDispatchVariable(dispatchVariables, "approvalMode"),
-                repositoryPolicyMaxBytes: resolved.RepositoryPolicyMaxBytes,
-                allowClaudePlannerWorkerTools: allowClaudePlannerWorkerTools));
-    }
-
-    private static bool HasRequiredBuiltInVariables(
-        ProviderKind providerKind,
-        IReadOnlyDictionary<string, string?> variables)
-    {
-        return providerKind switch
-        {
-            ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna =>
-                HasKeys(
-                    variables,
-                    "subscriptionModelName",
-                    "subscriptionReasoningEffort",
-                    "sandboxMode",
-                    "workingDirectory"),
-            ProviderKind.OpenAICodexOssCli =>
-                HasKeys(variables, "subscriptionModelName", "sandboxMode", "workingDirectory"),
-            ProviderKind.AnthropicClaudeCli =>
-                HasKeys(variables, "subscriptionModelName", "permissionMode"),
-            ProviderKind.OllamaQwenCodeCli =>
-                HasKeys(variables, "subscriptionModelName", "workingDirectory", "openaiBaseUrl", "openaiApiKey", "approvalMode"),
-            _ => false
-        };
-    }
-
-    private static bool HasKeys(
-        IReadOnlyDictionary<string, string?> variables,
-        params string[] names) =>
-        names.All(variables.ContainsKey);
-
-    private static bool ShouldUseTypedBuiltInCommand(
-        WorkerProfile profile,
-        ProviderKind providerKind)
-    {
-        // The legacy shim remains authoritative for user-persisted and test-local command overrides
-        // until Slice 3 rejects custom templates that reuse a built-in profile name.
-        return ProviderCommandBuilder.IsBuiltIn(providerKind) &&
-            profile.CommandTemplate.Equals(
-                WorkerProfileCatalog.Default().GetRequired(profile.Name).CommandTemplate,
-                StringComparison.Ordinal);
-    }
-
-    private static string GetDispatchVariable(
-        IReadOnlyDictionary<string, string?> variables,
-        string name) =>
-        variables.TryGetValue(name, out var value) ? value ?? string.Empty : string.Empty;
+        bool allowClaudePlannerWorkerTools = false) =>
+        ProviderCommandBuilder.BuildDispatchCommandTemplate(
+            profile, providerKind, dispatchVariables, diagnosticSink, allowClaudePlannerWorkerTools);
 }

@@ -955,30 +955,16 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
             var sentinel = "POLICY_SENTINEL_AFTER_DEFAULT_CAP";
             var policyBytes = Encoding.UTF8.GetBytes(new string('p', 40_000) + sentinel);
             File.WriteAllBytes(policyPath, policyBytes);
-            void WriteRegistry(byte[] bytes) => File.WriteAllText(
-                Path.Combine(contextDirectory, "artifact-registry.json"),
-                System.Text.Json.JsonSerializer.Serialize(new
-                {
-                    artifacts = new[]
-                    {
-                        new
-                        {
-                            path = "AGENTS.md",
-                            exists = true,
-                            sha256 = WorkerContextArtifact.Hash(bytes),
-                            roleVisibility = new[] { "Developer" },
-                            hashVerified = true
-                        }
-                    }
-                }));
-            WriteRegistry(policyBytes);
+            WriteRepositoryPolicyRegistry(contextDirectory, policyBytes);
             var task = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
             var goal = new AgentOrchestratorKernel().CreateGoal("Deliver policy safely", [task]);
             var brief = BriefFor(goal, task, "implement");
             var codex = Assert.Single(WorkerProfileCatalog.Default().Profiles, profile => profile.Name == "codex-cli");
+            var autoLoadProfile = new WorkerProfile("codex-cli", "codex exec -c project_doc_max_bytes=65536",
+                AutoLoadsRepositoryPolicy: true, RepositoryPolicyMaxBytes: 65_536);
 
             var autoLoaded = WorkerProfileDispatcher.BuildContextPackage(
-                goal, task, root, contextDirectory, brief, workerProfile: codex);
+                goal, task, root, contextDirectory, brief, workerProfile: autoLoadProfile);
             var attestation = Assert.Single(autoLoaded.Artifacts, artifact => artifact.Identity.Value == "context/AGENTS.md");
             Assert.Equal(ContextDeliveryMode.OnDemandFile, attestation.DeliveryMode);
             Assert.Equal(policyBytes.Length, attestation.AuthoritativeByteCount);
@@ -988,15 +974,10 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
                 autoLoadedRendered,
                 StringComparison.Ordinal);
             Assert.DoesNotContain(sentinel, autoLoadedRendered, StringComparison.Ordinal);
-            Assert.Contains("project_doc_max_bytes=65536", codex.CommandTemplate, StringComparison.Ordinal);
+            Assert.Contains("-c project_doc_max_bytes=0 ", codex.CommandTemplate, StringComparison.Ordinal);
 
             var explicitFallback = WorkerProfileDispatcher.BuildContextPackage(
-                goal,
-                task,
-                root,
-                contextDirectory,
-                brief,
-                workerProfile: new WorkerProfile("custom-cli", "custom {promptPath}"));
+                goal, task, root, contextDirectory, brief, workerProfile: codex);
             var fallbackArtifact = Assert.Single(explicitFallback.Artifacts, artifact => artifact.Identity.Value == "context/AGENTS.md");
             Assert.Equal(ContextDeliveryMode.InlineFull, fallbackArtifact.DeliveryMode);
             Assert.Contains(sentinel, WorkerContextPackageBuilder.Render(explicitFallback), StringComparison.Ordinal);
@@ -1016,9 +997,9 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
 
             var oversizedBytes = Encoding.UTF8.GetBytes(new string('q', 70_000) + "OVERSIZED_POLICY_SENTINEL");
             File.WriteAllBytes(policyPath, oversizedBytes);
-            WriteRegistry(oversizedBytes);
+            WriteRepositoryPolicyRegistry(contextDirectory, oversizedBytes);
             var cappedFallback = WorkerProfileDispatcher.BuildContextPackage(
-                goal, task, root, contextDirectory, brief, workerProfile: codex);
+                goal, task, root, contextDirectory, brief, workerProfile: autoLoadProfile);
             Assert.Equal(
                 ContextDeliveryMode.InlineFull,
                 Assert.Single(cappedFallback.Artifacts, artifact => artifact.Identity.Value == "context/AGENTS.md").DeliveryMode);
@@ -1029,6 +1010,119 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(ProviderKind.OpenAICodexCli, false)]
+    [Xunit.InlineData(ProviderKind.OpenAICodexCli, true)]
+    [Xunit.InlineData(ProviderKind.OpenAICodexLuna, false)]
+    [Xunit.InlineData(ProviderKind.OpenAICodexLuna, true)]
+    public void CodexDeveloperDispatchDeliversWorkerPolicyOnceWithoutRootAgents(
+        ProviderKind providerKind, bool reducedDeveloperPackage)
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var contextDirectory = Path.Combine(root, ".orchestrator-context", "goal");
+            Directory.CreateDirectory(contextDirectory);
+            const string rootSentinel = "ROOT_AGENTS_SENTINEL";
+            const string workerSentinel = "WORKER_POLICY_SENTINEL";
+            var rootPolicy = Encoding.UTF8.GetBytes($"# Repository policy\n\n{rootSentinel}\n");
+            var workerPolicy = Encoding.UTF8.GetBytes($"## Worker policy\n\n{workerSentinel}\n");
+            File.WriteAllBytes(Path.Combine(root, "AGENTS.md"), rootPolicy);
+            File.WriteAllBytes(Path.Combine(contextDirectory, "AGENTS.md"), rootPolicy);
+            WriteRepositoryPolicyRegistry(contextDirectory, rootPolicy);
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            File.WriteAllBytes(Path.Combine(root, "docs", "worker-policy.md"), workerPolicy);
+
+            var provider = WorkerProviderCatalog.Default().Resolve(providerKind);
+            var profile = WorkerProfileCatalog.Default().GetRequired(provider.ProfileName);
+            Assert.True(profile.HasCompleteRepositoryPolicySuppressionContract);
+            Assert.False(profile.AutoLoadsRepositoryPolicy);
+            var command = WorkerProfileDispatcher.BuildDispatchCommandTemplate(
+                profile, providerKind, new Dictionary<string, string?>
+                {
+                    ["subscriptionModelName"] = "worker-model",
+                    ["subscriptionReasoningEffort"] = "high",
+                    ["sandboxMode"] = "workspace-write",
+                    ["workingDirectory"] = root
+                });
+            Assert.Matches(@"(?:^| )-c project_doc_max_bytes=0(?: |$)", command);
+            Assert.DoesNotMatch(@"project_doc_max_bytes=0*[1-9]", command);
+
+            var task = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
+            var goal = new AgentOrchestratorKernel().CreateGoal("Replace repository guidance", [task]);
+            var package = WorkerProfileDispatcher.BuildContextPackage(
+                goal, task, root, contextDirectory, BriefFor(goal, task, "implement"),
+                workerProfile: profile, reducedDeveloperPackage: reducedDeveloperPackage);
+            Assert.DoesNotContain(package.Artifacts, artifact => artifact.Identity.Value == "context/AGENTS.md");
+            var policy = Assert.Single(package.Artifacts, artifact => artifact.Identity.Value == "policy/worker-policy.md");
+            Assert.Equal(ContextDeliveryMode.InlineFull, policy.DeliveryMode);
+            Assert.Equal(workerPolicy, policy.AuthoritativeBytes);
+            var rendered = WorkerContextPackageBuilder.Render(package);
+            Assert.DoesNotContain(rootSentinel, rendered, StringComparison.Ordinal);
+            Assert.Equal(2, rendered.Split(workerSentinel, StringSplitOptions.None).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Xunit.Fact]
+    public void CodexIdeationDispatchIncludesWorkerPolicyInLegacyBrief()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            const string workerSentinel = "WORKER_POLICY_SENTINEL";
+            const string rootSentinel = "ROOT_AGENTS_SENTINEL";
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            File.WriteAllText(Path.Combine(root, "docs", "worker-policy.md"), workerSentinel);
+            File.WriteAllText(Path.Combine(root, "AGENTS.md"), rootSentinel);
+            var kernel = new AgentOrchestratorKernel();
+            var task = new TaskSpec(TaskId.New(), "Propose an improvement", AgentRole.Ideation);
+            var goal = kernel.CreateGoal("Retain guidance for ideation", [task]);
+            kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+
+            var prepared = WorkerProfileDispatcher.PrepareTask(
+                kernel, goal, task, WorkerProfileCatalog.Default().GetRequired("codex-cli"),
+                Path.Combine(root, "prompts"), root, DateTimeOffset.Parse("2026-01-01T00:00:00Z"),
+                variables: new Dictionary<string, string?>
+                {
+                    ["subscriptionModelName"] = AgentCatalog.OpenAiSolSubscriptionModelAlias,
+                    ["subscriptionReasoningEffort"] = "high"
+                },
+                providerName: "OpenAI", modelName: AgentCatalog.OpenAiSolSubscriptionModelAlias,
+                integrationBranch: "main");
+
+            var dispatch = Assert.IsType<TaskDispatchRecord>(prepared.Task.LastDispatch);
+            Assert.Null(dispatch.ContextPackageReceipt);
+            Assert.Contains("-c project_doc_max_bytes=0 ", dispatch.Command, StringComparison.Ordinal);
+            var prompt = File.ReadAllText(prepared.PromptPath);
+            Assert.DoesNotContain(rootSentinel, prompt, StringComparison.Ordinal);
+            Assert.Equal(2, prompt.Split(workerSentinel, StringSplitOptions.None).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void WriteRepositoryPolicyRegistry(string contextDirectory, byte[] policyBytes) =>
+        File.WriteAllText(Path.Combine(contextDirectory, "artifact-registry.json"), JsonSerializer.Serialize(new
+        {
+            artifacts = new[]
+            {
+                new
+                {
+                    path = "AGENTS.md",
+                    exists = true,
+                    sha256 = WorkerContextArtifact.Hash(policyBytes),
+                    roleVisibility = new[] { "Developer" },
+                    hashVerified = true
+                }
+            }
+        }));
 
     [Xunit.Fact(DisplayName = "BuildContextPackage_reviewer_rejects_capped_scope_without_complete_mandatory_bytes")]
     public void BuildContextPackageReviewerRejectsCappedScopeWithoutCompleteMandatoryBytes()
@@ -1647,6 +1741,8 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
             var dispatchRoot = Path.Combine(root, "dispatch-scenario");
             var dispatchContext = Path.Combine(dispatchRoot, ".orchestrator-context", "goal");
             WriteEmptyRegistry(dispatchContext);
+            Directory.CreateDirectory(Path.Combine(dispatchRoot, "docs"));
+            File.WriteAllText(Path.Combine(dispatchRoot, "docs", "worker-policy.md"), "dispatch-worker-policy-source-✓");
             var dispatchKernel = new AgentOrchestratorKernel();
             var dispatchTask = new TaskSpec(TaskId.New(), "Dispatch source", AgentRole.Developer);
             var dispatchGoal = dispatchKernel.CreateGoal("Dispatch semantic source", [dispatchTask]);
@@ -1669,7 +1765,8 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
                 dispatchRoot,
                 dispatchContext,
                 BriefFor(dispatchGoal, dispatchTask, "dispatch-instruction-source"),
-                observedSources: dispatchObservations);
+                observedSources: dispatchObservations,
+                workerProfile: WorkerProfileCatalog.Default().GetRequired("codex-cli"));
             var dispatchArtifact = Assert.Single(dispatchPackage.Artifacts,
                 candidate => candidate.Identity.Value == "task/last-dispatch.json");
             var dispatchJson = Encoding.UTF8.GetString(Recover(dispatchRoot, dispatchArtifact));

@@ -26,18 +26,12 @@ public static class ProviderCommandBuilder
     {
         return providerKind switch
         {
-            ProviderKind.OpenAICodexCli => BuildCodex(
+            ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna => BuildCodex(
                 modelAlias,
                 reasoningEffort,
                 resolvedSandboxMode,
                 workingDirectory,
-                repositoryPolicyMaxBytes),
-            ProviderKind.OpenAICodexLuna => BuildCodex(
-                modelAlias,
-                reasoningEffort,
-                resolvedSandboxMode,
-                workingDirectory,
-                repositoryPolicyMaxBytes),
+                repositoryPolicyMaxBytes > 0 ? repositoryPolicyMaxBytes : null),
             ProviderKind.OpenAICodexOssCli => BuildCodexOss(
                 modelAlias,
                 resolvedSandboxMode,
@@ -64,12 +58,104 @@ public static class ProviderCommandBuilder
             or ProviderKind.AnthropicClaudeCli
             or ProviderKind.OllamaQwenCodeCli;
 
+    internal static string BuildDispatchCommandTemplate(
+        WorkerProfile profile,
+        ProviderKind providerKind,
+        IReadOnlyDictionary<string, string?> dispatchVariables,
+        Action<string>? diagnosticSink,
+        bool allowClaudePlannerWorkerTools)
+    {
+        // Superseded built-in claude-cli commands are repaired at invocation time and in memory only: the
+        // resolved profile drives this one command construction and is never handed to the profile store.
+        // A custom template comes back unchanged and keeps taking the legacy path below.
+        var resolved = ClaudeCliEffortPolicy.ResolveInvocationProfile(profile, providerKind, diagnosticSink);
+
+        if (!ShouldUseTypedBuiltInCommand(resolved, providerKind) ||
+            !HasRequiredBuiltInVariables(providerKind, dispatchVariables))
+        {
+            // Missing variables must remain as placeholders so the legacy preparation path
+            // reports them before it writes the prompt or mutates dispatch state.
+            return resolved.CommandTemplate;
+        }
+
+        var modelName = GetDispatchVariable(dispatchVariables, "subscriptionModelName");
+        var reasoningEffort = GetDispatchVariable(dispatchVariables, "subscriptionReasoningEffort");
+        var sandboxMode = GetDispatchVariable(dispatchVariables, "sandboxMode");
+        var workingDirectory = GetDispatchVariable(dispatchVariables, "workingDirectory");
+        if (providerKind is ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna &&
+            resolved.HasCompleteRepositoryPolicySuppressionContract)
+        {
+            return string.Join(' ', BuildCodex(
+                modelName, reasoningEffort, sandboxMode, workingDirectory, repositoryPolicyMaxBytes: 0));
+        }
+
+        return string.Join(
+            ' ',
+            Build(
+                providerKind,
+                modelName,
+                reasoningEffort,
+                GetDispatchVariable(dispatchVariables, "permissionMode"),
+                sandboxMode,
+                workingDirectory,
+                openaiBaseUrl: GetDispatchVariable(dispatchVariables, "openaiBaseUrl"),
+                openaiApiKey: GetDispatchVariable(dispatchVariables, "openaiApiKey"),
+                approvalMode: GetDispatchVariable(dispatchVariables, "approvalMode"),
+                repositoryPolicyMaxBytes: resolved.RepositoryPolicyMaxBytes,
+                allowClaudePlannerWorkerTools: allowClaudePlannerWorkerTools));
+    }
+
+    private static bool HasRequiredBuiltInVariables(
+        ProviderKind providerKind,
+        IReadOnlyDictionary<string, string?> variables)
+    {
+        return providerKind switch
+        {
+            ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna =>
+                HasKeys(
+                    variables,
+                    "subscriptionModelName",
+                    "subscriptionReasoningEffort",
+                    "sandboxMode",
+                    "workingDirectory"),
+            ProviderKind.OpenAICodexOssCli =>
+                HasKeys(variables, "subscriptionModelName", "sandboxMode", "workingDirectory"),
+            ProviderKind.AnthropicClaudeCli =>
+                HasKeys(variables, "subscriptionModelName", "permissionMode"),
+            ProviderKind.OllamaQwenCodeCli =>
+                HasKeys(variables, "subscriptionModelName", "workingDirectory", "openaiBaseUrl", "openaiApiKey", "approvalMode"),
+            _ => false
+        };
+    }
+
+    private static bool HasKeys(
+        IReadOnlyDictionary<string, string?> variables,
+        params string[] names) =>
+        names.All(variables.ContainsKey);
+
+    private static bool ShouldUseTypedBuiltInCommand(
+        WorkerProfile profile,
+        ProviderKind providerKind)
+    {
+        // The legacy shim remains authoritative for user-persisted and test-local command overrides
+        // until Slice 3 rejects custom templates that reuse a built-in profile name.
+        return IsBuiltIn(providerKind) &&
+            profile.CommandTemplate.Equals(
+                WorkerProfileCatalog.Default().GetRequired(profile.Name).CommandTemplate,
+                StringComparison.Ordinal);
+    }
+
+    private static string GetDispatchVariable(
+        IReadOnlyDictionary<string, string?> variables,
+        string name) =>
+        variables.TryGetValue(name, out var value) ? value ?? string.Empty : string.Empty;
+
     private static IReadOnlyList<string> BuildCodex(
         string modelAlias,
         string? reasoningEffort,
         string resolvedSandboxMode,
         string? workingDirectory,
-        int repositoryPolicyMaxBytes)
+        int? repositoryPolicyMaxBytes)
     {
         var command = new List<string>
         {
@@ -82,10 +168,10 @@ public static class ProviderCommandBuilder
         };
         command.Add("-c");
         command.Add($"model_reasoning_effort={Expand(reasoningEffort)}");
-        if (repositoryPolicyMaxBytes > 0)
+        if (repositoryPolicyMaxBytes is int policyBudget)
         {
             command.Add("-c");
-            command.Add($"project_doc_max_bytes={repositoryPolicyMaxBytes}");
+            command.Add($"project_doc_max_bytes={policyBudget}");
         }
         command.Add("--sandbox");
         command.Add(Expand(resolvedSandboxMode));

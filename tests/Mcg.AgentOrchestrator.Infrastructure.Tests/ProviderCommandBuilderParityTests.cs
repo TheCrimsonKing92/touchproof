@@ -224,7 +224,7 @@ public sealed class ProviderCommandBuilderParityTests
             });
 
         Assert.Equal(
-            $"codex exec --json --skip-git-repo-check --model '{AgentCatalog.OpenAiSolSubscriptionModelAlias}' -c model_reasoning_effort='high' -c project_doc_max_bytes=65536 --sandbox 'read-only' --cd 'C:\\worker repo'",
+            $"codex exec --json --skip-git-repo-check --model '{AgentCatalog.OpenAiSolSubscriptionModelAlias}' -c model_reasoning_effort='high' -c project_doc_max_bytes=0 --sandbox 'read-only' --cd 'C:\\worker repo'",
             command);
     }
 
@@ -244,6 +244,18 @@ public sealed class ProviderCommandBuilderParityTests
         Assert.Equal(
             $"codex exec --json --skip-git-repo-check --model '{AgentCatalog.OpenAiSubscriptionModelAlias}' -c model_reasoning_effort= --sandbox 'read-only' --cd ",
             command);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(ProviderKind.OpenAICodexCli, true)]
+    [Xunit.InlineData(ProviderKind.OpenAICodexLuna, true)]
+    [Xunit.InlineData(ProviderKind.OpenAICodexOssCli, false)]
+    public void PositiveRepositoryPolicyBudgetAppliesOnlyToSubscriptionCodex(ProviderKind kind, bool expected)
+    {
+        var command = ProviderCommandBuilder.Build(kind, "model", "high", "plan", "read-only", null,
+            repositoryPolicyMaxBytes: 65_536);
+
+        Assert.Equal(expected, command.Contains("project_doc_max_bytes=65536", StringComparer.Ordinal));
     }
 
     // These cases only construct arguments and transform strings; they are parallel-safe.
