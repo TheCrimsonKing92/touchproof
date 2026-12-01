@@ -74,10 +74,15 @@ public sealed class CliCommandTestsEpicAtCreationArguments : CliCommandTestBase
                 : [command, "New member", "--epic=missing-board", "--no-similar"];
         var parts = NormalizeAndValidate(args);
 
-        var error = Assert.Throws<InvalidOperationException>(() => ExecuteCliAndCapture(parts, kernel, workspace));
+        var error = Assert.ThrowsAny<InvalidOperationException>(() => ExecuteCliAndCapture(parts, kernel, workspace));
 
-        Assert.Contains("--epic 'missing-board'", error.Message);
-        Assert.Contains("No epic matched", error.Message);
+        if (command == "goal")
+            Assert.StartsWith("GOAL_EPIC_REQUIRED The epic 'missing-board' was not found.", error.Message);
+        else
+        {
+            Assert.Contains("--epic 'missing-board'", error.Message);
+            Assert.Contains("No epic matched", error.Message);
+        }
         Assert.Empty(kernel.Goals);
         Assert.Empty(new BacklogStore(workspace.BacklogStorePath).ListAsync().GetAwaiter().GetResult());
     }
@@ -91,31 +96,35 @@ public sealed class CliCommandTestsEpicAtCreationArguments : CliCommandTestBase
         var kernel = new AgentOrchestratorKernel();
         var parts = NormalizeAndValidate([command, "New member", "--epic="]);
 
-        var error = Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(parts, kernel, workspace));
+        var error = Record.Exception(() => ExecuteCliAndCapture(parts, kernel, workspace));
 
-        Assert.Equal("--epic requires an epic id or title.", error.Message);
+        if (command == "goal")
+            Assert.StartsWith("GOAL_EPIC_REQUIRED --epic requires an epic id or title.", Assert.IsType<GoalEpicRequiredException>(error).Message);
+        else
+            Assert.Equal("--epic requires an epic id or title.", Assert.IsType<ArgumentException>(error).Message);
         Assert.Empty(kernel.Goals);
         Assert.Empty(new BacklogStore(workspace.BacklogStorePath).ListAsync().GetAwaiter().GetResult());
     }
 
     [Theory]
     [InlineData("--simple")]
-    [InlineData("--run")]
     [InlineData("--from-backlog")]
-    public void Goal_AliasWithInlineEpic_RejectsBeforeCreating(string alias)
+    public void Goal_AliasWithEpic_RecordsMembership(string alias)
     {
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         var kernel = new AgentOrchestratorKernel();
-        var parts = NormalizeAndValidate(["goal", "New member", alias, "--epic=Board"]);
+        var epicId = SeedCreationEpic(workspace);
+        var item = new BacklogStore(workspace.BacklogStorePath).AddAsync("Help documentation").GetAwaiter().GetResult();
+        string[] args = alias == "--from-backlog"
+            ? ["goal", item.Id, alias, "--create-goal", "--backlog-coverage", "full", $"--epic={epicId}"]
+            : ["goal", "Update the settings documentation", "--simple", $"--epic={epicId}"];
 
-        var error = Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(parts, kernel, workspace));
+        ExecuteCliAndCapture(NormalizeAndValidate(args), kernel, workspace);
 
-        Assert.Contains("goal <objective>", error.Message);
-        Assert.Contains("goal --text-file <path>", error.Message);
-        Assert.Contains("goal --brief-file <path>", error.Message);
-        Assert.Empty(kernel.Goals);
-        Assert.Empty(new BacklogStore(workspace.BacklogStorePath).ListAsync().GetAwaiter().GetResult());
-        Assert.False(File.Exists(workspace.PortfolioStorePath));
+        var goal = Assert.Single(kernel.Goals);
+        var membership = PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath)
+            .GetGoalMembershipAsync(goal.Id.Value).GetAwaiter().GetResult();
+        Assert.Equal(epicId, membership?.EpicId);
     }
 
     private static IReadOnlyList<string> NormalizeAndValidate(string[] args)

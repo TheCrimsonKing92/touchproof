@@ -25,13 +25,7 @@ internal static class GoalIntakeReplayReceipt
                 throw new InvalidOperationException(
                     $"GOAL_INTAKE_RECEIPT_INVALID requestKey={request.RequestKey} reason=created-goal-missing");
             }
-            if (request.RequestedEpicId is { } epicId)
-            {
-                var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
-                var goalId = currentGoal.Id.Value;
-                if (portfolio.GetGoalMembershipAsync(goalId).GetAwaiter().GetResult() is null)
-                    EpicAtCreation.AssignAfterCommit(workspace, PortfolioMemberKind.Goal, goalId, epicId);
-            }
+            GoalCreationSideEffectDelivery.ReplayPendingEpic(stateRepository, workspace, goalId: currentGoal.Id.Value);
             if (summary)
                 GoalCreationSummaryView.Print(currentGoal, "replayed", workspace.PortfolioStorePath);
             else
@@ -58,7 +52,7 @@ internal sealed class GoalIntakeCommandReceipt
     private readonly bool _resumeContinuation;
 
     internal GoalIntakeCommandReceipt(IReadOnlyList<string> args, OrchestratorWorkspace workspace,
-        IReadOnlyList<AgentDefinition> agents)
+        IReadOnlyList<AgentDefinition> agents, AgentOrchestratorKernel kernel)
     {
         _workspace = workspace;
         _showSummary = GoalCreationSummaryView.IsRequested(args);
@@ -72,6 +66,7 @@ internal sealed class GoalIntakeCommandReceipt
         Request = request;
         IsBacklogRequest = request.Mode.StartsWith("backlog-", StringComparison.Ordinal);
         _store = new GoalIntakeRequestStore(workspace.SqliteStatePath);
+        SelectedEpicId = request.SelectEpicBeforeReserve(_store, args, workspace, kernel);
         var reservation = request.Reserve(_store);
         Record = reservation.Record;
         _isReplay = reservation.Kind == GoalIntakeReservationKind.Replay;
@@ -83,6 +78,7 @@ internal sealed class GoalIntakeCommandReceipt
     internal GoalIntakeRequestRecord? Record { get; private set; }
     internal GoalIntakeRequestDescriptor? Request { get; }
     internal bool IsBacklogRequest { get; }
+    internal string? SelectedEpicId { get; }
 
     internal BacklogIntakeContinuationHost? ContinuationHost(IOrchestratorStateOutboxRepository repository) =>
         _useContinuation ? new(repository, Record, RequestReplay: _resumeContinuation) : null;
@@ -133,7 +129,7 @@ internal sealed class GoalIntakeCommandReceipt
 
     internal void MarkFailed(Exception exception)
     {
-        if (Record is not { } record)
+        if (Record is not { } record || exception is GoalEpicRequiredException)
             return;
         if (_useContinuation && (_store!.Get(record.RequestKey)?.State == GoalIntakeRequestStates.Created ||
             new BacklogIntakeRecordStore(_workspace.SqliteStatePath).HasPendingContinuation(record.RequestKey)))

@@ -277,6 +277,7 @@ private static bool IsCliValueFlag(string part)
         part.Equals("--autonomy-policy", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--backlog-coverage", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--backlog-item", StringComparison.OrdinalIgnoreCase) ||
+        part.Equals("--epic", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--brief-file", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--request-key", StringComparison.OrdinalIgnoreCase) ||
         part.Equals("--repositories", StringComparison.OrdinalIgnoreCase) ||
@@ -288,7 +289,7 @@ private static bool IsCliValueFlag(string part)
         part.Equals("--subscription-reasoning", StringComparison.OrdinalIgnoreCase);
 }
 
-private static string ResolveBriefObjective(IReadOnlyList<string> parts, string usage)
+internal static string ResolveBriefObjective(IReadOnlyList<string> parts, string usage)
 {
     return ResolveTextArgument(parts, inlineIndex: 1, usage, "--brief-file", "--text-file");
 }
@@ -322,7 +323,7 @@ private static string? ResolveTextArgumentOrDefault(IReadOnlyList<string> parts,
 }
 
 private static string ResolveTextArgumentAllowStandardInput(
-    CliExecutionContext context,
+    CliExecutionContext? context,
     IReadOnlyList<string> parts,
     int inlineIndex,
     string usage,
@@ -394,12 +395,12 @@ private static string? ResolveTextArgumentOrDefaultCore(
         ?? throw new ArgumentException($"{flag} requires <path>.");
     if (allowStandardInput && path.Equals("-", StringComparison.Ordinal))
     {
-        if (context is null || !context.IsStandardInputRedirected)
+        if (!(context?.IsStandardInputRedirected ?? Console.IsInputRedirected))
         {
             throw new InvalidOperationException("Standard input is not redirected; pipe content or provide a file.");
         }
 
-        return context.StandardInput.ReadToEnd();
+        return (context?.StandardInput ?? Console.In).ReadToEnd();
     }
 
     return CliTextArgumentFile.Read(flag, path);

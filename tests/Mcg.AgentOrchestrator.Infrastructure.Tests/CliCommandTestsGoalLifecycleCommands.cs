@@ -41,7 +41,7 @@ public sealed class CliCommandTestsGoalLifecycleCommands : CliCommandTestBase
 
         var output = CaptureConsole(() =>
             CliCommandDispatcher.ExecuteCommand(
-                ["goal", "--brief-file", briefPath, "--pipeline", "scout"],
+                ["goal", "--brief-file", briefPath, "--pipeline", "scout", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -721,7 +721,7 @@ public sealed class CliCommandTestsGoalLifecycleCommands : CliCommandTestBase
         var profiles = WorkerProfileStore.Load(workspaceA.WorkerProfilePath);
         Goal? currentGoal = null;
         _ = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Inspect docs/project.md and summarize"],
+            ["simple-goal", "Inspect docs/project.md and summarize", "--epic", SeedCreationEpic(workspaceA)],
             kernel,
             workspaceA,
             ref agents,
@@ -1161,7 +1161,7 @@ public sealed class CliCommandTestsGoalLifecycleCommands : CliCommandTestBase
         var output = CaptureConsole(() =>
         {
             changed = CliCommandDispatcher.ExecuteCommand(
-                ["goal", "Update docs/usage.md to explain goal objective planning"],
+                ["goal", "Update docs/usage.md to explain goal objective planning", "--epic", SeedCreationEpic(workspace)],
                 kernel,
                 workspace,
                 ref agents,
@@ -2070,7 +2070,7 @@ public sealed class CliCommandTestsGoalLifecycleCommands : CliCommandTestBase
                     "lifecycle-simple-goal",
                     "Ship another src/Conflict.cs change",
                     "--confirm-batch-start",
-                    "--confirm-large-paid-subscription-start"
+                    "--confirm-large-paid-subscription-start", "--epic", SeedCreationEpic(workspace)
                 ],
                 kernel,
                 workspace,
@@ -2266,7 +2266,7 @@ public sealed class CliCommandTestsGoalLifecycleCommands : CliCommandTestBase
                 "lifecycle-simple-goal",
                 "Update auth token rollback policy in src/Mcg.AgentOrchestrator.App/AuthPolicy.cs",
                 "--confirm-batch-start",
-                "--confirm-large-paid-subscription-start"
+                "--confirm-large-paid-subscription-start", "--epic", SeedCreationEpic(workspace)
             ],
             kernel,
             workspace,
@@ -2285,7 +2285,7 @@ public sealed class CliCommandTestsGoalLifecycleCommands : CliCommandTestBase
                 "lifecycle-simple-goal",
                 "Update auth token rollback policy in src/Mcg.AgentOrchestrator.App/AuthPolicy.cs",
                 "--confirm-batch-start",
-                "--confirm-large-paid-subscription-start"
+                "--confirm-large-paid-subscription-start", "--epic", SeedCreationEpic(workspace)
             ],
             kernel,
             workspace,
@@ -2343,7 +2343,7 @@ public sealed class CliCommandTestsGoalLifecycleCommands : CliCommandTestBase
             ref profiles,
             ref currentGoal);
         CliCommandDispatcher.ExecuteCommand(
-            ["simple-goal", "Do one focused implementation task"],
+            ["simple-goal", "Do one focused implementation task", "--epic", SeedCreationEpic(workspace)],
             kernel,
             workspace,
             ref agents,

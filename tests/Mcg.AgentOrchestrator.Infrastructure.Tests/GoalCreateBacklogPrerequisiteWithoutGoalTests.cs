@@ -185,7 +185,7 @@ public sealed class GoalCreateBacklogPrerequisiteWithoutGoalTests : CliCommandTe
         Goal? currentGoal = null;
         var providers = new InMemoryModelProviderRegistry([new ClarifyingGoalRefinerProvider()]);
         _ = CliPersistentStateRunner.ExecuteCommand(
-            ["goal", "Implement dependent", "--backlog-item", backlogItemId, "--backlog-coverage", "slice"],
+            ["goal", "Implement dependent", "--backlog-item", backlogItemId, "--backlog-coverage", "slice", "--epic", SeedCreationEpic(workspace)],
             repository, workspace, ref agents, providers, ref profiles, ref currentGoal);
         Assert.NotNull(currentGoal);
         return currentGoal.Id;

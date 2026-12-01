@@ -133,8 +133,10 @@ public sealed class CliConductWatchBuildEvidenceTests : CliCommandTestBase
             if (stopFromCheckpoint)
                 File.WriteAllText(workspace.ConductorStopFilePath, "checkpoint stop protocol");
         }
+        // A pending build keeps the Developer task Running, so the watch loop can try
+        // to start a review glance. Leave subscription profiles out of this fixture.
         var context = new CliExecutionContext(fixture.Kernel, workspace, new InMemoryModelProviderRegistry([]),
-            [], WorkerProfileCatalog.Default(), fixture.Goal,
+            [], new WorkerProfileCatalog([]), fixture.Goal,
             persistKernel: Checkpoint, persistGoalKernel: (kernel, _) => Checkpoint(kernel))
         {
             CompletionBuildEvidence = fixture.Coordinator(),

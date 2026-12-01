@@ -74,9 +74,10 @@ internal static class CliKeyedGoalCreationSubmission
     {
         ValidateCreationOnly(args);
         var request = GoalIntakeRequestMapper.Map(args, workspace, agents)!;
-        var arguments = PrepareGoalCreationArguments(args, request, out var briefFileValueIndex);
         var summary = GoalCreationSummaryView.IsRequested(args);
         var requests = new GoalIntakeRequestStore(workspace.SqliteStatePath);
+        var selectedEpicId = request.SelectEpicBeforeReserve(requests, args, workspace);
+        var arguments = PrepareGoalCreationArguments(args, selectedEpicId, out var briefFileValueIndex);
         var reservation = request.Reserve(requests);
         if (reservation.Kind == GoalIntakeReservationKind.Replay)
         {
@@ -102,14 +103,14 @@ internal static class CliKeyedGoalCreationSubmission
     }
 
     private static IReadOnlyList<string> PrepareGoalCreationArguments(
-        IReadOnlyList<string> args, GoalIntakeRequestDescriptor request, out int? briefFileValueIndex)
+        IReadOnlyList<string> args, string? selectedEpicId, out int? briefFileValueIndex)
     {
         static bool IsBriefFileOption(string value) =>
             value.Split('=', 2)[0].Equals("--brief-file", StringComparison.OrdinalIgnoreCase) ||
             value.Split('=', 2)[0].Equals("--text-file", StringComparison.OrdinalIgnoreCase);
 
         briefFileValueIndex = null;
-        var arguments = (request.RequestedEpicId is { } epicId
+        var arguments = (selectedEpicId is { } epicId
             ? EpicAtCreation.UseResolvedArgument(args, epicId) : args).ToList();
         var index = arguments.FindIndex(1, IsBriefFileOption);
         if (index < 0) return arguments;
@@ -157,12 +158,7 @@ internal static class CliKeyedGoalCreationSubmission
             throw new InvalidOperationException(
                 $"GOAL_INTAKE_RECEIPT_INVALID requestKey={request.RequestKey} reason=created-goal-missing");
         currentGoal = Goal.FromSnapshot(snapshot);
-        if (request.RequestedEpicId is { } epicId)
-        {
-            var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
-            if (portfolio.GetGoalMembershipAsync(snapshot.Id).GetAwaiter().GetResult() is null)
-                EpicAtCreation.AssignAfterCommit(workspace, PortfolioMemberKind.Goal, snapshot.Id, epicId);
-        }
+        GoalCreationSideEffectDelivery.ReplayPendingEpic(repository, workspace, snapshot.Id);
         if (summary)
             GoalCreationSummaryView.Print(currentGoal, "replayed", workspace.PortfolioStorePath);
         else
