@@ -37,11 +37,11 @@ internal sealed class PassedMergeTrainReceiptHolds
 
     internal IReadOnlySet<GoalId> HeldGoalIds => _ledger.HeldGoalIds.Concat(PendingLandings.HeldGoalIds).ToHashSet();
 
-    internal void BeginPass()
+    internal IReadOnlyList<MergeTrainReceipt> BeginPass()
     {
         _pass = Guid.NewGuid();
         _ledger.ApplyToAll(new MergeTrainReceiptTransitions.BeginPass(), _utcNow());
-        PendingLandings.BeginPass();
+        return PendingLandings.BeginPass();
     }
 
     internal Decision Observe(MergeTrainReceipt receipt, Observation observation, MergeTrainAcceptanceStore? store = null)
@@ -111,7 +111,7 @@ internal sealed class PassedMergeTrainReceiptHolds
 
     internal void EndPass()
     {
-        PendingLandings.EndPass();
+        PendingLandings.ReleaseUnobserved();
         _ledger.ApplyToAll(new MergeTrainReceiptTransitions.EndPass(), _utcNow());
     }
 

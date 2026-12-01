@@ -35,12 +35,12 @@ public sealed class WorktreeDirtyTreeFallbackTests
         using var fixture = new WorktreeTreeDigestFixture(config is null ? null : "");
         var tracked = Path.Combine(fixture.Repo, "tracked.txt");
         // Establish that this repository takes the new path before introducing the trigger.
-        // This control fails on the original implementation (four launches for the same delta).
+        // A status launch would show that the baseline already took the scanner fallback.
         File.WriteAllText(tracked, "baseline dirty\n");
         var baseline = fixture.OriginalDigest();
         Assert.Equal(baseline, fixture.Compute());
-        Assert.InRange(fixture.Launches.Count, 1, 2);
-        Assert.All(fixture.Launches.Skip(1), launch => Assert.Equal("ls-tree", launch.Arguments[0]));
+        Assert.InRange(fixture.Launches.Count, 0, 1);
+        Assert.All(fixture.Launches, launch => Assert.Equal("ls-tree", launch.Arguments[0]));
         fixture.Git("checkout", "--", "tracked.txt");
         if (config is not null) File.WriteAllText(fixture.ReadEnvironment("GIT_CONFIG_GLOBAL")!, config);
         switch (trigger)
@@ -139,9 +139,16 @@ public sealed class WorktreeDirtyTreeFallbackTests
         Assert.Equal(expected, fixture.Compute());
         var launches = fixture.Launches.Select(launch => launch.Arguments[0]).ToArray();
         Assert.Equal(["read-tree", "add", "write-tree"], launches[^3..]);
-        Assert.Equal(trigger == "sparse-checkout" ? "rev-parse" : "status", launches[0]);
-        Assert.Equal(trigger == "sparse-checkout" ? 0 : 1, launches.Count(launch => launch == "status"));
-        Assert.InRange(launches.Length, 4, 5); // A HEAD-only trigger may be discovered by ls-tree.
+        var setup = launches[..^3];
+        var expectedSetup = trigger switch
+        {
+            "sparse-checkout" => new[] { "rev-parse" },
+            "ignored-force-added" or "ignored-rename-staged" => Array.Empty<string>(),
+            _ => new[] { "status" },
+        };
+        Assert.Equal(expectedSetup, setup.Where(launch => launch != "ls-tree"));
+        Assert.InRange(setup.Length, expectedSetup.Length, expectedSetup.Length + 1);
+        if (trigger == "sparse-checkout") Assert.Equal(expectedSetup, setup);
     }
 
     [Theory]

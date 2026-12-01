@@ -82,11 +82,14 @@ public sealed class GitMetadataLookupCallSiteTests
         var expected = fixture.Compute();
         fixture.Repo = checkout;
 
+        var fallbackCount = WorktreeChangeSetScanner.ThreadFallbackCount;
         Assert.Equal(expected, fixture.Compute());
+        Assert.Equal(fallbackCount, WorktreeChangeSetScanner.ThreadFallbackCount);
 
         // Digest launches bypass the wrapper census; this fixture observes the actual start seam.
         Assert.DoesNotContain(fixture.Launches, launch => IsPathLookup(launch.Arguments));
-        Assert.Equal(new[] { "status" }, fixture.Launches.Select(launch => launch.Arguments[0]));
+        Assert.InRange(fixture.Launches.Count, 0, 1);
+        Assert.All(fixture.Launches, launch => Assert.Equal("ls-tree", launch.Arguments[0]));
     }
 
     private static bool IsPathLookup(string[] arguments) => arguments[0] == "rev-parse" &&
