@@ -56,6 +56,34 @@ public sealed class InProcessGitFunnelGeneralFormsParityTests
         finally { SharedTestSupport.RemoveTempDirectory(root); }
     }
 
+    [Fact]
+    public void AddExplicitPath_LeavesOtherCleanEntriesReadyForReadTree()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            Seed(root);
+            RunReal(root, "switch", "-c", "candidate");
+            File.WriteAllText(Path.Combine(root, "seed.txt"), "candidate content\n");
+            RunReal(root, "commit", "-am", "Change seed");
+            RunReal(root, "switch", "main");
+            File.WriteAllText(Path.Combine(root, ".gitignore"), ".orchestrator/\n");
+            File.WriteAllText(Path.Combine(root, "unrelated.txt"), "other goal\n");
+
+            using var observation = InProcessGitFunnel.Observe();
+            var result = InfrastructureTestSupport.RunGitProbe(root, ["add", "unrelated.txt"], IdentityDates);
+            Assert.True(result.Succeeded, result.ToString());
+            Assert.Equal(new[] { "add-ignore-aware" }, observation.Served);
+            Assert.Empty(observation.Launched);
+
+            RunReal(root, "read-tree", "-m", "-u", "HEAD", "candidate");
+            Assert.Equal("candidate content\n", File.ReadAllText(Path.Combine(root, "seed.txt")));
+            Assert.Equal("unrelated.txt", RunReal(root, "diff", "--cached", "--name-only", "candidate").TrimEnd('\r', '\n'));
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
     private static (GitProbeResult Result, string Command, string[] Served, string[] Launched, string[] State)
         Run(string root, string variant, bool realOnly)
     {

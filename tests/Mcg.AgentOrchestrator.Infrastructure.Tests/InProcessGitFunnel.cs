@@ -779,13 +779,15 @@ internal static class InProcessGitFunnel
         if (scan.NestedWorktrees.Any(nested => Selected(nested) ||
             operands.Any(operand => Contains(nested, operand.Path)))) return false;
         var tracked = staged.Keys.Where(Selected).ToArray();
-        if (!writer.TryReadTracked(tracked, out var content)) return false;
+        if (!writer.TryReadTracked(staged.Keys, out var content)) return false;
         foreach (var path in scan.Files.Where(path => Selected(path) && !staged.ContainsKey(path)))
             content.Add(path, File.ReadAllBytes(Path.Combine(writer.Root, path)));
         action = () =>
         {
             foreach (var path in tracked) staged.Remove(path);
-            foreach (var (path, bytes) in content) staged[path] = writer.WriteBlob(bytes);
+            foreach (var (path, bytes) in content.Where(entry => Selected(entry.Key)))
+                staged[path] = writer.WriteBlob(bytes);
+            // Refresh clean entries outside the pathspec so Git's read-tree can update them later.
             writer.WriteIndex(staged, content);
         };
         shape = "add-ignore-aware";
