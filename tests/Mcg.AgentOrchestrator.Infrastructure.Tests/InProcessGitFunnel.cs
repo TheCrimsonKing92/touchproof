@@ -2,8 +2,13 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static FixtureRepositoryWriter;
 using static WorkerDispatchTestsSeededRepositoryFactory;
 
+// Extend the hand-written fixture funnel to reuse its validated repository and index writer
+// without a new native dependency. A library would still need Git CLI porcelain and patch
+// formatting. We maintain those bounded formats here and use real-Git parity tests to catch
+// drift. Unproven forms fall through, and ServedShapes describes the original equivalence script.
 // Test-host-only controls. No product component reads these variables or this mutable scope.
 internal static class InProcessGitFunnel
 {
@@ -61,8 +66,10 @@ internal static class InProcessGitFunnel
         }
     }
 
-    internal static void RecordLaunch(IReadOnlyList<string> arguments) => Record("launched", arguments);
-    private static void Record(string disposition, IReadOnlyList<string> arguments)
+    internal static void RecordLaunch(IReadOnlyList<string> arguments, bool hasLaunchCounter) =>
+        Record("launched", arguments, hasLaunchCounter);
+
+    private static void Record(string disposition, IReadOnlyList<string> arguments, bool hasLaunchCounter = false)
     {
         var launchScope = disposition == "launched" ? CurrentScope.Value : null;
         if (RecordingPath is null && launchScope is null) return;
@@ -88,7 +95,10 @@ internal static class InProcessGitFunnel
             }
             else tokens.Add("<value>");
         }
-        lock (RecordingLock) File.AppendAllText(RecordingPath, $"{disposition}\t{command}\t{string.Join(' ', tokens)}\n");
+        // Preserve the original columns and append the scope for the operator's census split.
+        var measured = hasLaunchCounter || CurrentScope.Value?.PreservesCensusLaunches == true;
+        var scope = measured ? "in-scope" : "outside-scope";
+        lock (RecordingLock) File.AppendAllText(RecordingPath, $"{disposition}\t{command}\t{string.Join(' ', tokens)}\t{scope}\n");
     }
 
     internal static bool TryServe(string root, IReadOnlyList<string> args,
@@ -164,7 +174,9 @@ internal static class InProcessGitFunnel
         var censusCommand = args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
         if (censusCommand && !censusShapeEligible) return false;
         if (writer.IsLinkedWorktree && args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
-        if (!SafeRepository(writer, out var config, allowDetached: censusCommand)) return false;
+        var allowAutoMergeTree = args[0] is "add" or "status" or "diff";
+        if (!SafeRepository(writer, out var config, allowDetached: censusCommand, allowAutoMergeTree: allowAutoMergeTree))
+            return false;
         if (args[0] == "worktree")
             return PlanWorktree(writer, args, environment, config, out action, out output, out error, out shape);
         if (args[0] == "config")
@@ -204,18 +216,22 @@ internal static class InProcessGitFunnel
         {
             if (detached)
             {
-                if (args.Count != 2 || args[1] is "." or "-A" or "--all" ||
-                    HasCommitInProgress(writer.GitDirectory) || writer.ReadHeadId() is not { } detachedId ||
-                    !SafeFixturePath(args[1]) || !SafeFileLocation(writer.Root, args[1]) ||
-                    !PlanAdd(writer, args, staged, out action, out _)) return false;
+                if (HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+                    writer.ReadHeadId() is not { } detachedId) return false;
                 writer.ReadObject(detachedId, "commit");
-                shape = "add-detached-path";
-                return true;
+                if (args.Count == 2 && !args[1].StartsWith('-') && SafeFixturePath(args[1]) &&
+                    SafeFileLocation(writer.Root, args[1]) &&
+                    PlanAdd(writer, args, staged, out action, out _))
+                {
+                    shape = "add-detached-path";
+                    return true;
+                }
             }
-            return PlanAdd(writer, args, staged, out action, out shape);
+            else if (PlanAdd(writer, args, staged, out action, out shape)) return true;
+            return censusShapeEligible && PlanGeneralAdd(writer, args, staged, config, out action, out shape);
         }
         if (args[0] is "status" or "diff")
-            return PlanWorktreeRead(writer, args, staged, out action, out output, out shape);
+            return PlanWorktreeRead(writer, args, staged, config, out action, out output, out shape);
         var reference = writer.HeadReference();
         if (reference is null) return false;
         var head = writer.ReadRef(reference);
@@ -404,7 +420,8 @@ internal static class InProcessGitFunnel
     }
 
     private static bool PlanWorktreeRead(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
-        Dictionary<string, string> staged, out Action? action, out string output, out string shape)
+        Dictionary<string, string> staged, Dictionary<string, string> config,
+        out Action? action, out string output, out string shape)
     {
         action = null; output = shape = "";
         var branchHeader = args is ["status", "--porcelain=v2", "--branch"];
@@ -413,77 +430,203 @@ internal static class InProcessGitFunnel
         if (!status && (Path.Exists(Path.Combine(writer.Root, "HEAD")) ||
             new[] { "refs/HEAD", "refs/heads/HEAD", "refs/tags/HEAD", "refs/remotes/HEAD" }
                 .Any(path => Path.Exists(Path.Combine(writer.CommonDirectory, path))))) return false;
-        if (HasCommitInProgress(writer.GitDirectory) || HasCommitInProgress(writer.CommonDirectory) ||
+        if (HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+            HasCommitInProgress(writer.CommonDirectory, allowAutoMergeTree: true) ||
             Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs"))) return false;
         var head = writer.ReadHeadId();
         if (head is null) return false;
         var committed = writer.ReadCommitFiles(head);
-        if (!EqualFiles(staged, committed) || staged.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != staged.Count ||
-            !TryReadTrackedPaths(writer, staged.Keys, out var content)) return false;
-        var modified = content.Where(pair => FixtureRepositoryWriter.HashBlob(pair.Value) != staged[pair.Key])
-            .Select(pair => pair.Key).Order(StringComparer.Ordinal).ToArray();
-        if (!status && modified.Length != 0 || modified.Any(path => !SafeFixturePath(path))) return false;
+        if (staged.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != staged.Count ||
+            !writer.TryReadTracked(staged.Keys, out var content)) return false;
+        var indexMatchesHead = EqualFiles(staged, committed);
         if (status)
         {
-            if (!TryReadUntracked(writer, staged, out var untracked)) return false;
-            if (branchHeader)
-                output = $"# branch.oid {head}\n# branch.head {writer.HeadReference()?[11..] ?? "(detached)"}\n";
-            foreach (var path in modified)
-                output += branchHeader ? $"1 .M N... 100644 100644 100644 {staged[path]} {staged[path]} {path}\n" : $" M {path}\n";
-            foreach (var path in untracked) output += (branchHeader ? "? " : "?? ") + path + "\n";
+            if (!writer.TryScanWorktree(staged, config.GetValueOrDefault("core.ignorecase") == "true", out var scan) ||
+                !TryFormatStatus(writer, head, writer.HeadReference()?[11..], branchHeader, committed, staged,
+                    content, UntrackedPaths(scan.Files, scan.NestedWorktrees, scan.TrackedDirectories, staged), out output)) return false;
+            shape = indexMatchesHead && content.Count == staged.Count && !scan.HasIgnoreFiles
+                ? "status-porcelain" : "status-porcelain-general";
         }
-        action = () => { }; shape = status ? "status-porcelain" : "diff-head-clean";
+        else
+        {
+            if (!TryFormatDiff(writer, committed, content, out output)) return false;
+            shape = output.Length == 0 ? "diff-head-clean" : "diff-head-patch";
+        }
+        action = () => { };
         return true;
     }
 
-    private static bool TryReadUntracked(FixtureRepositoryWriter writer, Dictionary<string, string> staged,
-        out string[] untracked)
-    {
-        untracked = [];
-        var exclude = Path.Combine(writer.CommonDirectory, "info", "exclude");
-        if (File.Exists(exclude) && File.ReadAllLines(exclude).Any(line => line.Trim().Length != 0 && !line.TrimStart().StartsWith('#'))) return false;
-        var trackedDirectories = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var path in staged.Keys)
-            for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1))
-                trackedDirectories.Add(path[..slash]);
-        var directoriesIgnoringCase = new HashSet<string>(trackedDirectories, StringComparer.OrdinalIgnoreCase);
-        var filesIgnoringCase = new HashSet<string>(staged.Keys, StringComparer.OrdinalIgnoreCase);
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<(string Directory, string? UntrackedDirectory)>();
-        pending.Push((writer.Root, null));
-        while (pending.TryPop(out var entry))
-        {
-            foreach (var path in Directory.EnumerateFileSystemEntries(entry.Directory))
+    private static string[] UntrackedPaths(HashSet<string> files, HashSet<string> nestedWorktrees, HashSet<string> trackedDirectories,
+        Dictionary<string, string> staged) =>
+        files.Where(path => !staged.ContainsKey(path)).Concat(nestedWorktrees.Select(path => path + "/"))
+            .Select(path =>
             {
-                if (path == writer.DotGit) continue;
-                var relative = Path.GetRelativePath(writer.Root, path).Replace('\\', '/');
-                var name = Path.GetFileName(path);
-                if (!SafeFixturePath(relative) || name.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals(".gitignore", StringComparison.OrdinalIgnoreCase) || IsAttributesFile(name) ||
-                    (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
-                if (Directory.Exists(path))
-                {
-                    if (directoriesIgnoringCase.Contains(relative) && !trackedDirectories.Contains(relative)) return false;
-                    pending.Push((path, entry.UntrackedDirectory ?? (trackedDirectories.Contains(relative) ? null : relative + "/")));
-                }
-                else if (!staged.ContainsKey(relative))
-                {
-                    if (filesIgnoringCase.Contains(relative)) return false;
-                    paths.Add(entry.UntrackedDirectory ?? relative);
-                }
+                for (var slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
+                    if (!trackedDirectories.Contains(path[..slash])) return path[..(slash + 1)];
+                return path;
+            })
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+    private const string MissingId = "0000000000000000000000000000000000000000";
+
+    private static bool TryFormatStatus(FixtureRepositoryWriter writer, string head, string? branch, bool porcelainV2,
+        Dictionary<string, string> committed, Dictionary<string, string> staged,
+        Dictionary<string, byte[]> working, string[] untracked, out string output)
+    {
+        output = "";
+        // Git's default 50% similarity threshold rules out pairs whose sizes differ
+        // by more than a factor of two. Other add/delete pairs may become renames.
+        var additions = staged.Where(pair => !committed.ContainsKey(pair.Key)).Select(pair => pair.Value).ToArray();
+        var deletions = committed.Where(pair => !staged.ContainsKey(pair.Key)).Select(pair => pair.Value).ToArray();
+        if (additions.Length > 0 && deletions.Length > 0)
+        {
+            var addedSizes = additions.Select(id => writer.ReadObject(id, "blob").LongLength).ToArray();
+            foreach (var id in deletions)
+            {
+                var removedSize = writer.ReadObject(id, "blob").LongLength;
+                if (addedSizes.Any(size => Math.Min(size, removedSize) * 2 >= Math.Max(size, removedSize))) return false;
             }
         }
-        untracked = paths.Order(StringComparer.Ordinal).ToArray();
+
+        var result = new StringBuilder();
+        if (porcelainV2)
+            result.Append("# branch.oid ").Append(head).Append('\n')
+                .Append("# branch.head ").Append(branch ?? "(detached)").Append('\n');
+        foreach (var path in committed.Keys.Union(staged.Keys).Order(StringComparer.Ordinal))
+        {
+            if (!SafeFixturePath(path)) return false;
+            var headId = committed.GetValueOrDefault(path);
+            var indexId = staged.GetValueOrDefault(path);
+            var hasWorktreeFile = working.TryGetValue(path, out var bytes);
+            var indexChange = headId == indexId ? '.' : headId is null ? 'A' : indexId is null ? 'D' : 'M';
+            var worktreeChange = indexId is null ? '.' : !hasWorktreeFile ? 'D' :
+                FixtureRepositoryWriter.HashBlob(bytes!) == indexId ? '.' : 'M';
+            if (indexChange == '.' && worktreeChange == '.') continue;
+
+            if (porcelainV2)
+                result.Append("1 ").Append(indexChange).Append(worktreeChange).Append(" N... ")
+                    .Append(Mode(headId is not null)).Append(' ').Append(Mode(indexId is not null)).Append(' ')
+                    .Append(Mode(hasWorktreeFile)).Append(' ').Append(headId ?? MissingId).Append(' ')
+                    .Append(indexId ?? MissingId).Append(' ').Append(path).Append('\n');
+            else
+                result.Append(indexChange == '.' ? ' ' : indexChange)
+                    .Append(worktreeChange == '.' ? ' ' : worktreeChange).Append(' ').Append(path).Append('\n');
+        }
+        foreach (var path in untracked) result.Append(porcelainV2 ? "? " : "?? ").Append(path).Append('\n');
+        output = result.ToString();
         return true;
     }
 
-    private static bool SafeFixturePath(string path) => path.Split('/').All(part =>
-        Regex.IsMatch(part, "^[a-zA-Z0-9_.-]+$") && part is not ("." or "..") &&
-        !part.EndsWith('.') && !part.Equals(".git", StringComparison.OrdinalIgnoreCase) &&
-        !Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", RegexOptions.IgnoreCase));
+    private static string Mode(bool present) => present ? "100644" : "000000";
+
+    private const int ContextLines = 3;
+    private const string MissingAbbreviation = "0000000";
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    private static bool TryFormatDiff(FixtureRepositoryWriter writer, Dictionary<string, string> committed,
+        Dictionary<string, byte[]> working, out string output)
+    {
+        output = "";
+        if (committed.Keys.Any(path => !SafeFixturePath(path) ||
+                IsAttributesFile(path) || writer.HasWorkingAttributes(path)))
+            return false;
+        if (working.Keys.Any(path => !committed.ContainsKey(path)) &&
+            committed.Keys.Any(path => !working.ContainsKey(path))) return false; // Possible rename.
+
+        var patch = new StringBuilder();
+        foreach (var path in committed.Keys.Union(working.Keys).Order(StringComparer.Ordinal))
+        {
+            var oldId = committed.GetValueOrDefault(path);
+            var newBytes = working.GetValueOrDefault(path);
+            var newId = newBytes is null ? null : FixtureRepositoryWriter.HashBlob(newBytes);
+            if (oldId == newId) continue;
+            byte[] oldBytes = oldId is null ? [] : writer.ReadObject(oldId, "blob");
+            if (!TryReadLines(oldBytes, out var oldLines) || !TryReadLines(newBytes ?? [], out var newLines)) return false;
+
+            patch.Append("diff --git a/").Append(path).Append(" b/").Append(path).Append('\n');
+            if (oldId is null) patch.Append("new file mode 100644\n");
+            if (newId is null) patch.Append("deleted file mode 100644\n");
+            patch.Append("index ").Append(oldId is null ? MissingAbbreviation : Abbreviate(writer, oldId))
+                .Append("..").Append(newId is null ? MissingAbbreviation : Abbreviate(writer, newId))
+                .Append(oldId is not null && newId is not null ? " 100644\n" : "\n");
+            if (oldLines.Length == 0 && newLines.Length == 0) continue;
+            patch.Append("--- ").Append(oldId is null ? "/dev/null" : "a/" + path).Append('\n')
+                .Append("+++ ").Append(newId is null ? "/dev/null" : "b/" + path).Append('\n');
+            if (!TryAppendHunk(patch, oldLines, newLines)) return false;
+        }
+        output = patch.ToString();
+        return true;
+    }
+
+    private static bool TryReadLines(byte[] bytes, out string[] lines)
+    {
+        lines = [];
+        if (bytes.Contains((byte)0)) return false;
+        var text = StrictUtf8.GetString(bytes);
+        if (text.Length == 0) return true;
+        lines = text.Split('\n');
+        for (var i = 0; i < lines.Length - 1; i++) lines[i] += "\n";
+        if (lines[^1].Length == 0) lines = lines[..^1];
+        return true;
+    }
+
+    private static bool TryAppendHunk(StringBuilder patch, string[] before, string[] after)
+    {
+        var common = Math.Min(before.Length, after.Length);
+        var prefix = 0;
+        while (prefix < common && before[prefix] == after[prefix]) prefix++;
+        var suffix = 0;
+        while (suffix < common - prefix && before[^(suffix + 1)] == after[^(suffix + 1)]) suffix++;
+        var oldEnd = before.Length - suffix;
+        var newEnd = after.Length - suffix;
+        var removed = before[prefix..oldEnd];
+        var added = after[prefix..newEnd];
+        // A single unambiguous replacement needs neither Myers tie-breaking nor xdiff's
+        // change-group shifting. Repeated context in a change can shift its boundaries.
+        var context = before.Take(prefix).Concat(before.Skip(oldEnd)).ToHashSet(StringComparer.Ordinal);
+        if (removed.Intersect(added, StringComparer.Ordinal).Any() || removed.Any(context.Contains) ||
+            added.Any(context.Contains)) return false;
+
+        var start = Math.Max(0, prefix - ContextLines);
+        var trailing = Math.Min(suffix, ContextLines);
+        patch.Append("@@ -").Append(Range(start, oldEnd + trailing - start))
+            .Append(" +").Append(Range(start, newEnd + trailing - start)).Append(" @@");
+        for (var i = start - 1; i >= 0; i--)
+        {
+            var line = before[i];
+            if (line[0] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_' or '$')) continue;
+            var label = line.TrimEnd(' ', '\t', '\r', '\n');
+            // The native formatter truncates this label at 80 bytes.
+            if (Encoding.UTF8.GetByteCount(label) > 80) return false;
+            patch.Append(' ').Append(label);
+            break;
+        }
+        patch.Append('\n');
+        AppendLines(patch, ' ', before.AsSpan(start, prefix - start));
+        AppendLines(patch, '-', removed);
+        AppendLines(patch, '+', added);
+        AppendLines(patch, ' ', before.AsSpan(oldEnd, trailing));
+        return true;
+    }
+
+    private static string Range(int start, int count) => count switch
+    {
+        0 => FormattableString.Invariant($"{start},0"),
+        1 => FormattableString.Invariant($"{start + 1}"),
+        _ => FormattableString.Invariant($"{start + 1},{count}")
+    };
+
+    private static void AppendLines(StringBuilder patch, char prefix, ReadOnlySpan<string> lines)
+    {
+        foreach (var line in lines)
+        {
+            patch.Append(prefix).Append(line);
+            if (!line.EndsWith('\n')) patch.Append("\n\\ No newline at end of file\n");
+        }
+    }
 
     private static bool SafeRepository(FixtureRepositoryWriter writer, out Dictionary<string, string> config,
-        bool allowDetached = false)
+        bool allowDetached, bool allowAutoMergeTree)
     {
         config = new(StringComparer.OrdinalIgnoreCase);
         var git = writer.GitDirectory;
@@ -491,7 +634,7 @@ internal static class InProcessGitFunnel
         if (!Directory.Exists(git) || !Directory.Exists(common) || !SafeLocation(writer.Root, ".git") ||
             new[] { "objects/info/alternates", "objects/info/http-alternates", "info/attributes", "info/grafts",
                 "info/sparse-checkout", "shallow", "refs/replace" }.Any(name => Path.Exists(Path.Combine(common, name)))) return false;
-        if (writer.IsLinkedWorktree && !SafeLinkedWorktree(writer)) return false;
+        if (writer.IsLinkedWorktree && !SafeLinkedWorktree(writer, allowAutoMergeTree)) return false;
         // Check the metadata we consume, not every historical loose object on every call.
         foreach (var name in new[] { "HEAD", "index" })
             if (!SafeLocation(git, name)) return false;
@@ -531,7 +674,7 @@ internal static class InProcessGitFunnel
         return true;
     }
 
-    private static bool SafeLinkedWorktree(FixtureRepositoryWriter writer)
+    private static bool SafeLinkedWorktree(FixtureRepositoryWriter writer, bool allowAutoMergeTree = false)
     {
         var git = writer.GitDirectory;
         var common = writer.CommonDirectory;
@@ -544,11 +687,15 @@ internal static class InProcessGitFunnel
             return false;
         return !new[] { "config.worktree", "info/sparse-checkout", "refs/bisect", "refs/worktree", "refs/rewritten",
                 "logs/refs", "hooks", "packed-refs", "objects" }.Any(name => Path.Exists(Path.Combine(git, name))) &&
-            !Path.Exists(Path.Combine(common, "packed-refs")) && !HasCommitInProgress(git) && !HasCommitInProgress(common);
+            !Path.Exists(Path.Combine(common, "packed-refs")) &&
+            !HasCommitInProgress(git, allowAutoMergeTree) && !HasCommitInProgress(common, allowAutoMergeTree);
     }
 
-    private static bool HasCommitInProgress(string git) =>
-        new[] { "MERGE_HEAD", "MERGE_MODE", "MERGE_AUTOSTASH", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+    private static bool HasCommitInProgress(string git, bool allowAutoMergeTree = false) =>
+        // A successful revert can leave AUTO_MERGE. Index operations and comparisons
+        // against HEAD do not use that tree, and still refuse active operation markers.
+        (!allowAutoMergeTree && Path.Exists(Path.Combine(git, "AUTO_MERGE"))) ||
+        new[] { "MERGE_HEAD", "MERGE_MODE", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD",
             "SQUASH_MSG", "REBASE_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START" }
             .Any(name => Path.Exists(Path.Combine(git, name)));
 
@@ -571,6 +718,9 @@ internal static class InProcessGitFunnel
             shape = "add-paths";
             return true;
         }
+        if (Path.Exists(Path.Combine(writer.Root, ".gitignore"))) return false;
+        var exclude = Path.Combine(writer.CommonDirectory, "info", "exclude");
+        if (File.Exists(exclude) && File.ReadAllLines(exclude).Any(line => line.TrimEnd(' ').Length > 0 && !line.StartsWith('#'))) return false;
         var paths = new List<string>();
         var pending = new Stack<string>();
         pending.Push(writer.Root);
@@ -581,13 +731,13 @@ internal static class InProcessGitFunnel
                 if (path == writer.DotGit) continue;
                 if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
                 var relative = Path.GetRelativePath(writer.Root, path).Replace('\\', '/');
-                if (Path.GetFileName(path) is ".gitignore" or ".gitattributes" or ".git") return false;
+                var name = Path.GetFileName(path);
+                if (name.Equals(".gitignore", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals(".git", StringComparison.OrdinalIgnoreCase) || IsAttributesFile(name)) return false;
                 FixtureRepositoryWriter.ValidatePath(relative);
                 if (Directory.Exists(path)) pending.Push(path); else paths.Add(relative);
             }
         }
-        var exclude = Path.Combine(writer.CommonDirectory, "info", "exclude");
-        if (File.Exists(exclude) && File.ReadAllLines(exclude).Any(line => line.Trim().Length > 0 && !line.TrimStart().StartsWith('#'))) return false;
         if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Count) return false;
         var chosen = all ? paths.ToArray() : explicitPaths;
         if (!all && chosen.Any(path => path.StartsWith('-') || !paths.Contains(path, StringComparer.Ordinal))) return false;
@@ -602,6 +752,48 @@ internal static class InProcessGitFunnel
         return true;
     }
 
+    private static bool PlanGeneralAdd(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
+        Dictionary<string, string> staged, Dictionary<string, string> config, out Action? action, out string shape)
+    {
+        action = null; shape = "";
+        if (args.Count < 2 || HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+            HasCommitInProgress(writer.CommonDirectory, allowAutoMergeTree: true))
+            return false;
+        var all = args is ["add", "-A" or "--all" or "."];
+        (string Path, bool RequiresDirectory)[] operands = all ? [] : args.Skip(1)
+            .Select(path => path.EndsWith('/') ? (path[..^1], true) : (path, false)).ToArray();
+        if (operands.Any(operand => operand.Path.StartsWith('-') || !SafeFixturePath(operand.Path)) ||
+            !writer.TryScanWorktree(staged, config.GetValueOrDefault("core.ignorecase") == "true", out var scan))
+            return false;
+        bool Contains(string directory, string path) => path.StartsWith(directory + "/", StringComparison.Ordinal);
+        foreach (var (path, requiresDirectory) in operands)
+        {
+            if (scan.Ignored.Any(ignored => path == ignored || Contains(ignored, path))) return false;
+            if (scan.Directories.Contains(path) || scan.TrackedDirectories.Contains(path)) continue;
+            if (requiresDirectory || !scan.Files.Contains(path) && !staged.ContainsKey(path)) return false;
+        }
+
+        bool Selected(string path) => all || operands.Any(operand => path == operand.Path || Contains(operand.Path, path));
+        // Selecting a nested checkout may stage a gitlink. Only disjoint pathspecs
+        // can use this regular-file staging plan.
+        if (scan.NestedWorktrees.Any(nested => Selected(nested) ||
+            operands.Any(operand => Contains(nested, operand.Path)))) return false;
+        var tracked = staged.Keys.Where(Selected).ToArray();
+        if (!writer.TryReadTracked(staged.Keys, out var content)) return false;
+        foreach (var path in scan.Files.Where(path => Selected(path) && !staged.ContainsKey(path)))
+            content.Add(path, File.ReadAllBytes(Path.Combine(writer.Root, path)));
+        action = () =>
+        {
+            foreach (var path in tracked) staged.Remove(path);
+            foreach (var (path, bytes) in content.Where(entry => Selected(entry.Key)))
+                staged[path] = writer.WriteBlob(bytes);
+            // Refresh clean entries outside the pathspec so Git's read-tree can update them later.
+            writer.WriteIndex(staged, content);
+        };
+        shape = "add-ignore-aware";
+        return true;
+    }
+
     private static bool TryReadTrackedPaths(FixtureRepositoryWriter writer, IEnumerable<string> paths,
         out Dictionary<string, byte[]> content)
     {
@@ -612,21 +804,10 @@ internal static class InProcessGitFunnel
             if (path.StartsWith('-') || path.IndexOfAny(['*', '?', '[']) >= 0 || content.ContainsKey(path) ||
                 !SafeFileLocation(writer.Root, path)) return false;
             var file = Path.Combine(writer.Root, path);
-            if (!File.Exists(file) || IsAttributesFile(path) || HasWorkingAttributes(writer, path)) return false;
+            if (!File.Exists(file) || IsAttributesFile(path) || writer.HasWorkingAttributes(path)) return false;
             content.Add(path, File.ReadAllBytes(file));
         }
         return true;
-    }
-
-    private static bool IsAttributesFile(string path) =>
-        Path.GetFileName(path).Equals(".gitattributes", StringComparison.OrdinalIgnoreCase);
-
-    private static bool HasWorkingAttributes(FixtureRepositoryWriter writer, string path)
-    {
-        for (var directory = Path.GetDirectoryName(Path.Combine(writer.Root, path)); directory is not null;
-             directory = directory == writer.Root ? null : Path.GetDirectoryName(directory))
-            if (File.Exists(Path.Combine(directory, ".gitattributes"))) return true;
-        return false;
     }
 
     private static bool PlanCommit(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
@@ -676,7 +857,7 @@ internal static class InProcessGitFunnel
         foreach (var path in changed)
         {
             if (path.Any(c => c < 32 || c > 126 || c is '"' or '\\')) return false;
-            if (HasWorkingAttributes(writer, path)) return false;
+            if (writer.HasWorkingAttributes(path)) return false;
             var old = previous.TryGetValue(path, out var before) ? writer.ReadObject(before, "blob") : [];
             commitFiles.TryGetValue(path, out var after);
             var next = selected.TryGetValue(path, out var bytes) ? bytes : after is null ? [] : writer.ReadObject(after, "blob");
@@ -723,12 +904,14 @@ internal static class InProcessGitFunnel
         return true;
     }
 
-    private static string Abbreviate(FixtureRepositoryWriter writer, string id)
+    internal static string Abbreviate(FixtureRepositoryWriter writer, string id)
     {
-        var names = Directory.EnumerateFiles(Path.Combine(writer.CommonDirectory, "objects", id[..2]))
-            .Select(Path.GetFileName).Where(name => name is { Length: 38 }).Select(name => id[..2] + name).ToArray();
+        var directory = Path.Combine(writer.CommonDirectory, "objects", id[..2]);
+        if (!Directory.Exists(directory)) return id[..7];
+        var names = Directory.EnumerateFiles(directory).Select(Path.GetFileName)
+            .Where(name => name is { Length: 38 } && name != id[2..]).Select(name => id[..2] + name).ToArray();
         var length = 7;
-        while (length < 40 && names.Count(name => name.StartsWith(id[..length], StringComparison.Ordinal)) > 1) length++;
+        while (length < 40 && names.Any(name => name.StartsWith(id[..length], StringComparison.Ordinal))) length++;
         return id[..length];
     }
     private static bool TryIdentity(string kind, IReadOnlyDictionary<string, string>? env,
