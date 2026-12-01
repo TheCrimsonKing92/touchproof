@@ -30,14 +30,18 @@ public sealed class SelectionComputationBreakdownDocumentTests
         var dominant = sampled.MaxBy(row => Percent(row[1]))!;
         Assert.Contains($"**{dominant[0]}** dominates the full selection session.", lines);
 
-        var comparison = rows.SkipWhile(row => row[0] != "Phase (sampled thread time)").Skip(2).ToArray();
-        var pairedPhases = phaseNames.Append("residual").Select(name =>
-            Assert.Single(comparison, row => row[0].Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
-        foreach (var column in new[] { 1, 2 })
+        foreach (var header in new[] { "Phase (sampled thread time)", "Phase (final sampled session)" })
         {
-            var shares = pairedPhases.Select(row => Percent(row[column])).ToArray();
-            Assert.All(shares, share => Assert.InRange(share, 0, 100));
-            Assert.InRange(shares.Sum(), 99.9, 100.1);
+            var comparison = rows.SkipWhile(row => row[0] != header).Skip(2)
+                .TakeWhile(row => row.Length == 3 && row[1].EndsWith('%') && row[2].EndsWith('%')).ToArray();
+            var pairedPhases = phaseNames.Append("residual").Select(name =>
+                Assert.Single(comparison, row => row[0].Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
+            foreach (var column in new[] { 1, 2 })
+            {
+                var shares = pairedPhases.Select(row => Percent(row[column])).ToArray();
+                Assert.All(shares, share => Assert.InRange(share, 0, 100));
+                Assert.InRange(shares.Sum(), 99.9, 100.1);
+            }
         }
     }
 

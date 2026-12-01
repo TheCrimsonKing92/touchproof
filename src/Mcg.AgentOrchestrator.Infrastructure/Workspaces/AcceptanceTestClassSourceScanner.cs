@@ -28,7 +28,7 @@ internal static class AcceptanceTestClassSourceScanner
         public void Dispose() => ParseCounter.Value = previous;
     }
 
-    private static SyntaxTree ParseText(string text, string path = "")
+    internal static SyntaxTree ParseText(string text, string path = "")
     {
         ParseCounter.Value?.Record();
         return CSharpSyntaxTree.ParseText(text, path: path);
@@ -122,16 +122,22 @@ internal static class AcceptanceTestClassSourceScanner
         return classes.Count > 0 ? classes : throw new InvalidDataException($"No runnable test classes in '{project}'.");
     }
 
-    internal static IReadOnlyList<AcceptanceTestClassDescriptor> Scan(string worktreePath, SelectionSourceTexts sourceTexts)
+    internal static IReadOnlyList<AcceptanceTestClassDescriptor> Scan(string worktreePath, SelectionSourceTexts sourceTexts) =>
+        Scan(worktreePath, LaneTestSourceRootResolver.SourceFiles(worktreePath, LaneTestSourceRootResolver.Resolve(worktreePath)),
+            sourceTexts);
+
+    internal static IReadOnlyList<AcceptanceTestClassDescriptor> Scan(string worktreePath, string[] files,
+        SelectionSourceTexts? sourceTexts, ImpactReplayTestSourceIndex.ParsedSources? parsedSources = null,
+        Func<string, FileExtract>? extractText = null)
     {
-        var files = LaneTestSourceRootResolver.SourceFiles(worktreePath, LaneTestSourceRootResolver.Resolve(worktreePath));
         if (files.Length == 0)
         {
             AcceptanceTestClassSourceCache.Current.Forget(worktreePath);
             return [];
         }
         // Lane identity uses the same non-validating extracts and warm/store hits as Scan.
-        return ScanExtracts(AcceptanceTestClassSourceCache.Current.Extract(worktreePath, files, sourceTexts: sourceTexts));
+        return ScanExtracts(AcceptanceTestClassSourceCache.Current.Extract(worktreePath, files, sourceTexts: sourceTexts,
+            parsedSources: parsedSources, extractText: extractText));
     }
 
     private static IReadOnlyList<AcceptanceTestClassDescriptor> ScanTexts(string[] files, SelectionSourceTexts sourceTexts)
@@ -202,16 +208,7 @@ internal static class AcceptanceTestClassSourceScanner
         Scan(worktreePath, LaneTestSourceRootResolver.SourceFiles(worktreePath, LaneTestSourceRootResolver.Resolve(worktreePath)));
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> Scan(string worktreePath, string[] files)
-    {
-        if (files.Length == 0)
-        {
-            AcceptanceTestClassSourceCache.Current.Forget(worktreePath);
-            return [];
-        }
-
-        var extracts = AcceptanceTestClassSourceCache.Current.Extract(worktreePath, files);
-        return ScanExtracts(extracts);
-    }
+        => Scan(worktreePath, files, sourceTexts: null);
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanSourceTexts(IEnumerable<string> sources) =>
         ScanExtracts(sources.Select(ExtractText).ToArray());
@@ -286,9 +283,14 @@ internal static class AcceptanceTestClassSourceScanner
 
     internal static FileExtract ExtractText(string text) => ExtractRoot(ParseText(text).GetRoot());
 
-    private static FileExtract ExtractRoot(SyntaxNode root)
+    internal static FileExtract ExtractRoot(SyntaxNode root)
     {
-        var constants = root.DescendantNodes().OfType<FieldDeclarationSyntax>()
+        // Only namespaces and types can contain these declarations. Include record and struct
+        // members because they can contain classes, and keep declaration order for partial types.
+        var declarations = root.DescendantNodes(node =>
+            node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax).ToArray();
+        var classNodes = declarations.OfType<ClassDeclarationSyntax>().ToArray();
+        var constants = declarations.OfType<FieldDeclarationSyntax>()
             .Where(field => field.Parent is ClassDeclarationSyntax)
             .Where(field => field.Modifiers.Any(SyntaxKind.ConstKeyword) &&
                             field.Declaration.Type.ToString() == "string")
@@ -302,7 +304,7 @@ internal static class AcceptanceTestClassSourceScanner
                 ((LiteralExpressionSyntax)item.Variable.Initializer!.Value).Token.ValueText))
             .ToArray();
 
-        var classes = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
+        var classes = classNodes
             .Select(node => new ClassExtract(
                 NameOf(node),
                 node.Identifier.ValueText,
@@ -312,7 +314,7 @@ internal static class AcceptanceTestClassSourceScanner
                 ExtractCollection(node),
                 ExtractIsolationTraits(node)))
             .ToArray();
-        return new FileExtract(constants, classes, AcceptanceTestClassSourceScannerFactAncestry.Extract(root));
+        return new FileExtract(constants, classes, AcceptanceTestClassSourceScannerFactAncestry.Extract(declarations, classNodes));
     }
 
     internal static string NameOf(ClassDeclarationSyntax node)

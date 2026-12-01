@@ -16,8 +16,8 @@ internal static class PreChangeImpactSelectionReader
         IReadOnlyList<AcceptanceTestClassDescriptor> classes;
         try
         {
-            classes = sourceTexts is null ? AcceptanceTestClassSourceScanner.Scan(checkout)
-                : AcceptanceTestClassSourceScanner.Scan(checkout, sourceTexts);
+            classes = ScanFrozen(checkout, LaneTestSourceRootResolver.SourceFiles(checkout,
+                LaneTestSourceRootResolver.Resolve(checkout)), sourceTexts);
         }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
         {
@@ -47,11 +47,16 @@ internal static class PreChangeImpactSelectionReader
             .Select(item => item.ClassName)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
             ProjectClasses: project => routing.TestProjects.FirstOrDefault(item => item.Path.Equals(
                 Path.GetFullPath(project, checkout), StringComparison.OrdinalIgnoreCase)) is { } match
-                ? AcceptanceTestClassSourceScanner.Scan(match.Path, match.Sources.ToArray()) : [],
+                ? ScanFrozen(match.Path, match.Sources.ToArray(), sourceTexts: null) : [],
             AssemblyScanReasons: impact.AssemblyScans,
             SupportSelections: impact.ChangedTests.Support.SupportSelections,
             SupportProjectClasses: impact.ChangedTests.Support.ProjectClasses);
     }
+
+    private static IReadOnlyList<AcceptanceTestClassDescriptor> ScanFrozen(string checkout, string[] testFiles,
+        SelectionSourceTexts? sourceTexts) =>
+        AcceptanceTestClassSourceScanner.Scan(checkout, testFiles, sourceTexts,
+            extractText: PreChangeAcceptanceTestClassExtraction.ExtractText);
 
     internal static (ReverseDependencyTestSelection Selection, ImpactReplayDeclaredGuardReport DeclaredGuards,
         (IReadOnlyList<string> Classes, bool Gained, string? AbandonReason, IReadOnlyList<string> OtherFiles,

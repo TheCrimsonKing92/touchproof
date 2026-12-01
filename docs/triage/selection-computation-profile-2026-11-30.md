@@ -225,6 +225,140 @@ profile. Assembly scanning accounted for 9.98%, up from 7.26%. Total sampled ses
 differs between the profile runs. The unprofiled cohort above supplies the timing comparison.
 Guard semantic binding remains the largest single cost. Class extraction through
 `AcceptanceTestClassSourceCache.Extract` and tree construction through
-`ImpactReplayTestSourceIndex` together account for 25.69% of sampled session time. Class
-extraction still walks executable syntax for declaration-only facts, and live selection
-builds the tree inventory separately from the initial class extraction.
+`ImpactReplayTestSourceIndex` together accounted for 25.69% of sampled session time.
+
+## Declaration walk and shared parse
+
+The file-local inventory in `AcceptanceTestClassSourceScanner` walks compilation units,
+namespaces, and type bodies once. It gathers class declarations, class-owned string constants,
+and global usings in source order. `AcceptanceTestClassSourceScannerFactAncestry` uses the same
+class list and inspects their method attributes. Executable bodies never enter the declaration walk.
+
+Live selection and replay pass the same lane source paths to the class inventory and guard index.
+On a cold extract, the scanner passes the parsed tree to `ImpactReplayTestSourceIndex`. The
+guard index validates the tree's source version against the file's length and last-write time before
+using it. Files with a changed version or a cached extract use the existing parsed-root reader.
+The tree handoff belongs to the invocation. The extract store still retains only the same file-local
+facts, with its existing lifetime and validation. Both producers still call
+`AcceptanceImpactSelectionReader.Read` for shared selection composition.
+
+The frozen reference keeps the original full-tree inventory walks, independent guard-index reads,
+and uncached selection algorithm. Both variants use fresh source-analysis stores without disk
+reuse, the same three checkouts, and an empty reverse-dependency index. Each timing starts a fresh
+Release process and uses the session's reported `SelectionMilliseconds`. Candidate preparation,
+process startup, settings loading, and receipt serialization fall outside that interval.
+
+The unprofiled comparison ran five reference/current pairs per candidate, with the reference
+first in every pair and the candidate order rotated between rounds. The same checkouts were
+reused throughout, with no filesystem-cache flush. Each variant contributes 15 observations
+to its cohort median. The ranges are the minimum and maximum reported times.
+
+| Candidate | Reference median [range] (ms) | Current median [range] (ms) |
+| --- | ---: | ---: |
+| e86739bf | 76003.02 [67166.36, 113791.65] | 43531.30 [37395.69, 65946.86] |
+| 9ead607f | 81132.10 [68384.18, 112472.32] | 43445.58 [37338.19, 84479.31] |
+| 21fa63ec | 72874.17 [66495.89, 157813.77] | 41594.87 [39804.49, 53942.90] |
+| Cohort | 76003.02 [66495.89, 157813.77] | 43445.58 [37338.19, 84479.31] |
+
+The interleaved cohort median fell **42.84%**. A 60% reduction requires a median of at most
+30401.21 ms, leaving a 13044.37 ms gap. All 15 pairs produced identical stable selection record
+digests after zeroing `SelectionMilliseconds`. The `e86739bf` unmapped-class fallback and
+the resolved selections of the other two candidates matched on every repetition.
+
+| Candidate | Reference observations in round order (ms) | Current observations in round order (ms) |
+| --- | --- | --- |
+| e86739bf | 113791.65, 76003.02, 75916.53, 67166.36, 91159.81 | 65946.86, 39211.10, 43531.30, 37395.69, 43604.06 |
+| 9ead607f | 112472.32, 107630.81, 71386.04, 68384.18, 81132.10 | 84479.31, 43445.58, 37338.19, 40498.88, 47542.57 |
+| 21fa63ec | 157813.77, 70456.46, 72874.17, 81512.70, 66495.89 | 53942.90, 39804.49, 41594.87, 40128.51, 51535.55 |
+
+A separate EventPipe capture used one fresh process per variant and candidate with the same
+store settings. The profiler was `dotnet-trace` 10.0.750501 with
+`--profile dotnet-sampled-thread-time --format Speedscope`. Each sampled interval on the
+selection thread is attributed to one phase and weighted by its duration. The residual includes
+all selection work outside the five named reader phases. Worker thread samples are excluded.
+
+| Phase (declaration pass samples) | Reference share | Current share |
+| --- | ---: | ---: |
+| File reads and hashing | 1.35% | 2.13% |
+| Parsing | 2.88% | 7.44% |
+| Index assembly | 0.03% | 0.04% |
+| Closure walk | 0.09% | 0.17% |
+| Git reads | 0.27% | 0.62% |
+| Residual | 95.38% | 89.61% |
+| Guard semantic extraction (within residual) | 46.65% | 37.97% |
+| Guard graph evaluation (within residual) | 11.18% | 19.53% |
+| Class inventory (within residual) | 7.19% | 9.85% |
+| Test-source tree inventory (within residual) | 10.64% | 0.23% |
+| Changed-test support scan (within residual) | 11.40% | 9.63% |
+| Selection augmentation (within residual) | 7.14% | 10.13% |
+
+Across the three samples, class inventory and separate tree construction together decreased
+from 58.24 s to 16.92 s of sampled time. Guard semantic extraction remained the largest phase.
+Roslyn symbol binding accounted for 27.40% of the current samples, and Git argument traversal
+through helpers in `WholeTreeSourceReaderDetector` accounted for 14.33%.
+
+## Guard binding and graph reach
+
+The guard extractor inventories checkout type names and aliases during its declaration walk.
+Explicit named constructor expressions can only add a tracked edge when the type name or
+alias appears in that inventory. Other constructor forms still use semantic lookup. Invocation
+and member-access binding, constructor arguments, and the syntactic process-seed checks
+retain their existing rules.
+
+Whole-tree detection starts from methods that can reach a repository-root lookup. It evaluates
+only directory or Git traversals that those methods can reach through the existing call graph.
+The final reader set is still the intersection of root reach and traversal reach. Every Git
+helper target is represented in the same graph, so argument binding still follows the full
+helper chains of every candidate reader. The reach sets and type-name inventory live within
+one analysis.
+
+The final timing comparison repeated the same five-pair protocol on all three candidates.
+It measured 30 fresh processes, 15 per variant. The data below include all observations.
+
+| Candidate | Reference median [range] (ms) | Current median [range] (ms) |
+| --- | ---: | ---: |
+| e86739bf | 80587.47 [68321.92, 96343.32] | 39262.06 [34181.93, 45976.95] |
+| 9ead607f | 95259.68 [69269.09, 113014.93] | 48154.27 [35346.13, 89561.06] |
+| 21fa63ec | 89438.61 [68516.16, 149508.57] | 39315.86 [32720.31, 73103.42] |
+| Cohort | 89438.61 [68321.92, 149508.57] | 40892.67 [32720.31, 89561.06] |
+
+The final cohort median fell **54.28%**. A 60% reduction requires a median at or below
+35775.44 ms, leaving a gap of 5117.23 ms. All 15 pairs matched the full stable selection record,
+including the unmapped-class fallback. The stable digest for each candidate also matched
+across all five repetitions.
+
+| Candidate | Reference observations in round order (ms) | Current observations in round order (ms) |
+| --- | --- | --- |
+| e86739bf | 73896.60, 96096.13, 68321.92, 80587.47, 96343.32 | 39262.06, 34181.93, 45976.95, 36671.06, 40892.67 |
+| 9ead607f | 86002.63, 69269.09, 105092.37, 95259.68, 113014.93 | 41877.75, 35346.13, 48154.27, 89561.06, 52073.86 |
+| 21fa63ec | 84301.68, 112382.15, 68516.16, 149508.57, 89438.61 | 32720.31, 39315.86, 33458.75, 73103.42, 46458.46 |
+
+The final profile compares the same three frozen reference traces with three new traces of the
+full change. The aggregate weights on the selection thread were 326537.95 ms for the reference
+and 109540.90 ms for the current code. The unprofiled observations above supply the median comparison.
+
+| Phase (final sampled session) | Reference share | Current share |
+| --- | ---: | ---: |
+| File reads and hashing | 1.35% | 5.04% |
+| Parsing | 2.88% | 10.75% |
+| Index assembly | 0.03% | 0.04% |
+| Closure walk | 0.09% | 0.18% |
+| Git reads | 0.27% | 0.50% |
+| Residual | 95.38% | 83.49% |
+| Guard semantic extraction (within residual) | 46.65% | 39.98% |
+| Guard graph evaluation (within residual) | 11.18% | 2.18% |
+| Class inventory (within residual) | 7.19% | 12.40% |
+| Test-source tree inventory (within residual) | 10.64% | 0.22% |
+| Changed-test support scan (within residual) | 11.40% | 13.44% |
+| Selection augmentation (within residual) | 7.14% | 12.35% |
+
+Guard semantic extraction remains the largest sampled phase. Roslyn symbol binding accounts
+for 29.54% of the final selection samples, and `SourceReaderFileFacts.Describe` accounts
+for 5.72%. Git helper binding fell from 14.33% after the declaration pass to 0.07% after
+the guard reach cut. The separate test-source tree inventory accounts for 0.22%.
+
+The remaining parsing samples are inside `CSharpTestClassScanner.TryReadSourceSymbols` in
+`TestClassDeclarationReader.cs`, which searches all declarations for each top-level candidate.
+`SourceReaderFileFacts.Describe` separately traverses syntax for references and guard facts.
+These two paths account for 16.47% of final samples. Reducing their internal work would preserve
+the parse order and the first-failure receipt in `ReverseDependencyTestImpactReader.ParseSnapshot`.

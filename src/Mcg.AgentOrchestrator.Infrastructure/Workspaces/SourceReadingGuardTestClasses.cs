@@ -36,7 +36,7 @@ internal static class SourceReadingGuardTestClasses
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var pathsByTree = sources.Trees.Distinct().ToDictionary(tree => tree, tree => SourceReaderFileFacts.RelativePath(sources, tree));
         var candidates = sources.Trees.Where(tree => paths is null || paths.Contains(pathsByTree[tree])).ToArray();
-        var names = GuardBindingNames(sources);
+        var (memberNames, typeNames) = GuardBindingNames(sources);
         var files = new SourceReaderFileFacts[candidates.Length];
         var faults = new ExceptionDispatchInfo?[candidates.Length];
         Parallel.For(0, candidates.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 },
@@ -99,7 +99,7 @@ internal static class SourceReadingGuardTestClasses
                     }
                     mayStartProcess |= expression is ObjectCreationExpressionSyntax creation &&
                         text.ToString(creation.Type.Span).Split('.').Last() is "Process" or "ProcessStartInfo";
-                    if (!MayBindGuardSymbol(expression, names))
+                    if (!MayBindGuardSymbol(expression, memberNames, typeNames))
                     {
                         if (invocation is not null) invocations.Add([]);
                         continue;
@@ -170,29 +170,47 @@ internal static class SourceReadingGuardTestClasses
         .Where(node => node is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax ||
             node is VariableDeclaratorSyntax { Parent: { Parent: BaseFieldDeclarationSyntax } });
 
-    private static HashSet<string> GuardBindingNames(ImpactReplayTestSourceIndex sources)
+    private static (HashSet<string> Members, HashSet<string> Types) GuardBindingNames(ImpactReplayTestSourceIndex sources)
     {
         // A named lookup can contribute a tracked member or a snapshot operation.
         var names = new HashSet<string>(StringComparer.Ordinal)
             { "Get", "EnumerateFiles", "GetText", "GetLines", "GetSyntaxTree" };
+        var types = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tree in sources.Trees)
-        foreach (var declaration in GuardDeclarations(tree.GetRoot()))
+        foreach (var declaration in tree.GetRoot().DescendantNodes(ContainsDeclarations))
         {
+            if (declaration is TypeDeclarationSyntax type)
+                types.Add(type.Identifier.ValueText);
+            if (declaration is UsingDirectiveSyntax { Alias.Name.Identifier: var alias })
+                types.Add(alias.ValueText);
             var identifier = declaration switch
             {
                 MethodDeclarationSyntax method => method.Identifier,
                 PropertyDeclarationSyntax property => property.Identifier,
                 EventDeclarationSyntax @event => @event.Identifier,
-                VariableDeclaratorSyntax variable => variable.Identifier,
+                VariableDeclaratorSyntax { Parent: { Parent: BaseFieldDeclarationSyntax } } variable => variable.Identifier,
                 _ => default
             };
             if (identifier.RawKind != 0) names.Add(identifier.ValueText);
         }
-        return names;
+        return (names, types);
     }
 
-    private static bool MayBindGuardSymbol(ExpressionSyntax expression, HashSet<string> names)
+    private static bool MayBindGuardSymbol(ExpressionSyntax expression, HashSet<string> names, HashSet<string> types)
     {
+        if (expression is ObjectCreationExpressionSyntax creation)
+        {
+            // Only checkout declarations can contribute constructor edges. An alias may
+            // resolve to one of those declarations even if its written name differs.
+            var constructed = creation.Type switch
+            {
+                SimpleNameSyntax simple => simple,
+                QualifiedNameSyntax qualified => qualified.Right,
+                AliasQualifiedNameSyntax qualified => qualified.Name,
+                _ => null
+            };
+            return constructed is null || types.Contains(constructed.Identifier.ValueText);
+        }
         var target = expression is InvocationExpressionSyntax call ? call.Expression : expression;
         var name = target switch
         {
@@ -201,7 +219,7 @@ internal static class SourceReadingGuardTestClasses
             MemberBindingExpressionSyntax binding => binding.Name,
             _ => null
         };
-        // Constructors and complex targets need semantic lookup. Erroneous explicit calls
+        // Complex targets need semantic lookup. Erroneous explicit calls
         // to operators can also surface a source operator as a candidate.
         if (name is null) return true;
         var identifier = name.Identifier.ValueText;

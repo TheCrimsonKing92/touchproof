@@ -31,21 +31,37 @@ internal static class WholeTreeSourceReaderDetector
                 bodies.Add(new(member, nodes));
             }
         }
-        var roots = new HashSet<string>(StringComparer.Ordinal);
+        var roots = declarations.Where(pair => pair.Value.Any(body => body.Facts.RootSeed))
+            .Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+        Propagate(roots, edges);
+        if (roots.Count == 0) return roots;
+
+        // A traversal can only contribute when a root-resolving caller can reach it.
+        var relevant = new HashSet<string>(roots, StringComparer.Ordinal);
+        var pending = new Stack<string>(roots);
+        while (pending.TryPop(out var caller))
+        {
+            if (!edges.TryGetValue(caller, out var targets)) continue;
+            foreach (var target in targets)
+                if (relevant.Add(target)) pending.Push(target);
+        }
+
         var traversals = new HashSet<string>(StringComparer.Ordinal);
-        var gitCallers = new HashSet<string>(declarations.Where(pair => pair.Value.Any(body => body.Facts.ProcessSeed))
+        var gitCallers = new HashSet<string>(declarations.Where(pair =>
+                relevant.Contains(pair.Key) && pair.Value.Any(body => body.Facts.ProcessSeed))
             .Select(pair => pair.Key), StringComparer.Ordinal);
         Propagate(gitCallers, edges);
         foreach (var (member, nodes) in declarations)
-        foreach (var body in nodes)
         {
-            if (body.Facts.RootSeed) roots.Add(member);
-            if (ReadsWholeDirectory(body, member) ||
-                gitCallers.Contains(member) && GitThroughHelpers(member, body, new Dictionary<string, ExpressionSyntax>(),
-                    new HashSet<string>(StringComparer.Ordinal), gitCallers, declarations))
-                traversals.Add(member);
+            if (!relevant.Contains(member)) continue;
+            foreach (var body in nodes)
+            {
+                if (ReadsWholeDirectory(body, member) ||
+                    gitCallers.Contains(member) && GitThroughHelpers(member, body, new Dictionary<string, ExpressionSyntax>(),
+                        new HashSet<string>(StringComparer.Ordinal), gitCallers, declarations))
+                    traversals.Add(member);
+            }
         }
-        Propagate(roots, edges);
         Propagate(traversals, edges);
         roots.IntersectWith(traversals);
         return roots;
