@@ -84,7 +84,7 @@ internal static class OperatorIntentTargetPreparation
                 return probe.ProcessStarted && !probe.DrainTimedOut && probe.ExitCode == 128 &&
                     probe.Error.StartsWith("fatal: not a git repository", StringComparison.OrdinalIgnoreCase);
             if (!probe.Output.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)) return false;
-            var facts = GoalGitFactIndex.Build(context.Workspace.ExecutionDirectory, context.Workspace.IntegrationBranch,
+            using var facts = GoalGitFactIndex.Build(context.Workspace.ExecutionDirectory, context.Workspace.IntegrationBranch,
                 gitRunner: ReadGit);
             if (!facts.IsAvailable) return false;
             var branch = facts.BuildGoalBranchFacts(target);
