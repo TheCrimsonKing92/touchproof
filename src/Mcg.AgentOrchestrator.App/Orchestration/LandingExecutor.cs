@@ -32,6 +32,7 @@ internal sealed record AcceptanceCohortLandingResult(
 {
     public bool MainAdvanced => Outcome == AcceptanceCohortLandingOutcome.Advanced;
     internal IReadOnlySet<GoalId>? CriterionEvidenceBlockedGoalIds { get; init; }
+    internal AcceptanceCohortReceipt? DisposedReceipt { get; init; }
 }
 
 internal static partial class LandingExecutor
@@ -824,6 +825,11 @@ internal static partial class LandingExecutor
         }
 
         var executionDirectory = workspace.ExecutionDirectory;
+        var deadline = store.CheckLandingDeadline(receipt, executionDirectory, workspace.IntegrationBranch,
+            out var preparedBinding);
+        if (CohortLandingDisposition(deadline) is { } disposition)
+            return disposition;
+
         var blockReason = mutationBlocker?.Invoke();
         if (!string.IsNullOrWhiteSpace(blockReason))
         {
@@ -840,7 +846,7 @@ internal static partial class LandingExecutor
                 "Cohort receipt invalidated because main changed after the gate.");
         }
         var commit = AcceptanceCohortMemberBinding.NormalizeRevision(
-            combinedCommitRevision,
+            preparedBinding?.Commit ?? combinedCommitRevision,
             nameof(combinedCommitRevision));
         var tree = GoalWorktrees.ResolveRequiredRef(executionDirectory, $"{commit}^{{tree}}");
         if (!tree.Equals(receipt.Identity.CombinedTreeRevision, StringComparison.Ordinal))
@@ -942,7 +948,17 @@ internal static partial class LandingExecutor
         // The prepared intent captures the exact integration ref predecessor before either ref moves.
         // Recovery can therefore restore integration when the process exits before the main CAS, or
         // replay post-main lifecycle effects when the tested commit is already reachable from main.
-        store.PrepareLanding(receipt, commit, priorIntegrationRevision);
+        var preparation = store.TryPrepareLanding(receipt, commit, priorIntegrationRevision);
+        if (preparation is { State: CohortReceiptState.Prepared, Rejection: CohortReceiptRejection.Expired })
+        {
+            // The deadline can become due between the initial check and the preparation transaction.
+            deadline = store.CheckLandingDeadline(receipt, executionDirectory, workspace.IntegrationBranch, out _);
+            if (CohortLandingDisposition(deadline) is { } expired)
+                return expired;
+        }
+        if (CohortLandingDisposition(preparation) is { } disposed)
+            return disposed;
+        CohortAcceptanceStore.RequireLandingPreparation(preparation);
         foreach (var goal in goals)
         {
             GoalOperationJournal.RecordLandingIntent(
@@ -1091,6 +1107,22 @@ internal static partial class LandingExecutor
             $"Landed exact tested cohort tree for {goals[0].Id.Value[..8]},{goals[1].Id.Value[..8]}.",
             commit,
             coverage);
+    }
+
+    private static AcceptanceCohortLandingResult? CohortLandingDisposition(CohortReceiptTransition? transition)
+    {
+        if (transition is { State: CohortReceiptState.Invalidated or CohortReceiptState.RecoveryEscalated,
+                Receipt: { Invalidation: { } invalidation } disposedReceipt })
+        {
+            var outcome = transition.Value.State == CohortReceiptState.Invalidated
+                ? AcceptanceCohortLandingOutcome.StateInvalidated
+                : AcceptanceCohortLandingOutcome.RetryableHold;
+            return new(outcome, invalidation.Detail) { DisposedReceipt = disposedReceipt };
+        }
+        return transition is { Rejection: CohortReceiptRejection.EffectsLanded }
+            ? new(AcceptanceCohortLandingOutcome.RetryableHold,
+                "Cohort commit is already reachable. Landing effects are pending recovery.")
+            : null;
     }
 
     internal static bool TryPrepareCandidateFromBoundMain(
