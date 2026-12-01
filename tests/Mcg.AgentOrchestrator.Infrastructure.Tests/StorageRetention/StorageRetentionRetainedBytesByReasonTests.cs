@@ -28,7 +28,7 @@ public sealed class StorageRetentionRetainedBytesByReasonTests
             Assert.True((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0);
             Assert.True(File.Exists(Path.Combine(link, Path.GetFileName(outsideLog))));
 
-            var result = fixture.Run(null, goal);
+            var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, goal);
 
             Assert.Contains(result.Decisions, decision => decision.Path == directory &&
                 decision.Action == EvidenceRetentionAction.DeferredLive &&
@@ -66,7 +66,7 @@ public sealed class StorageRetentionRetainedBytesByReasonTests
                 OwnerlessAttemptMaxAge = reclaimEnabled ? TimeSpan.FromDays(14) : null
             };
 
-            var result = fixture.Run(options, goal);
+            var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, options, goal);
 
             var (path, action, reason, group) = reclaimEnabled
                 ? (entry, EvidenceRetentionAction.DeferredLocked, "attempt-measure-failed", "sweep-incomplete")
@@ -98,7 +98,7 @@ public sealed class StorageRetentionRetainedBytesByReasonTests
         var options = StorageRetentionReclaimOptions.Default with { OwnerlessAttemptMaxAge = TimeSpan.FromDays(14) };
         using var deleteBlocker = new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.Read);
 
-        var result = fixture.Run(options, goal);
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, options, goal);
 
         Assert.Contains(result.Decisions, decision => decision.Path == entry &&
             decision.Action == EvidenceRetentionAction.DeferredLocked && decision.Reason == "attempt-delete-failed");
@@ -131,7 +131,7 @@ public sealed class StorageRetentionRetainedBytesByReasonTests
         Assert.True(liveJson.Remove("reconciledAt"));
         File.WriteAllText(liveMetadata, liveJson.ToJsonString());
 
-        var result = fixture.Run(null, protectedGoal, liveGoal);
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, protectedGoal, liveGoal);
 
         Assert.False(File.Exists(deleted));
         Assert.Contains(result.Decisions, decision => decision.Path == deleted &&
@@ -165,6 +165,7 @@ public sealed class StorageRetentionRetainedBytesByReasonTests
         var result = StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory,
             fixture.ExecutionDirectory, [goal], RetentionReclaimFixture.Now,
             mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"),
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer,
             beforeGoalJournalArchiveForTests: () =>
             {
                 File.AppendAllText(log, "late output");
@@ -199,7 +200,7 @@ public sealed class StorageRetentionRetainedBytesByReasonTests
         try
         {
             Assert.True(await acquired.Task.WaitAsync(TimeSpan.FromSeconds(30)));
-            result = fixture.Run(null, goal);
+            result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, goal);
         }
         finally
         {
