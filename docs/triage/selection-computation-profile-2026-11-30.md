@@ -362,3 +362,76 @@ The remaining parsing samples are inside `CSharpTestClassScanner.TryReadSourceSy
 `SourceReaderFileFacts.Describe` separately traverses syntax for references and guard facts.
 These two paths account for 16.47% of final samples. Reducing their internal work would preserve
 the parse order and the first-failure receipt in `ReverseDependencyTestImpactReader.ParseSnapshot`.
+
+## Single-pass declarations and guard facts
+
+`CSharpTestClassScanner` identifies outer declarations from their body ranges in one sweep.
+It checks nested bodies only at possible attribute brackets, and class-name-only callers
+stop after gathering class names. The tokenizer counts line breaks as it consumes source.
+`ReverseDependencyTestImpactReader` parses independent snapshot sources with up to eight
+workers and publishes results in snapshot order, including the first parse failure and its
+receipt.
+
+`SourceReaderFileFacts.Describe` collects binding names, declaration shapes, guard declarations,
+and assembly scan sites in one traversal. It hashes the same little-endian UTF-16 bytes as the
+frozen reference. Guard extraction uses the collected declaration nodes and computes root and
+process seeds while walking member expressions. A resolved method call already contributes its
+direct member-access target. Delegate members and unresolved candidates still get a separate
+lookup. [Roslyn 5.6.0 method-group symbol selection](https://github.com/dotnet/roslyn/blob/c0573ed0a7dc3e3b4d2e70da47f97cc51a35524f/src/Compilers/CSharp/Portable/Compilation/CSharpSemanticModel.cs#L3902-L3927)
+
+The tests retain the pre-change token scanner and syntax-only guard facts from
+`bb6f63c35badbd5c3639ccbd03acb258a2d91385`. The live session and replay still use
+`AcceptanceImpactSelectionReader.Read` to compose selection. The new working data belongs to
+one parse or extraction invocation.
+
+The timing run used the same three recorded candidates, settings, and fresh Release processes.
+Each of five rounds replayed each candidate against the frozen reference and then the current
+implementation. Candidate order rotated by round. The cohort pools all 15 measurements per
+implementation with equal candidate weight. Checkout and process preparation, profiling, and
+observation serialization are outside the timed interval.
+
+| Candidate | Frozen median [min, max] (ms) | Current median [min, max] (ms) |
+| --- | ---: | ---: |
+| e86739bf | 90999.97 [66595.07, 144474.24] | 29993.20 [28938.56, 64394.13] |
+| 9ead607f | 71869.28 [66986.05, 128036.92] | 37801.62 [31928.39, 53565.78] |
+| 21fa63ec | 76682.52 [67056.84, 133681.90] | 40340.76 [31482.68, 54942.52] |
+| Cohort | 76682.52 [66595.07, 144474.24] | 39857.24 [28938.56, 64394.13] |
+
+The median fell **48.02%** in this run. A 60% reduction requires 30673.01 ms or less.
+The measured gap is **9184.23 ms**. All 15 pairs matched the complete stable selection
+record with only `SelectionMilliseconds` excluded. The record was also stable across repeats
+for each candidate, including the unmapped-class fallback on `e86739bf`.
+
+| Candidate | Frozen observations in round order (ms) | Current observations in round order (ms) |
+| --- | --- | --- |
+| e86739bf | 144474.24, 91896.38, 90999.97, 72227.32, 66595.07 | 64394.13, 52575.78, 29993.20, 29627.60, 28938.56 |
+| 9ead607f | 128036.92, 82197.14, 67278.04, 66986.05, 71869.28 | 53565.78, 37801.62, 31928.39, 33426.24, 42637.96 |
+| 21fa63ec | 97171.39, 75569.08, 133681.90, 67056.84, 76682.52 | 39857.24, 40340.76, 54942.52, 31482.68, 42135.00 |
+
+The separate EventPipe run captured one fresh process per variant and candidate. Each weighted
+selection-thread interval belongs to one phase. The parsing phase includes time the selection
+thread spends inside the parallel parsing loop, including waits. Off-thread parsing contributed
+another 34943.65 ms of sampled thread time across the three current traces. Those samples can
+overlap each other and the selection thread, so they are outside the share denominator.
+The selection-thread sample weights totaled 224639.78 ms for the reference and 142833.68 ms
+for the current implementation. The timing table comes from the separate unprofiled processes.
+
+| Phase (single-pass declarations and guard facts) | Frozen share | Current share |
+| --- | ---: | ---: |
+| File reads and hashing | 2.06% | 3.23% |
+| Parsing | 3.50% | 3.51% |
+| Index assembly | 0.05% | 0.09% |
+| Closure walk | 0.13% | 0.21% |
+| Git reads | 0.33% | 0.69% |
+| Residual | 93.94% | 92.26% |
+| Guard semantic extraction (within residual) | 39.06% | 39.09% |
+| Guard graph evaluation (within residual) | 12.27% | 2.93% |
+| Class inventory (within residual) | 8.31% | 9.48% |
+| Test-source tree inventory (within residual) | 7.07% | 0.43% |
+| Changed-test support scan (within residual) | 15.47% | 18.34% |
+| Selection augmentation (within residual) | 10.01% | 19.43% |
+
+Guard semantic extraction remains the largest phase. The `Describe` stacks total
+11103.36 ms of frozen sample weight and 5112.36 ms of current sample weight. Roslyn
+symbol binding accounts for 34.54% of current samples. Assembly scan matching accounts
+for 18.42% and changed-test support referrer indexing for 8.16%.

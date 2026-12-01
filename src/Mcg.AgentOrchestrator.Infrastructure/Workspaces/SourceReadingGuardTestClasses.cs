@@ -51,54 +51,60 @@ internal static class SourceReadingGuardTestClasses
 
         SourceReaderFileFacts ExtractFile(SyntaxTree tree)
         {
-            var description = SourceReaderFileFacts.Describe(sources, tree);
+            var guardTypes = new List<SyntaxNode>();
+            var guardMembers = new List<SyntaxNode>();
+            var description = SourceReaderFileFacts.Describe(sources, tree, guardTypes, guardMembers);
             var model = compilation.GetSemanticModel(tree);
-            var root = tree.GetRoot();
             var text = tree.GetText();
             var types = new List<SourceReaderFileFacts.TypeFact>();
             var typeIds = new List<string>();
-            foreach (var declaration in root.DescendantNodes(ContainsDeclarations)
-                         .Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax))
+            var classNames = new Dictionary<ClassDeclarationSyntax, string>();
+            foreach (var declaration in guardTypes)
             {
                 if (model.GetDeclaredSymbol(declaration) is not INamedTypeSymbol type) continue;
                 typeIds.Add(Id(type));
                 if (declaration is not ClassDeclarationSyntax owner) continue;
-                types.Add(new(Id(type), ImpactReplayTestSourceIndex.ClassName(owner),
+                var name = ImpactReplayTestSourceIndex.ClassName(owner);
+                classNames.Add(owner, name);
+                types.Add(new(Id(type), name,
                     type.BaseType is { } parent && parent.DeclaringSyntaxReferences.Length != 0 ? Id(parent.OriginalDefinition) : null,
                     owner.BaseList?.WithoutTrivia().ToFullString() ?? ""));
             }
             var members = new List<SourceReaderFileFacts.MemberFact>();
             var trackedTargets = new Dictionary<ISymbol, string[]>(ReferenceEqualityComparer.Instance);
             var ordinal = 0;
-            foreach (var declaration in GuardDeclarations(root))
+            foreach (var declaration in guardMembers)
             {
                 var position = ordinal++;
                 var owner = declaration.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault();
                 if (owner is null) continue;
                 var symbol = model.GetDeclaredSymbol(declaration)?.OriginalDefinition;
                 if (symbol is null) continue;
-                var name = ImpactReplayTestSourceIndex.ClassName(owner);
+                if (!classNames.TryGetValue(owner, out var name))
+                    classNames.Add(owner, name = ImpactReplayTestSourceIndex.ClassName(owner));
                 var calls = new HashSet<string>(StringComparer.Ordinal);
                 var snapshot = false;
-                var mayReadRoot = false;
-                var mayStartProcess = false;
+                var rootSeed = false;
+                var processSeed = false;
                 var invocations = new List<string[]>();
                 var invocationTexts = new List<string>();
-                foreach (var expression in declaration.DescendantNodes().OfType<ExpressionSyntax>()
-                             .Where(node => node is InvocationExpressionSyntax or MemberAccessExpressionSyntax or ObjectCreationExpressionSyntax))
+                MemberAccessExpressionSyntax? resolvedTarget = null;
+                foreach (var node in declaration.DescendantNodes())
                 {
+                    if (node is not ExpressionSyntax expression ||
+                        expression is not (InvocationExpressionSyntax or MemberAccessExpressionSyntax or ObjectCreationExpressionSyntax))
+                        continue;
+                    if (ReferenceEquals(expression, resolvedTarget)) continue;
+
                     var invocation = expression as InvocationExpressionSyntax;
                     if (invocation is not null)
                     {
                         invocationTexts.Add(text.ToString(invocation.Span));
-                        if (invocation.Expression is MemberAccessExpressionSyntax access)
-                        {
-                            mayReadRoot |= access.Name.Identifier.ValueText == "Find";
-                            mayStartProcess |= access.Name.Identifier.ValueText == "Start";
-                        }
+                        rootSeed = rootSeed || WholeTreeSourceReaderDetector.IsRootSeed(invocation);
+                        processSeed = processSeed || WholeTreeSourceReaderDetector.IsProcessStart(invocation);
                     }
-                    mayStartProcess |= expression is ObjectCreationExpressionSyntax creation &&
-                        text.ToString(creation.Type.Span).Split('.').Last() is "Process" or "ProcessStartInfo";
+                    else if (expression is ObjectCreationExpressionSyntax creation)
+                        processSeed = processSeed || WholeTreeSourceReaderDetector.IsProcessCreation(creation);
                     if (!MayBindGuardSymbol(expression, memberNames, typeNames))
                     {
                         if (invocation is not null) invocations.Add([]);
@@ -106,6 +112,11 @@ internal static class SourceReadingGuardTestClasses
                     }
                     observeBinding?.Invoke(expression);
                     var info = model.GetSymbolInfo(expression);
+                    // For a resolved method call, its direct member-access target binds to
+                    // the same overload. Delegate receivers and failed lookups can add other facts.
+                    if (invocation?.Expression is MemberAccessExpressionSyntax targetAccess &&
+                        info.Symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension })
+                        resolvedTarget = targetAccess;
                     List<string>? invocationTargets = null;
                     var symbolCount = info.Symbol is null ? info.CandidateSymbols.Length : 1;
                     for (var i = 0; i < symbolCount; i++)
@@ -133,8 +144,7 @@ internal static class SourceReadingGuardTestClasses
                     symbol is IFieldSymbol { IsStatic: false } or IMethodSymbol { MethodKind: MethodKind.Constructor } ||
                     declaration is MethodDeclarationSyntax method && method.AttributeLists.SelectMany(list => list.Attributes)
                         .Any(attribute => attribute.Name.ToString().Split('.').Last() is "Fact" or "FactAttribute" or "Theory" or "TheoryAttribute"),
-                    snapshot, mayReadRoot && WholeTreeSourceReaderDetector.RootSeed(declaration),
-                    mayStartProcess && WholeTreeSourceReaderDetector.ProcessSeed(declaration),
+                    snapshot, rootSeed, processSeed,
                     symbol is IMethodSymbol callable ? callable.Parameters.Select(parameter => parameter.Name).ToArray() : [],
                     calls.Order(StringComparer.Ordinal).ToArray(), invocationTexts.ToArray(), invocations.ToArray()));
             }
@@ -161,10 +171,11 @@ internal static class SourceReadingGuardTestClasses
         }
     }
 
-    // Guard declarations cannot occur inside a body or initializer. Keep the same declaration
-    // order as SourceReaderFileFacts.Declarations, which defines the persisted member ordinals.
+    // Extraction and ordinal lookup use the same declaration boundaries and syntax order.
     private static bool ContainsDeclarations(SyntaxNode node) =>
         node is not (BlockSyntax or ArrowExpressionClauseSyntax or EqualsValueClauseSyntax);
+
+    internal static bool IsGuardDeclarationContext(SyntaxNode node) => node.Ancestors().All(ContainsDeclarations);
 
     internal static IEnumerable<SyntaxNode> GuardDeclarations(SyntaxNode root) => root.DescendantNodes(ContainsDeclarations)
         .Where(node => node is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax ||

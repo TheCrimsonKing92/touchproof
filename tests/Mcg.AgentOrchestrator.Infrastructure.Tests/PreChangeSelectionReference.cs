@@ -262,7 +262,7 @@ internal static class PreChangeSelectionReference
                     .Select(symbol => symbol.Name)
                     .ToHashSet(StringComparer.Ordinal);
                 var hasMemberFilters = frontier.Any(symbol => symbol.MemberFilter is not null);
-                bool ReferencesFrontier(CSharpTestClassScanner.SourceTypeDeclaration declaration) =>
+                bool ReferencesFrontier(PreChangeTestClassScanner.SourceTypeDeclaration declaration) =>
                     declaration.ReferencedIdentifiers.Overlaps(frontierSet) &&
                     (!hasMemberFilters || frontier.Any(symbol => References(declaration, symbol, knownMembersByType)));
 
@@ -618,7 +618,7 @@ internal static class PreChangeSelectionReference
         foreach (var source in snapshot.Sources)
         {
             reparsedFileCount++;
-            if (!CSharpTestClassScanner.TryReadSourceSymbols(source.Source, out var symbols))
+            if (!PreChangeTestClassScanner.TryReadSourceSymbols(source.Source, out var symbols))
             {
                 failure =
                     $"Reverse-dependency source could not be parsed: {ToRepositoryPath(repositoryRoot, source.Path)}";
@@ -807,7 +807,7 @@ internal static class PreChangeSelectionReference
     internal sealed record IndexedSourceFile(
         string Path,
         bool IsTargetTestProject,
-        CSharpTestClassScanner.SourceSymbols? Symbols);
+        PreChangeTestClassScanner.SourceSymbols? Symbols);
 
     internal sealed record ReverseDependencyIndex(
         IReadOnlyDictionary<string, IndexedSourceFile> Files,
@@ -838,7 +838,7 @@ internal static class PreChangeSelectionReference
         ranges.Any(range => startLine <= range.EndLine && range.StartLine <= endLine);
 
     private static IReadOnlySet<string>? SeedFilter(
-        CSharpTestClassScanner.SourceTypeDeclaration declaration,
+        PreChangeTestClassScanner.SourceTypeDeclaration declaration,
         IReadOnlyList<(int StartLine, int EndLine)>? ranges,
         bool isShippingFile)
     {
@@ -884,7 +884,7 @@ internal static class PreChangeSelectionReference
     }
 
     internal static IReadOnlySet<string>? ConsumerFilter(
-        CSharpTestClassScanner.SourceTypeDeclaration declaration,
+        PreChangeTestClassScanner.SourceTypeDeclaration declaration,
         IReadOnlyList<FrontierSymbol> frontier,
         IReadOnlyDictionary<string, HashSet<string>> knownMembersByType,
         IReadOnlySet<string>? shippingFrontier,
@@ -978,7 +978,7 @@ internal static class PreChangeSelectionReference
     }
 
     private static bool References(
-        CSharpTestClassScanner.SourceTypeDeclaration declaration,
+        PreChangeTestClassScanner.SourceTypeDeclaration declaration,
         FrontierSymbol symbol,
         IReadOnlyDictionary<string, HashSet<string>> knownMembersByType) =>
         declaration.ReferencedIdentifiers.Contains(symbol.Name) &&

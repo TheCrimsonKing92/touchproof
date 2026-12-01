@@ -34,7 +34,7 @@ internal static class PreChangeSelectionSourceGuards
         var pathsByTree = sources.Trees.Distinct().ToDictionary(tree => tree, tree => SourceReaderFileFacts.RelativePath(sources, tree));
         foreach (var tree in sources.Trees)
         {
-            var description = SourceReaderFileFacts.Describe(sources, tree);
+            var description = PreChangeSourceReaderFileFacts.Describe(sources, tree);
             if (paths is not null && !paths.Contains(description.Path)) continue;
             var model = compilation.GetSemanticModel(tree);
             var types = new List<SourceReaderFileFacts.TypeFact>();
@@ -51,7 +51,7 @@ internal static class PreChangeSelectionSourceGuards
             }
             var members = new List<SourceReaderFileFacts.MemberFact>();
             var ordinal = 0;
-            foreach (var declaration in SourceReaderFileFacts.Declarations(tree.GetRoot()))
+            foreach (var declaration in PreChangeSourceReaderFileFacts.Declarations(tree.GetRoot()))
             {
                 var position = ordinal++;
                 var owner = declaration.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault();

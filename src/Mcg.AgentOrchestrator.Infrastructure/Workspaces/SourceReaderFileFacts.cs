@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using Microsoft.CodeAnalysis;
@@ -60,56 +61,129 @@ internal sealed record SourceReaderFileFacts(
         (sources.RepositoryRoot is { } root && System.IO.Path.IsPathRooted(tree.FilePath)
             ? System.IO.Path.GetRelativePath(root, tree.FilePath) : tree.FilePath).Replace('\\', '/');
 
-    internal static SourceReaderFileFacts Describe(ImpactReplayTestSourceIndex sources, SyntaxTree tree)
+    internal static SourceReaderFileFacts Describe(ImpactReplayTestSourceIndex sources, SyntaxTree tree) =>
+        Describe(sources, tree, null, null);
+
+    internal static SourceReaderFileFacts Describe(
+        ImpactReplayTestSourceIndex sources, SyntaxTree tree,
+        List<SyntaxNode>? guardTypes, List<SyntaxNode>? guardMembers)
     {
         var root = tree.GetRoot();
-        var nodes = root.DescendantNodes().ToArray();
-        var references = root.DescendantTokens().Where(token => token.IsKind(SyntaxKind.IdentifierToken))
-            .Select(token => token.ValueText).Concat(nodes.SelectMany(ImplicitReferences))
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        // These causes cannot be bounded by declaration/reference names in either changed version.
-        var unbounded = nodes.Any(node => node is BaseTypeDeclarationSyntax and not
-                (ClassDeclarationSyntax or StructDeclarationSyntax or InterfaceDeclarationSyntax or
-                    EnumDeclarationSyntax or RecordDeclarationSyntax) ||
-            node is UsingDirectiveSyntax directive && directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)) ||
-            references.Any(name => IsCollectionBuilder(name) || name is
-                "InterpolatedStringHandler" or "InterpolatedStringHandlerAttribute" or
-                "AsyncMethodBuilder" or "AsyncMethodBuilderAttribute");
-        var contentHash = Hash(tree.GetText().ToString());
-        var scanPositions = nodes.OfType<InvocationExpressionSyntax>()
-            .Where(AssemblyScanningGuardTestClasses.IsScanSite).Select(call => call.SpanStart).Distinct().ToArray();
-        return new(RelativePath(sources, tree), contentHash,
-            nodes.OfType<ClassDeclarationSyntax>().Any(type => type.Identifier.ValueText == "RepositorySourceSnapshotCache"),
-            unbounded, GetDeclaredNames(nodes), references, GetDeclarationShapes(nodes), [],
-            nodes.OfType<ClassDeclarationSyntax>().Select(type => new TypeFact("", ImpactReplayTestSourceIndex.ClassName(type),
-                null, type.BaseList?.WithoutTrivia().ToFullString() ?? "")).ToArray(), [])
+        var declared = new HashSet<string>(StringComparer.Ordinal);
+        var references = new HashSet<string>(StringComparer.Ordinal);
+        var shapes = new List<string>();
+        var types = new List<TypeFact>();
+        var scans = new HashSet<int>();
+        var declaresSnapshotCache = false;
+        var unbounded = false;
+
+        foreach (var item in root.DescendantNodesAndTokens())
         {
-            AssemblyScans = scanPositions.Length == 0 ? null : new(contentHash, tree.Length, scanPositions),
+            if (item.AsNode() is not { } node)
+            {
+                var token = item.AsToken();
+                if (token.IsKind(SyntaxKind.IdentifierToken))
+                    references.Add(token.ValueText);
+                continue;
+            }
+
+            foreach (var name in ImplicitReferences(node))
+                references.Add(name);
+            AddDeclaredNames(node, declared);
+            if (HasDeclarationShape(node)) shapes.Add(DeclarationShape(node));
+
+            switch (node)
+            {
+                case BaseTypeDeclarationSyntax or DelegateDeclarationSyntax:
+                    if (guardTypes is not null && SourceReadingGuardTestClasses.IsGuardDeclarationContext(node))
+                        guardTypes.Add(node);
+                    if (node is ClassDeclarationSyntax type)
+                    {
+                        declaresSnapshotCache |= type.Identifier.ValueText == "RepositorySourceSnapshotCache";
+                        // Semantic extraction supplies its own type facts for these declarations.
+                        if (guardTypes is null)
+                            types.Add(new("", ImpactReplayTestSourceIndex.ClassName(type),
+                                null, type.BaseList?.WithoutTrivia().ToFullString() ?? ""));
+                    }
+                    else if (node is BaseTypeDeclarationSyntax and not
+                        (StructDeclarationSyntax or InterfaceDeclarationSyntax or EnumDeclarationSyntax or RecordDeclarationSyntax))
+                        unbounded = true;
+                    break;
+                case UsingDirectiveSyntax directive when directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword):
+                    unbounded = true;
+                    break;
+                case InvocationExpressionSyntax call when AssemblyScanningGuardTestClasses.IsScanSite(call):
+                    scans.Add(call.SpanStart);
+                    break;
+                case BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or
+                    VariableDeclaratorSyntax { Parent: { Parent: BaseFieldDeclarationSyntax } }:
+                    if (guardMembers is not null && SourceReadingGuardTestClasses.IsGuardDeclarationContext(node))
+                        guardMembers.Add(node);
+                    break;
+            }
+        }
+
+        references.RemoveWhere(string.IsNullOrWhiteSpace);
+        // These causes cannot be bounded by declaration/reference names in either changed version.
+        unbounded |= references.Any(name => IsCollectionBuilder(name) || name is
+            "InterpolatedStringHandler" or "InterpolatedStringHandlerAttribute" or
+            "AsyncMethodBuilder" or "AsyncMethodBuilderAttribute");
+        var contentHash = Hash(tree.GetText().ToString());
+        shapes.Sort(StringComparer.Ordinal);
+        return new(RelativePath(sources, tree), contentHash, declaresSnapshotCache, unbounded,
+            declared.Order(StringComparer.Ordinal).ToArray(), references.Order(StringComparer.Ordinal).ToArray(),
+            shapes.ToArray(), [], types.ToArray(), [])
+        {
+            AssemblyScans = scans.Count == 0 ? null : new(contentHash, tree.Length, scans.ToArray()),
             SyntaxRoot = root
         };
     }
 
+    private static string[] GetDeclaredNames(IEnumerable<SyntaxNode> nodes)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in nodes)
+            AddDeclaredNames(node, names);
+        return names.Order(StringComparer.Ordinal).ToArray();
+    }
+
     // Include namespace segments and attribute shorthand as conservative invalidation names.
-    private static string[] GetDeclaredNames(IEnumerable<SyntaxNode> nodes) =>
-        nodes.SelectMany(node => node switch
+    private static void AddDeclaredNames(SyntaxNode node, HashSet<string> names)
+    {
+        switch (node)
         {
-            RecordDeclarationSyntax record => RecordNames(record),
-            BaseTypeDeclarationSyntax type => new[] { type.Identifier.ValueText },
-            DelegateDeclarationSyntax type => new[] { type.Identifier.ValueText },
-            OperatorDeclarationSyntax op => new[] { OperatorName(op.OperatorToken.Text) },
-            ConversionOperatorDeclarationSyntax conversion => new[] { OperatorName(conversion.ImplicitOrExplicitKeyword.Text) },
-            IndexerDeclarationSyntax => new[] { IndexerName },
-            MethodDeclarationSyntax method => new[] { method.Identifier.ValueText },
-            PropertyDeclarationSyntax property => new[] { property.Identifier.ValueText },
-            EventDeclarationSyntax member => new[] { member.Identifier.ValueText },
-            VariableDeclaratorSyntax variable => new[] { variable.Identifier.ValueText },
-            EnumMemberDeclarationSyntax member => new[] { member.Identifier.ValueText },
-            BaseNamespaceDeclarationSyntax space => space.Name.DescendantTokens()
-                .Where(token => token.IsKind(SyntaxKind.IdentifierToken)).Select(token => token.ValueText),
-            _ => Enumerable.Empty<string>()
-        }).Where(name => !string.IsNullOrWhiteSpace(name)).SelectMany(NameVariants)
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            case RecordDeclarationSyntax record:
+                foreach (var name in RecordNames(record)) Add(name);
+                return;
+            case BaseNamespaceDeclarationSyntax space:
+                foreach (var token in space.Name.DescendantTokens())
+                    if (token.IsKind(SyntaxKind.IdentifierToken)) Add(token.ValueText);
+                return;
+        }
+
+        Add(node switch
+        {
+            BaseTypeDeclarationSyntax type => type.Identifier.ValueText,
+            DelegateDeclarationSyntax type => type.Identifier.ValueText,
+            OperatorDeclarationSyntax op => OperatorName(op.OperatorToken.Text),
+            ConversionOperatorDeclarationSyntax conversion => OperatorName(conversion.ImplicitOrExplicitKeyword.Text),
+            IndexerDeclarationSyntax => IndexerName,
+            MethodDeclarationSyntax method => method.Identifier.ValueText,
+            PropertyDeclarationSyntax property => property.Identifier.ValueText,
+            EventDeclarationSyntax member => member.Identifier.ValueText,
+            VariableDeclaratorSyntax variable => variable.Identifier.ValueText,
+            EnumMemberDeclarationSyntax member => member.Identifier.ValueText,
+            _ => null
+        });
+
+        void Add(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            names.Add(name);
+            if (name.Length > 9 && name.EndsWith("Attribute", StringComparison.Ordinal))
+                names.Add(name[..^9]);
+        }
+    }
 
     private static string OperatorName(string token) => "operator " + token;
 
@@ -127,13 +201,15 @@ internal sealed record SourceReaderFileFacts(
         name.Length > 9 && name.EndsWith("Attribute", StringComparison.Ordinal) ? [name, name[..^9]] : [name];
 
     private static string[] GetDeclarationShapes(IEnumerable<SyntaxNode> nodes) =>
-        nodes.Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax or BaseNamespaceDeclarationSyntax ||
-                node is ConstructorDeclarationSyntax or TypeParameterConstraintClauseSyntax or EnumMemberDeclarationSyntax ||
-                node is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax or IndexerDeclarationSyntax ||
-                node is PropertyDeclarationSyntax property && property.Modifiers.Any(SyntaxKind.RequiredKeyword) ||
-                node is FieldDeclarationSyntax field && (field.Modifiers.Any(SyntaxKind.ConstKeyword) ||
-                    field.Modifiers.Any(SyntaxKind.RequiredKeyword)))
-            .Select(DeclarationShape).Order(StringComparer.Ordinal).ToArray();
+        nodes.Where(HasDeclarationShape).Select(DeclarationShape).Order(StringComparer.Ordinal).ToArray();
+
+    private static bool HasDeclarationShape(SyntaxNode node) =>
+        node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax or BaseNamespaceDeclarationSyntax ||
+        node is ConstructorDeclarationSyntax or TypeParameterConstraintClauseSyntax or EnumMemberDeclarationSyntax ||
+        node is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax or IndexerDeclarationSyntax ||
+        node is PropertyDeclarationSyntax property && property.Modifiers.Any(SyntaxKind.RequiredKeyword) ||
+        node is FieldDeclarationSyntax field && (field.Modifiers.Any(SyntaxKind.ConstKeyword) ||
+            field.Modifiers.Any(SyntaxKind.RequiredKeyword));
 
     // Syntax-only declaration shape: scope, kind, name, arity and accessibility can all change lookup
     // inside an unchanged member signature. Constant values also flow through unchanged declarations
@@ -235,6 +311,10 @@ internal sealed record SourceReaderFileFacts(
 
     internal static string Hash(string text)
     {
+        // Preserve the persisted little-endian UTF-16 hash, including unmatched surrogates.
+        if (BitConverter.IsLittleEndian)
+            return Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan())));
+
         var bytes = new byte[checked(text.Length * sizeof(char))];
         for (var index = 0; index < text.Length; index++)
             BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(index * sizeof(char)), text[index]);

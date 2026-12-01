@@ -77,16 +77,19 @@ internal static class WholeTreeSourceReaderDetector
         }
     }
 
-    internal static bool RootSeed(SyntaxNode node) => node.DescendantNodes().OfType<InvocationExpressionSyntax>()
-        .Any(call => call.Expression is MemberAccessExpressionSyntax access &&
-            access.Name.Identifier.ValueText == "Find" && Name(access.Expression) == "VerifiedRepositoryRoot");
+    internal static bool IsRootSeed(InvocationExpressionSyntax call) =>
+        call.Expression is MemberAccessExpressionSyntax access &&
+        access.Name.Identifier.ValueText == "Find" && Name(access.Expression) == "VerifiedRepositoryRoot";
 
-    internal static bool ProcessSeed(SyntaxNode node) =>
-        node.DescendantNodes().OfType<ObjectCreationExpressionSyntax>().Any(creation =>
-            creation.Type.ToString().Split('.').Last() is "Process" or "ProcessStartInfo") ||
-        node.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
-            call.Expression is MemberAccessExpressionSyntax access && Name(access.Expression) == "Process" &&
-            access.Name.Identifier.ValueText == "Start");
+    internal static bool IsProcessCreation(ObjectCreationExpressionSyntax creation)
+    {
+        var type = creation.Type.ToString().AsSpan();
+        return type[(type.LastIndexOf('.') + 1)..] is "Process" or "ProcessStartInfo";
+    }
+
+    internal static bool IsProcessStart(InvocationExpressionSyntax call) =>
+        call.Expression is MemberAccessExpressionSyntax access &&
+        access.Name.Identifier.ValueText == "Start" && Name(access.Expression) == "Process";
 
     private static bool GitThroughHelpers(string symbol, Body body,
         Dictionary<string, ExpressionSyntax> bindings, HashSet<string> active, HashSet<string> gitCallers,

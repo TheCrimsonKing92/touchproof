@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -9,6 +11,114 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 // Parallel-safe: the tests use in-memory trees or a private checkout.
 public sealed class SelectionComputationMechanismTests
 {
+    [Theory]
+    [InlineData("public class Outer { public class Inner { [MyFact] void Test() {} } }", true, null)]
+    [InlineData("public class Outer { public record Inner(); [Xunit.Theory] void Test() {} }", true, "Outer")]
+    [InlineData("public class First {} public class Second { [Fact] void Test() {} }", true, "Second")]
+    [InlineData("/* start\r\nend */ public class WithLines { const string Value = @\"one\r\ntwo\";\n[Fact] void Test() {} }", true, "WithLines")]
+    [InlineData("public class Broken { public class Nested {", false, null)]
+    public void DeclarationScan_PreservesNestingAndSourceSymbols(string source, bool readable, string? className)
+    {
+        Assert.Equal(readable, PreChangeTestClassScanner.TryReadSourceSymbols(source, out var expected));
+        Assert.Equal(readable, CSharpTestClassScanner.TryReadSourceSymbols(source, out var actual));
+        Assert.Equal(readable, CSharpTestClassScanner.TryReadClassNames(source, out var classNames));
+        Assert.Equal(className is null ? Array.Empty<string>() : [className], classNames);
+        Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual));
+    }
+
+    [Fact]
+    public void ParallelParse_ReportsFirstInvalidSourceInSnapshotOrder()
+    {
+        using var fixture = new RepositoryTestReachTests.RepositoryFixture();
+        const string first = RepositoryTestReachTests.RepositoryFixture.Other;
+        const string second = RepositoryTestReachTests.RepositoryFixture.Source;
+        fixture.Write(second, "public class Later {");
+        fixture.Write(first, "public class Earliest {");
+
+        var expected = PreChangeSelectionReference.Read(fixture.Root, [second], bypassCache: true, cache: new());
+        var actual = ReverseDependencyTestImpactReader.Read(fixture.Root, [second], bypassCache: true, cache: new());
+
+        Assert.Equal(ReverseDependencySelectionOutcome.Unreadable, actual.Outcome);
+        Assert.Equal($"Reverse-dependency source could not be parsed: {first}", actual.Reason);
+        Assert.Equal(1, actual.CacheReceipt?.ReparsedFileCount);
+        Assert.Equal(expected.Reason, actual.Reason);
+        Assert.Equal(expected.CacheReceipt, actual.CacheReceipt);
+    }
+
+    [Fact]
+    public void GuardFactPass_CollectsDeclarationsInPersistedMemberOrder()
+    {
+        var tree = CSharpSyntaxTree.ParseText("""
+            global using System;
+            namespace A.B;
+            class RepositorySourceSnapshotCache;
+            class Outer<T> where T : class
+            {
+                const int First = 1, Second = 2;
+                int Value { get; } = First;
+                int this[int index] => index + Value;
+                record Nested(int Id) { void M() { int Local() => Id; Local(); } }
+            }
+            """, path: "Guard.cs");
+        var index = new ImpactReplayTestSourceIndex([tree]);
+        var expected = PreChangeSourceReaderFileFacts.Describe(index, tree);
+        var types = new List<SyntaxNode>();
+        var members = new List<SyntaxNode>();
+
+        var actual = SourceReaderFileFacts.Describe(index, tree, types, members);
+
+        Assert.NotEmpty(types);
+        Assert.NotEmpty(members);
+        Assert.Equal(PreChangeSourceReaderFileFacts.Declarations(tree.GetRoot()), members);
+        Assert.Equal(tree.GetRoot().DescendantNodes().Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax), types);
+        Assert.Empty(actual.Types);
+        Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual with { Types = expected.Types }));
+        Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(SourceReaderFileFacts.Describe(index, tree)));
+        Assert.Equal(PreChangeSourceReaderFileFacts.Hash("a\ud800z"), SourceReaderFileFacts.Hash("a\ud800z"));
+    }
+
+    [Fact]
+    public void GuardBindings_ReuseResolvedCallButKeepDelegateAndCandidateTargets()
+    {
+        var tree = CSharpSyntaxTree.ParseText("""
+            class Helper
+            {
+                public System.Action Callback { get; } = () => {};
+                public void Resolve(int value) {}
+                public void Resolve(string value) {}
+                public void Check(int value) {}
+                public void Check(string value) {}
+            }
+            class Tests
+            {
+                void Use(Helper helper)
+                {
+                    helper.Resolve(1);
+                    helper.Check(new object());
+                    helper.Callback();
+                    helper.Extend();
+                }
+            }
+            static class Extensions
+            {
+                public static void Extend(this Helper helper) {}
+            }
+            """, path: "Guard.cs");
+        var index = new ImpactReplayTestSourceIndex([tree]);
+        var bound = new ConcurrentBag<string>();
+
+        var expected = PreChangeSelectionSourceGuards.Extract(index, paths: null);
+        var actual = SourceReadingGuardTestClasses.Extract(index, paths: null, expression => bound.Add(expression.ToString()));
+
+        Assert.Contains("helper.Resolve(1)", bound);
+        Assert.Contains("helper.Extend()", bound);
+        Assert.DoesNotContain("helper.Resolve", bound);
+        Assert.DoesNotContain("helper.Extend", bound);
+        Assert.Contains("helper.Check", bound);
+        Assert.Contains("helper.Callback", bound);
+        Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual));
+    }
+
     [Fact]
     public void InventoryAndGuardIndex_ShareOneColdParsePerSource()
     {

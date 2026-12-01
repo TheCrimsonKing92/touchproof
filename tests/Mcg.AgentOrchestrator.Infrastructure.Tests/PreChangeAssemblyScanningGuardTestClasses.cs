@@ -34,7 +34,7 @@ internal static class PreChangeAssemblyScanningGuardTestClasses
         var lengths = scanFiles.Select(file => file.TextLength).ToHashSet();
         var trees = sources.Trees.ToDictionary(tree => Path.GetFullPath(tree.FilePath, root), PathComparer);
         var sites = trees.Where(pair => lengths.Contains(pair.Value.Length))
-            .Select(pair => (pair.Key, File: byHash.GetValueOrDefault(SourceReaderFileFacts.Hash(pair.Value.GetText().ToString()))))
+            .Select(pair => (pair.Key, File: byHash.GetValueOrDefault(PreChangeSourceReaderFileFacts.Hash(pair.Value.GetText().ToString()))))
             .Where(pair => pair.File is not null).ToDictionary(pair => pair.Key, pair => pair.File!, PathComparer);
         var runnable = classes.Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
         var results = new HashSet<AssemblyScanningGuardTestClasses.SelectionReason>();

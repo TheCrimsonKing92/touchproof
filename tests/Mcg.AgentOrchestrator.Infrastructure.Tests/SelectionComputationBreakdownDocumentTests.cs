@@ -30,7 +30,11 @@ public sealed class SelectionComputationBreakdownDocumentTests
         var dominant = sampled.MaxBy(row => Percent(row[1]))!;
         Assert.Contains($"**{dominant[0]}** dominates the full selection session.", lines);
 
-        foreach (var header in new[] { "Phase (sampled thread time)", "Phase (final sampled session)" })
+        foreach (var header in new[]
+                 {
+                     "Phase (sampled thread time)", "Phase (final sampled session)",
+                     "Phase (single-pass declarations and guard facts)"
+                 })
         {
             var comparison = rows.SkipWhile(row => row[0] != header).Skip(2)
                 .TakeWhile(row => row.Length == 3 && row[1].EndsWith('%') && row[2].EndsWith('%')).ToArray();

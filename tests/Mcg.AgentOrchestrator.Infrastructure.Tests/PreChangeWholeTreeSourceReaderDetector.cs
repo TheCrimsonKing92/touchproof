@@ -20,7 +20,7 @@ internal static class PreChangeWholeTreeSourceReaderDetector
         // The merged facts follow candidate tree order, including full-only inputs with empty paths.
         foreach (var (tree, file) in sources.Trees.Zip(files))
         {
-            var nodes = SourceReaderFileFacts.Declarations(tree.GetRoot()).ToArray();
+            var nodes = PreChangeSourceReaderFileFacts.Declarations(tree.GetRoot()).ToArray();
             foreach (var member in file.Members)
             {
                 if (!declarations.TryGetValue(member.Id, out var bodies)) declarations[member.Id] = bodies = [];
