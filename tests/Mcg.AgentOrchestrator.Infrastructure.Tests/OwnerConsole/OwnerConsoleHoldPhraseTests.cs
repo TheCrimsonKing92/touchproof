@@ -105,6 +105,92 @@ public sealed class OwnerConsoleHoldPhraseTests
         Assert.Equal(row.Stage, row.StageWithoutQuestion);
     }
 
+    [Fact]
+    public async Task BoardNamesDependencyAndItsOwnBoardStatus()
+    {
+        const string dependent = "11111111000000000000000000000000";
+        const string dependency = "22222222000000000000000000000001";
+        const string samePrefix = "22222222000000000000000000000002";
+        var model = await HeldBoard([
+            (dependent, $"dependency:{dependency}/dependency-wait", "waiting on dependency 22222222"),
+            (dependency, "untyped/AcceptanceQueue", "gate queue"),
+            (samePrefix, "untyped/WorkerCapacity", "worker queue")], passedGoal: dependent);
+
+        var dependencyRow = Assert.Single(model.Board, row => row.GoalId == dependency);
+        Assert.Equal("waiting for gate (2nd in queue), 12m", dependencyRow.Stage);
+        var dependentRow = Assert.Single(model.Board, row => row.GoalId == dependent);
+        Assert.Equal($"waiting on 22222222 ({dependencyRow.Stage})", dependentRow.Stage);
+        Assert.Equal(dependentRow.Stage, dependentRow.StageWithoutQuestion);
+    }
+
+    [Theory]
+    [InlineData("untyped/None", "waiting on dependency 22222222", "waiting on dependency 22222222")]
+    [InlineData("untyped/0", "holding for owner", "holding for owner")]
+    [InlineData("landing/new-kind", "conductor detail\nsecond line", "conductor detail")]
+    [InlineData("untyped/None", "  NoNe  ", "held")]
+    [InlineData("untyped/UnknownOwner", " \n ", "held")]
+    public async Task HeldGoalNeverRendersNone(string kind, string reason, string expected)
+    {
+        var model = await HeldBoard([("11111111000000000000000000000000", kind, reason)]);
+
+        Assert.Equal($"{expected}, 12m", Assert.Single(model.Board).Stage);
+    }
+
+    [Fact]
+    public async Task PassedGateHoldWithoutUsableReasonRendersHeld()
+    {
+        const string id = "11111111000000000000000000000000";
+        var model = await HeldBoard([(id, "untyped/None", "NoNe")], passedGoal: id);
+
+        var row = Assert.Single(model.Board);
+        Assert.True(row.IsPassedGateHeld);
+        Assert.Equal("gate passed, landing held: held, 12m", row.Stage);
+    }
+
+    [Fact]
+    public async Task BoardShowsDependencyChainAndHandlesCyclesAndMissingGoals()
+    {
+        const string dependent = "11111111000000000000000000000000";
+        const string dependency = "22222222000000000000000000000000";
+        const string missing = "33333333000000000000000000000000";
+        var model = await HeldBoard([
+            (dependent, $"dependency:{dependency},{missing}/dependency-wait", "dependent hold"),
+            (dependency, $"dependency:{dependent}/dependency-wait", "dependency hold")]);
+
+        Assert.Equal("waiting on 22222222 (waiting on 11111111 (dependent hold)); waiting on 33333333 (status unavailable)",
+            Assert.Single(model.Board, row => row.GoalId == dependent).Stage);
+    }
+
+    private static Task<OwnerConsoleViewModel> HeldBoard(
+        (string Id, string Kind, string Reason)[] holds, string? passedGoal = null)
+    {
+        var now = new DateTimeOffset(2026, 10, 28, 16, 0, 0, TimeSpan.Zero);
+        var clock = new OwnerConsoleTestClock { Now = now };
+        var harness = new OwnerConsoleHarness(clock);
+        foreach (var (id, _, _) in holds) harness.AddGoal(id, "Verify the feature", AgentRole.Developer);
+        var byId = holds.ToDictionary(hold => hold.Id);
+        var snapshot = harness.Kernel.ExportSnapshot();
+        harness.Kernel.ReplaceWithSnapshot(snapshot with
+        {
+            Goals = snapshot.Goals.Select(goal => goal with
+            {
+                Status = GoalStatus.Verified,
+                Tasks = goal.Tasks.Select(task => task with { Status = WorkTaskStatus.Completed }).ToArray(),
+                Timeline = [new(goal.Id, null, ProgressKind.GoalPolicyDecision, "entered Verified", now.AddHours(-2))],
+                LandingBlocker = new(byId[goal.Id].Kind, byId[goal.Id].Reason, "hold",
+                    now.AddMinutes(-12), "conductor", "next-tick")
+            }).ToArray()
+        });
+        const string candidate = "cccccccccccccccccccccccccccccccccccccccc";
+        return new OwnerConsoleViewModelBuilder(harness.State, harness.Questions, harness.Liveness,
+            new Epics(), clock, gateProgress: _ => OwnerConsoleGateProgress.Idle(),
+            candidateGate: goal => goal.Id.Value == passedGoal ? (candidate, new[]
+            {
+                new GoalOperationJournalEntry("attempt", goal.Id, "acceptance", GoalOperationStatus.Completed,
+                    now, "gate result", BranchHeadSha: candidate, AcceptanceOutcome: "passed")
+            }) : null).BuildBoardAsync();
+    }
+
     private static void AssertPlain(string phrase)
     {
         Assert.False(string.IsNullOrWhiteSpace(phrase));
