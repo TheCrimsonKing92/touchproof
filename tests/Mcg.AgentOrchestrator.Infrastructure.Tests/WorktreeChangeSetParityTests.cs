@@ -66,6 +66,76 @@ public sealed class WorktreeChangeSetParityTests
         AssertInProcess(fixture, expected);
     }
 
+    [Theory]
+    [InlineData("same-file-reinclude", "keep.log", "drop.log")]
+    [InlineData("deeper-overrides-root", "sub/run.trx", "top.trx")]
+    [InlineData("excluded-parent-stays-ignored", "visible", "ignored/keep.txt")]
+    [InlineData("info-exclude-negation", "keep.local", "drop.local")]
+    public void TryCompute_NegatedIgnoreRule_MatchesFourStepDigestWithoutStatus(
+        string shape, string included, string excluded)
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var rootIgnore = Path.Combine(fixture.Repo, ".gitignore");
+        switch (shape)
+        {
+            case "same-file-reinclude":
+                File.AppendAllText(rootIgnore, "*.log\n!\n!keep.log\n!drop.log\ndrop.log\n");
+                break;
+            case "deeper-overrides-root":
+                File.AppendAllText(rootIgnore, "*.trx\n");
+                var nested = Directory.CreateDirectory(Path.Combine(fixture.Repo, "sub"));
+                File.WriteAllText(Path.Combine(nested.FullName, ".gitignore"), "!*.trx\n");
+                fixture.Git("add", "sub/.gitignore");
+                fixture.Git("commit", "-m", "nested ignore");
+                break;
+            case "excluded-parent-stays-ignored":
+                File.AppendAllText(rootIgnore, "!ignored/keep.txt\n");
+                var ignored = Directory.CreateDirectory(Path.Combine(fixture.Repo, "ignored"));
+                File.WriteAllText(Path.Combine(ignored.FullName, ".gitignore"), "!keep.txt\n");
+                // A tracked file makes the scanner descend even though the directory is excluded.
+                fixture.Git("add", "-f", "ignored/.gitignore");
+                fixture.Git("commit", "-m", "tracked ignore in excluded directory");
+                break;
+            case "info-exclude-negation":
+                var userGit = Directory.CreateDirectory(Path.Combine(fixture.Root, "git"));
+                File.WriteAllText(Path.Combine(userGit.FullName, "ignore"), "keep.local\n");
+                var info = Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));
+                File.WriteAllText(Path.Combine(info.FullName, "exclude"), "*.local\n!keep.local\n");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(shape), shape, null);
+        }
+
+        File.WriteAllText(Path.Combine(fixture.Repo, included), "included\n");
+        File.WriteAllText(Path.Combine(fixture.Repo, excluded), "excluded\n");
+        Assert.Equal(excluded, fixture.Git("check-ignore", excluded).Trim());
+        Assert.Equal(included, fixture.Git("ls-files", "--others", "--exclude-standard").Trim());
+        AssertInProcess(fixture, fixture.OriginalDigest());
+    }
+
+    [Fact]
+    public void TryCompute_RepositoryRootIgnoreNegations_MatchesFourStepDigest()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        // Keep the root .gitignore groups in their original order.
+        File.WriteAllText(Path.Combine(fixture.Repo, ".gitignore"), """
+            *.trx
+            !scripts/fixtures/test-cost-ranking/**/*.trx
+            !scripts/fixtures/test-cost-ranking/*.trx
+            !scripts/fixtures/test-cost-ranking-invalid/*.trx
+
+            .env
+            .env.*
+            !.env.example
+            """ + "\n");
+        fixture.Git("commit", "-am", "repository root ignore rules");
+        File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "tracked edit\n");
+        File.WriteAllText(Path.Combine(fixture.Repo, ".env.example"), "included\n");
+        Assert.Equal("tracked.txt", fixture.Git("diff", "--name-only").Trim());
+        Assert.Equal(".env.example", fixture.Git("ls-files", "--others", "--exclude-standard").Trim());
+        AssertInProcess(fixture, fixture.OriginalDigest());
+    }
+
     [Fact]
     public void TryCompute_UserIgnore_UsesTheGitXdgLocationAndDoesNotIgnoreTrackedEdits()
     {
