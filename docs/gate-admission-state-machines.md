@@ -247,9 +247,28 @@ Pending exits on release, main movement or expiration. Reserved decisions are pr
 | --- | --- | --- | --- |
 | Absent or Waiting | The first unresolved dependency still blocks a Verified or Verifying goal | Waiting | The [evaluator](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDependencyHoldEvaluator.cs#L78) supplies the full ID. The [recorder](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorLandingBlockerRecorder.cs#L39) writes a typed `dependency-wait` blocker. Re-observing the same identity preserves `Since` ([Goal.cs:280](../src/Mcg.AgentOrchestrator.Core/Domain/Goal.cs#L280)). |
 | Waiting | The dependency lands and no blocking edge remains | Released | The evaluator skips completed dependencies ([ConductorDependencyHoldEvaluator.cs:53](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDependencyHoldEvaluator.cs#L53)). The reconciler clears the wait on that tick ([ConductorDependencyEdgeReconciler.cs:51](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDependencyEdgeReconciler.cs#L51)). |
-| Waiting | A Failed or Retired dependency is terminal without landing | Escalated | The evaluator names the dependency and terminal status ([ConductorDependencyHoldEvaluator.cs:61](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDependencyHoldEvaluator.cs#L61)). The conductor sets the dependent aside with that reason ([ConductorBatchLoop.cs:1373](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs#L1373)). |
+| Waiting | A Failed or Retired dependency is terminal without landing | Escalated | The evaluator names the dependency and terminal status ([ConductorDependencyHoldEvaluator.cs:61](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDependencyHoldEvaluator.cs#L61)). The conductor sets the dependent aside with that reason ([ConductorBatchLoop.cs:1385](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs#L1385)). |
 | Waiting | A dependency is abandoned (`Cancelled`) or `Superseded` | EdgeDropped today, Escalated under the proposed model | The reconciler currently removes the edge, records `DEPENDENCY_EDGE_DROPPED` with the full ID and status, and re-evaluates remaining edges ([ConductorDependencyEdgeReconciler.cs:33](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDependencyEdgeReconciler.cs#L33), [ConductorDependencyEdgeReconciler.cs:40](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDependencyEdgeReconciler.cs#L40)). Proposed escalation uses the named terminal dependency and the existing set-aside path. |
 | Waiting | The first owning tick at or after 24 hours of waiting on the same dependency binding | AgedOut with escalation (proposed) | Measure dependency-wait age from the persisted `Since` ([Goal.cs:280](../src/Mcg.AgentOrchestrator.Core/Domain/Goal.cs#L280)). The proposed transition names the dependency and its current landing blocker kind and reason ([Goal.cs:269](../src/Mcg.AgentOrchestrator.Core/Domain/Goal.cs#L269)), falling back to its current hold ([Goal.cs:238](../src/Mcg.AgentOrchestrator.Core/Domain/Goal.cs#L238)) or reporting that its blocker is unavailable. |
+
+## M6. Dispatch-start reservation holds
+
+Each episode binds a goal, task, latest prepared dispatch and the reservation receipt that blocked its start. The refusal points back to the owner receipt, which can belong to an earlier dispatch with the same retry context.
+
+| From | Event and guard | To |
+| --- | --- | --- |
+| Prepared | Admission and launch record a process | Started |
+| Prepared | Admission refuses a start while another owner holds the reservation | Owner held |
+| Owner held | The first conductor tick observes the owner's expiry at or before the current time and finds neither a claim nor a start | Eligible |
+| Eligible | Recovery confirmation and admission allow the start and the process is recorded | Started |
+| Eligible | The dispatch remains Running without a process or start claim | Stalled |
+| Stalled | A worker start is recorded | Started |
+| Stalled | The third qualifying tick still sees the same expired, unclaimed episode at the recovery boundary | Re-derived |
+| Prepared, Owner held, Eligible or Stalled | The dispatch or receipt is released or replaced, or the task leaves Running | Released |
+
+`ConductorBatchLoop.ReadmitResolvedSetAsideGoals` owns re-admission to the same tick's dispatch-start walk in [ConductorBatchLoop.DependencyReadmission.cs:85](../src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.DependencyReadmission.cs#L85). The normal start path still validates reservation takeover.
+
+`ReservationBlockedStartBound` counts qualifying ticks independently of set-aside selection. The first expired tick counts as one, and the first two ticks allow the start path to proceed. On tick three the conductor rechecks the episode in the same goal state store used by dispatch-start claims. One transaction returns the task to assignment and records the typed policy decision with the goal, task, receipt and tick count. A recorded start or an outstanding start claim closes the episode to automatic re-derivation. Tick counts are local to the active conductor run.
 
 ## Gaps
 
