@@ -88,14 +88,14 @@ public sealed class MergeTrainReceiptTransitionRejectionTests : IDisposable
         for (var tick = 1; tick < UnusedPassedTickLimit; tick++)
         {
             var pass = new Guid(tick, 0, 0, new byte[8]);
-            Assert.Contains(generation, store.ReconcilePassedReceipts(pass, unheld));
-            Assert.Contains(generation, store.ReconcilePassedReceipts(pass, unheld));
-            Assert.Contains(generation, store.ReconcilePassedReceipts(Guid.Empty, held));
+            Assert.Contains(generation, store.ReconcilePassedReceipts(pass, unheld).Waiting);
+            Assert.Contains(generation, store.ReconcilePassedReceipts(pass, unheld).Waiting);
+            Assert.Contains(generation, store.ReconcilePassedReceipts(Guid.Empty, held).Waiting);
         }
         var reopened = new MergeTrainAcceptanceStore(Database, _clock);
         Assert.NotNull(reopened.TryReadReceipt(train));
-        Assert.Contains(generation, reopened.ReconcilePassedReceipts(new Guid(1, 0, 0, new byte[8]), unheld));
-        Assert.Empty(reopened.ReconcilePassedReceipts(new Guid(UnusedPassedTickLimit, 0, 0, new byte[8]), unheld));
+        Assert.Contains(generation, reopened.ReconcilePassedReceipts(new Guid(1, 0, 0, new byte[8]), unheld).Waiting);
+        Assert.Empty(reopened.ReconcilePassedReceipts(new Guid(UnusedPassedTickLimit, 0, 0, new byte[8]), unheld).Waiting);
         Assert.Equal(MergeTrainInvalidationReason.UnusedPassedExpired, reopened.TryReadInvalidation(train)?.Reason);
     }
 

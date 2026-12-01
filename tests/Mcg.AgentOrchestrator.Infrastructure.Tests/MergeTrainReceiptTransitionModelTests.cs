@@ -209,6 +209,57 @@ public sealed class MergeTrainReceiptTransitionModelTests
         }
     }
 
+    [Fact]
+    public void PreparedReceiptWithMovedMainReportsStaleOnceUntilFinalized()
+    {
+        var directory = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            var clock = new ModelClock();
+            var store = new MergeTrainAcceptanceStore(Path.Combine(directory, "train.db"), clock);
+            var receipt = store.SaveGateReceipt(CreateReleaseReceipt(directory));
+            var train = receipt.Identity.Value;
+            store.PrepareLanding(receipt, new string('e', 40), receipt.Identity.ObservedMainRevision);
+            var holds = new PassedMergeTrainReceiptHolds(clock.GetUtcNow);
+            var reported = new HashSet<string>();
+            var movedMain = new string('f', 40);
+            var candidates = new[] { ImplicationCandidate('a', 'a', movedMain), ImplicationCandidate('b', 'b', movedMain) };
+            var staleObservations = 0;
+            var staleReports = 0;
+
+            for (var pass = 1; pass <= 3; pass++)
+            {
+                holds.BeginPass();
+                Assert.Empty(PassedMergeTrainReceiptSelector.Find(candidates, new HashSet<string>(),
+                    (stale, moved) =>
+                    {
+                        Assert.Equal(receipt.ReceiptId, stale.ReceiptId);
+                        Assert.Equal("integration", moved);
+                        staleObservations++;
+                        if (holds.ReportStaleOnce(reported, stale))
+                            staleReports++;
+                    },
+                    null, null, null, _ => throw new InvalidOperationException("Ready candidate heads are supplied."),
+                    null, store.ReadReplayCandidatesForGoal, () => new HashSet<string>(), (_, _) => true, "integration"));
+                Assert.Equal(pass, staleObservations);
+                Assert.Equal(1, staleReports);
+                holds.EndPass();
+                holds.Reconcile(store, [], reported);
+            }
+
+            store.CompleteLandingEffects(train, receipt.ReceiptId);
+            holds.BeginPass();
+            holds.EndPass();
+            holds.Reconcile(store, [], reported);
+            Assert.Empty(store.ReadReplayCandidatesForGoal(candidates[0].GoalId));
+            Assert.Empty(reported);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(directory);
+        }
+    }
+
     private static void Released(string doc)
     {
         Assert.Equal(1, Bound(doc, "Member hold released", "owning tick"));

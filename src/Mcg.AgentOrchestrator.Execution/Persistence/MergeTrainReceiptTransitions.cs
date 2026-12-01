@@ -214,11 +214,11 @@ internal static class MergeTrainReceiptTransitions
             return decision.Result == Result.Applied && reported.Add(key);
         }
 
-        internal static void RetireStaleReports(HashSet<string> reported, IReadOnlySet<Generation> stillWaiting,
+        internal static void RetireStaleReports(HashSet<string> reported, IEnumerable<Generation> replayable,
             DateTimeOffset now)
         {
             if (reported.Count == 0) return;
-            var activeKeys = stillWaiting.Select(StaleKey).ToHashSet(StringComparer.Ordinal);
+            var activeKeys = replayable.Select(StaleKey).ToHashSet(StringComparer.Ordinal);
             var decision = Apply(new(Stage.Passed, StaleReported: true), new Retire(), now);
             if (decision.Result == Result.Applied && !decision.State.StaleReported)
                 reported.RemoveWhere(key => !activeKeys.Contains(key));

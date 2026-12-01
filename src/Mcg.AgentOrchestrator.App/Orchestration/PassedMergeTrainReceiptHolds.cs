@@ -119,10 +119,11 @@ internal sealed class PassedMergeTrainReceiptHolds
         HashSet<string> reported)
     {
         var active = _ledger.Active.Concat(pending.Select(MergeTrainAcceptanceStore.GenerationOf)).ToHashSet();
-        var stillWaiting = store.ReconcilePassedReceipts(_pass, active);
+        var (stillWaiting, prepared) = store.ReconcilePassedReceipts(_pass, active);
         var now = _utcNow();
         _ledger.RetireDisposed(generation => !stillWaiting.Contains(generation), now);
-        HoldLedger.RetireStaleReports(reported, stillWaiting, now);
+        // A prepared generation can still be offered for replay and observed as stale.
+        HoldLedger.RetireStaleReports(reported, stillWaiting.Concat(prepared), now);
     }
 
     internal bool ReportStaleOnce(HashSet<string> reported, MergeTrainReceipt receipt) =>

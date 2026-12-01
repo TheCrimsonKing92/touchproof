@@ -358,22 +358,32 @@ public sealed class MergeTrainAcceptanceStore
         return decision.State.Stage == Stage.Passed;
     }
 
-    internal IReadOnlySet<Generation> ReconcilePassedReceipts(Guid pass, IReadOnlySet<Generation> activeHolds)
+    internal (IReadOnlySet<Generation> Waiting, IReadOnlyList<Generation> Prepared) ReconcilePassedReceipts(
+        Guid pass, IReadOnlySet<Generation> activeHolds)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = $"""
-            SELECT r.train_id, r.payload_json FROM merge_train_receipts r
+            SELECT r.train_id, r.payload_json, l.train_id IS NOT NULL
+            FROM merge_train_receipts r
+            LEFT JOIN merge_train_landings l ON l.train_id=r.train_id
             WHERE {PassReconciliationPredicate}
-              AND NOT EXISTS (SELECT 1 FROM merge_train_landings l WHERE l.train_id=r.train_id);
+              AND (l.train_id IS NULL OR (l.state='prepared' AND l.receipt_id=r.receipt_id));
             """;
         var waiting = new List<(string Train, ReceiptDto Receipt)>();
+        var prepared = new List<Generation>();
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
-                waiting.Add((reader.GetString(0), JsonSerializer.Deserialize<ReceiptDto>(reader.GetString(1), JsonOptions)!));
+            {
+                var dto = JsonSerializer.Deserialize<ReceiptDto>(reader.GetString(1), JsonOptions)!;
+                if (reader.GetBoolean(2))
+                    prepared.Add(new(dto.ReceiptId, dto.CompletedAt));
+                else
+                    waiting.Add((reader.GetString(0), dto));
+            }
         }
         var stillWaiting = new HashSet<Generation>();
         var now = _clock.GetUtcNow();
@@ -386,7 +396,7 @@ public sealed class MergeTrainAcceptanceStore
             if (decision.State.Stage == Stage.Passed) stillWaiting.Add(generation);
         }
         transaction.Commit();
-        return stillWaiting;
+        return (stillWaiting, prepared);
     }
 
     public IReadOnlyList<MergeTrainReceipt> ReadReceiptsSince(DateTimeOffset since)
