@@ -1,9 +1,53 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 public sealed class GoalGitFactIndexTests
 {
+    [Xunit.Fact]
+    public void Build_ProductionCallSitesUseUsingDeclarations()
+    {
+        var repositoryRoot = VerifiedRepositoryRoot.Find();
+        var snapshot = RepositorySourceSnapshotCache.Get(repositoryRoot);
+        var productionFiles = snapshot.Files.Where(path =>
+            path.StartsWith("src/", StringComparison.Ordinal) &&
+            !SourceGuardFileFilter.WorkspaceAndReports.Excludes(path) &&
+            snapshot.GetText(path).Contains(nameof(GoalGitFactIndex), StringComparison.Ordinal));
+        var buildCalls = new List<string>();
+        var violations = new List<string>();
+
+        foreach (var path in productionFiles)
+        {
+            var root = snapshot.GetSyntaxTree(path).GetRoot();
+            // Keep factory calls visible to the source guard when importing the type.
+            foreach (var import in root.DescendantNodes().OfType<UsingDirectiveSyntax>())
+            {
+                if (import.Name?.GetLastToken().ValueText == nameof(GoalGitFactIndex))
+                    violations.Add($"{path}:{import.GetLocation().GetLineSpan().StartLinePosition.Line + 1} imports the index type");
+            }
+
+            foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (call.Expression is not MemberAccessExpressionSyntax access ||
+                    access.Name.Identifier.ValueText != nameof(GoalGitFactIndex.Build) ||
+                    access.Expression.GetLastToken().ValueText != nameof(GoalGitFactIndex))
+                    continue;
+
+                var location = $"{path}:{call.GetLocation().GetLineSpan().StartLinePosition.Line + 1}";
+                buildCalls.Add(location);
+                if (call.Parent is not EqualsValueClauseSyntax initializer ||
+                    initializer.Parent?.Parent?.Parent is not LocalDeclarationStatementSyntax declaration ||
+                    declaration.UsingKeyword.RawKind != (int)SyntaxKind.UsingKeyword)
+                    violations.Add(location);
+            }
+        }
+
+        Assert.NotEmpty(buildCalls);
+        Assert.Empty(violations);
+    }
+
     [Xunit.Fact]
     public void BuildBranchQueryFailureMarksEvidenceUnavailable()
     {

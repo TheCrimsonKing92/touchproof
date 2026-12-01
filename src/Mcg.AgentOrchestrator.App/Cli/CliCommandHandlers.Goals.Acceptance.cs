@@ -659,8 +659,8 @@ private static bool TryNormalizePrematureCompletedGoalForAcceptance(
         detail = $"acceptance normalization skipped: goal {goalPrefix} is not in a git worktree.";
         return false;
     }
-
-    var gitFacts = GoalGitFactIndex.Build(context.Workspace.ExecutionDirectory, context.Workspace.IntegrationBranch).BuildGoalBranchFacts(goal);
+    using var gitFactIndex = GoalGitFactIndex.Build(context.Workspace.ExecutionDirectory, context.Workspace.IntegrationBranch);
+    var gitFacts = gitFactIndex.BuildGoalBranchFacts(goal);
     var hasBranchArtifact = context.Worktrees.TryResolve(context.Workspace.ExecutionDirectory, goal.Id) is not null ||
         gitFacts.HasGoalBranch;
     if (!hasBranchArtifact || gitFacts.BranchAlreadyLanded)
