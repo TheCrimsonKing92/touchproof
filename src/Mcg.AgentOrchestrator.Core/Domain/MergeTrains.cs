@@ -96,7 +96,11 @@ public enum MergeTrainGateOutcome
 
 public enum MergeTrainInvalidationReason
 {
-    BindingChanged
+    BindingChanged,
+    HoldReleased,
+    UnusedPassedExpired,
+    MemberWaitExpired,
+    PreparedRecoveryExpired
 }
 
 public enum MergeTrainEjectionReason
