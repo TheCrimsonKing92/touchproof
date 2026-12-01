@@ -224,7 +224,11 @@ internal sealed class GoalGitFactIndex(
             }
             finally
             {
-                if (usedFallback) TreeContentFallbackCount++;
+                if (usedFallback)
+                {
+                    TreeContentFallbackCount++;
+                    GitLaunchWindowCensus.NotifyTreeContentFallback();
+                }
             }
         }
         return state;

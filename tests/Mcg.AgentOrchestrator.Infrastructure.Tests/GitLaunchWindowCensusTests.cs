@@ -1,9 +1,95 @@
 using System.Runtime.CompilerServices;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Hook swaps forward all existing instrumentation; probes are synchronous and test-identity scoped.
 public sealed class GitLaunchWindowCensusTests
 {
+    private const string LegacyTick = "TICK_GIT_CENSUS tick=1 elapsed_ms=20 git_launches=0 git_wall_ms=0 git_timed=0 git_subcommands=none git_call_sites=none";
+
+    [Fact]
+    public async Task TreeContentFallbacks_SumOnlyInTheCurrentWindow()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Git census fixture", [new TaskSpec(TaskId.New(), "Work", AgentRole.Developer)]);
+        goal = Goal.FromSnapshot(goal.ToSnapshot() with { Status = GoalStatus.Verified });
+        var branch = GoalWorktrees.BranchName(goal.Id);
+        var main = new string('a', 40);
+        var tip = new string('b', 40);
+        var missingRoot = Path.Combine(Path.GetTempPath(), $"missing-reader-{Guid.NewGuid():N}");
+        using var census = GitLaunchWindowCensus.Install();
+        using var outside = CreateIndex();
+        AssertFallback(outside);
+
+        using var first = CreateIndex();
+        using var second = CreateIndex();
+        using var tickWindow = census.OpenWindow("tick");
+        _ = outside.BuildGoalBranchFacts(goal);
+        AssertFallback(first);
+        await Task.Run(() => AssertFallback(second));
+        Task independent;
+        using (ExecutionContext.SuppressFlow())
+            independent = Task.Run(() =>
+            {
+                using var separateWindow = census.OpenWindow("tick");
+                using var separateIndex = CreateIndex();
+                AssertFallback(separateIndex);
+                Assert.Equal(1, separateWindow.Close().TreeContentFallbacks);
+            });
+        await independent;
+
+        AssertRoundTrip(tickWindow.Close(), 2);
+        using var empty = census.OpenWindow("tick");
+        _ = first.BuildGoalBranchFacts(goal);
+        _ = second.BuildGoalBranchFacts(goal);
+        AssertRoundTrip(empty.Close(), 0);
+
+        GoalGitFactIndex CreateIndex() => new(missingRoot, true,
+            new Dictionary<string, string> { [branch] = tip }, new HashSet<string>(), new HashSet<string>(), main,
+            gitRunner: (_, args) => args[0] switch
+            {
+                "cherry" => new(0, $"+ {tip}\n", ""),
+                "merge-base" => new(1, "", ""),
+                _ => throw new InvalidOperationException($"Unexpected git command {args[0]}")
+            });
+
+        void AssertFallback(GoalGitFactIndex index)
+        {
+            Assert.Equal(GoalBranchContentState.AbsentFromMain, index.BuildGoalBranchFacts(goal).ContentState);
+            Assert.Equal(1, index.TreeContentFallbackCount);
+        }
+
+        static void AssertRoundTrip(GitLaunchWindowCensus.Totals totals, long expected)
+        {
+            var detail = GitLaunchWindowCensus.FormatTick(1, 20, totals);
+            Assert.Equal($"{LegacyTick} treeContentFallbacks={expected}", detail);
+            Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
+            Assert.NotNull(tick);
+            Assert.Equal(expected, tick.TreeContentFallbacks);
+        }
+    }
+
+    [Fact]
+    public void TryParseTick_LegacyLineDefaultsFallbacksToZero()
+    {
+        Assert.True(GitLaunchWindowCensus.TryParseTick(LegacyTick, out var tick));
+        Assert.NotNull(tick);
+        Assert.Equal(0, tick.TreeContentFallbacks);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("-1")]
+    [InlineData("x")]
+    [InlineData("1\0")]
+    [InlineData("9223372036854775808")]
+    public void TryParseTick_RejectsMalformedFallbackCount(string field)
+    {
+        Assert.False(GitLaunchWindowCensus.TryParseTick($"{LegacyTick} treeContentFallbacks={field}", out var tick));
+        Assert.Null(tick);
+    }
+
     [Fact]
     public async Task FlowWindows_ExcludeUnrelatedWorkAndIncludeInheritedWork()
     {
