@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit.Sdk;
 
 public sealed class WorkflowDecisionCoverageRatchetTests
@@ -20,7 +22,6 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         "ConductorDriver.FindingEvidenceDeveloperHandoff.cs : TryRouteDeliveredFindingEvidenceToDeveloper : Developer evidence handoff hold has no decision.",
         "ConductorDriver.FindingEvidenceRequests.cs : FocusedEvidencePendingHeld : Target-typed pending evidence hold sets ownership only.",
         "ConductorDriver.GitAndLeaseHelpers.cs : ReplacementEvidenceMutationHeld : Replacement mutation hold factory leaves attribution to callers.",
-        "ConductorDriver.LandingCompletion.cs : Escalate : Escalation factory leaves attribution to callers.",
         "ConductorDriver.PreDispatchIntegration.cs : TryIntegrateMainBeforeReadOnlyDispatch : Integration refusal escalations have no decisions.",
         "ConductorDriver.PreReviewEvidence.cs : TryRunPreReviewEvidenceStage : Evidence failure escalation branches have no decisions.",
         "ConductorDriver.PreReviewEvidenceRouting.cs : TryStopRepeatedPreReviewMappingRetry : Mapping retry hold and escalation have no decisions.",
@@ -244,12 +245,48 @@ public sealed class WorkflowDecisionCoverageRatchetTests
     public void MalformedSource_FailsLoudly() =>
         Assert.Throws<XunitException>(() => Scan("Broken.cs", "class Broken { private object Run() { return new ConductorAdvanceOutcome.Held(state, \"x\");"));
 
+    [Xunit.Fact]
+    public void EscalateFactoryDecisionArgument_ClassifiesOmittedAndSuppliedDecision()
+    {
+        const string source = """
+            partial class ConductorDriver
+            {
+                private object Missing() => Escalate(goal, prefix, policy, state, "x");
+                private object KindOnly() => Escalate(goal, prefix, policy, state, "x", kind: k);
+                private object Positional() => Escalate(goal, prefix, policy, state, Format(a, b), null, decision);
+                private object GenericPositional() => Escalate(goal, prefix, policy, state, Format<int, string>(), null, decision);
+                private object GenericPositionalNull() => Escalate(goal, prefix, policy, state, Format<int, string>(), k, null);
+                private object Named() => Escalate(goal, prefix, policy, state, "x", decision: decision);
+                private object NamedNull() => Escalate(goal, prefix, policy, state, "x", decision: null);
+                private object PositionalDefault() => Escalate(goal, prefix, policy, state, "x", k, default);
+                private object NamedTypedDefault() => Escalate(goal, prefix, policy, state, "x", decision: default(PolicyDecisionRecord));
+                private object ParenthesizedNull() => Escalate(goal, prefix, policy, state, "x", decision: (null));
+                private object ParenthesizedDefault() => Escalate(goal, prefix, policy, state, "x", k, (default));
+                private object ParenthesizedTypedDefault() => Escalate(goal, prefix, policy, state, "x", decision: (default(PolicyDecisionRecord)));
+                private object SuppressedNull() => Escalate(goal, prefix, policy, state, "x", k, null!);
+                private object NestedSuppressedNull() => Escalate(goal, prefix, policy, state, "x", decision: ((null!)));
+                private object WrappedDecision() => Escalate(goal, prefix, policy, state, "x", decision: ((decision))!);
+                private object DefaultWithFallback() => Escalate(goal, prefix, policy, state, "x", decision: default(PolicyDecisionRecord) ?? Build());
+                private object NestedComma() => Escalate(goal, prefix, policy, state, "x", decision: Build(a, b));
+                private object IncidentalMarker() => Escalate(goal, prefix, policy, state, Format(other.ToRecord()), decision: null);
+            }
+            """;
+        Assert.Equal(new[]
+        {
+            "Driver.cs : GenericPositionalNull", "Driver.cs : IncidentalMarker", "Driver.cs : KindOnly", "Driver.cs : Missing",
+            "Driver.cs : NamedNull", "Driver.cs : NamedTypedDefault", "Driver.cs : NestedSuppressedNull",
+            "Driver.cs : ParenthesizedDefault", "Driver.cs : ParenthesizedNull", "Driver.cs : ParenthesizedTypedDefault",
+            "Driver.cs : PositionalDefault", "Driver.cs : SuppressedNull"
+        }, Scan("Driver.cs", source));
+    }
+
     internal static string[] Scan(string fileName, string text) => Scan([(fileName, text)]);
 
     internal static string[] Scan(IEnumerable<(string FileName, string Text)> sources)
         => ScanSites(sources).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
-    internal static string[] ScanSites(IEnumerable<(string FileName, string Text)> sources)
+    internal static string[] ScanSites(
+        IEnumerable<(string FileName, string Text)> sources, bool requireEscalationDecisionArgument = false)
     {
         var files = sources.Select(source => Parse(source.FileName, source.Text)).ToArray();
         var helpers = files.SelectMany(file => file.Members.Where(member => ReturnsOutcome(member.Signature)))
@@ -275,8 +312,12 @@ public sealed class WorkflowDecisionCoverageRatchetTests
                 var targetTyped = call == "new" && member is not null && Regex.IsMatch(member.Signature, @"\bConductorAdvanceOutcome\s*\.\s*(?:Held|Escalated)\??\s*$");
                 if (!direct && !escalation && !helper && !targetTyped) continue;
                 if (member is null) throw new XunitException($"Cannot attribute outcome site in {file.Name} at offset {site.Index} to a member.");
+                if (escalation && HasEscalationDecision(file, open)) continue;
                 var end = ExpressionEnd(file.Code, file.Pairs, open);
-                if (!IsDecided(file, member, site.Index, end, attaching)) found.Add($"{file.Name} : {member.Name}");
+                var markerStart = escalation ? file.Pairs[open] + 1 : site.Index;
+                if ((escalation && requireEscalationDecisionArgument) ||
+                    !IsDecided(file, member, site.Index, markerStart, end, attaching))
+                    found.Add($"{file.Name} : {member.Name}");
             }
         }
         return found.Order(StringComparer.Ordinal).ToArray();
@@ -318,9 +359,35 @@ public sealed class WorkflowDecisionCoverageRatchetTests
 
     private static bool ReturnsOutcome(string signature) => Regex.IsMatch(signature, @"\bConductorAdvanceOutcome(?:\s*\.\s*(?:Held|Escalated))?\??\s*$");
 
-    private static bool IsDecided(Source file, Member member, int start, int end, HashSet<string> attaching)
+    private static bool HasEscalationDecision(Source file, int open)
     {
-        if (DecisionMarker.IsMatch(file.Code[start..end])) return true;
+        const int decisionPosition = 6;
+        var arguments = SyntaxFactory.ParseArgumentList(file.Text[open..(file.Pairs[open] + 1)]).Arguments;
+        var argument = arguments.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "decision");
+        if (argument is null && arguments.Count > decisionPosition && arguments[decisionPosition].NameColon is null)
+            argument = arguments[decisionPosition];
+
+        var expression = argument?.Expression;
+        while (true)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
+                    break;
+                case PostfixUnaryExpressionSyntax suppression when suppression.Kind() == SyntaxKind.SuppressNullableWarningExpression:
+                    expression = suppression.Operand;
+                    break;
+                default:
+                    return expression is { IsMissing: false } &&
+                        expression.Kind() is not (SyntaxKind.NullLiteralExpression or SyntaxKind.DefaultLiteralExpression or SyntaxKind.DefaultExpression);
+            }
+        }
+    }
+
+    private static bool IsDecided(Source file, Member member, int start, int markerStart, int end, HashSet<string> attaching)
+    {
+        if (DecisionMarker.IsMatch(file.Code[markerStart..end])) return true;
         // A decision-attaching wrapper consumes this expression directly.
         foreach (var pair in file.Pairs.Where(pair => file.Code[pair.Key] == '(' && pair.Key < start && pair.Value >= end))
         {
@@ -428,7 +495,7 @@ public sealed class WorkflowDecisionCoverageRatchetTests
             else continue;
             members.Add(new(match.Groups["name"].Value, match.Groups["signature"].Value, open, bodyStart, end, code[bodyStart..end]));
         }
-        return new(name, code, pairs, members);
+        return new(name, text, code, pairs, members);
     }
 
     private static int SkipWhitespace(string text, int start)
@@ -500,6 +567,6 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         throw new XunitException("Unterminated source literal.");
     }
 
-    private sealed record Source(string Name, string Code, Dictionary<int, int> Pairs, List<Member> Members);
+    private sealed record Source(string Name, string Text, string Code, Dictionary<int, int> Pairs, List<Member> Members);
     private sealed record Member(string Name, string Signature, int ParameterOpen, int Start, int End, string Body);
 }
