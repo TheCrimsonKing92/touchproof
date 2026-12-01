@@ -19,6 +19,7 @@ internal static class FixtureGitLaunchBudget
     {
         lock (ObserverLock)
         {
+            using var measurement = InProcessGitFunnel.PreserveCensusLaunches();
             using var funnel = InProcessGitFunnel.Observe();
             using var census = GitLaunchWindowCensus.Install();
             using var window = census.OpenWindow(phase);
