@@ -19,8 +19,7 @@ internal sealed partial class ConductorDriver
             decision = LandingDecisionFacts.WithIntegrationRefusal(decision, attempt.Detail);
         }
 
-        var result = Escalate(goal, goalPrefix, policy, state, decision.Reason);
-        return result with { Outcome = ((ConductorAdvanceOutcome.Escalated)result.Outcome) with { Decision = decision } };
+        return Escalate(goal, goalPrefix, policy, state, decision.Reason, decision: decision);
     }
 
     private ConductorAdvanceResult? CreateLandingRebaseOutcome(
@@ -102,8 +101,8 @@ internal sealed partial class ConductorDriver
         var decision = LandingCompletionPolicy.Evaluate(facts);
         if (decision.Action != LandingCompletionAction.Escalate)
             throw new InvalidOperationException("Landing completion escalation requires an escalate decision.");
-        var result = Escalate(goal, goalPrefix, policy, GoalLifecycleState.Verified, decision.Reason, decision.EscalationKind);
-        return result with { Outcome = ((ConductorAdvanceOutcome.Escalated)result.Outcome) with { Decision = decision.ToRecord() } };
+        return Escalate(goal, goalPrefix, policy, GoalLifecycleState.Verified, decision.Reason,
+            decision.EscalationKind, decision.ToRecord());
     }
 
     private ConductorAdvanceResult CreateLandingMutationCompletionHold(
@@ -137,7 +136,7 @@ internal sealed partial class ConductorDriver
         if (kind == "ownership-hold")
             return MakeResult(goal.Id.Value, goalPrefix, policy,
                 new ConductorAdvanceOutcome.Escalated(GoalLifecycleState.Verified, decision.Reason) { Decision = landResult.Decision.Decision ?? decision.ToRecord() });
-        var result = Escalate(goal, goalPrefix, policy, GoalLifecycleState.Verified, decision.Reason);
-        return result with { Outcome = ((ConductorAdvanceOutcome.Escalated)result.Outcome) with { Decision = landResult.Decision.Decision ?? decision.ToRecord() } };
+        return Escalate(goal, goalPrefix, policy, GoalLifecycleState.Verified, decision.Reason,
+            decision: landResult.Decision.Decision ?? decision.ToRecord());
     }
 }
