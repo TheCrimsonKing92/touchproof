@@ -5,6 +5,9 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class ConductorLandingBlockerRecorder
 {
+    internal const string DependencyWaitStagePrefix = "dependency:";
+    internal const string DependencyWaitSlug = "dependency-wait";
+
     internal static readonly IReadOnlyDictionary<string, (string Actor, string Verb)> NextActions =
         new Dictionary<string, (string, string)>(StringComparer.Ordinal)
         {
@@ -25,8 +28,41 @@ internal static class ConductorLandingBlockerRecorder
             ["gate-start-infrastructure-deferred"] = ("conductor", "next-tick"),
             ["gate-start-build-slots-busy"] = ("conductor", "next-tick"),
             ["gate-start-build-lock-blocked"] = ("conductor", "next-tick"),
-            ["attempt-running-in-background"] = ("conductor", "gate-reconciliation")
+            ["attempt-running-in-background"] = ("conductor", "gate-reconciliation"),
+            [DependencyWaitSlug] = ("conductor", "next-tick")
         };
+
+    internal static bool IsDependencyWaitKind(string kind) =>
+        kind.StartsWith(DependencyWaitStagePrefix, StringComparison.Ordinal) &&
+        kind.EndsWith("/" + DependencyWaitSlug, StringComparison.Ordinal);
+
+    internal static void ObserveDependencyWait(
+        AgentOrchestratorKernel kernel, Goal goal, IReadOnlyList<GoalId> waitingOn,
+        string reason, DateTimeOffset observedAt, HashSet<GoalId> changedGoalIds)
+    {
+        goal = kernel.GetGoal(goal.Id);
+        var state = goal.Status switch
+        {
+            GoalStatus.Verified => GoalLifecycleState.Verified,
+            GoalStatus.Verifying => GoalLifecycleState.Verifying,
+            _ => (GoalLifecycleState?)null
+        };
+        if (state is null) return;
+
+        var ids = string.Join(',', waitingOn.Select(id => id.Value));
+        var outcome = new ConductorAdvanceOutcome.Held(state.Value, reason, StableIdentity: ids)
+        {
+            Decision = new PolicyDecisionRecord(DependencyWaitStagePrefix + ids, "hold", 0, DependencyWaitSlug,
+                reason, waitingOn.Select(id => new PolicyDecisionFact("dependency", id.Value)).ToArray())
+        };
+        Observe(kernel, goal, outcome, observedAt, changedGoalIds);
+    }
+
+    internal static void ClearDependencyWait(Goal goal, HashSet<GoalId> changedGoalIds)
+    {
+        if (goal.LandingBlocker is { } blocker && IsDependencyWaitKind(blocker.Kind) && goal.ClearLandingBlocker())
+            changedGoalIds.Add(goal.Id);
+    }
 
     internal static void Observe(
         AgentOrchestratorKernel kernel, Goal goal, ConductorAdvanceOutcome outcome,
