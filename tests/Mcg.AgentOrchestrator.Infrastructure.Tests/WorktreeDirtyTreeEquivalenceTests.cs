@@ -97,18 +97,23 @@ public sealed class WorktreeDirtyTreeEquivalenceTests
             Assert.All(outputCodePages, codePage => Assert.Equal(System.Text.Encoding.UTF8.CodePage, codePage));
         Assert.Equal(before, File.ReadAllBytes(index));
         if (shape != "executable-bit-staged") Assert.NotEqual("wbc1:git-tree:" + head, expected);
-        Assert.Equal("status", fixture.Launches[0].Arguments[0]);
+        var launches = fixture.Launches.Select(launch => launch.Arguments[0]).ToArray();
         if (shape == "renamed-staged")
         {
-            // Status alone cannot prove that the index-only destination is not ignored.
-            Assert.Equal(["read-tree", "add", "write-tree"],
-                fixture.Launches.TakeLast(3).Select(launch => launch.Arguments[0]).ToArray());
-            Assert.InRange(fixture.Launches.Count, 4, 5);
+            // The dirty hasher declines an index-only destination, then Git computes the tree.
+            Assert.Equal(["read-tree", "add", "write-tree"], launches[^3..]);
+            Assert.InRange(launches.Length, 3, 4);
+            Assert.All(launches[..^3], launch => Assert.Equal("ls-tree", launch));
         }
         else
         {
-            Assert.InRange(fixture.Launches.Count, 1, 2);
-            Assert.All(fixture.Launches.Skip(1), launch => Assert.Equal("ls-tree", launch.Arguments[0]));
+            // SHA-256 and Unix control-character paths require the status fallback.
+            var statusRequired = shape == "sha256" ||
+                (!OperatingSystem.IsWindows() && shape is ("canonical-order" or "canonical-order-head"));
+            Assert.Equal(statusRequired ? 1 : 0, launches.Count(launch => launch == "status"));
+            var otherLaunches = launches.Where(launch => launch != "status").ToArray();
+            Assert.InRange(otherLaunches.Length, 0, 1);
+            Assert.All(otherLaunches, launch => Assert.Equal("ls-tree", launch));
         }
     }
 }

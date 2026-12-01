@@ -394,6 +394,7 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
 
     [Theory]
     [InlineData("expired")]
+    [InlineData("expired-without-admission")]
     [InlineData("landed")]
     [InlineData("released")]
     public void PendingLanding_LandHeldBeforeMutation_ClearsOnExpiryOrResolution(string resolution)
@@ -416,8 +417,14 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         var holds = new PassedMergeTrainReceiptHolds(() => now);
         var reportedStale = new HashSet<string>();
         var hasReceipt = true;
+        var noAdmission = false;
+        var observationGoalIds = new HashSet<GoalId>();
         var operations = new PassedMergeTrainReceiptAdmission.Operations(
-            (_, _, _, _, _, _) => hasReceipt ? [(selection, fixture.Receipt)] : [],
+            (_, _, _, _, _, observed) =>
+            {
+                observationGoalIds = observed.ToHashSet();
+                return hasReceipt ? [(selection, fixture.Receipt)] : [];
+            },
             (goal, _) => candidates.Single(candidate => candidate.GoalId == goal.Id).ProjectionResult,
             (train, _, policy) => fixture.Driver.RunMergeTrain(train, fixture.Goals, policy,
                 landFromReceiptOnly: true, expectedGateIdentity: fixture.Receipt.Identity.Value));
@@ -427,7 +434,7 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
             var results = new Dictionary<string, ParallelLandingOutcome>();
             var progress = new List<string>();
             var admission = PassedMergeTrainReceiptAdmission.Apply(operations, ConductorAutonomyPolicy.Permissive,
-                eligible, candidates, eligible, results, tick, [], holds, reportedStale,
+                noAdmission ? [] : eligible, noAdmission ? [] : candidates, eligible, results, tick, [], holds, reportedStale,
                 progress.Add, (line, _) => progress.Add(line),
                 (goal, reason) => new ConductorAdvanceResult(goal.Id.Value, goal.Id.Value[..8], "Permissive",
                     new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, reason)
@@ -461,7 +468,8 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         AssertHeld(first);
         Assert.Contains(first.Progress, line => line.StartsWith("ACCEPTANCE_TRAIN ", StringComparison.Ordinal) &&
             line.Contains("landing held at mutation boundary", StringComparison.Ordinal));
-        if (resolution == "expired")
+        var expires = resolution is "expired" or "expired-without-admission";
+        if (expires)
         {
             now += TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1);
             var beforeExpiry = Apply(2);
@@ -474,21 +482,35 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         else
             hasReceipt = false;
 
+        if (resolution == "expired-without-admission")
+        {
+            noAdmission = true;
+            hasReceipt = false;
+        }
         var cleared = Apply(3);
-        AssertCleared(cleared);
-        if (resolution == "expired")
+        if (noAdmission)
+        {
+            Assert.Empty(observationGoalIds);
+            Assert.Empty(cleared.Results);
+            Assert.Empty(holds.HeldGoalIds);
+        }
+        else
+            AssertCleared(cleared);
+        if (expires)
         {
             Assert.Contains(cleared.Progress, line => line ==
                 $"PENDING_LANDING_HOLD_EXPIRED tick=3 receipt={fixture.Receipt.ReceiptId} reason=hold-limit limitMinutes=30");
-            Assert.Contains(cleared.Progress, line => line.StartsWith("ACCEPTANCE_TRAIN ", StringComparison.Ordinal) &&
-                line.Contains("landing held at mutation boundary", StringComparison.Ordinal));
+            if (!noAdmission)
+                Assert.Contains(cleared.Progress, line => line.StartsWith("ACCEPTANCE_TRAIN ", StringComparison.Ordinal) &&
+                    line.Contains("landing held at mutation boundary", StringComparison.Ordinal));
             now += TimeSpan.FromMinutes(1);
         }
         else if (resolution == "landed")
             Assert.Contains(cleared.Progress, line => line.StartsWith("ACCEPTANCE_TRAIN ", StringComparison.Ordinal) &&
                 line.Contains("outcome=passed", StringComparison.Ordinal));
         // The same held landing must not restart its budget or repeat the expiry notification.
-        hasReceipt = resolution == "expired";
+        noAdmission = false;
+        hasReceipt = expires;
         var next = Apply(4);
         AssertCleared(next);
         Assert.DoesNotContain(next.Progress, line => line.StartsWith("PENDING_LANDING_HOLD_EXPIRED ", StringComparison.Ordinal));
