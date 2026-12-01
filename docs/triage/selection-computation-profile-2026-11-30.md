@@ -435,3 +435,114 @@ Guard semantic extraction remains the largest phase. The `Describe` stacks total
 11103.36 ms of frozen sample weight and 5112.36 ms of current sample weight. Roslyn
 symbol binding accounts for 34.54% of current samples. Assembly scan matching accounts
 for 18.42% and changed-test support referrer indexing for 8.16%.
+
+## Reconciling the two preceding reports
+
+The five-round timing runs used the same three candidates. The frozen median moved from
+89438.61 ms to 76682.52 ms, a decrease of 12756.09 ms. The optimized median also fell,
+from 40892.67 ms to 39857.24 ms, a decrease of 1035.43 ms. The lower frozen median moved
+the 60% cutoff down by 5102.43 ms. The resulting gap grew by 4067.00 ms.
+
+A separate matched EventPipe run interleaved the two retained optimized builds for each
+candidate, previous then current. Each build ran once per candidate, for six fresh processes.
+Both used the same Release probe, settings, candidate checkouts and disabled guard-store
+reuse. The previous build is the guard binding and graph reach implementation. The current
+build adds the single-pass declaration and guard fact work. The stable selection digests
+matched in each pair. A local probe compiler overlapped the first profiling pair for
+`9ead607f`. The table uses a fresh pair for that candidate captured after the compiler
+finished. The unprofiled timing runs retain all their observations.
+
+| Candidate | Previous profiled selection (ms) | Current profiled selection (ms) |
+| --- | ---: | ---: |
+| e86739bf | 51441.14 | 40328.64 |
+| 9ead607f | 125671.18 | 60235.97 |
+| 21fa63ec | 53023.87 | 46606.49 |
+
+| Phase (matched optimized builds) | Previous share | Current share | Previous weight (ms) | Current weight (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| File reads and hashing | 4.96% | 2.36% | 11203.46 | 3390.54 |
+| Parsing | 9.94% | 3.75% | 22443.37 | 5390.29 |
+| Index assembly | 0.07% | 0.08% | 161.65 | 108.56 |
+| Closure walk | 0.27% | 0.17% | 606.82 | 250.68 |
+| Git reads | 2.57% | 0.42% | 5802.01 | 607.77 |
+| Residual | 82.19% | 93.21% | 185534.30 | 133814.54 |
+| Guard semantic extraction (within residual) | 36.05% | 50.09% | 81377.48 | 71905.31 |
+| Guard graph evaluation (within residual) | 3.19% | 2.08% | 7207.27 | 2979.91 |
+| Class inventory (within residual) | 13.79% | 10.36% | 31124.82 | 14868.22 |
+| Test-source tree inventory (within residual) | 0.32% | 0.25% | 719.27 | 359.96 |
+| Changed-test support scan (within residual) | 18.70% | 14.35% | 42212.47 | 20602.76 |
+| Selection augmentation (within residual) | 7.76% | 12.63% | 17528.50 | 18129.77 |
+| Plan creation (within residual) | 0.52% | 1.27% | 1172.22 | 1818.66 |
+| Assembly scan matching (within selection augmentation) | 7.08% | 11.69% | 15979.32 | 16779.30 |
+
+The selection-thread sample weights totaled 225751.61 ms and 143562.38 ms.
+Parsing, class inventory and guard semantic extraction all spent less sampled time.
+Assembly scan matching spent 799.98 ms more across the three traces, with the same
+implementation in both builds. The five-round timings supply the median comparison.
+
+## Parallel assembly source preparation
+
+The preceding current profile attributed 25.17 seconds of the 26.30 seconds sampled in
+`AssemblyScanningGuardTestClasses.Match` to `ProjectGraph.Compile`. Parsing project inputs
+accounted for 18.03 seconds of that work. Source preparation now reads and parses independent
+project files with up to eight workers. It reuses indexed test trees and sends syntax trees to
+Roslyn in project source order. If multiple reads fail, it reports the first failure in that
+order. The project graph and the parser's results remain local to this selection.
+
+The final timing comparison ran five interleaved rounds on the same three checkouts, for 15
+fresh processes per variant. Each pair ran the uncached frozen reference first and then the
+optimized code with the same Release settings and filesystem conditions. Candidate order
+rotated between rounds. The session supplied its own `SelectionMilliseconds` and the
+process serialized the stable record afterward. The cohort pools all observations at equal
+candidate weight.
+
+| Candidate | Frozen median [min, max] (ms) | Current median [min, max] (ms) |
+| --- | ---: | ---: |
+| e86739bf | 76130.65 [66619.82, 114494.55] | 30628.58 [28712.01, 55944.19] |
+| 9ead607f | 76344.53 [66555.84, 148708.09] | 31391.10 [29726.05, 69602.20] |
+| 21fa63ec | 143015.54 [83885.92, 182150.32] | 56210.72 [27899.42, 68913.23] |
+| Cohort | 91982.48 [66555.84, 182150.32] | 31391.10 [27899.42, 69602.20] |
+
+The cohort median fell **65.87%**, from 91982.48 ms to 31391.10 ms. The cutoff for a
+60% reduction was 36792.99 ms. All 15 pairs returned the same stable selection record
+with only elapsed time excluded. Each candidate's digest also stayed the same across
+the five rounds. This includes the unmapped-class fallback on `e86739bf` and the
+resolved plans on `9ead607f` and `21fa63ec`.
+
+| Candidate | Frozen observations in round order (ms) | Current observations in round order (ms) |
+| --- | ---: | ---: |
+| e86739bf | 72213.02, 114494.55, 91982.48, 66619.82, 76130.65 | 28712.01, 55944.19, 30628.58, 28749.78, 38321.15 |
+| 9ead607f | 94151.60, 148708.09, 73738.67, 76344.53, 66555.84 | 31391.10, 69602.20, 31228.26, 43963.54, 29726.05 |
+| 21fa63ec | 143015.54, 168513.01, 182150.32, 92338.88, 83885.92 | 68913.23, 56210.72, 65922.62, 27899.42, 30758.90 |
+
+The final EventPipe captures used one fresh process for each candidate and the same
+sampling configuration as the three frozen captures in the single-pass comparison.
+Each selection-thread sample belongs to one phase. The selection thread carries
+wait time for its parallel loops.
+
+| Phase (parallel assembly source preparation) | Frozen share | Current share | Frozen weight (ms) | Current weight (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| File reads and hashing | 2.06% | 5.14% | 4622.72 | 9351.56 |
+| Parsing | 3.50% | 3.66% | 7856.37 | 6662.53 |
+| Index assembly | 0.05% | 0.12% | 109.32 | 218.29 |
+| Closure walk | 0.13% | 0.22% | 283.78 | 402.09 |
+| Git reads | 0.33% | 0.82% | 742.50 | 1498.78 |
+| Residual | 93.94% | 90.03% | 211025.10 | 163754.68 |
+| Guard semantic extraction (within residual) | 39.06% | 45.94% | 87753.31 | 83567.37 |
+| Guard graph evaluation (within residual) | 12.27% | 2.98% | 27565.71 | 5411.52 |
+| Class inventory (within residual) | 8.31% | 11.11% | 18672.59 | 20212.40 |
+| Test-source tree inventory (within residual) | 7.07% | 0.21% | 15881.81 | 375.01 |
+| Changed-test support scan (within residual) | 15.47% | 18.51% | 34747.09 | 33673.54 |
+| Selection augmentation (within residual) | 10.01% | 7.28% | 22489.88 | 13239.50 |
+| Assembly scan matching (within selection augmentation) | 6.03% | 5.18% | 13556.36 | 9420.24 |
+
+The selection-thread sample weights totaled 224639.79 ms for the frozen code and
+181887.92 ms for the current code. Guard semantic extraction remains the largest
+phase by sample weight. Worker stacks contributed another 46394.15 ms of reverse-index
+parsing samples and 32807.59 ms of assembly source preparation samples. Worker time
+can overlap the selection thread and other workers, so the phase shares use the
+selection thread as their denominator.
+
+The live session enters through `AcceptanceImpactSelectionReader.ReadLive`, which calls
+`AcceptanceImpactSelectionReader.Read`. The `ImpactReplay` producer calls that same
+composition with `bypassCache: true`.

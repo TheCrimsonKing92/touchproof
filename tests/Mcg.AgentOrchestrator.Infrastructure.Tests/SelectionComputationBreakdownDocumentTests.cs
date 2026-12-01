@@ -30,14 +30,18 @@ public sealed class SelectionComputationBreakdownDocumentTests
         var dominant = sampled.MaxBy(row => Percent(row[1]))!;
         Assert.Contains($"**{dominant[0]}** dominates the full selection session.", lines);
 
-        foreach (var header in new[]
-                 {
-                     "Phase (sampled thread time)", "Phase (final sampled session)",
-                     "Phase (single-pass declarations and guard facts)"
-                 })
+        (string Header, int Columns)[] phaseComparisons =
+        [
+            ("Phase (sampled thread time)", 3),
+            ("Phase (final sampled session)", 3),
+            ("Phase (single-pass declarations and guard facts)", 3),
+            ("Phase (matched optimized builds)", 5),
+            ("Phase (parallel assembly source preparation)", 5)
+        ];
+        foreach (var (header, columns) in phaseComparisons)
         {
             var comparison = rows.SkipWhile(row => row[0] != header).Skip(2)
-                .TakeWhile(row => row.Length == 3 && row[1].EndsWith('%') && row[2].EndsWith('%')).ToArray();
+                .TakeWhile(row => row.Length == columns && row[1].EndsWith('%') && row[2].EndsWith('%')).ToArray();
             var pairedPhases = phaseNames.Append("residual").Select(name =>
                 Assert.Single(comparison, row => row[0].Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
             foreach (var column in new[] { 1, 2 })
