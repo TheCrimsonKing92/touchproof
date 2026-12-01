@@ -36,16 +36,20 @@ internal static class WorktreeTreeDigest
             var objectsDirectory = gitRunner is null
                 ? WorktreeCleanTreeFastPath.TryLocateObjects(worktreeRoot, readEnvironment) : null;
             string? dirtyStatus = null;
+            WorktreeChangeSetScanner.Result? dirtyChangeSet = null;
             var resolveHeadTree = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
             if (objectsDirectory is not null && WorktreeCleanTreeFastPath.TryMatchClean(
-                worktreeRoot, readEnvironment, run, resolveHeadTree, out var treeId, out dirtyStatus))
+                worktreeRoot, readEnvironment, run, resolveHeadTree, out var treeId, out dirtyStatus, out dirtyChangeSet))
             {
                 digest = $"{Algorithm}:{treeId.ToLowerInvariant()}";
                 reason = "matched";
                 return true;
             }
-            if (dirtyStatus is not null && WorktreeDirtyTreeHasher.TryCompute(
-                worktreeRoot, dirtyStatus, readEnvironment, run, resolveHeadTree, out var dirtyTreeId))
+            string dirtyTreeId;
+            if (dirtyChangeSet is not null
+                ? WorktreeDirtyTreeHasher.TryCompute(worktreeRoot, dirtyChangeSet, out dirtyTreeId)
+                : dirtyStatus is not null && WorktreeDirtyTreeHasher.TryCompute(
+                    worktreeRoot, dirtyStatus, readEnvironment, run, resolveHeadTree, out dirtyTreeId))
             {
                 digest = $"{Algorithm}:{dirtyTreeId}";
                 reason = "matched";

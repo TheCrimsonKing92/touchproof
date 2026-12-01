@@ -74,7 +74,11 @@ internal static class PassedMergeTrainReceiptAdmission
         Action<string, List<string>> recordProgress,
         Func<Goal, string, ConductorAdvanceResult> heldResult)
     {
-        holds.BeginPass();
+        foreach (var expired in holds.BeginPass())
+        {
+            recordProgress($"PENDING_LANDING_HOLD_EXPIRED tick={tick} receipt={expired.ReceiptId} " +
+                $"reason=hold-limit limitMinutes={PendingLandingHoldTransitions.HoldBudgetMinutes}", changedGoalLines);
+        }
         var receiptObservationGoalIds = eligible.Select(goal => goal.Id)
             .Concat(holds.HeldGoalIds).ToHashSet();
         var ineligibleGoalIds = ConductorBatchLoop.TrainIneligibleCriterionEvidenceGoalIds(eligible);
@@ -82,7 +86,7 @@ internal static class PassedMergeTrainReceiptAdmission
         var heldReceipts = new Dictionary<string, MergeTrainReceipt>(StringComparer.Ordinal);
         void ReportStale(MergeTrainReceipt receipt, string moved)
         {
-            holds.PendingLandings.Release(receipt.ReceiptId);
+            holds.PendingLandings.InvalidateBinding(receipt);
             if (holds.ReportStaleOnce(reportedStaleReceiptIds, receipt))
             {
                 if (!AcceptanceRevalidationReceipt.TryReport(receipt, moved, candidates, operations, tick, emitProgress))
@@ -93,7 +97,7 @@ internal static class PassedMergeTrainReceiptAdmission
         foreach (var (selection, receipt) in operations.Find(
                      candidates, ineligibleGoalIds, ReportStale, (receipt, observation) =>
                      {
-                         // Leave this receipt unobserved so EndPass drops any earlier hold on its peers.
+                         // Leave this receipt unobserved so the sweep drops any earlier hold on its peers.
                          if (observation.NotReadyGoalIds.Any(member =>
                                  PassedAcceptanceReceiptReplay.HasRefusedCarryHold(member, results)))
                          {
@@ -114,8 +118,8 @@ internal static class PassedMergeTrainReceiptAdmission
                          }
                          var decision = holds.Observe(receipt,
                              observation with { LandingHeldRequestIds = landingHeldRequestIds }, operations.ReceiptStore);
-                         if (decision.Released || decision.Moved is not null)
-                             holds.PendingLandings.Release(receipt.ReceiptId);
+                         if (decision.Released)
+                             holds.PendingLandings.Release(receipt);
                          if (decision.Moved is not null)
                          {
                              ReportStale(receipt, decision.Moved);
@@ -167,7 +171,7 @@ internal static class PassedMergeTrainReceiptAdmission
             if (run is { LandingOutcome: AcceptanceCohortLandingOutcome.RetryableHold, Receipt: { } pending })
                 holds.PendingLandings.Observe(pending);
             else
-                holds.PendingLandings.Release(receipt.ReceiptId);
+                holds.PendingLandings.Release(receipt);
             RecordMergeTrainResult(selection, eligible, policy, run, operations.TryHoldRefusedCarry,
                 results, tick, changedGoalLines, recordProgress);
             if (run.Detail.StartsWith("outcome=passed", StringComparison.Ordinal))
@@ -201,16 +205,17 @@ internal static class PassedMergeTrainReceiptAdmission
             recordProgress(
                 $"ADMISSION tick={tick} result=held {reason} goal={goal.Id.Value[..8]}", changedGoalLines);
         }
-        var activePendingLandings = holds.PendingLandings.Active(receipt =>
-            recordProgress($"PENDING_LANDING_HOLD_EXPIRED tick={tick} receipt={receipt.ReceiptId} " +
-                "reason=hold-limit limitMinutes=30", changedGoalLines));
+        var activePendingLandings = holds.PendingLandings.Active.ToArray();
         if (operations.ReceiptStore is { } store)
             holds.Reconcile(store, activePendingLandings, reportedStaleReceiptIds);
-        foreach (var decision in PendingLandingAdmissionHold.Evaluate(
-                     eligible.Where(goal => !results.ContainsKey(goal.Id.Value)).ToArray(),
-                     candidates, heldReceipts.Values.Concat(activePendingLandings),
-                     goal => operations.Project(goal, policy)))
+        foreach (var consumed in holds.PendingLandings.ConsumeReservations(
+                     PendingLandingAdmissionHold.Evaluate(
+                         eligible.Where(goal => !results.ContainsKey(goal.Id.Value)).ToArray(),
+                         candidates, heldReceipts.Values.Concat(activePendingLandings),
+                         goal => operations.Project(goal, policy)),
+                     heldReceipts))
         {
+            var decision = consumed.Proposal;
             var goal = eligible.Single(goal => goal.Id == decision.GoalId);
             results[goal.Id.Value] = new ParallelLandingOutcome(
                 heldResult(goal, decision.Reason), SlotIndex: null);
@@ -218,6 +223,7 @@ internal static class PassedMergeTrainReceiptAdmission
                 $"ADMISSION tick={tick} result=held reason=PendingLanding train={decision.Receipt.Identity.Value} " +
                 $"receipt={decision.Receipt.ReceiptId} goal={goal.Id.Value[..8]}", changedGoalLines);
         }
+        holds.PendingLandings.EndPass();
         return ExcludeResults(eligible, candidates, results);
     }
 
