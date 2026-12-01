@@ -80,8 +80,6 @@ internal sealed class PassedMergeTrainReceiptHolds
         var decision = Apply(state, new MergeTrainReceiptTransitions.Observe(knownBinding, operatorHeld is not null), now);
         if (decision.Result != Result.Applied) return new();
         var members = receipt.Identity.Members.Select(member => member.GoalId).ToArray();
-        if (moved is not null && state.Stage != Stage.MemberHeld)
-            store?.InvalidateStaleReceipt(receipt, moved);
         if (!knownBinding)
         {
             _ledger.Update(generation, decision, members);
@@ -117,18 +115,16 @@ internal sealed class PassedMergeTrainReceiptHolds
         _ledger.ApplyToAll(new MergeTrainReceiptTransitions.EndPass(), _utcNow());
     }
 
-    internal void Reconcile(MergeTrainAcceptanceStore store, IReadOnlyList<MergeTrainReceipt> pending)
+    internal void Reconcile(MergeTrainAcceptanceStore store, IReadOnlyList<MergeTrainReceipt> pending,
+        HashSet<string> reported)
     {
         var active = _ledger.Active.Concat(pending.Select(MergeTrainAcceptanceStore.GenerationOf)).ToHashSet();
         var stillWaiting = store.ReconcilePassedReceipts(_pass, active);
-        _ledger.RetireDisposed(generation => !stillWaiting.Contains(generation), _utcNow());
+        var now = _utcNow();
+        _ledger.RetireDisposed(generation => !stillWaiting.Contains(generation), now);
+        HoldLedger.RetireStaleReports(reported, stillWaiting, now);
     }
 
     internal bool ReportStaleOnce(HashSet<string> reported, MergeTrainReceipt receipt) =>
-        HoldLedger.ReportStaleOnce(reported, StaleKey(receipt), _utcNow());
-
-    internal void RetireStaleReport(HashSet<string> reported, MergeTrainReceipt receipt) =>
-        HoldLedger.RetireStaleReport(reported, StaleKey(receipt), _utcNow());
-
-    private static string StaleKey(MergeTrainReceipt receipt) => $"{receipt.ReceiptId}:{receipt.CompletedAt.UtcTicks}";
+        HoldLedger.ReportStaleOnce(reported, MergeTrainAcceptanceStore.GenerationOf(receipt), _utcNow());
 }

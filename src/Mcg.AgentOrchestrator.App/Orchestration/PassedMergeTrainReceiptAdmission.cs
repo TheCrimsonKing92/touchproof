@@ -89,8 +89,6 @@ internal static class PassedMergeTrainReceiptAdmission
                     emitProgress($"TRAIN_RECEIPT_STALE tick={tick} train={receipt.Identity.Value} " +
                         $"receipt={receipt.ReceiptId} moved={moved}");
             }
-            if (operations.ReceiptStore?.InvalidateStaleReceipt(receipt, moved) == true)
-                holds.RetireStaleReport(reportedStaleReceiptIds, receipt);
         }
         foreach (var (selection, receipt) in operations.Find(
                      candidates, ineligibleGoalIds, ReportStale, (receipt, observation) =>
@@ -207,7 +205,7 @@ internal static class PassedMergeTrainReceiptAdmission
             recordProgress($"PENDING_LANDING_HOLD_EXPIRED tick={tick} receipt={receipt.ReceiptId} " +
                 "reason=hold-limit limitMinutes=30", changedGoalLines));
         if (operations.ReceiptStore is { } store)
-            holds.Reconcile(store, activePendingLandings);
+            holds.Reconcile(store, activePendingLandings, reportedStaleReceiptIds);
         foreach (var decision in PendingLandingAdmissionHold.Evaluate(
                      eligible.Where(goal => !results.ContainsKey(goal.Id.Value)).ToArray(),
                      candidates, heldReceipts.Values.Concat(activePendingLandings),

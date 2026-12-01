@@ -358,22 +358,6 @@ public sealed class MergeTrainAcceptanceStore
         return decision.State.Stage == Stage.Passed;
     }
 
-    internal bool InvalidateStaleReceipt(MergeTrainReceipt receipt, string moved)
-    {
-        using var connection = Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
-        var train = receipt.Identity.Value;
-        var dto = ReadReceipt(connection, train, transaction);
-        var state = ReadState(connection, transaction, train, dto);
-        if (state.Generation != GenerationOf(receipt)) return false;
-        var now = _clock.GetUtcNow();
-        var decision = Apply(state, new Invalidate(MergeTrainInvalidationReason.BindingChanged,
-            $"Receipt binding moved: {moved}."), now);
-        WriteDisposition(connection, transaction, train, dto!, decision, now);
-        transaction.Commit();
-        return decision.State.Stage == Stage.Invalidated;
-    }
-
     internal IReadOnlySet<Generation> ReconcilePassedReceipts(Guid pass, IReadOnlySet<Generation> activeHolds)
     {
         using var connection = Open();

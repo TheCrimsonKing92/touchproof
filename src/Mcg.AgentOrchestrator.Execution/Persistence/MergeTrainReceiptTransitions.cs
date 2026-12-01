@@ -207,17 +207,25 @@ internal static class MergeTrainReceiptTransitions
             }
         }
 
-        internal static bool ReportStaleOnce(HashSet<string> reported, string receiptId, DateTimeOffset now)
+        internal static bool ReportStaleOnce(HashSet<string> reported, Generation generation, DateTimeOffset now)
         {
-            var decision = Apply(new(Stage.Passed, StaleReported: reported.Contains(receiptId)), new ReportStale(), now);
-            return decision.Result == Result.Applied && reported.Add(receiptId);
+            var key = StaleKey(generation);
+            var decision = Apply(new(Stage.Passed, StaleReported: reported.Contains(key)), new ReportStale(), now);
+            return decision.Result == Result.Applied && reported.Add(key);
         }
 
-        internal static void RetireStaleReport(HashSet<string> reported, string receiptId, DateTimeOffset now)
+        internal static void RetireStaleReports(HashSet<string> reported, IReadOnlySet<Generation> stillWaiting,
+            DateTimeOffset now)
         {
-            var decision = Apply(new(Stage.Invalidated, StaleReported: true), new Retire(), now);
-            if (decision.Result == Result.Applied && !decision.State.StaleReported) reported.Remove(receiptId);
+            if (reported.Count == 0) return;
+            var activeKeys = stillWaiting.Select(StaleKey).ToHashSet(StringComparer.Ordinal);
+            var decision = Apply(new(Stage.Passed, StaleReported: true), new Retire(), now);
+            if (decision.Result == Result.Applied && !decision.State.StaleReported)
+                reported.RemoveWhere(key => !activeKeys.Contains(key));
         }
+
+        private static string StaleKey(Generation generation) =>
+            $"{generation.ReceiptId}:{generation.CompletedAt.UtcTicks}";
     }
 
     internal static class Persistence

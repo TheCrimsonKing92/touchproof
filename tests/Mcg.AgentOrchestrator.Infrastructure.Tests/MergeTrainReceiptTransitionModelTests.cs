@@ -164,9 +164,54 @@ public sealed class MergeTrainReceiptTransitionModelTests
         Assert.False(expired.LandingEligible);
     }
 
+    [Fact]
+    public void MovedBindingKeepsPassedReceiptUntilUnusedDeadline()
+    {
+        var limit = Bound(ReadM1(), "No intent and no active M1 or M4 hold", "owning ticks");
+        var directory = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            var clock = new ModelClock();
+            var store = new MergeTrainAcceptanceStore(Path.Combine(directory, "train.db"), clock);
+            var receipt = store.SaveGateReceipt(CreateReleaseReceipt(directory));
+            var members = receipt.Identity.Members;
+            var moved = new PassedMergeTrainReceiptHolds.Observation(
+                new string('f', 40),
+                members.ToDictionary(member => member.GoalId, member => (string?)member.CandidateRevision),
+                new HashSet<GoalId> { members[0].GoalId }, "integration");
+            var holds = new PassedMergeTrainReceiptHolds(clock.GetUtcNow);
+            var reported = new HashSet<string>();
+
+            holds.BeginPass();
+            Assert.False(holds.Observe(receipt, moved, store).Released);
+            Assert.Empty(holds.HeldGoalIds);
+            Assert.True(holds.ReportStaleOnce(reported, receipt));
+            for (var tick = 1; tick < limit; tick++)
+            {
+                holds.EndPass();
+                holds.Reconcile(store, [], reported);
+                Assert.Null(store.TryReadInvalidation(receipt.Identity.Value));
+                Assert.Equal(receipt.ReceiptId, Assert.Single(store.ReadPassedReceiptsForGoal(members[0].GoalId)).ReceiptId);
+                Assert.False(holds.ReportStaleOnce(reported, receipt));
+                holds.BeginPass();
+            }
+
+            holds.EndPass();
+            holds.Reconcile(store, [], reported);
+            Assert.Empty(reported);
+            Assert.Equal(MergeTrainInvalidationReason.UnusedPassedExpired,
+                store.TryReadInvalidation(receipt.Identity.Value)?.Reason);
+            Assert.Empty(store.ReadReplayCandidatesForGoal(members[0].GoalId));
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(directory);
+        }
+    }
+
     private static void Released(string doc)
     {
-        Assert.Equal(1, Bound(doc, "Binding proven stale or member hold released", "owning tick"));
+        Assert.Equal(1, Bound(doc, "Member hold released", "owning tick"));
         var holdTicks = Bound(doc, "observation limit reached", "qualifying observation ticks");
         var localRelease = Apply(new(Stage.Passed, Receipt), new Observe(true, true), Start);
         AssertExit(localRelease, Stage.Released, "landing-held");
