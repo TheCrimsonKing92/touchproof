@@ -11,6 +11,17 @@ public sealed class WorkerPolicyClassificationTests
     private const string LiveEntryPointId = "architecture-and-design-discipline/live-entry-point";
     private const string OperatorMonitoringId = "output-discipline/operator-monitoring";
 
+    // These sections were included in full by the section-level classification.
+    private static readonly HashSet<string> SectionLevelPolicySections = new(StringComparer.Ordinal)
+    {
+        "output-discipline",
+        "retry-and-loop-control",
+        "repository-rules",
+        "architecture-and-design-discipline",
+        "diagnosis-discipline",
+        "safety"
+    };
+
     private static readonly Regex SectionAnchor = new(@"^<!-- shared-discipline:(?<id>[a-z0-9-]+) -->$");
     private static readonly Regex Heading = new(@"^ {0,3}##(?!#)(?:[ \t].*)?$");
     private static readonly Regex BlockStart = new(@"^<!-- (?<name>[A-Z-]+):BEGIN -->$");
@@ -152,9 +163,12 @@ public sealed class WorkerPolicyClassificationTests
             }
         }
 
-        if (policy.Length * 5L > agents.Length * 2L)
+        var sectionLevelPolicyLength = units
+            .Where(unit => SectionLevelPolicySections.Contains(unit.Section))
+            .Sum(unit => unit.Text.Length);
+        if (policy.Length >= sectionLevelPolicyLength)
         {
-            violations.Add($"Worker policy length {policy.Length} exceeds 40 percent of AGENTS.md length {agents.Length}.");
+            violations.Add($"Worker policy length {policy.Length} must be less than the section-level policy length {sectionLevelPolicyLength}.");
         }
 
         return violations;
