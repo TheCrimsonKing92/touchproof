@@ -79,6 +79,14 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
     [InlineData("StorageRetentionMaintenance.Run(a, b, c, goals, now, storageHealthSnapshotWriter: StorageHealthSnapshotWriter.Default);", MaintenanceRun)]
     [InlineData("StorageRetentionMaintenance.Run(a, b, c, goals, now, storageHealthSnapshotWriter: new StorageHealthSnapshotWriter());", MaintenanceRun)]
     [InlineData("StorageRetentionMaintenance.Run(a, b, fixture.ExecutionDirectory, goals, now, storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(other.ExecutionDirectory).Writer);", MaintenanceRun)]
+    [InlineData("""
+        StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory, hostRoot, goals, now,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(hostRoot).Writer);
+        """, MaintenanceRun)]
+    [InlineData("""
+        StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory, other.ExecutionDirectory, goals, now,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(other.ExecutionDirectory).Writer);
+        """, MaintenanceRun)]
     public void UnrootedSweeps_AreReported(string body, string family)
     {
         var sweep = Assert.Single(FindSweeps("class Sample { void Example() { " + body + " } }", "Sample.cs"));
@@ -88,10 +96,17 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
 
     [Theory]
     [InlineData("FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null);")]
-    [InlineData("StorageRetentionMaintenance.Run(a, b, fixture.ExecutionDirectory, goals, now, storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer);")]
-    [InlineData("var storage = new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory); StorageRetentionMaintenance.Run(a, b, fixture.ExecutionDirectory, goals, now, storageHealthSnapshotWriter: storage.Writer);")]
     [InlineData("""
-        StorageRetentionMaintenance.Run(a, b, fixture.ExecutionDirectory, goals, now,
+        StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory, fixture.ExecutionDirectory, goals, now,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer);
+        """)]
+    [InlineData("""
+        var storage = new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory);
+        StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory, fixture.ExecutionDirectory, goals, now,
+            storageHealthSnapshotWriter: storage.Writer);
+        """)]
+    [InlineData("""
+        StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory, fixture.ExecutionDirectory, goals, now,
             storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(
                 fixture /* same fixture */ .ExecutionDirectory).Writer);
         """)]
@@ -115,13 +130,15 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
 
                 class Fixture
                 {
-                    void Run() => StorageRetentionMaintenance.Run(a, b, root, goals, now,
-                        storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(root).Writer);
+                    string ExecutionDirectory => root;
+
+                    void Run() => StorageRetentionMaintenance.Run(LogDirectory, OrchestratorDirectory, ExecutionDirectory, goals, now,
+                        storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(ExecutionDirectory).Writer);
                 }
             }
             """;
         var rooted = FindSweeps(source, "Sample.cs");
-        var unrooted = FindSweeps(source.Replace("new FixtureRootedStorageHealthWriter(root).Writer", "writer",
+        var unrooted = FindSweeps(source.Replace("new FixtureRootedStorageHealthWriter(ExecutionDirectory).Writer", "writer",
             StringComparison.Ordinal), "Sample.cs");
         Assert.True(Assert.Single(rooted, sweep => sweep.Family == FixtureRun).Rooted);
         Assert.False(Assert.Single(unrooted, sweep => sweep.Family == FixtureRun).Rooted);
@@ -185,14 +202,36 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
 
     private static bool HasRootedWriter(InvocationExpressionSyntax call)
     {
-        var arguments = call.ArgumentList.Arguments;
-        var writer = arguments.FirstOrDefault(argument =>
+        var writer = call.ArgumentList.Arguments.FirstOrDefault(argument =>
             argument.NameColon?.Name.Identifier.ValueText == "storageHealthSnapshotWriter")?.Expression;
-        var executionRoot = arguments.FirstOrDefault(argument =>
-            argument.NameColon?.Name.Identifier.ValueText == "executionDirectory")?.Expression;
-        executionRoot ??= arguments.ElementAtOrDefault(2)?.Expression;
-        return IsRootedWriter(writer, executionRoot, remaining: 6);
+        if (writer is null)
+            return false;
+
+        var executionRoot = SweepDirectoryArgument(call, "executionDirectory", 2);
+        var logDirectory = SweepDirectoryArgument(call, "logDirectory", 0);
+        var orchestratorDirectory = SweepDirectoryArgument(call, "orchestratorDirectory", 1);
+        // Matching writer and sweep roots is insufficient if both point outside the fixture.
+        var usesFixtureDirectories = executionRoot switch
+        {
+            MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ExecutionDirectory" } access =>
+                IsDirectoryOf(logDirectory, "LogDirectory", access.Expression) &&
+                IsDirectoryOf(orchestratorDirectory, "OrchestratorDirectory", access.Expression),
+            IdentifierNameSyntax { Identifier.ValueText: "ExecutionDirectory" } =>
+                MemberValue(ContainingType(call), "ExecutionDirectory") is not null &&
+                logDirectory is IdentifierNameSyntax { Identifier.ValueText: "LogDirectory" } &&
+                orchestratorDirectory is IdentifierNameSyntax { Identifier.ValueText: "OrchestratorDirectory" },
+            _ => false,
+        };
+        return usesFixtureDirectories && IsRootedWriter(writer, executionRoot, remaining: 6);
     }
+
+    private static ExpressionSyntax? SweepDirectoryArgument(InvocationExpressionSyntax call, string name, int position) =>
+        call.ArgumentList.Arguments.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == name)
+            ?.Expression ?? call.ArgumentList.Arguments.ElementAtOrDefault(position)?.Expression;
+
+    private static bool IsDirectoryOf(ExpressionSyntax? directory, string property, ExpressionSyntax receiver) =>
+        directory is MemberAccessExpressionSyntax access && access.Name.Identifier.ValueText == property &&
+        SyntaxFactory.AreEquivalent(access.Expression, receiver);
 
     private static bool IsRootedWriter(ExpressionSyntax? writer, ExpressionSyntax? expectedRoot, int remaining)
     {
