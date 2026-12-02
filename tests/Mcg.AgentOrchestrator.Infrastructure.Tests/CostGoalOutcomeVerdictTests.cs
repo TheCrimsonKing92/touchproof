@@ -238,6 +238,40 @@ public sealed class CostGoalOutcomeVerdictTests
         finally { SharedTestSupport.RemoveTempDirectory(root); }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    public async Task Evaluate_WorkerUsageWindowUnfilled_ReportsUnavailableLedger(int daysSinceAdoption)
+    {
+        var root = Directory.CreateTempSubdirectory("escaped-failure-worker-usage-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "run-events.db");
+            await File.WriteAllTextAsync(path, new string('x', 512));
+            var source = EscapedFailureOutcomeSampleSource.Open(path);
+            var line = EscapedFailureGuardedSelection with
+            {
+                Name = CostGoalOutcomeMetric.WorkerTurns,
+                Role = AgentRole.Developer
+            };
+            var filing = new CostGoalOutcomeFiling(AdoptedAt.AddDays(-1), null,
+                [new(line, 100, 3, null, new(0, 1))]);
+            var record = new CostGoalOutcomeRecord(filing, [], [], null, false);
+
+            var result = Assert.Single(CostGoalOutcomeVerdict.Evaluate(record, [], "landed",
+                (_, _) => false, AdoptedAt, AdoptedAt.AddDays(daysSinceAdoption),
+                measureWorkerUsage: _ => (new(100, 3), new(null, 0)),
+                measureEscapedFailures: () => source.Measure("goal")));
+
+            Assert.Equal(100, result.Before);
+            Assert.Null(result.After);
+            Assert.Equal(new OutcomeGuardResult(new(0, 1), new(null, 0)), result.Guard);
+            Assert.Equal(CostGoalOutcomeState.InsufficientData, result.State);
+            Assert.Equal("escaped-failure-ledger-unavailable", result.Reason);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
     [Fact]
     public async Task Run_DefaultSweepStoresEscapedFailureGuardRegression()
     {

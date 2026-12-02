@@ -180,6 +180,8 @@ internal static class CostGoalOutcomeVerdict
         // A ledger escape is conclusive even while the primary metric is collecting samples.
         if (escapedGuard && IsGuardRegressed())
             return Result(CostGoalOutcomeState.Missed, "guard-regressed");
+        if (escapedGuard && guard?.Before.Value is not null && guard.After.Value is null)
+            return Result(CostGoalOutcomeState.InsufficientData, "escaped-failure-ledger-unavailable");
         if (CostGoalOutcomeMetric.IsWorkerUsageMetric(line.Name))
         {
             if (workerSamples is null) return Result(CostGoalOutcomeState.Pending, "worker-usage-unavailable");
@@ -187,8 +189,6 @@ internal static class CostGoalOutcomeVerdict
             if (after.Value is null)
                 return Result(expired ? CostGoalOutcomeState.InsufficientData : CostGoalOutcomeState.Pending, "insufficient-samples");
         }
-        if (escapedGuard && guard?.Before.Value is not null && guard.After.Value is null)
-            return Result(CostGoalOutcomeState.InsufficientData, "escaped-failure-ledger-unavailable");
         if (usesReplay && replay is { AttemptSetSize: null })
             return Result(CostGoalOutcomeState.InsufficientData, "replay-set-mismatch");
         if (after.Value is null)
