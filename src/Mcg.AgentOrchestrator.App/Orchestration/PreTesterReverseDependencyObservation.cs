@@ -147,19 +147,27 @@ internal sealed class PreTesterReverseDependencyObservation : IDisposable
     }
 
     internal static Producer CurrentProducer(OrchestratorWorkspace workspace, Guid sessionId,
-        ConductorResolverObservationLaunch.VerifiedLaunch launch)
+        ConductorResolverObservationLaunch.VerifiedLaunch launch, string? appOutputDirectory = null)
     {
         using var process = Process.GetCurrentProcess();
         var started = new DateTimeOffset(process.StartTime.ToUniversalTime());
         var owner = new SystemConductorLockProbe().ActiveOwnership(workspace);
         if (owner?.Pid != process.Id || owner.ProcessStartedAt != started || owner.AcquiredAt is null)
             throw new InvalidDataException("Resolver observation requires the current conductor lease.");
-        var app = typeof(PreTesterReverseDependencyObservation).Assembly.Location;
+        var app = AppPathFor(appOutputDirectory);
         var revision = File.ReadAllText(app + ".git-head").Trim();
         if (!IsRevision(revision))
             throw new InvalidDataException("Resolver observation requires a staged App revision.");
         return new(sessionId, revision, Sha256(app), process.Id, started, workspace.OrchestratorDirectory,
             owner.AcquiredAt, launch.Supervisor);
+    }
+
+    internal static string AppPathFor(string? appOutputDirectory)
+    {
+        var loadedApp = typeof(PreTesterReverseDependencyObservation).Assembly.Location;
+        return appOutputDirectory is null
+            ? loadedApp
+            : System.IO.Path.Combine(appOutputDirectory, System.IO.Path.GetFileName(loadedApp));
     }
 
     internal static bool IsRevision(string value) => value is { Length: 40 } && value.All(Uri.IsHexDigit);

@@ -453,6 +453,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
                 {
                     ConductLoopDriverForTests = driver,
                     ResolverObservationParentProcessIdForTests = _ => supervisorSeam.Self.ProcessId,
+                    ResolverObservationAppOutputDirectoryForTests = staged.AppOutputDirectory,
                     RunInjectedAcceptanceVerifierInCurrentProcess = true,
                     ConductorTickObserver = _ =>
                     {
@@ -487,6 +488,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
                 var producer = System.Text.Json.JsonSerializer.Deserialize<PreTesterReverseDependencyObservation.WindowHeader>(lines[0])!.Producer;
                 var tick = System.Text.Json.JsonSerializer.Deserialize<PreTesterReverseDependencyObservation.CompletedTick>(lines[1])!;
                 Assert.Equal(2, lines.Length);
+                Assert.Equal(staged.Revision, producer.Revision);
                 Assert.Equal(staged.AppSha256, producer.AppSha256);
                 Assert.Equal(supervisorSeam.Self, producer.Supervisor);
                 var invocation = Assert.Single(tick.Rows);

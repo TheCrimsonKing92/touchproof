@@ -39,7 +39,8 @@ internal sealed class PreTesterGuardSelections
         Func<string, IReadOnlyList<string>, RepositoryRecheckTestSelection>? reverseDependencySelector = null,
         Func<IReadOnlyList<string>, ReverseDependencyEvidenceCostRule.Decision>? reverseDependencyCostDecision = null,
         PreTesterReverseDependencyObservation.Tick? resolverTick = null,
-        PreTesterReverseDependencyObservation.Boundary? resolverBoundary = null)
+        PreTesterReverseDependencyObservation.Boundary? resolverBoundary = null,
+        Func<string, string, IReadOnlyList<string>, IReadOnlyDictionary<string, string>?>? structuralEditDiffReader = null)
     {
         var (changedFileGuards, provenance) = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-changed-file-guards",
             () => cache.SelectWithProvenance(worktreePath, changedPaths, mainRevision));
@@ -62,7 +63,11 @@ internal sealed class PreTesterGuardSelections
             var structuralPaths = changedPaths.Any(PreTesterLiveTreeStructuralSelections.IsTreePath)
                 ? (structuralPathReader ?? PreTesterCoupledClassSelections.ReadStructuralPaths)(worktreePath, mainRevision)
                 : [];
-            return PreTesterCoupledClassSelections.Select(worktreePath, changedPaths, settings, progress, structuralPaths);
+            var existing = PreTesterCoupledClassSelections.Select(worktreePath, changedPaths, settings, progress, structuralPaths);
+            var edited = PreTesterLiveTreeStructuralSelections.SelectEdited(worktreePath, changedPaths, structuralPaths,
+                settings, mainRevision, progress, structuralEditDiffReader);
+            return (Selections: existing.Selections.Concat(edited.Selections),
+                Provenance: existing.Provenance.Concat(edited.Provenance));
         });
         foreach (var reason in coupled.Provenance)
             (progress ?? Console.WriteLine)(

@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -8,12 +9,16 @@ internal sealed class PanelSourceReadCounter
     internal int ParsedLines { get; private set; }
     internal int GoalReads { get; private set; }
     internal int StoreScans { get; private set; }
+    internal int DirectoryListings { get; private set; }
+    internal int FileOpens { get; private set; }
     internal Action? OnEventLine { get; init; }
     internal void EventLine() { EventLines++; OnEventLine?.Invoke(); }
     internal void ParsedLine() => ParsedLines++;
     internal void GoalRead() => GoalReads++;
     internal void StoreScan() => StoreScans++;
-    internal void Reset() => EventLines = ParsedLines = GoalReads = StoreScans = 0;
+    internal void DirectoryListing() => DirectoryListings++;
+    internal void FileOpen() => FileOpens++;
+    internal void Reset() => EventLines = ParsedLines = GoalReads = StoreScans = DirectoryListings = FileOpens = 0;
 }
 
 internal sealed partial class ConductorJudgePanelTriggerSources
@@ -32,13 +37,9 @@ internal sealed partial class ConductorJudgePanelTriggerSources
         }
         var observed = new HashSet<string>(StringComparer.Ordinal) { "scan-complete", "author-store", "cohort-store" };
         var conduct = new List<OwnerConductEvent>();
-        var directory = Path.GetDirectoryName(conductPath);
-        var files = directory is not null && Directory.Exists(directory)
-            ? Directory.EnumerateFiles(directory, Path.GetFileNameWithoutExtension(conductPath) + "-*.log")
-                .Prepend(conductPath).Distinct(StringComparer.Ordinal) : [];
         // Read conduct first: its writer emits a held line after the timeline decision.
-        foreach (var path in files)
-        foreach (var line in NewLines(path, state, observed))
+        foreach (var entry in ListConductFiles())
+        foreach (var line in NewLines(entry, state, observed))
             if (ConductEventFileSource.TryParse(line, out var item)) conduct.Add(item!);
         conduct = conduct.OrderBy(item => item.Timestamp).ToList();
         foreach (var item in conduct.Where(item => item.EventKind == "goal-escalation" &&
@@ -49,10 +50,11 @@ internal sealed partial class ConductorJudgePanelTriggerSources
         }
 
         var timeline = new List<PanelTrigger>();
-        if (Directory.Exists(eventsDirectory))
-            foreach (var path in Directory.EnumerateFiles(eventsDirectory, "*.jsonl").Order(StringComparer.Ordinal))
-            foreach (var line in NewLines(path, state, observed))
-                if (TimelineTrigger(line) is { } trigger) timeline.Add(trigger);
+        foreach (var entry in ListProducerFiles(eventsDirectory, name =>
+            FileSystemName.MatchesWin32Expression("*.jsonl", name, PanelProducerDirectoryListing.IgnoreNameCase))
+            .OrderBy(entry => entry.Path, StringComparer.Ordinal))
+        foreach (var line in NewLines(entry, state, observed))
+            if (TimelineTrigger(line) is { } trigger) timeline.Add(trigger);
         foreach (var trigger in timeline.Where(item => item.Kind == PanelTriggerKind.ApparatusRed))
         {
             CopyEvidence();
@@ -77,6 +79,31 @@ internal sealed partial class ConductorJudgePanelTriggerSources
         var changed = !previous.Initialized || previous.Cursors.Count != state.Cursors.Count ||
             state.Cursors.Any(item => !previous.Cursors.TryGetValue(item.Key, out var old) || old != item.Value);
         return new(result, state, changed);
+    }
+
+    private IEnumerable<PanelProducerFileEntry> ListConductFiles()
+    {
+        var directory = Path.GetDirectoryName(conductPath);
+        if (directory is null or "") return [];
+
+        var activeName = Path.GetFileName(conductPath);
+        var activePath = Path.GetFullPath(conductPath);
+        var rotatedPattern = FileSystemName.TranslateWin32Expression(Path.GetFileNameWithoutExtension(conductPath) + "-*.log");
+        var ignoreCase = PanelProducerDirectoryListing.IgnoreNameCase;
+        var comparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        bool IsActive(string name) => string.Equals(name, activeName, comparison);
+
+        return ListProducerFiles(directory, name => IsActive(name) ||
+                FileSystemName.MatchesWin32Expression(rotatedPattern, name, ignoreCase))
+            .Select(entry => IsActive(Path.GetFileName(entry.Path)) ? entry with { Path = activePath } : entry)
+            .DistinctBy(entry => entry.Path, StringComparer.Ordinal)
+            .OrderByDescending(entry => string.Equals(entry.Path, activePath, StringComparison.Ordinal));
+    }
+
+    private IEnumerable<PanelProducerFileEntry> ListProducerFiles(string directory, Func<string, bool> matchesName)
+    {
+        Reads?.DirectoryListing();
+        return PanelProducerDirectoryListing.List(directory, matchesName);
     }
 
     private static IEnumerable<PanelTrigger> PairApparatus(PanelSourceRetained retained, IEnumerable<PanelTrigger> conduct)

@@ -12,12 +12,16 @@ internal enum WorkerContextDeliveryPolicy
 
 internal static class WorkerContextRenderer
 {
-    internal static string CreateHeaderResidual(TaskBriefSource source)
+    internal static string CreateHeaderResidual(TaskBriefSource source, AcceptedRetryFeedback? acceptedRetryNote = null)
     {
         var instructionIndex = FindInstructionSegment(source);
+        var originalObligation = acceptedRetryNote?.Obligation is { } obligation
+            ? RetryCorrectionObligationBriefSection.Projection(obligation, acceptedRetryNote.Message)
+            : null;
         var header = string.Join(
             Environment.NewLine,
-            source.Segments.Take(instructionIndex).SelectMany(segment => segment.Lines));
+            source.Segments.Take(instructionIndex).SelectMany(segment => segment.Lines)
+                .Where(line => line != originalObligation));
         header = RemoveMarkedBriefBlock(
             header,
             "<!-- ACCUMULATED_RETRY_FEEDBACK_START -->",
@@ -53,7 +57,10 @@ internal static class WorkerContextRenderer
     internal static string CreateCurrentBrief(
         TaskBriefSource source,
         bool removeReviewerChangedPaths = false,
-        bool removeReviewerConflictPaths = false)
+        bool removeReviewerConflictPaths = false,
+        IReadOnlyList<string>? developerCriteria = null,
+        AcceptedRetryFeedback? acceptedRetryNote = null,
+        string? acceptedRetryNoteIdentity = null)
     {
         var instructionIndex = FindInstructionSegment(source);
         var selectReviewerPaths = source.Role == AgentRole.Reviewer &&
@@ -76,6 +83,13 @@ internal static class WorkerContextRenderer
         }
 
         var current = output.ToString().Trim();
+        if (source.Role == AgentRole.Developer)
+        {
+            current = WorkerSpecificationArtifacts.ReferenceAcceptedRetryNote(current, acceptedRetryNote, acceptedRetryNoteIdentity);
+            if (developerCriteria is not null)
+                current = CurrentSpecificationProjection.ReferenceCriteria(current, developerCriteria);
+        }
+
         // Preserve the legacy policy's newline normalization when a projection is requested.
         return selectReviewerPaths
             ? string.Join(Environment.NewLine, current.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n')).Trim()

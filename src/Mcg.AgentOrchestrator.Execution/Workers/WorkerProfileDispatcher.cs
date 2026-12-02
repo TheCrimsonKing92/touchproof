@@ -96,6 +96,8 @@ public static partial class WorkerProfileDispatcher
     public const string UnsupportedClaudeReasoningEffortErrorCode = "unsupported-claude-reasoning-effort";
     private const string HighRiskReviewerReasoningEffort = "xhigh";
     private const string SubscriptionLimitReviewFinding = "blocked: repeated recoverable subscription limits require operator review";
+    private const string RepositoryWorkerPolicyPath = "docs/worker-policy.md";
+    private const string RepositoryWorkerPolicyIdentity = "policy/worker-policy.md";
     private static readonly WorkerProviderCatalog DefaultProviders = WorkerProviderCatalog.Default();
     private static readonly IReadOnlyDictionary<string, RegistryArtifactSource> RegistryArtifactSources =
         new Dictionary<string, RegistryArtifactSource>(StringComparer.Ordinal)
@@ -261,9 +263,10 @@ public static partial class WorkerProfileDispatcher
             : null;
         var changedExistingTests = ReviewerChangedExistingTestScope.Read(kernel, goal, task, workingDirectory, reviewerScopeMergeBase, targetContext?.HeadCommit, reviewerScopeChangedFiles);
         var workerToolsDirectory = retainedDispatch is null ? workerTools?.ResolveForDispatch(kernel, goal.Id, task) : retainedDispatch.WorkerToolsDirectory;
-        var usesTypedContextPackage = WorkerContextHelpers.UsesTypedContextPackage(
-            task.RequiredRole,
-            providerName, modelName);
+        var suppressesRepositoryPolicy = profile.HasCompleteRepositoryPolicySuppressionContract;
+        var repositoryWorkerPolicyPath = Path.Combine(workingDirectory, RepositoryWorkerPolicyPath);
+        var usesTypedContextPackage = WorkerContextHelpers.UsesTypedContextPackage(task.RequiredRole, providerName, modelName) ||
+            (suppressesRepositoryPolicy && task.RequiredRole != AgentRole.Ideation && File.Exists(repositoryWorkerPolicyPath));
         var briefSource = kernel.BuildTaskBriefSource(
             goal.Id,
             task.Id,
@@ -289,6 +292,9 @@ public static partial class WorkerProfileDispatcher
         var brief = usesTypedContextPackage
             ? briefSource.ToTaskBrief(string.Empty)
             : briefSource.ProjectLegacyMarkedTextV1();
+        if (suppressesRepositoryPolicy && !usesTypedContextPackage &&
+            (ReadOptionalPolicy(repositoryWorkerPolicyPath) ?? ReadOptionalPolicy(Path.Combine(contextDirectory, "AGENTS.md"))) is { } policy)
+            brief = brief with { Content = brief.Content + "\n\n" + Encoding.UTF8.GetString(policy) };
         if (!usesTypedContextPackage && linkedBacklogPointer is not null)
             brief = brief with { Content = brief.Content + "\n\n" + linkedBacklogPointer };
         if (!usesTypedContextPackage && preparationFindings.Count > 0)
@@ -1754,19 +1760,34 @@ public static partial class WorkerProfileDispatcher
             ContextArtifactKind kind,
             byte[] bytes,
             IReadOnlyList<AgentRole>? roleVisibility = null,
-            ContextDeliveryMode? deliveryMode = null)
+            ContextDeliveryMode? deliveryMode = null) =>
+            AddArtifact(source, identityValue, kind, bytes, roleVisibility, deliveryMode);
+
+        string? AddArtifact(
+            WorkerContextSemanticSource source,
+            string identityValue,
+            ContextArtifactKind kind,
+            byte[] bytes,
+            IReadOnlyList<AgentRole>? roleVisibility = null,
+            ContextDeliveryMode? deliveryMode = null,
+            string? fullSpecificationSourcePath = null,
+            AcceptedRetryFeedback? acceptedRetryNote = null)
         {
             var identity = new LogicalArtifactIdentity(identityValue);
-            if (source != WorkerContextSemanticSource.DeferredNoChangeEvidence &&
+            if (source is not (WorkerContextSemanticSource.DeferredNoChangeEvidence or WorkerContextSemanticSource.RepositoryWorkerPolicy) &&
                 identityValue is not (CriterionWaiverProjection.SpecificationHistoryArtifactIdentity or CriterionWaiverProjection.ArtifactIdentity))
-                bytes = ApplyHumanInputRetractions(bytes, goalHumanInputRequests, clarificationAnswerHistory);
+                bytes = WorkerSpecificationArtifacts.PrepareDeliveryBytes(bytes, goalHumanInputRequests,
+                    clarificationAnswerHistory, fullSpecificationSourcePath);
+            if (acceptedRetryNote is not null)
+                bytes = WorkerSpecificationArtifacts.AttachAcceptedRetryNote(identityValue, bytes, acceptedRetryNote, goal.RefinedSpec);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
-            if (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
-                (mode == ContextDeliveryMode.MandatoryFile && priorContextPackageReceipt is { ValidatedForIdempotentReuse: true } &&
-                 priorContextPackageReceipt.Sections.Any(section =>
-                     section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
-                     section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
-                     section.ContractVersion == ContextContractVersion.V1.Value)))
+            if ((deliveryMode, identityValue) is not (ContextDeliveryMode.MandatoryFile, RepositoryWorkerPolicyIdentity or "context/AGENTS.md") &&
+                (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
+                 (mode == ContextDeliveryMode.MandatoryFile && priorContextPackageReceipt is { ValidatedForIdempotentReuse: true } &&
+                  priorContextPackageReceipt.Sections.Any(section =>
+                      section.LogicalIdentity.Equals(identityValue, StringComparison.Ordinal) &&
+                      section.ContentHash.Equals(WorkerContextArtifact.Hash(bytes), StringComparison.Ordinal) &&
+                      section.ContractVersion == ContextContractVersion.V1.Value))))
             {
                 mode = ContextDeliveryMode.OnDemandFile;
             }
@@ -1790,11 +1811,16 @@ public static partial class WorkerProfileDispatcher
                 ContextContractVersion.V1,
                 relativePath));
             observedSources?.Add(new SemanticSourceObservation(source, identity.Value));
+            return relativePath;
         }
 
-        var objectiveChanged = WorkerSpecificationArtifacts.AddObjective(goal,
+        var acceptedRetryNoteIdentity = WorkerSpecificationArtifacts.AcceptedRetryNoteArtifactIdentity(task, goal.RefinedSpec);
+        var acceptedRetryNote = targetRole == AgentRole.Developer ? task.AcceptedRetryFeedback : null;
+
+        var objectiveChanged = WorkerSpecificationArtifacts.AddObjective(goal, targetRole, acceptedRetryNote, acceptedRetryNoteIdentity,
             (source, identity, kind, bytes, mode) => AddSource(source, identity, kind, bytes, deliveryMode: mode));
-        AddSource(WorkerContextSemanticSource.TaskDescription, "task/description.md", ContextArtifactKind.RoleOutputContract, Encoding.UTF8.GetBytes(task.Description));
+        AddSource(WorkerContextSemanticSource.TaskDescription, "task/description.md", ContextArtifactKind.RoleOutputContract,
+            WorkerSpecificationArtifacts.ProjectTaskText(task, goal.RefinedSpec, task.Description, acceptedRetryNoteIdentity));
         AddSource(
             WorkerContextSemanticSource.TaskMetadata,
             "task/metadata.json",
@@ -1809,15 +1835,19 @@ public static partial class WorkerProfileDispatcher
             }));
         if (!string.IsNullOrWhiteSpace(task.VerificationPlan))
         {
-            AddSource(WorkerContextSemanticSource.TaskVerificationPlan, "task/verification-plan.md", ContextArtifactKind.OperatorInstructions, Encoding.UTF8.GetBytes(task.VerificationPlan));
+            AddSource(WorkerContextSemanticSource.TaskVerificationPlan, "task/verification-plan.md", ContextArtifactKind.OperatorInstructions,
+                WorkerSpecificationArtifacts.ProjectTaskText(task, goal.RefinedSpec, task.VerificationPlan, acceptedRetryNoteIdentity));
         }
         AddSource(
             WorkerContextSemanticSource.CriterionRetryFeedback,
-            "task/criterion-retry-feedback.json",
+            WorkerSpecificationArtifacts.RetryFeedbackIdentity,
             ContextArtifactKind.AcceptanceCriteria,
-            JsonSerializer.SerializeToUtf8Bytes(task.CriterionRetryFeedback));
-        WorkerSpecificationArtifacts.AddSpecification(goal, objectiveChanged, goalHumanInputRequests,
-            (source, identity, kind, bytes, mode) => AddSource(source, identity, kind, bytes, deliveryMode: mode));
+            WorkerSpecificationArtifacts.SerializeRetryFeedback(task, goal.RefinedSpec, acceptedRetryNoteIdentity));
+        WorkerSpecificationArtifacts.AddSpecification(goal, targetRole, objectiveChanged, goalHumanInputRequests,
+            acceptedRetryNoteIdentity == WorkerSpecificationArtifacts.SpecificationWithRetryIdentity ? acceptedRetryNote : null,
+            (source, identity, kind, bytes, mode, fullSourcePath, retryNote) =>
+                AddArtifact(source, identity, kind, bytes, deliveryMode: mode, fullSpecificationSourcePath: fullSourcePath,
+                    acceptedRetryNote: retryNote));
         if (goal.EffectiveAcceptanceCriteriaCorrections.Count > 0)
         {
             AddSource(
@@ -1960,8 +1990,27 @@ public static partial class WorkerProfileDispatcher
             AddSource(WorkerContextSemanticSource.PriorTaskVerificationOutput, identity.Value, ContextArtifactKind.PriorTaskEvidence, Encoding.UTF8.GetBytes(output));
         }
 
+        var suppressesRepositoryPolicy = workerProfile is { HasCompleteRepositoryPolicySuppressionContract: true };
+        var compactRepositoryPolicy = suppressesRepositoryPolicy && reviewFindingProjection is not null;
+        var workerPolicy = suppressesRepositoryPolicy ? ReadOptionalPolicy(Path.Combine(workingDirectory, RepositoryWorkerPolicyPath)) : null;
+        if (workerPolicy is not null)
+        {
+            AddSource(
+                WorkerContextSemanticSource.RepositoryWorkerPolicy,
+                RepositoryWorkerPolicyIdentity,
+                ContextArtifactKind.OperatorInstructions,
+                workerPolicy,
+                deliveryMode: compactRepositoryPolicy ? ContextDeliveryMode.MandatoryFile : ContextDeliveryMode.InlineFull);
+        }
+
         foreach (var entry in registry.Artifacts.OrderBy(item => item.Path, StringComparer.Ordinal))
         {
+            var isRootPolicy = entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase);
+            if (workerPolicy is not null && isRootPolicy)
+            {
+                continue;
+            }
+
             if (entry.Path == LinkedBacklogRecordEvidence.FileName)
             {
                 LinkedBacklogRecordEvidence.AddArtifacts(goal, task, workingDirectory, contextDirectory,
@@ -2001,11 +2050,7 @@ public static partial class WorkerProfileDispatcher
                 source.Kind,
                 promptBytes,
                 visibility,
-                entry.Path.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) &&
-                workerProfile is { HasCompleteRepositoryPolicyAutoLoadContract: true } &&
-                bytes.Length <= workerProfile.RepositoryPolicyMaxBytes
-                    ? ContextDeliveryMode.OnDemandFile
-                    : deliveryMode);
+                isRootPolicy && compactRepositoryPolicy ? ContextDeliveryMode.MandatoryFile : deliveryMode);
         }
 
         foreach (var recovered in WorkerCompatibilityHandoffSource.ResolveArtifacts(goal, task, workingDirectory, generatedHandoff))
@@ -2028,16 +2073,15 @@ public static partial class WorkerProfileDispatcher
             AddSource(WorkerContextSemanticSource.LegacyHandoffArtifact, recovered.LogicalIdentity, ContextArtifactKind.PriorTaskEvidence, recovered.Bytes);
         }
 
-        var headerResidual = WorkerContextRenderer.CreateHeaderResidual(typedSource);
-        if (!string.IsNullOrWhiteSpace(headerResidual))
-        {
-            AddSource(WorkerContextSemanticSource.HeaderResidual, "brief/header-residual.md", ContextArtifactKind.OperatorInstructions, Encoding.UTF8.GetBytes(headerResidual));
-        }
+        WorkerSpecificationArtifacts.AddHeaderResidual(typedSource, goal.RefinedSpec, acceptedRetryNoteIdentity, acceptedRetryNote,
+            (bytes, note) => AddArtifact(WorkerContextSemanticSource.HeaderResidual, WorkerSpecificationArtifacts.HeaderResidualIdentity,
+                ContextArtifactKind.OperatorInstructions, bytes, acceptedRetryNote: note));
 
         var residualBrief = WorkerContextRenderer.CreateCurrentBrief(
             typedSource,
             reviewerScopeTotalChangedFileCount > WorkerGitContext.ReviewerChangedFilePromptMaxFiles,
-            reviewerMergeTreeTotalConflictPathCount > WorkerGitContext.ReviewerChangedFilePromptMaxFiles);
+            reviewerMergeTreeTotalConflictPathCount > WorkerGitContext.ReviewerChangedFilePromptMaxFiles,
+            goal.RefinedSpec?.AcceptanceCriteria, acceptedRetryNote, acceptedRetryNoteIdentity);
         AddSource(WorkerContextSemanticSource.CurrentBrief, "brief/current.md", ContextArtifactKind.OperatorInstructions, Encoding.UTF8.GetBytes(residualBrief));
 
         var builder = new WorkerContextPackageBuilder();
@@ -2048,6 +2092,9 @@ public static partial class WorkerProfileDispatcher
         };
         return FinalizeContextPackageWithManifest(builder, preparedWithoutManifest, observedSources);
     }
+
+    private static byte[]? ReadOptionalPolicy(string path) =>
+        File.Exists(path) ? File.ReadAllBytes(path) : null;
 
     private static void AddCompleteReviewerScopeArtifactWhenPreviewIsCapped(
         WorkerContextSemanticSource source,
@@ -2135,28 +2182,6 @@ public static partial class WorkerProfileDispatcher
                 ContextArtifactKind.RegisteredContext,
                 RegistryArtifactDisposition.Deliver,
                 WorkerRepositoryDiffArtifacts.IsSupplementalName(path) ? null : ContextDeliveryMode.InlineFull);
-
-    private static byte[] ApplyHumanInputRetractions(
-        byte[] bytes,
-        IReadOnlyList<HumanInputRequest> requests,
-        IReadOnlyList<HumanInputAnswerRecord> clarificationAnswerHistory)
-    {
-        string content;
-        try
-        {
-            content = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                .GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            return bytes;
-        }
-
-        var filtered = HumanInputRetractionPolicy.Apply(content, requests, clarificationAnswerHistory);
-        return string.Equals(content, filtered, StringComparison.Ordinal)
-            ? bytes
-            : Encoding.UTF8.GetBytes(filtered);
-    }
 
     internal static void RequireRegistryArtifactReady(string logicalPath, bool exists, bool hashVerified) =>
         WorkerArtifactWriter.RequireRegistryArtifactReady(logicalPath, exists, hashVerified);
@@ -2262,6 +2287,7 @@ public static partial class WorkerProfileDispatcher
         LastVerificationOutput,
         LastVerificationError,
         PriorTaskVerificationOutput,
+        RepositoryWorkerPolicy,
         RegistryArtifact,
         LegacyHandoffArtifact,
         HeaderResidual,
@@ -2321,79 +2347,7 @@ public static partial class WorkerProfileDispatcher
         ProviderKind providerKind,
         IReadOnlyDictionary<string, string?> dispatchVariables,
         Action<string>? diagnosticSink = null,
-        bool allowClaudePlannerWorkerTools = false)
-    {
-        // Superseded built-in claude-cli commands are repaired at invocation time and in memory only: the
-        // resolved profile drives this one command construction and is never handed to the profile store.
-        // A custom template comes back unchanged and keeps taking the legacy path below.
-        var resolved = ClaudeCliEffortPolicy.ResolveInvocationProfile(profile, providerKind, diagnosticSink);
-
-        if (!ShouldUseTypedBuiltInCommand(resolved, providerKind) ||
-            !HasRequiredBuiltInVariables(providerKind, dispatchVariables))
-        {
-            // Missing variables must remain as placeholders so the legacy preparation path
-            // reports them before it writes the prompt or mutates dispatch state.
-            return resolved.CommandTemplate;
-        }
-
-        return string.Join(
-            ' ',
-            ProviderCommandBuilder.Build(
-                providerKind,
-                GetDispatchVariable(dispatchVariables, "subscriptionModelName"),
-                GetDispatchVariable(dispatchVariables, "subscriptionReasoningEffort"),
-                GetDispatchVariable(dispatchVariables, "permissionMode"),
-                GetDispatchVariable(dispatchVariables, "sandboxMode"),
-                GetDispatchVariable(dispatchVariables, "workingDirectory"),
-                openaiBaseUrl: GetDispatchVariable(dispatchVariables, "openaiBaseUrl"),
-                openaiApiKey: GetDispatchVariable(dispatchVariables, "openaiApiKey"),
-                approvalMode: GetDispatchVariable(dispatchVariables, "approvalMode"),
-                repositoryPolicyMaxBytes: resolved.RepositoryPolicyMaxBytes,
-                allowClaudePlannerWorkerTools: allowClaudePlannerWorkerTools));
-    }
-
-    private static bool HasRequiredBuiltInVariables(
-        ProviderKind providerKind,
-        IReadOnlyDictionary<string, string?> variables)
-    {
-        return providerKind switch
-        {
-            ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna =>
-                HasKeys(
-                    variables,
-                    "subscriptionModelName",
-                    "subscriptionReasoningEffort",
-                    "sandboxMode",
-                    "workingDirectory"),
-            ProviderKind.OpenAICodexOssCli =>
-                HasKeys(variables, "subscriptionModelName", "sandboxMode", "workingDirectory"),
-            ProviderKind.AnthropicClaudeCli =>
-                HasKeys(variables, "subscriptionModelName", "permissionMode"),
-            ProviderKind.OllamaQwenCodeCli =>
-                HasKeys(variables, "subscriptionModelName", "workingDirectory", "openaiBaseUrl", "openaiApiKey", "approvalMode"),
-            _ => false
-        };
-    }
-
-    private static bool HasKeys(
-        IReadOnlyDictionary<string, string?> variables,
-        params string[] names) =>
-        names.All(variables.ContainsKey);
-
-    private static bool ShouldUseTypedBuiltInCommand(
-        WorkerProfile profile,
-        ProviderKind providerKind)
-    {
-        // The legacy shim remains authoritative for user-persisted and test-local command overrides
-        // until Slice 3 rejects custom templates that reuse a built-in profile name.
-        return ProviderCommandBuilder.IsBuiltIn(providerKind) &&
-            profile.CommandTemplate.Equals(
-                WorkerProfileCatalog.Default().GetRequired(profile.Name).CommandTemplate,
-                StringComparison.Ordinal);
-    }
-
-    private static string GetDispatchVariable(
-        IReadOnlyDictionary<string, string?> variables,
-        string name) =>
-        variables.TryGetValue(name, out var value) ? value ?? string.Empty : string.Empty;
+        bool allowClaudePlannerWorkerTools = false) =>
+        ProviderCommandBuilder.BuildDispatchCommandTemplate(
+            profile, providerKind, dispatchVariables, diagnosticSink, allowClaudePlannerWorkerTools);
 }

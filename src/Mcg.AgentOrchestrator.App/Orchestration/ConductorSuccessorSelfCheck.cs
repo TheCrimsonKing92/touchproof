@@ -7,7 +7,10 @@ internal static class ConductorSuccessorSelfCheck
 {
     internal const string SubcommandName = "__conductor-successor-self-check";
 
-    internal static int Run(IReadOnlyList<string> args)
+    internal static int Run(IReadOnlyList<string> args) =>
+        Run(args, AppContext.BaseDirectory);
+
+    internal static int Run(IReadOnlyList<string> args, string appOutputDirectory)
     {
         if (args.Count != 7)
         {
@@ -22,7 +25,7 @@ internal static class ConductorSuccessorSelfCheck
             var repositoryRoot = Path.GetFullPath(args[1]);
             var expectedHead = args[3].Trim();
             var markerPath = Path.Combine(
-                AppContext.BaseDirectory,
+                appOutputDirectory,
                 "Mcg.AgentOrchestrator.App.dll.git-head");
             var builtHead = File.ReadAllText(markerPath).Trim();
             if (!string.Equals(builtHead, expectedHead, StringComparison.OrdinalIgnoreCase))
@@ -44,7 +47,7 @@ internal static class ConductorSuccessorSelfCheck
                 $"LOOP_START selfCheck=true version={version} gitHead={builtHead} schemaVersion={schemaVersion} journalMode={journalMode} " +
                 $"manifestChecks={startupContract.ManifestCheckCount} lanes={startupContract.InfrastructureLaneNames.Count} " +
                 $"agents={agents.Count} profiles={profiles.Count} modelFunctions={modelFunctions.Count} " +
-                $"runDir={Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)}");
+                $"runDir={Path.TrimEndingDirectorySeparator(appOutputDirectory)}");
             Console.Out.Flush();
             return 0;
         }

@@ -224,7 +224,7 @@ public sealed class ProviderCommandBuilderParityTests
             });
 
         Assert.Equal(
-            $"codex exec --json --skip-git-repo-check --model '{AgentCatalog.OpenAiSolSubscriptionModelAlias}' -c model_reasoning_effort='high' -c project_doc_max_bytes=65536 --sandbox 'read-only' --cd 'C:\\worker repo'",
+            $"codex exec --json --skip-git-repo-check --model '{AgentCatalog.OpenAiSolSubscriptionModelAlias}' -c model_reasoning_effort='high' -c project_doc_max_bytes=0 --sandbox 'read-only' --cd 'C:\\worker repo'",
             command);
     }
 
@@ -314,13 +314,13 @@ public sealed class ProviderCommandBuilderParityTests
             kind, "test-model", "high", readOnly ? "plan" : "bypassPermissions",
             readOnly ? "read-only" : "workspace-write", @"C:\worker's repo",
             openaiBaseUrl: "http://127.0.0.1:8080/v1", openaiApiKey: "test-key",
-            approvalMode: readOnly ? "plan" : "yolo", repositoryPolicyMaxBytes: 65536,
+            approvalMode: readOnly ? "plan" : "yolo",
             claudeBashAvailability: ClaudeBashAvailability.Available);
         var unusable = ProviderCommandBuilder.Build(
             kind, "test-model", "high", readOnly ? "plan" : "bypassPermissions",
             readOnly ? "read-only" : "workspace-write", @"C:\worker's repo",
             openaiBaseUrl: "http://127.0.0.1:8080/v1", openaiApiKey: "test-key",
-            approvalMode: readOnly ? "plan" : "yolo", repositoryPolicyMaxBytes: 65536,
+            approvalMode: readOnly ? "plan" : "yolo",
             claudeBashAvailability: ClaudeBashAvailability.Unusable);
 
         Assert.Equal(available, unusable);
