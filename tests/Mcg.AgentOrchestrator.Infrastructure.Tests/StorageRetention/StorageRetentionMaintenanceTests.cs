@@ -205,7 +205,8 @@ public sealed class StorageRetentionMaintenanceTests
             Path.Combine(fixture.LogDirectory, "terminal-filter-conduct.jsonl"),
             () => Now,
             workspace: workspace,
-            mtpResultsRootOverride: fixture.MtpResultsRoot);
+            mtpResultsRootOverride: fixture.MtpResultsRoot,
+            artifactRetentionOperation: fixture.RunCadenceArtifactRetention);
         var events = await store.ReadSinceAsync(0);
 
         Assert.DoesNotContain(events, item =>
@@ -462,6 +463,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed)],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             beforeAttemptCandidateDeletionForTests: _ =>
                 File.WriteAllText(oldMetadata, System.Text.Json.JsonSerializer.Serialize(new
                 {
@@ -712,6 +714,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed)],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             acceptanceArtifactMaxBytesForTests: 1);
 
         Assert.True(File.Exists(freshLog));
@@ -806,6 +809,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed)],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             acceptanceArtifactMaxBytesForTests: 1);
 
         Assert.False(File.Exists(legacyArtifact));
@@ -835,6 +839,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed)],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             beforeAttemptCandidateDeletionForTests: directory =>
             {
                 var contender = new Thread(() =>
@@ -1239,6 +1244,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed)],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             beforeGoalJournalArchiveForTests: () => throw new IOException("injected archive failure"));
 
         Assert.False(File.Exists(deletedPath));
@@ -1270,6 +1276,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot);
 
         Assert.False(Directory.Exists(aged));
@@ -1313,6 +1320,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             beforeGoalJournalArchiveForTests: () => laterFamilyReached = true,
             mtpResultsRoot: fixture.MtpResultsRoot,
             mtpProcessHasExitedForTests: _ =>
@@ -1344,6 +1352,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot,
             mtpProcessHasExitedForTests: _ => true);
 
@@ -1369,6 +1378,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot,
             mtpUnattributedMaxBytesForTests: maxBytes);
 
@@ -1403,6 +1413,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot,
             mtpUnattributedMaxBytesForTests: long.MaxValue,
             mtpUnattributedReclaimsPerSweepForTests: reclaimBound);
@@ -1420,6 +1431,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot,
             mtpUnattributedMaxBytesForTests: long.MaxValue,
             mtpUnattributedReclaimsPerSweepForTests: reclaimBound);
@@ -1445,6 +1457,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot,
             mtpUnattributedMaxBytesForTests: 0);
 
@@ -1479,7 +1492,8 @@ public sealed class StorageRetentionMaintenanceTests
             Path.Combine(fixture.LogDirectory, "mtp-terminal-conduct.jsonl"),
             () => Now,
             workspace: workspace,
-            mtpResultsRootOverride: fixture.MtpResultsRoot);
+            mtpResultsRootOverride: fixture.MtpResultsRoot,
+            artifactRetentionOperation: fixture.RunCadenceArtifactRetention);
         var result = Assert.IsType<StorageRetentionResult>(cadence.ArtifactRetention);
 
         Assert.False(Directory.Exists(runDirectory));
@@ -1515,6 +1529,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed)],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot);
 
         Assert.True(Directory.Exists(runDirectory));
@@ -1569,6 +1584,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed), secondGoal],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot);
 
         Assert.True(Directory.Exists(runDirectory));
@@ -1597,6 +1613,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [TerminalGoal(WorkTaskStatus.Completed)],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot,
             beforeMtpCandidateDeletionForTests: _ =>
             {
@@ -1631,7 +1648,8 @@ public sealed class StorageRetentionMaintenanceTests
             Path.Combine(fixture.LogDirectory, "mtp-active-conduct.jsonl"),
             () => Now,
             workspace: workspace,
-            mtpResultsRootOverride: fixture.MtpResultsRoot);
+            mtpResultsRootOverride: fixture.MtpResultsRoot,
+            artifactRetentionOperation: fixture.RunCadenceArtifactRetention);
         var result = Assert.IsType<StorageRetentionResult>(cadence.ArtifactRetention);
 
         Assert.True(Directory.Exists(runDirectory));
@@ -1657,6 +1675,7 @@ public sealed class StorageRetentionMaintenanceTests
             fixture.ExecutionDirectory,
             [],
             Now,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter,
             mtpResultsRoot: fixture.MtpResultsRoot);
         var decision = Assert.Single(result.Decisions, item =>
             item.Path == legacyDirectory &&
@@ -1701,7 +1720,15 @@ public sealed class StorageRetentionMaintenanceTests
             [new TaskSpec(new TaskId(TaskId), "fixture task", AgentRole.Developer)]);
         goal = kernel.CancelGoal(goal.Id, "fixture terminal state");
 
-        var result = StorageRetentionMaintenance.Run(workspace, [goal], Now, mtpResultsRoot: fixture.MtpResultsRoot);
+        var retentionGoal = new StorageRetentionGoal(
+            goal.Id.Value,
+            goal.Status,
+            goal.Tasks.ToDictionary(task => task.Id.Value, task => task.Status, StringComparer.OrdinalIgnoreCase),
+            TerminalAt: TerminalGoalEvidenceAging.ResolveTerminalAt(goal.Status,
+                goal.Timeline.Select(item => item.OccurredAt), goal.MetadataTerminatedAt));
+        var result = StorageRetentionMaintenance.Run(workspace.LogDirectory, workspace.OrchestratorDirectory,
+            workspace.ExecutionDirectory, [retentionGoal], Now, mtpResultsRoot: fixture.MtpResultsRoot,
+            storageHealthSnapshotWriter: fixture.StorageHealthWriter);
 
         var root = fixture.MtpResultsRoot;
         Assert.Contains(result.Decisions, decision =>
@@ -1756,7 +1783,8 @@ public sealed class StorageRetentionMaintenanceTests
                     VacuumDeferred: false);
             },
             workspace: workspace,
-            mtpResultsRootOverride: fixture.MtpResultsRoot);
+            mtpResultsRootOverride: fixture.MtpResultsRoot,
+            artifactRetentionOperation: fixture.RunCadenceArtifactRetention);
 
         Assert.False(File.Exists(deletedPath));
         var retention = Assert.IsType<StorageRetentionResult>(result.ArtifactRetention);
@@ -1880,13 +1908,16 @@ public sealed class StorageRetentionMaintenanceTests
     private sealed class RetentionFixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "mcg-retention-tests", Guid.NewGuid().ToString("n"));
+        private readonly Lazy<StorageHealthSnapshotWriter> _storageHealthWriter;
 
         public RetentionFixture()
         {
             Directory.CreateDirectory(LogDirectory);
             Directory.CreateDirectory(OrchestratorDirectory);
+            _storageHealthWriter = new(() => new FixtureRootedStorageHealthWriter(_root).Writer);
         }
 
+        public StorageHealthSnapshotWriter StorageHealthWriter => _storageHealthWriter.Value;
         public string ExecutionDirectory => _root;
         public string LocalApplicationDataDirectory => Path.Combine(_root, "LocalAppData");
         public string MtpResultsRoot => Path.Combine(LocalApplicationDataDirectory, "Temp", "Low", "mcg-tests");
@@ -1988,7 +2019,18 @@ public sealed class StorageRetentionMaintenanceTests
         }
 
         public StorageRetentionResult Run(params StorageRetentionGoal[] goals) =>
-            StorageRetentionMaintenance.Run(LogDirectory, OrchestratorDirectory, ExecutionDirectory, goals, Now);
+            StorageRetentionMaintenance.Run(LogDirectory, OrchestratorDirectory, ExecutionDirectory, goals, Now,
+                storageHealthSnapshotWriter: StorageHealthWriter);
+
+        public StorageRetentionResult RunCadenceArtifactRetention(
+            OrchestratorWorkspace workspace, IReadOnlyCollection<StorageRetentionGoal> goals,
+            DateTimeOffset now, string? mtpResultsRoot) =>
+            StorageRetentionMaintenance.Run(workspace.LogDirectory, workspace.OrchestratorDirectory,
+                workspace.ExecutionDirectory, goals, now,
+                mtpResultsRoot: mtpResultsRoot ?? MtpResultsRoot,
+                storageHealthSnapshotWriter: StorageHealthWriter,
+                hostSharedCacheOwnership: HostSharedCacheOwnership.Resolve(
+                    OrchestratorHome.ResolveForProcess(), workspace.ExecutionDirectory));
 
         public void Dispose()
         {
