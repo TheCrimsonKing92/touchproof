@@ -137,15 +137,15 @@ public sealed partial class AgentOrchestratorKernel
                 _humanInputRequests.Values, goal, version, recordedAt, _eventWriter);
         }
         foreach (var supersession in supersessions)
-        {
             SupersedeHumanInput(
                 goal.Id,
                 supersession.RequestId,
                 supersession.ReplacementAnswer,
                 HumanInputAnswerOrigin.Operator);
-        }
 
         PlannerRoundRecovery.RequeueAfterRevision(goal, _humanInputRequests.Values, _eventWriter, _clock);
+        if (discardFailedRefinement || refinedCriteriaReDerived)
+            RevisedBriefCompletedPlannerReopening.Reopen(goal, _eventWriter, _clock);
 
         var notYetStarted = goal.Tasks
             .Where(task => task.Status is WorkTaskStatus.Pending or WorkTaskStatus.Assigned)
