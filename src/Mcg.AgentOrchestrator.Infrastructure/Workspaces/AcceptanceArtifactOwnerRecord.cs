@@ -25,16 +25,20 @@ internal static class AcceptanceArtifactOwnerRecord
 
     internal sealed record ReadResult(string? AttemptId, Fault? RecordFault);
 
-    internal static Owner? OwnerFor(IAcceptanceRunExecutionContext? context)
+    internal static Owner? OwnerFor(IAcceptanceRunExecutionContext? context) =>
+        context is AcceptanceAttemptExecutionOwner attempt
+            ? OwnerFor(attempt.Identity.GoalId, attempt.Identity.AttemptId, attempt.ArtifactResultsPrefix)
+            : null;
+
+    internal static Owner? OwnerFor(string goalId, string attemptId, string? resultsPrefix)
     {
-        if (context is not AcceptanceAttemptExecutionOwner { ArtifactResultsPrefix: { } prefix } attempt ||
-            attempt.Identity.GoalId.Equals("operator", StringComparison.OrdinalIgnoreCase))
+        if (resultsPrefix is null || goalId.Equals("operator", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        var directory = Path.GetDirectoryName(Path.GetFullPath(prefix));
+        var directory = Path.GetDirectoryName(Path.GetFullPath(resultsPrefix));
         return directory is not null &&
-            Path.GetFileName(directory).Equals(attempt.Identity.GoalId, StringComparison.OrdinalIgnoreCase)
-            ? new Owner(attempt.Identity.GoalId, attempt.Identity.AttemptId, directory)
+            Path.GetFileName(directory).Equals(goalId, StringComparison.OrdinalIgnoreCase)
+            ? new Owner(goalId, attemptId, directory)
             : null;
     }
 

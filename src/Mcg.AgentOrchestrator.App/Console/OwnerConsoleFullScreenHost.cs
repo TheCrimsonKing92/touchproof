@@ -92,16 +92,15 @@ internal static class OwnerConsoleFullScreenHost
                 executorConfigPath: RemoteLaneExecutorConfiguration.ResolveStorePath(workspace.RootDirectory),
                 conductTail: conductTail, durationTail: durationTail, owners: owners);
             var changes = new ChangeStreamFileReader(Path.Combine(workspace.LogDirectory, Orchestration.ChangeStreamWriter.FileName));
+            var journalAttempts = new OwnerConsoleJournalAttemptCache(workspace.ExecutionDirectory);
             var builder = new OwnerConsoleViewModelBuilder(state, questions,
                 new ConductorLeaseLiveness(workspace.OrchestratorDirectory), new PortfolioGoalEpicLookup(workspace.PortfolioStorePath), clock,
                 null, id => timings.Time("gate-motion", () => gateMotion.Describe(id)),
                 latestTick: () => timings.Time("latest-tick", latestTick.Read),
                 gateProgress: titles => timings.Time("gate-progress", () => gateProgress.Load(titles)), snapshots: snapshots,
-                candidateGate: goal =>
-                {
-                    return (Candidate: OwnerConsoleCandidateRevision.Read(workspace.ExecutionDirectory, goal.Id),
-                        Attempts: GoalOperationJournal.Read(workspace.ExecutionDirectory, goal.Id).Entries);
-                }, boardMarker: stateChanges.Observe, epicMarker: portfolioChanges.Observe,
+                candidateGate: goal => (Candidate: OwnerConsoleCandidateRevision.Read(workspace.ExecutionDirectory, goal.Id),
+                    Attempts: journalAttempts.Attempts(goal.Id)),
+                boardMarker: stateChanges.Observe, epicMarker: portfolioChanges.Observe,
                 boardFillMode: () => timings.Time("board-fill-mode", () => ConductorAutonomyPolicy
                     .LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory)).BoardFillMode));
             activityLoader = new(workspace.ConductEventsLogPath, workspace.GoalLifecycleEventsDirectory, clock);

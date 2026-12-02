@@ -17,6 +17,7 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
     internal int? FailStep;
     internal bool TimeoutStep;
     internal bool FetchFailure;
+    internal string? FailFetchName;
     internal bool ThrowOnCancelCopy;
     internal string? FetchStderr;
     internal bool WritePartialFetch;
@@ -27,9 +28,9 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
     internal SshRemoteLaneHandle? Handle;
     internal static RemoteLaneRequest Request => new("one", "attempt-one", "goal", "infrastructure tests: Cli / Lane",
         "tests/Infrastructure.csproj", "FullyQualifiedName~LaneTests", "filter-hash", "123456789abcdef", "tree", "main", "manifest");
-    internal SshRemoteLaneExecutor Executor(bool ssh = true, bool prefix = true) => new(
+    internal SshRemoteLaneExecutor Executor(bool ssh = true, bool prefix = true, string? resultsPrefix = null) => new(
         new([ssh ? new("one", 60, "ssh", "runner", "admin", "C:/repo/bare.git", "C:/mcg-executor") : new("one", 60)],
-            [Request.Lane], null), Root, prefix ? Path.Combine(Root, "attempt", "result") : null, Clock, Transport, Git,
+            [Request.Lane], null), Root, prefix ? resultsPrefix ?? Path.Combine(Root, "attempt", "result") : null, Clock, Transport, Git,
         TimeSpan.Zero, observation => _observations.Writer.TryWrite(observation));
     internal GitCli.GitResult Git(string directory, int bound, string[] args)
     {
@@ -62,18 +63,20 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
             return new(FailStep == 1 && !TimeoutStep ? 1 : 0, Noise, FailStep == 1 && TimeoutStep, Stderr: Noise);
         if (args[0] == SshRemoteLaneExecutor.SshPath)
             return new(FailStep == 2 && !TimeoutStep ? 1 : 0, Noise, FailStep == 2 && TimeoutStep, Stderr: Noise);
-        if (!FetchFailure || WritePartialFetch)
+        var fetchFailed = FetchFailure || (FailFetchName is { } nameToFail &&
+            args[3].EndsWith("/" + nameToFail, StringComparison.Ordinal));
+        if (!fetchFailed || WritePartialFetch)
             foreach (var source in args.Skip(3).SkipLast(1))
             {
                 var name = source.Split('/')[^1];
                 var destination = args[^1] == "." ? name : args[^1];
                 File.WriteAllText(Path.Combine(directory, destination), FetchContents.GetValueOrDefault(name, "trx-fixture"));
             }
-        return new(FetchFailure ? 1 : 0, Noise, Stderr: FetchStderr ?? Noise);
+        return new(fetchFailed ? 1 : 0, Noise, Stderr: FetchStderr ?? Noise);
     }
-    internal async Task<SshRemoteLaneHandle> Submit()
+    internal async Task<SshRemoteLaneHandle> Submit(string? resultsPrefix = null)
     {
-        var submission = await Executor().SubmitAsync(Request, default);
+        var submission = await Executor(resultsPrefix: resultsPrefix).SubmitAsync(Request, default);
         Handle = Assert.IsType<SshRemoteLaneHandle>(submission.Handle);
         return Handle;
     }
