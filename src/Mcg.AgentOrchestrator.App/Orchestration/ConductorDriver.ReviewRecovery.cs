@@ -142,9 +142,9 @@ internal sealed partial class ConductorDriver
                 .Select(task => VerifyingFindingTrigger.TryCreate(goal, task))
                 .FirstOrDefault(candidate => candidate is not null);
         }
-
         if (TesterTestFileFindingRoute.TryObserve(this, goal, policy, trigger, landingFileScopes, FormatVerifyingRoleOutputArtifact,
-                BuildTesterReviewCapDecisionMessage, InsertReviewBudgetResetMarker, out observation))
+                BuildTesterReviewCapDecisionMessage, InsertReviewBudgetResetMarker, out observation) ||
+            TesterFindingClarificationRoute.TryObserve(_findingStagnationKernel ?? _conductorTickKernel, goal, trigger, out observation))
             return true;
         if (trigger is null) return false;
 
