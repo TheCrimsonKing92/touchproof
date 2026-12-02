@@ -1,3 +1,8 @@
+> **Console changes:** Apply the [responsiveness contract](docs/operator-runbook.md#console-responsiveness).
+> **Test-design discipline?** Use the shared [`test-design-discipline`](docs/test-design-discipline.md) guidance and Reviewer checklist requirement.
+> **Adding or splitting test source?** Follow the shared [`repository conventions`](docs/repository-conventions.md) that protect changed-test selection and isolated verification.
+> **Assigning a verdict, terminal state, circuit trip, escalation, or retry-vs-fail choice?** Use [`dispositive-decision-discipline`](docs/dispositive-decision-discipline.md). One check: *could I write the justification for this outcome from what is in scope right here?* If not, the discriminating evidence was discarded upstream and the decision is a guess.
+
 <!-- shared-discipline:output-discipline -->
 ## Output Discipline
 
@@ -11,9 +16,6 @@ All commands must minimize output by default.
 Codex harness command guidance:
 
 - For checked-in PowerShell scripts, prefer the repo-bounded `.\scripts\Invoke-RepoScript.ps1 <repo-relative-script.ps1> ...` to avoid repeated permission prompts.
-- Run foreground CLI commands through `.\mcg-orchestrator.cmd <orchestrator-args...>`; `scripts\Invoke-OrchestratorCommand.ps1` requires explicit `-AppDll`. Keep arguments shell-plain (avoid `;`, `|`, `&`) to prevent PowerShell splitting commands.
-- For operator monitoring, prefer `.\scripts\Invoke-RepoScript.ps1 scripts\Get-OrchestratorSnapshot.ps1 -GoalPrefix <goal1> <goal2>` for goals, processes, build locks and statuses.
-- For SQLite, use `.\scripts\Invoke-RepoScript.ps1 scripts\Invoke-OrchestratorSqliteTool.ps1 <sqlite-tool-args...>` instead of `dotnet run --project ...`.
 - If direct `git` commands prompt, use `.\scripts\Invoke-RepoScript.ps1 scripts\Invoke-Git.ps1 <git-args...>`.
 - Locate, then read: use `rg -n "<name-or-pattern>" <path>` to find the line, then `.\scripts\Invoke-RepoScript.ps1 scripts\Show-RepoFileSlice.ps1 <path> <line> <count>` for a bounded window (default 80 lines, maximum 500). Use `-SymbolName <name>` to start at the first literal, case-sensitive match.
 - Avoid `rg -C` until match count is known. Prefer `rg -n --count PATTERN path`, then inspect exact files/symbols.
@@ -37,16 +39,12 @@ This repository implements an AI agent orchestrator. Avoid recursive or high-fan
 
 - Do not start Codex/orchestrator/subscription handoffs unless explicitly required.
 - Do not run multiple agent tasks for work that can be inspected locally.
-- Do not spawn workers to verify work until local evidence indicates the change is ready.
 - Prefer one narrow verification command per change.
-
-**Judging a dispatched worker's progress.** A worker showing zero stdout AND an empty worktree is NOT stalled — it is reading the brief + project context and planning. claude-cli/codex write nothing (stdout *or* files) during this phase, which is 4–6+ minutes for a complex brief. Judge a dispatch hung ONLY by a long-window absence of progress — default 15–30 min for Complex work — and confirm against the worker PROCESS (alive + CPU accumulating = thinking) before concluding, never a short empty-worktree snapshot. A short "backstop timer → cancel → re-dispatch" loop manufactures the very hang it's looking for and is the worst form of repeating-hoping-for-a-different-result; it also invites hallucinated root causes (rate-limiting, etc.) to explain the self-inflicted symptom. Inspect, don't theorize.
 
 <!-- shared-discipline:repository-rules -->
 ## Repository Rules
 
 - Treat version-controlled files as source. Build outputs, browser profiles, prototype workspace files, logs, scratch scripts, and previous run artifacts are not source structure.
-- **Durable state lives in the stores, never in `.scratch`.** Canonical homes: SQLite (backlog, kernel state, collaboration-items) and tracked files (AGENTS.md, docs/, config). `--text-file` is the throwaway vehicle for long retry/note/progress/verify-manual/recover/answer/add-task text; `goal --brief-file` and `backlog-add --body-file` are the command-specific long-text forms. Once the command runs, the durable copy is the goal objective, task note, verification receipt, answer, or backlog item, so DELETE the scratch input. Clean `.scratch` as you go; never let it become a parallel faux-durable store. We keep migrating the codebase off scattered state files — do not reintroduce the same sprawl in operating habits.
 - Core and Infrastructure intentionally keep flat public namespaces: `Mcg.AgentOrchestrator.Core` and `Mcg.AgentOrchestrator.Infrastructure`.
 - Do not split those namespaces unless there is a strong API reason and a migration plan for consumers.
 
@@ -87,8 +85,6 @@ Reproduce before you theorize. When something fails — especially an external C
 - **Ambient causes demand the strongest proof, not the weakest — never conclude "resource pressure", "load", "flakiness", "rate limit", or "emergent" without definitive proof.** They explain any symptom and test nothing, so they are the tell of an unchecked story. Produce the receipt: the exact limit and its threshold, the process that acted, and the source of the exit code. Name the mechanism or write "cause undetermined"; never ship a vibe as a cause.
 - **A contention hypothesis is proven by controlled experiment or it is not proven.** "These raced," "the box was loaded," "they contended on X" is the single most over-reached explanation in this repo, because concurrent work always *co-occurs* with the symptom and co-occurrence feels like evidence. Overlap in a log, a lane running at the same time, or a timing-sensitive assertion failing are all consistent with contention AND with an ordinary defect, so none of them discriminate. Proof means a controlled comparison — the same case serialized vs concurrent, with the specific claimed resource instrumented or removed, showing the verdict flips with that variable and only that variable. Absent that, the honest output is "mechanism undetermined," and the next step is to reduce the search space (bisect the lane set, isolate the resource), not to narrate.
 - **Never durably record an unproven contention hypothesis; it will be re-read as fact.** This failure mode is specific and costly: once "resource contention" is written into a handoff, backlog note, commit message, memory, or code comment, every agent that later reads it inherits it as an established finding and re-derives conclusions from it, so one cheap guess steers days of work and crowds out the real cause. Unproven mechanisms either stay out of durable records entirely or are written in a clearly-labeled hypothesis section that states what evidence would confirm or kill them. When you inherit a contention claim, treat it as suspect until you find its receipt — and if the receipt is missing, say so and re-derive rather than building on it.
-- **Cross-check a consequential result against a different model *family* before acting on it.** A driving agent that reaches a diagnosis, result, or fix it intends to act on or land first gets it independently verified by a different lineage — sol/codex → Opus 5 or Fable, and Opus 5/Fable → sol. Same-family agreement is a weak check: shared lineage means shared blind spots, so concurrence confirms little. The value is in the *disagreement* — that is where the missed defect hides. Required for anything load-bearing, not a courtesy.
-
 <!-- shared-discipline:safety -->
 ## Safety
 
