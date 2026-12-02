@@ -5,14 +5,23 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class ReviewFindingContextProjectorTests
 {
-    [Xunit.Fact]
-    public void ProductionShapedHistoryRetainsDecisionInputsWithinInlineCeilingAndInternsBodies()
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void ProductionShapedHistoryRetainsDecisionInputsWithinInlineCeilingAndInternsBodies(bool hasWorkerPolicy)
     {
         var root = CreateRoot();
         try
         {
             var production = WriteProductionRegistry(root);
             var contextDirectory = production.ContextDirectory;
+            const string workerPolicySentinel = "WORKER_POLICY_SENTINEL";
+            var workerPolicy = "# Worker policy\n" + new string('w', 19_000) + "\n" + workerPolicySentinel;
+            if (hasWorkerPolicy)
+            {
+                Directory.CreateDirectory(Path.Combine(root, "docs"));
+                File.WriteAllText(Path.Combine(root, "docs", "worker-policy.md"), workerPolicy);
+            }
             var reviewer = new TaskSpec(TaskId.New(), "Review", AgentRole.Reviewer);
             var kernel = new AgentOrchestratorKernel();
             var goal = kernel.CreateGoal("Project canonical history", [reviewer]);
@@ -179,6 +188,14 @@ public sealed class ReviewFindingContextProjectorTests
             Assert.Equal(1, packageReceipt.DuplicateFindingEvidenceReceiptCount);
             Assert.True(rendered.Length <= 21_022,
                 $"Compact prompt {rendered.Length} chars exceeded the 21,022-character production ceiling.");
+            var policy = Assert.Single(package.Artifacts, artifact =>
+                artifact.Identity.Value is "context/AGENTS.md" or "policy/worker-policy.md");
+            Assert.Equal(hasWorkerPolicy ? "policy/worker-policy.md" : "context/AGENTS.md", policy.Identity.Value);
+            Assert.Equal(ContextDeliveryMode.MandatoryFile, policy.DeliveryMode);
+            Assert.Contains($"MANDATORY READ: identity={policy.Identity.Value};", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain(workerPolicySentinel, rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain("POLICY_SENTINEL_AFTER_DEFAULT_CAP", rendered, StringComparison.Ordinal);
+            Assert.Equal(hasWorkerPolicy ? workerPolicy : production.Policy, Encoding.UTF8.GetString(Recover(root, policy)));
             Assert.True(rendered.Length * 4 <= packageReceipt.BaselinePromptCharacters,
                 $"Compact prompt {rendered.Length} chars did not reduce the measured {legacyPrompt.Length}-character fixture baseline by 4x.");
             Assert.True((rendered.Length + compactTranscript.Length) * 4 <= legacyPrompt.Length + legacyTranscript.Length);
@@ -205,7 +222,8 @@ public sealed class ReviewFindingContextProjectorTests
             Assert.True(packageReceipt.ModelInputTokenEstimate * 4 <= packageReceipt.BaselineModelInputTokenEstimate);
             Assert.Equal(WorkerPromptInputBudget.CountTokens(rendered), packageReceipt.ModelInputTokenEstimate);
             Assert.True(packageReceipt.DeliveredArtifactBytes > 0);
-            Assert.True(packageReceipt.OnDemandArtifactBytes > packageReceipt.RenderedPromptBytes);
+            var offPromptBytes = packageReceipt.OnDemandArtifactBytes + policy.AuthoritativeByteCount;
+            Assert.True(offPromptBytes > packageReceipt.RenderedPromptBytes);
             var historical = package.Artifacts.Where(artifact => artifact.DeliveryMode == ContextDeliveryMode.HistoricalFile).ToArray();
             Assert.NotEmpty(historical);
             Assert.All(historical, artifact => Assert.DoesNotContain(artifact.Identity.Value, rendered, StringComparison.Ordinal));
@@ -244,8 +262,11 @@ public sealed class ReviewFindingContextProjectorTests
                 Brief(goal, reviewer),
                 currentCandidateSha: candidateSha,
                 comparisonBaseSha: baseSha,
-                workerProfile: Assert.Single(WorkerProfileCatalog.Default().Profiles, profile => profile.Name == "codex-cli"));
+                workerProfile: Assert.Single(WorkerProfileCatalog.Default().Profiles, profile => profile.Name == "codex-cli"),
+                priorContextPackageReceipt: packageReceipt.WithValidatedContext());
             var replayedRendered = WorkerContextPackageBuilder.Render(replayed);
+            Assert.Equal(ContextDeliveryMode.MandatoryFile,
+                Assert.Single(replayed.Artifacts, artifact => artifact.Identity == policy.Identity).DeliveryMode);
             var replayedLedger = Assert.Single(
                 replayed.Artifacts,
                 artifact => artifact.Identity.Value == "goal/review-finding-history.json");

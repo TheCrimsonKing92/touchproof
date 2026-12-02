@@ -1,0 +1,44 @@
+{
+  "sections": {
+    "output-discipline": {
+      "classification": "worker-guidance",
+      "reason": "Workers use these rules to bound source searches, file reads, diffs, builds and test output."
+    },
+    "retry-and-loop-control": {
+      "classification": "worker-guidance",
+      "reason": "Workers state what changed before repeating a command and change strategy after unproductive attempts."
+    },
+    "repository-rules": {
+      "classification": "worker-guidance",
+      "reason": "Workers must observe source and durable-state boundaries and preserve the flat public namespaces when editing."
+    },
+    "architecture-and-design-discipline": {
+      "classification": "worker-guidance",
+      "reason": "Developers apply these invariants when designing behavior, choosing extension points and adding configuration."
+    },
+    "specification-discipline": {
+      "classification": "driver-and-operator-guidance",
+      "reason": "This section governs authoring and correcting a brief, assigning criterion ownership and preparing for dispatch."
+    },
+    "diagnosis-discipline": {
+      "classification": "worker-guidance",
+      "reason": "Workers must reproduce failures, establish causes from direct evidence and avoid recording conjecture as fact."
+    },
+    "dogfood-boundary": {
+      "classification": "driver-and-operator-guidance",
+      "reason": "This section addresses the driver's choice between direct work and dogfood dispatch and points to worker provisioning procedures."
+    },
+    "operating-the-goal-loop": {
+      "classification": "driver-and-operator-guidance",
+      "reason": "This section addresses running the conductor and recovering goals. Workers receive their build and test instructions through role guidance."
+    },
+    "safety": {
+      "classification": "worker-guidance",
+      "reason": "Workers apply these process, app launch, build lock and test environment rules when editing and verifying changes."
+    },
+    "evidence": {
+      "classification": "driver-and-operator-guidance",
+      "reason": "This section governs dogfood logs and backlog changes at goal boundaries. The WORKER_RESULT contract carries the worker's model-fit reporting duty."
+    }
+  }
+}
