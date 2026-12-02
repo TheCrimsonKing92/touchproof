@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -14,7 +15,8 @@ public sealed class SelectedExecutionBackstopPruneCommandTests : IDisposable
     public async Task PreviewReportsEligibleRowsAndOnlyConfirmationDeletesThem()
     {
         var context = CreateContext();
-        var events = new SqliteRunEventStore(context.Workspace.RunEventStorePath);
+        var workspace = context.Workspace;
+        var events = new SqliteRunEventStore(workspace.RunEventStorePath);
         var store = new SelectedExecutionBackstopStore(events);
         await store.WriteAsync("range-start", new("first"), DateTimeOffset.UnixEpoch);
         await store.WriteAsync("compacted", new("second"), DateTimeOffset.UnixEpoch);
@@ -24,18 +26,25 @@ public sealed class SelectedExecutionBackstopPruneCommandTests : IDisposable
         var prunableBytes = original.Take(2).Sum(PayloadBytes);
         var totalBytes = prunableBytes + PayloadBytes(original[^1]);
 
-        var preview = Execute(context, Command);
+        Assert.False(File.Exists(workspace.SqliteStatePath));
+        var preview = await RunCliAsync(workspace, Command);
 
-        Assert.Contains("status=preview", preview, StringComparison.Ordinal);
-        Assert.Contains($"snapshotRows=3 snapshotPayloadBytes={totalBytes} retainedSequence={original[^1].Sequence}", preview, StringComparison.Ordinal);
-        Assert.Contains($"prunableSnapshotRows=2 prunablePayloadBytes={prunableBytes}", preview, StringComparison.Ordinal);
+        Assert.True(preview.ExitCode == 0, preview.StandardError);
+        Assert.Contains("status=preview", preview.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"snapshotRows=3 snapshotPayloadBytes={totalBytes} retainedSequence={original[^1].Sequence}", preview.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"prunableSnapshotRows=2 prunablePayloadBytes={prunableBytes}", preview.StandardOutput, StringComparison.Ordinal);
+        Assert.False(File.Exists(workspace.SqliteStatePath));
+        Assert.Equal(original, await events.ReadSinceAsync());
+
         Assert.Throws<ArgumentException>(() => CliCommandHandlers.Execute([Command, "--confirm-prune=false"], context));
         Assert.Throws<ArgumentException>(() => CliCommandHandlers.Execute([Command, "--batch-size", "2"], context));
         Assert.Equal(original, await events.ReadSinceAsync());
 
-        var applied = Execute(context, Command, "--confirm-prune");
+        var applied = await RunCliAsync(workspace, Command, "--confirm-prune");
 
-        Assert.Contains($"status=applied prunedRows=2 prunedPayloadBytes={prunableBytes} batches=1", applied, StringComparison.Ordinal);
+        Assert.True(applied.ExitCode == 0, applied.StandardError);
+        Assert.Contains($"status=applied prunedRows=2 prunedPayloadBytes={prunableBytes} batches=1", applied.StandardOutput, StringComparison.Ordinal);
+        Assert.False(File.Exists(workspace.SqliteStatePath));
         Assert.Equal(original.Skip(2), await events.ReadSinceAsync());
     }
 
@@ -98,7 +107,8 @@ public sealed class SelectedExecutionBackstopPruneCommandTests : IDisposable
 
     private CliExecutionContext CreateContext()
     {
-        var workspace = OrchestratorWorkspace.ForDirectory(_root);
+        var registry = new OrchestratorProjectRegistry(Path.Combine(_root, "registry"), Path.Combine(_root, "data"));
+        var workspace = OrchestratorWorkspace.ForDirectory(_root, null, null, registry);
         Directory.CreateDirectory(workspace.OrchestratorDirectory);
         return new(new AgentOrchestratorKernel(), workspace, new InMemoryModelProviderRegistry([]),
             AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), currentGoal: null);
@@ -106,6 +116,36 @@ public sealed class SelectedExecutionBackstopPruneCommandTests : IDisposable
 
     private static string Execute(CliExecutionContext context, params string[] args) =>
         AsyncLocalConsoleRouter.Capture(() => Assert.False(CliCommandHandlers.Execute(args, context)));
+
+    private Task<CliChildProcessResult> RunCliAsync(OrchestratorWorkspace workspace, params string[] args)
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = _root,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        start.ArgumentList.Add(typeof(CliArgumentParser).Assembly.Location);
+        string[] boundArgs = ["--repository-root", _root, "--expected-state-directory",
+            workspace.OrchestratorDirectory, "--disposable-fixture", .. args];
+        foreach (var arg in boundArgs)
+            start.ArgumentList.Add(arg);
+
+        start.Environment.Clear();
+        foreach (var name in new[] { "PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA",
+            "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT", "DOTNET_ROOT(x86)" })
+        {
+            if (Environment.GetEnvironmentVariable(name) is { } value)
+                start.Environment[name] = value;
+        }
+        start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(_root, "registry");
+        start.Environment[OrchestratorDataRoot.EnvironmentVariable] = Path.Combine(_root, "data");
+        start.Environment["OLLAMA_BASE_URL"] = "http://127.0.0.1:1";
+        return CliChildProcessRunner.RunAsync(start);
+    }
 
     private static int PayloadBytes(RunEventRecord row) => Encoding.UTF8.GetByteCount(Assert.IsType<string>(row.PayloadJson));
 
