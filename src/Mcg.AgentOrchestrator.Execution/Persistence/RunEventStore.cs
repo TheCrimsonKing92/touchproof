@@ -300,7 +300,8 @@ public sealed class SqliteRunEventStore : IRunEventStore
     public async Task<RunEventRecord?> ReadLatestAsync(
         string eventType,
         string? operation = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long afterSequence = 0)
     {
         return await WithBusyRetryAsync(async () =>
         {
@@ -311,6 +312,7 @@ public sealed class SqliteRunEventStore : IRunEventStore
                   SELECT seq, event_id, occurred_at, event_type, goal_id, operation, status, detail, payload_json
                   FROM run_events
                   WHERE event_type = $event_type
+                    AND seq > $after_sequence
                   ORDER BY seq DESC
                   LIMIT 1
                   """
@@ -319,10 +321,12 @@ public sealed class SqliteRunEventStore : IRunEventStore
                   FROM run_events
                   WHERE event_type = $event_type
                     AND operation = $operation
+                    AND seq > $after_sequence
                   ORDER BY seq DESC
                   LIMIT 1
                   """;
             cmd.Parameters.AddWithValue("$event_type", eventType);
+            cmd.Parameters.AddWithValue("$after_sequence", Math.Max(0, afterSequence));
             if (operation is not null)
             {
                 cmd.Parameters.AddWithValue("$operation", operation);
