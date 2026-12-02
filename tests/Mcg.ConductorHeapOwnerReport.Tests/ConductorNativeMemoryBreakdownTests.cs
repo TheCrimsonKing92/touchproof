@@ -1,11 +1,41 @@
 using System.Diagnostics;
 using System.Globalization;
+using Microsoft.Diagnostics.Runtime;
 using Xunit;
 
 namespace Mcg.ConductorHeapOwnerReport.Tests;
 
 public sealed class ConductorNativeMemoryBreakdownTests
 {
+    [Fact]
+    public void ClassifiesGcFreeRegionsAndFrozenSegmentsAsBookkeeping()
+    {
+        var managed = new List<AddressRange>();
+        var loader = new List<AddressRange>();
+        var bookkeeping = new List<AddressRange>();
+
+        ulong gcBytes = ConductorNativeMemoryBreakdown.ClassifyHeapRanges(
+            [
+                (GCSegmentKind.Generation2, new MemoryRange(100, 200), 80UL),
+                (GCSegmentKind.Frozen, new MemoryRange(300, 400), 75UL)
+            ],
+            [
+                new(new MemoryRange(500, 600), NativeHeapKind.GCFreeRegion, default),
+                new(new MemoryRange(700, 800), NativeHeapKind.GCFreeGlobalHugeRegion, default),
+                new(new MemoryRange(900, 1000), NativeHeapKind.GCFreeGlobalRegion, default),
+                new(new MemoryRange(1100, 1200), NativeHeapKind.GCFreeSohSegment, default),
+                new(new MemoryRange(1300, 1400), NativeHeapKind.GCFreeUohSegment, default),
+                new(new MemoryRange(1500, 1600), NativeHeapKind.LoaderCodeHeap, default)
+            ], managed, loader, bookkeeping);
+
+        Assert.Equal(80UL, gcBytes);
+        Assert.Equal(new AddressRange(100, 200), Assert.Single(managed));
+        Assert.Equal(new AddressRange(1500, 1600), Assert.Single(loader));
+        Assert.Equal<AddressRange>(
+            [new(300, 400), new(500, 600), new(700, 800), new(900, 1000), new(1100, 1200), new(1300, 1400)],
+            bookkeeping);
+    }
+
     [Fact]
     public void ClassifiesCurrentProcessUsingHeapDump()
     {

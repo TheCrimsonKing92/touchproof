@@ -99,54 +99,76 @@ public sealed class ConductorNativeMemoryBreakdown
             new DiagnosticsClient(pid).WriteDump(DumpType.WithHeap, path, false);
             using var dump = new ClrMdDump(path);
             ClrRuntime runtime = dump.Runtime;
-            ulong bytes = 0;
-            foreach (ClrSegment segment in runtime.Heap.Segments)
-            {
-                if (segment.Kind == GCSegmentKind.Frozen)
-                    continue;
-                bytes += segment.ObjectRange.Length;
-                managed.Add(new AddressRange(segment.CommittedMemory.Start, segment.CommittedMemory.End));
-            }
-
-            if (managed.Count == 0)
-                throw new InvalidDataException("The heap dump has no GC segments.");
-
-            foreach (ClrNativeHeapInfo heap in runtime.EnumerateClrNativeHeaps())
-            {
-                var range = new AddressRange(heap.MemoryRange.Start, heap.MemoryRange.End);
-                switch (heap.Kind)
-                {
-                    case NativeHeapKind.GCBookkeeping:
-                    case NativeHeapKind.HandleTable:
-                        bookkeeping.Add(range);
-                        break;
-                    case NativeHeapKind.IndirectionCellHeap:
-                    case NativeHeapKind.LookupHeap:
-                    case NativeHeapKind.ResolveHeap:
-                    case NativeHeapKind.DispatchHeap:
-                    case NativeHeapKind.CacheEntryHeap:
-                    case NativeHeapKind.VtableHeap:
-                    case NativeHeapKind.LoaderCodeHeap:
-                    case NativeHeapKind.HostCodeHeap:
-                    case NativeHeapKind.StubHeap:
-                    case NativeHeapKind.HighFrequencyHeap:
-                    case NativeHeapKind.LowFrequencyHeap:
-                    case NativeHeapKind.ExecutableHeap:
-                    case NativeHeapKind.FixupPrecodeHeap:
-                    case NativeHeapKind.NewStubPrecodeHeap:
-                    case NativeHeapKind.ThunkHeap:
-                        loader.Add(range);
-                        break;
-                }
-            }
-
-            return bytes;
+            return ClassifyHeapRanges(
+                runtime.Heap.Segments.Select(segment => (segment.Kind, segment.CommittedMemory, segment.ObjectRange.Length)),
+                runtime.EnumerateClrNativeHeaps(), managed, loader, bookkeeping);
         }
         finally
         {
             File.Delete(path);
             temporary.Delete();
         }
+    }
+
+    internal static ulong ClassifyHeapRanges(
+        IEnumerable<(GCSegmentKind Kind, MemoryRange CommittedMemory, ulong ObjectBytes)> segments,
+        IEnumerable<ClrNativeHeapInfo> nativeHeaps,
+        List<AddressRange> managed,
+        List<AddressRange> loader,
+        List<AddressRange> bookkeeping)
+    {
+        ulong bytes = 0;
+        foreach (var (kind, committedMemory, objectBytes) in segments)
+        {
+            var range = new AddressRange(committedMemory.Start, committedMemory.End);
+            if (kind == GCSegmentKind.Frozen)
+            {
+                bookkeeping.Add(range);
+                continue;
+            }
+
+            bytes += objectBytes;
+            managed.Add(range);
+        }
+
+        if (managed.Count == 0)
+            throw new InvalidDataException("The heap dump has no GC segments.");
+
+        foreach (ClrNativeHeapInfo heap in nativeHeaps)
+        {
+            var range = new AddressRange(heap.MemoryRange.Start, heap.MemoryRange.End);
+            switch (heap.Kind)
+            {
+                case NativeHeapKind.GCBookkeeping:
+                case NativeHeapKind.HandleTable:
+                case NativeHeapKind.GCFreeRegion:
+                case NativeHeapKind.GCFreeGlobalHugeRegion:
+                case NativeHeapKind.GCFreeGlobalRegion:
+                case NativeHeapKind.GCFreeSohSegment:
+                case NativeHeapKind.GCFreeUohSegment:
+                    bookkeeping.Add(range);
+                    break;
+                case NativeHeapKind.IndirectionCellHeap:
+                case NativeHeapKind.LookupHeap:
+                case NativeHeapKind.ResolveHeap:
+                case NativeHeapKind.DispatchHeap:
+                case NativeHeapKind.CacheEntryHeap:
+                case NativeHeapKind.VtableHeap:
+                case NativeHeapKind.LoaderCodeHeap:
+                case NativeHeapKind.HostCodeHeap:
+                case NativeHeapKind.StubHeap:
+                case NativeHeapKind.HighFrequencyHeap:
+                case NativeHeapKind.LowFrequencyHeap:
+                case NativeHeapKind.ExecutableHeap:
+                case NativeHeapKind.FixupPrecodeHeap:
+                case NativeHeapKind.NewStubPrecodeHeap:
+                case NativeHeapKind.ThunkHeap:
+                    loader.Add(range);
+                    break;
+            }
+        }
+
+        return bytes;
     }
 
     private static List<AddressRange> Union(IEnumerable<AddressRange> ranges)
