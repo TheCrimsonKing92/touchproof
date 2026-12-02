@@ -74,12 +74,13 @@ internal static class CostGoalOutcomeMetric
     internal const string ReplayMissedFailures = "replay-missed-failures";
     internal const string WorkerTurns = "worker-turns-per-session";
     internal const string WorkerInput = "worker-input-volume-per-session";
+    internal const string EscapedFailureCount = "escaped-failure-count";
     private const string TickStepPrefix = "tick-step-milliseconds:";
     internal static IReadOnlyList<string> MetricNames { get; } = Array.AsReadOnly(new[]
     {
         "selection-milliseconds", "executed-class-count", "gate-test-cpu-seconds",
         "full-gate-rate", "process-launches", ReplaySelectedClasses, ReplayMissedFailures,
-        WorkerTurns, WorkerInput, TickStepPrefix + "<step>"
+        WorkerTurns, WorkerInput, EscapedFailureCount, TickStepPrefix + "<step>"
     });
     private const string LineFormat = "metric: <name>; direction: decrease|increase; target: <value or percent>; window: <N gates>" +
         "; optional guard: <metric>; must-not-increase|must-not-decrease. Tick-step metrics require window: <N ticks> and omit the guard. " +
@@ -168,6 +169,7 @@ internal static class CostGoalOutcomeMetric
                 if (!TickStepLedgerReader.StepNames.Contains(tickStep, StringComparer.Ordinal))
                     defects.Add($"unknown tick step '{tickStep}'. Allowed steps: {string.Join(", ", TickStepLedgerReader.StepNames)}");
             }
+            else if (IsEscapedFailureMetric(name)) defects.Add($"metric '{name}' can only be a guard");
             else if (!MetricNames.Contains(name, StringComparer.Ordinal)) defects.Add($"unknown metric '{name}'");
             if (string.IsNullOrWhiteSpace(target)) defects.Add($"metric '{name}' has no target");
             else if (!Number.IsMatch(target) || !double.TryParse(target.TrimEnd('%'), CultureInfo.InvariantCulture, out var value) ||
@@ -188,6 +190,8 @@ internal static class CostGoalOutcomeMetric
                     defects.Add($"metric '{name}' has an unknown guard metric '{guardName}'");
                 if (guardRule is not ("must-not-increase" or "must-not-decrease"))
                     defects.Add($"metric '{name}' has an invalid guard rule '{guardRule}'");
+                else if (IsEscapedFailureMetric(guardName) && guardRule == "must-not-decrease")
+                    defects.Add($"guard '{guardName}' requires must-not-increase");
             }
             AgentRole? role = null;
             if (workerMetric && roleName is not null)
@@ -305,6 +309,8 @@ internal static class CostGoalOutcomeMetric
                     sample.Value is null ? "baseline-unavailable" : null);
             }
             var (metric, guard) = window.Measure(Math.Min(line.Window, 3));
+            if (IsEscapedFailureMetric(line.Guard?.Name))
+                guard = new(0, 1);
             if (IsWorkerUsageMetric(line.Name))
                 return new OutcomeMetricBaseline(line, null, 0, "awaiting-integration", guard);
             var reason = metric.Value is not null ? null : HasGateSource(line.Name) ? "baseline-unavailable" :
@@ -329,6 +335,8 @@ internal static class CostGoalOutcomeMetric
 
     internal static bool IsReplayMetric(string? metric) =>
         metric is ReplaySelectedClasses or ReplayMissedFailures;
+
+    internal static bool IsEscapedFailureMetric(string? metric) => metric == EscapedFailureCount;
 
     internal static bool IsWorkerUsageMetric(string? metric) => metric is WorkerTurns or WorkerInput;
 
