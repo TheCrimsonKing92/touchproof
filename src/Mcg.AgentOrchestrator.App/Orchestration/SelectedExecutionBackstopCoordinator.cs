@@ -11,7 +11,6 @@ internal sealed class SelectedExecutionBackstopCoordinator(
     Func<DateTimeOffset> clock, Action<string> progress, string? stateHome = null,
     EscapedFailureLedger? ledger = null)
 {
-    internal const int MaxRetainedLandings = 200;
     private readonly SemaphoreSlim _transitions = new(1, 1);
 
     internal static SelectedExecutionBackstopCoordinator? Create(OrchestratorWorkspace? workspace,
@@ -49,9 +48,9 @@ internal sealed class SelectedExecutionBackstopCoordinator(
         await _transitions.WaitAsync().ConfigureAwait(false);
         try
         {
-            var state = await store.ReadAsync().ConfigureAwait(false) ?? new(previousMain);
+            var state = await store.ReadAsync().ConfigureAwait(false);
             if (await store.HasLandingAsync(goalId, commit).ConfigureAwait(false)) return;
-            var ordinal = state.LastLandingOrdinal + 1;
+            var ordinal = (state?.LastLandingOrdinal ?? 0) + 1;
             var recordedAt = clock();
             var applied = record?.Applied == true || record?.StructuralCoverageScoped == true;
             if (record is null)
@@ -61,13 +60,7 @@ internal sealed class SelectedExecutionBackstopCoordinator(
                 SkippedClasses = applied ? (record!.Lanes ?? []).SelectMany(lane => lane.SkippedClasses ?? [])
                     .Distinct(StringComparer.Ordinal).ToArray() : []
             };
-            var retained = state.RangeLandings.Append(landing).TakeLast(MaxRetainedLandings).ToArray();
-            var retainedOrdinals = retained.Select(value => value.Ordinal).ToHashSet();
-            await store.WriteAsync(record is null ? "landing-record-unreadable" : "landing", state with
-            { LastLandingOrdinal = ordinal, Landings = retained,
-                LandingInstants = state.RecordedLandingInstants.Append(new(ordinal, recordedAt))
-                    .Where(instant => retainedOrdinals.Contains(instant.Ordinal)).ToArray() }, recordedAt,
-                SelectedExecutionBackstopStore.LandingId(goalId, commit)).ConfigureAwait(false);
+            await store.AppendLandingAsync(previousMain, landing, recordedAt).ConfigureAwait(false);
         }
         finally { _transitions.Release(); }
     }
@@ -82,7 +75,8 @@ internal sealed class SelectedExecutionBackstopCoordinator(
             if (state.Request is { } legacy)
             {
                 state = state with { Request = null };
-                await store.WriteAsync("legacy-request-cleared", state, clock()).ConfigureAwait(false);
+                await store.AppendTransitionAsync("legacy-request-cleared",
+                    new(SelectedExecutionBackstopRecord.LegacyRequestClearedKind), clock()).ConfigureAwait(false);
                 progress($"SELECTED_EXECUTION_BACKSTOP result=legacy-request-cleared request={legacy.Id}");
             }
             await ReconcileMissAsync(state).ConfigureAwait(false);
@@ -116,7 +110,8 @@ internal sealed class SelectedExecutionBackstopCoordinator(
                     if (state.OpenMiss is null)
                     {
                         state = state with { OpenMiss = pending[0] };
-                        await store.WriteAsync("gate-miss", state, clock()).ConfigureAwait(false);
+                        await store.AppendTransitionAsync("gate-miss",
+                            new(SelectedExecutionBackstopRecord.OpenMissSetKind, OpenMiss: pending[0]), clock()).ConfigureAwait(false);
                     }
                     foreach (var miss in pending)
                         await EnsureMissItemAsync(miss).ConfigureAwait(false);
@@ -144,7 +139,8 @@ internal sealed class SelectedExecutionBackstopCoordinator(
             if (CollaborationItemLifecycle.IsTerminal(existing.Status))
             {
                 state = state with { OpenMiss = null };
-                await store.WriteAsync("miss-resolved", state, clock()).ConfigureAwait(false);
+                await store.AppendTransitionAsync("miss-resolved",
+                    new(SelectedExecutionBackstopRecord.OpenMissClearedKind), clock()).ConfigureAwait(false);
                 Report("miss-resolved", new(miss.Id, miss.CoveredFromCommit, miss.CoveredToCommit, 0, miss.GoalIds, clock()),
                     miss.FailingTests.Count, "miss=" + miss.Id);
             }
@@ -165,7 +161,8 @@ internal sealed class SelectedExecutionBackstopCoordinator(
         if (state.OpenMiss is null && open.Length > 0)
         {
             state = state with { OpenMiss = open[0] };
-            await store.WriteAsync("miss-promoted", state, clock()).ConfigureAwait(false);
+            await store.AppendTransitionAsync("miss-promoted",
+                new(SelectedExecutionBackstopRecord.OpenMissSetKind, OpenMiss: open[0]), clock()).ConfigureAwait(false);
         }
 
         // A single-item marker can be dismissed by the gate reader as soon as that
