@@ -29,10 +29,13 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
             File.WriteAllText(Path.Combine(_root, TestSource(entry.TestClass)), $"public class {entry.TestClass} {{ }}");
     }
 
-    [Fact]
-    public void ShippingSourceChangeSelectsAllFourLaunchBudgetClassesAndLogsFirstPath()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShippingSourceChangeSelectsAllFourLaunchBudgetClassesAndLogsFirstPath(bool includesDocumentation)
     {
-        var guards = Select(["src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", AppSource]);
+        string[] paths = ["src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", AppSource];
+        var guards = Select(includesDocumentation ? ["README.md", .. paths] : paths);
 
         AssertRegisteredLaunchBudgetSelections(guards);
     }
