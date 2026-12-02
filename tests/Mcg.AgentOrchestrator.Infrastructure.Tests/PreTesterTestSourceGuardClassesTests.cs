@@ -96,8 +96,8 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
         Assert.Equal(guardNames.Length + SharedNames.Length, selected.Count);
         try
         {
-            // Budget includes the dedicated ShadowStartAutomatedCallerGuardTests.
-            Assert.InRange(selected.Count, 1, 56);
+            // Budget includes TestOutputFolderWriteGuardTests as a dedicated source guard.
+            Assert.InRange(selected.Count, 1, 57);
         }
         catch
         {

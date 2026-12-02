@@ -10,7 +10,7 @@ internal static class CliConductLoopStartup
 {
     internal static PreTesterResolverObservationWindow? CreateResolverObservation(
         IReadOnlyList<string> parts, bool noDispatch, OrchestratorWorkspace workspace,
-        Func<int, int?>? readParentProcessId = null)
+        Func<int, int?>? readParentProcessId = null, string? appOutputDirectory = null)
     {
         var supervisedChild = parts.Contains(ConductorContinuitySupervisor.ChildFlag, StringComparer.OrdinalIgnoreCase);
         if (!supervisedChild || noDispatch)
@@ -26,7 +26,7 @@ internal static class CliConductLoopStartup
                 Console.WriteLine("PRE_TESTER_RESOLVER_WINDOW status=continuation-unverified");
             return null;
         }
-        return PreTesterResolverObservationWindow.ForConductLoop(workspace, launch);
+        return PreTesterResolverObservationWindow.ForConductLoop(workspace, launch, appOutputDirectory);
     }
 
     internal static ConductLoopHandoffOptions CreateHandoffOptions(CliExecutionContext context,
