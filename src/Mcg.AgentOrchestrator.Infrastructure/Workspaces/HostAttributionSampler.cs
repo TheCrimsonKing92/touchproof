@@ -60,6 +60,8 @@ internal sealed class HostAttributionSampler(TimeProvider clock, ProcessOwnerReg
                     return; // Reserved, but the holder has yet to create its named job.
 
                 seen.Add(entry.Id);
+                // Keep the group known, but a delta needs a reading from the previous sample.
+                _previousGroups[entry.Id] = new(default, default, baseline.Active, Available: false);
                 Accumulate(entry.Owner, default, default);
                 return;
             }

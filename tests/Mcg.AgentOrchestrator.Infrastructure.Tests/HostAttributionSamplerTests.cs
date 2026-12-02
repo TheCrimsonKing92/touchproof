@@ -86,4 +86,44 @@ public sealed class HostAttributionSamplerTests
         Assert.Empty(registry.Snapshot());
     }
 
+    [Fact]
+    public void ResumesGroupDeltasOnlyAfterConsecutiveSuccessfulReads()
+    {
+        var clock = new HostAttributionTestClock();
+        using var registry = new ProcessOwnerRegistry();
+        var native = new AttributionTestReader();
+        var sampler = new HostAttributionSampler(clock, registry, native);
+        var worker = registry.Register(ProcessOwnerKind.Worker, new SafeFileHandle((nint)123, ownsHandle: false));
+        native.Groups[worker] = new(HostAttributionCounters.Zero, HostAttributionCounters.Zero, true, true);
+        Assert.Null(sampler.TakeSample());
+
+        native.Groups[worker] = new(new(50_000_000, 300, 4, 70, 80),
+            new(25_000_000, 100, 1, 10, 20), true, true);
+        var beforeFailure = Tick();
+        Assert.Equal(new(500, 100, 1, 10, 20), beforeFailure.Owners["workerModel"]);
+        Assert.Equal(new(500, 200, 3, 60, 60), beforeFailure.Owners["workerBuildTest"]);
+
+        native.Groups[worker] = default;
+        var failed = Tick();
+        Assert.Equal(default, failed.Owners["workerModel"]);
+        Assert.Equal(default, failed.Owners["workerBuildTest"]);
+
+        native.Groups[worker] = new(new(150_000_000, 310, 12, 170, 180),
+            new(75_000_000, 110, 3, 50, 60), true, true);
+        var recovered = Tick();
+        Assert.Equal(new(null, 110, null, null, null), recovered.Owners["workerModel"]);
+        Assert.Equal(new(null, 200, null, null, null), recovered.Owners["workerBuildTest"]);
+
+        native.Groups[worker] = new(new(200_000_000, 320, 15, 210, 230),
+            new(100_000_000, 120, 4, 60, 80), true, true);
+        var resumed = Tick();
+        Assert.Equal(new(500, 120, 1, 10, 20), resumed.Owners["workerModel"]);
+        Assert.Equal(new(500, 200, 2, 30, 30), resumed.Owners["workerBuildTest"]);
+
+        HostAttributionSample Tick()
+        {
+            clock.Advance(TimeSpan.FromSeconds(5));
+            return Assert.IsType<HostAttributionSample>(sampler.TakeSample());
+        }
+    }
 }
