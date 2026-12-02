@@ -10,13 +10,22 @@ internal static class AcceptanceTestRunPreparation
 
     internal sealed record PublicationOperations(Action<string, string> Move, Action<TimeSpan> Delay);
 
-    internal static void Prepare(IReadOnlyList<string> receiptPaths)
+    internal static void Prepare(IReadOnlyList<string> receiptPaths, AcceptanceArtifactOwnerRecord.Owner? owner = null)
         => Prepare(receiptPaths, new PublicationOperations(
-            (source, destination) => File.Move(source, destination, overwrite: true), Thread.Sleep));
+            (source, destination) => File.Move(source, destination, overwrite: true), Thread.Sleep), owner);
 
-    internal static void Prepare(IReadOnlyList<string> receiptPaths, PublicationOperations operations)
+    internal static void Prepare(
+        IReadOnlyList<string> receiptPaths,
+        PublicationOperations operations,
+        AcceptanceArtifactOwnerRecord.Owner? owner = null)
     {
         PublishOwnership(receiptPaths, operations);
+        if (owner is not null)
+        {
+            foreach (var path in receiptPaths)
+                AcceptanceArtifactOwnerRecord.Publish(owner, path);
+        }
+
         foreach (var path in receiptPaths)
         {
             LaneSlotTimingReader.Reset(path);

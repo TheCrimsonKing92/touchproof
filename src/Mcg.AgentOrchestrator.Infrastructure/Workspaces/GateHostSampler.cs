@@ -8,6 +8,7 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
 {
     private static readonly TimeSpan SamplePeriod = TimeSpan.FromSeconds(5);
     private static readonly GateHostSampler Shared = new(TimeProvider.System, new WindowsNativeReader());
+    private static readonly GateHostSampler Disabled = new(TimeProvider.System, new WindowsNativeReader());
     private static readonly AsyncLocal<GateHostSampler?> Override = new();
     private readonly object _lock = new();
     private readonly List<Registration> _gates = [];
@@ -16,7 +17,14 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
     private ITimer? _timer;
     private object? _timerEpoch;
 
-    internal static GateHostSampler? Current => Override.Value ?? (OperatingSystem.IsWindows() ? Shared : null);
+    internal static GateHostSampler? Current
+    {
+        get
+        {
+            var sampler = Override.Value;
+            return ReferenceEquals(sampler, Disabled) ? null : sampler ?? (OperatingSystem.IsWindows() ? Shared : null);
+        }
+    }
 
     internal static IDisposable PushSampler(GateHostSampler sampler)
     {
@@ -24,6 +32,8 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         Override.Value = sampler;
         return scope;
     }
+
+    internal static IDisposable DisableSampler() => PushSampler(Disabled);
 
     internal Registration Register(string path, string attemptId, AcceptanceGatePhaseAccountant accountant,
         LaunchLockTelemetry.Capture capture)
