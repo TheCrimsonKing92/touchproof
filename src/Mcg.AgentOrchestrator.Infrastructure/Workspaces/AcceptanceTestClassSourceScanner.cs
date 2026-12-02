@@ -107,8 +107,7 @@ internal static class AcceptanceTestClassSourceScanner
         return projects;
     }
 
-    // The selection already read its closure. Preserve strict whole-project validation,
-    // while extracting from the same parse and handing source contents to subsequent parts.
+    // Reuse validated extracts across selections and use the selection's source snapshot on misses.
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanProject(string worktreePath, string project,
         SelectionSourceTexts sourceTexts)
     {
@@ -118,7 +117,7 @@ internal static class AcceptanceTestClassSourceScanner
             throw new InvalidDataException($"Invalid test project '{project}'.");
         var files = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(worktreePath, project).ToArray();
         if (files.Length == 0) throw new InvalidDataException($"No test sources in '{project}'.");
-        var classes = ScanTexts(files, sourceTexts);
+        var classes = ScanExtracts(AcceptanceTestClassSourceCache.Current.ExtractValidated(worktreePath, files, sourceTexts));
         return classes.Count > 0 ? classes : throw new InvalidDataException($"No runnable test classes in '{project}'.");
     }
 
@@ -138,19 +137,6 @@ internal static class AcceptanceTestClassSourceScanner
         // Lane identity uses the same non-validating extracts and warm/store hits as Scan.
         return ScanExtracts(AcceptanceTestClassSourceCache.Current.Extract(worktreePath, files, sourceTexts: sourceTexts,
             parsedSources: parsedSources, extractText: extractText));
-    }
-
-    private static IReadOnlyList<AcceptanceTestClassDescriptor> ScanTexts(string[] files, SelectionSourceTexts sourceTexts)
-    {
-        var extracts = new List<FileExtract>(files.Length);
-        foreach (var file in files)
-        {
-            var root = ParseText(sourceTexts.Read(file), path: file).GetRoot();
-            if (root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
-                throw new InvalidDataException($"Cannot parse test source '{file}'.");
-            extracts.Add(ExtractRoot(root));
-        }
-        return ScanExtracts(extracts);
     }
 
     // Preserve Scan's membership contract; diagnostic callers can request only declaring files.
