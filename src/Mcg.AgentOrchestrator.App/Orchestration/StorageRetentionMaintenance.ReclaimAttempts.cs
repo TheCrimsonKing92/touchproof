@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static partial class StorageRetentionMaintenance
@@ -71,7 +73,8 @@ internal static partial class StorageRetentionMaintenance
         ISet<string> retainedAttemptIds, IReadOnlySet<string> retainedMtpAttemptOwnerKeys,
         Action<string>? enumerationObserver = null,
         Func<string, IEnumerable<FileSystemInfo>, IReadOnlyCollection<RetentionAttemptIdentity>,
-            StorageRetentionAttemptEntryOwnership>? buildOwnership = null)
+            StorageRetentionAttemptEntryOwnership>? buildOwnership = null,
+        AcceptanceArtifactOwnerRecord.ReadScope? ownerRecords = null)
     {
         if (options.TerminalGoalAttemptMaxAge is not { } ageLimit) return 0;
         var deleted = 0;
@@ -104,7 +107,24 @@ internal static partial class StorageRetentionMaintenance
             if (!entries.Any(entry => entry is DirectoryInfo) &&
                 !protectedAttemptIds.Contains(attempt.AttemptId)) continue;
             // The attempt is one retention unit: a fresh member protects every member.
-            var measurements = entries.Select(TryMeasureEntry).ToArray();
+            var blocksUnitReclaim = false;
+            var measurements = entries.Select(entry => TryMeasureEntry(entry, file =>
+            {
+                if (ownerRecords is null || blocksUnitReclaim)
+                    return;
+
+                // Nested sidecars are part of the unit. For flat artifacts the sidecars are sibling entries.
+                var isSidecar = AcceptanceArtifactOwnerRecord.IsCommittedPath(file.FullName);
+                if (!isSidecar && entry is DirectoryInfo)
+                    return;
+
+                var (recordedAttempt, fault) = isSidecar
+                    ? ownerRecords.ReadCommittedRecord(file.FullName)
+                    : ownerRecords.Read(file.FullName);
+                blocksUnitReclaim = fault is not null ||
+                    (recordedAttempt is not null &&
+                     !recordedAttempt.Equals(attempt.AttemptId, StringComparison.OrdinalIgnoreCase));
+            })).ToArray();
             if (measurements.Any(measurement => !measurement.Success))
             {
                 retainedAttemptIds.Add(attempt.AttemptId);
@@ -118,6 +138,10 @@ internal static partial class StorageRetentionMaintenance
                 retainedAttemptIds.Add(attempt.AttemptId);
                 continue;
             }
+            // Let the per-file pass handle invalid records and artifacts recorded by another attempt.
+            if (blocksUnitReclaim)
+                continue;
+
             var payloadDeleteFailed = false;
             foreach (var entry in entries.OrderBy(entry =>
                 entry.Name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase) ? 1 : 0))
@@ -229,7 +253,8 @@ internal static partial class StorageRetentionMaintenance
     }
 
     private static (bool Success, DateTimeOffset Newest, long Bytes, string? ExceptionType) TryMeasureEntry(
-        FileSystemInfo entry)
+        FileSystemInfo entry,
+        Action<FileInfo>? visitFile = null)
     {
         try
         {
@@ -237,14 +262,17 @@ internal static partial class StorageRetentionMaintenance
             if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
                 return (false, default, 0, nameof(IOException));
             if (entry is FileInfo file)
+            {
+                visitFile?.Invoke(file);
                 return (true, file.LastWriteTimeUtc, file.Length, null);
+            }
             var newest = DateTimeOffset.MinValue;
             long bytes = 0;
             var any = false;
             foreach (var child in ((DirectoryInfo)entry).EnumerateFileSystemInfos())
             {
                 any = true;
-                var measured = TryMeasureEntry(child);
+                var measured = TryMeasureEntry(child, visitFile);
                 if (!measured.Success) return measured;
                 if (measured.Newest > newest) newest = measured.Newest;
                 bytes = checked(bytes + measured.Bytes);

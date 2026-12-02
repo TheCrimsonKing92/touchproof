@@ -221,12 +221,13 @@ internal static class GitRefFileResolver
         return true;
     }
 
+    // Keep non-ASCII lookup names on Git's revision path without rejecting them in shared ref metadata.
     private static bool IsFullBranchRef(string revision)
     {
         const string prefix = "refs/heads/";
         if (!revision.StartsWith(prefix, StringComparison.Ordinal)) return false;
         var branch = revision[prefix.Length..];
-        return IsBranchRefName(branch) && !HasDescribeObjectSuffix(branch) &&
+        return IsBranchRefName(branch) && branch.All(char.IsAscii) && !HasDescribeObjectSuffix(branch) &&
             (!OperatingSystem.IsWindows() || !branch.Split('/').Any(IsAmbiguousWindowsRefComponent));
     }
 
@@ -235,7 +236,7 @@ internal static class GitRefFileResolver
         // Worktree-private ref namespaces need their own location proof and stay with Git.
         => (revision.StartsWith("refs/heads/", StringComparison.Ordinal) ||
             revision.StartsWith("refs/tags/", StringComparison.Ordinal)) && IsBranchRefName(revision) &&
-            !HasDescribeObjectSuffix(revision) &&
+            revision.All(char.IsAscii) && !HasDescribeObjectSuffix(revision) &&
             (!OperatingSystem.IsWindows() || !revision.Split('/').Any(IsAmbiguousWindowsRefComponent));
 
     private static bool FullReferenceUnambiguous(string gitDirectory, string commonDirectory, string name)

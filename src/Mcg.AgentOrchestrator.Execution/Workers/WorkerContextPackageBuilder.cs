@@ -7,6 +7,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class WorkerContextPackageBuilder
 {
+    internal const string ManifestIdentity = "context/manifest.v1.json";
     private const string PackageIdDomain = "mcg-worker-context-package";
     private const string MandatoryReadInstruction = "The complete artifact remains readable at the path on demand. Normally report only this identity receipt and exact source locations; do not reproduce the artifact body on the happy path.";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -173,7 +174,7 @@ public sealed class WorkerContextPackageBuilder
         }
 
         var artifacts = receipt.Sections
-            .Where(section => !section.LogicalIdentity.Equals("context/manifest.v1.json", StringComparison.Ordinal))
+            .Where(section => !section.LogicalIdentity.Equals(ManifestIdentity, StringComparison.Ordinal))
             .Select(section => RehydrateArtifact(renderedPackage, section))
             .Append(WorkerContextArtifact.Create(
                 identity,
@@ -184,7 +185,137 @@ public sealed class WorkerContextPackageBuilder
                 ContextContractVersion.V1))
             .ToArray();
         var prepared = Prepare(targetRole, contextRoot, artifacts, allowInlineFallback: false);
-        return WorkerProfileDispatcher.FinalizeContextPackageWithManifest(this, prepared);
+        return FinalizeWithManifest(prepared, contextRoot);
+    }
+
+    internal WorkerContextPackage FinalizeWithManifest(WorkerContextPackage prepared, string? contextRoot)
+    {
+        var inventory = prepared.Artifacts
+            .Where(artifact => artifact.DeliveryMode is not (ContextDeliveryMode.OnDemandFile or ContextDeliveryMode.HistoricalFile))
+            .Select(artifact => new ContextArtifactInventoryEntry(
+                artifact.Identity.Value,
+                artifact.ContentHash,
+                artifact.RoleVisibility.Select(role => role.ToString()).ToArray(),
+                artifact.DeliveryMode.ToString(),
+                artifact.ContractVersion.Value)).ToArray();
+        var document = new ContextArtifactInventoryDocument(
+            ContextContractVersion.V1.Value,
+            ["artifact-registry.json", "context-package.json", "manifest.md"],
+            inventory);
+        var identity = new LogicalArtifactIdentity(ManifestIdentity);
+        var inventoryBytes = JsonSerializer.SerializeToUtf8Bytes(document);
+        var manifestBytes = inventoryBytes;
+        if (prepared.TargetRole == AgentRole.Developer && contextRoot is not null)
+        {
+            var fullInventoryPath = MaterializeManifestInventory(contextRoot, identity, inventoryBytes);
+            var defaultRole = prepared.TargetRole.ToString();
+            manifestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                document.CompatibilityAliases,
+                FullInventoryPath = fullInventoryPath,
+                RoleVisibility = new
+                {
+                    Default = defaultRole,
+                    Exceptions = inventory.Where(entry => entry.RoleVisibility.Count != 1 || entry.RoleVisibility[0] != defaultRole)
+                        .Select(entry => new { entry.LogicalIdentity, entry.RoleVisibility })
+                }
+            });
+        }
+        var manifest = WorkerContextArtifact.Create(
+            identity,
+            ContextArtifactKind.ContextManifest,
+            manifestBytes,
+            [prepared.TargetRole],
+            ContextDeliveryMode.InlineFull,
+            ContextContractVersion.V1);
+        return AppendFinalizedInlineArtifact(prepared, manifest);
+    }
+
+    private sealed record ContextArtifactInventoryEntry(
+        string LogicalIdentity,
+        string Sha256,
+        IReadOnlyList<string> RoleVisibility,
+        string DeliveryMode,
+        int ContractVersion);
+
+    private sealed record ContextArtifactInventoryDocument(
+        int ContractVersion,
+        IReadOnlyList<string> CompatibilityAliases,
+        IReadOnlyList<ContextArtifactInventoryEntry> Artifacts);
+
+    private static string MaterializeManifestInventory(string contextRoot, LogicalArtifactIdentity identity, byte[] bytes)
+    {
+        var fileName = WorkerContextArtifact.Hash(bytes) + ".json";
+        const string inventoryDirectory = "context-manifest";
+        try
+        {
+            var root = Path.GetFullPath(contextRoot);
+            var contextDirectory = Path.Combine(root, ".orchestrator-context");
+            var directory = Path.Combine(contextDirectory, inventoryDirectory);
+            var path = Path.Combine(directory, fileName);
+            RejectReparsePoint(root);
+            RejectReparsePoint(contextDirectory);
+            RejectReparsePoint(directory);
+            Directory.CreateDirectory(directory);
+            RejectReparsePoint(path);
+
+            if (!File.Exists(path) || !InventoryMatches(path, bytes))
+            {
+                var temporaryPath = Path.Combine(directory, Path.GetRandomFileName());
+                var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                try
+                {
+                    using (stream)
+                        stream.Write(bytes);
+                    try
+                    {
+                        File.Move(temporaryPath, path, overwrite: true);
+                    }
+                    catch (IOException) when (File.Exists(path) && InventoryMatches(path, bytes))
+                    {
+                        // Another publisher materialized these same bytes.
+                    }
+                }
+                finally
+                {
+                    File.Delete(temporaryPath);
+                }
+            }
+            return $".orchestrator-context/{inventoryDirectory}/{fileName}";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new WorkerContextPreparationException(identity, "manifest-inventory-materialization-failed",
+                $"Package-owned inventory materialization failed: {exception.Message}");
+        }
+    }
+
+    private static bool InventoryMatches(string path, byte[] bytes)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (stream.Length != bytes.Length)
+            return false;
+
+        var existing = new byte[bytes.Length];
+        stream.ReadExactly(existing);
+        return existing.AsSpan().SequenceEqual(bytes);
+    }
+
+    private static void RejectReparsePoint(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("A package-owned inventory path is a reparse point.");
+        }
+        catch (FileNotFoundException)
+        {
+            // A package-owned file or directory can be materialized when it is absent.
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // A parent directory can also be absent on a fresh package.
+        }
     }
 
     public static WorkerContextPackageReceipt CreateReceipt(WorkerContextPackage package) =>

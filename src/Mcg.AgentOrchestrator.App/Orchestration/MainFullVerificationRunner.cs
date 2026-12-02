@@ -6,8 +6,10 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class MainFullVerificationRunner(
     OrchestratorWorkspace workspace, IGoalAcceptanceVerifier verifier, ConductorParallelAcceptanceAttemptCoordinator acceptance,
-    SelectedExecutionBackstopStore landings)
+    SelectedExecutionBackstopStore landings, EscapedFailureLedger escapedFailures, Action<string>? error = null)
 {
+    internal const string EscapedFailureRecordingFailedEvent = "MainFullVerificationEscapedFailureRecordingFailed";
+
     internal MainFullVerificationRun? TryReserve(string commit, CancellationToken cancellationToken)
     {
         var runId = RunId(commit);
@@ -39,9 +41,10 @@ internal sealed class MainFullVerificationRunner(
                 return new("incomplete", "checkout-revision-mismatch");
 
             var verification = RunAttempt(verifier, checkout, commit, lease, cancellationToken, workspace);
-            return Conclude(verification, tests => Attribute(tests, checkout, commit, lastPassed),
+            return ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
                 (test, token) => MainFullVerificationConfirmation.RunFocused(verifier, checkout, lease,
                     workspace, verification.Checks ?? [], test, token),
+                commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine,
                 cancellationToken);
         }
         finally
@@ -63,6 +66,35 @@ internal sealed class MainFullVerificationRunner(
             AcceptanceExecutionRunner.WithWorkspaceBudget(workspace, new(RunId: RunId(commit),
                 ProjectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, IntegrationBranch: workspace.IntegrationBranch,
                 PinnedMainCommit: commit)));
+
+    internal static MainFullVerificationResult ConcludeAndRecord(AcceptanceVerificationResult verification,
+        Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,
+        Func<string, CancellationToken, MainFullVerificationRerun> rerun, string commit,
+        SelectedExecutionBackstopStore landings, EscapedFailureLedger ledger, Func<DateTimeOffset> clock,
+        Action<string> error, CancellationToken cancellationToken) =>
+        RecordEscapedFailures(Conclude(verification, attribute, rerun, cancellationToken), commit, landings, ledger,
+            clock(), error);
+
+    internal static MainFullVerificationResult RecordEscapedFailures(MainFullVerificationResult result, string commit,
+        SelectedExecutionBackstopStore landings, EscapedFailureLedger ledger, DateTimeOffset now, Action<string> error)
+    {
+        if (result is not { Outcome: "failed", Failures.Count: > 0 })
+            return result;
+
+        try
+        {
+            var knownLandings = landings.ReadAsync().GetAwaiter().GetResult()?.RangeLandings ?? [];
+            MainFullVerificationEscapedFailureRecorder.RecordAsync(ledger, result, commit, knownLandings, now)
+                .GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            error($"{EscapedFailureRecordingFailedEvent} commit={commit} error={ex.GetType().Name}: {ex.Message}");
+        }
+
+        return result;
+    }
 
     internal static MainFullVerificationResult Conclude(AcceptanceVerificationResult verification,
         Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,
@@ -134,8 +166,8 @@ internal sealed class MainFullVerificationRunner(
             .Where(selector => !string.IsNullOrWhiteSpace(selector));
     }
 
-    private IReadOnlyList<MainFullVerificationFailure> Attribute(
-        IReadOnlyList<string> tests, string checkout, string commit, string? lastPassed)
+    internal static IReadOnlyList<MainFullVerificationFailure> Attribute(
+        SelectedExecutionBackstopStore landings, IReadOnlyList<string> tests, string checkout, string commit, string? lastPassed)
     {
         try
         {
@@ -143,7 +175,7 @@ internal sealed class MainFullVerificationRunner(
             return MainFullVerificationLandingAttribution.Resolve(checkout, commit, lastPassed, tests, knownLandings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException)
+            InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException)
         {
             return tests.Select(test => new MainFullVerificationFailure(test)).ToArray();
         }

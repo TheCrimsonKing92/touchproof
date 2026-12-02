@@ -15,6 +15,7 @@ public static class CriterionOwnershipDerivation
         GoalId goalId,
         int briefVersion,
         RefinedSpec currentSpec,
+        string revisedBrief,
         IReadOnlyList<string> declaredCriteria)
     {
         var ownership = DeriveForRevision(
@@ -39,8 +40,11 @@ public static class CriterionOwnershipDerivation
                 Criterion: declaredCriteria[issue.CriterionIndex], BlastRadius: "high"));
         }
 
+        var contract = RevisedSpecContractDerivation.Derive(revisedBrief);
         return currentSpec with
         {
+            BehavioralContract = contract.BehavioralContract,
+            Decisions = contract.Decisions,
             AcceptanceCriteria = declaredCriteria.ToArray(),
             VerificationClass = VerificationClassDerivation.Classify(declaredCriteria),
             AcceptanceGateOwnedAcceptanceCriteria = ownership.AcceptanceGateOwned,

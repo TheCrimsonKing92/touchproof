@@ -78,14 +78,18 @@ internal sealed class PreTesterGuardSelections
         foreach (var reason in reverse.Provenance)
             (progress ?? Console.WriteLine)(
                 $"PRE_TESTER_GUARD_SELECTED class={reason.Class} kind={reason.Kind} path={reason.Path}");
-        var alwaysRun = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-always-run",
-            () => PreTesterAlwaysRunGuardTestClasses.Select(worktreePath).ToArray());
+        var (alwaysRun, launchBudget) = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-always-run", () =>
+            (PreTesterAlwaysRunGuardTestClasses.Select(worktreePath),
+             PreTesterLaunchBudgetGuardClasses.Select(worktreePath, changedPaths)));
+        foreach (var selection in launchBudget.Selections)
+            (progress ?? Console.WriteLine)(
+                $"PRE_TESTER_GUARD_SELECTED class={selection.TestClass} kind=launch-budget path={launchBudget.TriggerPath}");
         var testSource = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-test-source",
             () => PreTesterTestSourceGuardClasses.Select(worktreePath, changedPaths).ToArray());
-        return new(changedFileGuards, alwaysRun.Concat(testSource)
+        return new(changedFileGuards, alwaysRun.Concat(launchBudget.Selections).Concat(testSource)
             .Concat(changedFileGuards.Selections).ToArray(), cli.Selections,
             coupled.Selections.Concat(reverse.Selections).Distinct().ToArray(), reverse.Selections,
-            PreTesterReverseDependencySelections.ShippingSourcePaths(changedPaths).Length != 0);
+            launchBudget.TriggerPath is not null);
     }
 
     internal static string ReadMainRevision(string worktreePath, OrchestratorWorkspace? workspace)
@@ -212,6 +216,7 @@ internal sealed class PreTesterGuardSelections
             ? cli.FirstOrDefault(item => item.TestClass == selection.TestClass) ?? selection : selection);
         // Pre-change attempts keep their original request identity and per-class TRX obligation.
         return selected.DistinctBy(format).Where(selection => priorSelections is null ||
+            (_hasShippingSourceChanges && PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass)) ||
             !(PreTesterAlwaysRunGuardTestClasses.ContainsClass(selection.TestClass) ||
               PreTesterTestSourceGuardClasses.ContainsClass(selection.TestClass) ||
               PreTesterChangedFileGuardClasses.ContainsClass(_changedFileGuards.Selections, selection.TestClass) ||

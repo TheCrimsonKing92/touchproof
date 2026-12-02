@@ -752,7 +752,10 @@ public sealed class SoloRepairReplayTests
         }.ToString());
         db.Open();
         using var command = db.CreateCommand();
-        command.CommandText = $"SELECT COUNT(*) FROM {table}";
+        // Workflow assertions count outstanding and escalated links. Withdrawn rows are audit records.
+        command.CommandText = table == "solo_repair_dependency"
+            ? "SELECT COUNT(*) FROM solo_repair_dependency WHERE state IS NOT 'Withdrawn'"
+            : $"SELECT COUNT(*) FROM {table}";
         return Assert.IsType<long>(command.ExecuteScalar());
     }
 

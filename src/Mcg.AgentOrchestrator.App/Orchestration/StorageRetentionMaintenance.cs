@@ -427,7 +427,8 @@ internal static partial class StorageRetentionMaintenance
         };
         foreach (var (decision, bytes) in observations)
         {
-            if (decision.Action == EvidenceRetentionAction.Deleted || bytes == 0) continue;
+            if (decision.Action == EvidenceRetentionAction.Deleted ||
+                (bytes == 0 && !EvidenceRetentionPolicy.IsOwnerRecordFaultReason(decision.Reason))) continue;
             var group = RetainedByteGroup(decision);
             totals[group] = totals.GetValueOrDefault(group) + bytes;
         }
@@ -436,6 +437,7 @@ internal static partial class StorageRetentionMaintenance
 
     private static string RetainedByteGroup(EvidenceRetentionDecision decision) => decision switch
     {
+        _ when EvidenceRetentionPolicy.IsOwnerRecordFaultReason(decision.Reason) => decision.Reason,
         { Reason: "artifact-owner-unresolved" or "artifact-owner-ambiguous" or
             "trx-attempt-ownership-unresolved" or "trx-attempt-ownership-ambiguous" or
             "goal-directory-has-no-unique-full-id-owner" or "artifact-owner-changed-before-effect" or
@@ -944,6 +946,7 @@ internal static partial class StorageRetentionMaintenance
             }
 
             var retainedAttemptIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ownerRecords = new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId);
             if (IsReclaimableTerminalStatus(goal.Status))
             {
             var wholeAttemptExclusions = retainedMtpAttemptOwnerKeys;
@@ -958,7 +961,8 @@ internal static partial class StorageRetentionMaintenance
                 wholeAttemptExclusions = exclusions;
             }
                 deleted += ReclaimTerminalGoalAttempts(goalDirectory, family, goal, attempts, now,
-                    reclaim, decisions, retainedAttemptIds, wholeAttemptExclusions, terminalAttemptEnumerationObserver);
+                    reclaim, decisions, retainedAttemptIds, wholeAttemptExclusions, terminalAttemptEnumerationObserver,
+                    ownerRecords: ownerRecords);
                 if (!Directory.Exists(goalDirectory))
                 {
                     continue;
@@ -980,7 +984,7 @@ internal static partial class StorageRetentionMaintenance
             var retainedTrxAttemptIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var trxPath in Directory.EnumerateFiles(goalDirectory, "*.trx", SearchOption.AllDirectories))
             {
-                var owner = EvidenceRetentionPolicy.ResolveOwner(attempts, trxPath);
+                var owner = EvidenceRetentionPolicy.ResolveOwner(attempts, trxPath, ownerRecords);
                 if (owner.Attempt is null && !owner.Ambiguous)
                 {
                     owner = EvidenceRetentionPolicy.ResolveLegacyOwner(attempts, trxPath);
@@ -1030,7 +1034,7 @@ internal static partial class StorageRetentionMaintenance
                         trxPath,
                         goal.GoalId,
                         EvidenceOwnerResolution.UniqueTerminal,
-                        owner.Ambiguous ? "trx-attempt-ownership-ambiguous" : "trx-attempt-ownership-unresolved",
+                        owner.RecordFault ?? (owner.Ambiguous ? "trx-attempt-ownership-ambiguous" : "trx-attempt-ownership-unresolved"),
                         OwnershipSource: owner.Source));
                     continue;
                 }
@@ -1091,7 +1095,23 @@ internal static partial class StorageRetentionMaintenance
 
             foreach (var path in Directory.EnumerateFiles(goalDirectory, "*", SearchOption.AllDirectories))
             {
-                var owner = EvidenceRetentionPolicy.ResolveOwner(attempts, path);
+                // The records remain evidence for subsequent sweeps, including when an artifact is published again.
+                if (AcceptanceArtifactOwnerRecord.IsCommittedPath(path))
+                    continue;
+
+                var owner = EvidenceRetentionPolicy.ResolveOwner(attempts, path, ownerRecords);
+                if (owner.RecordFault is { } recordFault)
+                {
+                    // The TRX pass already recorded the decision for these paths.
+                    if (!path.EndsWith(".trx", StringComparison.OrdinalIgnoreCase))
+                    {
+                        attemptDecisions.AddFile(new EvidenceRetentionDecision(
+                            family, EvidenceRetentionAction.RetainedUndecidable, path, goal.GoalId,
+                            EvidenceOwnerResolution.UniqueTerminal, recordFault, OwnershipSource: owner.Source));
+                    }
+                    continue;
+                }
+
                 var agesOutOfProtection = false;
                 if (owner.Attempt is { } protectedOwner && protectedAttemptIds.Contains(protectedOwner.AttemptId))
                 {
@@ -1197,6 +1217,7 @@ internal static partial class StorageRetentionMaintenance
             var snapshotMatchesDiscovery = snapshot.AttemptFactsUnchanged(attempts);
             var directoryDeleted = 0;
             beforeAttemptCandidateDeletionForTests?.Invoke(goalDirectory);
+            var refreshedOwnerRecords = new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId);
             foreach (var candidate in candidates
                 .OrderBy(item => item.File.Extension.Equals(".json", StringComparison.OrdinalIgnoreCase) &&
                     item.File.Name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase))
@@ -1273,7 +1294,8 @@ internal static partial class StorageRetentionMaintenance
                     continue;
                 }
 
-                var refreshedOwner = EvidenceRetentionPolicy.ResolveOwner(refreshedAttempts, candidate.File.FullName);
+                var refreshedOwner = EvidenceRetentionPolicy.ResolveOwner(
+                    refreshedAttempts, candidate.File.FullName, refreshedOwnerRecords);
                 var refreshedLegacyOwner = EvidenceRetentionPolicy.ResolveLegacyShadowOwner(
                     refreshedAttempts,
                     candidate.File.FullName);
@@ -1290,7 +1312,7 @@ internal static partial class StorageRetentionMaintenance
                         candidate.File.FullName,
                         candidate.GoalId,
                         EvidenceOwnerResolution.UniqueTerminal,
-                        "artifact-owner-changed-before-effect",
+                        refreshedOwner.RecordFault ?? "artifact-owner-changed-before-effect",
                         OwnershipSource: refreshedOwner.Source,
                         FactRevision: snapshot.Revision));
                     continue;
@@ -2009,11 +2031,45 @@ internal static partial class StorageRetentionMaintenance
     private static AttemptIdentityRead ReadAttemptRecord(string path, string goalDirectory, string expectedGoalId,
         CachedAttemptRecord? cached, Action<string>? parseObserver)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = OpenAttemptRecord(path);
         if (cached?.ParsedMetadata is { } parsed)
             return BuildAttemptIdentity(parsed, path, goalDirectory, expectedGoalId, cached);
 
         parseObserver?.Invoke(path);
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        var bytes = buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length));
+        if (AttemptRecordForwardReader.Read(bytes, path, goalDirectory, expectedGoalId, out var read) ==
+            AttemptRecordForwardReader.ReadStatus.Completed)
+        {
+            if (cached is not null)
+            {
+                cached.ParsedMetadata = null;
+                cached.IdentityRead = read;
+            }
+            return read;
+        }
+
+        buffer.Position = 0;
+        return ReadAttemptRecordWithDocument(buffer, path, goalDirectory, expectedGoalId, cached);
+    }
+
+    private static FileStream OpenAttemptRecord(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    internal static AttemptIdentityRead ReadAttemptRecordForTests(string path, string goalDirectory,
+        string expectedGoalId) => ReadAttemptRecord(path, goalDirectory, expectedGoalId, null, null);
+
+    internal static AttemptIdentityRead ReadAttemptRecordWithDocumentForTests(string path, string goalDirectory,
+        string expectedGoalId)
+    {
+        using var stream = OpenAttemptRecord(path);
+        return ReadAttemptRecordWithDocument(stream, path, goalDirectory, expectedGoalId, null);
+    }
+
+    private static AttemptIdentityRead ReadAttemptRecordWithDocument(Stream stream, string path, string goalDirectory,
+        string expectedGoalId, CachedAttemptRecord? cached)
+    {
         JsonDocument document;
         try
         {
@@ -2060,17 +2116,14 @@ internal static partial class StorageRetentionMaintenance
             !startedAtValue.TryGetDateTimeOffset(out var startedAt) ||
             !root.TryGetProperty("outcome", out var outcomeValue))
         {
-            return new(null, "attempt-metadata-missing-authoritative-identity");
+            return new(null, MissingAttemptIdentity);
         }
 
         var attemptId = attemptIdValue.GetString()!;
         var serializedGoalId = goalIdValue.GetString();
-        var expectedAttemptId = Path.GetFileName(path)[..^".attempt.json".Length];
-        if (!expectedGoalId.Equals(Path.GetFileName(goalDirectory), StringComparison.OrdinalIgnoreCase) ||
-            !expectedGoalId.Equals(serializedGoalId, StringComparison.OrdinalIgnoreCase) ||
-            !expectedAttemptId.Equals(attemptId, StringComparison.OrdinalIgnoreCase))
+        if (!MatchesAttemptRecordIdentity(path, goalDirectory, expectedGoalId, attemptId, serializedGoalId))
         {
-            return new(null, "attempt-metadata-canonical-identity-mismatch");
+            return new(null, MismatchedAttemptIdentity);
         }
 
         var failed = outcomeValue.ValueKind == JsonValueKind.Number && outcomeValue.TryGetInt32(out var numeric)
@@ -2088,7 +2141,19 @@ internal static partial class StorageRetentionMaintenance
             declaredPaths.Count == 0 ? null : declaredPaths, lifecycleRevision), null);
     }
 
-    private readonly record struct AttemptIdentityRead(RetentionAttemptIdentity? Identity, string? Failure);
+    internal const string MissingAttemptIdentity = "attempt-metadata-missing-authoritative-identity";
+    internal const string MismatchedAttemptIdentity = "attempt-metadata-canonical-identity-mismatch";
+
+    internal static bool MatchesAttemptRecordIdentity(string path, string goalDirectory, string expectedGoalId,
+        string attemptId, string? serializedGoalId)
+    {
+        var expectedAttemptId = Path.GetFileName(path)[..^".attempt.json".Length];
+        return expectedGoalId.Equals(Path.GetFileName(goalDirectory), StringComparison.OrdinalIgnoreCase) &&
+            expectedGoalId.Equals(serializedGoalId, StringComparison.OrdinalIgnoreCase) &&
+            expectedAttemptId.Equals(attemptId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal readonly record struct AttemptIdentityRead(RetentionAttemptIdentity? Identity, string? Failure);
     private readonly record struct AttemptRecordFile(string Path, AttemptRecordStamp? Stamp);
     private readonly record struct AttemptRecordStamp(Guid FileId, long Length, long LastWriteTime);
 
@@ -2295,16 +2360,7 @@ internal static partial class StorageRetentionMaintenance
     private static IReadOnlyList<string> ReadDeclaredAttemptPaths(JsonElement root, string goalDirectory)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var propertyName in new[]
-        {
-            "stdoutPath",
-            "stderrPath",
-            "exitCodePath",
-            "heartbeatPath",
-            "resultPath",
-            "metadataPath",
-            "executionDirectory"
-        })
+        foreach (var propertyName in AttemptRecordForwardReader.DeclaredPathProperties)
         {
             if (root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String)
             {
@@ -2338,7 +2394,7 @@ internal static partial class StorageRetentionMaintenance
         return paths.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static void AddDeclaredPath(HashSet<string> paths, string goalDirectory, string? candidate)
+    internal static void AddDeclaredPath(HashSet<string> paths, string goalDirectory, string? candidate)
     {
         if (string.IsNullOrWhiteSpace(candidate))
         {

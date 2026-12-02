@@ -8,18 +8,24 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Landing retention and miss reconciliation share serialized durable state transitions.
 internal sealed class SelectedExecutionBackstopCoordinator(
     SelectedExecutionBackstopStore store, ICollaborationItemStore items, string home,
-    Func<DateTimeOffset> clock, Action<string> progress, string? stateHome = null)
+    Func<DateTimeOffset> clock, Action<string> progress, string? stateHome = null,
+    EscapedFailureLedger? ledger = null)
 {
     internal const int MaxRetainedLandings = 200;
     private readonly SemaphoreSlim _transitions = new(1, 1);
 
     internal static SelectedExecutionBackstopCoordinator? Create(OrchestratorWorkspace? workspace,
-        ConductorDriver driver, Func<DateTimeOffset> clock, Action<string> progress) =>
-        workspace is null || driver._cohortAcceptanceVerifier is null ? null : new(
-            new(new SqliteRunEventStore(workspace.RunEventStorePath)),
+        ConductorDriver driver, Func<DateTimeOffset> clock, Action<string> progress)
+    {
+        if (workspace is null || driver._cohortAcceptanceVerifier is null)
+            return null;
+
+        var events = new SqliteRunEventStore(workspace.RunEventStorePath);
+        return new(new SelectedExecutionBackstopStore(events),
             CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory),
             AcceptanceSelectedExecutionSessionSuspension.Home(workspace.ExecutionDirectory, workspace.ProjectHomeDirectoryOrNull),
-            clock, progress, workspace.OrchestratorDirectory);
+            clock, progress, workspace.OrchestratorDirectory, new EscapedFailureLedger(events));
+    }
 
     internal void NoteLanding(ConductorLandingReceipt landing, string worktree)
     {
@@ -94,6 +100,13 @@ internal sealed class SelectedExecutionBackstopCoordinator(
             var detection = detect(state?.RangeLandings ?? []);
             if (state is not null && detection.Misses.Count > 0)
             {
+                if (ledger is not null)
+                {
+                    var recordedAt = clock();
+                    foreach (var miss in detection.Misses)
+                        await ledger.RecordMissAsync(miss, recordedAt).ConfigureAwait(false);
+                }
+
                 var terminal = (await items.ListAsync().ConfigureAwait(false))
                     .Where(item => CollaborationItemLifecycle.IsTerminal(item.Status))
                     .Select(item => item.CorrelationKey).ToHashSet(StringComparer.Ordinal);

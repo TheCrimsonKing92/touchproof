@@ -62,6 +62,104 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
     }
 
     [Theory]
+    [InlineData("clean", true)]
+    [InlineData("tracked-modified", false)]
+    [InlineData("ignored-source-cs", false)]
+    [InlineData("moved-head", false)]
+    public void CanReuse_LinkedWorktreeWithRemoteAndUpstream_AgreesWithGitWithoutLaunchingIt(
+        string scenario, bool expected)
+    {
+        using var fixture = CreateFixture();
+        UseLinkedWorktreeWithConfigExtension(fixture);
+        var candidate = Arrange(fixture, scenario == "moved-head" ? "clean" : scenario);
+        if (scenario == "moved-head")
+        {
+            Write(fixture.Repo, "moved-head.txt");
+            fixture.Git("add", "moved-head.txt");
+            fixture.Git("commit", "-m", "move linked HEAD");
+        }
+
+        var previousObserver = GitCli.StartedInfoObserver;
+        var actualStarts = 0;
+        GitCli.StartedInfoObserver = start =>
+        {
+            actualStarts++;
+            previousObserver?.Invoke(start);
+        };
+        bool reusable;
+        FixtureGitLaunchBudget.Launches launches;
+        try
+        {
+            (reusable, launches) = FixtureGitLaunchBudget.Measure(scenario, () =>
+            {
+                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Assert.True(PlanMemoWorktreeInspector.TryInspect(candidate.WorktreePath, paths,
+                    fixture.ReadEnvironment, out _, out var reason), reason);
+                return TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment);
+            });
+        }
+        finally
+        {
+            GitCli.StartedInfoObserver = previousObserver;
+        }
+
+        Assert.Equal(0, launches.Total);
+        Assert.Equal(0, actualStarts);
+        Assert.Empty(launches.Git.PlanMemoDeclines);
+        Assert.Equal(expected, LegacyCanReuse(fixture, candidate, []));
+        Assert.Equal(expected, reusable);
+    }
+
+    [Fact]
+    public void CanReuse_LinkedWorktreeWithConfigFile_StillUsesGitFallback()
+    {
+        using var fixture = CreateFixture();
+        UseLinkedWorktreeWithConfigExtension(fixture);
+        var candidate = Arrange(fixture, "clean");
+        fixture.Git("config", "--worktree", "core.filemode", "false");
+
+        var (reusable, launches) = FixtureGitLaunchBudget.Measure("worktree config overrides",
+            () => TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment));
+
+        Assert.Contains("configuration sources", WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Equal(1, launches.Count("status"));
+        Assert.True(LegacyCanReuse(fixture, candidate, []));
+        Assert.True(reusable);
+    }
+
+    [Fact]
+    public void CanReuse_LinkedWorktreeWithNonAsciiBranch_RecordsDeclineAndUsesGit()
+    {
+        using var fixture = CreateFixture();
+        UseLinkedWorktreeWithConfigExtension(fixture);
+        var candidate = Arrange(fixture, "clean");
+        Assert.True(PlanMemoWorktreeInspector.TryInspect(fixture.Repo, [], fixture.ReadEnvironment, out _, out var reason), reason);
+        fixture.Git("branch", "-m", "caf\u00e9");
+        Assert.True(LegacyCanReuse(fixture, candidate, []));
+
+        var (reusable, launches) = FixtureGitLaunchBudget.Measure("non-ASCII branch",
+            () => TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment));
+
+        Assert.True(reusable);
+        Assert.Equal(1, launches.Count("status"));
+        var decline = Assert.Single(launches.Git.PlanMemoDeclines);
+        Assert.StartsWith("scanner:", decline.Key);
+        Assert.EndsWith(": HEAD tree identity or object format", decline.Key);
+        Assert.Equal(1, decline.Value);
+    }
+
+    [Fact]
+    public void TryInspect_Sha256Worktree_DeclinesOnObjectFormat()
+    {
+        using var fixture = new WorktreeTreeDigestFixture(objectFormat: "sha256");
+        UseLinkedWorktreeWithConfigExtension(fixture);
+
+        Assert.False(PlanMemoWorktreeInspector.TryInspect(fixture.Repo, [],
+            fixture.ReadEnvironment, out _, out var reason));
+        Assert.Contains("repository extension", reason);
+    }
+
+    [Theory]
     [InlineData("generated-ignored-source", true, true)]
     [InlineData("ignored-source-cs", false, true)]
     [InlineData("tracked-modified", false, false)]
@@ -120,6 +218,18 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
             fixture.Dispose();
             throw;
         }
+    }
+
+    private static void UseLinkedWorktreeWithConfigExtension(WorktreeTreeDigestFixture fixture)
+    {
+        fixture.Git("config", "--local", "extensions.worktreeConfig", "true");
+        fixture.Git("remote", "add", "origin", "https://example.test/repo.git");
+        var linked = Path.Combine(fixture.Root, "linked");
+        fixture.Git("worktree", "add", "-b", "goal-fixture", linked);
+        fixture.Repo = linked;
+        fixture.Git("config", "--local", "branch.goal-fixture.remote", "origin");
+        fixture.Git("config", "--local", "branch.goal-fixture.merge", "refs/heads/fixture-main");
+        fixture.Git("config", "--local", "branch.goal-fixture.vscode-merge-base", "origin/fixture-main");
     }
 
     private static TickTestImpactPlanMemo.Candidate Arrange(WorktreeTreeDigestFixture fixture, string scenario)

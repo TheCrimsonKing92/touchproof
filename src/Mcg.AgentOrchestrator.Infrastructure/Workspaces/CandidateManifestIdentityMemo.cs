@@ -6,7 +6,8 @@ using System.Text.Json;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed class CandidateManifestIdentityMemo(
-    Func<string, IReadOnlyList<string>, string?, string>? computeIdentity = null)
+    Func<string, IReadOnlyList<string>, string?, string>? computeIdentity = null,
+    Func<string, string?>? environment = null)
 {
     private static readonly ConcurrentDictionary<(string Worktree, string? ProjectHome), CandidateManifestIdentityMemo>
         Partitions = new();
@@ -57,7 +58,7 @@ internal sealed class CandidateManifestIdentityMemo(
         }
     }
 
-    private static bool TryCreateKey(string worktree, string integrationBranch, string mergeBase,
+    private bool TryCreateKey(string worktree, string integrationBranch, string mergeBase,
         IReadOnlyList<string> changedFiles, string? projectHome, [NotNullWhen(true)] out Key? key)
     {
         key = null;
@@ -66,12 +67,10 @@ internal sealed class CandidateManifestIdentityMemo(
             return false;
         try
         {
-            var revisions = GitCli.Run(worktree, "rev-parse", "HEAD^{tree}", $"refs/heads/{integrationBranch}");
-            if (!revisions.ProcessStarted || revisions.DrainTimedOut || revisions.ExitCode != 0 ||
-                HasIgnoredPlanningInputs(worktree, changedFiles))
-                return false;
-            var objects = revisions.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (objects is not [var tree, var mainRevision])
+            var readEnvironment = environment ?? Environment.GetEnvironmentVariable;
+            if (!GitRefFileResolver.TryResolveFullReference(worktree, $"refs/heads/{integrationBranch}",
+                    out var mainRevision, readEnvironment) ||
+                !TryReadTreeWithoutIgnoredPlanningInputs(worktree, changedFiles, readEnvironment, out var tree))
                 return false;
 
             var path = AcceptanceManifestLocator.Resolve(worktree, projectHome);
@@ -96,36 +95,65 @@ internal sealed class CandidateManifestIdentityMemo(
         }
     }
 
-    private static bool HasIgnoredPlanningInputs(string worktree, IReadOnlyList<string> changedFiles)
+    private static bool TryReadTreeWithoutIgnoredPlanningInputs(string worktree, IReadOnlyList<string> changedFiles,
+        Func<string, string?> environment, [NotNullWhen(true)] out string? tree)
     {
+        tree = null;
         var paths = changedFiles.Select(path => path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var ignored = GitCli.RunWithRawUtf8Output(worktree,
-            ["--icase-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
-                "*.cs", "*.csproj", "config/acceptance-manifest.json", ".orchestrator/acceptance-manifest.json",
-                .. paths.Select(path => $":(literal){path}")]);
-        if (!ignored.ProcessStarted || ignored.DrainTimedOut || ignored.ExitCode != 0)
-            return true;
+        // The changed-file list comes from line-oriented Git output, which can quote path names.
+        if (paths.Any(path => Path.IsPathRooted(path) || path.StartsWith('"') || !WorktreeDirtyTreeHasher.ValidPath(path)))
+            return false;
+
+        var resolveHeadTree = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
+        if (resolveHeadTree is null ||
+            !WorktreeChangeSetScanner.TryScan(worktree, environment, resolveHeadTree, static _ => null,
+                out var scan, IsIgnoredPlanningPath))
+            return false;
 
         var inspectedDirectories = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var path in ignored.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var path in scan.IgnoredFiles)
         {
-            if (paths.Contains(path) || !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-                return true;
+            if (MatchesChangedPath(path) || !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                return false;
 
             var segments = path.Split('/');
             var generated = Array.FindIndex(segments, 0, segments.Length - 1, segment => segment is "bin" or "obj");
             if (generated < 0)
-                return true;
+                return false;
 
             // The focused planner's source exclusions are relative to each project.
             for (var depth = segments.Length - 1; depth > generated; depth--)
             {
                 var directory = Path.Combine(worktree, string.Join("/", segments, 0, depth));
                 if (inspectedDirectories.Add(directory) && Directory.EnumerateFiles(directory, "*.csproj").Any())
-                    return true;
+                    return false;
             }
         }
-        return false;
+        tree = scan.Head;
+        return true;
+
+        bool IsIgnoredPlanningPath(string path) =>
+            path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+            path.Equals("config/acceptance-manifest.json", StringComparison.OrdinalIgnoreCase) ||
+            path.Equals(".orchestrator/acceptance-manifest.json", StringComparison.OrdinalIgnoreCase) ||
+            MatchesChangedPath(path);
+
+        bool MatchesChangedPath(string path)
+        {
+            if (paths.Contains(path)) return true;
+
+            // A literal Git pathspec also matches descendants of a directory.
+            var lookup = paths.GetAlternateLookup<ReadOnlySpan<char>>();
+            var prefix = path.AsSpan();
+            for (var end = prefix.LastIndexOf('/'); end >= 0; end = prefix.LastIndexOf('/'))
+            {
+                prefix = prefix[..end];
+                if (lookup.Contains(prefix)) return true;
+            }
+
+            return false;
+        }
     }
 
     private sealed record Key(string TreeSha, string MergeBase, string MainRevision, string[] ChangedFiles,

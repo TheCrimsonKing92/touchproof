@@ -116,9 +116,8 @@ public sealed class CliCommandTestsGoalRevision : CliCommandTestBase
 
         Xunit.Assert.StartsWith("Revised CLI brief", goal.Objective, StringComparison.Ordinal);
         Xunit.Assert.Contains("authoritative=v2", output, StringComparison.Ordinal);
-        Xunit.Assert.Contains("refined-criteria=2", output, StringComparison.Ordinal);
-        Xunit.Assert.Contains("  refined acceptance criteria:", output, StringComparison.Ordinal);
-        Xunit.Assert.Contains("    2. Second revised criterion.", output, StringComparison.Ordinal);
+        Xunit.Assert.Contains("refined-criteria=reset", output, StringComparison.Ordinal);
+        Xunit.Assert.DoesNotContain("  refined acceptance criteria:", output, StringComparison.Ordinal);
         Xunit.Assert.Contains("completed-unchanged=0", output, StringComparison.Ordinal);
         Xunit.Assert.Contains("v1 superseded-by=v2", history, StringComparison.Ordinal);
         Xunit.Assert.Contains("Original CLI brief", history, StringComparison.Ordinal);

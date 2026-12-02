@@ -115,6 +115,8 @@ public sealed class SqliteRunEventStore : IRunEventStore
     private readonly int _maxBusyRetries;
     private readonly Func<CancellationToken, Task>? _beforeVacuumConvergenceCheckpoint;
 
+    internal Action<RunEventRecord>? RecordMaterialized { get; init; }
+
     public SqliteRunEventStore(
         string dbPath,
         bool ensureSchema = true,
@@ -204,23 +206,7 @@ public sealed class SqliteRunEventStore : IRunEventStore
             cmd.Parameters.AddWithValue("$after_sequence", Math.Max(0, afterSequence));
             cmd.Parameters.AddWithValue("$goal_id", (object?)goalId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$max_count", Math.Clamp(maxCount, 1, 5000));
-            var results = new List<RunEventRecord>();
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                results.Add(new RunEventRecord(
-                    reader.GetInt64(0),
-                    reader.GetString(1),
-                    DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
-                    reader.GetString(3),
-                    reader.IsDBNull(4) ? null : reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5),
-                    reader.IsDBNull(6) ? null : reader.GetString(6),
-                    reader.IsDBNull(7) ? null : reader.GetString(7),
-                    reader.IsDBNull(8) ? null : reader.GetString(8)));
-            }
-
-            return results;
+            return await ReadRecordsAsync(cmd, cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
     }
 
@@ -611,7 +597,7 @@ public sealed class SqliteRunEventStore : IRunEventStore
         RunEventStoreSetup.Setup(_dbPath);
     }
 
-    private static async Task<IReadOnlyList<RunEventRecord>> ReadRecordsAsync(
+    private async Task<IReadOnlyList<RunEventRecord>> ReadRecordsAsync(
         SqliteCommand cmd,
         CancellationToken cancellationToken)
     {
@@ -619,7 +605,7 @@ public sealed class SqliteRunEventStore : IRunEventStore
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            results.Add(new RunEventRecord(
+            var record = new RunEventRecord(
                 reader.GetInt64(0),
                 reader.GetString(1),
                 DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
@@ -628,7 +614,9 @@ public sealed class SqliteRunEventStore : IRunEventStore
                 reader.IsDBNull(5) ? null : reader.GetString(5),
                 reader.IsDBNull(6) ? null : reader.GetString(6),
                 reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetString(8)));
+                reader.IsDBNull(8) ? null : reader.GetString(8));
+            results.Add(record);
+            RecordMaterialized?.Invoke(record);
         }
 
         return results;

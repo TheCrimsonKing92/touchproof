@@ -54,6 +54,14 @@ public sealed class WorkerSpecificationComparisonTests(Xunit.ITestOutputHelper o
             var report = new PackageReport(name, fixture.Prompt.Length, Encoding.UTF8.GetByteCount(fixture.Prompt), sections);
             File.WriteAllText(Path.Combine(directory, "report.json"), JsonSerializer.Serialize(report));
             reports.Add(report);
+            using var inlineManifest = JsonDocument.Parse(ReadArtifact(directory, "context/manifest.v1.json"));
+            if (inlineManifest.RootElement.TryGetProperty("FullInventoryPath", out var fullInventoryPath))
+            {
+                var relative = fullInventoryPath.GetString()!;
+                var retained = Path.Combine(directory, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(retained)!);
+                File.Copy(Path.Combine(fixture.Root, relative), retained, overwrite: true);
+            }
             VerifyManifest(directory, report);
             if (baseline is not null) CompareRetained(Path.Combine(baseline, name), directory, redundant);
         }
@@ -66,7 +74,9 @@ public sealed class WorkerSpecificationComparisonTests(Xunit.ITestOutputHelper o
         Assert.Equal(File.ReadAllBytes(Path.Combine(baseline, "input.json")), File.ReadAllBytes(Path.Combine(candidate, "input.json")));
         var before = JsonSerializer.Deserialize<PackageReport>(File.ReadAllText(Path.Combine(baseline, "report.json")))!;
         var after = JsonSerializer.Deserialize<PackageReport>(File.ReadAllText(Path.Combine(candidate, "report.json")))!;
-        if (redundant)
+        var beforeManifest = JsonNode.Parse(ReadArtifact(baseline, "context/manifest.v1.json"))!;
+        var afterManifest = JsonNode.Parse(ReadArtifact(candidate, "context/manifest.v1.json"))!;
+        if (redundant || (beforeManifest["FullInventoryPath"] is null && afterManifest["FullInventoryPath"] is not null))
         {
             Assert.True(after.Utf16 < before.Utf16, "The actual candidate package must be smaller than actual main.");
             Assert.True(after.Utf8 < before.Utf8);
@@ -140,7 +150,7 @@ public sealed class WorkerSpecificationComparisonTests(Xunit.ITestOutputHelper o
             Assert.Equal(section.Utf16, rendered.Length);
             Assert.Equal(section.Utf8, Encoding.UTF8.GetByteCount(rendered));
         }
-        var manifest = JsonNode.Parse(ReadArtifact(directory, "context/manifest.v1.json"))!;
+        var manifest = JsonNode.Parse(ReadFullInventory(directory, ReadArtifact(directory, "context/manifest.v1.json")))!;
         Assert.Equal(1, manifest["ContractVersion"]!.GetValue<int>());
         Assert.Equal(new[] { "artifact-registry.json", "context-package.json", "manifest.md" },
             manifest["CompatibilityAliases"]!.AsArray().Select(node => node!.GetValue<string>()));
@@ -157,6 +167,18 @@ public sealed class WorkerSpecificationComparisonTests(Xunit.ITestOutputHelper o
             Assert.Equal(section.ContractVersion, entry["ContractVersion"]!.GetValue<int>());
             Assert.Equal(section.Hash, WorkerContextArtifact.Hash(ReadArtifact(directory, section.Identity)));
         }
+    }
+
+    internal static byte[] ReadFullInventory(string root, byte[] manifestBytes)
+    {
+        using var manifest = JsonDocument.Parse(manifestBytes);
+        if (!manifest.RootElement.TryGetProperty("FullInventoryPath", out var path))
+            return manifestBytes;
+
+        var relative = path.GetString()!;
+        var inventory = File.ReadAllBytes(Path.Combine(root, relative));
+        Assert.Equal($".orchestrator-context/context-manifest/{WorkerContextArtifact.Hash(inventory)}.json", relative);
+        return inventory;
     }
 
     internal static JsonObject Expand(byte[] bytes)

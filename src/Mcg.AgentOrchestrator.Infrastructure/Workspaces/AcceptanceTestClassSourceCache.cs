@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Microsoft.CodeAnalysis;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns file-local extracts for a bounded set of worktrees, never resolved cross-file membership.
@@ -38,7 +39,19 @@ internal sealed class AcceptanceTestClassSourceCache
         Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractFile = null,
         SelectionSourceTexts? sourceTexts = null,
         ImpactReplayTestSourceIndex.ParsedSources? parsedSources = null,
-        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText = null)
+        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText = null) =>
+        Extract(worktreePath, paths, extractFile, sourceTexts, parsedSources, extractText, requireSyntaxStatus: false);
+
+    internal IReadOnlyList<AcceptanceTestClassSourceScanner.FileExtract> ExtractValidated(
+        string worktreePath, IReadOnlyList<string> paths, SelectionSourceTexts sourceTexts) =>
+        Extract(worktreePath, paths, extractFile: null, sourceTexts, parsedSources: null, extractText: null,
+            requireSyntaxStatus: true);
+
+    private IReadOnlyList<AcceptanceTestClassSourceScanner.FileExtract> Extract(
+        string worktreePath, IReadOnlyList<string> paths,
+        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractFile,
+        SelectionSourceTexts? sourceTexts, ImpactReplayTestSourceIndex.ParsedSources? parsedSources,
+        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText, bool requireSyntaxStatus)
     {
         var root = Path.GetFullPath(worktreePath);
         object gate;
@@ -48,8 +61,8 @@ internal sealed class AcceptanceTestClassSourceCache
         }
         lock (gate)
         {
-            // The path callback is a first-level cache test seam; production extracts source text.
-            var store = extractFile is null ? _resolveStore(root) : null;
+            // The store and the path callback do not carry syntax status.
+            var store = requireSyntaxStatus || extractFile is not null ? null : _resolveStore(root);
             WorktreeEntry? previous;
             lock (_sync) _worktrees.TryGetValue(root, out previous);
             var parsed = new CachedFile[paths.Count];
@@ -58,7 +71,11 @@ internal sealed class AcceptanceTestClassSourceCache
             // but retain enumeration order for cross-file resolution and deterministic errors.
             Parallel.For(0, paths.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, index =>
             {
-                try { parsed[index] = ReadFile(paths[index], previous, store, extractFile, sourceTexts, parsedSources, extractText); }
+                try
+                {
+                    parsed[index] = ReadFile(paths[index], previous, store, extractFile, sourceTexts,
+                        parsedSources, extractText, requireSyntaxStatus);
+                }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
                     errors[index] = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
@@ -88,6 +105,14 @@ internal sealed class AcceptanceTestClassSourceCache
                     _recency.RemoveFirst();
                 }
             }
+
+            // Publish the error status before refusing so an unchanged bad source stays a cache hit.
+            if (requireSyntaxStatus)
+            {
+                for (var index = 0; index < paths.Count; index++)
+                    if (parsed[index].HasSyntaxErrors == true)
+                        throw new InvalidDataException($"Cannot parse test source '{paths[index]}'.");
+            }
             return extracts;
         }
     }
@@ -96,7 +121,7 @@ internal sealed class AcceptanceTestClassSourceCache
         AcceptanceTestClassSourceExtractStore? store,
         Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractFile,
         SelectionSourceTexts? sourceTexts, ImpactReplayTestSourceIndex.ParsedSources? parsedSources,
-        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText)
+        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText, bool requireSyntaxStatus)
     {
         var path = Path.GetFullPath(inputPath);
         // Stat before reading: never associate old contents with a later write's metadata.
@@ -105,9 +130,11 @@ internal sealed class AcceptanceTestClassSourceCache
         var lastWriteUtc = info.LastWriteTimeUtc;
         CachedFile? cached = null;
         previous?.Files.TryGetValue(path, out cached);
-        if (cached is not null && cached.Length == length && cached.LastWriteUtc == lastWriteUtc)
+        if (cached is not null && cached.Length == length && cached.LastWriteUtc == lastWriteUtc &&
+            (!requireSyntaxStatus || cached.HasSyntaxErrors.HasValue))
             return cached;
         var parses = cached?.Parses ?? 0;
+        bool? hasSyntaxErrors = null;
         AcceptanceTestClassSourceScanner.FileExtract extract;
         if (extractFile is not null)
             extract = extractFile(path);
@@ -117,15 +144,22 @@ internal sealed class AcceptanceTestClassSourceCache
                 : sourceTexts.Read(path, out length, out lastWriteUtc);
             var hash = store is null ? null : AcceptanceTestClassSourceExtractStore.HashText(text);
             if (hash is not null && store!.TryRead(hash, out extract))
-                return new CachedFile(length, lastWriteUtc, extract, parses);
+                return new CachedFile(length, lastWriteUtc, extract, parses, HasSyntaxErrors: null);
             // Hash and parse the same decoded string, even if the file changes during extraction.
-            extract = parsedSources is not null
-                ? AcceptanceTestClassSourceScanner.ExtractRoot(parsedSources.Parse(path, text, length, lastWriteUtc))
-                : (extractText ?? AcceptanceTestClassSourceScanner.ExtractText)(text);
+            if (parsedSources is null && extractText is not null)
+                extract = extractText(text);
+            else
+            {
+                var syntax = parsedSources?.Parse(path, text, length, lastWriteUtc) ??
+                    AcceptanceTestClassSourceScanner.ParseText(text, path).GetRoot();
+                hasSyntaxErrors = syntax.ContainsDiagnostics &&
+                    syntax.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+                extract = AcceptanceTestClassSourceScanner.ExtractRoot(syntax);
+            }
             if (hash is not null) store!.Write(hash, extract);
         }
         Interlocked.Increment(ref _parsedFileCount);
-        return new CachedFile(length, lastWriteUtc, extract, parses + 1);
+        return new CachedFile(length, lastWriteUtc, extract, parses + 1, hasSyntaxErrors);
     }
 
     internal void Forget(string worktreePath)
@@ -160,7 +194,7 @@ internal sealed class AcceptanceTestClassSourceCache
     }
 
     private sealed record CachedFile(long Length, DateTime LastWriteUtc,
-        AcceptanceTestClassSourceScanner.FileExtract Extract, int Parses);
+        AcceptanceTestClassSourceScanner.FileExtract Extract, int Parses, bool? HasSyntaxErrors);
     private sealed record WorktreeEntry(Dictionary<string, CachedFile> Files, LinkedListNode<string> Recency);
 
     private sealed class Scope(Action restore) : IDisposable

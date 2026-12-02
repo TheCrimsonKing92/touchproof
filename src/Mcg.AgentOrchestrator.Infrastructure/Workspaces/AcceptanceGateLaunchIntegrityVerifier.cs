@@ -2,6 +2,9 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class AcceptanceGateLaunchIntegrityVerifier
 {
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
+
     internal static void Verify(string artifactsPath, IEnumerable<string>? managedImagePaths, string? managedOutputRoot)
     {
         var labeler = AcceptanceGateIntegrityNormalizer.ResolveLabeler();
@@ -20,22 +23,55 @@ internal static class AcceptanceGateLaunchIntegrityVerifier
             pending.Push(root);
             while (pending.TryPop(out var parent))
             {
-                path = parent.FullName;
-                foreach (var child in parent.EnumerateFileSystemInfos())
+                IEnumerator<FileSystemInfo>? children = null;
+                try
                 {
-                    path = child.FullName;
-                    var attributes = child.Attributes;
-                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    while (true)
                     {
-                        if (managedOutputRoot is not null && DotnetBuildLeaseInspection.PathIsUnderDirectory(path, managedOutputRoot))
-                            throw new AcceptanceGateIntegrityPreparationException(path);
-                        continue;
-                    }
+                        path = parent.FullName;
+                        FileSystemInfo child;
+                        try
+                        {
+                            children ??= parent.EnumerateFileSystemInfos().GetEnumerator();
+                            if (!children.MoveNext())
+                                break;
+                            child = children.Current;
+                        }
+                        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+                        {
+                            if (parent == root || !IsGone(path))
+                                throw;
+                            break;
+                        }
 
-                    var directory = (attributes & FileAttributes.Directory) != 0;
-                    VerifyEntry(path, directory, labeler);
-                    if (directory)
-                        pending.Push((DirectoryInfo)child);
+                        path = child.FullName;
+                        FileAttributes attributes;
+                        try
+                        {
+                            attributes = child.Attributes;
+                        }
+                        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+                        {
+                            if (!IsGone(path))
+                                throw;
+                            continue;
+                        }
+
+                        if ((attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            if (managedOutputRoot is not null && DotnetBuildLeaseInspection.PathIsUnderDirectory(path, managedOutputRoot))
+                                throw new AcceptanceGateIntegrityPreparationException(path);
+                            continue;
+                        }
+
+                        var directory = (attributes & FileAttributes.Directory) != 0;
+                        if (VerifyEntry(path, directory, labeler, allowVanished: true) && directory)
+                            pending.Push((DirectoryInfo)child);
+                    }
+                }
+                finally
+                {
+                    children?.Dispose();
                 }
             }
 
@@ -80,13 +116,31 @@ internal static class AcceptanceGateLaunchIntegrityVerifier
         VerifyEntry(managedImagePath, (attributes & FileAttributes.Directory) != 0, labeler);
     }
 
-    private static void VerifyEntry(string path, bool directory, IWorkerIntegrityLabeler labeler)
+    private static bool VerifyEntry(string path, bool directory, IWorkerIntegrityLabeler labeler, bool allowVanished = false)
     {
         var state = labeler.Query(path);
+        if (allowVanished && !state.Exists &&
+            (state.NativeQueryError is null or ErrorFileNotFound or ErrorPathNotFound) && IsGone(path))
+            return false;
+
         if (!state.Exists || state.NativeQueryError is not null)
             throw new AcceptanceGateIntegrityPreparationException(path);
 
         if (AcceptanceGateIntegritySelection.NeedsRelabel(state, directory))
             AcceptanceGateIntegrityNormalizer.SetAndConfirm(path, recursive: false, directory, labeler);
+        return true;
+    }
+
+    private static bool IsGone(string path)
+    {
+        try
+        {
+            File.GetAttributes(path);
+            return false;
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
     }
 }

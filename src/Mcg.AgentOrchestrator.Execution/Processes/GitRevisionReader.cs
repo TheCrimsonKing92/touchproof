@@ -488,6 +488,7 @@ internal sealed class GitRevisionReader : IDisposable
         var text = new UTF8Encoding(false, true).GetString(bytes, 0, count);
         if (text.Contains('\0') || text.StartsWith('\uFEFF')) return false;
         var section = "";
+        var hasSubsection = false;
         var repositoryFormatVersion = "0";
         var hasObjectFormat = false;
         foreach (var raw in text.Split('\n'))
@@ -497,24 +498,29 @@ internal sealed class GitRevisionReader : IDisposable
             if (line.Any(c => c is not (' ' or '\t') && (char.IsControl(c) || char.IsWhiteSpace(c)))) return false;
             line = line.Trim(' ', '\t');
             if (line.Length == 0 || line[0] is '#' or ';') continue;
-            // Includes, quoted subsections/values and continuations require Git's parser.
-            if (line.Contains('"') || line.Contains('\\')) return false;
-            line = line.Split(['#', ';'], 2)[0].TrimEnd(' ', '\t');
             if (line.StartsWith('['))
             {
-                if (!line.EndsWith(']')) return false;
-                section = line[1..^1];
-                if (section.Length == 0 || !section.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) return false;
-                section = section.ToLowerInvariant();
-                if (section is "include" or "includeif") return false;
+                if (!TryParseConfigSection(line, out section, out hasSubsection) ||
+                    section is "include" or "includeif" ||
+                    (!IsRefIndependentConfigSection(section) && (hasSubsection || line.Contains('"') || line.Contains('\\'))))
+                    return false;
                 continue;
             }
+            if (IsRefIndependentConfigSection(section))
+            {
+                if ((section == "user" && !allowIdentityConfiguration) ||
+                    !IsRefIndependentConfigAssignment(section, hasSubsection, line)) return false;
+                continue;
+            }
+
+            // Settings that contribute to discovery still require a validated literal value.
+            if (line.Contains('"') || line.Contains('\\')) return false;
+            line = line.Split(['#', ';'], 2)[0].TrimEnd(' ', '\t');
             var separator = line.IndexOf('=');
             if (section.Length == 0 || separator < 1) return false;
             var key = line[..separator].TrimEnd(' ', '\t');
             var value = line[(separator + 1)..].Trim(' ', '\t');
-            if (key.Length == 0 || !char.IsAsciiLetter(key[0]) ||
-                !key.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) return false;
+            if (!IsConfigKey(key)) return false;
             key = key.ToLowerInvariant();
             var isBoolean = value.Length == 0 || value is "0" or "1" ||
                 value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
@@ -559,13 +565,86 @@ internal sealed class GitRevisionReader : IDisposable
                 if (key != "auto" || value.Length == 0 || !value.All(char.IsAsciiDigit) ||
                     !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _)) return false;
             }
-            // Literal identity strings do not affect repository discovery or ref interpretation.
-            // The syntax checks above still reject escapes, quoted values and malformed config;
-            // every other user setting (including typed booleans) stays on Git's parser.
-            else if (!(allowIdentityConfiguration && section == "user" && key is "name" or "email")) return false;
+            else return false;
         }
         return !hasObjectFormat || repositoryFormatVersion == "1";
     }
+
+    // Subsections are opaque to these readers, but their quotes and escapes determine where the header ends.
+    internal static bool TryParseConfigSection(string line, out string section, out bool hasSubsection)
+    {
+        section = "";
+        hasSubsection = false;
+        if (line.Length == 0 || line[0] != '[') return false;
+        var end = 1;
+        while (end < line.Length && (char.IsAsciiLetterOrDigit(line[end]) || line[end] == '-')) end++;
+        if (end == 1 || end == line.Length) return false;
+        var sectionName = line[1..end];
+
+        if (line[end] is ' ' or '\t')
+        {
+            hasSubsection = true;
+            while (end < line.Length && line[end] is ' ' or '\t') end++;
+            if (end == line.Length || line[end++] != '"') return false;
+
+            while (end < line.Length && line[end] != '"')
+            {
+                // Git consumes the character after a backslash literally in a subsection.
+                if (line[end++] == '\\') end++;
+            }
+            if (end >= line.Length) return false;
+            end++;
+        }
+
+        if (end == line.Length || line[end++] != ']') return false;
+        while (end < line.Length && line[end] is ' ' or '\t') end++;
+        if (end < line.Length && line[end] is not ('#' or ';')) return false;
+        section = sectionName.ToLowerInvariant();
+        return true;
+    }
+
+    internal static bool IsRefIndependentConfigSection(string section) => section is "remote" or "branch" or "user";
+
+    internal static bool IsRefIndependentConfigAssignment(string section, bool hasSubsection, string line)
+    {
+        var separator = line.IndexOf('=');
+        var key = separator < 0 ? line : line[..separator].TrimEnd(' ', '\t');
+        if (!IsConfigKey(key)) return false;
+        var needsGit = (section, key.ToLowerInvariant()) switch
+        {
+            // Promisor remotes can supply missing objects.
+            ("remote", "promisor" or "partialclonefilter") => true,
+            // Git validates these keys while loading config, including for local ref queries.
+            ("user", "useconfigonly") or ("branch", "autosetupmerge" or "autosetuprebase") => !hasSubsection,
+            ("user", "name" or "email") => !hasSubsection && separator < 0,
+            // git branch --show-current rejects a valueless branch.sort.
+            ("branch", "sort") => !hasSubsection && separator < 0,
+            _ => false
+        };
+        if (needsGit) return false;
+        if (separator < 0) return true;
+
+        var quoted = false;
+        for (var index = separator + 1; index < line.Length; index++)
+        {
+            switch (line[index])
+            {
+                case '#' or ';' when !quoted:
+                    return true;
+                case '"':
+                    quoted = !quoted;
+                    break;
+                case '\\':
+                    if (++index == line.Length || line[index] is not ('\\' or '"' or 'n' or 't' or 'b'))
+                        return false;
+                    break;
+            }
+        }
+        return !quoted;
+    }
+
+    private static bool IsConfigKey(string key) => key.Length > 0 && char.IsAsciiLetter(key[0]) &&
+        key.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
 
     internal static string? ReadBranchMetadataLine(string path)
     {
