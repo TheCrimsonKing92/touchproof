@@ -292,6 +292,8 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         string[] projects = ["Core", "Infrastructure", "Dashboard", "Execution", "Domain"];
         var copy = template.Copy("inconclusive-isolation", projects.Length, (repo, ids) =>
         {
+            // Keep checkout bytes consistent with the template's hermetic index refresh.
+            RunGit(repo, "config", "--local", "core.autocrlf", "false");
             AddAcceptanceManifest(repo);
             CommitSharedSource(repo, SharedBase, "Seed shared candidate source");
             CreateWorktreeCandidate(repo, ids[0], SharedPath, SharedChange);
