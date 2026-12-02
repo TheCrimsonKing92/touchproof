@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -25,6 +26,30 @@ internal static class PreTesterLiveTreeStructuralSelections
         var selections = DiscoverMarkedClasses(worktreePath);
         return (selections, selections.SelectMany(selection => triggers.Select(path =>
             new Provenance(selection.TestClass, "live-tree-structural", path))).ToArray());
+    }
+
+    internal static (IReadOnlyList<FindingEvidenceSelection> Selections, IReadOnlyList<Provenance> Provenance) SelectEdited(
+        string worktreePath, IReadOnlyList<string> changedPaths, IReadOnlyList<string>? structuralPaths,
+        AcceptanceGateEngineSettings? settings, string mainRevision, Action<string>? progress,
+        Func<string, string, IReadOnlyList<string>, IReadOnlyDictionary<string, string>?>? diffReader)
+    {
+        // The original selector already picks every marked class for these candidates.
+        if (structuralPaths is null || structuralPaths.Any(IsTreePath)) return ([], []);
+        var changed = changedPaths.Select(PreTesterChangedFileGuardClasses.Normalize).ToArray();
+        if (changed.Any(IsProjectInput)) return ([], []);
+        var edited = changed.Except(structuralPaths.Select(PreTesterChangedFileGuardClasses.Normalize),
+            StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
+        var triggers = PreTesterStructuralEditTriggers.Select(worktreePath, mainRevision, edited, progress, diffReader);
+        if (triggers.Length == 0) return ([], []);
+
+        var selections = DiscoverMarkedClasses(worktreePath)
+            .Where(item => triggers.Any(trigger => trigger.Class == item.TestClass))
+            .Select(item => settings is not null &&
+                GoalAcceptanceVerifier.TryResolveFocusedEvidenceProject(item.TestProject, settings, out var project)
+                    ? item with { TestProject = GoalAcceptanceVerifier.ProjectLabel(project) } : item)
+            .ToArray();
+        var provenance = triggers.Where(trigger => selections.Any(item => item.TestClass == trigger.Class)).ToArray();
+        return (selections, provenance);
     }
 
     internal static bool IsTreePath(string path)
