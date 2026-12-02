@@ -1,0 +1,159 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+// Parallel-safe: each scenario uses a private Git repository and stores.
+public sealed class SoloBaselineRepairBindingCoordinatorTests
+{
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("cancelled")]
+    [InlineData("landed")]
+    public async Task Owning_tick_retires_missing_and_abandoned_bindings_and_preserves_a_landed_terminal_repair(string scenario)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var finding = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        Assert.True(finding.Inherited, finding.Reason);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var storePath = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
+        var store = new SoloBaselineRepairStore(storePath);
+        var dependent = fixture.Goal;
+        store.Retain(dependent.Id.Value, [finding]);
+
+        var repairId = GoalId.New();
+        if (scenario == "cancelled")
+        {
+            var repair = fixture.Kernel.CreateGoal("Abandoned canonical repair");
+            fixture.Kernel.CancelGoal(repair.Id, "Fixture abandoned repair");
+            repairId = repair.Id;
+        }
+        else if (scenario == "landed")
+        {
+            var main = fixture.Context.MainSha;
+            repairId = RecordLandedRepair(fixture, workspace, main);
+            Assert.Equal(main, SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repairId, main));
+            SoloRepairWorkflowTests.RecordPassedValidation(store, finding, main);
+        }
+        store.ReserveGroup(finding.GroupKey, "{}");
+        store.AcknowledgeRepair(finding.GroupKey, repairId.Value);
+
+        var deliveries = new List<string>();
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel,
+            new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root),
+            _ => new(fixture.Context.CandidateSha, fixture.Context.MainSha), _ => fixture.Context,
+            () => throw new InvalidOperationException("The fixture has inherited proof only."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, detail, _) =>
+            {
+                deliveries.Add(detail);
+                return LandingEscalationWriteResult.CompletedWithoutExternalSinks;
+            },
+            (_, _) => throw new InvalidOperationException("Only retained validation is expected."));
+        var policy = ConductorAutonomyPolicy.Permissive;
+        var result = coordinator.TryAdvance(dependent, dependent.Id.Value[..8], policy, pass: Guid.NewGuid());
+        var binding = Assert.IsType<SoloRepairGroup>(new SoloBaselineRepairStore(storePath).ReadGroup(finding.GroupKey));
+        Assert.Equal(repairId.Value, binding.RepairGoal);
+        if (scenario == "landed")
+        {
+            Assert.Equal(SoloRepairGroupState.Bound, binding.State);
+            Assert.True(store.IsEvidenceCurrent(dependent.Id.Value, [finding], finding.Candidate, finding.Main));
+            Assert.Empty(deliveries);
+            return;
+        }
+
+        Assert.Equal(SoloRepairGroupState.Retired, binding.State);
+        Assert.False(binding.SuppliesLandingEvidence);
+        Assert.Equal(SoloRepairLinkState.Linked, store.ReadDependencies(dependent.Id.Value)[finding.GroupKey].State);
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, hold.Decision?.DiscriminatingEvidence);
+        Assert.Contains("Retired repair", hold.Reason);
+        Assert.Contains("Rebind to a validated successor under a new intake identity", hold.Reason);
+        Assert.Contains("Retired repair", Assert.Single(deliveries));
+
+        var next = coordinator.TryAdvance(dependent, dependent.Id.Value[..8], policy, pass: Guid.NewGuid());
+        var escalatedLink = Assert.IsType<ConductorAdvanceOutcome.Held>(next?.Outcome);
+        Assert.Contains("Escalated repair link", escalatedLink.Reason);
+        Assert.Equal(SoloRepairLinkState.Escalated, store.ReadDependencies(dependent.Id.Value)[finding.GroupKey].State);
+    }
+
+    [Fact]
+    public async Task Main_move_after_deadline_requires_fresh_validation_without_escalating()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var finding = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        Assert.True(finding.Inherited, finding.Reason);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var dependent = fixture.Goal;
+        var dependentId = dependent.Id.Value;
+        var groupKey = finding.GroupKey;
+        var originalMain = fixture.Context.MainSha;
+        var repairId = RecordLandedRepair(fixture, workspace, originalMain);
+
+        // Arrange timely evidence on a lifecycle that is already past its deadlines.
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        clock.Advance(TimeProvider.System.GetUtcNow().AddDays(-8) - clock.GetUtcNow());
+        var tick = Guid.NewGuid();
+        SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.Reserve(groupKey, "{}", tick), clock);
+        SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.Acknowledge(groupKey, repairId.Value, tick), clock);
+        SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.Link(groupKey, dependentId), clock);
+        store.Retain(dependentId, [finding]);
+        SoloRepairWorkflowTests.RecordPassedValidation(store, finding, originalMain);
+        var link = store.ReadDependencies(dependentId)[groupKey];
+        var timely = SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.DeadlineObserved(
+            groupKey, tick, clock.GetUtcNow().UtcTicks, SoloRepairGroupState.Bound, groupKey, dependentId,
+            link.LinkedGeneration, Validated: true), clock);
+        Assert.True(timely.Satisfied);
+        Assert.True(store.IsEvidenceCurrent(dependentId, [finding], finding.Candidate, originalMain));
+
+        fixture.Git("checkout", "main");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main after repair validation");
+        var movedMain = fixture.Git("rev-parse", "HEAD");
+        Assert.NotEqual(originalMain, movedMain);
+        Assert.Equal(originalMain, SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repairId, movedMain));
+        Assert.Null(store.ReadRepairValidation(finding, movedMain));
+
+        var checkRequests = new List<string>();
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel,
+            new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root),
+            _ => new(finding.Candidate, movedMain), _ => fixture.Context,
+            () => throw new InvalidOperationException("The fixture has inherited proof only."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, detail, _) => throw new InvalidOperationException($"Unexpected escalation: {detail}"),
+            (key, _) =>
+            {
+                checkRequests.Add(key);
+                throw new DotnetBuildSlotsBusyException(new("fixture-stable-slot", []));
+            });
+        var policy = ConductorAutonomyPolicy.Permissive;
+        var result = coordinator.TryAdvance(dependent, dependentId[..8], policy, pass: Guid.NewGuid());
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
+        Assert.Equal(SoloHoldReasons.RepairPending, hold.Decision?.DiscriminatingEvidence);
+        Assert.Equal(SoloBaselineRepairStore.ValidationKey(finding, movedMain), Assert.Single(checkRequests));
+        Assert.Equal(SoloRepairGroupState.Bound, store.ReadGroup(groupKey)?.State);
+        Assert.Equal(SoloRepairLinkState.Linked, store.ReadDependencies(dependentId)[groupKey].State);
+        Assert.False(store.IsEvidenceCurrent(dependentId, [finding], finding.Candidate, movedMain));
+
+        SoloRepairWorkflowTests.RecordPassedValidation(store, finding, movedMain);
+        coordinator.TryAdvance(dependent, dependentId[..8], policy, pass: Guid.NewGuid());
+        Assert.Single(checkRequests);
+        Assert.True(store.IsEvidenceCurrent(dependentId, [finding], finding.Candidate, movedMain));
+    }
+
+    private static GoalId RecordLandedRepair(SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, string main)
+    {
+        var repair = AttributedFailureDeveloperRouteTests.CompletedGoal(fixture.Kernel);
+        var branch = GoalWorktrees.BranchName(repair.Id);
+        GoalOperationJournal.RecordLandingIntent(fixture.Repo, repair, branch, "main", main, "fixture landing intent");
+        new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory).AppendGoalLanded(repair.Id, "main",
+            branch, LandingAdmissionReceipt.Recovered(main));
+        fixture.Kernel.CompleteGoalFromMergeEvidence(repair.Id, main, "Fixture reached the integration branch.");
+        Assert.Equal(GoalStatus.Completed, repair.Status);
+        return repair.Id;
+    }
+}

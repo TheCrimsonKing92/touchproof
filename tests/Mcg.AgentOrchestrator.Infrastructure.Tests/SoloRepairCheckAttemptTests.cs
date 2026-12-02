@@ -178,6 +178,7 @@ public sealed class SoloRepairCheckAttemptTests
             store.CompleteCheck(previousKey, legacy);
         Assert.Equal("unresolved", SoloBaselineRepairStore.ReadVerifierResult(path, root, identity, legacy.Proof!.Sha256).Outcome);
         Assert.Null(store.ReadCheck(currentKey));
+        Assert.Equal((currentKey, true), store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main));
         var (coordinator, verifier) = PassingAttributionCoordinator(fixture, workspace, finding);
 
         var result = Advance(coordinator, goal);
@@ -767,6 +768,8 @@ public sealed class SoloRepairCheckAttemptTests
 
     private static void AssertFreshAttributionGate(ConductorAdvanceResult? result, Goal goal, SoloRepairFinding finding, string key)
     {
+        if (result?.Outcome is ConductorAdvanceOutcome.Held held)
+            Assert.Fail($"Expected a fresh gate for attribution {key}. Held ({held.Decision?.DiscriminatingEvidence}): {held.Reason}");
         var outcome = Assert.IsType<ConductorAdvanceOutcome.Executed>(result?.Outcome);
         Assert.Equal(GoalStatus.Verified, goal.Status);
         Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));

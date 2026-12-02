@@ -27,6 +27,8 @@ internal readonly record struct SoloRepairCheckTransitionOutcome(
 internal static class SoloBaselineRepairTransitions
 {
     internal const int RevisionWaitTickLimit = 10;
+    internal const int IntakeTickLimit = 10;
+    private static readonly TimeSpan BindingBudget = TimeSpan.FromDays(7);
     private static readonly TimeSpan CheckBudget = TimeSpan.FromMinutes(60);
     internal static readonly TimeSpan MinimumLaunchBudget = TimeSpan.FromMinutes(10);
 
@@ -121,6 +123,322 @@ internal static class SoloBaselineRepairTransitions
     private sealed record RevisionWaitTick(Guid Tick, SoloRepairMissingRevisions Missing);
     private sealed record RevisionWaitRow(
         SoloRepairRevisionWaitState State, SoloRepairMissingRevisions Missing, RevisionWaitTick[] Ticks);
+
+    internal static bool BindingDeadlineReached(long? startedAt, long now) =>
+        startedAt is { } start && now - start >= BindingBudget.Ticks;
+
+    internal static SoloRepairBindingTransitionOutcome Apply(
+        SoloBaselineRepairStore store, SoloRepairBindingEvent bindingEvent, TimeProvider clock)
+    {
+        using var db = store.Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var outcome = Apply(transaction, bindingEvent, clock.GetUtcNow().UtcTicks);
+        transaction.Commit();
+        return outcome;
+    }
+
+    internal static SoloRepairBindingTransitionOutcome Apply(
+        SqliteTransaction transaction, SoloRepairBindingEvent bindingEvent, long now)
+    {
+        var key = bindingEvent.GroupKey;
+        var group = ReadBinding(transaction, key);
+        var state = group?.State ?? SoloRepairGroupState.Absent;
+        switch (bindingEvent)
+        {
+            case SoloRepairBindingEvent.Reserve reserve:
+                if (group is not null) return BindingReplay(state);
+                Write(transaction, """
+                    INSERT INTO solo_repair_group (group_key, intake_payload, state, reserved_at_utc_ticks, intake_ticks)
+                    VALUES ($key, $payload, 'Reserved', $now, $ticks)
+                    """, key, ("$payload", reserve.Payload), ("$now", now),
+                    ("$ticks", JsonSerializer.Serialize(reserve.Tick is { } anchor ? new[] { anchor } : [])));
+                return BindingApplied(SoloRepairGroupState.Reserved);
+            case SoloRepairBindingEvent.Acknowledge acknowledge:
+                return AcknowledgeBinding(transaction, acknowledge, group, now);
+            case SoloRepairBindingEvent.RepairGoalInvalid invalid:
+                if (group is not { State: SoloRepairGroupState.Bound })
+                    return BindingRejected(state, SoloRepairBindingRejection.NotBound);
+                if (group.Goal != invalid.RepairGoal || group.IntakeIdentity != invalid.IntakeIdentity)
+                    return BindingRejected(state, SoloRepairBindingRejection.StaleIntakeIdentity);
+                DisposeBinding(transaction, key, SoloRepairGroupState.Retired, invalid.Fault.ToString(), now);
+                return BindingApplied(SoloRepairGroupState.Retired);
+            case SoloRepairBindingEvent.Rebind rebind:
+                return RebindRepair(transaction, rebind, group, now);
+            case SoloRepairBindingEvent.Link link:
+                return LinkDependent(transaction, link, group, now);
+            case SoloRepairBindingEvent.Withdraw withdrawal:
+                return WithdrawDependent(transaction, withdrawal, group, now);
+            case SoloRepairBindingEvent.DeadlineObserved observation:
+                if (observation.IntakeIdentity != group?.IntakeIdentity)
+                    return BindingRejected(state, SoloRepairBindingRejection.StaleIntakeIdentity);
+                if (observation.ExpectedGroupState != state)
+                    return BindingRejected(state, SoloRepairBindingRejection.StaleGroupState);
+                return ObserveBinding(transaction, observation, group);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(bindingEvent));
+        }
+    }
+
+    private static SoloRepairBindingTransitionOutcome AcknowledgeBinding(SqliteTransaction transaction,
+        SoloRepairBindingEvent.Acknowledge acknowledgment, RepairBindingRow? group, long now)
+    {
+        var key = acknowledgment.GroupKey;
+        var state = group?.State ?? SoloRepairGroupState.Absent;
+        if (group is null || state == SoloRepairGroupState.Bound && group.Goal != acknowledgment.RepairGoal)
+            return BindingRejected(state, SoloRepairBindingRejection.ConflictingBinding);
+        if (state == SoloRepairGroupState.Bound) return BindingReplay(state);
+        if (state != SoloRepairGroupState.Reserved)
+            return BindingRejected(state, SoloRepairBindingRejection.AlreadyDisposed);
+
+        if (acknowledgment.Tick is { } tick && ObserveReservation(transaction, key, group, tick, now).Group
+            == SoloRepairGroupState.IntakeEscalated)
+            return BindingRejected(SoloRepairGroupState.IntakeEscalated, SoloRepairBindingRejection.AlreadyDisposed);
+
+        Write(transaction, """
+            UPDATE solo_repair_group SET repair_goal = $goal, state = 'Bound', bound_at_utc_ticks = $now
+            WHERE group_key = $key
+            """, key, ("$goal", acknowledgment.RepairGoal), ("$now", now));
+        return WithdrawDependent(transaction,
+            new(key, acknowledgment.RepairGoal, SoloRepairWithdrawalReason.SelfBinding,
+                ReadLinkGeneration(transaction, key, acknowledgment.RepairGoal)),
+            group with { Goal = acknowledgment.RepairGoal, State = SoloRepairGroupState.Bound }, now)
+            with { Kind = SoloRepairCheckTransitionKind.Applied, Rejection = SoloRepairBindingRejection.None };
+    }
+
+    private static SoloRepairBindingTransitionOutcome RebindRepair(SqliteTransaction transaction,
+        SoloRepairBindingEvent.Rebind rebind, RepairBindingRow? group, long now)
+    {
+        var state = group?.State ?? SoloRepairGroupState.Absent;
+        if (group is null || !IsBindingDisposed(state))
+            return BindingRejected(state, SoloRepairBindingRejection.NotBound);
+        if (group.IntakeIdentity != rebind.PriorIntakeIdentity || string.IsNullOrWhiteSpace(rebind.IntakeIdentity) ||
+            group.IntakeIdentity == rebind.IntakeIdentity || Array.Exists(group.PriorIntakes, prior => prior.Identity == rebind.IntakeIdentity))
+            return BindingRejected(state, SoloRepairBindingRejection.StaleIntakeIdentity);
+        if (string.IsNullOrWhiteSpace(rebind.SuccessorGoal) || group.Goal == rebind.SuccessorGoal)
+            return BindingRejected(state, SoloRepairBindingRejection.ConflictingBinding);
+
+        RetiredIntake[] priorIntakes = [.. group.PriorIntakes,
+            new(group.IntakeIdentity, group.Goal, group.State, group.DispositionDetail, group.DispositionAt)];
+        Write(transaction, """
+            UPDATE solo_repair_group SET retired_goal = COALESCE(repair_goal, retired_goal), repair_goal = $goal,
+                state = 'Bound', intake_identity = $identity, prior_intakes = $prior,
+                bound_at_utc_ticks = $now, validated_at_utc_ticks = NULL,
+                disposition_detail = NULL, disposition_at_utc_ticks = NULL
+            WHERE group_key = $key
+            """, rebind.GroupKey, ("$goal", rebind.SuccessorGoal), ("$identity", rebind.IntakeIdentity),
+            ("$prior", JsonSerializer.Serialize(priorIntakes)), ("$now", now));
+        Write(transaction, """
+            UPDATE solo_repair_dependency SET group_fault_tick = NULL
+            WHERE group_key = $key AND COALESCE(state, 'Linked') = 'Linked' AND group_fault_tick IS NOT NULL
+            """, rebind.GroupKey);
+        return WithdrawDependent(transaction,
+            new(rebind.GroupKey, rebind.SuccessorGoal, SoloRepairWithdrawalReason.SelfBinding,
+                ReadLinkGeneration(transaction, rebind.GroupKey, rebind.SuccessorGoal)),
+            group with { Goal = rebind.SuccessorGoal, State = SoloRepairGroupState.Bound }, now)
+            with { Kind = SoloRepairCheckTransitionKind.Applied, Rejection = SoloRepairBindingRejection.None };
+    }
+
+    private static SoloRepairBindingTransitionOutcome LinkDependent(SqliteTransaction transaction,
+        SoloRepairBindingEvent.Link link, RepairBindingRow? group, long now)
+    {
+        var state = group?.State ?? SoloRepairGroupState.Absent;
+        var row = ReadBindingLink(transaction, link.GroupKey, link.Dependent);
+        var current = row?.State ?? SoloRepairLinkState.Absent;
+        if (IsBindingDisposed(state) || current == SoloRepairLinkState.Escalated ||
+            group is { ValidatedAt: null } && BindingDeadlineReached(group.BoundAt, now))
+            return BindingRejected(state, SoloRepairBindingRejection.AlreadyDisposed, current);
+        if (group?.Goal == link.Dependent)
+            return BindingRejected(state, SoloRepairBindingRejection.SelfLink, current);
+        if (current == SoloRepairLinkState.Linked) return BindingReplay(state, current);
+        if (link.Generation != (row?.Generation ?? 0))
+            return BindingRejected(state, SoloRepairBindingRejection.StaleLinkGeneration, current);
+
+        Write(transaction, """
+            INSERT INTO solo_repair_dependency (goal, group_key, state, linked_at_utc_ticks)
+            VALUES ($goal, $key, 'Linked', $now)
+            ON CONFLICT(goal, group_key) DO UPDATE SET state = excluded.state, linked_at_utc_ticks = excluded.linked_at_utc_ticks,
+                group_fault_tick = NULL, satisfied_at_utc_ticks = NULL, disposition_detail = NULL, disposition_at_utc_ticks = NULL
+            """, link.GroupKey, ("$goal", link.Dependent), ("$now", now));
+        return BindingApplied(state, SoloRepairLinkState.Linked);
+    }
+
+    private static SoloRepairBindingTransitionOutcome WithdrawDependent(SqliteTransaction transaction,
+        SoloRepairBindingEvent.Withdraw withdrawal, RepairBindingRow? group, long now)
+    {
+        var state = group?.State ?? SoloRepairGroupState.Absent;
+        var row = ReadBindingLink(transaction, withdrawal.GroupKey, withdrawal.Dependent);
+        var current = row?.State ?? SoloRepairLinkState.Absent;
+        if (withdrawal.Reason == SoloRepairWithdrawalReason.SelfBinding && group?.Goal != withdrawal.Dependent)
+            return BindingRejected(state, SoloRepairBindingRejection.NotBound, current);
+        if (current == SoloRepairLinkState.Escalated)
+            return BindingRejected(state, SoloRepairBindingRejection.AlreadyDisposed, current);
+        if (row is not { State: SoloRepairLinkState.Linked }) return BindingReplay(state, current);
+        if (row.Generation != withdrawal.Generation)
+            return BindingRejected(state, SoloRepairBindingRejection.StaleLinkGeneration, current);
+        Write(transaction, """
+            UPDATE solo_repair_dependency SET state = 'Withdrawn', generation = $generation, disposition_detail = $detail,
+                disposition_at_utc_ticks = $now WHERE group_key = $key AND goal = $goal
+            """, withdrawal.GroupKey, ("$goal", withdrawal.Dependent), ("$generation", row.Generation + 1),
+            ("$detail", withdrawal.Reason.ToString()), ("$now", now));
+        return BindingApplied(state, SoloRepairLinkState.Withdrawn);
+    }
+
+    private static SoloRepairBindingTransitionOutcome ObserveBinding(SqliteTransaction transaction,
+        SoloRepairBindingEvent.DeadlineObserved observation, RepairBindingRow? group)
+    {
+        var now = observation.ObservedAtUtcTicks;
+        var key = observation.GroupKey;
+        var state = group?.State ?? SoloRepairGroupState.Absent;
+        var link = observation.Dependent is { } goal ? ReadBindingLink(transaction, key, goal) : null;
+        var linkedGeneration = link is { State: SoloRepairLinkState.Linked } ? (long?)link.Generation : null;
+        if (linkedGeneration != observation.LinkGeneration)
+            return BindingRejected(state, SoloRepairBindingRejection.StaleLinkGeneration, link?.State ?? SoloRepairLinkState.Absent);
+
+        var outcome = BindingReplay(state);
+        if (group is { State: SoloRepairGroupState.Reserved })
+            outcome = ObserveReservation(transaction, key, group, observation.Tick, now);
+        else if (group is { State: SoloRepairGroupState.Bound })
+        {
+            var boundAt = group.BoundAt ?? now;
+            if (group.ValidatedAt is null && BindingDeadlineReached(boundAt, now))
+            {
+                DisposeBinding(transaction, key, SoloRepairGroupState.RepairEscalated, "ValidationDeadline", now);
+                outcome = BindingApplied(SoloRepairGroupState.RepairEscalated);
+            }
+            else
+            {
+                var validatedAt = group.ValidatedAt ?? (observation.Validated ? now : (long?)null);
+                if (boundAt != group.BoundAt || validatedAt != group.ValidatedAt)
+                {
+                    Write(transaction, """
+                        UPDATE solo_repair_group SET bound_at_utc_ticks = $bound, validated_at_utc_ticks = $validated
+                        WHERE group_key = $key
+                        """, key, ("$bound", boundAt), ("$validated", (object?)validatedAt ?? DBNull.Value));
+                    outcome = BindingApplied(state);
+                }
+                outcome = outcome with { Satisfied = observation.Validated };
+            }
+        }
+
+        if (observation.Dependent is not { } dependent) return outcome;
+        if (link is not { State: SoloRepairLinkState.Linked })
+        {
+            var linkState = link?.State ?? SoloRepairLinkState.Absent;
+            return outcome with { Link = linkState, Satisfied = outcome.Satisfied && linkState != SoloRepairLinkState.Escalated };
+        }
+
+        if (link.LinkedAt > now) return outcome with { Link = link.State, Satisfied = false };
+        var usable = outcome.Satisfied && group?.Goal != dependent;
+        var linkedAt = link.LinkedAt ?? now;
+        var groupFault = outcome.Group == SoloRepairGroupState.Absent || IsBindingDisposed(outcome.Group);
+        var faultTick = groupFault ? link.FaultTick ?? observation.Tick : (Guid?)null;
+        var faultEscalation = faultTick is { } firstFault && firstFault != observation.Tick;
+        if (faultEscalation || link.SatisfiedAt is null && BindingDeadlineReached(linkedAt, now))
+        {
+            DisposeBindingLink(transaction, key, dependent, SoloRepairLinkState.Escalated,
+                faultEscalation ? "GroupUnavailable" : "LinkDeadline", now);
+            return BindingApplied(outcome.Group, SoloRepairLinkState.Escalated);
+        }
+
+        var satisfiedAt = link.SatisfiedAt ?? (usable ? now : (long?)null);
+        if (linkedAt != link.LinkedAt || faultTick != link.FaultTick || satisfiedAt != link.SatisfiedAt)
+        {
+            Write(transaction, """
+                UPDATE solo_repair_dependency
+                SET linked_at_utc_ticks = $linked, group_fault_tick = $fault, satisfied_at_utc_ticks = $satisfied
+                WHERE group_key = $key AND goal = $goal
+                """, key, ("$goal", dependent), ("$linked", linkedAt),
+                ("$fault", (object?)faultTick?.ToString("N") ?? DBNull.Value), ("$satisfied", (object?)satisfiedAt ?? DBNull.Value));
+            outcome = outcome with { Kind = SoloRepairCheckTransitionKind.Applied };
+        }
+        return outcome with { Link = SoloRepairLinkState.Linked, Satisfied = usable };
+    }
+
+    private static SoloRepairBindingTransitionOutcome ObserveReservation(
+        SqliteTransaction transaction, string key, RepairBindingRow group, Guid tick, long now)
+    {
+        if (group.IntakeTicks.Contains(tick)) return BindingReplay(group.State);
+        // The first tick is the anchor, followed by at most ten distinct owning observations.
+        Guid[] ticks = [.. group.IntakeTicks, tick];
+        Write(transaction, """
+            UPDATE solo_repair_group SET intake_ticks = $ticks, reserved_at_utc_ticks = COALESCE(reserved_at_utc_ticks, $now)
+            WHERE group_key = $key
+            """, key, ("$ticks", JsonSerializer.Serialize(ticks)), ("$now", now));
+        if (ticks.Length <= IntakeTickLimit) return BindingApplied(group.State);
+        DisposeBinding(transaction, key, SoloRepairGroupState.IntakeEscalated, "IntakeDeadline", now);
+        return BindingApplied(SoloRepairGroupState.IntakeEscalated);
+    }
+
+    private static void DisposeBinding(
+        SqliteTransaction transaction, string key, SoloRepairGroupState state, string detail, long now) =>
+        Write(transaction, """
+            UPDATE solo_repair_group SET state = $state, disposition_detail = $detail, disposition_at_utc_ticks = $now
+            WHERE group_key = $key
+            """, key, ("$state", state.ToString()), ("$detail", detail), ("$now", now));
+
+    private static void DisposeBindingLink(SqliteTransaction transaction, string key, string dependent,
+        SoloRepairLinkState state, string detail, long now) =>
+        Write(transaction, """
+            UPDATE solo_repair_dependency SET state = $state, disposition_detail = $detail, disposition_at_utc_ticks = $now
+            WHERE group_key = $key AND goal = $goal
+            """, key, ("$goal", dependent), ("$state", state.ToString()), ("$detail", detail), ("$now", now));
+
+    private static RepairBindingRow? ReadBinding(SqliteTransaction transaction, string key)
+    {
+        using var command = SoloBaselineRepairStore.Command(transaction.Connection!, """
+            SELECT repair_goal, state, COALESCE(intake_identity, group_key), prior_intakes, intake_ticks,
+                bound_at_utc_ticks, validated_at_utc_ticks, disposition_detail, disposition_at_utc_ticks
+            FROM solo_repair_group WHERE group_key = $key
+            """, ("$key", key));
+        command.Transaction = transaction;
+        using var row = command.ExecuteReader();
+        if (!row.Read()) return null;
+        var goal = row.IsDBNull(0) ? null : row.GetString(0);
+        return new(SoloRepairGroup.ReadState(row.IsDBNull(1) ? null : row.GetString(1), goal), goal, row.GetString(2),
+            row.IsDBNull(3) ? [] : JsonSerializer.Deserialize<RetiredIntake[]>(row.GetString(3))!,
+            row.IsDBNull(4) ? [] : JsonSerializer.Deserialize<Guid[]>(row.GetString(4))!,
+            row.IsDBNull(5) ? null : row.GetInt64(5), row.IsDBNull(6) ? null : row.GetInt64(6),
+            row.IsDBNull(7) ? null : row.GetString(7), row.IsDBNull(8) ? null : row.GetInt64(8));
+    }
+
+    private static RepairBindingLinkRow? ReadBindingLink(SqliteTransaction transaction, string key, string dependent)
+    {
+        using var command = SoloBaselineRepairStore.Command(transaction.Connection!, """
+            SELECT COALESCE(state, 'Linked'), linked_at_utc_ticks, satisfied_at_utc_ticks, group_fault_tick, COALESCE(generation, 0)
+            FROM solo_repair_dependency WHERE group_key = $key AND goal = $goal
+            """, ("$key", key), ("$goal", dependent));
+        command.Transaction = transaction;
+        using var row = command.ExecuteReader();
+        return row.Read() ? new(Enum.Parse<SoloRepairLinkState>(row.GetString(0)), row.IsDBNull(1) ? null : row.GetInt64(1),
+            row.IsDBNull(2) ? null : row.GetInt64(2), row.IsDBNull(3) ? null : Guid.ParseExact(row.GetString(3), "N"),
+            row.GetInt64(4)) : null;
+    }
+
+    internal static long ReadLinkGeneration(SqliteTransaction transaction, string key, string dependent) =>
+        ReadBindingLink(transaction, key, dependent)?.Generation ?? 0;
+
+    private static SoloRepairBindingTransitionOutcome BindingApplied(SoloRepairGroupState group,
+        SoloRepairLinkState link = SoloRepairLinkState.Absent) => new(SoloRepairCheckTransitionKind.Applied, group, link);
+
+    private static SoloRepairBindingTransitionOutcome BindingReplay(SoloRepairGroupState group,
+        SoloRepairLinkState link = SoloRepairLinkState.Absent) => new(SoloRepairCheckTransitionKind.Replayed, group, link);
+
+    private static SoloRepairBindingTransitionOutcome BindingRejected(SoloRepairGroupState group,
+        SoloRepairBindingRejection rejection, SoloRepairLinkState link = SoloRepairLinkState.Absent) =>
+        new(SoloRepairCheckTransitionKind.Rejected, group, link, rejection);
+
+    private static bool IsBindingDisposed(SoloRepairGroupState state) =>
+        state is SoloRepairGroupState.IntakeEscalated or SoloRepairGroupState.Retired or SoloRepairGroupState.RepairEscalated;
+
+    private sealed record RetiredIntake(
+        string Identity, string? Goal, SoloRepairGroupState State, string? Detail, long? DisposedAt);
+
+    private sealed record RepairBindingRow(SoloRepairGroupState State, string? Goal, string IntakeIdentity,
+        RetiredIntake[] PriorIntakes, Guid[] IntakeTicks, long? BoundAt, long? ValidatedAt, string? DispositionDetail,
+        long? DispositionAt);
+
+    private sealed record RepairBindingLinkRow(
+        SoloRepairLinkState State, long? LinkedAt, long? SatisfiedAt, Guid? FaultTick, long Generation);
 
     internal static bool AdmitsLaunch(SoloBaselineRepairStore store, string key, TimeProvider clock)
     {

@@ -1047,6 +1047,23 @@ public sealed class SoloRepairWorkflowTests
         var driver = Driver(fixture.Kernel, workspace, verifier);
         var storePath = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         var collabPath = Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db");
+        var receipt = Assert.IsType<SoloAcceptanceFailureReceipt>(failure.SoloFailureReceipt);
+        fixture.Kernel.RecordAcceptanceFailure(goal.Id, failure.FailedChecks!, failure.BranchHeadSha, failure.MainHeadSha,
+            failure.CheckAttributions, failure.BaselineAttestation, failure.AttemptId, receipt);
+        var context = new SoloAcceptanceConsumptionContext(receipt.CandidateSha, receipt.MainSha,
+            RunGit(Worktree(fixture, goal), "rev-parse", "HEAD^{tree}"), receipt.BaselineSha);
+        var finding = Assert.Single(Assert.IsType<SoloRepairPartition>(
+            SoloAcceptanceFailureReceiptReader.ReadRepairPartition(goal, context, failure)).Findings);
+        Assert.True(finding.Inherited, finding.Reason);
+        var store = new SoloBaselineRepairStore(storePath);
+        // Use a settled disposition so the restart retries the same escalation delivery.
+        var retiredRepair = GoalId.New().Value;
+        store.ReserveGroup(finding.GroupKey, "{}");
+        store.AcknowledgeRepair(finding.GroupKey, retiredRepair);
+        var retired = SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.RepairGoalInvalid(
+            finding.GroupKey, retiredRepair, finding.GroupKey, SoloRepairGoalFault.Missing), TimeProvider.System);
+        Assert.Equal(SoloRepairGroupState.Retired, retired.Group);
+
         var collaboration = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         Assert.Empty(await collaboration.ListAsync(goal.Id.Value));
         if (failCollaborationSink)
@@ -1063,6 +1080,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(failCollaborationSink ? 0 : 1, (await collaboration.ListAsync(goal.Id.Value)).Count);
         var events = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory).EventFilePath(goal.Id);
         var delivered = Assert.Single(File.ReadLines(events).Where(line => line.Contains("\"eventType\":\"GoalEscalated\"")));
+        Assert.Contains("Retired repair", delivered);
         using var initial = JsonDocument.Parse(delivered);
         var deliveryId = initial.RootElement.GetProperty("deliveryId").GetString()!;
         Assert.Null(new SoloBaselineRepairStore(storePath).ReadCheck(deliveryId));
@@ -1307,9 +1325,11 @@ public sealed class SoloRepairWorkflowTests
             AssertFreshRepairGate(driver.AdvanceOnce(legacy.Waiter, Policy), legacy.Waiter, main);
             Assert.True(store.IsEvidenceCurrent(legacy.Waiter.Id.Value, [legacy.Finding],
                 RunGit(Worktree(fixture, legacy.Waiter), "rev-parse", "HEAD"), main));
-            Assert.Equal(legacy.Group, store.ReadGroup(legacy.Group.Key));
+            var reconciled = Assert.IsType<SoloRepairGroup>(store.ReadGroup(legacy.Group.Key));
+            Assert.Equal(legacy.Group, reconciled with { ValidatedAt = legacy.Group.ValidatedAt });
             Assert.Equal(legacy.Group.Key, ReadDependency(path, legacy.Waiter));
         }
+        Assert.NotNull(store.ReadGroup(first.Group.Key)?.ValidatedAt);
         Assert.Equal((first.Finding.Request!, main), Assert.Single(verifier.FocusedRuns));
         Assert.Null(store.ReadGroup(first.Finding.GroupKey));
         Assert.Equal(2, SoloRepairReplayTests.Count(path, "solo_repair_group"));
@@ -2089,7 +2109,7 @@ public sealed class SoloRepairWorkflowTests
         }.ToString());
         db.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT group_key FROM solo_repair_dependency WHERE goal = $goal";
+        command.CommandText = "SELECT group_key FROM solo_repair_dependency WHERE goal = $goal AND state IS NOT 'Withdrawn'";
         command.Parameters.AddWithValue("$goal", goal.Id.Value);
         using var rows = command.ExecuteReader();
         Assert.True(rows.Read());
