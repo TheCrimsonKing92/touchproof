@@ -97,6 +97,7 @@ internal sealed class SshRemoteLaneExecutor(
             !Regex.IsMatch(request.AttemptId, "^[A-Za-z0-9_-]+\\z") || laneKey.Length == 0 ||
             entry.Id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             return new(null, "invalid-request");
+        var owner = AcceptanceArtifactOwnerRecord.OwnerFor(request.GoalId, request.AttemptId, attemptPrefix);
         var shortSha = request.VerifyingCommitSha[..9];
         var staging = PrepareStaging(Path.GetDirectoryName(Path.GetFullPath(attemptPrefix))!, entry.Id, request.Lane, laneKey);
         var steps = new List<RemoteLaneStep>();
@@ -175,7 +176,7 @@ internal sealed class SshRemoteLaneExecutor(
         if (trigger.ExitCode != 0 || trigger.TimedOut) return new(null, "trigger-failed", steps.ToArray());
         cancellationToken.ThrowIfCancellationRequested();
         return new(new SshRemoteLaneHandle(request, entry, staging, shortSha, laneKey, clock, transport,
-            pollInterval ?? TimeSpan.FromSeconds(entry.PollSeconds), onPollCompleted), Steps: steps.ToArray());
+            pollInterval ?? TimeSpan.FromSeconds(entry.PollSeconds), onPollCompleted, owner), Steps: steps.ToArray());
     }
 
     private async Task<string?> CheckToolsDigestAsync(RemoteLaneExecutorEntry entry, string staging,
