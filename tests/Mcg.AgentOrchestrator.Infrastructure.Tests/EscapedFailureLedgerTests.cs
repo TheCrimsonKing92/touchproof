@@ -77,6 +77,44 @@ public sealed class EscapedFailureLedgerTests
     }
 
     [Fact]
+    public async Task SelectedFailureDoesNotRegressGuardUntilAnEscapeIsRecorded()
+    {
+        using var fixture = new SelectedExecutionBackstopFixture();
+        var ledger = new EscapedFailureLedger(fixture.Events);
+        var coordinator = CreateCoordinator(fixture, ledger);
+        var selected = SelectedExecutionBackstopFixture.Applied with
+        {
+            Lanes = [new("lane", "scoped", ["Candidate.X"], ["Other.Y"], null)]
+        };
+        await coordinator.NoteLandingAsync("goal-1", "main-1", selected, "main-0");
+
+        var detection = await ObserveAsync(coordinator);
+        Assert.Empty(detection.Misses);
+        Assert.Equal(Failure, Assert.Single(detection.UnmatchedTests));
+        Assert.Equal(0, await ledger.CountAsync("goal-1"));
+
+        var source = EscapedFailureOutcomeSampleSource.Open(fixture.RunEventsPath);
+        var line = new OutcomeMetricLine("selection-milliseconds", "decrease", "20%", 1,
+            new("escaped-failure-count", "must-not-increase"));
+        var filing = new CostGoalOutcomeFiling(fixture.Now.AddDays(-1), null, [new(line, 100, 1, null, new(0, 1))]);
+        var record = new CostGoalOutcomeRecord(filing, [], [], null, false);
+        var gate = CostGoalOutcomeBaselineTests.Gate("adopted", fixture.Now, 50, commit: "main-1");
+        CostGoalOutcomeResult Evaluate() => Assert.Single(CostGoalOutcomeVerdict.Evaluate(record, [gate], "main-1",
+            (_, _) => false, fixture.Now, fixture.Now, measureEscapedFailures: () => source.Measure("goal-1")));
+
+        var before = Evaluate();
+        Assert.Equal(CostGoalOutcomeState.Met, before.State);
+        Assert.Equal(new OutcomeGuardResult(new(0, 1), new(0, 1)), before.Guard);
+
+        Assert.True(await ledger.RecordAsync("goal-1", "Other.Y.Skipped", "main-1", "miss", fixture.Now));
+
+        var after = Evaluate();
+        Assert.Equal(CostGoalOutcomeState.Missed, after.State);
+        Assert.Equal("guard-regressed", after.Reason);
+        Assert.Equal(new OutcomeGuardResult(new(0, 1), new(1, 1)), after.Guard);
+    }
+
+    [Fact]
     public async Task RepeatedMissAndResolutionKeepCountAtOne()
     {
         using var fixture = new SelectedExecutionBackstopFixture();
