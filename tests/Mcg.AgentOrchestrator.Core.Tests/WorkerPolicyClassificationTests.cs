@@ -6,66 +6,294 @@ using System.Text.RegularExpressions;
 [LiveTreeStructural]
 public sealed class WorkerPolicyClassificationTests
 {
+    private const string WorkerGuidance = "worker-guidance";
+    private const string DriverGuidance = "driver-and-operator-guidance";
+    private const string LiveEntryPointId = "architecture-and-design-discipline/live-entry-point";
+    private const string OperatorMonitoringId = "output-discipline/operator-monitoring";
+
+    private static readonly Regex SectionAnchor = new(@"^<!-- shared-discipline:(?<id>[a-z0-9-]+) -->$");
+    private static readonly Regex Heading = new(@"^ {0,3}##(?!#)(?:[ \t].*)?$");
+    private static readonly Regex BlockStart = new(@"^<!-- (?<name>[A-Z-]+):BEGIN -->$");
+    private static readonly Regex TopLevelItem = new(@"^(?:(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]+|$)|>)");
+
     [Fact]
-    public void WorkerPolicyContainsExactlyTheClassifiedWorkerSections()
+    public void WorkerPolicyContainsExactlyTheClassifiedWorkerUnits()
     {
-        var root = FindRepositoryRoot();
-        var agents = File.ReadAllText(Path.Combine(root, "AGENTS.md"), Encoding.UTF8);
-        var policy = File.ReadAllText(Path.Combine(root, "docs", "worker-policy.md"), Encoding.UTF8);
-        using var classification = JsonDocument.Parse(
-            File.ReadAllText(Path.Combine(root, "docs", "worker-policy-classification.json"), Encoding.UTF8));
-        var rules = classification.RootElement.GetProperty("sections").EnumerateObject()
-            .ToDictionary(rule => rule.Name, rule => rule.Value, StringComparer.Ordinal);
+        var (agents, policy, classification) = ReadInputs();
+        var violations = Validate(agents, policy, classification);
 
-        const string anchorPattern = @"^<!-- shared-discipline:(?<id>[a-z0-9-]+) -->\r?$";
-        const string headingPattern = @"^ {0,3}##(?!#)(?:[ \t][^\r\n]*)?\r?$";
-        var anchors = Regex.Matches(agents, anchorPattern, RegexOptions.Multiline);
-        var headings = Regex.Matches(agents, headingPattern, RegexOptions.Multiline)
-            .ToDictionary(heading => heading.Index);
-        var policyHeadings = Regex.Matches(policy, headingPattern, RegexOptions.Multiline)
-            .Select(heading => heading.Value)
-            .ToHashSet(StringComparer.Ordinal);
-        var expected = new StringBuilder();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+    }
 
-        for (var i = 0; i < anchors.Count; i++)
+    [Fact]
+    public void RejectsAnUnclassifiedTopLevelBullet()
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var workerUnit = ReadUnit(agents, classification, LiveEntryPointId);
+        const string unclassified = "- A new implementation rule requires a classification.";
+        var mutatedAgents = agents.Replace(workerUnit, workerUnit + unclassified + "\n", StringComparison.Ordinal);
+
+        Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
+    }
+
+    [Fact]
+    public void RejectsARemovedWorkerUnit()
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var unit = ReadUnit(agents, classification, LiveEntryPointId);
+        Assert.Contains(unit, policy, StringComparison.Ordinal);
+        var mutatedPolicy = policy.Replace(unit, "", StringComparison.Ordinal);
+
+        Assert.Contains($"Worker guidance '{LiveEntryPointId}' is missing or altered.",
+            Validate(agents, mutatedPolicy, classification));
+    }
+
+    [Fact]
+    public void RejectsAnAlteredWorkerUnit()
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var unit = ReadUnit(agents, classification, LiveEntryPointId);
+        Assert.Contains(unit, policy, StringComparison.Ordinal);
+        var mutatedPolicy = policy.Replace(unit, unit.Insert(2, "Altered guidance: "), StringComparison.Ordinal);
+
+        Assert.Contains($"Worker guidance '{LiveEntryPointId}' is missing or altered.",
+            Validate(agents, mutatedPolicy, classification));
+    }
+
+    [Fact]
+    public void RejectsAnInsertedDriverUnit()
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var unit = ReadUnit(agents, classification, OperatorMonitoringId);
+        Assert.DoesNotContain(unit, policy, StringComparison.Ordinal);
+        var mutatedPolicy = unit + policy;
+
+        Assert.Contains($"Driver and operator guidance '{OperatorMonitoringId}' appears in the worker policy.",
+            Validate(agents, mutatedPolicy, classification));
+    }
+
+    private static IReadOnlyList<string> Validate(string agents, string policy, string classification)
+    {
+        var violations = new List<string>();
+        var units = ParseUnits(agents, violations);
+        var rules = ReadClassifications(classification);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var classified = new Dictionary<SourceUnit, UnitClassification>();
+        foreach (var rule in rules)
         {
-            var anchor = anchors[i];
-            var id = anchor.Groups["id"].Value;
-            var headingStart = anchor.Index + anchor.Length + 1;
-            Assert.True(headings.Remove(headingStart, out var heading), $"'{id}' must immediately precede an H2 heading.");
-            Assert.True(seen.Add(id), $"Duplicate shared-discipline anchor '{id}'.");
-            Assert.True(rules.TryGetValue(id, out var rule), $"'{id}' has no classification.");
-            var reason = rule.GetProperty("reason").GetString();
-            Assert.True(!string.IsNullOrWhiteSpace(reason) && reason.ReplaceLineEndings("") == reason,
-                $"'{id}' must have a one-line classification reason.");
-            var end = i + 1 < anchors.Count ? anchors[i + 1].Index : agents.Length;
-            var section = agents[anchor.Index..end];
-
-            switch (rule.GetProperty("classification").GetString())
+            if (!ids.Add(rule.Id))
             {
-                case "worker-guidance":
-                    Assert.True(policy.Contains(section, StringComparison.Ordinal),
-                        $"Worker guidance '{id}' is missing or altered.");
-                    expected.Append(section);
-                    break;
-                case "driver-and-operator-guidance":
-                    Assert.True(!policy.Contains(anchor.Value, StringComparison.Ordinal) && !policyHeadings.Contains(heading!.Value),
-                        $"Driver and operator guidance '{id}' appears in the worker policy.");
-                    break;
-                default:
-                    Assert.Fail($"'{id}' has an unknown classification.");
-                    break;
+                violations.Add($"Duplicate unit id '{rule.Id}'.");
+            }
+
+            if (string.IsNullOrWhiteSpace(rule.Reason) || rule.Reason.ReplaceLineEndings("") != rule.Reason)
+            {
+                violations.Add($"'{rule.Id}' must have a one-line classification reason.");
+            }
+
+            if (rule.Classification is not (WorkerGuidance or DriverGuidance))
+            {
+                violations.Add($"'{rule.Id}' has an unknown classification.");
+            }
+
+            var matches = units.Where(unit => unit.Text.StartsWith(rule.StartsWith, StringComparison.Ordinal)).ToArray();
+            if (string.IsNullOrWhiteSpace(rule.StartsWith) || matches.Length != 1)
+            {
+                violations.Add($"'{rule.Id}' must identify exactly one source unit. Found {matches.Length} matching units.");
+                continue;
+            }
+
+            var match = matches[0];
+            var idPrefix = match.Section + "/";
+            if (!rule.Id.StartsWith(idPrefix, StringComparison.Ordinal) || rule.Id.Length == idPrefix.Length)
+            {
+                violations.Add($"'{rule.Id}' must begin with '{idPrefix}' followed by a unit name.");
+            }
+
+            if (!classified.TryAdd(match, rule))
+            {
+                violations.Add($"AGENTS.md unit has multiple classifications: {FirstLine(match.Text)}");
             }
         }
 
-        Assert.True(headings.Count == 0, $"Unanchored H2 headings: {string.Join(", ", headings.Values.Select(heading => heading.Value))}");
-        Assert.True(rules.Count == seen.Count, $"Stale classifications: {string.Join(", ", rules.Keys.Except(seen))}");
-        Assert.True(string.Equals(expected.ToString(), policy, StringComparison.Ordinal),
-            "The policy must equal the verbatim worker sections in AGENTS.md source order.");
-        Assert.True(policy.Length * 5L <= agents.Length * 4L,
-            $"Worker policy length {policy.Length} exceeds the allowed length {agents.Length * 4L / 5}.");
+        foreach (var unit in units.Where(unit => !classified.ContainsKey(unit)))
+        {
+            violations.Add($"Unclassified AGENTS.md unit: {FirstLine(unit.Text)}");
+        }
+
+        bool IsWorker(SourceUnit unit) =>
+            classified.TryGetValue(unit, out var rule) && rule.Classification == WorkerGuidance;
+
+        foreach (var section in units.Where(unit => unit.IsHeading))
+        {
+            if (IsWorker(section) != units.Any(unit => !unit.IsHeading && unit.Section == section.Section && IsWorker(unit)))
+            {
+                violations.Add($"The heading for '{section.Section}' must be included exactly when its section contains worker guidance.");
+            }
+        }
+
+        var workerUnits = units.Where(IsWorker).ToArray();
+        var expected = string.Concat(workerUnits.Select(unit => unit.Text));
+        if (!string.Equals(expected, policy, StringComparison.Ordinal))
+        {
+            violations.Add("The policy must equal the verbatim worker units in AGENTS.md source order.");
+            foreach (var unit in workerUnits.Where(unit => !policy.Contains(unit.Text, StringComparison.Ordinal)))
+            {
+                violations.Add($"Worker guidance '{classified[unit].Id}' is missing or altered.");
+            }
+
+            foreach (var (unit, rule) in classified.Where(entry => entry.Value.Classification == DriverGuidance))
+            {
+                var pattern = "^" + Regex.Escape(unit.Text.TrimEnd('\r', '\n')) + @"\r?$";
+                if (Regex.IsMatch(policy, pattern, RegexOptions.Multiline) && !Regex.IsMatch(expected, pattern, RegexOptions.Multiline))
+                {
+                    violations.Add($"Driver and operator guidance '{rule.Id}' appears in the worker policy.");
+                }
+            }
+        }
+
+        if (policy.Length * 5L > agents.Length * 2L)
+        {
+            violations.Add($"Worker policy length {policy.Length} exceeds 40 percent of AGENTS.md length {agents.Length}.");
+        }
+
+        return violations;
     }
+
+    private static IReadOnlyList<SourceUnit> ParseUnits(string agents, List<string> violations)
+    {
+        var starts = new List<(int Offset, string Section, bool IsHeading)>();
+        var sections = new HashSet<string>(StringComparer.Ordinal);
+        var section = "preamble";
+        string? pendingHeading = null;
+        string? blockEnd = null;
+        var previousBlank = true;
+        foreach (Match match in Regex.Matches(agents, @"^[^\n]*\n?", RegexOptions.Multiline))
+        {
+            if (match.Length == 0)
+            {
+                continue;
+            }
+
+            var line = match.Value.TrimEnd('\r', '\n');
+            if (blockEnd is not null)
+            {
+                if (line == blockEnd)
+                {
+                    blockEnd = null;
+                }
+
+                continue;
+            }
+
+            var isHeading = Heading.IsMatch(line);
+            if (pendingHeading is not null)
+            {
+                if (!isHeading)
+                {
+                    violations.Add($"'{pendingHeading}' must immediately precede an H2 heading.");
+                }
+
+                pendingHeading = null;
+                if (isHeading)
+                {
+                    continue;
+                }
+            }
+
+            if (isHeading)
+            {
+                violations.Add($"Unanchored H2 heading: {line}");
+            }
+
+            var anchor = SectionAnchor.Match(line);
+            if (anchor.Success)
+            {
+                section = anchor.Groups["id"].Value;
+                pendingHeading = section;
+                if (!sections.Add(section))
+                {
+                    violations.Add($"Duplicate shared-discipline anchor '{section}'.");
+                }
+            }
+
+            var block = BlockStart.Match(line);
+            if (block.Success)
+            {
+                blockEnd = $"<!-- {block.Groups["name"].Value}:END -->";
+            }
+
+            var blank = string.IsNullOrWhiteSpace(line);
+            // Indented continuations and trailing blank lines belong to the unit before the next boundary.
+            if (anchor.Success || block.Success || isHeading || TopLevelItem.IsMatch(line) ||
+                (previousBlank && !blank && !char.IsWhiteSpace(line[0])))
+            {
+                starts.Add((match.Index, section, anchor.Success));
+            }
+
+            previousBlank = blank;
+        }
+
+        if (pendingHeading is not null)
+        {
+            violations.Add($"'{pendingHeading}' must immediately precede an H2 heading.");
+        }
+
+        if (blockEnd is not null)
+        {
+            violations.Add($"Unclosed AGENTS.md block. Expected '{blockEnd}'.");
+        }
+
+        var units = new List<SourceUnit>();
+        for (var i = 0; i < starts.Count; i++)
+        {
+            var start = starts[i];
+            var end = i + 1 < starts.Count ? starts[i + 1].Offset : agents.Length;
+            units.Add(new SourceUnit(start.Section, start.IsHeading, agents[start.Offset..end]));
+        }
+
+        if (!string.Equals(string.Concat(units.Select(unit => unit.Text)), agents, StringComparison.Ordinal))
+        {
+            violations.Add("The parsed units must cover all of AGENTS.md.");
+        }
+
+        return units;
+    }
+
+    private static string FirstLine(string text) => text.Split('\n', 2)[0].TrimEnd('\r');
+
+    private static IReadOnlyList<UnitClassification> ReadClassifications(string classification)
+    {
+        using var document = JsonDocument.Parse(classification);
+        return document.RootElement.GetProperty("units").EnumerateArray()
+            .Select(rule => new UnitClassification(
+                rule.GetProperty("id").GetString() ?? "",
+                rule.GetProperty("startsWith").GetString() ?? "",
+                rule.GetProperty("classification").GetString() ?? "",
+                rule.GetProperty("reason").GetString() ?? ""))
+            .ToArray();
+    }
+
+    private static string ReadUnit(string agents, string classification, string id)
+    {
+        var rule = Assert.Single(ReadClassifications(classification), rule => rule.Id == id);
+        var violations = new List<string>();
+        var units = ParseUnits(agents, violations);
+        Assert.Empty(violations);
+        return Assert.Single(units, unit => unit.Text.StartsWith(rule.StartsWith, StringComparison.Ordinal)).Text;
+    }
+
+    private static (string Agents, string Policy, string Classification) ReadInputs()
+    {
+        var root = FindRepositoryRoot();
+        return (
+            File.ReadAllText(Path.Combine(root, "AGENTS.md"), Encoding.UTF8),
+            File.ReadAllText(Path.Combine(root, "docs", "worker-policy.md"), Encoding.UTF8),
+            File.ReadAllText(Path.Combine(root, "docs", "worker-policy-classification.json"), Encoding.UTF8));
+    }
+
+    private sealed record SourceUnit(string Section, bool IsHeading, string Text);
+    private sealed record UnitClassification(string Id, string StartsWith, string Classification, string Reason);
 
     private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
     {

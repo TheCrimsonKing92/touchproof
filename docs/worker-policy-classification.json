@@ -1,44 +1,580 @@
 {
-  "sections": {
-    "output-discipline": {
-      "classification": "worker-guidance",
-      "reason": "Workers use these rules to bound source searches, file reads, diffs, builds and test output."
-    },
-    "retry-and-loop-control": {
-      "classification": "worker-guidance",
-      "reason": "Workers state what changed before repeating a command and change strategy after unproductive attempts."
-    },
-    "repository-rules": {
-      "classification": "worker-guidance",
-      "reason": "Workers must observe source and durable-state boundaries and preserve the flat public namespaces when editing."
-    },
-    "architecture-and-design-discipline": {
-      "classification": "worker-guidance",
-      "reason": "Developers apply these invariants when designing behavior, choosing extension points and adding configuration."
-    },
-    "specification-discipline": {
+  "units": [
+    {
+      "id": "preamble/title",
+      "startsWith": "# AGENTS",
       "classification": "driver-and-operator-guidance",
-      "reason": "This section governs authoring and correcting a brief, assigning criterion ownership and preparing for dispatch."
+      "reason": "Identifies the repository guidance file for readers of the full document."
     },
-    "diagnosis-discipline": {
+    {
+      "id": "preamble/harness-contract",
+      "startsWith": "<!-- HARNESS-COUNTERPART-CONTRACT:BEGIN -->",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Defines source-document ownership and counterpart synchronization for shared guidance authors."
+    },
+    {
+      "id": "preamble/attention",
+      "startsWith": "Attention is scarce. Preserve it.",
+      "classification": "driver-and-operator-guidance",
+      "reason": "States the driver’s general communication priority."
+    },
+    {
+      "id": "preamble/decision-output",
+      "startsWith": "Prefer short, decision-changing output over comprehensive",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Shapes driver updates to the operator while the role brief supplies the worker report fields."
+    },
+    {
+      "id": "preamble/orchestrator-operation",
+      "startsWith": "> **Orchestrator operation:**",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs the operator to conductor procedures and the store map."
+    },
+    {
+      "id": "preamble/console-changes",
+      "startsWith": "> **Console changes:** Apply the [responsiveness",
       "classification": "worker-guidance",
-      "reason": "Workers must reproduce failures, establish causes from direct evidence and avoid recording conjecture as fact."
+      "reason": "A Developer changing console code must apply the responsiveness contract."
     },
-    "dogfood-boundary": {
-      "classification": "driver-and-operator-guidance",
-      "reason": "This section addresses the driver's choice between direct work and dogfood dispatch and points to worker provisioning procedures."
-    },
-    "operating-the-goal-loop": {
-      "classification": "driver-and-operator-guidance",
-      "reason": "This section addresses running the conductor and recovering goals. Workers receive their build and test instructions through role guidance."
-    },
-    "safety": {
+    {
+      "id": "preamble/test-design",
+      "startsWith": "> **Test-design discipline?** Use the shared",
       "classification": "worker-guidance",
-      "reason": "Workers apply these process, app launch, build lock and test environment rules when editing and verifying changes."
+      "reason": "Developers, Testers, and Reviewers use this guidance to design tests and check their evidence."
     },
-    "evidence": {
+    {
+      "id": "preamble/landing-progress",
+      "startsWith": "> **Work accumulating without landings, or repeated",
       "classification": "driver-and-operator-guidance",
-      "reason": "This section governs dogfood logs and backlog changes at goal boundaries. The WORKER_RESULT contract carries the worker's model-fit reporting duty."
+      "reason": "Governs the driver’s decision to dispatch again or rerun the full gate."
+    },
+    {
+      "id": "preamble/test-source",
+      "startsWith": "> **Adding or splitting test source?** Follow the shared",
+      "classification": "worker-guidance",
+      "reason": "Workers adding or splitting tests follow the conventions for test selection and isolation."
+    },
+    {
+      "id": "preamble/dispositive-decisions",
+      "startsWith": "> **Assigning a verdict, terminal state, circuit trip,",
+      "classification": "worker-guidance",
+      "reason": "Developers implementing terminal decisions and Reviewers assigning verdicts need evidence available at the decision point."
+    },
+    {
+      "id": "output-discipline/heading",
+      "startsWith": "<!-- shared-discipline:output-discipline -->",
+      "classification": "worker-guidance",
+      "reason": "Labels the command output rules used by goal workers."
+    },
+    {
+      "id": "output-discipline/minimize-output",
+      "startsWith": "All commands must minimize output by default.",
+      "classification": "worker-guidance",
+      "reason": "Workers bound command output by default during inspection and verification."
+    },
+    {
+      "id": "output-discipline/narrow-command-scope",
+      "startsWith": "- Narrow by path, pattern, and glob before running commands.",
+      "classification": "worker-guidance",
+      "reason": "Workers narrow by path and pattern and avoid pipeline caps that trigger harness prompts."
+    },
+    {
+      "id": "output-discipline/bounded-search",
+      "startsWith": "- Prefer bounded `rg`/`rg --files` for discovery. Use exact",
+      "classification": "worker-guidance",
+      "reason": "Workers use bounded searches and switch to exact paths or symbols once known."
+    },
+    {
+      "id": "output-discipline/exclude-generated-trees",
+      "startsWith": "- Exclude generated/noisy trees when surveying source using",
+      "classification": "worker-guidance",
+      "reason": "Workers exclude build outputs, scratch, and generated artifacts during source surveys."
+    },
+    {
+      "id": "output-discipline/root-search",
+      "startsWith": "- Do not run broad repo-root `rg` unless the path and",
+      "classification": "worker-guidance",
+      "reason": "Workers scope root searches to tight paths and patterns."
+    },
+    {
+      "id": "output-discipline/harness-commands",
+      "startsWith": "Codex harness command guidance:",
+      "classification": "worker-guidance",
+      "reason": "Introduces the command conventions used by goal workers."
+    },
+    {
+      "id": "output-discipline/repository-scripts",
+      "startsWith": "- For checked-in PowerShell scripts, prefer the repo-bounded",
+      "classification": "worker-guidance",
+      "reason": "Workers use the repository-bounded wrapper when invoking checked-in PowerShell scripts."
+    },
+    {
+      "id": "output-discipline/foreground-cli",
+      "startsWith": "- Run foreground CLI commands through",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Describes the driver’s foreground orchestrator CLI entry point and PowerShell invocation."
+    },
+    {
+      "id": "output-discipline/operator-monitoring",
+      "startsWith": "- For operator monitoring, prefer",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Specifies the operator’s snapshot command for goals and processes."
+    },
+    {
+      "id": "output-discipline/sqlite-tool",
+      "startsWith": "- For SQLite, use `.\\scripts\\Invoke-RepoScript.ps1",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Specifies the operator’s wrapper for commands against orchestrator stores."
+    },
+    {
+      "id": "output-discipline/git-wrapper",
+      "startsWith": "- If direct `git` commands prompt, use",
+      "classification": "worker-guidance",
+      "reason": "Workers use the repository wrapper if direct Git operations prompt."
+    },
+    {
+      "id": "output-discipline/bounded-file-read",
+      "startsWith": "- Locate, then read: use `rg -n \"<name-or-pattern>\" <path>`",
+      "classification": "worker-guidance",
+      "reason": "Workers find a line or symbol before opening a bounded source window."
+    },
+    {
+      "id": "output-discipline/search-context",
+      "startsWith": "- Avoid `rg -C` until match count is known. Prefer `rg -n",
+      "classification": "worker-guidance",
+      "reason": "Workers establish match counts before asking for surrounding source lines."
+    },
+    {
+      "id": "output-discipline/whole-file-read",
+      "startsWith": "- Read a whole file only when it is already known to contain",
+      "classification": "worker-guidance",
+      "reason": "Workers use the size and truncation limits to decide how much source to open."
+    },
+    {
+      "id": "output-discipline/diff-output",
+      "startsWith": "- For `git diff`, use `git diff --stat` first, then inspect",
+      "classification": "worker-guidance",
+      "reason": "Workers inspect change scope before opening a file diff."
+    },
+    {
+      "id": "output-discipline/build-output",
+      "startsWith": "- For build/test commands, use minimal verbosity and expand",
+      "classification": "worker-guidance",
+      "reason": "Workers limit build and test verbosity while retaining relevant failure details."
+    },
+    {
+      "id": "output-discipline/oversized-output",
+      "startsWith": "- If a command returns more than about 100 lines, stop,",
+      "classification": "worker-guidance",
+      "reason": "Workers narrow the next command when output exceeds the stated guideline."
+    },
+    {
+      "id": "output-discipline/bounded-example",
+      "startsWith": "Good shape: `rg -n --count \"ConductorDriver\"",
+      "classification": "worker-guidance",
+      "reason": "Shows workers how to scope and count a source search."
+    },
+    {
+      "id": "output-discipline/broad-example",
+      "startsWith": "Bad shape: `rg -n \"goal|task|hosted|source-survey\" .. -C 4`",
+      "classification": "worker-guidance",
+      "reason": "Shows workers the broad search pattern to avoid."
+    },
+    {
+      "id": "retry-and-loop-control/heading",
+      "startsWith": "<!-- shared-discipline:retry-and-loop-control -->",
+      "classification": "worker-guidance",
+      "reason": "Labels the retry and local verification rules used by goal workers."
+    },
+    {
+      "id": "retry-and-loop-control/retry-change",
+      "startsWith": "Before repeating a command, state what changed or what is",
+      "classification": "worker-guidance",
+      "reason": "Workers identify a changed condition or narrower scope before retrying a command."
+    },
+    {
+      "id": "retry-and-loop-control/repeated-commands",
+      "startsWith": "Do not repeatedly run broad searches, diffs, build/test",
+      "classification": "worker-guidance",
+      "reason": "Workers switch strategies after unproductive command retries."
+    },
+    {
+      "id": "retry-and-loop-control/recursive-work",
+      "startsWith": "This repository implements an AI agent orchestrator. Avoid",
+      "classification": "worker-guidance",
+      "reason": "Workers avoid recursion and high fan-out when implementing or inspecting orchestration behavior."
+    },
+    {
+      "id": "retry-and-loop-control/handoffs",
+      "startsWith": "- Do not start Codex/orchestrator/subscription handoffs",
+      "classification": "worker-guidance",
+      "reason": "Workers avoid starting a nested orchestrator or subscription handoff unless the task requires it."
+    },
+    {
+      "id": "retry-and-loop-control/local-inspection",
+      "startsWith": "- Do not run multiple agent tasks for work that can be",
+      "classification": "worker-guidance",
+      "reason": "Workers prefer local inspection to multiple agent tasks for the same work."
+    },
+    {
+      "id": "retry-and-loop-control/verification-dispatch",
+      "startsWith": "- Do not spawn workers to verify work until local evidence",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Gates the driver’s decision to dispatch verification workers."
+    },
+    {
+      "id": "retry-and-loop-control/focused-verification",
+      "startsWith": "- Prefer one narrow verification command per change.",
+      "classification": "worker-guidance",
+      "reason": "Workers choose narrow verification commands for the affected behavior."
+    },
+    {
+      "id": "retry-and-loop-control/dispatch-liveness",
+      "startsWith": "**Judging a dispatched worker's progress.** A worker showing",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Guides the driver monitoring and canceling dispatched workers."
+    },
+    {
+      "id": "repository-rules/heading",
+      "startsWith": "<!-- shared-discipline:repository-rules -->",
+      "classification": "worker-guidance",
+      "reason": "Labels the source boundaries and namespace rules applied by goal workers."
+    },
+    {
+      "id": "repository-rules/tracked-source",
+      "startsWith": "- Treat version-controlled files as source. Build outputs,",
+      "classification": "worker-guidance",
+      "reason": "Workers use tracked files to establish source structure and exclude generated or transient output."
+    },
+    {
+      "id": "repository-rules/durable-state",
+      "startsWith": "- **Durable state lives in the stores, never in",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Specifies how the driver writes durable goal evidence through operator commands and canonical stores."
+    },
+    {
+      "id": "repository-rules/flat-namespaces",
+      "startsWith": "- Core and Infrastructure intentionally keep flat public",
+      "classification": "worker-guidance",
+      "reason": "Developers and Reviewers preserve the public namespaces used by Core and Infrastructure."
+    },
+    {
+      "id": "repository-rules/namespace-splits",
+      "startsWith": "- Do not split those namespaces unless there is a strong API",
+      "classification": "worker-guidance",
+      "reason": "Developers need an API reason and consumer migration plan before splitting public namespaces."
+    },
+    {
+      "id": "architecture-and-design-discipline/heading",
+      "startsWith": "<!-- shared-discipline:architecture-and-design-discipline -->",
+      "classification": "worker-guidance",
+      "reason": "Labels the design rules workers apply to changes in a goal worktree."
+    },
+    {
+      "id": "architecture-and-design-discipline/type-ontology",
+      "startsWith": "Before adding a member, field, case, or flag, think about",
+      "classification": "worker-guidance",
+      "reason": "Developers check what an existing type represents before extending its members or flags."
+    },
+    {
+      "id": "architecture-and-design-discipline/type-invariants",
+      "startsWith": "- **Every type carries an unwritten invariant. Name it",
+      "classification": "worker-guidance",
+      "reason": "Developers name the invariant of a type before extending it and keep worker roles separate from internal model functions."
+    },
+    {
+      "id": "architecture-and-design-discipline/exclusion-sets",
+      "startsWith": "- **The exclusion-set smell.** If adding a value to an",
+      "classification": "worker-guidance",
+      "reason": "Developers reconsider additions to a model when callers would have to exclude the new case throughout the codebase."
+    },
+    {
+      "id": "architecture-and-design-discipline/local-declarations",
+      "startsWith": "- **Do not restate centrally what the artifact can declare",
+      "classification": "worker-guidance",
+      "reason": "Developers keep derivable membership at the source and test coverage and uniqueness invariants."
+    },
+    {
+      "id": "architecture-and-design-discipline/extension-points",
+      "startsWith": "- **Open domains take open extension points, not enum",
+      "classification": "worker-guidance",
+      "reason": "Developers choose open extension points for growing domains and enums for closed domains."
+    },
+    {
+      "id": "architecture-and-design-discipline/system-constraints",
+      "startsWith": "- **Constraints are load-bearing; do not trade them for",
+      "classification": "worker-guidance",
+      "reason": "Developers preserve deterministic gates, evidence requirements, and subscription budget limits when adding behavior."
+    },
+    {
+      "id": "architecture-and-design-discipline/control-signal-scope",
+      "startsWith": "- **Match both the blast radius and the meaning of a control",
+      "classification": "worker-guidance",
+      "reason": "Developers choose the narrowest signal scope and validate authority and identity at the point of use."
+    },
+    {
+      "id": "architecture-and-design-discipline/value-home",
+      "startsWith": "- **Choose where a value lives by what kind of value it",
+      "classification": "worker-guidance",
+      "reason": "Developers place settings, identities, and handoffs in the specified channels and flag incompatible briefs."
+    },
+    {
+      "id": "architecture-and-design-discipline/live-entry-point",
+      "startsWith": "- **Make added behavior reachable from a live entry point in",
+      "classification": "worker-guidance",
+      "reason": "Developers connect new behavior to a live caller or conductor setting and establish defaults for switches."
+    },
+    {
+      "id": "architecture-and-design-discipline/owning-seam",
+      "startsWith": "- **Put behavior where its data and invariant already",
+      "classification": "worker-guidance",
+      "reason": "Developers extend the code that already owns the data and invariant and reuse existing deterministic signals."
+    },
+    {
+      "id": "architecture-and-design-discipline/serial-fraction",
+      "startsWith": "- **Find the serial fraction first, and keep re-finding it",
+      "classification": "worker-guidance",
+      "reason": "Developers changing concurrent work check the serial bottleneck and how long the path holds shared resources."
+    },
+    {
+      "id": "architecture-and-design-discipline/computation-cost",
+      "startsWith": "- **Make the computation cheap before you make it rare.**",
+      "classification": "worker-guidance",
+      "reason": "Developers reducing repeated work inspect reads, parses, and per-fact processes before adding caching."
+    },
+    {
+      "id": "specification-discipline/heading",
+      "startsWith": "<!-- shared-discipline:specification-discipline -->",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Labels the specification rubric used by the brief Author and driver."
+    },
+    {
+      "id": "specification-discipline/brief-rubric",
+      "startsWith": "The gates verify \"did the output match the spec,\" never \"was",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Asks the driver to check the brief before dispatch."
+    },
+    {
+      "id": "specification-discipline/external-contracts",
+      "startsWith": "- **External-interaction contracts — happy AND unhappy",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs the brief Author to specify happy, failure, and edge behavior for external interactions."
+    },
+    {
+      "id": "specification-discipline/observable-success",
+      "startsWith": "- **Observable success.** Say what the user SEES/experiences",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs the brief Author to define what the user sees on success."
+    },
+    {
+      "id": "specification-discipline/ownership-lifecycle",
+      "startsWith": "- **Ownership / lifecycle / hosting — decide it.** Where it",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Requires the brief Author to resolve ownership and lifecycle choices or escalate them."
+    },
+    {
+      "id": "specification-discipline/integration-seams",
+      "startsWith": "- **Own the seams.** If work spans goals/files, name the",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs the brief Author to name the integration contract and assign responsibility for verification."
+    },
+    {
+      "id": "specification-discipline/verification-class",
+      "startsWith": "- **Verification class.** Tag it: TEST-VERIFIABLE (pure",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Guides the brief Author in choosing the verification class and the acceptance gate."
+    },
+    {
+      "id": "specification-discipline/criterion-owner",
+      "startsWith": "- **Criterion owner / role feasibility.** Before assigning a",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Sets how the brief Author assigns criterion owners and routes evidence."
+    },
+    {
+      "id": "specification-discipline/worker-corrections",
+      "startsWith": "- **Phrasing a correction.** Before writing a second",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Guides the driver in composing a second correction for a worker."
+    },
+    {
+      "id": "specification-discipline/scoping-axes",
+      "startsWith": "Separate the axes when scoping: WHERE it applies (which",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Guides the brief Author in distinguishing applicability, implementation, and increment scope."
+    },
+    {
+      "id": "diagnosis-discipline/heading",
+      "startsWith": "<!-- shared-discipline:diagnosis-discipline -->",
+      "classification": "worker-guidance",
+      "reason": "Labels diagnosis rules used when workers reproduce and investigate failures."
+    },
+    {
+      "id": "diagnosis-discipline/reproduce-first",
+      "startsWith": "Reproduce before you theorize. When something fails —",
+      "classification": "worker-guidance",
+      "reason": "Workers reproduce the smallest failing case before inferring a cause."
+    },
+    {
+      "id": "diagnosis-discipline/reproducing-command",
+      "startsWith": "- **The reproducing command beats the plausible story.**",
+      "classification": "worker-guidance",
+      "reason": "Workers use a reproducing command as evidence when resolving a failure."
+    },
+    {
+      "id": "diagnosis-discipline/run-the-hypothesis",
+      "startsWith": "- **If you catch yourself stacking hypotheses**",
+      "classification": "worker-guidance",
+      "reason": "Workers try a representative command before layering explanations."
+    },
+    {
+      "id": "diagnosis-discipline/direct-cause-test",
+      "startsWith": "- **Aggregate stats flag WHERE to look, not the diagnosis.**",
+      "classification": "worker-guidance",
+      "reason": "Workers use aggregate evidence to locate the failure and direct evidence to identify its mechanism."
+    },
+    {
+      "id": "diagnosis-discipline/ambient-causes",
+      "startsWith": "- **Ambient causes demand the strongest proof, not the",
+      "classification": "worker-guidance",
+      "reason": "Workers require observed limits and exit evidence before attributing failures to ambient causes."
+    },
+    {
+      "id": "diagnosis-discipline/contention-experiment",
+      "startsWith": "- **A contention hypothesis is proven by controlled",
+      "classification": "worker-guidance",
+      "reason": "Workers compare controlled concurrent and serial cases before attributing a failure to contention."
+    },
+    {
+      "id": "diagnosis-discipline/durable-diagnosis",
+      "startsWith": "- **Never durably record an unproven contention hypothesis;",
+      "classification": "worker-guidance",
+      "reason": "Workers distinguish hypotheses from proven mechanisms in task notes, code, and verification reports."
+    },
+    {
+      "id": "diagnosis-discipline/cross-family-review",
+      "startsWith": "- **Cross-check a consequential result against a different",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Assigns the driving agent responsibility for an independent model-family check."
+    },
+    {
+      "id": "dogfood-boundary/heading",
+      "startsWith": "<!-- shared-discipline:dogfood-boundary -->",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Labels the boundary between ordinary repository work and driver-operated dogfood."
+    },
+    {
+      "id": "dogfood-boundary/working-directory",
+      "startsWith": "For ordinary implementation or debugging, inspect and edit",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Guides the driver’s choice of direct work or dogfood and how it supplies target paths."
+    },
+    {
+      "id": "dogfood-boundary/provider-provisioning",
+      "startsWith": "Provider profiles, role-based dispatch sandboxes, worktree",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs operators to setup and lifecycle procedures for provider profiles and goal worktrees."
+    },
+    {
+      "id": "operating-the-goal-loop/heading",
+      "startsWith": "<!-- shared-discipline:operating-the-goal-loop -->",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Labels the operating procedures for the conductor and its recovery workflow."
+    },
+    {
+      "id": "operating-the-goal-loop/conductor-operations",
+      "startsWith": "Goals are driven by the autonomous conductor (`conduct",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs operators to the conductor, dispatch, and recovery procedures."
+    },
+    {
+      "id": "operating-the-goal-loop/worker-build-entry",
+      "startsWith": "- Build: `scripts/Invoke-WorkerBuildCheck.ps1",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Documents the build interface in the operating runbook while worker role guidance supplies the required build command."
+    },
+    {
+      "id": "operating-the-goal-loop/test-entry",
+      "startsWith": "- Test: `scripts/Invoke-TestSummary.ps1 -Target",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Documents the test interface for the operator while worker role guidance defines test ownership and invocation."
+    },
+    {
+      "id": "operating-the-goal-loop/diagnostic-runbook",
+      "startsWith": "- Diagnostic builds and lock recovery: the runbook's",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Points the operator to the build and lock recovery runbook."
+    },
+    {
+      "id": "safety/heading",
+      "startsWith": "<!-- shared-discipline:safety -->",
+      "classification": "worker-guidance",
+      "reason": "Labels the launch, build, and test precautions used by workers."
+    },
+    {
+      "id": "safety/stuck-worker",
+      "startsWith": "For a stuck worker, use `cancel-dispatch <task-number>` (add",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Tells the operator how to cancel a dispatch or stop an observed worker process."
+    },
+    {
+      "id": "safety/apphost-firewall",
+      "startsWith": "Windows Firewall prompts once per executable path that binds",
+      "classification": "worker-guidance",
+      "reason": "Workers use the .NET host when starting an app that binds a non-loopback address."
+    },
+    {
+      "id": "safety/repl-build-locks",
+      "startsWith": "`mcg-orchestrator.cmd` with no arguments starts an",
+      "classification": "worker-guidance",
+      "reason": "Workers invoke a concrete CLI command and check for lingering app processes when diagnosing build locks."
+    },
+    {
+      "id": "safety/test-provider-environment",
+      "startsWith": "Tests that spawn the real app inherit the machine",
+      "classification": "worker-guidance",
+      "reason": "Workers pin provider settings in tests that start the application."
+    },
+    {
+      "id": "safety/quoted-test-filters",
+      "startsWith": "Quote PowerShell test filters containing `|`, for example",
+      "classification": "worker-guidance",
+      "reason": "Workers quote PowerShell test filters containing pipes."
+    },
+    {
+      "id": "evidence/heading",
+      "startsWith": "<!-- shared-discipline:evidence -->",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Labels the driver’s dogfood evidence and backlog procedures."
+    },
+    {
+      "id": "evidence/dogfood-log",
+      "startsWith": "Record dogfood goal-boundary evidence with `dogfood-log add",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Specifies the operator command and durable record for goal-boundary evidence."
+    },
+    {
+      "id": "evidence/model-fit",
+      "startsWith": "For subscription/API-authored work, include a `Model fit:`",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs goal-level model tuning while the worker report separately requires a model-fit entry."
+    },
+    {
+      "id": "evidence/log-output",
+      "startsWith": "Do not paste full prompts, full logs, or long API payloads.",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Bounds the source material pasted into operator evidence while the worker report defines its own output."
+    },
+    {
+      "id": "evidence/evidence-storage",
+      "startsWith": "Keep `DOGFOOD_LOG.md` as a pointer to the SQLite-backed",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Governs dogfood record storage and when operators consult historical archives."
+    },
+    {
+      "id": "evidence/backlog",
+      "startsWith": "Check the backlog before proposing follow-up work:",
+      "classification": "driver-and-operator-guidance",
+      "reason": "Directs the driver to reconcile follow-up work at goal boundaries."
     }
-  }
+  ]
 }
