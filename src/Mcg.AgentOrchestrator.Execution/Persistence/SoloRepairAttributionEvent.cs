@@ -11,7 +11,7 @@ internal abstract record SoloRepairAttributionEvent(SoloRepairAttributionPair Pa
     internal sealed record CurrentPairObserved(SoloRepairAttributionEvent Evidence)
         : SoloRepairAttributionEvent(Evidence.Pair, Evidence.Tick);
 
-    internal sealed record Waiting(SoloRepairAttributionPair Pair, Guid Tick, string Detail,
+    internal sealed record WaitObserved(SoloRepairAttributionPair Pair, Guid Tick, string Detail,
         SoloRepairAttributionRequest? Request = null) : SoloRepairAttributionEvent(Pair, Tick);
 
     internal sealed record Unresolved(SoloRepairAttributionPair Pair, Guid Tick, string Detail,

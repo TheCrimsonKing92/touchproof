@@ -12,7 +12,7 @@ public sealed class SoloBaselineRepairAttributionRejectionTests
     public void Terminal_wait_rejects_late_events_without_changing_any_column(bool accept)
     {
         using var model = new SoloRepairCheckTestDatabase();
-        var wait = new Attribution.Waiting(Pair, Guid.NewGuid(), "Waiting", Request);
+        var wait = new Attribution.WaitObserved(Pair, Guid.NewGuid(), "Waiting", Request);
         Assert.Equal(State.AttributionWaiting, Apply(model, wait).State);
         var accepted = new Attribution.Accepted(Pair, Guid.NewGuid(), SoloRepairAttributionAcceptance.ExactReplacement);
         var expected = accept ? State.AttributionAccepted : State.AttributionEscalated;
@@ -45,7 +45,7 @@ public sealed class SoloBaselineRepairAttributionRejectionTests
     public void Late_terminal_event_cannot_supersede_a_different_pair_wait()
     {
         using var model = new SoloRepairCheckTestDatabase();
-        var wait = new Attribution.Waiting(Pair, Guid.NewGuid(), "Waiting");
+        var wait = new Attribution.WaitObserved(Pair, Guid.NewGuid(), "Waiting");
         Apply(model, wait);
         Apply(model, new Attribution.Accepted(Pair, Guid.NewGuid(), SoloRepairAttributionAcceptance.ExactReplacement));
         var current = Pair with { Main = "current-main" };
@@ -71,7 +71,7 @@ public sealed class SoloBaselineRepairAttributionRejectionTests
         var identity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, pair.Candidate, pair.Main, true, true);
         var request = new SoloRepairAttributionRequest(key, identity, MovedPair: false);
         model.Store.Retain(pair.Goal, [finding]);
-        var wait = new Attribution.Waiting(pair, Guid.NewGuid(), "Waiting", request);
+        var wait = new Attribution.WaitObserved(pair, Guid.NewGuid(), "Waiting", request);
         Assert.Equal(State.AttributionWaiting, Apply(model, wait).State);
 
         var passed = WriteProof(model.Store, request, "passed");

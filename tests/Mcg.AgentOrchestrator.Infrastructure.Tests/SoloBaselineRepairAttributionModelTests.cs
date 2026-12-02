@@ -21,7 +21,7 @@ public sealed class SoloBaselineRepairAttributionModelTests
         var first = Guid.NewGuid();
         var wait = unresolved
             ? (Attribution)new Attribution.Unresolved(Pair, first, "Missing verifier evidence", Request)
-            : new Attribution.Waiting(Pair, first, "Waiting for focused verifier", Request);
+            : new Attribution.WaitObserved(Pair, first, "Waiting for focused verifier", Request);
         var expected = unresolved ? State.ProofUnresolved : State.AttributionWaiting;
         var anchor = model.Clock.GetUtcNow().UtcTicks;
         Assert.Equal(new(Transition.Applied, expected, FirstWaitAt: anchor), Apply(model, wait));
@@ -60,7 +60,7 @@ public sealed class SoloBaselineRepairAttributionModelTests
     {
         using var model = new SoloRepairCheckTestDatabase();
         var request = Request with { MovedPair = outcome == "passed" };
-        var wait = new Attribution.Waiting(Pair, Guid.NewGuid(), "Waiting for focused verifier", request);
+        var wait = new Attribution.WaitObserved(Pair, Guid.NewGuid(), "Waiting for focused verifier", request);
         var anchor = model.Clock.GetUtcNow().UtcTicks;
         Assert.Equal(State.AttributionWaiting, Apply(model, wait).State);
         model.Apply(new SoloRepairCheckEvent.Claim(request.Key));
@@ -90,7 +90,7 @@ public sealed class SoloBaselineRepairAttributionModelTests
     public void Unmoved_pass_escalates_on_its_first_tick_with_the_disputed_proof()
     {
         using var model = new SoloRepairCheckTestDatabase();
-        var wait = new Attribution.Waiting(Pair, Guid.NewGuid(), "Waiting", Request);
+        var wait = new Attribution.WaitObserved(Pair, Guid.NewGuid(), "Waiting", Request);
         Assert.Equal(State.AttributionWaiting, Apply(model, wait).State);
         var proof = WriteProof(model.Store, Request, "passed");
         var passed = new Attribution.UnmovedPairPassed(Pair, Guid.NewGuid(), Request, proof);
@@ -108,7 +108,7 @@ public sealed class SoloBaselineRepairAttributionModelTests
     public void A_moved_pair_supersedes_the_old_wait_and_returning_preserves_its_anchor()
     {
         using var model = new SoloRepairCheckTestDatabase();
-        var wait = new Attribution.Waiting(Pair, Guid.NewGuid(), "Waiting");
+        var wait = new Attribution.WaitObserved(Pair, Guid.NewGuid(), "Waiting");
         var first = Apply(model, wait);
         var moved = Pair with { Main = "new-main" };
         model.Clock.Advance(TimeSpan.FromMinutes(30));

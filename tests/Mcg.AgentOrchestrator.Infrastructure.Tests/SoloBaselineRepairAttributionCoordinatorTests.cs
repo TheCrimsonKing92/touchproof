@@ -51,14 +51,15 @@ public sealed class SoloBaselineRepairAttributionCoordinatorTests
         var clock = new SoloRepairCheckTestDatabase.ManualClock();
         clock.Advance(TimeProvider.System.GetUtcNow() - clock.GetUtcNow() - TimeSpan.FromHours(2));
         Assert.Equal(State.AttributionWaiting, SoloBaselineRepairTransitions.Apply(store,
-            new Attribution.Waiting(pair, Guid.NewGuid(), "Waiting for focused verifier"), clock).State);
+            new Attribution.WaitObserved(pair, Guid.NewGuid(), "Waiting for focused verifier"), clock).State);
         var verifier = new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root);
         var coordinator = SoloRepairWorkflowTests.UnmovedPairCoordinator(fixture, workspace, verifier, context);
         var prefix = goal.Id.Value[..8];
 
         var result = Assert.IsType<ConductorAdvanceResult>(coordinator.TryAdvance(goal, prefix, Policy, pass: Guid.NewGuid()));
         SoloRepairWorkflowTests.AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
-        Assert.Contains("60-minute deadline", Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome).Reason);
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Contains("60-minute deadline", hold.Reason);
         Assert.Equal(State.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(store, pair).State);
         Assert.True(coordinator.HasObligations(goal));
         Assert.True(coordinator.TryDeclineAdmission(goal, pair.Candidate, pair.Main, out var reason));
@@ -74,7 +75,12 @@ public sealed class SoloBaselineRepairAttributionCoordinatorTests
             coordinator.ObserveAcceptedPair(goal, prefix, Policy, accepted)), SoloHoldReasons.RepairEvidenceRequired, "operator");
         Assert.Empty(verifier.FocusedRuns);
         Assert.Empty(verifier.NormalRuns);
-        Assert.Equal(0, SoloRepairReplayTests.Count(
+        var acknowledgmentKey = SoloBaselineRepairStore.Key("escalation", goal.Id.Value, hold.StableIdentity!);
+        var acknowledgment = Assert.IsType<SoloRepairCheckReceipt>(store.ReadCheck(acknowledgmentKey));
+        Assert.Equal("passed", acknowledgment.Outcome);
+        Assert.Equal(hold.Reason, acknowledgment.Detail);
+        // The acknowledgment is the only check row, so no focused request was claimed.
+        Assert.Equal(1, SoloRepairReplayTests.Count(
             Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName), "solo_repair_check"));
     }
 }

@@ -324,7 +324,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 // Prepare the candidate before charging an attempt for the resulting pair.
                 if (!mainIsMergeBase.Value)
                 {
-                    if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Waiting(pair, attributionTick,
+                    if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
                         "Preparing the candidate for focused attribution on current main."))))
                         needsPreparation = true;
                     continue;
@@ -332,7 +332,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 var (requestKey, allowCandidatePass) = _store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main);
                 var request = new SoloRepairAttributionRequest(requestKey,
                     SoloBaselineRepairStore.FocusedProofIdentity(requestKey, finding, candidate, main, true, allowCandidatePass), movedPair);
-                var observation = ObserveAttribution(new SoloRepairAttributionEvent.Waiting(pair, attributionTick,
+                var observation = ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
                     $"Waiting for focused attribution of check {finding.Check}, test {finding.Identity}, request {requestKey}.", request));
                 if (Escalated(observation) && observation.Reconciled is null) continue;
 
@@ -347,11 +347,11 @@ internal sealed class SoloBaselineRepairCoordinator(
                             new SoloRepairAttributionEvent.UnmovedPairPassed(pair, attributionTick, request, result));
                         if (!Escalated(escalation))
                             attributionDisposition ??= $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {requestKey}: {result.Detail}";
+                        continue;
                     }
-                    else
-                        Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
-                            SoloRepairAttributionAcceptance.MovedPairPass, request, result)));
 
+                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
+                        SoloRepairAttributionAcceptance.MovedPairPass, request, result)));
                     if (eligibility.Value?.IsAffected(finding) == false && readCurrentRevisions(goal) == current)
                         _store.Retire(goal.Id.Value, original, requestKey, active =>
                             !SoloRepairFindingRetirementPolicy.IsExactReplacement(original, active, current), focusedCheck: true);
@@ -368,7 +368,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 {
                     const string detail = "The revision pair moved during attribution.";
                     waiting ??= detail;
-                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Waiting(pair, attributionTick, detail)));
+                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick, detail)));
                     continue;
                 }
                 finding = finding with

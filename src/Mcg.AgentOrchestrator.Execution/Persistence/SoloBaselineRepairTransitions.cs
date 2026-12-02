@@ -79,7 +79,7 @@ internal static class SoloBaselineRepairTransitions
 
         var (request, detail, proof) = observation switch
         {
-            SoloRepairAttributionEvent.Waiting waiting => (waiting.Request, waiting.Detail, null),
+            SoloRepairAttributionEvent.WaitObserved waiting => (waiting.Request, waiting.Detail, null),
             SoloRepairAttributionEvent.Unresolved unresolved => (unresolved.Request, unresolved.Detail, unresolved.Proof),
             SoloRepairAttributionEvent.UnmovedPairPassed passed => (passed.Request, passed.Receipt.Detail, passed.Receipt.Proof),
             SoloRepairAttributionEvent.Accepted settled => (settled.Request, settled.Reason.ToString(), settled.Receipt?.Proof),
@@ -90,7 +90,7 @@ internal static class SoloBaselineRepairTransitions
             ? SoloRepairAttributionState.ProofUnresolved : SoloRepairAttributionState.AttributionWaiting;
         var requestKey = request?.Key ?? row?.RequestKey;
         var check = requestKey is null ? null : ReadCheck(transaction, requestKey);
-        var reconciled = observation is (SoloRepairAttributionEvent.Waiting or SoloRepairAttributionEvent.Unresolved) &&
+        var reconciled = observation is (SoloRepairAttributionEvent.WaitObserved or SoloRepairAttributionEvent.Unresolved) &&
             request is not null && check is not null ? ReconcileAttributionProof(store, transaction, request, check) : null;
 
         string? disposition = null;

@@ -1,3 +1,4 @@
+[LiveTreeStructural]
 public sealed class SoloBaselineRepairAttributionDocumentTests
 {
     [Fact]
