@@ -52,6 +52,7 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
     [InlineData("core", "multiPackIndex")]
     [InlineData("core", "packedGitLimit")]
     [InlineData("core", "packedGitWindowSize")]
+    [InlineData("core", "warnAmbiguousRefs")]
     [InlineData("feature", "experimental")]
     [InlineData("fetch", "negotiationAlgorithm")]
     [InlineData("fetch", "writeCommitGraph")]
@@ -63,6 +64,19 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
     public void Relevance_GitStartupValidators_AreUnmodeled(string section, string key)
     {
         Assert.Equal(ConfigSetting.Unmodeled, GitScanConfigRelevance.Classify(section, false, key));
+    }
+
+    [Fact]
+    public void TryResolve_InvalidWarnAmbiguousRefs_MatchesGitRejection()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        Assert.True(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out var head, fixture.ReadEnvironment));
+        Assert.Equal(fixture.Git("rev-parse", "HEAD").Trim(), head);
+
+        File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[core]\nwarnAmbiguousRefs = nonsense\n");
+
+        fixture.GitFails("rev-parse", "HEAD");
+        Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out _, fixture.ReadEnvironment));
     }
 
     [Theory]

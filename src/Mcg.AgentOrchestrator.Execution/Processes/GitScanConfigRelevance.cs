@@ -60,6 +60,8 @@ internal static class GitScanConfigRelevance
                 "compression" or "loosecompression" or "hookspath" or "askpass" or "commentchar" or
                 "commentstring" or "whitespace" or "fsync" or "fsyncmethod" or "fsyncobjectfiles" or
                 "createobject" or "hidedotfiles" or "unsetenvvars") => Setting.Unmodeled,
+            // core.adoc (core.warnAmbiguousRefs). Git validates this boolean during startup.
+            ("core", false, "warnambiguousrefs") => Setting.Unmodeled,
 
             // Git for Windows FAQ, "Long paths", and compat/mingw.c::mingw_core_config (fscache).
             ("core", false, "longpaths" or "fscache") => Setting.Boolean,
