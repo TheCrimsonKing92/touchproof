@@ -597,7 +597,7 @@ internal static partial class CliCommandHandlers
                 throw new InvalidOperationException(CliMonitorGoalQueryCommand.WriterPathRefusal);
 
             default:
-                return null;
+                return SelectedExecutionBackstopPruneCommand.TryExecute(command, parts, context);
         }
     }
 
