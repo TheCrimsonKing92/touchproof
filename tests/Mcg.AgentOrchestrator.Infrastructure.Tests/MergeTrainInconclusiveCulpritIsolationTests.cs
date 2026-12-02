@@ -12,6 +12,9 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private const string FailingTest = "UnownedTests.Fails";
     private const string OtherTest = "UnownedTests.Other";
     private const string Inconclusive = "outcome=Failed attempts=1 fallback=ordinary reason=inconclusive";
+    private const string SharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/Candidate0.cs";
+    private const string SharedBase = "public class Candidate0Tests {\n    // Main original\n    // Separator\n    // Goal original\n}\n";
+    private static readonly string SharedChange = SharedBase.Replace("Goal original", "Goal change", StringComparison.Ordinal);
     private static readonly ConductorAutonomyPolicy Policy = ConductorAutonomyPolicy.Permissive;
 
     [Fact]
@@ -69,12 +72,21 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         var prior = fixture.Receipt("prior", [0, 3, 4], FailingTest);
         var passing = prior with { Outcome = MergeTrainGateOutcome.Passed };
         var empty = fixture.Receipt("empty", [0, 3, 4]);
-        fixture.Members[0] = fixture.Members[0] with { CandidateRevision = new string('f', 40) };
-        var differentRevision = fixture.Receipt("new-revision", [0, 3, 4], FailingTest);
+        var shared = fixture.Members[0];
+        fixture.Members[0] = shared with { OwnChangeIdentity = new string('e', 40) };
+        var differentChange = fixture.Receipt("different-change", [0, 3, 4], FailingTest);
+        fixture.Members[0] = shared with { OwnChangeIdentity = null };
+        var legacy = fixture.Receipt("legacy", [0, 3, 4], FailingTest);
+        fixture.Members[0] = shared with { CandidateRevision = new string('f', 40) };
+        var sameChangeNewRevision = fixture.Receipt("new-revision", [0, 3, 4], FailingTest);
 
         Assert.Null(Find(current, [prior], _ => false));
-        Assert.Null(Find(current, [passing, empty, differentRevision]));
+        Assert.Null(Find(current, [passing, empty, differentChange, legacy]));
+        Assert.Null(Find(legacy, [current]));
         Assert.Null(Find(empty, [current with { GateTestResultPaths = empty.GateTestResultPaths }]));
+        var evidence = Assert.IsType<MergeTrainInconclusiveCulpritIsolation.Evidence>(Find(current, [sameChangeNewRevision]));
+        Assert.Equal(shared, evidence.Member);
+        Assert.Equal([current.Identity.Value, sameChangeNewRevision.Identity.Value], evidence.FailedTrainIds);
     }
 
     [Fact]
@@ -84,7 +96,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         {
             var shared = scenario.Shared;
             var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
-            Assert.Equal(MemberKey(shared), Assert.Single(keys));
+            AssertImplicationKeys(shared, keys);
             var record = Assert.Single(IsolationEvents(scenario.Workspace));
             Assert.Equal("train-attribution", record.EventKind);
             Assert.Equal(shared.GoalId.Value, record.GoalId);
@@ -138,7 +150,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
 
             var replayed = RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 3, 4]);
             Assert.Equal(scenario.Second.ReceiptId, replayed.ReceiptId);
-            Assert.Equal(MemberKey(scenario.Shared), Assert.Single(scenario.Driver.ReadTrainImplicatedMemberKeys()));
+            AssertImplicationKeys(scenario.Shared, scenario.Driver.ReadTrainImplicatedMemberKeys());
             var record = Assert.Single(IsolationEvents(scenario.Workspace));
             Assert.Equal(eventId, record.EventId);
             Assert.Contains($"failed_trains={scenario.Second.Identity.Value},{scenario.First.Identity.Value} ", record.Detail);
@@ -153,6 +165,78 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             Directory.Delete(pendingPath);
             File.WriteAllText(pendingPath, "Block creation of the pending events directory");
         });
+    }
+
+    [Fact]
+    public void ThirdAdmission_MainIntegrationOnlyRevisionChange_KeepsSharedMemberOutOfTrain()
+    {
+        WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
+        {
+            var repo = scenario.Workspace.ExecutionDirectory;
+            // This edit falls inside the old patch ID's diff context but merges cleanly.
+            CommitSharedSource(repo, SharedBase.Replace("Main original", "Main change", StringComparison.Ordinal), "Edit nearby lines on main");
+            var worktree = Assert.IsType<string>(GoalWorktrees.TryResolve(repo, scenario.Shared.GoalId));
+            RunGit(worktree, "merge", "--no-edit", "main");
+
+            var projections = ProjectForAdmission(scenario);
+            var shared = projections[0];
+            var identity = Assert.IsType<string>(shared.OwnChangeIdentity);
+            Assert.NotEqual(scenario.Shared.CandidateRevision, shared.CandidateRevision);
+            Assert.NotEqual(scenario.Shared.MainRevision, shared.MainRevision);
+            var failedTrains = scenario.Driver.MergeTrainReceiptStore!.ReadReceiptsForGoal(shared.GoalId);
+            Assert.Equal(2, failedTrains.Count);
+            Assert.All(failedTrains, train => Assert.Equal(identity,
+                Assert.Single(train.Identity.Members, member => member.GoalId == shared.GoalId).OwnChangeIdentity));
+
+            var handoff = JsonSerializer.Serialize(ConductorGroupedGateMember.From(shared));
+            var childMember = Assert.IsType<ConductorGroupedGateMember>(JsonSerializer.Deserialize<ConductorGroupedGateMember>(handoff));
+            Assert.Equal(identity, childMember.ToProjection(shared.MainRevision).OwnChangeIdentity);
+
+            var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
+            Assert.DoesNotContain(ConductorAcceptanceCohortAttributedMembers.Key(shared.GoalId, shared.CandidateRevision), keys);
+            var skipped = new List<(GoalId, ConductorMergeTrainSkipReason)>();
+            var selection = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
+                projections.Select(Candidate).ToArray(), trainImplicatedMemberKeys: keys,
+                onSkipped: (goal, reason) => skipped.Add((goal, reason))));
+            Assert.Equal((shared.GoalId, ConductorMergeTrainSkipReason.TrainImplicatedMember), Assert.Single(skipped));
+            Assert.Equal(projections.Skip(1).Take(3).Select(member => member.GoalId), selection.Members.Select(member => member.GoalId));
+        });
+    }
+
+    [Fact]
+    public void ThirdAdmission_ChangedOwnChange_ReadmitsSharedMember()
+    {
+        WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
+        {
+            var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
+            AssertImplicationKeys(scenario.Shared, keys);
+            CreateWorktreeCandidate(scenario.Workspace.ExecutionDirectory, scenario.Shared.GoalId, SharedPath,
+                SharedChange.Replace("Goal change", "Goal revised", StringComparison.Ordinal));
+
+            var projections = ProjectForAdmission(scenario);
+            var shared = projections[0];
+            Assert.NotEqual(scenario.Shared.OwnChangeIdentity, Assert.IsType<string>(shared.OwnChangeIdentity));
+            var selection = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
+                projections.Select(Candidate).ToArray(), trainImplicatedMemberKeys: keys));
+            Assert.Same(shared, selection.Members[0]);
+        });
+    }
+
+    [Fact]
+    public void ReadImplication_OwnChangeSurvivesExactRevisionExpiry()
+    {
+        using var fixture = new ReceiptFixture();
+        var database = Path.Combine(fixture.DirectoryPath, "train.db");
+        var clock = new AcceptanceLaneWaitTestClock();
+        var store = new MergeTrainAcceptanceStore(database, clock);
+        var member = fixture.Members[0];
+        var identity = Assert.IsType<string>(member.OwnChangeIdentity);
+        store.RecordTrainImplicatedOwnChange(member.GoalId, identity, member.CandidateRevision, "train", new string('c', 40));
+
+        clock.Utc = clock.Utc.AddDays(8);
+        var reopened = new MergeTrainAcceptanceStore(database, clock);
+        Assert.Equal(ConductorAcceptanceCohortAttributedMembers.OwnChangeKey(member.GoalId, identity),
+            Assert.Single(reopened.ReadTrainImplicatedCandidateKeys()));
     }
 
     [Fact]
@@ -180,7 +264,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
 
             var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
-            Assert.Equal(MemberKey(shared), Assert.Single(keys));
+            AssertImplicationKeys(shared, keys);
             var partners = scenario.Projections.Skip(1).Take(2).Select(Candidate).ToArray();
             var unchanged = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
                 [Candidate(shared), .. partners], trainImplicatedMemberKeys: keys));
@@ -192,6 +276,10 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
                 shared.ChangeRiskTier, shared.AutoPromotionDisposition, shared.LandingPaths, shared.ResourceKeys,
                 shared.MergeEvidence with { BranchRevision = revision });
             Assert.NotEqual(shared.CandidateRevision, changed.CandidateRevision);
+            var identity = Assert.IsType<string>(new MergeTrainOwnChangeIdentityResolver().Resolve(
+                scenario.Workspace.ExecutionDirectory, changed));
+            Assert.NotEqual(shared.OwnChangeIdentity, identity);
+            changed = changed.WithOwnChangeIdentity(() => identity);
             var eligible = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
                 [Candidate(changed), .. partners], trainImplicatedMemberKeys: keys));
             Assert.Same(changed, eligible.Members[0]);
@@ -205,7 +293,9 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         var copy = template.Copy("inconclusive-isolation", projects.Length, (repo, ids) =>
         {
             AddAcceptanceManifest(repo);
-            for (var index = 0; index < ids.Length; index++)
+            CommitSharedSource(repo, SharedBase, "Seed shared candidate source");
+            CreateWorktreeCandidate(repo, ids[0], SharedPath, SharedChange);
+            for (var index = 1; index < ids.Length; index++)
                 CreateWorktreeCandidate(repo, ids[index], $"tests/Mcg.AgentOrchestrator.{projects[index]}.Tests/Candidate{index}.cs",
                     $"public class Candidate{index}Tests {{ }}");
         });
@@ -260,6 +350,19 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         finally { DeleteDirectory(copy.Repo); }
     }
 
+    private static void CommitSharedSource(string repo, string contents, string message)
+    {
+        var file = Path.Combine(repo, SharedPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, contents);
+        RunGit(repo, "add", SharedPath);
+        RunGit(repo, "commit", "-m", message);
+    }
+
+    private static GateReadyCandidateProjection[] ProjectForAdmission(Scenario scenario) => scenario.Goals
+        .Select(goal => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
+            scenario.Driver.ProjectGroupedAdmissionCandidate(goal, Policy, kernelArgument: null)).Projection).ToArray();
+
     private static MergeTrainReceipt RunInconclusive(ConductorDriver driver, Goal[] goals,
         GateReadyCandidateProjection[] projections, int[] indices)
     {
@@ -280,7 +383,11 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         Path.Combine(Path.GetDirectoryName(workspace.ConductEventsLogPath)!, ConductEventLogWriter.PendingEventsDirectoryName);
 
     private static string MemberKey(GateReadyCandidateProjection projection) =>
-        ConductorAcceptanceCohortAttributedMembers.Key(projection.GoalId, projection.CandidateRevision);
+        ConductorAcceptanceCohortAttributedMembers.OwnChangeKey(projection.GoalId, Assert.IsType<string>(projection.OwnChangeIdentity));
+
+    private static void AssertImplicationKeys(GateReadyCandidateProjection projection, IReadOnlySet<string> keys) =>
+        Assert.Equal(new[] { ConductorAcceptanceCohortAttributedMembers.Key(projection.GoalId, projection.CandidateRevision), MemberKey(projection) }
+            .Order(StringComparer.Ordinal), keys.Order(StringComparer.Ordinal));
 
     private static ConductorSpeculativeAcceptanceCandidate Candidate(GateReadyCandidateProjection projection) =>
         new(projection.GoalId, new GateReadyCandidateProjectionResult.Ready(projection));
@@ -301,11 +408,13 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private sealed class ReceiptFixture : IDisposable
     {
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("train-isolation-");
+        internal string DirectoryPath => _directory.FullName;
         internal MergeTrainMemberBinding[] Members { get; } = MergeTrainPrefixBisectionTests.Members(5)
             .Select((member, index) =>
             {
                 var revision = new string((char)('1' + index), 40);
-                return (member with { BranchRevision = revision, CandidateRevision = revision }).WithRebasedHead(revision);
+                return (member with { BranchRevision = revision, CandidateRevision = revision, OwnChangeIdentity = revision })
+                    .WithRebasedHead(revision);
             }).ToArray();
 
         internal MergeTrainReceipt Receipt(string name, int[] indices, params string[] failing)

@@ -28,7 +28,7 @@ internal sealed partial class ConductorDriver
         var result = AdmissionFacts.Project(goal, policy, ProjectionCache, GetFacts, _isVerificationGateSatisfied,
             () => ProjectUncachedGateReadyCandidate(goal, policy), GateReadyProjectionHeadsReader,
             _cohortWorkspace, ExecutionDirectory, _integrationBranch);
-        return GateReadyCandidateProjector.ApplyBaselineRepairHold(result, goal, _soloBaselineRepair);
+        return MergeTrainOwnChangeIdentityResolver.Attach(GateReadyCandidateProjector.ApplyBaselineRepairHold(result, goal, _soloBaselineRepair), _cohortWorkspace);
     }
 
     // This projection judges pair compatibility only. It never makes the in-review goal gate-ready.
@@ -47,13 +47,13 @@ internal sealed partial class ConductorDriver
             if (risk is null)
                 return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.RiskUnknown);
 
-            return _gateReadyCandidateProjector?.Project(new GateReadyCandidateInput(
+            return MergeTrainOwnChangeIdentityResolver.Attach(_gateReadyCandidateProjector?.Project(new GateReadyCandidateInput(
                 goal.Id,
                 GoalLifecycleState.Verified,
                 true,
                 risk,
                 policy.GetTransitionDecision(GoalLifecycleState.Merged, risk.Value)))
-                ?? ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.RevisionUnknown);
+                ?? ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.RevisionUnknown), _cohortWorkspace);
         }
         catch { return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.RevisionUnknown); }
     }
