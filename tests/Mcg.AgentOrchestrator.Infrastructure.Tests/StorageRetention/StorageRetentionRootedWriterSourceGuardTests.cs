@@ -145,6 +145,42 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
     }
 
     [Theory]
+    [InlineData("", "var ExecutionDirectory = hostRoot;", "")]
+    [InlineData("string ExecutionDirectory", "", "hostRoot")]
+    public void FixtureRun_RejectsShadowedExecutionDirectory(string parameters, string declaration, string arguments)
+    {
+        var source = $$"""
+            class Sample
+            {
+                void Example(string hostRoot)
+                {
+                    var fixture = new Fixture();
+                    fixture.Run({{arguments}});
+                }
+
+                class Fixture
+                {
+                    string hostRoot = "host";
+                    string ExecutionDirectory => "fixture";
+                    string LogDirectory => "fixture/logs";
+                    string OrchestratorDirectory => "fixture/.orchestrator";
+
+                    public void Run({{parameters}})
+                    {
+                        {{declaration}}
+                        StorageRetentionMaintenance.Run(LogDirectory, OrchestratorDirectory, ExecutionDirectory, goals, now,
+                            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(ExecutionDirectory).Writer);
+                    }
+                }
+            }
+            """;
+
+        var sweeps = FindSweeps(source, "Sample.cs").ToArray();
+        Assert.False(Assert.Single(sweeps, sweep => sweep.Family == MaintenanceRun).Rooted);
+        Assert.False(Assert.Single(sweeps, sweep => sweep.Family == FixtureRun).Rooted);
+    }
+
+    [Theory]
     [InlineData("// fixture.Run();\n/* StorageRetentionMaintenance.Run(a, b, c, goals, now); */")]
     [InlineData("var text = \"StorageRetentionMaintenance.Run(a, b, c, goals, now);\";")]
     [InlineData("var text = \"\"\"fixture.Run();\"\"\";")]
@@ -216,13 +252,24 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
             MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ExecutionDirectory" } access =>
                 IsDirectoryOf(logDirectory, "LogDirectory", access.Expression) &&
                 IsDirectoryOf(orchestratorDirectory, "OrchestratorDirectory", access.Expression),
-            IdentifierNameSyntax { Identifier.ValueText: "ExecutionDirectory" } =>
+            IdentifierNameSyntax { Identifier.ValueText: "ExecutionDirectory" } identifier =>
                 MemberValue(ContainingType(call), "ExecutionDirectory") is not null &&
                 logDirectory is IdentifierNameSyntax { Identifier.ValueText: "LogDirectory" } &&
-                orchestratorDirectory is IdentifierNameSyntax { Identifier.ValueText: "OrchestratorDirectory" },
+                orchestratorDirectory is IdentifierNameSyntax { Identifier.ValueText: "OrchestratorDirectory" } &&
+                BindsToInstanceMember(identifier),
             _ => false,
         };
         return usesFixtureDirectories && IsRootedWriter(writer, executionRoot, remaining: 6);
+    }
+
+    private static bool BindsToInstanceMember(IdentifierNameSyntax identifier)
+    {
+        var tree = identifier.SyntaxTree;
+        // Only same-file member binding is needed here, so core library metadata is sufficient.
+        var model = CSharpCompilation.Create("StorageRetentionSourceGuard", [tree],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]).GetSemanticModel(tree);
+        return model.GetSymbolInfo(identifier).Symbol is IPropertySymbol { IsStatic: false }
+            or IFieldSymbol { IsStatic: false, IsReadOnly: true };
     }
 
     private static ExpressionSyntax? SweepDirectoryArgument(InvocationExpressionSyntax call, string name, int position) =>
