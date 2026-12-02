@@ -80,6 +80,18 @@ internal static class GitScanConfigRelevance
             // pack.adoc. Git validates these at startup.
             ("pack", false, "packsizelimit" or "compression") => Setting.Unmodeled,
 
+            // Git's repo-settings.c (prepare_repo_settings) validates these even for rev-parse.
+            // core.adoc.
+            ("core", false, "commitgraph" or "multipackindex" or "maxtreedepth" or
+                "deltabasecachelimit" or "packedgitwindowsize" or "packedgitlimit") => Setting.Unmodeled,
+            // feature.adoc, fetch.adoc and gc.adoc.
+            ("feature", false, "experimental") or ("fetch", false, "negotiationalgorithm" or "writecommitgraph") or
+            ("gc", false, "writecommitgraph") => Setting.Unmodeled,
+            // commitgraph.adoc and pack.adoc.
+            ("commitgraph", false, "generationversion" or "readchangedpaths" or "changedpathsversion") or
+            ("pack", false, "usesparse" or "readreverseindex" or "usebitmapboundarytraversal" or "usepathwalk")
+                => Setting.Unmodeled,
+
             // remote.adoc, user.adoc and branch.adoc. Ref lookup can depend on these,
             // or Git can reject them during configuration load.
             ("remote", true, "promisor" or "partialclonefilter") or

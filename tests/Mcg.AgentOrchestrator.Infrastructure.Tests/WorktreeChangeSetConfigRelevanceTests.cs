@@ -43,6 +43,29 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
     }
 
     [Theory]
+    [InlineData("commitGraph", "changedPathsVersion")]
+    [InlineData("commitGraph", "generationVersion")]
+    [InlineData("commitGraph", "readChangedPaths")]
+    [InlineData("core", "commitGraph")]
+    [InlineData("core", "deltaBaseCacheLimit")]
+    [InlineData("core", "maxTreeDepth")]
+    [InlineData("core", "multiPackIndex")]
+    [InlineData("core", "packedGitLimit")]
+    [InlineData("core", "packedGitWindowSize")]
+    [InlineData("feature", "experimental")]
+    [InlineData("fetch", "negotiationAlgorithm")]
+    [InlineData("fetch", "writeCommitGraph")]
+    [InlineData("gc", "writeCommitGraph")]
+    [InlineData("pack", "readReverseIndex")]
+    [InlineData("pack", "useBitmapBoundaryTraversal")]
+    [InlineData("pack", "usePathWalk")]
+    [InlineData("pack", "useSparse")]
+    public void Relevance_GitStartupValidators_AreUnmodeled(string section, string key)
+    {
+        Assert.Equal(ConfigSetting.Unmodeled, GitScanConfigRelevance.Classify(section, false, key));
+    }
+
+    [Theory]
     [InlineData("invented", false, "attributesFile")]
     [InlineData("core", false, "inventedKey")]
     [InlineData("core", true, "excludesFile")]
