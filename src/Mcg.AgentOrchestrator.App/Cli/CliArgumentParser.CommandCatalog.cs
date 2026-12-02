@@ -94,6 +94,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "conductor",
     "retention-plan",
     "run-events-maintenance",
+    "selected-execution-backstop-prune",
     "state-db-maintenance",
     "run-event",
     "build-lease-cleanup",
