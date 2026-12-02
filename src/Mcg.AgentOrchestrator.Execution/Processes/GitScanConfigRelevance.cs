@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -27,80 +28,90 @@ internal static class GitScanConfigRelevance
     }
 
     // Documentation paths below refer to Git's Documentation/config directory
-    // (https://git-scm.com/docs/git-config). Section and key are case-insensitive;
-    // the subsection's presence is significant, but none of these rules needs its text.
-    internal static Setting Classify(string section, bool hasSubsection, string key) =>
-        (section.ToLowerInvariant(), hasSubsection, key.ToLowerInvariant()) switch
+    // (https://git-scm.com/docs/git-config). Sections and keys are case-insensitive.
+    internal static Setting Classify(string section, string? subsection, string key) =>
+        (section.ToLowerInvariant(), subsection, key.ToLowerInvariant()) switch
         {
             // git-config, "Includes".
-            ("include", false, _) or ("includeif", true, _) => Setting.Include,
+            ("include", null, _) or ("includeif", not null, _) => Setting.Include,
 
             // index.adoc and status.adoc. Include future keys in these sections.
-            ("index" or "status", false, _) => Setting.Unmodeled,
+            ("index" or "status", _, _) => Setting.Unmodeled,
 
-            // extensions.adoc. Include future keys in this section.
-            ("extensions", false, "objectformat") => Setting.ObjectFormat,
-            ("extensions", false, "worktreeconfig") => Setting.WorktreeConfig,
-            ("extensions", false, _) => Setting.UnknownExtension,
+            // extensions.adoc and setup.c (check_repo_format). Git treats subsection keys as unknown extensions.
+            ("extensions", null, "objectformat") => Setting.ObjectFormat,
+            ("extensions", null, "worktreeconfig") => Setting.WorktreeConfig,
+            ("extensions", _, _) => Setting.UnknownExtension,
 
             // core.adoc.
-            ("core", false, "filemode") => Setting.FileMode,
-            ("core", false, "ignorecase") => Setting.IgnoreCase,
-            ("core", false, "bare") => Setting.Bare,
-            ("core", false, "autocrlf") => Setting.AutoCrlf,
-            ("core", false, "symlinks") => Setting.Boolean,
-            ("core", false, "logallrefupdates") => Setting.LogAllRefUpdates,
-            ("core", false, "repositoryformatversion") => Setting.RepositoryFormatVersion,
-            ("core", false, "editor" or "pager" or "sshcommand") => Setting.Command,
-            ("core", false, "excludesfile" or "attributesfile") => Setting.LegacyCorePath,
-            ("core", false, "precomposeunicode" or "protectntfs" or "protecthfs" or "checkstat" or
+            ("core", null, "filemode") => Setting.FileMode,
+            ("core", null, "ignorecase") => Setting.IgnoreCase,
+            ("core", null, "bare") => Setting.Bare,
+            ("core", null, "autocrlf") => Setting.AutoCrlf,
+            ("core", null, "symlinks") => Setting.Boolean,
+            ("core", null, "logallrefupdates") => Setting.LogAllRefUpdates,
+            ("core", null, "repositoryformatversion") => Setting.RepositoryFormatVersion,
+            ("core", null, "editor" or "pager" or "sshcommand") => Setting.Command,
+            ("core", null, "excludesfile" or "attributesfile") => Setting.LegacyCorePath,
+            ("core", null, "precomposeunicode" or "protectntfs" or "protecthfs" or "checkstat" or
                 "trustctime" or "untrackedcache" or "fsmonitor" or "fsmonitorhookversion" or "splitindex" or
                 "worktree" or "ignorestat" or "quotepath" or "eol" or "safecrlf" or "sparsecheckout" or
                 "sparsecheckoutcone" or "checkroundtripencoding" or "usereplacerefs" or "abbrev" or
                 "compression" or "loosecompression" or "hookspath" or "askpass" or "commentchar" or
                 "commentstring" or "whitespace" or "fsync" or "fsyncmethod" or "fsyncobjectfiles" or
                 "createobject" or "hidedotfiles" or "unsetenvvars") => Setting.Unmodeled,
-            // core.adoc (core.warnAmbiguousRefs). Git validates this boolean during startup.
-            ("core", false, "warnambiguousrefs") => Setting.Unmodeled,
+            // core.adoc and environment.c (git_default_core_config), including newer Git versions.
+            ("core", null, "warnambiguousrefs" or "disambiguate" or "lockfilepid" or "usenanosec")
+                => Setting.Unmodeled,
+            // Git 2.45 Documentation/config/core.txt and compat/mingw.c (mingw_core_config).
+            ("core", null, "restrictinheritedhandles") => Setting.Unmodeled,
 
             // Git for Windows FAQ, "Long paths", and compat/mingw.c::mingw_core_config (fscache).
-            ("core", false, "longpaths" or "fscache") => Setting.Boolean,
+            ("core", null, "longpaths" or "fscache") => Setting.Boolean,
 
             // feature.adoc, sparse.adoc, attr.adoc, diff.adoc and submodule.adoc.
-            ("feature", false, "manyfiles") or ("sparse", false, "expectfilesoutsideofpatterns") or
-            ("attr", false, "tree") or
-            ("diff", false, "renames" or "renamelimit" or "ignoresubmodules" or "submodule" or "algorithm") or
-            ("submodule", true, "ignore") => Setting.Unmodeled,
+            ("feature", null, "manyfiles") or ("sparse", null, "expectfilesoutsideofpatterns") or
+            ("attr", null, "tree") or
+            ("diff", null, "renames" or "renamelimit" or "ignoresubmodules" or "submodule" or "algorithm") or
+            ("submodule", not null, "ignore") => Setting.Unmodeled,
 
             // gitattributes, "filter". The attribute guard proves no active conversion driver.
-            ("filter", true, "clean" or "process") => Setting.Text,
+            ("filter", not null, "clean" or "process") => Setting.Text,
 
-            // advice.adoc, color.adoc and pager.adoc. Git validates these at startup.
-            ("advice", false, _) or ("color", false, "ui" or "pager" or "advice") or
-            ("pager", false, "color") => Setting.Unmodeled,
+            // advice.adoc, color.adoc and pager.adoc. See advice.c and builtin/commit.c for the color slots.
+            ("advice", null, _) or ("color", null, "ui" or "pager" or "advice" or "status") or
+            ("color", "advice", "hint" or "reset") or
+            ("color", "status", "header" or "added" or "updated" or "changed" or "untracked" or
+                "branch" or "nobranch" or "localbranch" or "remotebranch" or "unmerged") or
+            ("pager", null, "color") => Setting.Unmodeled,
 
-            // pack.adoc. Git validates these at startup.
-            ("pack", false, "packsizelimit" or "compression") => Setting.Unmodeled,
+            // pack.adoc, push.adoc and git-commit, "Discussion" (encoding).
+            // environment.c (git_default_config) validates these during startup.
+            ("pack", null, "packsizelimit" or "compression") or ("push", null, "default") => Setting.Unmodeled,
+            ("i18n", null, "commitencoding" or "logoutputencoding") => Setting.Text,
+            // mailmap.adoc and Git 2.53's environment.c (git_default_mailmap_config).
+            ("mailmap", null, "file") => Setting.Unmodeled,
+            ("mailmap", null, "blob") => Setting.Text,
 
             // Git's repo-settings.c (prepare_repo_settings) validates these even for rev-parse.
             // core.adoc.
-            ("core", false, "commitgraph" or "multipackindex" or "maxtreedepth" or
+            ("core", null, "commitgraph" or "multipackindex" or "maxtreedepth" or
                 "deltabasecachelimit" or "packedgitwindowsize" or "packedgitlimit") => Setting.Unmodeled,
             // feature.adoc, fetch.adoc and gc.adoc.
-            ("feature", false, "experimental") or ("fetch", false, "negotiationalgorithm" or "writecommitgraph") or
-            ("gc", false, "writecommitgraph") => Setting.Unmodeled,
+            ("feature", null, "experimental") or ("fetch", null, "negotiationalgorithm" or "writecommitgraph") or
+            ("gc", null, "writecommitgraph") => Setting.Unmodeled,
             // commitgraph.adoc and pack.adoc.
-            ("commitgraph", false, "generationversion" or "readchangedpaths" or "changedpathsversion") or
-            ("pack", false, "usesparse" or "readreverseindex" or "usebitmapboundarytraversal" or "usepathwalk")
+            ("commitgraph", null, "generationversion" or "readchangedpaths" or "changedpathsversion") or
+            ("pack", null, "usesparse" or "readreverseindex" or "usebitmapboundarytraversal" or "usepathwalk")
                 => Setting.Unmodeled,
 
             // remote.adoc, user.adoc and branch.adoc. Ref lookup can depend on these,
             // or Git can reject them during configuration load.
-            ("remote", true, "promisor" or "partialclonefilter") or
-            ("user", false, "useconfigonly") or ("branch", false, "autosetupmerge" or "autosetuprebase")
+            ("remote", not null, "promisor" or "partialclonefilter") or
+            ("user", null, "useconfigonly") or ("branch", null, "autosetupmerge" or "autosetuprebase")
                 => Setting.Unmodeled,
-            ("user" or "author" or "committer", false, "name" or "email") or
-            ("branch", false, "sort") => Setting.Text,
+            ("user" or "author" or "committer", null, "name" or "email") or
+            ("branch", null, "sort") => Setting.Text,
             _ => Setting.Irrelevant,
         };
 
@@ -132,7 +143,7 @@ internal static class GitScanConfigRelevance
         assignments = [];
         error = null;
         var section = "";
-        var hasSubsection = false;
+        string? subsection = null;
         var lines = (text.StartsWith('\uFEFF') ? text[1..] : text).Split('\n');
         for (var index = 0; index < lines.Length; index++)
         {
@@ -141,11 +152,12 @@ internal static class GitScanConfigRelevance
             if (line[0] == '[')
             {
                 if (HasControlCharacter(line) ||
-                    !GitRevisionReader.TryParseConfigSection(line, out section, out hasSubsection))
+                    !GitRevisionReader.TryParseConfigSection(line, out section, out var hasSubsection))
                 {
                     error = "unsupported config section";
                     return false;
                 }
+                subsection = hasSubsection ? ReadValidatedSubsection(line) : null;
                 continue;
             }
 
@@ -159,7 +171,7 @@ internal static class GitScanConfigRelevance
             }
 
             key = key.ToLowerInvariant();
-            var kind = Classify(section, hasSubsection, key);
+            var kind = Classify(section, subsection, key);
             string? rawValue = null;
             var continued = false;
             if (equals >= 0)
@@ -185,6 +197,18 @@ internal static class GitScanConfigRelevance
             assignments.Add(new(section, key, kind, rawValue, continued));
         }
         return true;
+    }
+
+    private static string ReadValidatedSubsection(string line)
+    {
+        // TryParseConfigSection already checked the quotes and escapes. Git takes each escaped character literally.
+        var subsection = new StringBuilder();
+        for (var index = line.IndexOf('"') + 1; line[index] != '"'; index++)
+        {
+            if (line[index] == '\\') index++;
+            subsection.Append(line[index]);
+        }
+        return subsection.ToString();
     }
 
     private enum ValueSyntax { Complete, Continuation, Invalid }

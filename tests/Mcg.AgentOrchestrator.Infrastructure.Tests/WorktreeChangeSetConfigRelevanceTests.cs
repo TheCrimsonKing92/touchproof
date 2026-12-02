@@ -4,40 +4,44 @@ using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevanc
 public sealed class WorktreeChangeSetConfigRelevanceTests
 {
     [Theory]
-    [InlineData("core", false, "excludesFile")]
-    [InlineData("core", false, "ignoreCase")]
-    [InlineData("core", false, "autocrlf")]
-    [InlineData("core", false, "eol")]
-    [InlineData("core", false, "fileMode")]
-    [InlineData("core", false, "symlinks")]
-    [InlineData("core", false, "precomposeUnicode")]
-    [InlineData("core", false, "protectNTFS")]
-    [InlineData("core", false, "checkStat")]
-    [InlineData("core", false, "trustctime")]
-    [InlineData("core", false, "untrackedCache")]
-    [InlineData("core", false, "fsmonitor")]
-    [InlineData("core", false, "splitIndex")]
-    [InlineData("core", false, "worktree")]
-    [InlineData("core", false, "bare")]
-    [InlineData("index", false, "version")]
-    [InlineData("index", false, "inventedKey")]
-    [InlineData("status", false, "showUntrackedFiles")]
-    [InlineData("status", false, "inventedKey")]
-    [InlineData("extensions", false, "worktreeConfig")]
-    [InlineData("extensions", false, "inventedKey")]
-    [InlineData("filter", true, "clean")]
-    [InlineData("filter", true, "process")]
-    [InlineData("feature", false, "manyFiles")]
-    [InlineData("include", false, "path")]
-    [InlineData("includeIf", true, "path")]
-    [InlineData("core", false, "attributesFile")]
-    [InlineData("core", false, "safecrlf")]
-    [InlineData("core", false, "sparseCheckout")]
-    [InlineData("core", false, "abbrev")]
-    [InlineData("core", false, "compression")]
-    [InlineData("advice", false, "detachedHead")]
-    [InlineData("color", false, "ui")]
-    public void Relevance_MinimumListAndWildcardFamilies_AreScanRelevant(string section, bool subsection, string key)
+    [InlineData("core", null, "excludesFile")]
+    [InlineData("core", null, "ignoreCase")]
+    [InlineData("core", null, "autocrlf")]
+    [InlineData("core", null, "eol")]
+    [InlineData("core", null, "fileMode")]
+    [InlineData("core", null, "symlinks")]
+    [InlineData("core", null, "precomposeUnicode")]
+    [InlineData("core", null, "protectNTFS")]
+    [InlineData("core", null, "checkStat")]
+    [InlineData("core", null, "trustctime")]
+    [InlineData("core", null, "untrackedCache")]
+    [InlineData("core", null, "fsmonitor")]
+    [InlineData("core", null, "splitIndex")]
+    [InlineData("core", null, "worktree")]
+    [InlineData("core", null, "bare")]
+    [InlineData("index", null, "version")]
+    [InlineData("index", null, "inventedKey")]
+    [InlineData("index", "invented", "inventedKey")]
+    [InlineData("status", null, "showUntrackedFiles")]
+    [InlineData("status", null, "inventedKey")]
+    [InlineData("status", "invented", "inventedKey")]
+    [InlineData("extensions", null, "worktreeConfig")]
+    [InlineData("extensions", null, "inventedKey")]
+    [InlineData("extensions", "invented", "inventedKey")]
+    [InlineData("filter", "driver", "clean")]
+    [InlineData("filter", "driver", "process")]
+    [InlineData("feature", null, "manyFiles")]
+    [InlineData("include", null, "path")]
+    [InlineData("includeIf", "gitdir:repo/", "path")]
+    [InlineData("core", null, "attributesFile")]
+    [InlineData("core", null, "safecrlf")]
+    [InlineData("core", null, "sparseCheckout")]
+    [InlineData("core", null, "abbrev")]
+    [InlineData("core", null, "compression")]
+    [InlineData("advice", null, "detachedHead")]
+    [InlineData("color", null, "ui")]
+    [InlineData("mailmap", null, "blob")]
+    public void Relevance_MinimumListAndWildcardFamilies_AreScanRelevant(string section, string? subsection, string key)
     {
         Assert.NotEqual(ConfigSetting.Irrelevant, GitScanConfigRelevance.Classify(section, subsection, key));
     }
@@ -48,47 +52,64 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
     [InlineData("commitGraph", "readChangedPaths")]
     [InlineData("core", "commitGraph")]
     [InlineData("core", "deltaBaseCacheLimit")]
+    [InlineData("core", "disambiguate")]
+    [InlineData("core", "lockfilePid")]
     [InlineData("core", "maxTreeDepth")]
     [InlineData("core", "multiPackIndex")]
     [InlineData("core", "packedGitLimit")]
     [InlineData("core", "packedGitWindowSize")]
+    [InlineData("core", "restrictInheritedHandles")]
+    [InlineData("core", "useNanosec")]
     [InlineData("core", "warnAmbiguousRefs")]
     [InlineData("feature", "experimental")]
     [InlineData("fetch", "negotiationAlgorithm")]
     [InlineData("fetch", "writeCommitGraph")]
     [InlineData("gc", "writeCommitGraph")]
+    [InlineData("mailmap", "file")]
     [InlineData("pack", "readReverseIndex")]
     [InlineData("pack", "useBitmapBoundaryTraversal")]
     [InlineData("pack", "usePathWalk")]
     [InlineData("pack", "useSparse")]
+    [InlineData("push", "default")]
     public void Relevance_GitStartupValidators_AreUnmodeled(string section, string key)
     {
-        Assert.Equal(ConfigSetting.Unmodeled, GitScanConfigRelevance.Classify(section, false, key));
+        Assert.Equal(ConfigSetting.Unmodeled, GitScanConfigRelevance.Classify(section, null, key));
     }
 
-    [Fact]
-    public void TryResolve_InvalidWarnAmbiguousRefs_MatchesGitRejection()
+    [Theory]
+    [InlineData("[core]\nwarnAmbiguousRefs = nonsense")]
+    [InlineData("[core]\ndisambiguate = nonsense")]
+    [InlineData("[push]\ndefault = nonsense")]
+    [InlineData("[i18n]\ncommitEncoding")]
+    [InlineData("[i18n]\nlogOutputEncoding")]
+    [InlineData("[color \"adv\\ice\"]\nhint = nonsense")]
+    [InlineData("[core]\nrepositoryFormatVersion = 1\n[extensions \"x\"]\ny = true")]
+    [InlineData("[core]\nrepositoryFormatVersion = 1\n[extensions \"x\"]\nobjectFormat = sha1")]
+    public void TryResolve_InvalidStartupConfig_MatchesGitRejection(string config)
     {
         using var fixture = new WorktreeTreeDigestFixture();
         Assert.True(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out var head, fixture.ReadEnvironment));
         Assert.Equal(fixture.Git("rev-parse", "HEAD").Trim(), head);
 
-        File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[core]\nwarnAmbiguousRefs = nonsense\n");
+        File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), $"\n{config}\n");
 
         fixture.GitFails("rev-parse", "HEAD");
         Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out _, fixture.ReadEnvironment));
     }
 
     [Theory]
-    [InlineData("invented", false, "attributesFile")]
-    [InlineData("core", false, "inventedKey")]
-    [InlineData("core", true, "excludesFile")]
-    [InlineData("filter", true, "inventedKey")]
-    [InlineData("filter", false, "clean")]
-    [InlineData("codex", false, "attr-include-worktree")]
-    [InlineData("remote", true, "url")]
-    [InlineData("branch", true, "merge")]
-    public void Relevance_InventedSectionsAndKeys_AreIrrelevant(string section, bool subsection, string key)
+    [InlineData("invented", null, "attributesFile")]
+    [InlineData("core", null, "inventedKey")]
+    [InlineData("core", "invented", "excludesFile")]
+    [InlineData("filter", "driver", "inventedKey")]
+    [InlineData("filter", null, "clean")]
+    [InlineData("codex", null, "attr-include-worktree")]
+    [InlineData("remote", "origin", "url")]
+    [InlineData("branch", "fixture-main", "merge")]
+    [InlineData("color", "invented", "header")]
+    [InlineData("color", "Status", "header")]
+    [InlineData("color", "status", "inventedKey")]
+    public void Relevance_InventedSectionsAndKeys_AreIrrelevant(string section, string? subsection, string key)
     {
         Assert.Equal(ConfigSetting.Irrelevant, GitScanConfigRelevance.Classify(section, subsection, key));
     }
@@ -174,6 +195,25 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
     }
 
     [Theory]
+    [InlineData("color", "status")]
+    [InlineData("status", "color")]
+    public void TryScan_InvalidStatusColor_MatchesGitRejection(string section, string subsection)
+    {
+        using var fixture = new WorktreeTreeDigestFixture(globalConfig: "");
+        var statusArguments = new[] { "status", "--porcelain=v1", "--untracked-files=all" };
+        Assert.Empty(fixture.Git(statusArguments));
+
+        var config = fixture.ReadEnvironment("GIT_CONFIG_GLOBAL")!;
+        File.WriteAllText(config, $"[{section} \"{subsection}\"]\nheader = nonsense\n");
+        fixture.GitFails(statusArguments);
+
+        Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment,
+            (_, _) => throw new InvalidOperationException("The scan reached HEAD lookup."),
+            _ => throw new InvalidOperationException("The scan reached the HEAD listing."), out _));
+        Assert.EndsWith($": unmodeled config setting: {section}.header", WorktreeChangeSetScanner.LastDeclineReason);
+    }
+
+    [Theory]
     [InlineData("[core]\nexcludesFile = missing\\\n-ignore\n", "unparsable value for core.excludesfile")]
     [InlineData("[includeIf \"gitdir:repo/\"]\npath = missing.gitconfig\n", "unmodeled config section")]
     [InlineData("[status]\nshowUntrackedFiles = no\n", "unmodeled config setting: status.showuntrackedfiles")]
@@ -197,13 +237,17 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
             [codex]
                 attr-include-worktree = "C:\\repo\\worktree"
             """);
-        ArrangeDirtyStatusFallback(fixture);
-        var expected = fixture.OriginalDigest();
+        AssertStatusFallbackHasherMatchesGit(fixture);
+    }
 
-        Assert.Equal(expected, fixture.Compute());
-        Assert.Contains("unsupported ignore pattern", WorktreeChangeSetScanner.LastDeclineReason);
-        Assert.Single(fixture.Launches, launch => launch.Arguments[0] == "status");
-        Assert.All(fixture.Launches, launch => Assert.True(launch.Arguments[0] is "status" or "ls-tree"));
+    [Fact]
+    public void TryCompute_QuotedEditorCommand_HasherStaysInProcess()
+    {
+        using var fixture = new WorktreeTreeDigestFixture(globalConfig: """
+            [core]
+                editor = "C:\\Program Files\\Editor\\editor.exe" -wait
+            """);
+        AssertStatusFallbackHasherMatchesGit(fixture);
     }
 
     [Theory]
@@ -225,6 +269,17 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
         var info = Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));
         File.WriteAllText(Path.Combine(info.FullName, "exclude"), "[ab].tmp\n");
         File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "tracked edit\n");
+    }
+
+    private static void AssertStatusFallbackHasherMatchesGit(WorktreeTreeDigestFixture fixture)
+    {
+        ArrangeDirtyStatusFallback(fixture);
+        var expected = fixture.OriginalDigest();
+
+        Assert.Equal(expected, fixture.Compute());
+        Assert.Contains("unsupported ignore pattern", WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Single(fixture.Launches, launch => launch.Arguments[0] == "status");
+        Assert.All(fixture.Launches, launch => Assert.True(launch.Arguments[0] is "status" or "ls-tree"));
     }
 
     private static void AssertScannerMatchesGit(WorktreeTreeDigestFixture fixture)

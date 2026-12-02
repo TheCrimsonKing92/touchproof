@@ -332,7 +332,8 @@ internal static class WorktreeDirtyTreeHasher
             foreach (var assignment in assignments)
             {
                 if (assignment.Kind == ConfigSetting.Irrelevant) continue;
-                if (assignment.RawValue?.Contains('\\') == true || !assignment.TryParseValue(out var value))
+                if (!assignment.TryParseValue(out var value) ||
+                    (assignment.Kind != ConfigSetting.Command && assignment.RawValue?.Contains('\\') == true))
                     return false;
                 // Status already resolved the path delta. Hashing still needs to
                 // rule out config that can change the conversion or index source.
