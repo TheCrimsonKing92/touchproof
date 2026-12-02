@@ -2524,7 +2524,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var arguments = BuildMtpTestArguments(check, EngineSettings, executableEnvironment ?? environment, telemetry, NeedsUnattendedHostIntegrationExclusion(check), TranslateCheckMtpFilter);
         AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, managedImagePaths: [arguments[1]]);
         ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
-        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry);
+        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry, _executionContext);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
         var result = await RunLaneTestHostWithShardPermitAsync(
             arguments,

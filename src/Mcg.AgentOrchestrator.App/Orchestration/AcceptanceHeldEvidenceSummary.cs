@@ -8,8 +8,10 @@ internal sealed record AcceptanceHeldEvidenceSummary(IReadOnlyList<AcceptanceHel
 {
     internal static AcceptanceHeldEvidenceSummary FromDecisions(IEnumerable<EvidenceRetentionDecision> decisions)
     {
-        var rows = decisions.Where(decision => decision.Family == EvidenceArtifactFamily.AcceptanceGateAttempts &&
-                decision.Action != EvidenceRetentionAction.Deleted)
+        var rows = decisions.Where(decision => decision.Action != EvidenceRetentionAction.Deleted &&
+                (decision.Family == EvidenceArtifactFamily.AcceptanceGateAttempts ||
+                 decision.Family == EvidenceArtifactFamily.PreReviewEvidenceAttempts &&
+                 EvidenceRetentionPolicy.IsOwnerRecordFaultReason(decision.Reason)))
             .GroupBy(decision => (Action: decision.Action.ToString(), decision.Reason))
             .Select(group =>
             {
