@@ -155,10 +155,7 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
                 new TaskVerificationRecord("fixture review", root, 0, "Inspection complete.", "", RecordedAt));
             kernel.ReportTaskProgress(goal.Id, prior.Id, WorkTaskStatus.Completed, "Inspection complete.");
             var workingDirectory = GoalWorktrees.Ensure(root, goal.Id);
-            var defaults = WorkerProfileCatalog.Default();
-            // Isolate the switch from the profile's independent AGENTS.md auto-load optimization.
-            var profiles = new WorkerProfileCatalog(defaults.Profiles
-                .Select(profile => profile with { AutoLoadsRepositoryPolicy = false }).ToArray());
+            var profiles = WorkerProfileCatalog.Default();
             var policy = ConductorAutonomyPolicy.Default with
             {
                 Features = ConductorFeatureSwitches.Default with { ReducedDeveloperPackage = enabled }
@@ -208,28 +205,21 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData(false, false)]
-    [Xunit.InlineData(true, false)]
-    [Xunit.InlineData(false, true)]
-    [Xunit.InlineData(true, true)]
-    public void DefaultAndDisabledMatchTodayAndEnabledMovesFourSections(bool autoLoad, bool reviewHistory)
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void DefaultAndDisabledMatchTodayAndEnabledMovesFourSections(bool reviewHistory)
     {
         using var fixture = new Fixture(AgentRole.Developer, reviewHistory);
-        var profile = autoLoad
-            ? new WorkerProfile("codex-cli", "codex exec -c project_doc_max_bytes=65536",
-                AutoLoadsRepositoryPolicy: true, RepositoryPolicyMaxBytes: 65_536)
-            : null;
         var brief = fixture.Brief();
         var defaultPackage = WorkerProfileDispatcher.BuildContextPackage(
-            fixture.Goal, fixture.Task, fixture.Root, fixture.ContextDirectory, brief, workerProfile: profile);
-        var disabled = fixture.Build(brief, enabled: false, profile: profile);
-        var enabled = fixture.Build(brief, enabled: true, profile: profile);
+            fixture.Goal, fixture.Task, fixture.Root, fixture.ContextDirectory, brief);
+        var disabled = fixture.Build(brief, enabled: false);
+        var enabled = fixture.Build(brief, enabled: true);
         AssertSameOutput(defaultPackage, disabled);
 
         var disabledReceipt = WorkerContextPackageBuilder.CreateReceipt(disabled);
         var enabledReceipt = WorkerContextPackageBuilder.CreateReceipt(enabled);
-        Assert.Equal(autoLoad ? ContextDeliveryMode.OnDemandFile : ContextDeliveryMode.InlineFull,
-            Section(disabledReceipt, Guidance).DeliveryMode);
+        Assert.Equal(ContextDeliveryMode.InlineFull, Section(disabledReceipt, Guidance).DeliveryMode);
         Assert.Equal(reviewHistory ? ContextDeliveryMode.OnDemandFile : ContextDeliveryMode.MandatoryFile,
             Section(disabledReceipt, Timeline).DeliveryMode);
         Assert.Equal(ContextDeliveryMode.MandatoryFile, Section(disabledReceipt, Survey).DeliveryMode);
@@ -410,9 +400,9 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
 
         public TaskBriefSource Brief(string instruction = "Implement.") => TypedBriefSourceFixture.Create(Goal, Task, instruction);
 
-        public WorkerContextPackage Build(TaskBriefSource brief, bool enabled, WorkerProfile? profile = null) =>
+        public WorkerContextPackage Build(TaskBriefSource brief, bool enabled) =>
             WorkerProfileDispatcher.BuildContextPackage(Goal, Task, Root, ContextDirectory, brief,
-                workerProfile: profile, reducedDeveloperPackage: enabled);
+                reducedDeveloperPackage: enabled);
 
         public void AddTimeline(string note) => Goal.Append(new ProgressEvent(Goal.Id, null, ProgressKind.TaskNote, note, RecordedAt));
 

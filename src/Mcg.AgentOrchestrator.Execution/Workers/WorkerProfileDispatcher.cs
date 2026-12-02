@@ -2027,10 +2027,7 @@ public static partial class WorkerProfileDispatcher
                 source.Kind,
                 promptBytes,
                 visibility,
-                isRootPolicy && workerProfile is { HasCompleteRepositoryPolicyAutoLoadContract: true } &&
-                bytes.Length <= workerProfile.RepositoryPolicyMaxBytes
-                    ? ContextDeliveryMode.OnDemandFile
-                    : isRootPolicy && compactRepositoryPolicy ? ContextDeliveryMode.MandatoryFile : deliveryMode);
+                isRootPolicy && compactRepositoryPolicy ? ContextDeliveryMode.MandatoryFile : deliveryMode);
         }
 
         foreach (var recovered in WorkerCompatibilityHandoffSource.ResolveArtifacts(goal, task, workingDirectory, generatedHandoff))

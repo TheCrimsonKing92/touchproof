@@ -7,24 +7,12 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed record WorkerProfile(
     string Name,
-    string CommandTemplate,
-    bool AutoLoadsRepositoryPolicy = false,
-    int RepositoryPolicyMaxBytes = 0)
+    string CommandTemplate)
 {
     public const string QwenCodeCliName = "qwen-code-cli";
 
     [JsonIgnore]
-    public bool HasCompleteRepositoryPolicyAutoLoadContract =>
-        AutoLoadsRepositoryPolicy &&
-        RepositoryPolicyMaxBytes > 0 &&
-        CommandTemplate.Contains(
-            $"project_doc_max_bytes={RepositoryPolicyMaxBytes}",
-            StringComparison.OrdinalIgnoreCase);
-
-    [JsonIgnore]
     public bool HasCompleteRepositoryPolicySuppressionContract =>
-        !AutoLoadsRepositoryPolicy &&
-        RepositoryPolicyMaxBytes == 0 &&
         (Name.Equals(WorkerProfileDispatcher.OpenAiSubscriptionProfileName, StringComparison.OrdinalIgnoreCase) ||
          Name.Equals(WorkerProfileDispatcher.OpenAiLunaSubscriptionProfileName, StringComparison.OrdinalIgnoreCase)) &&
         Regex.IsMatch(CommandTemplate, @"(?:^|\s)-c\s+project_doc_max_bytes=0(?=\s|$)", RegexOptions.CultureInvariant);
@@ -796,13 +784,9 @@ public static class WorkerProfileStore
             var missingStructuredOutputFromKnownBuiltIn =
                 !profile.CommandTemplate.Contains("--json", StringComparison.OrdinalIgnoreCase) &&
                 profile.CommandTemplate.Equals(legacyStructuredOutputTemplate, StringComparison.OrdinalIgnoreCase);
-            var missingRepositoryPolicyBudgetFromKnownBuiltIn =
-                !profile.HasCompleteRepositoryPolicyAutoLoadContract &&
-                !profile.HasCompleteRepositoryPolicySuppressionContract &&
-                profile.CommandTemplate.Equals(legacyRepositoryPolicyTemplate, StringComparison.OrdinalIgnoreCase);
             return !profile.CommandTemplate.Contains("{sandboxMode}", StringComparison.OrdinalIgnoreCase) ||
                 missingStructuredOutputFromKnownBuiltIn ||
-                missingRepositoryPolicyBudgetFromKnownBuiltIn ||
+                profile.CommandTemplate.Equals(legacyRepositoryPolicyTemplate, StringComparison.OrdinalIgnoreCase) ||
                 profile.CommandTemplate.Equals(supersededAutoLoadRepositoryPolicyTemplate, StringComparison.OrdinalIgnoreCase) ||
                 !profile.CommandTemplate.Contains("--cd", StringComparison.OrdinalIgnoreCase) ||
                 !profile.CommandTemplate.Contains("--model {subscriptionModelName}", StringComparison.OrdinalIgnoreCase) ||

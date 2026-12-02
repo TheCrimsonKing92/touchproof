@@ -20,7 +20,6 @@ public static class ProviderCommandBuilder
         string? openaiBaseUrl = null,
         string? openaiApiKey = null,
         string? approvalMode = null,
-        int repositoryPolicyMaxBytes = 0,
         ClaudeBashAvailability claudeBashAvailability = ClaudeBashAvailability.Available,
         bool allowClaudePlannerWorkerTools = false)
     {
@@ -31,7 +30,7 @@ public static class ProviderCommandBuilder
                 reasoningEffort,
                 resolvedSandboxMode,
                 workingDirectory,
-                repositoryPolicyMaxBytes > 0 ? repositoryPolicyMaxBytes : null),
+                suppressRepositoryPolicy: false),
             ProviderKind.OpenAICodexOssCli => BuildCodexOss(
                 modelAlias,
                 resolvedSandboxMode,
@@ -82,11 +81,10 @@ public static class ProviderCommandBuilder
         var reasoningEffort = GetDispatchVariable(dispatchVariables, "subscriptionReasoningEffort");
         var sandboxMode = GetDispatchVariable(dispatchVariables, "sandboxMode");
         var workingDirectory = GetDispatchVariable(dispatchVariables, "workingDirectory");
-        if (providerKind is ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna &&
-            resolved.HasCompleteRepositoryPolicySuppressionContract)
+        if (providerKind is ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna)
         {
             return string.Join(' ', BuildCodex(
-                modelName, reasoningEffort, sandboxMode, workingDirectory, repositoryPolicyMaxBytes: 0));
+                modelName, reasoningEffort, sandboxMode, workingDirectory, suppressRepositoryPolicy: true));
         }
 
         return string.Join(
@@ -101,7 +99,6 @@ public static class ProviderCommandBuilder
                 openaiBaseUrl: GetDispatchVariable(dispatchVariables, "openaiBaseUrl"),
                 openaiApiKey: GetDispatchVariable(dispatchVariables, "openaiApiKey"),
                 approvalMode: GetDispatchVariable(dispatchVariables, "approvalMode"),
-                repositoryPolicyMaxBytes: resolved.RepositoryPolicyMaxBytes,
                 allowClaudePlannerWorkerTools: allowClaudePlannerWorkerTools));
     }
 
@@ -155,7 +152,7 @@ public static class ProviderCommandBuilder
         string? reasoningEffort,
         string resolvedSandboxMode,
         string? workingDirectory,
-        int? repositoryPolicyMaxBytes)
+        bool suppressRepositoryPolicy)
     {
         var command = new List<string>
         {
@@ -168,10 +165,10 @@ public static class ProviderCommandBuilder
         };
         command.Add("-c");
         command.Add($"model_reasoning_effort={Expand(reasoningEffort)}");
-        if (repositoryPolicyMaxBytes is int policyBudget)
+        if (suppressRepositoryPolicy)
         {
             command.Add("-c");
-            command.Add($"project_doc_max_bytes={policyBudget}");
+            command.Add("project_doc_max_bytes=0");
         }
         command.Add("--sandbox");
         command.Add(Expand(resolvedSandboxMode));

@@ -17,14 +17,9 @@ public sealed class WorkerProfileTests
         {
             var codex = Assert.Single(profiles, profile => profile.Name == profileName);
             Assert.True(codex.HasCompleteRepositoryPolicySuppressionContract);
-            Assert.False(codex.AutoLoadsRepositoryPolicy);
-            Assert.False(codex.HasCompleteRepositoryPolicyAutoLoadContract);
-            Assert.Equal(0, codex.RepositoryPolicyMaxBytes);
             Assert.Contains("-c project_doc_max_bytes=0 ", codex.CommandTemplate, StringComparison.Ordinal);
         }
-        Assert.False(fallback.AutoLoadsRepositoryPolicy);
         Assert.False(fallback.HasCompleteRepositoryPolicySuppressionContract);
-        Assert.Equal(0, fallback.RepositoryPolicyMaxBytes);
     }
 
     [Xunit.Fact(DisplayName = "WorkerProfileCatalog_default_contains_local_subscription_bridges")]
@@ -245,23 +240,22 @@ public sealed class WorkerProfileTests
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public void WorkerProfileStoreLoadRepairsSupersededCodexPolicyTemplates(bool autoLoad)
+    public void WorkerProfileStoreLoadRepairsSupersededCodexPolicyTemplates(bool hadPositiveBudget)
     {
         var root = CreateTempDirectory();
         var path = Path.Combine(root, "workers.json");
-        var policyArgument = autoLoad ? " -c project_doc_max_bytes=65536" : string.Empty;
+        var policyArgument = hadPositiveBudget ? " -c project_doc_max_bytes=65536" : string.Empty;
         var staleTemplate =
             "codex exec --json --skip-git-repo-check --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort}" +
             policyArgument + " --sandbox {sandboxMode} --cd {workingDirectory}";
         var saved = WorkerProfileCatalog.Default();
         foreach (var profileName in new[] { "codex-cli", "codex-spark" })
         {
-            saved = saved.Upsert(new WorkerProfile(profileName, staleTemplate, autoLoad, autoLoad ? 65_536 : 0));
+            saved = saved.Upsert(new WorkerProfile(profileName, staleTemplate));
         }
 
         WorkerProfileStore.Save(path, saved);
         var persisted = File.ReadAllText(path);
-        Assert.DoesNotContain("hasCompleteRepositoryPolicyAutoLoadContract", persisted, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("hasCompleteRepositoryPolicySuppressionContract", persisted, StringComparison.OrdinalIgnoreCase);
         var restored = WorkerProfileStore.Load(path);
 
@@ -269,8 +263,6 @@ public sealed class WorkerProfileTests
         {
             var profile = restored.GetRequired(profileName);
             Assert.True(profile.HasCompleteRepositoryPolicySuppressionContract);
-            Assert.False(profile.AutoLoadsRepositoryPolicy);
-            Assert.Equal(0, profile.RepositoryPolicyMaxBytes);
             Assert.Contains("-c project_doc_max_bytes=0 ", profile.CommandTemplate, StringComparison.Ordinal);
         }
     }
@@ -289,7 +281,6 @@ public sealed class WorkerProfileTests
         var restored = WorkerProfileStore.Load(path).GetRequired("codex-cli");
 
         Assert.Equal(customTemplate, restored.CommandTemplate);
-        Assert.False(restored.HasCompleteRepositoryPolicyAutoLoadContract);
         Assert.False(restored.HasCompleteRepositoryPolicySuppressionContract);
     }
 

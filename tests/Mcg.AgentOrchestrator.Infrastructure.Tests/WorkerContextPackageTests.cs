@@ -944,7 +944,7 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
     }
 
     [Xunit.Fact]
-    public void RepositoryPolicyDeliveryUsesCodexAutoLoadOnlyWhenDeclaredCapCoversCompleteFile()
+    public void CodexDispatchUsesRegistryPolicyWhenRepositoryHasNoWorkerPolicy()
     {
         var root = CreateTempDirectory();
         try
@@ -952,58 +952,19 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
             var contextDirectory = Path.Combine(root, ".orchestrator-context", "goal");
             Directory.CreateDirectory(contextDirectory);
             var policyPath = Path.Combine(contextDirectory, "AGENTS.md");
-            var sentinel = "POLICY_SENTINEL_AFTER_DEFAULT_CAP";
-            var policyBytes = Encoding.UTF8.GetBytes(new string('p', 40_000) + sentinel);
+            const string sentinel = "REGISTRY_POLICY_SENTINEL";
+            var policyBytes = Encoding.UTF8.GetBytes(sentinel);
             File.WriteAllBytes(policyPath, policyBytes);
             WriteRepositoryPolicyRegistry(contextDirectory, policyBytes);
             var task = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
             var goal = new AgentOrchestratorKernel().CreateGoal("Deliver policy safely", [task]);
             var brief = BriefFor(goal, task, "implement");
-            var codex = Assert.Single(WorkerProfileCatalog.Default().Profiles, profile => profile.Name == "codex-cli");
-            var autoLoadProfile = new WorkerProfile("codex-cli", "codex exec -c project_doc_max_bytes=65536",
-                AutoLoadsRepositoryPolicy: true, RepositoryPolicyMaxBytes: 65_536);
-
-            var autoLoaded = WorkerProfileDispatcher.BuildContextPackage(
-                goal, task, root, contextDirectory, brief, workerProfile: autoLoadProfile);
-            var attestation = Assert.Single(autoLoaded.Artifacts, artifact => artifact.Identity.Value == "context/AGENTS.md");
-            Assert.Equal(ContextDeliveryMode.OnDemandFile, attestation.DeliveryMode);
-            Assert.Equal(policyBytes.Length, attestation.AuthoritativeByteCount);
-            var autoLoadedRendered = WorkerContextPackageBuilder.Render(autoLoaded);
-            Assert.Contains(
-                $"ON-DEMAND ATTESTATION: identity=context/AGENTS.md; purpose={attestation.Kind}; path={attestation.MandatoryRelativePath}; bytes={attestation.AuthoritativeByteCount}; sha256={attestation.ContentHash}",
-                autoLoadedRendered,
-                StringComparison.Ordinal);
-            Assert.DoesNotContain(sentinel, autoLoadedRendered, StringComparison.Ordinal);
-            Assert.Contains("-c project_doc_max_bytes=0 ", codex.CommandTemplate, StringComparison.Ordinal);
-
-            var explicitFallback = WorkerProfileDispatcher.BuildContextPackage(
+            var codex = WorkerProfileCatalog.Default().GetRequired("codex-cli");
+            var package = WorkerProfileDispatcher.BuildContextPackage(
                 goal, task, root, contextDirectory, brief, workerProfile: codex);
-            var fallbackArtifact = Assert.Single(explicitFallback.Artifacts, artifact => artifact.Identity.Value == "context/AGENTS.md");
-            Assert.Equal(ContextDeliveryMode.InlineFull, fallbackArtifact.DeliveryMode);
-            Assert.Contains(sentinel, WorkerContextPackageBuilder.Render(explicitFallback), StringComparison.Ordinal);
-
-            var inconsistentProfile = new WorkerProfile(
-                "codex-cli",
-                "codex exec --model {subscriptionModelName}",
-                AutoLoadsRepositoryPolicy: true,
-                RepositoryPolicyMaxBytes: 65_536);
-            var inconsistentFallback = WorkerProfileDispatcher.BuildContextPackage(
-                goal, task, root, contextDirectory, brief, workerProfile: inconsistentProfile);
-            var inconsistentArtifact = Assert.Single(
-                inconsistentFallback.Artifacts,
-                artifact => artifact.Identity.Value == "context/AGENTS.md");
-            Assert.Equal(ContextDeliveryMode.InlineFull, inconsistentArtifact.DeliveryMode);
-            Assert.Contains(sentinel, WorkerContextPackageBuilder.Render(inconsistentFallback), StringComparison.Ordinal);
-
-            var oversizedBytes = Encoding.UTF8.GetBytes(new string('q', 70_000) + "OVERSIZED_POLICY_SENTINEL");
-            File.WriteAllBytes(policyPath, oversizedBytes);
-            WriteRepositoryPolicyRegistry(contextDirectory, oversizedBytes);
-            var cappedFallback = WorkerProfileDispatcher.BuildContextPackage(
-                goal, task, root, contextDirectory, brief, workerProfile: autoLoadProfile);
-            Assert.Equal(
-                ContextDeliveryMode.InlineFull,
-                Assert.Single(cappedFallback.Artifacts, artifact => artifact.Identity.Value == "context/AGENTS.md").DeliveryMode);
-            Assert.Contains("OVERSIZED_POLICY_SENTINEL", WorkerContextPackageBuilder.Render(cappedFallback), StringComparison.Ordinal);
+            var artifact = Assert.Single(package.Artifacts, candidate => candidate.Identity.Value == "context/AGENTS.md");
+            Assert.Equal(ContextDeliveryMode.InlineFull, artifact.DeliveryMode);
+            Assert.Contains(sentinel, WorkerContextPackageBuilder.Render(package), StringComparison.Ordinal);
         }
         finally
         {
@@ -1037,7 +998,6 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
             var provider = WorkerProviderCatalog.Default().Resolve(providerKind);
             var profile = WorkerProfileCatalog.Default().GetRequired(provider.ProfileName);
             Assert.True(profile.HasCompleteRepositoryPolicySuppressionContract);
-            Assert.False(profile.AutoLoadsRepositoryPolicy);
             var command = WorkerProfileDispatcher.BuildDispatchCommandTemplate(
                 profile, providerKind, new Dictionary<string, string?>
                 {

@@ -246,18 +246,6 @@ public sealed class ProviderCommandBuilderParityTests
             command);
     }
 
-    [Xunit.Theory]
-    [Xunit.InlineData(ProviderKind.OpenAICodexCli, true)]
-    [Xunit.InlineData(ProviderKind.OpenAICodexLuna, true)]
-    [Xunit.InlineData(ProviderKind.OpenAICodexOssCli, false)]
-    public void PositiveRepositoryPolicyBudgetAppliesOnlyToSubscriptionCodex(ProviderKind kind, bool expected)
-    {
-        var command = ProviderCommandBuilder.Build(kind, "model", "high", "plan", "read-only", null,
-            repositoryPolicyMaxBytes: 65_536);
-
-        Assert.Equal(expected, command.Contains("project_doc_max_bytes=65536", StringComparer.Ordinal));
-    }
-
     // These cases only construct arguments and transform strings; they are parallel-safe.
     [Xunit.Theory]
     [Xunit.InlineData(false, null)]
@@ -326,13 +314,13 @@ public sealed class ProviderCommandBuilderParityTests
             kind, "test-model", "high", readOnly ? "plan" : "bypassPermissions",
             readOnly ? "read-only" : "workspace-write", @"C:\worker's repo",
             openaiBaseUrl: "http://127.0.0.1:8080/v1", openaiApiKey: "test-key",
-            approvalMode: readOnly ? "plan" : "yolo", repositoryPolicyMaxBytes: 65536,
+            approvalMode: readOnly ? "plan" : "yolo",
             claudeBashAvailability: ClaudeBashAvailability.Available);
         var unusable = ProviderCommandBuilder.Build(
             kind, "test-model", "high", readOnly ? "plan" : "bypassPermissions",
             readOnly ? "read-only" : "workspace-write", @"C:\worker's repo",
             openaiBaseUrl: "http://127.0.0.1:8080/v1", openaiApiKey: "test-key",
-            approvalMode: readOnly ? "plan" : "yolo", repositoryPolicyMaxBytes: 65536,
+            approvalMode: readOnly ? "plan" : "yolo",
             claudeBashAvailability: ClaudeBashAvailability.Unusable);
 
         Assert.Equal(available, unusable);
