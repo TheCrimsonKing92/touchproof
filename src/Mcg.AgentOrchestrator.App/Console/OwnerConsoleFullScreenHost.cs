@@ -18,15 +18,10 @@ internal static class OwnerConsoleFullScreenHost
         DateTimeOffset? last, CancellationToken token) =>
         OwnerConsoleFullScreenHostStartup.BuildInitialViewModelAsync(builder, conductLogPath, opened, last, token);
 
-    internal static Func<ConductorBoardFillMode> BoardFillModeReader(string orchestratorDirectory,
-        Func<DirectoryInfo, ConductorAutonomyPolicy>? load = null)
-    {
-        var directory = new DirectoryInfo(orchestratorDirectory);
-        var path = Path.Combine(directory.FullName, "conductor-policy.json");
-        var policy = new OwnerConsoleStampedFileCache<ConductorBoardFillMode>(path,
-            _ => (load ?? ConductorAutonomyPolicy.LoadFromOrchestratorDirectory)(directory).BoardFillMode);
-        return policy.Get;
-    }
+    internal static Func<ConductorBoardFillMode> BoardFillModeReader(DirectoryInfo directory,
+        Func<DirectoryInfo, ConductorAutonomyPolicy>? load = null) =>
+        new OwnerConsoleStampedFileCache<ConductorBoardFillMode>(Path.Combine(directory.FullName, "conductor-policy.json"),
+            _ => (load ?? ConductorAutonomyPolicy.LoadFromOrchestratorDirectory)(directory).BoardFillMode).Get;
 
     internal static async Task<int> RunCoreAsync(OrchestratorWorkspace workspace, CancellationToken cancellationToken,
         OwnerConsoleInputDiagnostics? diagnostics, OwnerConsoleHostRowOwner? owners, OwnerConsoleBoardSource? boardSource)
@@ -103,7 +98,7 @@ internal static class OwnerConsoleFullScreenHost
                 conductTail: conductTail, durationTail: durationTail, owners: owners);
             var changes = new ChangeStreamFileReader(Path.Combine(workspace.LogDirectory, Orchestration.ChangeStreamWriter.FileName));
             var journalAttempts = new OwnerConsoleJournalAttemptCache(workspace.ExecutionDirectory);
-            var readBoardFillMode = BoardFillModeReader(workspace.OrchestratorDirectory);
+            var readBoardFillMode = BoardFillModeReader(new DirectoryInfo(workspace.OrchestratorDirectory));
             var builder = new OwnerConsoleViewModelBuilder(state, questions,
                 new ConductorLeaseLiveness(workspace.OrchestratorDirectory), new PortfolioGoalEpicLookup(workspace.PortfolioStorePath), clock,
                 null, id => timings.Time("gate-motion", () => gateMotion.Describe(id)),

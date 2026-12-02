@@ -11,7 +11,7 @@ public sealed class OwnerConsoleBoardFillModeCacheTests : IDisposable
     {
         var path = Path.Combine(_directory, "conductor-policy.json");
         var loads = 0;
-        var read = OwnerConsoleFullScreenHost.BoardFillModeReader(_directory, directory =>
+        var read = OwnerConsoleFullScreenHost.BoardFillModeReader(new DirectoryInfo(_directory), directory =>
         {
             loads++;
             return ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(directory);

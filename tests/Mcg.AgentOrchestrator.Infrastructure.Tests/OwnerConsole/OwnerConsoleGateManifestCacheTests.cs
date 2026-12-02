@@ -10,9 +10,11 @@ public sealed class OwnerConsoleGateManifestCacheTests : IDisposable
     public void Load_ParsesManifestOncePerStampAndAppliesUpdatedShardLimit()
     {
         var manifestPath = Path.Combine(_directory, "acceptance-manifest.json");
+        var logPath = Path.Combine(_directory, "conduct-events.jsonl");
+        File.WriteAllText(logPath, string.Empty);
         var manifestReads = 0;
-        var loader = new OwnerConsoleGateProgressLoader(Path.Combine(_directory, "conduct-events.jsonl"),
-            manifestPath, Path.Combine(_directory, "durations.jsonl"), new OwnerConsoleTestClock(),
+        var loader = new OwnerConsoleGateProgressLoader(logPath, manifestPath,
+            Path.Combine(_directory, "durations.jsonl"), new OwnerConsoleTestClock(),
             coreBudget: 16, readManifest: path =>
             {
                 manifestReads++;
