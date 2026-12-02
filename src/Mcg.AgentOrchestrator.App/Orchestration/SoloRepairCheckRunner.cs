@@ -9,6 +9,8 @@ internal sealed record SoloRepairCheckRequest(string Key, SoloRepairFinding Find
 
 internal static class SoloRepairCheckRunner
 {
+    private const string MappedCheckFailure = "A focused batch check failed: ";
+
     internal static SoloRepairCheckReceipt Run(OrchestratorWorkspace workspace, SoloBaselineRepairStore store,
         IGoalAcceptanceVerifier verifier, Func<string, CancellationToken, DotnetBuildEnvironmentLease> acquireStableSlot,
         SoloRepairCheckRequest request)
@@ -19,8 +21,7 @@ internal static class SoloRepairCheckRunner
         try
         {
             if (store.ReadVerifiedCheck(key, proofIdentity) is { } completed) return completed;
-            var checkout = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("solo-repair-worktrees"),
-                SoloBaselineRepairStore.Key(workspace.SqliteStatePath, key));
+            var checkout = CheckoutPath(workspace, key);
             var deadline = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Deadline(key), TimeProvider.System);
             if (deadline.IsTerminal)
             {
@@ -29,15 +30,7 @@ internal static class SoloRepairCheckRunner
             }
 
             var artifacts = store.ResultDirectory(key);
-            // The mutex owns execution. Recover the verifier's terminal output before
-            // treating a claim with no SQLite execution record as an interrupted run.
-            var staged = store.ReadCheckExecution(key);
-            // Keep the envelope reference so a replay can still bind a legacy charge to its selection.
-            var result = staged?.Proof is { } proof
-                ? (ReadSoloRepairResult(artifacts, proofIdentity, proof.Sha256) ??
-                    new SoloRepairCheckReceipt("unresolved", "The staged focused verifier result is missing.", []))
-                    with { Proof = proof }
-                : staged ?? ReadSoloRepairResult(artifacts, proofIdentity);
+            var result = ReadStagedResult(store, request);
             RemoveSoloRepairCheckout(workspace.ExecutionDirectory, checkout);
             if (result is null)
             {
@@ -58,13 +51,95 @@ internal static class SoloRepairCheckRunner
                     return new("pending", key, []);
                 }
             }
-            var completion = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Complete(key, result), TimeProvider.System);
-            if (completion.Kind == SoloRepairCheckTransitionKind.Rejected && CanReadTerminal(completion))
-                return ReadTerminalCheck(store, request);
-            RequireCheckTransition(completion, key);
-            return result;
+            return CompleteCheck(store, request, result);
         }
         finally { ownership.ReleaseMutex(); }
+    }
+
+    internal static SoloRepairCheckReceipt RunBatch(OrchestratorWorkspace workspace, SoloBaselineRepairStore store,
+        IGoalAcceptanceVerifier verifier, Func<string, CancellationToken, DotnetBuildEnvironmentLease> acquireStableSlot,
+        SoloRepairCheckBatch batch)
+    {
+        var ownerships = new List<Mutex>(batch.Members.Count);
+        try
+        {
+            foreach (var member in batch.Members)
+            {
+                var ownership = OpenOwnership(workspace.SqliteStatePath, member.Request.Key);
+                if (!TryTakeOwnership(ownership))
+                {
+                    ownership.Dispose();
+                    return new("pending", batch.Key, []);
+                }
+                ownerships.Add(ownership);
+            }
+
+            // Key the shared checkout to a member so recovery can also remove it after regrouping.
+            var checkout = CheckoutPath(workspace, batch.Members[0].Request.Key);
+            var pending = new List<SoloRepairCheckBatch.Member>();
+            foreach (var member in batch.Members)
+            {
+                var request = member.Request;
+                RemoveSoloRepairCheckout(workspace.ExecutionDirectory, CheckoutPath(workspace, request.Key));
+                if (store.ReadVerifiedCheck(request.Key, request.ProofIdentity) is not null) continue;
+                var deadline = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Deadline(request.Key), TimeProvider.System);
+                if (deadline.IsTerminal) continue;
+                if (ReadStagedResult(store, request) is { } receipt)
+                    CompleteCheck(store, request, receipt);
+                else
+                    pending.Add(member);
+            }
+
+            if (pending.Count > 0)
+            {
+                using var lease = acquireStableSlot(batch.Key, CancellationToken.None);
+                var claimed = new List<SoloRepairCheckBatch.Member>(pending.Count);
+                foreach (var member in pending)
+                {
+                    var claim = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Claim(member.Request.Key), TimeProvider.System);
+                    if (claim.IsTerminal) continue;
+                    RequireCheckTransition(claim, member.Request.Key);
+                    claimed.Add(member);
+                }
+
+                if (claimed.Count > 0)
+                    ExecuteBatch(workspace, store, verifier, batch, claimed, checkout, lease);
+            }
+            return new("completed", batch.Key, []);
+        }
+        catch (Exception ex) when (ex is DotnetBuildSlotsBusyException or CohortStableSlotsDeferredException)
+        {
+            return new("pending", batch.Key, []);
+        }
+        finally
+        {
+            foreach (var ownership in ownerships)
+            {
+                ownership.ReleaseMutex();
+                ownership.Dispose();
+            }
+        }
+    }
+
+    private static SoloRepairCheckReceipt? ReadStagedResult(SoloBaselineRepairStore store, SoloRepairCheckRequest request)
+    {
+        // Recover the verifier output before treating a claim without a SQLite execution record as interrupted.
+        var staged = store.ReadCheckExecution(request.Key);
+        var artifacts = store.ResultDirectory(request.Key);
+        return staged?.Proof is { } proof
+            ? (ReadSoloRepairResult(artifacts, request.ProofIdentity, proof.Sha256) ??
+                new SoloRepairCheckReceipt("unresolved", "The staged focused verifier result is missing.", [])) with { Proof = proof }
+            : staged ?? ReadSoloRepairResult(artifacts, request.ProofIdentity);
+    }
+
+    private static SoloRepairCheckReceipt CompleteCheck(SoloBaselineRepairStore store, SoloRepairCheckRequest request,
+        SoloRepairCheckReceipt receipt)
+    {
+        var completion = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Complete(request.Key, receipt), TimeProvider.System);
+        if (completion.Kind == SoloRepairCheckTransitionKind.Rejected && CanReadTerminal(completion))
+            return ReadTerminalCheck(store, request);
+        RequireCheckTransition(completion, request.Key);
+        return receipt;
     }
 
     private static bool CanReadTerminal(SoloRepairCheckTransitionOutcome outcome) =>
@@ -94,31 +169,18 @@ internal static class SoloRepairCheckRunner
             try
             {
                 Directory.CreateDirectory(artifacts);
-                using var qos = HostedVerifierRunQos.Begin(workspace);
-                var added = GitCli.Run(root, "worktree", "add", "--detach", "--quiet", checkout, checkoutSha);
-                if (!added.Succeeded || added.DrainTimedOut || GoalWorktrees.ResolveRequiredRef(checkout, "HEAD") != checkoutSha)
-                    throw new InvalidOperationException($"Could not prepare exact revision {checkoutSha} for request {key}.");
                 var focusedFinding = SoloAcceptanceFailureReceiptReader.BindRetainedRepairRequest(finding);
-                AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null, focusedFinding.Request!,
-                    lease.Environment.BuildPermitIndex, lease, runBaseline, CancellationToken.None,
-                    workspace.IntegrationBranch, workspace.OrchestratorDirectory,
-                    projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, retainFocusedBaselineArtifacts: runBaseline,
-                    observeFocusedResult: result =>
+                using var qos = HostedVerifierRunQos.Begin(workspace);
+                PrepareCheckout(workspace, key, checkout, checkoutSha);
+                ExecuteFocusedInCheckout(workspace, verifier, checkout, focusedFinding.Request!, runBaseline, lease,
+                    result =>
                     {
                         observedResult = true;
-                        SoloRepairCheckReceipt interpreted;
-                        try
-                        {
-                            interpreted = runBaseline
+                        var interpreted = Interpret(() => runBaseline
                                 ? SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result, checkoutSha, baselineSha,
                                     focusedFinding, artifacts, allowCandidatePass)
                                 : SoloAcceptanceFailureReceiptReader.ReadRepairCheck(result, FindingEvidenceArm.Candidate,
-                                    checkoutSha, focusedFinding, artifacts);
-                        }
-                        catch (Exception ex) when (SoloAcceptanceFailureReceiptReader.IsRepairEvidenceError(ex))
-                        {
-                            interpreted = new("unresolved", ex.Message, []);
-                        }
+                                    checkoutSha, focusedFinding, artifacts));
                         receipt = WriteSoloRepairResult(artifacts, proofIdentity, interpreted);
                     });
             }
@@ -133,6 +195,215 @@ internal static class SoloRepairCheckRunner
         }
         finally { RemoveSoloRepairCheckout(root, checkout); }
     }
+
+    private static void ExecuteBatch(OrchestratorWorkspace workspace, SoloBaselineRepairStore store,
+        IGoalAcceptanceVerifier verifier, SoloRepairCheckBatch batch, IReadOnlyList<SoloRepairCheckBatch.Member> claimed,
+        string checkout, DotnetBuildEnvironmentLease lease)
+    {
+        var request = batch.Members[0].Request;
+        IReadOnlyList<SoloRepairCheckBatch.Member> combinedMembers = claimed;
+        IReadOnlyList<SoloRepairCheckBatch.Member> singleMembers = [];
+        var staged = new List<(SoloRepairCheckRequest Request, SoloRepairCheckReceipt Receipt)>(claimed.Count);
+        var observedResult = false;
+        try
+        {
+            using var qos = HostedVerifierRunQos.Begin(workspace);
+            PrepareCheckout(workspace, batch.Key, checkout, request.CheckoutSha);
+            var eligible = claimed.Where(member => member.CanRunInBatch(checkout)).ToArray();
+            combinedMembers = eligible.Length > 1 ? eligible : [];
+            singleMembers = claimed.Except(combinedMembers).ToArray();
+            if (combinedMembers.Count > 0)
+            {
+                var combined = (batch with { Members = combinedMembers }).CombinedRequest;
+                ExecuteFocusedInCheckout(workspace, verifier, checkout, combined, request.RunBaseline, lease, result =>
+                {
+                    observedResult = true;
+                    foreach (var member in combinedMembers)
+                    {
+                        var artifacts = store.ResultDirectory(member.Request.Key);
+                        Directory.CreateDirectory(artifacts);
+                        var receipt = Interpret(() => ReadBatchMember(result, combined, member, artifacts));
+                        Stage(member.Request, WriteSoloRepairResult(artifacts, member.Request.ProofIdentity, receipt));
+                    }
+                });
+            }
+        }
+        catch (Exception ex) when (!observedResult && ex is not (DotnetBuildSlotsBusyException or CohortStableSlotsDeferredException) &&
+            SoloAcceptanceFailureReceiptReader.IsRepairEvidenceError(ex))
+        {
+            foreach (var member in combinedMembers)
+            {
+                var artifacts = store.ResultDirectory(member.Request.Key);
+                Directory.CreateDirectory(artifacts);
+                Stage(member.Request, WriteSoloRepairResult(artifacts, member.Request.ProofIdentity, new("unresolved", ex.Message, [])));
+            }
+        }
+        finally { RemoveSoloRepairCheckout(workspace.ExecutionDirectory, checkout); }
+
+        foreach (var (member, receipt) in staged) CompleteCheck(store, member, receipt);
+        foreach (var member in singleMembers)
+        {
+            var single = member.Request;
+            var (receipt, stage) = ExecuteSoloRepairCheck(workspace, store, verifier, single.Key, single.Finding,
+                CheckoutPath(workspace, single.Key), single.CheckoutSha, single.BaselineSha, single.RunBaseline,
+                single.AllowCandidatePass, store.ResultDirectory(single.Key), single.ProofIdentity, lease);
+            if (CanReadTerminal(stage)) continue;
+            RequireCheckTransition(stage, single.Key);
+            CompleteCheck(store, single, receipt);
+        }
+
+        void Stage(SoloRepairCheckRequest member, SoloRepairCheckReceipt receipt)
+        {
+            var stage = SoloBaselineRepairTransitions.Apply(store, new SoloRepairCheckEvent.Stage(member.Key, receipt), TimeProvider.System);
+            if (CanReadTerminal(stage)) return;
+            RequireCheckTransition(stage, member.Key);
+            staged.Add((member, receipt));
+        }
+    }
+
+    private static SoloRepairCheckReceipt ReadBatchMember(FocusedEvidenceRunResult result, string combined,
+        SoloRepairCheckBatch.Member member, string artifacts)
+    {
+        if (!result.Accepted || result.Request != combined || result.Coverage is not { } coverage)
+            return new("unresolved", "The focused batch request was not accepted with selection coverage.", []);
+
+        var targets = member.Targets.ToHashSet(StringComparer.Ordinal);
+        var covered = coverage.TargetToChecks.Where(item => targets.Contains(item.Target) && item.CheckNames.Count > 0).ToArray();
+        if (coverage.DroppedSelections?.Any(drop => targets.Contains(drop.Target)) == true ||
+            !targets.SetEquals(covered.Select(item => item.Target)))
+            return new("unresolved", "The focused batch did not cover the original selection.", []);
+
+        var names = covered.SelectMany(item => item.CheckNames).ToHashSet(StringComparer.Ordinal);
+        var request = member.Request;
+        var candidate = ReadBatchArm(result, FindingEvidenceArm.Candidate, request.CheckoutSha, member, names, artifacts, out _);
+        if (!request.RunBaseline) return candidate;
+        var baseline = ReadBatchArm(result, FindingEvidenceArm.Baseline, request.BaselineSha, member, names, artifacts,
+            out var absentAtBaseline);
+
+        // Route only exact failures as inherited or introduced. A mapped check can fail on a sibling row.
+        if (IsMappedCheckFailure(candidate)) return candidate;
+        if (IsMappedCheckFailure(baseline)) return baseline with { CandidateArtifacts = candidate.Artifacts };
+        if (candidate.Outcome == "passed" && baseline.Outcome == "passed")
+            return candidate with { Artifacts = baseline.Artifacts, CandidateArtifacts = candidate.Artifacts };
+        if (candidate.Outcome == "passed" && absentAtBaseline)
+            return candidate with
+            {
+                Detail = $"{candidate.Detail} The original selector was absent at baseline revision {request.BaselineSha}.",
+                CandidateArtifacts = candidate.Artifacts
+            };
+        if (candidate.Outcome is "passed" or "failed" && baseline.Outcome == "failed")
+            return baseline with { Outcome = "inherited", CandidateArtifacts = candidate.Artifacts,
+                Feedback = candidate.Outcome == "failed" ? candidate.Feedback : baseline.Feedback };
+        if (candidate.Outcome == "failed" && baseline.Outcome == "passed")
+            return baseline with { Outcome = "introduced", CandidateArtifacts = candidate.Artifacts, Feedback = candidate.Feedback };
+        if (candidate.Outcome == "failed") return candidate;
+        if (baseline.Outcome == "failed") return baseline with { CandidateArtifacts = candidate.Artifacts };
+        return new("unresolved", SoloBaselineRepairStore.CandidateDidNotConfirm(request.CheckoutSha, candidate.Detail),
+            baseline.Artifacts, candidate.Artifacts);
+    }
+
+    private static SoloRepairCheckReceipt ReadBatchArm(FocusedEvidenceRunResult result, FindingEvidenceArm armKind, string revision,
+        SoloRepairCheckBatch.Member member, HashSet<string> names, string artifacts, out bool absentAtBaseline)
+    {
+        absentAtBaseline = false;
+        if (result.Arms?.Where(arm => arm.Arm == armKind).ToArray() is not [{ Accepted: true } arm] || arm.Sha != revision)
+            return new("unresolved", "The focused batch arm did not execute on " + revision, []);
+
+        var projectChecks = arm.Checks.Where(check =>
+            string.Equals(member.Project, check.TestProjectPath?.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)).ToArray();
+        var finding = SoloAcceptanceFailureReceiptReader.BindRetainedRepairRequest(member.Request.Finding);
+        var selector = $"FullyQualifiedName~{AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity)}";
+        var mapped = names.Select(name => projectChecks.SingleOrDefault(check => check.Name == name) ??
+                (armKind == FindingEvidenceArm.Baseline ? FindPartitionedBaselineCheck(projectChecks, member.Project, name, selector) : null))
+            .OfType<AcceptanceCheckResult>().ToArray();
+        var allMappedChecksReturned = names.Count == mapped.Length;
+        absentAtBaseline = armKind == FindingEvidenceArm.Baseline && names.Count == 1 && mapped is [var only] &&
+            only.Name == $"{names.Single()} [{selector}]" && IsBaselineSourceAbsence(only);
+        var failed = mapped.Where(check => !check.Passed).ToArray();
+        SoloRepairCheckReceipt? failure = null;
+        foreach (var check in failed.Length > 0 ? failed : mapped)
+        {
+            var projected = arm with
+            {
+                Checks = [check], Passed = check.Passed,
+                Disposition = check.Passed ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red
+            };
+            var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(
+                result with { Request = finding.Request!, Arms = [projected] }, armKind, revision,
+                finding with { BaselineCheck = null, Project = check.TestProjectPath }, artifacts);
+            if (receipt.Outcome == "failed") return receipt;
+            if (receipt.Outcome == "passed" && allMappedChecksReturned) return receipt;
+            if (!check.Passed && receipt.Artifacts.Count > 0)
+                failure ??= receipt with { Outcome = "failed", Detail = MappedCheckFailure + check.Name, LaneEnvironmentVerified = true };
+        }
+
+        return failure ?? new("unresolved", "The focused batch did not execute a conclusive check for the original selection on " + revision, []);
+    }
+
+    private static AcceptanceCheckResult? FindPartitionedBaselineCheck(IReadOnlyList<AcceptanceCheckResult> checks,
+        string project, string originalName, string selector)
+    {
+        // The baseline planner names absence records from the original check and executes the surviving filter under a new name.
+        var absence = checks.SingleOrDefault(check => IsBaselineSourceAbsence(check) && check.Name == $"{originalName} [{selector}]");
+        if (absence is not null) return absence;
+
+        var labels = new[] { GoalAcceptanceVerifier.ProjectLabel(project), project };
+        var prefix = labels.Select(label => FocusedEvidenceManifestChecks.FocusedTestCheckName(label, string.Empty))
+            .FirstOrDefault(prefix => originalName.StartsWith(prefix, StringComparison.Ordinal));
+        if (prefix is null) return null;
+
+        var tokens = originalName[prefix.Length..].Split('|');
+        if (!tokens.Contains(selector, StringComparer.Ordinal) ||
+            tokens.Any(token => !token.StartsWith("FullyQualifiedName~", StringComparison.Ordinal) ||
+                token.IndexOfAny(['&', '(', ')']) >= 0)) return null;
+
+        var survivors = tokens.Where(token => !checks.Any(check => IsBaselineSourceAbsence(check) &&
+            check.Name == $"{originalName} [{token}]")).ToArray();
+        if (survivors.Length == tokens.Length || survivors.Length == 0) return null;
+
+        var filter = string.Join("|", survivors);
+        return checks.SingleOrDefault(check => labels.Any(label =>
+            check.Name == FocusedEvidenceManifestChecks.FocusedTestCheckName(label, filter)));
+    }
+
+    private static bool IsBaselineSourceAbsence(AcceptanceCheckResult check) =>
+        check.FailureClassification == AcceptanceFailureClassifications.FocusedSelectionAbsentAtBaseline &&
+        !check.Passed && check.ExecutedTestCount == 0 && check.TestResultPaths is not { Count: > 0 } &&
+        !check.Advisory && !check.TestResultIsExplicitCrossAttemptReuse;
+
+    internal static bool IsMappedCheckFailure(SoloRepairCheckReceipt receipt) =>
+        receipt.Detail.StartsWith(MappedCheckFailure, StringComparison.Ordinal);
+
+    private static SoloRepairCheckReceipt Interpret(Func<SoloRepairCheckReceipt> read)
+    {
+        try { return read(); }
+        catch (Exception ex) when (SoloAcceptanceFailureReceiptReader.IsRepairEvidenceError(ex))
+        {
+            return new("unresolved", ex.Message, []);
+        }
+    }
+
+    private static void PrepareCheckout(OrchestratorWorkspace workspace, string key, string checkout, string checkoutSha)
+    {
+        var added = GitCli.Run(workspace.ExecutionDirectory, "worktree", "add", "--detach", "--quiet", checkout, checkoutSha);
+        if (!added.Succeeded || added.DrainTimedOut || GoalWorktrees.ResolveRequiredRef(checkout, "HEAD") != checkoutSha)
+            throw new InvalidOperationException($"Could not prepare exact revision {checkoutSha} for request {key}.");
+    }
+
+    private static void ExecuteFocusedInCheckout(OrchestratorWorkspace workspace, IGoalAcceptanceVerifier verifier,
+        string checkout, string request, bool runBaseline, DotnetBuildEnvironmentLease lease,
+        Action<FocusedEvidenceRunResult> observe)
+    {
+        AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null, request,
+            lease.Environment.BuildPermitIndex, lease, runBaseline, CancellationToken.None,
+            workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+            projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, retainFocusedBaselineArtifacts: runBaseline,
+            observeFocusedResult: observe);
+    }
+
+    private static string CheckoutPath(OrchestratorWorkspace workspace, string key) =>
+        Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("solo-repair-worktrees"),
+            SoloBaselineRepairStore.Key(workspace.SqliteStatePath, key));
 
     private static SoloRepairCheckReceipt WriteSoloRepairResult(string resultsRoot, string identity, SoloRepairCheckReceipt result)
     {
