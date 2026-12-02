@@ -17,6 +17,7 @@ public sealed class ConductorJudgePanelIncrementalTriggerTests
         Assert.Equal(1, h.Reads.GoalReads);
         h.Reads.Reset();
         h.Tick();
+        Assert.Equal(0, h.Reads.FileOpens);
         Assert.Equal(0, h.Reads.EventLines);
         Assert.Equal(0, h.Reads.ParsedLines);
         Assert.Equal(0, h.Reads.GoalReads);
