@@ -1,9 +1,9 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Infrastructure;
+using Xunit;
 
-[Xunit.Collection("IsolatedProcessSpawningRemainderB")]
-[Xunit.Trait("Isolation", "ProcessSpawning")]
+namespace Mcg.AgentOrchestrator.Infrastructure.Acceptance.Tests;
+
 public sealed class CandidateManifestIdentityMemoTests
 {
     [Fact]
