@@ -174,12 +174,9 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         try
         {
             File.WriteAllText(Path.Combine(root, "Fixture.cs"), """
-                namespace Mcg.AgentOrchestrator.Infrastructure.Tests
+                public class CandidateIdentityGitLaunchBudgetTests
                 {
-                    public class CandidateIdentityGitLaunchBudgetTests
-                    {
-                        [Fact] public void ChecksTheCeiling() => Assert.Empty(launches);
-                    }
+                    [Fact] public void ChecksTheCeiling() => Assert.Empty(launches);
                 }
                 namespace OtherNamespace
                 {
@@ -201,9 +198,14 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         }
     }
 
-    // The pre-Tester registry uses simple selectors for top-level classes in this test project.
-    private static IEnumerable<string> RegisteredClassNames() =>
-        PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => $"{ProjectName}.{entry.TestClass}");
+    // Resolve each simple selector to the same qualified identity used by the source scan.
+    private static IEnumerable<string> RegisteredClassNames()
+    {
+        var typesByName = typeof(LaunchBudgetGuardClassificationArchitectureTests).Assembly.GetTypes()
+            .ToLookup(type => type.Name, StringComparer.Ordinal);
+        return PreTesterLaunchBudgetGuardClasses.Entries
+            .Select(entry => Assert.Single(typesByName[entry.TestClass]).FullName!).ToArray();
+    }
 
     private static IEnumerable<string> ExemptedClassNames() => Exemptions.Select(entry => entry.TestClass.FullName!);
 
