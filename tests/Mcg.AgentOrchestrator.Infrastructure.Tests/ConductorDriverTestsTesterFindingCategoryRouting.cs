@@ -270,7 +270,7 @@ public sealed class ConductorDriverTestsTesterFindingCategoryRouting
     private static ReviewFinding[] RetainedFindings() =>
     [
         new("compiler-cap-diagnostic-path-equivalence", ReviewFindingState.Open,
-            new("scripts/CompilerCapExperiment.psm1", "Get-CapNormalizedPath, lines 138-146"),
+            new("src/Mcg.AgentOrchestrator.Core/Application/RepositoryChangeClassifier.cs", "Get-CapNormalizedPath, lines 138-146"),
             "Equivalent repository-relative and absolute diagnostic paths produce different keys: src/Program.cs remains unchanged while its absolute equivalent becomes <repo>/src/Program.cs. This violates the specified normalization contract and creates false diagnostic mismatches. Canonicalize both forms and add an entrypoint case; existing normalization coverage tests owned-root equivalence only.",
             FindingSeverity.Blocking, FindingCategory.SpecCompliance),
         new("compiler-cap-native-executor-contract-coverage", ReviewFindingState.Open,

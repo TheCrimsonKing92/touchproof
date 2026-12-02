@@ -124,7 +124,7 @@ internal sealed partial class ConductorDriver
         if (trigger is not null && FindingStagnationRecovery.TryObserve(goal, trigger.TriggeringTask,
                 _findingStagnationKernel ?? _conductorTickKernel, out observation))
             return true;
-        if (trigger is not null && (FindingRoundBatchCoordinator.TryResume(this, goal, trigger.TriggeringTask, policy, out observation) || TryRouteTesterFindingToPendingEvidence(goal, policy, trigger, out observation) || OutsideDiffFindingRerun.TryRoute(this, goal, policy, trigger.TriggeringTask, trigger.TargetTask, trigger.DeveloperOwnedFindings, out observation) || TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation)))
+        if (trigger is not null && (FindingRoundBatchCoordinator.TryResume(this, goal, trigger.TriggeringTask, policy, out observation) || TryRunPendingTesterFindingEvidence(goal, policy, trigger, out observation) || OutsideDiffFindingRerun.TryRoute(this, goal, policy, trigger.TriggeringTask, trigger.TargetTask, trigger.DeveloperOwnedFindings, out observation) || TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation)))
         {
             return true;
         }
@@ -143,10 +143,10 @@ internal sealed partial class ConductorDriver
                 .FirstOrDefault(candidate => candidate is not null);
         }
 
-        if (trigger is null)
-        {
-            return false;
-        }
+        if (TesterTestFileFindingRoute.TryObserve(this, goal, policy, trigger, landingFileScopes, FormatVerifyingRoleOutputArtifact,
+                BuildTesterReviewCapDecisionMessage, InsertReviewBudgetResetMarker, out observation))
+            return true;
+        if (trigger is null) return false;
 
         var triggeringTask = trigger.TriggeringTask;
         var outputArtifact = FormatVerifyingRoleOutputArtifact(triggeringTask);
@@ -169,12 +169,16 @@ internal sealed partial class ConductorDriver
                     $"CRITERIA_ATTESTATION missing: {TrimForConductorMessage(criteriaDiagnostic)}"));
             }
 
-            reviewerRoute = ResolveReviewerRetryRoute(goal, triggeringTask, trigger.Finding);
+            reviewerRoute = ReviewFindingRetryRouteResolver.Resolve(goal, triggeringTask, trigger.Finding);
         }
 
         var receipt = ReviewRetryCapReceipt.Create(goal, policy.ReviewAutoRetryStopRound, policy.ReviewAutoRetryLifetimeMultiplier);
         var round = receipt.Round;
         var repeated = SummarizeRepeatedFailingSet(goal);
+        var retryCause = trigger.DeveloperOwnedFindings is { } developerFindings &&
+            TesterFindingOwnerRoute.Select(developerFindings).Any()
+                ? RetryCause.NewSourceFinding
+                : AutomaticWorkerRetryCause.Resolve(triggeringTask);
         var route = FailedGoalRecoveryPolicy.SelectVerifyingFindingRoute(
             new FailedGoalVerifyingFindingRouteFacts(
                 triggeringTask.Id,
@@ -188,7 +192,7 @@ internal sealed partial class ConductorDriver
                 policy.ReviewAutoRetryStopRound,
                 policy.ReviewAutoRetryWarningRound,
                 IsMissingFindingResultRetryEligible(goal, triggeringTask, trigger.Finding),
-                AutomaticWorkerRetryCause.Resolve(triggeringTask),
+                retryCause,
                 goal.Tasks
                     .TakeWhile(task => task.Id != triggeringTask.Id)
                     .Select(task => new FailedGoalFindingRouteTask(task.Id, task.RequiredRole))
@@ -318,10 +322,6 @@ internal sealed partial class ConductorDriver
             .ToArray();
     }
 
-    private static ReviewRetryRoute? ResolveReviewerRetryRoute(
-        Goal goal,
-        TaskSpec reviewerTask,
-        string blockerProse) => ReviewFindingRetryRouteResolver.Resolve(goal, reviewerTask, blockerProse);
     private static int CountReviewerContractRepairsInCurrentRound(Goal goal, TaskSpec reviewerTask)
     {
         var currentRoundStartedAt = GetCurrentReviewerRoundStart(goal, reviewerTask);
