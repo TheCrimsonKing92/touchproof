@@ -28,7 +28,6 @@ public sealed class WorkerPolicyClassificationTests
     private static readonly Regex BlockStart = new(@"^<!-- (?<name>[A-Z-]+):BEGIN -->$");
     private static readonly Regex ListItem = new(@"^(?<indent> {0,3})(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)");
     private static readonly Regex BlockQuote = new(@"^(?<indent> {0,3})>");
-    private static readonly Regex BlockText = new(@"^(?<indent> {0,3})\S");
     private static readonly Regex ThematicBreak = new(@"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$");
     private static readonly Regex CodeFence = new(@"^ {0,3}(?:(?<marker>`{3,})(?<info>[^`]*)|(?<marker>~{3,})(?<info>.*))$");
 
@@ -70,6 +69,19 @@ public sealed class WorkerPolicyClassificationTests
         var (agents, policy, classification) = ReadInputs();
         var precedingUnit = ReadUnit(agents, classification, "dogfood-boundary/provider-provisioning");
         const string unclassified = " A Developer must record the affected paths before editing.";
+        var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n\n", StringComparison.Ordinal);
+
+        Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
+    }
+
+    [Theory]
+    [InlineData("    ")]
+    [InlineData("\t")]
+    public void RejectsAnUnclassifiedIndentedCodeBlock(string indent)
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var precedingUnit = ReadUnit(agents, classification, "dogfood-boundary/provider-provisioning");
+        var unclassified = indent + "A Developer must record the affected paths before editing.";
         var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n\n", StringComparison.Ordinal);
 
         Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
@@ -299,9 +311,8 @@ public sealed class WorkerPolicyClassificationTests
             }
 
             var blank = string.IsNullOrWhiteSpace(line);
-            var text = BlockText.Match(line);
-            var isTopLevelText = text.Success &&
-                (listContentIndent == 0 || text.Groups["indent"].Length < listContentIndent);
+            var isTopLevelText = !blank &&
+                (listContentIndent == 0 || GetLeadingIndent(line) < listContentIndent);
             var isStandaloneBlock = isTopLevelText &&
                 (AtxHeading.IsMatch(line) || fence.Success || ThematicBreak.IsMatch(line));
             if (isTopLevelText && fence.Success)
@@ -350,6 +361,27 @@ public sealed class WorkerPolicyClassificationTests
         }
 
         return units;
+    }
+
+    private static int GetLeadingIndent(string line)
+    {
+        var indent = 0;
+        foreach (var character in line)
+        {
+            switch (character)
+            {
+                case ' ':
+                    indent++;
+                    break;
+                case '\t':
+                    indent += 4 - indent % 4;
+                    break;
+                default:
+                    return indent;
+            }
+        }
+
+        return indent;
     }
 
     private static int GetListContentIndent(string line, int markerEnd)
