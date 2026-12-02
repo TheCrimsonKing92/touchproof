@@ -25,7 +25,7 @@ public sealed class WorkerPolicyClassificationTests
     private static readonly Regex SectionAnchor = new(@"^<!-- shared-discipline:(?<id>[a-z0-9-]+) -->$");
     private static readonly Regex Heading = new(@"^ {0,3}##(?!#)(?:[ \t].*)?$");
     private static readonly Regex BlockStart = new(@"^<!-- (?<name>[A-Z-]+):BEGIN -->$");
-    private static readonly Regex TopLevelItem = new(@"^(?:(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]+|$)|>)");
+    private static readonly Regex ListItem = new(@"^(?<indent> {0,3})(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)");
 
     [Fact]
     public void WorkerPolicyContainsExactlyTheClassifiedWorkerUnits()
@@ -36,13 +36,14 @@ public sealed class WorkerPolicyClassificationTests
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
     }
 
-    [Fact]
-    public void RejectsAnUnclassifiedTopLevelBullet()
+    [Theory]
+    [InlineData(LiveEntryPointId, "- A new implementation rule requires a classification.")]
+    [InlineData("operating-the-goal-loop/worker-build-entry", " - A Developer must record the affected paths before editing.")]
+    public void RejectsAnUnclassifiedTopLevelBullet(string precedingUnitId, string unclassified)
     {
         var (agents, policy, classification) = ReadInputs();
-        var workerUnit = ReadUnit(agents, classification, LiveEntryPointId);
-        const string unclassified = "- A new implementation rule requires a classification.";
-        var mutatedAgents = agents.Replace(workerUnit, workerUnit + unclassified + "\n", StringComparison.Ordinal);
+        var precedingUnit = ReadUnit(agents, classification, precedingUnitId);
+        var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n", StringComparison.Ordinal);
 
         Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
     }
@@ -182,6 +183,7 @@ public sealed class WorkerPolicyClassificationTests
         string? pendingHeading = null;
         string? blockEnd = null;
         var previousBlank = true;
+        var listContentIndent = 0;
         foreach (Match match in Regex.Matches(agents, @"^[^\n]*\n?", RegexOptions.Multiline))
         {
             if (match.Length == 0)
@@ -238,11 +240,15 @@ public sealed class WorkerPolicyClassificationTests
             }
 
             var blank = string.IsNullOrWhiteSpace(line);
+            var item = ListItem.Match(line);
+            var isTopLevelItem = item.Success &&
+                (listContentIndent == 0 || item.Groups["indent"].Length < listContentIndent);
             // Indented continuations and trailing blank lines belong to the unit before the next boundary.
-            if (anchor.Success || block.Success || isHeading || TopLevelItem.IsMatch(line) ||
+            if (anchor.Success || block.Success || isHeading || isTopLevelItem || line.StartsWith('>') ||
                 (previousBlank && !blank && !char.IsWhiteSpace(line[0])))
             {
                 starts.Add((match.Index, section, anchor.Success));
+                listContentIndent = isTopLevelItem ? GetListContentIndent(line, item.Length) : 0;
             }
 
             previousBlank = blank;
@@ -272,6 +278,27 @@ public sealed class WorkerPolicyClassificationTests
         }
 
         return units;
+    }
+
+    private static int GetListContentIndent(string line, int markerEnd)
+    {
+        var contentIndent = markerEnd;
+        for (var i = markerEnd; i < line.Length; i++)
+        {
+            switch (line[i])
+            {
+                case ' ':
+                    contentIndent++;
+                    break;
+                case '\t':
+                    contentIndent += 4 - contentIndent % 4;
+                    break;
+                default:
+                    return contentIndent - markerEnd <= 4 ? contentIndent : markerEnd + 1;
+            }
+        }
+
+        return markerEnd + 1;
     }
 
     private static string FirstLine(string text) => text.Split('\n', 2)[0].TrimEnd('\r');
