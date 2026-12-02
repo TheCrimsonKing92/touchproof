@@ -26,6 +26,7 @@ public sealed class WorkerPolicyClassificationTests
     private static readonly Regex Heading = new(@"^ {0,3}##(?!#)(?:[ \t].*)?$");
     private static readonly Regex BlockStart = new(@"^<!-- (?<name>[A-Z-]+):BEGIN -->$");
     private static readonly Regex ListItem = new(@"^(?<indent> {0,3})(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)");
+    private static readonly Regex BlockQuote = new(@"^(?<indent> {0,3})>");
 
     [Fact]
     public void WorkerPolicyContainsExactlyTheClassifiedWorkerUnits()
@@ -44,6 +45,17 @@ public sealed class WorkerPolicyClassificationTests
         var (agents, policy, classification) = ReadInputs();
         var precedingUnit = ReadUnit(agents, classification, precedingUnitId);
         var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n", StringComparison.Ordinal);
+
+        Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
+    }
+
+    [Fact]
+    public void RejectsAnUnclassifiedIndentedTopLevelBlockQuote()
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var precedingUnit = ReadUnit(agents, classification, "dogfood-boundary/provider-provisioning");
+        const string unclassified = " > A Developer must record the affected paths before editing.";
+        var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n\n", StringComparison.Ordinal);
 
         Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
     }
@@ -243,8 +255,11 @@ public sealed class WorkerPolicyClassificationTests
             var item = ListItem.Match(line);
             var isTopLevelItem = item.Success &&
                 (listContentIndent == 0 || item.Groups["indent"].Length < listContentIndent);
+            var quote = BlockQuote.Match(line);
+            var isTopLevelQuote = quote.Success &&
+                (listContentIndent == 0 || quote.Groups["indent"].Length < listContentIndent);
             // Indented continuations and trailing blank lines belong to the unit before the next boundary.
-            if (anchor.Success || block.Success || isHeading || isTopLevelItem || line.StartsWith('>') ||
+            if (anchor.Success || block.Success || isHeading || isTopLevelItem || isTopLevelQuote ||
                 (previousBlank && !blank && !char.IsWhiteSpace(line[0])))
             {
                 starts.Add((match.Index, section, anchor.Success));
