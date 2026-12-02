@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 [LiveTreeStructural]
@@ -85,6 +86,28 @@ public sealed class WorkerPolicyClassificationTests
         var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n\n", StringComparison.Ordinal);
 
         Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
+    }
+
+    [Theory]
+    [InlineData("    example")]
+    [InlineData("\texample\n\n\tanother example")]
+    public void RejectsAnUnclassifiedParagraphAfterIndentedCode(string code)
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var precedingUnit = ReadUnit(agents, classification, "dogfood-boundary/provider-provisioning");
+        const string unclassified = "A Developer must record the affected paths before editing.";
+        var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + code + "\n" + unclassified + "\n\n", StringComparison.Ordinal);
+        var mutatedClassification = JsonNode.Parse(classification)!.AsObject();
+        mutatedClassification["units"]!.AsArray().Add(new JsonObject
+        {
+            ["id"] = "dogfood-boundary/operator-example",
+            ["startsWith"] = FirstLine(code),
+            ["classification"] = DriverGuidance,
+            ["reason"] = "Example for operators."
+        });
+
+        var violations = Validate(mutatedAgents, policy, mutatedClassification.ToJsonString());
+        Assert.Equal($"Unclassified AGENTS.md unit: {unclassified}", Assert.Single(violations));
     }
 
     [Theory]
@@ -239,6 +262,7 @@ public sealed class WorkerPolicyClassificationTests
         string? blockEnd = null;
         string? openFence = null;
         var canStartParagraph = true;
+        var inIndentedCodeBlock = false;
         var listContentIndent = 0;
         foreach (Match match in Regex.Matches(agents, @"^[^\n]*\n?", RegexOptions.Multiline))
         {
@@ -270,6 +294,19 @@ public sealed class WorkerPolicyClassificationTests
                 }
 
                 continue;
+            }
+
+            var blank = string.IsNullOrWhiteSpace(line);
+            var leadingIndent = GetLeadingIndent(line);
+            if (inIndentedCodeBlock)
+            {
+                if (blank || leadingIndent >= 4)
+                {
+                    continue;
+                }
+
+                inIndentedCodeBlock = false;
+                canStartParagraph = true;
             }
 
             var isHeading = H2Heading.IsMatch(line);
@@ -310,9 +347,8 @@ public sealed class WorkerPolicyClassificationTests
                 blockEnd = $"<!-- {block.Groups["name"].Value}:END -->";
             }
 
-            var blank = string.IsNullOrWhiteSpace(line);
             var isTopLevelText = !blank &&
-                (listContentIndent == 0 || GetLeadingIndent(line) < listContentIndent);
+                (listContentIndent == 0 || leadingIndent < listContentIndent);
             var isStandaloneBlock = isTopLevelText &&
                 (AtxHeading.IsMatch(line) || fence.Success || ThematicBreak.IsMatch(line));
             if (isTopLevelText && fence.Success)
@@ -332,6 +368,7 @@ public sealed class WorkerPolicyClassificationTests
             {
                 starts.Add((match.Index, section, anchor.Success));
                 listContentIndent = isTopLevelItem ? GetListContentIndent(line, item.Length) : 0;
+                inIndentedCodeBlock = leadingIndent >= 4;
             }
 
             canStartParagraph = blank || isStandaloneBlock;
