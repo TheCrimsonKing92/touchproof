@@ -11,99 +11,101 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
 {
     private const string ProjectName = "Mcg.AgentOrchestrator.Infrastructure.Tests";
 
-    private sealed record Exemption(string TestClass, string Reason);
-    private sealed record CeilingClass(string TestClass, string Marker);
-    private sealed record ClassPart(string QualifiedName, string TestClass, bool DeclaresTest, string? Marker);
+    private sealed record Exemption(Type TestClass, string Reason);
+    private sealed record CeilingClass(string QualifiedName, string Marker);
+    private sealed record ClassPart(string QualifiedName, bool DeclaresTest, string? Marker);
 
     private static readonly Exemption[] Exemptions =
     [
-        new("AcceptanceCohortWorkflowTestsLongCohortRepeatedRunsSetupBudgetTests", "Bounds construction and warm copying of the repeated-run cohort fixture."),
-        new("AdditiveConflictGitFixtureLaunchTests", "Pins the additive-conflict fixture's constructor and rebase probe shapes."),
-        new("AutoRebindPatchEquivalenceFixtureSetupBudgetTests", "Bounds seed and worktree setup for the patch-equivalence fixture."),
-        new("BatchLoopGitRepositoryTemplateTests", "Pins the probe savings from copying the batch-loop fixture repository."),
-        new("BranchAbsentInProcessConfirmationTests", "Checks that individual absent-ref lookups skip Git or use the expected fallback."),
-        new("CandidateIdentityGitLaunchBudgetTests", "Pins the small launch count for a candidate identity lookup and its memo hit and miss."),
-        new("ChangeRiskClassificationMemoTests", "Pins diff launches on change-risk memo hits and invalidations."),
-        new("ChaosGateSeededRepositoryTemplateTests", "Pins the probe savings from copying the chaos-gate fixture seed."),
-        new("CliAcceptanceGitRepositoryTemplateTests", "Pins the probe savings from copying the CLI acceptance fixture repository."),
-        new("CliCommandResourceHelperCoverageTests", "Checks the Git probes made by the CLI resource helpers on their test inputs."),
-        new("CohortCandidateTemplateTests", "Pins update-index refreshes when copying a warm candidate template."),
-        new("CurrentBranchInProcessReadTests", "Checks current-branch lookups for zero launches on modeled layouts and targeted fallback otherwise."),
-        new("DogfoodFixtureTemplateTests", "Measures the Git probe savings of the dogfood fixture template."),
-        new("FailedRoundCheckpointRepositoryTemplateTests", "Pins the probe savings from copying the failed-round checkpoint fixture repository."),
-        new("FastForwardEqualCommitSkipTests", "Checks that base-equal worktrees skip status and merge and that a behind-base worktree still fast-forwards."),
-        new("FixtureRepositoryWriterTests", "Checks the probes made when the fixture writer constructs Git objects and refs."),
-        new("GitCliTestsSeededRepositoryTemplate", "Pins seed-copy and isolated commit probe counts for the Git CLI fixture."),
-        new("GitCommitLaunchCountRepositoryTemplateTests", "Compares warm copying with the four probes needed to construct its fixture seed."),
-        new("GitCommitLaunchCountSeededRepositoryTemplateTests", "Pins warm seed-copy probes and the shape of isolated commit operations."),
-        new("GitLaunchWindowCensusTests", "Checks census observer accounting with fixture probes and synthetic launch records."),
-        new("GitMetadataLookupCallSiteTests", "Checks that specific metadata lookup callers avoid path-query probes."),
-        new("GitMetadataLookupSeamParityTests", "Checks head lookup parity and probe routing at the metadata lookup seam."),
-        new("GitPathQueryParityTests", "Checks the path-query fallback and the probes removed by in-process path resolution."),
-        new("GitProbeRefFileFastPathFallbackTests", "Pins the fallback probes made when the ref-file reader declines an expression."),
-        new("GitProbeRefFileFastPathParityTests", "Checks ref-file resolution parity and zero-probe behavior for supported expressions."),
-        new("GitRefFileResolverFixtureConfigParityTests", "Checks Git probe use in ref resolution under controlled fixture configurations."),
-        new("GitRefFileResolverParityTests", "Pins the zero-or-one launch shape for resolving a single ref or object expression."),
-        new("GitRevisionReaderFileFastPathTests", "Checks cold revision and current-branch reads for their local fallback probe shape."),
-        new("GitRevisionReaderTests", "Checks Git revision lookups against the CLI and pins fallback launches on individual reads."),
-        new("GoalBranchScenarioTemplateTests", "Compares Git probe use for a goal-branch fixture template and its hand-built seed."),
-        new("GoalRepositoryWorktreeProvisionerFixtureRefReadTests", "Pins the verbs used by the provisioner fixture's ref reads and delegation."),
-        new("GoalRepositoryWorktreeProvisionerFixtureSeedTests", "Checks that the provisioner fixture can copy a warm seed without Git."),
-        new("GoalWorktreeTestsGitCommitLaunchCount", "Pins the launch shape of individual Git commit operations in a goal worktree."),
-        new("GroupedAdmissionPrepFactReuseTests", "Checks that a cached merge-conflict preparation step skips the probes used on a miss."),
-        new("HeadLookupReaderRoutingTests", "Checks that repeated calls to the head lookup helpers each stay in process."),
-        new("InProcessGitFunnelCensusShapeFallbackTests", "Pins census behavior for scoped Git observation and a single status launch."),
-        new("InProcessGitFunnelEquivalenceTests", "Checks that modeled Git operations avoid the probe launches used by the oracle."),
-        new("InProcessGitFunnelGeneralFormsLaunchScopeTests", "Checks that the funnel launches Git only within the expected observation scope."),
-        new("LandingExecutorTestsGitRepositoryTemplate", "Pins the Git probe savings of copying the landing executor's fixture repository."),
-        new("LongCohortCandidateSetupLaunchBudgetTests", "Bounds copying a warm candidate recipe relative to constructing its fixture seed."),
-        new("MainBranchGitRepositoryTemplateTests", "Pins the probe savings of copying the default-main fixture repository."),
-        new("MaterializationScriptedGitRunnerTests", "Checks that a scripted materialization runner intercepts Git probes at its seam."),
-        new("MergeTrainDeferralFixtureEquivalenceTests", "Compares setup probes for the templated and hand-built merge-train deferral fixtures."),
-        new("MergeTrainFocusedRecheckTests", "Checks Git probes used to set up or prepare the focused recheck fixture."),
-        new("MergeTrainRecheckFixtureTemplateTests", "Measures the Git probes used to construct and copy the merge-train recheck fixture."),
-        new("MultiRepositoryAcceptanceGateSeedTemplateTests", "Pins the probes remaining when reusing the acceptance gate's fixture seed."),
-        new("MultiRepositoryBranchTipReaderTests", "Pins the exact fallback commands for a single branch tip read."),
-        new("ProgressiveReviewSteeringRepositoryTemplateTests", "Pins the probe savings of copying the progressive-review steering fixture."),
-        new("RegistryAwareMergeFixtureSetupBudgetTests", "Bounds setup of the registry-aware merge fixture and its small merge cases."),
-        new("RemoteLaneSlotTimingSidecarTests", "Uses synthetic sidecar counts to check bound evaluation and result rendering."),
-        new("SoloRepairFindingRecheckEligibilityTests", "Pins the probes for computing a clean or dirty repair-finding scope."),
-        new("TickTestImpactPlanMemoInProcessReuseTests", "Checks that impact-plan memo validation uses supported in-process Git reads."),
-        new("WorkerBuildSeedTests", "Pins setup commands for the worker-build fixture's seeded checkout."),
-        new("WorkerDispatchTestsSeededRepositoryFixtureGitCommitLaunchCount", "Pins commit and setup probes on an isolated worker-dispatch fixture."),
-        new("WorkerDispatchTestsWorkerResultClassification", "Pins setup probes for worker-result classification fixture repositories."),
-        new("WorkerGitContextSingleStatusTests", "Pins the status and diff command shape of a worker's changed-file query."),
-        new("WorkerResultClassificationFixtureSetupBudgetTests", "Bounds construction and copying of classification fixtures across test cases."),
-        new("WorkTreeInProcessConfirmationTests", "Pins fallback launch counts for individual worktree-location confirmations."),
-        new("WorktreeChangeSetConfigKeyParityTests", "Checks probe routing for a change-set read under specific Git configuration overrides."),
-        new("WorktreeChangeSetFallbackTests", "Checks the status fallback and permitted tree-list probes for a single change-set read."),
-        new("WorktreeChangeSetLaunchCountTests", "Pins cold and warm lookup probes for a single worktree digest."),
-        new("WorktreeChangeSetParityTests", "Checks that modeled change-set reads agree with Git and issue only permitted tree-list probes."),
-        new("WorktreeDirtyTreeEquivalenceTests", "Pins the commands used by a modeled dirty-tree digest and its oracle."),
-        new("WorktreeDirtyTreeFallbackTests", "Pins the allowed commands for individual dirty-tree fallback shapes."),
-        new("WorktreeDirtyTreeLaunchBudgetTests", "Pins the ls-tree and status launch shapes of individual dirty-tree checks."),
-        new("WorktreeRootIgnoredInProcessTests", "Checks that a root-level ignore lookup resolves without starting Git."),
-        new("WorktreeSetupTemplateEquivalenceTests", "Pins update-index refreshes and setup probes for worktree template copies."),
-        new("WorktreeTreeDigestEquivalenceTests", "Checks launch shape alongside digest parity for individual fixture states."),
-        new("WorktreeTreeDigestLaunchCountTests", "Pins the exact lookup verbs required for each worktree digest state."),
-        new("WorktreeTreeDigestResolverFallbackTests", "Pins the commands used by a digest when in-process ref resolution declines."),
-        new("WorktreeVerifyLookupReaderTests", "Checks Git probe use at individual verification-ref lookup and reuse boundaries.")
+        new(typeof(AcceptanceCohortWorkflowTestsLongCohortRepeatedRunsSetupBudgetTests), "Bounds construction and warm copying of the repeated-run cohort fixture."),
+        new(typeof(AdditiveConflictGitFixtureLaunchTests), "Pins the additive-conflict fixture's constructor and rebase probe shapes."),
+        new(typeof(AutoRebindPatchEquivalenceFixtureSetupBudgetTests), "Bounds seed and worktree setup for the patch-equivalence fixture."),
+        new(typeof(BatchLoopGitRepositoryTemplateTests), "Pins the probe savings from copying the batch-loop fixture repository."),
+        new(typeof(BranchAbsentInProcessConfirmationTests), "Checks that individual absent-ref lookups skip Git or use the expected fallback."),
+        new(typeof(CandidateIdentityGitLaunchBudgetTests), "Pins the small launch count for a candidate identity lookup and its memo hit and miss."),
+        new(typeof(ChangeRiskClassificationMemoTests), "Pins diff launches on change-risk memo hits and invalidations."),
+        new(typeof(ChaosGateSeededRepositoryTemplateTests), "Pins the probe savings from copying the chaos-gate fixture seed."),
+        new(typeof(CliAcceptanceGitRepositoryTemplateTests), "Pins the probe savings from copying the CLI acceptance fixture repository."),
+        new(typeof(CliCommandResourceHelperCoverageTests), "Checks the Git probes made by the CLI resource helpers on their test inputs."),
+        new(typeof(CohortCandidateTemplateTests), "Pins update-index refreshes when copying a warm candidate template."),
+        new(typeof(CurrentBranchInProcessReadTests), "Checks current-branch lookups for zero launches on modeled layouts and targeted fallback otherwise."),
+        new(typeof(DogfoodFixtureTemplateTests), "Measures the Git probe savings of the dogfood fixture template."),
+        new(typeof(FailedRoundCheckpointRepositoryTemplateTests), "Pins the probe savings from copying the failed-round checkpoint fixture repository."),
+        new(typeof(FastForwardEqualCommitSkipTests), "Checks that base-equal worktrees skip status and merge and that a behind-base worktree still fast-forwards."),
+        new(typeof(FixtureRepositoryWriterTests), "Checks the probes made when the fixture writer constructs Git objects and refs."),
+        new(typeof(GitCliTestsSeededRepositoryTemplate), "Pins seed-copy and isolated commit probe counts for the Git CLI fixture."),
+        new(typeof(GitCommitLaunchCountRepositoryTemplateTests), "Compares warm copying with the four probes needed to construct its fixture seed."),
+        new(typeof(GitCommitLaunchCountSeededRepositoryTemplateTests), "Pins warm seed-copy probes and the shape of isolated commit operations."),
+        new(typeof(GitLaunchWindowCensusTests), "Checks census observer accounting with fixture probes and synthetic launch records."),
+        new(typeof(GitMetadataLookupCallSiteTests), "Checks that specific metadata lookup callers avoid path-query probes."),
+        new(typeof(GitMetadataLookupSeamParityTests), "Checks head lookup parity and probe routing at the metadata lookup seam."),
+        new(typeof(GitPathQueryParityTests), "Checks the path-query fallback and the probes removed by in-process path resolution."),
+        new(typeof(GitProbeRefFileFastPathFallbackTests), "Pins the fallback probes made when the ref-file reader declines an expression."),
+        new(typeof(GitProbeRefFileFastPathParityTests), "Checks ref-file resolution parity and zero-probe behavior for supported expressions."),
+        new(typeof(GitRefFileResolverFixtureConfigParityTests), "Checks Git probe use in ref resolution under controlled fixture configurations."),
+        new(typeof(GitRefFileResolverParityTests), "Pins the zero-or-one launch shape for resolving a single ref or object expression."),
+        new(typeof(GitRevisionReaderFileFastPathTests), "Checks cold revision and current-branch reads for their local fallback probe shape."),
+        new(typeof(GitRevisionReaderTests), "Checks Git revision lookups against the CLI and pins fallback launches on individual reads."),
+        new(typeof(GoalBranchScenarioTemplateTests), "Compares Git probe use for a goal-branch fixture template and its hand-built seed."),
+        new(typeof(GoalRepositoryWorktreeProvisionerFixtureRefReadTests), "Pins the verbs used by the provisioner fixture's ref reads and delegation."),
+        new(typeof(GoalRepositoryWorktreeProvisionerFixtureSeedTests), "Checks that the provisioner fixture can copy a warm seed without Git."),
+        new(typeof(GoalWorktreeTestsGitCommitLaunchCount), "Pins the launch shape of individual Git commit operations in a goal worktree."),
+        new(typeof(GroupedAdmissionPrepFactReuseTests), "Checks that a cached merge-conflict preparation step skips the probes used on a miss."),
+        new(typeof(HeadLookupReaderRoutingTests), "Checks that repeated calls to the head lookup helpers each stay in process."),
+        new(typeof(InProcessGitFunnelCensusShapeFallbackTests), "Pins census behavior for scoped Git observation and a single status launch."),
+        new(typeof(InProcessGitFunnelEquivalenceTests), "Checks that modeled Git operations avoid the probe launches used by the oracle."),
+        new(typeof(InProcessGitFunnelGeneralFormsLaunchScopeTests), "Checks that the funnel launches Git only within the expected observation scope."),
+        new(typeof(LandingExecutorTestsGitRepositoryTemplate), "Pins the Git probe savings of copying the landing executor's fixture repository."),
+        new(typeof(LongCohortCandidateSetupLaunchBudgetTests), "Bounds copying a warm candidate recipe relative to constructing its fixture seed."),
+        new(typeof(MainBranchGitRepositoryTemplateTests), "Pins the probe savings of copying the default-main fixture repository."),
+        new(typeof(MaterializationScriptedGitRunnerTests), "Checks that a scripted materialization runner intercepts Git probes at its seam."),
+        new(typeof(MergeTrainDeferralFixtureEquivalenceTests), "Compares setup probes for the templated and hand-built merge-train deferral fixtures."),
+        new(typeof(MergeTrainFocusedRecheckTests), "Checks Git probes used to set up or prepare the focused recheck fixture."),
+        new(typeof(MergeTrainRecheckFixtureTemplateTests), "Measures the Git probes used to construct and copy the merge-train recheck fixture."),
+        new(typeof(MultiRepositoryAcceptanceGateSeedTemplateTests), "Pins the probes remaining when reusing the acceptance gate's fixture seed."),
+        new(typeof(MultiRepositoryBranchTipReaderTests), "Pins the exact fallback commands for a single branch tip read."),
+        new(typeof(ProgressiveReviewSteeringRepositoryTemplateTests), "Pins the probe savings of copying the progressive-review steering fixture."),
+        new(typeof(RegistryAwareMergeFixtureSetupBudgetTests), "Bounds setup of the registry-aware merge fixture and its small merge cases."),
+        new(typeof(RemoteLaneSlotTimingSidecarTests), "Uses synthetic sidecar counts to check bound evaluation and result rendering."),
+        new(typeof(SoloRepairFindingRecheckEligibilityTests), "Pins the probes for computing a clean or dirty repair-finding scope."),
+        new(typeof(TickTestImpactPlanMemoInProcessReuseTests), "Checks that impact-plan memo validation uses supported in-process Git reads."),
+        new(typeof(WorkerBuildSeedTests), "Pins setup commands for the worker-build fixture's seeded checkout."),
+        new(typeof(WorkerDispatchTestsSeededRepositoryFixtureGitCommitLaunchCount), "Pins commit and setup probes on an isolated worker-dispatch fixture."),
+        new(typeof(WorkerDispatchTestsWorkerResultClassification), "Pins setup probes for worker-result classification fixture repositories."),
+        new(typeof(WorkerGitContextSingleStatusTests), "Pins the status and diff command shape of a worker's changed-file query."),
+        new(typeof(WorkerResultClassificationFixtureSetupBudgetTests), "Bounds construction and copying of classification fixtures across test cases."),
+        new(typeof(WorkTreeInProcessConfirmationTests), "Pins fallback launch counts for individual worktree-location confirmations."),
+        new(typeof(WorktreeChangeSetConfigKeyParityTests), "Checks probe routing for a change-set read under specific Git configuration overrides."),
+        new(typeof(WorktreeChangeSetFallbackTests), "Checks the status fallback and permitted tree-list probes for a single change-set read."),
+        new(typeof(WorktreeChangeSetLaunchCountTests), "Pins cold and warm lookup probes for a single worktree digest."),
+        new(typeof(WorktreeChangeSetParityTests), "Checks that modeled change-set reads agree with Git and issue only permitted tree-list probes."),
+        new(typeof(WorktreeDirtyTreeEquivalenceTests), "Pins the commands used by a modeled dirty-tree digest and its oracle."),
+        new(typeof(WorktreeDirtyTreeFallbackTests), "Pins the allowed commands for individual dirty-tree fallback shapes."),
+        new(typeof(WorktreeDirtyTreeLaunchBudgetTests), "Pins the ls-tree and status launch shapes of individual dirty-tree checks."),
+        new(typeof(WorktreeRootIgnoredInProcessTests), "Checks that a root-level ignore lookup resolves without starting Git."),
+        new(typeof(WorktreeSetupTemplateEquivalenceTests), "Pins update-index refreshes and setup probes for worktree template copies."),
+        new(typeof(WorktreeTreeDigestEquivalenceTests), "Checks launch shape alongside digest parity for individual fixture states."),
+        new(typeof(WorktreeTreeDigestLaunchCountTests), "Pins the exact lookup verbs required for each worktree digest state."),
+        new(typeof(WorktreeTreeDigestResolverFallbackTests), "Pins the commands used by a digest when in-process ref resolution declines."),
+        new(typeof(WorktreeVerifyLookupReaderTests), "Checks Git probe use at individual verification-ref lookup and reuse boundaries.")
     ];
 
     [Fact]
     public void EveryGitLaunchCeilingClassIsRegisteredOrExempt()
     {
         var root = VerifiedRepositoryRoot.Find();
-        var names = PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => entry.TestClass).ToArray();
         var ceilings = FindCeilingClasses(Path.Combine(root, "tests", ProjectName));
-        var detectedNames = ceilings.Select(ceiling => ceiling.TestClass).ToHashSet(StringComparer.Ordinal);
+        var detectedNames = ceilings.Select(ceiling => ceiling.QualifiedName).ToHashSet(StringComparer.Ordinal);
+        var registered = RegisteredClassNames();
+        var exempted = ExemptedClassNames();
 
-        var unclassified = Unclassified(ceilings, names, Exemptions.Select(entry => entry.TestClass));
+        var unclassified = Unclassified(ceilings, registered, exempted);
         Assert.True(unclassified.Length == 0,
             $"Classify these Git launch ceilings: {string.Join(", ", unclassified)}");
-        Assert.Empty(names.Except(detectedNames, StringComparer.Ordinal));
-        Assert.Empty(Exemptions.Select(entry => entry.TestClass).Except(detectedNames, StringComparer.Ordinal));
+        Assert.Empty(registered.Except(detectedNames, StringComparer.Ordinal));
+        Assert.Empty(exempted.Except(detectedNames, StringComparer.Ordinal));
 
+        var names = PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => entry.TestClass).ToArray();
         var resolution = DeveloperDeferredTestSelections.ResolveNames(root, names, requireUniqueSourceFile: true);
         Assert.Empty(resolution.NotRun);
         Assert.All(resolution.Selections, selection => Assert.Equal(ProjectName, selection.TestProject));
@@ -114,7 +116,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
     {
         Assert.All(Exemptions, entry => Assert.False(string.IsNullOrWhiteSpace(entry.Reason),
             $"{entry.TestClass} needs a written exemption reason."));
-        Assert.DoesNotContain(Exemptions, entry => PreTesterLaunchBudgetGuardClasses.ContainsClass(entry.TestClass));
+        Assert.Empty(ExemptedClassNames().Intersect(RegisteredClassNames(), StringComparer.Ordinal));
     }
 
     [Theory]
@@ -153,8 +155,8 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
                 """);
 
             var ceilings = FindCeilingClasses(Path.Combine(root, "tests", ProjectName));
-            var listed = PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => entry.TestClass).ToArray();
-            var exempted = Exemptions.Select(entry => entry.TestClass).ToArray();
+            var listed = RegisteredClassNames();
+            var exempted = ExemptedClassNames();
             Assert.StartsWith($"{name} (", Assert.Single(Unclassified(ceilings, listed, exempted)));
             Assert.Empty(Unclassified(ceilings, listed.Append(name), exempted));
             Assert.Empty(Unclassified(ceilings, listed, exempted.Append(name)));
@@ -165,12 +167,52 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         }
     }
 
+    [Fact]
+    public void ExemptionDoesNotCoverSameNamedClassInAnotherNamespace()
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "Fixture.cs"), """
+                namespace Mcg.AgentOrchestrator.Infrastructure.Tests
+                {
+                    public class CandidateIdentityGitLaunchBudgetTests
+                    {
+                        [Fact] public void ChecksTheCeiling() => Assert.Empty(launches);
+                    }
+                }
+                namespace OtherNamespace
+                {
+                    public class CandidateIdentityGitLaunchBudgetTests
+                    {
+                        [Fact] public void ChecksTheCeiling() => Assert.Empty(launches);
+                    }
+                }
+                """);
+
+            var ceilings = FindCeilingClasses(root);
+            Assert.Equal(2, ceilings.Length);
+            Assert.StartsWith("OtherNamespace.CandidateIdentityGitLaunchBudgetTests (",
+                Assert.Single(Unclassified(ceilings, RegisteredClassNames(), ExemptedClassNames())));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // The pre-Tester registry uses simple selectors for top-level classes in this test project.
+    private static IEnumerable<string> RegisteredClassNames() =>
+        PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => $"{ProjectName}.{entry.TestClass}");
+
+    private static IEnumerable<string> ExemptedClassNames() => Exemptions.Select(entry => entry.TestClass.FullName!);
+
     private static string[] Unclassified(IEnumerable<CeilingClass> ceilings, IEnumerable<string> listed,
         IEnumerable<string> exempted)
     {
         var classified = listed.Concat(exempted).ToHashSet(StringComparer.Ordinal);
-        return ceilings.Where(ceiling => !classified.Contains(ceiling.TestClass))
-            .Select(ceiling => $"{ceiling.TestClass} ({ceiling.Marker})").Order(StringComparer.Ordinal).ToArray();
+        return ceilings.Where(ceiling => !classified.Contains(ceiling.QualifiedName))
+            .Select(ceiling => $"{ceiling.QualifiedName} ({ceiling.Marker})").Order(StringComparer.Ordinal).ToArray();
     }
 
     private static CeilingClass[] FindCeilingClasses(string sourceRoot)
@@ -180,9 +222,9 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
             .SelectMany(ReadClassParts)
             .GroupBy(part => part.QualifiedName, StringComparer.Ordinal)
             .Where(parts => parts.Any(part => part.DeclaresTest))
-            .Select(parts => (parts.First().TestClass, Marker: parts.FirstOrDefault(part => part.Marker is not null)?.Marker))
+            .Select(parts => (parts.Key, Marker: parts.FirstOrDefault(part => part.Marker is not null)?.Marker))
             .Where(match => match.Marker is not null)
-            .Select(match => new CeilingClass(match.TestClass, match.Marker!))
+            .Select(match => new CeilingClass(match.Key, match.Marker!))
             .ToArray();
     }
 
@@ -194,17 +236,20 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
             throw new InvalidDataException($"Cannot inspect Git launch budget test source '{path}'. {error}");
 
         return tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
-            .Select(declaration => new ClassPart(QualifiedName(declaration), declaration.Identifier.ValueText,
+            .Select(declaration => new ClassPart(QualifiedName(declaration),
                 DeclaresTest(declaration), FindMarker(declaration)));
     }
 
-    private static string QualifiedName(ClassDeclarationSyntax declaration) =>
-        string.Join(".", declaration.AncestorsAndSelf().Reverse().Select(node => node switch
-        {
-            BaseNamespaceDeclarationSyntax ns => ns.Name.ToString(),
-            TypeDeclarationSyntax type => $"{type.Identifier.ValueText}`{type.Arity}",
-            _ => null
-        }).OfType<string>());
+    // Match Type.FullName for namespace, nested type and generic arity boundaries.
+    private static string QualifiedName(ClassDeclarationSyntax declaration)
+    {
+        var scope = declaration.Ancestors().Reverse();
+        var namespaces = scope.OfType<BaseNamespaceDeclarationSyntax>()
+            .Select(ns => string.Concat(ns.Name.DescendantTokens().Select(token => token.ValueText)));
+        var types = scope.OfType<TypeDeclarationSyntax>().Append(declaration)
+            .Select(type => type.Arity == 0 ? type.Identifier.ValueText : $"{type.Identifier.ValueText}`{type.Arity}");
+        return string.Join(".", namespaces.Append(string.Join("+", types)));
+    }
 
     private static bool DeclaresTest(ClassDeclarationSyntax declaration) =>
         declaration.Members.OfType<MethodDeclarationSyntax>().SelectMany(method => method.AttributeLists)
