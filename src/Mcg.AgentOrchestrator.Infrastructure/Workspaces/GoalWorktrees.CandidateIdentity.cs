@@ -35,7 +35,17 @@ public static partial class GoalWorktrees
         out CandidateIdentity? identity,
         out string failureReason,
         Func<string, IReadOnlyList<string>, string>? manifestIdentity = null,
-        string? projectHomeDirectory = null)
+        string? projectHomeDirectory = null) => TryComputeCandidateIdentity(worktreePath, integrationBranch,
+            out identity, out failureReason, manifestIdentity, projectHomeDirectory, memo: null);
+
+    internal static bool TryComputeCandidateIdentity(
+        string worktreePath,
+        string integrationBranch,
+        out CandidateIdentity? identity,
+        out string failureReason,
+        Func<string, IReadOnlyList<string>, string>? manifestIdentity,
+        string? projectHomeDirectory,
+        CandidateManifestIdentityMemo? memo)
     {
         identity = null;
         failureReason = string.Empty;
@@ -60,7 +70,7 @@ public static partial class GoalWorktrees
                 return false;
             var manifest = manifestIdentity is not null
                 ? manifestIdentity(worktreePath, changedFiles)
-                : ComputeCandidateManifestIdentity(worktreePath, integrationBranch, baseSha, changedFiles, projectHomeDirectory);
+                : ComputeCandidateManifestIdentity(worktreePath, integrationBranch, baseSha, changedFiles, projectHomeDirectory, memo);
             if (string.IsNullOrWhiteSpace(manifest))
                 return Fail("manifest-unavailable", out failureReason);
             identity = new CandidateIdentity(patchId, closureHash, manifest);
@@ -73,15 +83,14 @@ public static partial class GoalWorktrees
     }
 
     private static string ComputeCandidateManifestIdentity(string worktreePath, string integrationBranch,
-        string mergeBase, IReadOnlyList<string> changedFiles, string? projectHomeDirectory)
+        string mergeBase, IReadOnlyList<string> changedFiles, string? projectHomeDirectory, CandidateManifestIdentityMemo? memo)
     {
-        string Compute() => GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(
-            worktreePath, changedFiles, projectHomeDirectory);
-        return CandidateImpactPlanner.Value is { } planner
-            ? ManifestScopedImpactPlan.WithRawPlanner(
+        memo ??= CandidateManifestIdentityMemo.ForWorktree(worktreePath, projectHomeDirectory);
+        var planner = CandidateImpactPlanner.Value;
+        return memo.GetOrCompute(worktreePath, integrationBranch, mergeBase, changedFiles, projectHomeDirectory,
+            planner is null ? null : compute => ManifestScopedImpactPlan.WithRawPlanner(
                 (summary, root) => string.Equals(root, worktreePath, StringComparison.Ordinal)
-                    ? planner(root, integrationBranch, mergeBase, summary) : null, Compute)
-            : Compute();
+                    ? planner(root, integrationBranch, mergeBase, summary) : null, compute));
     }
 
     internal static bool TryResolveCandidateMergeBase(string worktreePath, string integrationBranch, out string mergeBase)

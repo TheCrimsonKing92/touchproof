@@ -201,6 +201,9 @@ public sealed class ConductorBatchLoopTestsWalkStepLedger(ITestOutputHelper outp
     private static string HoldSteps(int calls, int refreshCpu = 0, int refreshWall = 0, int entryCpu = 0, int entryWall = 0) =>
         $"walk-held-goal:0:0:{calls},walk-running-refresh:{refreshCpu}:{refreshWall}:{calls},walk-running-glance:0:0:0," +
         $"walk-hold-entry-gates:{entryCpu}:{entryWall}:{calls},walk-hold-lifecycle-reconcile:0:0:{calls},walk-hold-lifecycle-facts:0:0:{calls}," +
+        $"walk-hold-entry-holds:0:0:{calls},walk-hold-lifecycle-entry:0:0:{calls},walk-hold-deferred-no-change:0:0:{calls}," +
+        $"walk-hold-recovery-routing:0:0:{calls},walk-dispatch-admission-holds:0:0:0," +
+        "walk-dispatch-workspace-integration:0:0:0,walk-dispatch-candidate-holds:0:0:0," +
         "walk-running-hold-reason:0:0:0,walk-changed-files:0:0:0,walk-candidate-context:0:0:0," +
         "walk-finding-sibling-classes:0:0:0,walk-recovery-facts:0:0:0,walk-recovery-observe-finding:0:0:0," +
         $"walk-recovery-failure-source:0:0:0,walk-recovery-evidence-attempt:0:0:0,walk-candidate-revision:0:0:0,walk-goal-overhead:0:0:{calls},";
