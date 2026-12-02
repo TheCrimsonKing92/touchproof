@@ -3165,7 +3165,11 @@ public sealed class WorkerProcessJobsTests : IDisposable
         var checkedCallers = new Dictionary<string, string>
         {
             [Path.Combine("src", "Mcg.AgentOrchestrator.Execution", "Processes", "BackgroundDispatchRunner.cs")] =
-                "if (!WorkerProcessJobs.TryRegister(",
+                "if (!DispatchHostLaunchOwnership.TryRegisterWorker(",
+            [Path.Combine("src", "Mcg.AgentOrchestrator.Execution", "Processes", "PlannerSampleDispatcher.cs")] =
+                "if (!DispatchHostLaunchOwnership.TryRegisterWorker(",
+            [Path.Combine("src", "Mcg.AgentOrchestrator.Execution", "Processes", "DispatchHostLaunchOwnership.cs")] =
+                "return WorkerProcessJobs.TryRegister(process, ownerId, out failure);",
             [Path.Combine("src", "Mcg.AgentOrchestrator.Infrastructure", "Workspaces", "LocalProcessVerifier.cs")] =
                 "WorkerProcessJobs.StartRegisteredOwnedRedirectedOrThrow(",
             [Path.Combine("src", "Mcg.AgentOrchestrator.Infrastructure", "Workspaces", "AcceptanceCheckProcessInvoker.cs")] =

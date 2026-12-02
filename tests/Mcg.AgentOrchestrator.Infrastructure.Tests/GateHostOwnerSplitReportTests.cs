@@ -12,7 +12,8 @@ public sealed class GateHostOwnerSplitReportTests : IDisposable
     {
         Directory.CreateDirectory(_root);
         var gatePath = Path.Combine(_root, GateHostSampleLedger.FileName);
-        var store = new HostAttributionStore(HostAttributionStore.Beside(gatePath));
+        var attributionPath = HostAttributionStore.Beside(gatePath);
+        var store = new HostAttributionStore(attributionPath);
         var summaries = new List<string>();
         var samples = new List<HostAttributionSample>();
         for (var i = 0; i < 5; i++)
@@ -31,6 +32,9 @@ public sealed class GateHostOwnerSplitReportTests : IDisposable
             }));
         }
         File.WriteAllLines(gatePath, summaries);
+
+        Assert.Equal(samples.Select(sample => sample.ObservedAt),
+            HostAttributionStore.Read(attributionPath).Select(sample => sample.ObservedAt));
 
         var report = GateHostHeadroomReport.Read(gatePath, 5, 24);
         Assert.Equal(5, report.Owners.Count(window => window.Kind == "gate"));

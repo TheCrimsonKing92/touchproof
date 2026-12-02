@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 
@@ -92,7 +91,18 @@ internal sealed class HostAttributionStore(string path)
             return Parse(line)?.ObservedAt >= oldest;
         var value = line.AsSpan(prefix.Length);
         var end = value.IndexOf('"');
-        return end > 0 && DateTimeOffset.TryParse(value[..end], CultureInfo.InvariantCulture,
-            DateTimeStyles.RoundtripKind, out var observed) && observed >= oldest;
+        if (end <= 0)
+            return false;
+
+        try
+        {
+            // Decode the quoted timestamp because the JSON writer can escape the UTC offset's plus sign.
+            var quotedTimestamp = line.AsSpan(prefix.Length - 1, end + 2);
+            return JsonSerializer.Deserialize<DateTimeOffset>(quotedTimestamp) >= oldest;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }
