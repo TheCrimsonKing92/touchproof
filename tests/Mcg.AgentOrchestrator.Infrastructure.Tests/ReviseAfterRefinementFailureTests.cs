@@ -181,7 +181,169 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
         Assert.Null(SpecRefinementLaunchAttemptStore.ForWorkspace(scenario.Workspace).Get(scenario.GoalId));
     }
 
-    private async Task<Scenario> CreateScenarioAsync(bool hasRow = true)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangedCriterionBarDiscardsRefinedSpecAndRequeuesRefiner(bool joined)
+    {
+        const string originalBrief = "Original coverage brief.\n\n## Acceptance criteria\n\n1. Coverage reaches 40 percent.";
+        const string revisedBrief = "Require at least 60 percent coverage.\n\n## Acceptance criteria\n\n1. Coverage reaches 60 percent.";
+        var task = new TaskSpec(TaskId.New(), "Consume the revised specification", AgentRole.Developer);
+        var scenario = await CreateScenarioAsync(brief: originalBrief, task: task);
+        var initialProvider = new RecordingProvider("""
+            {
+              "behavioralContract": "Require at least 40 percent coverage.",
+              "acceptanceCriteria": [{"text":"Coverage reaches 40 percent.","phase":"PreLanding","declared_index":1}],
+              "verificationClass": "TestVerifiable",
+              "decisions": [
+                {"question":"What coverage is needed?","choice":"40 percent","rationale":"Use the initial bar."},
+                {"question":"When does the gate pass?","choice":"At 40%","rationale":"Apply the initial bar."}
+              ],
+              "forks": []
+            }
+            """);
+        Assert.True((await ProcessAsync(scenario, initialProvider)).Attached);
+        scenario.Kernel = await scenario.Repository.LoadAsync();
+        var initialSpec = scenario.Goal.RefinedSpec;
+        Assert.NotNull(initialSpec);
+        Assert.Equal("Require at least 40 percent coverage.", initialSpec.BehavioralContract);
+        Assert.Equal(["40 percent", "At 40%"], initialSpec.Decisions.Select(decision => decision.Choice));
+        Assert.False(SpecRefinementFailureResetEvaluation.Evaluate(scenario.Workspace, scenario.Goal));
+
+        var output = await ReviseAsync(scenario, revisedBrief, joined);
+
+        Assert.Null(scenario.Goal.RefinedSpec);
+        Assert.Empty(scenario.Goal.RefinedSpecVersions);
+        Assert.Empty(scenario.Goal.CriterionEvidenceObligations);
+        Assert.Contains("refined-criteria=reset", output, StringComparison.Ordinal);
+        Assert.True(GoalRefinementWorkCoordinator.HasPendingWork(scenario.Goal));
+        Assert.Equal(GoalRefinementReadiness.Pending, Readiness(scenario, await AssertPendingAsync(scenario)));
+        var segments = scenario.Kernel.BuildTaskBriefSource(scenario.GoalId, task.Id).Segments;
+        var workerText = string.Join("\n", segments.SelectMany(segment => segment.Lines));
+        Assert.Contains("Coverage reaches 60 percent.", workerText, StringComparison.Ordinal);
+        Assert.DoesNotContain("40 percent", workerText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("40%", workerText, StringComparison.Ordinal);
+
+        var revisedProvider = new RecordingProvider("""
+            {
+              "behavioralContract": "Enforce the 60 percent coverage bar.",
+              "acceptanceCriteria": [{"text":"Coverage reaches 60 percent.","phase":"PreLanding","declared_index":1}],
+              "verificationClass": "TestVerifiable",
+              "decisions": [{"question":"What coverage is needed?","choice":"60 percent","rationale":"Use the revised bar."}],
+              "forks": []
+            }
+            """);
+        var result = await ProcessAsync(scenario, revisedProvider);
+        Assert.True(result.Claimed);
+        Assert.True(result.Attached);
+        Assert.Equal(1, revisedProvider.Calls);
+        Assert.NotNull(revisedProvider.Request);
+        Assert.Contains(revisedProvider.Request.Messages,
+            message => message.Content.Contains(revisedBrief, StringComparison.Ordinal));
+        scenario.Kernel = await scenario.Repository.LoadAsync();
+        var revisedSpec = scenario.Goal.RefinedSpec;
+        Assert.NotNull(revisedSpec);
+        Assert.Equal("Enforce the 60 percent coverage bar.", revisedSpec.BehavioralContract);
+        Assert.Equal(["Coverage reaches 60 percent."], revisedSpec.AcceptanceCriteria);
+        Assert.Equal(new RefinedSpecDecision("What coverage is needed?", "60 percent", "Use the revised bar."),
+            Assert.Single(revisedSpec.Decisions));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task EvidencedObligationKeepsReDerivedSpecWithoutRequeue(bool joined, bool hasPendingRepair)
+    {
+        var scenario = await CreateScenarioAsync(hasRow: false);
+        const string operatorCriterion = "Operator check";
+        const string repairCriterion = "Observe service.";
+        const string repairScope = "lifecycle declaration repair required";
+        scenario.Kernel.SetGoalRefinedSpec(scenario.GoalId, new RefinedSpec(
+            "Old operator check contract.",
+            hasPendingRepair ? [operatorCriterion, repairCriterion] : [operatorCriterion],
+            VerificationClass.TestVerifiable,
+            [new("Who checks the old criterion?", "Operator", "Use the original check.")], [])
+        {
+            OperatorOwnedAcceptanceCriteria = [operatorCriterion]
+        });
+        var obligation = Assert.Single(scenario.Goal.CriterionEvidenceObligations);
+        scenario.Kernel.RecordCriterionEvidence(scenario.GoalId, obligation.Id, obligation.Owner,
+            new string('a', 40), "operator-proof", obligation.RequiredScope, true, "Verified operator check");
+        if (hasPendingRepair)
+        {
+            var snapshot = scenario.Kernel.ExportGoalSnapshot(scenario.GoalId);
+            var version = Assert.Single(scenario.Goal.RefinedSpecVersions);
+            var repair = new CriterionEvidenceObligation(
+                CriterionEvidenceObligation.BuildId(version.Version, 1), 1, version.Version, repairCriterion,
+                CriterionEvidenceOwner.Unknown, CriterionEvidenceState.Pending, repairScope,
+                "Stored lifecycle declaration repair", version.RecordedAt);
+            scenario.Kernel.ReplaceGoalWithSnapshot(snapshot with
+            {
+                CriterionEvidenceObligations = [.. scenario.Goal.CriterionEvidenceObligations, repair]
+            });
+        }
+        await scenario.Repository.SaveAsync(scenario.Kernel);
+        scenario.Kernel = await scenario.Repository.LoadAsync();
+        Assert.Contains(scenario.Goal.CriterionEvidenceObligations,
+            item => item.Id == obligation.Id && item.ReceiptId is not null);
+        if (hasPendingRepair)
+        {
+            var repair = Assert.Single(scenario.Goal.CriterionEvidenceObligations, item => item.Criterion == repairCriterion);
+            Assert.Equal(CriterionEvidenceState.Pending, repair.State);
+            Assert.Equal(repairScope, repair.RequiredScope);
+        }
+        Assert.Equal(hasPendingRepair, SpecRefinementFailureResetEvaluation.Evaluate(scenario.Workspace, scenario.Goal));
+        Assert.Null(ReadRow(scenario));
+
+        var output = await ReviseAsync(scenario, RevisedBrief, joined);
+
+        Assert.Contains("refined-criteria=1", output, StringComparison.Ordinal);
+        Assert.Equal(RevisedBrief, scenario.Goal.AuthoritativeBrief.Text);
+        var spec = scenario.Goal.RefinedSpec;
+        Assert.NotNull(spec);
+        Assert.Equal("Revised recovery-only sentence.", spec.BehavioralContract);
+        Assert.Equal(["Revised criterion."], spec.AcceptanceCriteria);
+        Assert.Empty(spec.Decisions);
+        Assert.Contains(scenario.Goal.CriterionEvidenceObligations,
+            item => item.Id == obligation.Id && item.ReceiptId is not null);
+        Assert.False(GoalRefinementWorkCoordinator.HasPendingWork(scenario.Goal));
+        Assert.Null(ReadRow(scenario));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task UnchangedCriteriaKeepsSpecContractDecisionsAndDoesNotRequeue(bool hasRow, bool joined)
+    {
+        var scenario = await CreateScenarioAsync(hasRow);
+        var originalSpec = new RefinedSpec("Stable contract", ["Original criterion."], VerificationClass.TestVerifiable,
+            [new("Which criterion applies?", "Original criterion.", "Keep the existing requirement.")], []);
+        scenario.Kernel.SetGoalRefinedSpec(scenario.GoalId, originalSpec);
+        await scenario.Repository.SaveAsync(scenario.Kernel);
+        var before = ReadRow(scenario);
+        const string revisedProse = "Revised prose only.\n\n## Acceptance criteria\n\n1. Original criterion.";
+
+        var output = await ReviseAsync(scenario, revisedProse, joined);
+
+        Assert.Contains("refined-criteria=unchanged", output, StringComparison.Ordinal);
+        Assert.Equal(revisedProse, scenario.Goal.AuthoritativeBrief.Text);
+        var spec = scenario.Goal.RefinedSpec;
+        Assert.NotNull(spec);
+        Assert.Equal(originalSpec.BehavioralContract, spec.BehavioralContract);
+        Assert.Equal(originalSpec.AcceptanceCriteria, spec.AcceptanceCriteria);
+        Assert.Equal(Assert.Single(originalSpec.Decisions), Assert.Single(spec.Decisions));
+        Assert.Equal(1, Assert.Single(scenario.Goal.RefinedSpecVersions).BriefVersion);
+        Assert.False(GoalRefinementWorkCoordinator.HasPendingWork(scenario.Goal));
+        Assert.Equal(before, ReadRow(scenario));
+        Assert.Equal(hasRow ? 1 : 0,
+            (await scenario.Repository.ListOutboxMessagesAsync(GoalRefinementWorkCoordinator.OutboxKind)).Count);
+    }
+
+    private async Task<Scenario> CreateScenarioAsync(bool hasRow = true, string brief = OriginalBrief, TaskSpec? task = null)
     {
         var workspace = CreateRefinedWorkspace(CreateTempDirectory());
         ModelFunctionCatalogStore.Save(workspace.ModelFunctionCatalogPath, new ModelFunctionCatalog([
@@ -190,7 +352,7 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
         ]));
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         var kernel = new AgentOrchestratorKernel();
-        var goal = kernel.CreateGoal(OriginalBrief);
+        var goal = kernel.CreateGoal(brief, task is null ? null : [task]);
         GoalRefinementWorkCoordinator.RecordPending(kernel, goal.Id);
         await repository.SaveAsync(kernel);
         if (hasRow) await repository.EnsureOutboxMessageAsync(GoalRefinementWorkCoordinator.CreateMessage(goal.Id));
