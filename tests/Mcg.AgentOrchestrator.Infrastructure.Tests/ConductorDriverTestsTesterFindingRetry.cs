@@ -394,7 +394,7 @@ public sealed class ConductorDriverTestsTesterFindingRetry
     [Xunit.Theory]
     [Xunit.InlineData(true)]
     [Xunit.InlineData(false)]
-    public void DeveloperOwnedTesterFindingWithoutCommittedDeveloperEscalates(bool includeEvidenceRequest)
+    public void TesterFindingWithoutDeveloperTargetRunsOnlyWithEvidenceRequest(bool includeEvidenceRequest)
     {
         var (kernel, goal) = SoftwareGoal();
         var tester = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
@@ -405,8 +405,15 @@ public sealed class ConductorDriverTestsTesterFindingRetry
 
         var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
 
-        // With no feasible upstream Developer there is nothing to defer, so the unchanged escalation
-        // stands and no paid focused round is spent.
+        if (includeEvidenceRequest)
+        {
+            Assert.Equal(1, harness.FocusedRuns);
+            Assert.Equal(tester.Id, harness.RetriedTaskId);
+            Assert.Null(harness.Escalation);
+            Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome);
+            return;
+        }
+
         Assert.Equal(0, harness.FocusedRuns);
         Assert.Null(harness.RetriedTaskId);
         Assert.Contains("could not be routed to an upstream Developer task", harness.Escalation, StringComparison.Ordinal);
@@ -435,7 +442,7 @@ public sealed class ConductorDriverTestsTesterFindingRetry
         Assert.Null(harness.Escalation);
     }
 
-    private sealed class RetryHarness(AgentOrchestratorKernel kernel)
+    internal sealed class RetryHarness(AgentOrchestratorKernel kernel)
     {
         public int FocusedRuns { get; private set; }
 
@@ -458,8 +465,8 @@ public sealed class ConductorDriverTestsTesterFindingRetry
                 {
                     FocusedRuns++;
                     return candidateRed
-                        ? CandidateRedFindingEvidence(request, CandidateSha)
-                        : DualArmFindingEvidence(request, baselineDisposition, CandidateSha);
+                        ? CandidateRedFindingEvidence(request, candidateShaOverride)
+                        : DualArmFindingEvidence(request, baselineDisposition, candidateShaOverride);
                 },
                 dispatchAndStart: _ => DispatchStartOutcome.Started(),
                 retryTaskWithCause: (goalId, taskId, message, roundKind, cause) =>

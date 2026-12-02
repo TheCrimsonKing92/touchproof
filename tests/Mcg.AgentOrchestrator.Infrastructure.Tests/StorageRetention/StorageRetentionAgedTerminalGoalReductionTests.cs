@@ -33,7 +33,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var final = WriteAttempt(fixture, store, "final", 2);
         var before = ReadTree(Path.Combine(fixture.AttemptRoot(store), GoalId));
 
-        var result = fixture.Run(null, TerminalGoal(fixture, 20, status));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20, status));
 
         foreach (var attempt in new[] { failure, final })
         {
@@ -75,7 +75,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var directory = Path.Combine(fixture.AttemptRoot(store), GoalId);
         var before = ReadTree(directory);
 
-        var result = fixture.Run(null, TerminalGoal(fixture, terminalDays));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, terminalDays));
 
         AssertTreeUnchanged(before, directory);
         Assert.DoesNotContain(result.Decisions, decision => decision.Reason == "trx-reduced-to-receipt");
@@ -91,7 +91,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var directory = Path.Combine(fixture.AttemptRoot(store), GoalId);
         var before = ReadTree(directory);
 
-        var result = fixture.Run(null, TerminalGoal(fixture, 20, GoalStatus.Active));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20, GoalStatus.Active));
 
         AssertTreeUnchanged(before, directory);
         Assert.Contains(result.Decisions, decision => decision.Reason == "non-terminal-evidence-unbounded-by-policy");
@@ -107,7 +107,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var directory = Path.Combine(fixture.AttemptRoot(store), GoalId);
         var before = ReadTree(directory);
 
-        var result = fixture.Run(null, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
 
         AssertTreeUnchanged(before, directory);
         Assert.DoesNotContain(result.Decisions, decision => decision.Reason == "trx-reduced-to-receipt");
@@ -125,7 +125,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var directTrx = Path.Combine(fixture.AttemptRoot(store), GoalId, "unresolved.trx");
         WriteFresh(directTrx, PassedTrx);
 
-        var result = fixture.Run(null, TerminalGoal(fixture, 20));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20));
 
         Assert.False(File.Exists(attempt.Trx));
         using var receipt = JsonDocument.Parse(File.ReadAllText(attempt.Trx + ".test-identities.json"));
@@ -154,7 +154,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var shadowLog = Path.Combine(Path.GetDirectoryName(attempt.Trx)!, "final-console.log");
         WriteFresh(shadowLog, "undeclared log");
 
-        var result = fixture.Run(null, TerminalGoal(fixture, terminalDays));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, terminalDays));
 
         Assert.Equal(PassedTrx, File.ReadAllText(attempt.Trx));
         Assert.Contains(result.Decisions, decision => decision.Path == attempt.Trx &&
@@ -174,7 +174,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var directory = Path.Combine(fixture.AttemptRoot(), GoalId);
         var before = ReadTree(directory);
 
-        var result = fixture.Run(null, TerminalGoal(fixture, 20));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20));
 
         AssertTreeUnchanged(before, directory);
         Assert.Contains(result.Decisions, decision => decision.Path == attempt.Trx &&
@@ -188,7 +188,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var attempt = WriteAttempt(fixture, GateStore, "final", 1);
         Directory.CreateDirectory(attempt.Trx + ".test-identities.json");
 
-        var result = fixture.Run(null, TerminalGoal(fixture, 20));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20));
 
         Assert.Equal(PassedTrx, File.ReadAllText(attempt.Trx));
         Assert.Equal("result", File.ReadAllText(attempt.Result));
@@ -204,7 +204,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var first = WriteAttempt(fixture, GateStore, "first", 1);
         WriteAttempt(fixture, GateStore, "second", 2, sharedTrx: first.Trx);
 
-        var result = fixture.Run(null, TerminalGoal(fixture, 20));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20));
 
         Assert.Equal(PassedTrx, File.ReadAllText(first.Trx));
         Assert.False(File.Exists(first.Trx + ".test-identities.json"));
@@ -236,7 +236,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var attempt = WriteAttempt(fixture, GateStore, "final", 1, startedDays: startedDays);
         var goal = fixture.Goal(GoalId, status) with { TerminalAt = terminalDays is { } days ? Now.AddDays(-days) : null };
 
-        fixture.Run(null, goal);
+        FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, goal);
 
         Assert.Equal(PassedTrx, File.ReadAllText(attempt.Trx));
         Assert.False(File.Exists(attempt.Trx + ".test-identities.json"));

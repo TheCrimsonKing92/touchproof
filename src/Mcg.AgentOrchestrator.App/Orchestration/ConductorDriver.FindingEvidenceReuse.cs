@@ -18,12 +18,10 @@ internal sealed partial class ConductorDriver
             : null;
 
     /// <summary>
-    /// Drain pending requests from the whole Tester round before selecting its next paid worker.
-    /// Advisory requests remain batch members when a separate source blocker requires Developer
-    /// repair. The drained batch selects that repair once; without a pending request, the existing
-    /// immediate Developer route still applies.
+    /// Drain pending requests from the whole Tester round before selecting its next worker.
+    /// Advisory requests remain batch members when a separate source blocker requires Developer repair.
     /// </summary>
-    private bool TryRouteTesterFindingToPendingEvidence(
+    private bool TryRunPendingTesterFindingEvidence(
         Goal goal,
         ConductorAutonomyPolicy policy,
         VerifyingFindingTrigger trigger,
@@ -32,11 +30,8 @@ internal sealed partial class ConductorDriver
         observation = FailedGoalFindingObservation.None;
         if (!_focusedEvidenceRunnerConfigured ||
             trigger.DeveloperOwnedFindings is not { Count: > 0 } ||
-            // No feasible upstream Developer: today's escalation is the correct unchanged outcome.
-            trigger.TargetTask is not { } upstreamDeveloper ||
-            // An un-consumed Developer retry is already going to change the candidate, so evidence
-            // taken now would be spent on a superseded candidate.
-            HasUnconsumedRetry(upstreamDeveloper))
+            // A queued Developer retry will supersede the current candidate.
+            (trigger.TargetTask is { } developer && HasUnconsumedRetry(developer)))
         {
             return false;
         }
@@ -50,9 +45,13 @@ internal sealed partial class ConductorDriver
 
         if (!TryBuildFindingEvidenceRequest(goal, trigger.TriggeringTask, policy, out observation))
         {
-            // The evidence path declined to act; fall through to the unchanged Developer dispatch.
             observation = FailedGoalFindingObservation.None;
             return false;
+        }
+
+        if (trigger.TargetTask is not { } upstreamDeveloper)
+        {
+            return true;
         }
 
         if (!WorkerResultBlockers.TryFindReviewFindingRound(
