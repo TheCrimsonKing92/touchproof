@@ -197,18 +197,29 @@ internal static class PlannerRoundRecovery
 
     internal static void EnsureDispatchAllowed(Goal goal, TaskSpec task)
     {
-        if (task.RequiredRole is not (AgentRole.Developer or AgentRole.Tester or AgentRole.Reviewer) ||
-            goal.AuthoritativeRefinedSpecVersion is not { } specification ||
-            specification.BriefVersion >= goal.AuthoritativeBrief.Version)
+        if (task.RequiredRole is not (AgentRole.Developer or AgentRole.Tester or AgentRole.Reviewer))
             return;
 
-        var unfinishedPlanner = goal.Tasks.FirstOrDefault(planner => planner.RequiredRole == AgentRole.Planner &&
-            (planner.Status is WorkTaskStatus.Pending or WorkTaskStatus.Assigned or WorkTaskStatus.Running or WorkTaskStatus.WaitingForHuman) &&
-            (planner.LastDispatch is not null || planner.DispatchHistory.Count > 0));
-        if (unfinishedPlanner is not null)
+        var briefVersion = goal.AuthoritativeBrief.Version;
+        var unfinishedPlanners = goal.Tasks.Where(planner => planner.RequiredRole == AgentRole.Planner &&
+            planner.Status is WorkTaskStatus.Pending or WorkTaskStatus.Assigned or WorkTaskStatus.Running or WorkTaskStatus.WaitingForHuman);
+        if (goal.AuthoritativeRefinedSpecVersion is { } specification && specification.BriefVersion < briefVersion &&
+            unfinishedPlanners.FirstOrDefault(planner => planner.LastDispatch is not null || planner.DispatchHistory.Count > 0) is { } unfinishedPlanner)
         {
             throw new InvalidOperationException(
-                $"Task '{task.Id}' cannot dispatch with specification brief v{specification.BriefVersion} and current brief v{goal.AuthoritativeBrief.Version} while Planner task '{unfinishedPlanner.Id}' is {unfinishedPlanner.Status}.");
+                $"Task '{task.Id}' cannot dispatch with specification brief v{specification.BriefVersion} and current brief v{briefVersion} while Planner task '{unfinishedPlanner.Id}' is {unfinishedPlanner.Status}.");
+        }
+
+        foreach (var planner in unfinishedPlanners)
+        {
+            var supersededDispatch = planner.DispatchHistory.LastOrDefault(dispatch => dispatch.BriefVersion < briefVersion &&
+                planner.VerificationHistory.Any(verification => verification.Succeeded &&
+                    (verification.DispatchAttemptAt is null || verification.DispatchAttemptAt == dispatch.DispatchedAt)));
+            if (supersededDispatch is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Task '{task.Id}' cannot dispatch while Planner task '{planner.Id}' is {planner.Status} after dispatch brief v{supersededDispatch.BriefVersion} was superseded by current brief v{briefVersion}.");
+            }
         }
     }
 
