@@ -125,7 +125,7 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
     private readonly DateTimeOffset _startedAt;
     private readonly List<string> _phaseOrder = [];
     private readonly Dictionary<string, TimeSpan> _phaseDurations = new(StringComparer.Ordinal);
-    private string? _currentPhase;
+    private volatile string? _currentPhase;
     private readonly AsyncLocal<string?> _currentTarget = new();
     private string? _lastStartedTarget;
     private long _currentPhaseStartedTimestamp;
@@ -147,6 +147,9 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
     private string? _hostHealthLedgerPath;
     private string? _gateLaneLedgerPath;
     private string? _gateAttemptId;
+    private GateHostSampler? _hostSampler;
+    private GateHostSampler.Registration? _hostSampleRegistration;
+    private LaunchLockTelemetry.Capture? _hostSampleCapture;
     private bool _disposed;
     internal AcceptanceBalancedLanePlanWriter? BalancedPlan { get; set; }
     private AcceptanceHostTestSettings? _hostTestSettings;
@@ -238,6 +241,8 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
 
     internal AcceptanceGateDiagnosticSnapshot Snapshot => new(_currentPhase, _currentTarget.Value);
     internal string? LastStartedTarget => Volatile.Read(ref _lastStartedTarget);
+    internal string? SamplePhase => _currentPhase;
+    internal bool SampleCancelled => _cancellationToken.IsCancellationRequested;
 
     internal void SetTarget(string? target)
     {
@@ -356,6 +361,22 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
             _gateLaneLedgerPath = GateLaneTimeLedger.ResolveStorePath(worktreePath);
         }
         catch { /* Host-health instrumentation cannot replace the gate verdict. */ }
+
+        try
+        {
+            if (_hostSampleRegistration is null && _gateAttemptId is { } attemptId && GateHostSampler.Current is { } sampler)
+            {
+                var path = GateHostSampleLedger.ResolveStorePath(worktreePath);
+                _hostSampleCapture = LaunchLockTelemetry.BeginCapture();
+                _hostSampleRegistration = sampler.Register(path, attemptId, this, _hostSampleCapture);
+                _hostSampler = sampler;
+            }
+        }
+        catch
+        {
+            _hostSampleCapture?.Dispose();
+            _hostSampleCapture = null;
+        }
     }
 
     public void Dispose()
@@ -369,12 +390,21 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
         try
         {
             var completedTimestamp = _timeProvider.GetTimestamp();
-            CloseCurrentPhase(completedTimestamp);
-            _currentPhase = null;
             if (_cancellationToken.IsCancellationRequested)
             {
                 _outcome = "cancelled";
             }
+
+            try
+            {
+                if (_hostSampleRegistration is { } registration)
+                    _hostSampler!.Complete(registration, _outcome);
+            }
+            catch { /* Sampler failures must not suppress the existing verdict or diagnostics. */ }
+            finally { _hostSampleCapture?.Dispose(); }
+
+            CloseCurrentPhase(completedTimestamp);
+            _currentPhase = null;
 
             var breakdown = BuildBreakdown(completedTimestamp);
             BalancedPlan?.Complete(_outcome);

@@ -303,7 +303,7 @@ internal static class CSharpTestClassScanner
     internal static bool TryReadClassNames(string source, out IReadOnlyList<string> classNames)
     {
         classNames = [];
-        if (!TryTokenize(source, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
+        if (!TryTokenize(source, pool: null, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
         {
             return false;
         }
@@ -312,10 +312,13 @@ internal static class CSharpTestClassScanner
         return true;
     }
 
-    internal static bool TryReadSourceSymbols(string source, out SourceSymbols symbols)
+    internal static bool TryReadSourceSymbols(string source, out SourceSymbols symbols) =>
+        TryReadSourceSymbols(source, pool: null, out symbols);
+
+    internal static bool TryReadSourceSymbols(string source, IdentifierStringPool? pool, out SourceSymbols symbols)
     {
         symbols = new SourceSymbols([], []);
-        if (!TryTokenize(source, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
+        if (!TryTokenize(source, pool, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
         {
             return false;
         }
@@ -915,7 +918,7 @@ internal static class CSharpTestClassScanner
         return -1;
     }
 
-    private static bool TryTokenize(string source, out List<Token> tokens)
+    private static bool TryTokenize(string source, IdentifierStringPool? pool, out List<Token> tokens)
     {
         var found = new List<Token>();
         var line = 1;
@@ -976,7 +979,10 @@ internal static class CSharpTestClassScanner
                     index++;
                 }
 
-                found.Add(new Token(source[start..index], true, line));
+                var identifier = pool is null
+                    ? source[start..index]
+                    : pool.GetOrAdd(source.AsSpan(start, index - start));
+                found.Add(new Token(identifier, true, line));
                 continue;
             }
 
