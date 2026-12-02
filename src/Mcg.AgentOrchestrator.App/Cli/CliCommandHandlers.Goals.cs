@@ -560,7 +560,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             if (GetFlagValue(parts, "--brief-file") is not null || GetFlagValue(parts, "--text-file") is not null)
                 PrintBriefLintAdvisory(newBrief, context.Workspace.ExecutionDirectory);
 
-            var resetRefinement = SpecRefinementFailureResetEvaluation.Evaluate(context.Workspace, goal);
+            var resetRefinement = SpecRefinementFailureResetEvaluation.EvaluateForRevision(context.Workspace, goal, newBrief);
             var result = context.Kernel.ReviseGoalBrief(
                 goal.Id,
                 newBrief,
