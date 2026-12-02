@@ -91,6 +91,11 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
     [InlineData("FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null);")]
     [InlineData("StorageRetentionMaintenance.Run(a, b, fixture.ExecutionDirectory, goals, now, storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer);")]
     [InlineData("var storage = new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory); StorageRetentionMaintenance.Run(a, b, fixture.ExecutionDirectory, goals, now, storageHealthSnapshotWriter: storage.Writer);")]
+    [InlineData("""
+        StorageRetentionMaintenance.Run(a, b, fixture.ExecutionDirectory, goals, now,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(
+                fixture /* same fixture */ .ExecutionDirectory).Writer);
+        """)]
     public void RootedSweeps_AreRecognized(string body)
     {
         var sweep = Assert.Single(FindSweeps("class Sample { void Example() { " + body + " } }", "Sample.cs"));
@@ -214,7 +219,7 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
                 return construction is ObjectCreationExpressionSyntax { ArgumentList: { } arguments } creation
                     && NameOf(creation.Type) == "FixtureRootedStorageHealthWriter"
                     && expectedRoot is not null
-                    && arguments.Arguments.FirstOrDefault()?.Expression.IsEquivalentTo(expectedRoot) == true;
+                    && SyntaxFactory.AreEquivalent(arguments.Arguments.FirstOrDefault()?.Expression, expectedRoot);
             case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Value", Expression: IdentifierNameSyntax field }:
                 var lazyInitializer = MemberValue(ContainingType(field), field.Identifier.ValueText);
                 return lazyInitializer is BaseObjectCreationExpressionSyntax { ArgumentList: { Arguments.Count: 1 } lazy }
@@ -249,7 +254,7 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
         if (root is not MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ExecutionDirectory" } access)
             return false;
 
-        if (access.Expression.IsEquivalentTo(fixture))
+        if (SyntaxFactory.AreEquivalent(access.Expression, fixture))
             return true;
 
         // Some maintenance tests pass an OrchestratorWorkspace created for the same fixture.
@@ -265,7 +270,7 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
             } creation &&
             creation.ArgumentList.Arguments[0].Expression is MemberAccessExpressionSyntax
                 { Name.Identifier.ValueText: "ExecutionDirectory" } workspaceRoot &&
-            workspaceRoot.Expression.IsEquivalentTo(fixture);
+            SyntaxFactory.AreEquivalent(workspaceRoot.Expression, fixture);
     }
 
     private static ExpressionSyntax? LocalInitializer(IdentifierNameSyntax identifier)
