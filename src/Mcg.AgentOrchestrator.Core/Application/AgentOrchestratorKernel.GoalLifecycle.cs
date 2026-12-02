@@ -129,7 +129,7 @@ public sealed partial class AgentOrchestratorKernel
         {
             goal.RecordRefinedSpec(
                 CriterionOwnershipDerivation.DeriveSpecForRevision(
-                    goal.Id, version.Version, currentSpec, declaredCriteria),
+                    goal.Id, version.Version, currentSpec, newBrief, declaredCriteria),
                 recordedAt);
             refinedCriteriaCount = declaredCriteria.Count;
             refinedCriteriaReDerived = true;
