@@ -315,6 +315,7 @@ public sealed class WorkerSpecificationDeliveryTests
         var expectedPlan = "- See current specification, acceptance criterion 1.\n- Inspect the captured trace.";
         if (quoteNoteInPlan)
             expectedPlan += "\n- See the accepted retry note in task/criterion-retry-feedback.json.";
+        expectedPlan += $"{Environment.NewLine}{Environment.NewLine}Full verification plan (on demand): {FullPlanPath(fixture.Goal, fixture.Task)}";
         Assert.Equal(expectedPlan, verificationPlan);
         Assert.Contains(verificationPlan, prompt, StringComparison.Ordinal);
         var feedbackArtifact = Artifact(package, "task/criterion-retry-feedback.json");
@@ -438,11 +439,162 @@ public sealed class WorkerSpecificationDeliveryTests
             Artifact(package, "task/criterion-retry-feedback.json").AuthoritativeBytes);
     }
 
+    [Xunit.Fact]
+    public void DeveloperVerificationPlanReferencesOwningSectionsAndNamesFullPlanPath()
+    {
+        using var fixture = WorkerSpecificationComparisonTests.CreateFixture(AgentRole.Developer, false);
+        var (_, package, task) = BuildCriterionQuotationPackage(fixture, includePlan: true);
+        var plan = Artifact(package, "task/verification-plan.md");
+        var objective = Artifact(package, "goal/current-objective.md");
+        var objectiveLines = Encoding.UTF8.GetString(objective.AuthoritativeBytes!).ReplaceLineEndings("\n").Split('\n');
+        var feedback = Artifact(package, "task/criterion-retry-feedback.json");
+        var feedbackItems = JsonSerializer.Deserialize<string[]>(feedback.AuthoritativeBytes!)!;
+        var criteria = fixture.Goal.RefinedSpec!.AcceptanceCriteria;
+
+        Assert.Equal(ContextDeliveryMode.InlineFull, plan.DeliveryMode);
+        Assert.Equal(ContextDeliveryMode.InlineFull, objective.DeliveryMode);
+        Assert.Equal(ContextDeliveryMode.InlineFull, feedback.DeliveryMode);
+        var path = FullPlanPath(fixture.Goal, task);
+        var expected = string.Join("\r\n",
+            "## Verification steps",
+            $"- See {objective.Identity.Value}, line 2.",
+            $"* See {objective.Identity.Value}, line 8.",
+            $"2. See {objective.Identity.Value}, line 9.",
+            "- See current specification, acceptance criterion 1.",
+            "- See task/criterion-retry-feedback.json, item 1.",
+            "- See task/criterion-retry-feedback.json, item 2.",
+            "- See task/criterion-retry-feedback.json, item 3.",
+            "- See task/criterion-retry-feedback.json, item 4.",
+            $"- {ActionableCheck}");
+        expected += $"{Environment.NewLine}{Environment.NewLine}Full verification plan (on demand): {path}";
+        var text = Encoding.UTF8.GetString(plan.AuthoritativeBytes!);
+        Assert.Equal(expected, text);
+        Assert.Equal(ObjectiveStatement, objectiveLines[1]);
+        Assert.Equal(ScopeEntries, objectiveLines[7..9]);
+        Assert.EndsWith(": check failed with the captured trace.", feedbackItems[0], StringComparison.Ordinal);
+        Assert.Equal(IndependentFeedback, feedbackItems[1]);
+        Assert.Equal(MultilineFeedback, feedbackItems[2]);
+        Assert.Equal($"see current specification, acceptance criterion 2\n{RetryContinuation}", feedbackItems[3]);
+        var normalizedText = text.ReplaceLineEndings("\n");
+        foreach (var repeated in criteria.Concat(ScopeEntries.Select(entry => entry[2..])).Append(ObjectiveStatement).Concat(feedbackItems))
+            Assert.False(ContainsInlineText(normalizedText, repeated), repeated);
+
+        var fullPlan = Artifact(package, "task/verification-plan-source.md");
+        Assert.Equal(ContextDeliveryMode.OnDemandFile, fullPlan.DeliveryMode);
+        Assert.Equal(path, fullPlan.MandatoryRelativePath);
+        var sourceBytes = Encoding.UTF8.GetBytes(task.VerificationPlan!);
+        Assert.Equal(sourceBytes, File.ReadAllBytes(Path.Combine(fixture.Root, path)));
+        Assert.Equal(sourceBytes, fullPlan.AuthoritativeBytes);
+        Assert.Equal(WorkerContextArtifact.Hash(sourceBytes), fullPlan.ContentHash);
+    }
+
+    [Xunit.Fact]
+    public void DeveloperPackageRendersNoFactTwiceAcrossManifestPlanAndInlineSections()
+    {
+        using var fixture = WorkerSpecificationComparisonTests.CreateFixture(AgentRole.Developer, false);
+        var (source, package, task) = BuildCriterionQuotationPackage(fixture, includePlan: true);
+        var prompt = WorkerContextRenderer.Render(source, package, fixture.Root, WorkerContextDeliveryPolicy.RetryFeedback);
+        var manifest = Artifact(package, "context/manifest.v1.json");
+        var plan = Artifact(package, "task/verification-plan.md");
+        var sections = package.Artifacts.Where(artifact => artifact.DeliveryMode == ContextDeliveryMode.InlineFull)
+            .ToDictionary(artifact => artifact, artifact => WorkerContextInlinePayloadFixture.ReadText(prompt, artifact.Identity.Value));
+        using var manifestDocument = JsonDocument.Parse(sections[manifest]);
+        Assert.Equal(new[] { "CompatibilityAliases", "FullInventoryPath", "RoleVisibility" },
+            manifestDocument.RootElement.EnumerateObject().Select(property => property.Name));
+        var planFacts = InlineFacts(plan.Identity.Value, sections[plan]).ToArray();
+        var normalizedPlan = sections[plan].ReplaceLineEndings("\n");
+        Assert.DoesNotContain(RetryContinuation, normalizedPlan, StringComparison.Ordinal);
+        foreach (var (artifact, text) in sections)
+        {
+            if (artifact != manifest)
+                Assert.DoesNotContain(artifact.ContentHash, sections[manifest], StringComparison.Ordinal);
+            if (artifact == plan)
+                continue;
+
+            foreach (var fact in InlineFacts(artifact.Identity.Value, text))
+            {
+                var normalizedFact = fact.ReplaceLineEndings("\n");
+                if (normalizedFact.Contains('\n'))
+                    Assert.DoesNotContain(normalizedFact, normalizedPlan, StringComparison.Ordinal);
+                else
+                    Assert.DoesNotContain(normalizedFact, planFacts);
+            }
+        }
+
+        var criteria = fixture.Goal.RefinedSpec!.AcceptanceCriteria;
+        foreach (var required in criteria.Concat(ScopeEntries).Append(ObjectiveStatement).Append(ActionableCheck))
+            Assert.True(ContainsInlineText(prompt, required), required);
+        for (var index = 0; index < task.CriterionRetryFeedback.Count; index++)
+        {
+            var delivered = task.CriterionRetryFeedback[index].Replace(criteria[1],
+                "see current specification, acceptance criterion 2", StringComparison.Ordinal);
+            Assert.True(ContainsInlineText(prompt, delivered), delivered);
+        }
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(AgentRole.Researcher)]
+    [Xunit.InlineData(AgentRole.Planner)]
+    [Xunit.InlineData(AgentRole.Tester)]
+    [Xunit.InlineData(AgentRole.Reviewer)]
+    public void NonDeveloperPackagesRenderVerificationPlanAndManifestUnchanged(AgentRole role)
+    {
+        using var fixture = WorkerSpecificationComparisonTests.CreateFixture(role, false);
+        var (source, package, task) = BuildCriterionQuotationPackage(fixture, includePlan: true);
+        var prompt = WorkerContextRenderer.Render(source, package, fixture.Root, WorkerContextDeliveryPolicy.RetryFeedback);
+        foreach (var (identity, bytes, kind) in new[]
+        {
+            ("task/verification-plan.md", Encoding.UTF8.GetBytes(task.VerificationPlan!), ContextArtifactKind.OperatorInstructions),
+            ("context/manifest.v1.json", WorkerContextPackageTests.LegacyInventoryBytes(package), ContextArtifactKind.ContextManifest)
+        })
+        {
+            var artifact = Artifact(package, identity);
+            var expected = WorkerContextArtifact.Create(new LogicalArtifactIdentity(identity), kind, bytes, [role],
+                ContextDeliveryMode.InlineFull, ContextContractVersion.V1);
+            Assert.Equal(bytes, artifact.AuthoritativeBytes);
+            Assert.Equal(WorkerContextPackageBuilder.RenderArtifact(expected), WorkerContextPackageBuilder.RenderArtifact(artifact));
+            Assert.Contains(WorkerContextPackageBuilder.RenderArtifact(expected), prompt, StringComparison.Ordinal);
+        }
+        Assert.DoesNotContain(package.Artifacts, artifact => artifact.Identity.Value == "task/verification-plan-source.md");
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, ".orchestrator-context", "context-manifest")));
+    }
+
+    private static IEnumerable<string> InlineFacts(string identity, string text)
+    {
+        if (identity.EndsWith(".json", StringComparison.Ordinal))
+        {
+            using var document = JsonDocument.Parse(text);
+            return JsonFacts(document.RootElement).ToArray();
+        }
+        return text.ReplaceLineEndings("\n").Split('\n')
+            .Select(line => System.Text.RegularExpressions.Regex.Replace(line.Trim(), @"^(?:[-*+]|[0-9]+[.)])\s+", ""))
+            .Where(line => line.Length > 0 && !line.StartsWith('#') &&
+                !System.Text.RegularExpressions.Regex.IsMatch(line,
+                    @"^See (?:goal/(?:current-)?objective\.md, line|task/criterion-retry-feedback\.json, item|current specification, acceptance criterion) [0-9]+\.$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant) &&
+                !line.StartsWith("Full verification plan (on demand): ", StringComparison.Ordinal));
+    }
+
+    private static IEnumerable<string> JsonFacts(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Object => value.EnumerateObject().SelectMany(property => JsonFacts(property.Value)),
+        JsonValueKind.Array => value.EnumerateArray().SelectMany(JsonFacts),
+        JsonValueKind.String => [value.GetString()!],
+        _ => []
+    };
+
+    private static string FullPlanPath(Goal goal, TaskSpec task) =>
+        $".orchestrator-context/{goal.Id.Value}/authoritative/{task.Id.Value}/typed/task/verification-plan-source.md";
+
     private static readonly string[] ScopeEntries = ["- Preserve the staging route.", "- Keep the audit sink within scope."];
     private const string IndependentFeedback = "Confirm the trace collector starts before the test.";
+    private const string MultilineFeedback = "## Retry report\n\nCompare the recorded destination with the staging route.";
+    private const string RetryContinuation = "Compare the retry failure with the fallback record.";
+    private const string ObjectiveStatement = "Keep the current deployment recoverable after routing changes.";
+    private const string ActionableCheck = "Compare the captured report with the staging trace.";
 
     private static (TaskBriefSource Source, WorkerContextPackage Package, TaskSpec Task) BuildCriterionQuotationPackage(
-        WorkerSpecificationComparisonTests.Fixture fixture)
+        WorkerSpecificationComparisonTests.Fixture fixture, bool includePlan = false)
     {
         string[] criteria =
         [
@@ -450,7 +602,7 @@ public sealed class WorkerSpecificationDeliveryTests
             "Check the retry response when the clock reports \"late\".",
             "Preserve the verified café route in the exported configuration."
         ];
-        var objective = string.Join("\r\n", new[] { $"Revisit this requirement: {criteria[0]}", "## Acceptance criteria" }
+        var objective = string.Join("\r\n", new[] { $"Revisit this requirement: {criteria[0]}", ObjectiveStatement, "## Acceptance criteria" }
             .Concat(criteria.Select((criterion, index) => $"{index + 1}. {criterion}")).Append("## Scope").Concat(ScopeEntries));
         fixture.Goal.ReviseBrief(objective, "Add scoped requirements.", DateTimeOffset.UnixEpoch.AddDays(1));
         fixture.Kernel.RecordGoalRefinement(fixture.Goal.Id, fixture.Goal.RefinedSpec! with
@@ -463,8 +615,16 @@ public sealed class WorkerSpecificationDeliveryTests
             ]
         });
         var task = fixture.Kernel.AddTask(fixture.Goal.Id, fixture.Task.RequiredRole, criteria[0]);
+        string[] feedback = [$"{criteria[1]}: check failed with the captured trace.", IndependentFeedback];
+        var criterionAndContinuation = $"{criteria[1]}\n{RetryContinuation}";
         fixture.Kernel.RecordCriterionRetryFeedback(fixture.Goal.Id, task.Id,
-            [$"{criteria[1]}: check failed with the captured trace.", IndependentFeedback]);
+            includePlan ? [.. feedback, MultilineFeedback, criterionAndContinuation] : feedback);
+        if (includePlan)
+            fixture.Kernel.SetTaskVerificationPlan(fixture.Goal.Id, task.Id, string.Join("\r\n",
+                "## Verification steps", $"- {ObjectiveStatement}", $"* {ScopeEntries[0][2..]}", $"2. {ScopeEntries[1][2..]}",
+                $"- {criteria[0]}", $"- {feedback[0]}", $"- {IndependentFeedback}",
+                $"- {MultilineFeedback.ReplaceLineEndings("\r\n")}",
+                $"- {criterionAndContinuation.ReplaceLineEndings("\r\n")}", $"- {ActionableCheck}"));
 
         var source = fixture.Kernel.BuildTaskBriefSource(fixture.Goal.Id, task.Id);
         source = source with

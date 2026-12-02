@@ -2299,6 +2299,70 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
     }
 
     [Xunit.Fact]
+    public void DeveloperManifestOmitsHeaderRenderedTuplesAndNamesFullInventoryPath()
+    {
+        using var fixture = WorkerSpecificationComparisonTests.CreateFixture(AgentRole.Developer, true);
+        var sharedBytes = Encoding.UTF8.GetBytes("Shared planner instructions.");
+        File.WriteAllBytes(Path.Combine(fixture.Root, "planner-plan.md"), sharedBytes);
+        File.WriteAllBytes(Path.Combine(fixture.Root, "artifact-registry.json"), JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            artifacts = new[] { new { Path = "planner-plan.md", Exists = true, Sha256 = WorkerContextArtifact.Hash(sharedBytes),
+                RoleVisibility = new[] { "Developer", "Tester", "Reviewer" }, HashVerified = true } }
+        }));
+        var package = WorkerProfileDispatcher.BuildContextPackage(fixture.Goal, fixture.Task, fixture.Root, fixture.Root, fixture.Source);
+        var prompt = WorkerContextPackageBuilder.Render(package);
+        var manifest = PackageManifest(package);
+        var manifestText = Encoding.UTF8.GetString(manifest.AuthoritativeBytes!);
+        using var document = JsonDocument.Parse(manifestText);
+        var compact = document.RootElement;
+        Assert.Equal(new[] { "CompatibilityAliases", "FullInventoryPath", "RoleVisibility" },
+            compact.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(new[] { "artifact-registry.json", "context-package.json", "manifest.md" },
+            compact.GetProperty("CompatibilityAliases").EnumerateArray().Select(alias => alias.GetString()));
+        var visibility = compact.GetProperty("RoleVisibility");
+        Assert.Equal("Developer", visibility.GetProperty("Default").GetString());
+        var exception = Assert.Single(visibility.GetProperty("Exceptions").EnumerateArray());
+        Assert.Equal(new[] { "LogicalIdentity", "RoleVisibility" }, exception.EnumerateObject().Select(property => property.Name));
+        Assert.Equal("context/planner-plan.md", exception.GetProperty("LogicalIdentity").GetString());
+        var sharedArtifact = Assert.Single(package.Artifacts, artifact => artifact.Identity.Value == "context/planner-plan.md");
+        Assert.Equal(sharedArtifact.RoleVisibility.Select(role => role.ToString()),
+            exception.GetProperty("RoleVisibility").EnumerateArray().Select(role => role.GetString()));
+
+        foreach (var artifact in package.Artifacts.Where(artifact =>
+            artifact != manifest && artifact.DeliveryMode is ContextDeliveryMode.InlineFull or ContextDeliveryMode.MandatoryFile))
+        {
+            Assert.DoesNotContain(artifact.ContentHash, manifestText, StringComparison.Ordinal);
+            if (artifact != sharedArtifact)
+                Assert.DoesNotContain(artifact.Identity.Value, manifestText, StringComparison.Ordinal);
+            Assert.Contains(WorkerContextPackageBuilder.RenderArtifact(artifact), prompt, StringComparison.Ordinal);
+        }
+        var path = compact.GetProperty("FullInventoryPath").GetString()!;
+        var expectedInventory = LegacyInventoryBytes(package);
+        Assert.Equal($".orchestrator-context/context-manifest/{WorkerContextArtifact.Hash(expectedInventory)}.json", path);
+        Assert.Equal(expectedInventory, File.ReadAllBytes(Path.Combine(fixture.Root, path)));
+        Assert.Equal(2, prompt.Split(path, StringSplitOptions.None).Length);
+    }
+
+    internal static byte[] LegacyInventoryBytes(WorkerContextPackage package) =>
+        JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            ContractVersion = 1,
+            CompatibilityAliases = new[] { "artifact-registry.json", "context-package.json", "manifest.md" },
+            Artifacts = package.Artifacts.Where(artifact => artifact.Identity.Value != "context/manifest.v1.json" &&
+                artifact.DeliveryMode is ContextDeliveryMode.InlineFull or ContextDeliveryMode.MandatoryFile).Select(artifact => new
+            {
+                LogicalIdentity = artifact.Identity.Value,
+                Sha256 = artifact.ContentHash,
+                RoleVisibility = artifact.RoleVisibility.Select(role => role.ToString()).ToArray(),
+                DeliveryMode = artifact.DeliveryMode.ToString(),
+                ContractVersion = artifact.ContractVersion.Value
+            }).ToArray()
+        });
+
+    private static WorkerContextArtifact PackageManifest(WorkerContextPackage package) =>
+        Assert.Single(package.Artifacts, artifact => artifact.Identity.Value == "context/manifest.v1.json");
+
+    [Xunit.Fact]
     public void ReceiptUsesTypedUnknownUsageAndPreservesSectionTruth()
     {
         var artifact = Artifact("criteria/1.md", Encoding.UTF8.GetBytes("criterion ✓"), ContextDeliveryMode.InlineFull);
@@ -2354,6 +2418,39 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Xunit.Fact]
+    public void RehydratedDeveloperPackageRegeneratesIdenticalCompactManifest()
+    {
+        using var fixture = WorkerSpecificationComparisonTests.CreateFixture(AgentRole.Developer, true);
+        var original = fixture.Package;
+        var rendered = WorkerContextPackageBuilder.Render(original);
+        var receipt = WorkerContextPackageBuilder.CreateReceipt(original);
+        var builder = new WorkerContextPackageBuilder();
+        var brief = Assert.Single(original.Artifacts, artifact => artifact.Identity.Value == "brief/current.md");
+        var originalManifest = PackageManifest(original);
+        using var compactManifest = JsonDocument.Parse(originalManifest.AuthoritativeBytes!);
+        var path = compactManifest.RootElement.GetProperty("FullInventoryPath").GetString()!;
+
+        var rehydrated = builder.RehydrateAndAppendInlineArtifact(AgentRole.Developer, fixture.Root, rendered, receipt,
+            brief.Identity, brief.AuthoritativeBytes!);
+
+        Assert.Equal(originalManifest.AuthoritativeBytes, PackageManifest(rehydrated).AuthoritativeBytes);
+        Assert.Equal(original.SemanticPackageId, rehydrated.SemanticPackageId);
+        Assert.Equal(LegacyInventoryBytes(original), File.ReadAllBytes(Path.Combine(fixture.Root, path)));
+
+        var added = WorkerContextArtifact.Create(new LogicalArtifactIdentity("steering/fixture.md"),
+            ContextArtifactKind.OperatorInstructions, Encoding.UTF8.GetBytes("Follow the retained steering instructions."),
+            [AgentRole.Developer], ContextDeliveryMode.InlineFull, ContextContractVersion.V1);
+        var updated = builder.RehydrateAndAppendInlineArtifact(AgentRole.Developer, fixture.Root, rendered, receipt,
+            added.Identity, added.AuthoritativeBytes!);
+        var prepared = builder.Prepare(AgentRole.Developer, fixture.Root,
+            original.Artifacts.Where(artifact => artifact != originalManifest).Append(added));
+        var expected = WorkerProfileDispatcher.FinalizeContextPackageWithManifest(builder, prepared, contextRoot: fixture.Root);
+        Assert.NotEqual(originalManifest.AuthoritativeBytes, PackageManifest(updated).AuthoritativeBytes);
+        Assert.Equal(PackageManifest(expected).AuthoritativeBytes, PackageManifest(updated).AuthoritativeBytes);
+        Assert.Equal(expected.SemanticPackageId, updated.SemanticPackageId);
     }
 
     [Xunit.Fact]

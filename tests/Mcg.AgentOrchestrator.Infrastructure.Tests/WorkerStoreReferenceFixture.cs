@@ -94,7 +94,8 @@ internal sealed class WorkerStoreReferenceFixture : IDisposable
         var prompt = File.ReadAllText(prepared.PromptPath);
         Assert.Contains($"identity=context/{relative}", prompt);
         Assert.Equal(content, PromptArtifact(prepared, $"context/{relative}"));
-        using var manifest = JsonDocument.Parse(PromptArtifact(prepared, "context/manifest.v1.json"));
+        using var manifest = JsonDocument.Parse(WorkerSpecificationComparisonTests.ReadFullInventory(WorkingDirectory,
+            System.Text.Encoding.UTF8.GetBytes(PromptArtifact(prepared, "context/manifest.v1.json"))));
         var manifestEntry = Assert.Single(manifest.RootElement.GetProperty("Artifacts").EnumerateArray(),
             item => item.GetProperty("LogicalIdentity").GetString() == $"context/{relative}");
         Assert.Equal(Hash(path), manifestEntry.GetProperty("Sha256").GetString());
