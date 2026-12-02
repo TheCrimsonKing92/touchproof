@@ -340,7 +340,10 @@ internal static class WorktreeDirtyTreeHasher
                 var safe = assignment.Kind switch
                 {
                     ConfigSetting.Command or ConfigSetting.Text => value is not null,
-                    ConfigSetting.AutoCrlf or ConfigSetting.Bare => GitScanConfigRelevance.ParseBoolean(value) == false,
+                    // TryHashBlob rejects CR bytes, so autocrlf cannot change blobs hashed here.
+                    ConfigSetting.AutoCrlf => GitScanConfigRelevance.ParseBoolean(value).HasValue ||
+                        string.Equals(value, "input", StringComparison.OrdinalIgnoreCase),
+                    ConfigSetting.Bare => GitScanConfigRelevance.ParseBoolean(value) == false,
                     ConfigSetting.Boolean => GitScanConfigRelevance.ParseBoolean(value).HasValue,
                     ConfigSetting.LogAllRefUpdates => GitScanConfigRelevance.ParseBoolean(value).HasValue ||
                         string.Equals(value, "always", StringComparison.OrdinalIgnoreCase),
