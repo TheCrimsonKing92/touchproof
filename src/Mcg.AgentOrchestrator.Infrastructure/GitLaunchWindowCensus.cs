@@ -4,6 +4,8 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
+[assembly: InternalsVisibleTo("Mcg.AgentOrchestrator.TestSupport")]
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Hooks are process-wide; windows belong only to the execution flow that opened them.
@@ -24,6 +26,7 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         internal IReadOnlyDictionary<string, long> PlanMemoDeclines { get; init; } = ReadOnlyDictionary<string, long>.Empty;
     }
 
+    private static readonly object gitObserverRegistration = new();
     private static Action? treeContentFallbackObserver;
     private static Action<string>? planMemoDeclineObserver;
     private readonly AsyncLocal<Window?> current = new();
@@ -46,34 +49,23 @@ internal sealed class GitLaunchWindowCensus : IDisposable
     internal static GitLaunchWindowCensus Install()
     {
         var census = new GitLaunchWindowCensus();
-        Action<string>? prior;
-        do
+        lock (gitObserverRegistration)
         {
-            prior = Volatile.Read(ref GitCli.LaunchObserver);
-            var captured = prior;
-            census.launchHook = command =>
+            census.launchHook = census.ObserveLaunch;
+            do
             {
-                try { census.RecordLaunch(command); }
-                finally { captured?.Invoke(command); }
-            };
-        } while (Interlocked.CompareExchange(ref GitCli.LaunchObserver, census.launchHook, prior) != prior);
-        census.priorLaunch = prior;
-        Func<string, Action<GitCli.GitProcessTiming>?>? previous;
-        do
-        {
-            previous = Volatile.Read(ref GitCli.CompletionObserver);
-            var captured = previous;
-            census.completionHook = command =>
+                census.priorLaunch = Volatile.Read(ref GitCli.LaunchObserver);
+            } while (!ReferenceEquals(Interlocked.CompareExchange(ref GitCli.LaunchObserver,
+                census.launchHook, census.priorLaunch), census.priorLaunch));
+
+            census.completionHook = census.ObserveCompletion;
+            do
             {
-                Action<GitCli.GitProcessTiming>? own = null;
-                Action<GitCli.GitProcessTiming>? other = null;
-                try { own = census.BeginTiming(command); }
-                finally { other = captured?.Invoke(command); }
-                if (own is null) return other;
-                return timing => { try { own(timing); } finally { other?.Invoke(timing); } };
-            };
-        } while (Interlocked.CompareExchange(ref GitCli.CompletionObserver, census.completionHook, previous) != previous);
-        census.priorCompletion = previous;
+                census.priorCompletion = Volatile.Read(ref GitCli.CompletionObserver);
+            } while (!ReferenceEquals(Interlocked.CompareExchange(ref GitCli.CompletionObserver,
+                census.completionHook, census.priorCompletion), census.priorCompletion));
+        }
+
         Action? fallback;
         do
         {
@@ -99,6 +91,43 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         } while (Interlocked.CompareExchange(ref planMemoDeclineObserver, census.planMemoDeclineHook, decline) != decline);
         census.priorPlanMemoDecline = decline;
         return census;
+    }
+
+    internal static bool TryInstallLaunchObserver(ref Action<string>? target, Action<string> observer) =>
+        TryInstallPriorObserver(ref target, observer, static (GitLaunchWindowCensus census) => ref census.priorLaunch);
+
+    internal static bool TryInstallCompletionObserver(ref Func<string, Action<GitCli.GitProcessTiming>?>? target,
+        Func<string, Action<GitCli.GitProcessTiming>?> observer) =>
+        TryInstallPriorObserver(ref target, observer, static (GitLaunchWindowCensus census) => ref census.priorCompletion);
+
+    private delegate ref T? PriorObserver<T>(GitLaunchWindowCensus census) where T : Delegate;
+
+    // Register beneath temporary tick observers so their disposal restores the shared observer.
+    private static bool TryInstallPriorObserver<T>(ref T? target, T observer, PriorObserver<T> prior)
+        where T : Delegate
+    {
+        lock (gitObserverRegistration)
+        {
+            while (Volatile.Read(ref target)?.Target is GitLaunchWindowCensus census)
+                target = ref prior(census);
+            return Interlocked.CompareExchange(ref target, observer, null) is null;
+        }
+    }
+
+    private void ObserveLaunch(string command)
+    {
+        try { RecordLaunch(command); }
+        finally { Volatile.Read(ref priorLaunch)?.Invoke(command); }
+    }
+
+    private Action<GitCli.GitProcessTiming>? ObserveCompletion(string command)
+    {
+        Action<GitCli.GitProcessTiming>? own = null;
+        Action<GitCli.GitProcessTiming>? other = null;
+        try { own = BeginTiming(command); }
+        finally { other = Volatile.Read(ref priorCompletion)?.Invoke(command); }
+        if (own is null) return other;
+        return timing => { try { own(timing); } finally { other?.Invoke(timing); } };
     }
 
     internal Window OpenWindow(string name)
@@ -161,8 +190,11 @@ internal sealed class GitLaunchWindowCensus : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        if (launchHook is not null) Interlocked.CompareExchange(ref GitCli.LaunchObserver, priorLaunch, launchHook);
-        if (completionHook is not null) Interlocked.CompareExchange(ref GitCli.CompletionObserver, priorCompletion, completionHook);
+        lock (gitObserverRegistration)
+        {
+            if (launchHook is not null) Interlocked.CompareExchange(ref GitCli.LaunchObserver, priorLaunch, launchHook);
+            if (completionHook is not null) Interlocked.CompareExchange(ref GitCli.CompletionObserver, priorCompletion, completionHook);
+        }
         if (fallbackHook is not null) Interlocked.CompareExchange(ref treeContentFallbackObserver, priorFallback, fallbackHook);
         if (planMemoDeclineHook is not null)
             Interlocked.CompareExchange(ref planMemoDeclineObserver, priorPlanMemoDecline, planMemoDeclineHook);

@@ -85,7 +85,7 @@ public sealed class HostCapacitySlotGitCensus(Func<string> currentTestName)
         ref Func<string, Action<GitCli.GitProcessTiming>?>? target)
     {
         if (string.IsNullOrEmpty(destination)) return false;
-        try { return Interlocked.CompareExchange(ref target, Shared.BeginTiming, null) is null; }
+        try { return GitLaunchWindowCensus.TryInstallCompletionObserver(ref target, Shared.BeginTiming); }
         catch (Exception error) { Diagnose(error); return false; }
     }
 
@@ -120,7 +120,7 @@ public sealed class HostCapacitySlotGitCensus(Func<string> currentTestName)
         if (string.IsNullOrEmpty(destination)) return false;
         try
         {
-            return Interlocked.CompareExchange(ref target, Shared.Record, null) is null;
+            return GitLaunchWindowCensus.TryInstallLaunchObserver(ref target, Shared.Record);
         }
         catch (Exception error) { Diagnose(error); return false; }
     }
@@ -426,7 +426,7 @@ public sealed class HostCapacitySlotGitCensus(Func<string> currentTestName)
             type = parent;
         var outermost = type;
         while (outermost.DeclaringType is { } outer) outermost = outer;
-        if (outermost == typeof(HostCapacitySlotGitCensus)) return default;
+        if (outermost == typeof(HostCapacitySlotGitCensus) || outermost == typeof(GitLaunchWindowCensus)) return default;
         if (outermost == typeof(GitCli)) return new(null, IsLaunchBoundary: true);
         if (type.FullName == "InfrastructureTestSupport" &&
             methodName.StartsWith("RunGitProbe", StringComparison.Ordinal)) return new(null, IsLaunchBoundary: true);
