@@ -8,6 +8,18 @@ internal sealed class ReverseDependencyIndexCache
     private readonly object _gate = new();
     private readonly Dictionary<string, LinkedListNode<CachedIndex>> _byFingerprint = new(StringComparer.Ordinal);
     private readonly LinkedList<CachedIndex> _recency = new();
+    private IdentifierStringPool _pool = new();
+
+    internal IdentifierStringPool Pool
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pool;
+            }
+        }
+    }
 
     internal bool TryGet(string fingerprint, out ReverseDependencyIndex index, out int retainedSnapshotCount)
     {
@@ -69,6 +81,7 @@ internal sealed class ReverseDependencyIndexCache
         {
             _byFingerprint.Clear();
             _recency.Clear();
+            _pool = new IdentifierStringPool();
         }
     }
 

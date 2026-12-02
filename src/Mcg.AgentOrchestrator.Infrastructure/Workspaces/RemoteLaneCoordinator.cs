@@ -515,6 +515,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 RemoteExecutorOccupancy.Release(_occupancyRoot, entry.Id, _cache.AttemptId, held.Key);
                 held.Value.Dispose();
             }
+            if (code == RemoteLaneOutcomeCode.RemoteRed && reason is not null && capture?.Path is { } tailPath)
+                reason = RemoteLaneRunnerTailDiagnostics.AppendTo(reason, tailPath);
             Record(request, code, result, reason, Detail(capture), admission: admission);
             return new(request, handle, null, Admission: admission);
         }

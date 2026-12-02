@@ -1,0 +1,460 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Mcg.AgentOrchestrator.Infrastructure;
+
+internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativeReader native,
+    Action<string, string[]>? append = null)
+{
+    private static readonly TimeSpan SamplePeriod = TimeSpan.FromSeconds(5);
+    private static readonly GateHostSampler Shared = new(TimeProvider.System, new WindowsNativeReader());
+    private static readonly AsyncLocal<GateHostSampler?> Override = new();
+    private readonly object _lock = new();
+    private readonly List<Registration> _gates = [];
+    private readonly Dictionary<string, GateHostSampleLedger> _ledgers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly long _periodTicks = 5 * clock.TimestampFrequency;
+    private ITimer? _timer;
+    private object? _timerEpoch;
+
+    internal static GateHostSampler? Current => Override.Value ?? (OperatingSystem.IsWindows() ? Shared : null);
+
+    internal static IDisposable PushSampler(GateHostSampler sampler)
+    {
+        var scope = new RestoreScope(Override.Value);
+        Override.Value = sampler;
+        return scope;
+    }
+
+    internal Registration Register(string path, string attemptId, AcceptanceGatePhaseAccountant accountant,
+        LaunchLockTelemetry.Capture capture)
+    {
+        lock (_lock)
+        {
+            var now = clock.GetTimestamp();
+            var ledger = _ledgers.GetValueOrDefault(path) ?? new GateHostSampleLedger(path, clock, append);
+            var rows = ledger.BeginGate(attemptId);
+            Observation? observation = null;
+            Registration? gate = null;
+            try
+            {
+                observation = BeginObservation(rows.AttemptKey, capture, now);
+                gate = new Registration(path, accountant, ledger, rows, observation, now + _periodTicks);
+                _ledgers[path] = ledger;
+                _gates.Add(gate);
+                EnsureTimer();
+                ScheduleNext();
+                return gate;
+            }
+            catch
+            {
+                if (gate is not null)
+                    _gates.Remove(gate);
+                ledger.Remove(rows);
+                observation?.Dispose();
+                if (ledger.IsEmpty)
+                    _ledgers.Remove(path);
+                if (_gates.Count == 0)
+                    StopTimer();
+                throw;
+            }
+        }
+    }
+
+    internal void Complete(Registration gate, string outcome)
+    {
+        lock (_lock)
+        {
+            if (!_gates.Remove(gate))
+                return;
+
+            try
+            {
+                if (_gates.Count == 0)
+                    StopTimer();
+                var now = clock.GetTimestamp();
+                var final = ReadGate(gate, ReadHostSafely(), now, clock.GetUtcNow());
+                gate.Ledger.Complete(gate.Samples, final, outcome, gate.Observation.InitialProcessCount,
+                    clock.GetElapsedTime(gate.Observation.StartedAt, now));
+            }
+            finally
+            {
+                gate.Ledger.Remove(gate.Samples);
+                if (gate.Ledger.IsEmpty)
+                    _ledgers.Remove(gate.Path);
+                gate.Observation.Dispose();
+            }
+        }
+    }
+
+    private void EnsureTimer()
+    {
+        if (_timer is not null)
+            return;
+
+        _timerEpoch = new object();
+        // Never retain an accountant or launch capture through the timer's ExecutionContext.
+        if (ExecutionContext.IsFlowSuppressed())
+        {
+            CreateTimer();
+            return;
+        }
+        using (ExecutionContext.SuppressFlow())
+            CreateTimer();
+    }
+
+    private void CreateTimer() =>
+        _timer = clock.CreateTimer(Tick, _timerEpoch, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+    private void StopTimer()
+    {
+        var timer = _timer;
+        _timerEpoch = null;
+        _timer = null;
+        timer?.Dispose();
+    }
+
+    private void ScheduleNext()
+    {
+        var next = long.MaxValue;
+        foreach (var gate in _gates)
+            next = Math.Min(next, gate.NextSample);
+        var now = clock.GetTimestamp();
+        // System timers use whole milliseconds. Round up so a callback cannot spin before its deadline.
+        var delay = next <= now ? TimeSpan.Zero :
+            TimeSpan.FromMilliseconds(Math.Ceiling(clock.GetElapsedTime(now, next).TotalMilliseconds));
+        _timer!.Change(delay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void Tick(object? epoch)
+    {
+        lock (_lock)
+        {
+            if (!ReferenceEquals(epoch, _timerEpoch))
+                return;
+
+            try
+            {
+                var now = clock.GetTimestamp();
+                var observedAt = clock.GetUtcNow();
+                HostReading? host = null;
+                foreach (var gate in _gates)
+                {
+                    if (gate.NextSample > now)
+                        continue;
+
+                    // Coalesce missed periods. A late callback cannot reconstruct earlier observations.
+                    gate.NextSample = now - (now - gate.NextSample) % _periodTicks + _periodTicks;
+                    try
+                    {
+                        host ??= ReadHostSafely();
+                        gate.Samples.Rows.Add(ReadGate(gate, host.Value, now, observedAt));
+                    }
+                    catch { /* A failed sample cannot affect this gate or the other registrations. */ }
+                }
+                foreach (var ledger in _ledgers.Values)
+                {
+                    try { ledger.FlushDue(now); }
+                    catch { /* The ledger is best-effort observational data. */ }
+                }
+            }
+            catch { /* Timer exceptions must stay off the gate and process failure paths. */ }
+            finally
+            {
+                try { ScheduleNext(); }
+                catch { /* A failed timer must not terminate the holder. */ }
+            }
+        }
+    }
+
+    private GateHostSampleRow ReadGate(Registration gate, HostReading host, long now, DateTimeOffset observedAt) =>
+        gate.Observation.TakeSample(clock, host, now, observedAt,
+            gate.Accountant.SamplePhase, gate.Accountant.SampleCancelled);
+
+    private HostReading ReadHostSafely()
+    {
+        try { return native.ReadHost(); }
+        catch { return default; }
+    }
+
+    internal Observation BeginObservation(string attemptKey, LaunchLockTelemetry.Capture capture, long now,
+        string? jobName = null)
+    {
+        var job = native.OpenJob(jobName);
+        try { return new Observation(attemptKey, capture, job, ReadHostSafely(), now); }
+        catch
+        {
+            job.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class Registration(string path, AcceptanceGatePhaseAccountant accountant,
+        GateHostSampleLedger ledger, GateHostSampleLedger.GateRows rows, Observation observation, long nextSample)
+    {
+        internal string Path { get; } = path;
+        internal AcceptanceGatePhaseAccountant Accountant { get; } = accountant;
+        internal GateHostSampleLedger Ledger { get; } = ledger;
+        internal GateHostSampleLedger.GateRows Samples { get; } = rows;
+        internal Observation Observation { get; } = observation;
+        internal long NextSample { get; set; } = nextSample;
+    }
+
+    internal sealed class Observation : IDisposable
+    {
+        private const int LaunchCapacity = 4096;
+        private readonly string _attemptKey;
+        private readonly LaunchLockTelemetry.Capture _capture;
+        private readonly IJobReader _job;
+        private readonly long[] _create = new long[LaunchCapacity];
+        private readonly long[] _wait = new long[LaunchCapacity];
+        private ulong? _busyTicks;
+        private long _previousTimestamp;
+
+        internal Observation(string attemptKey, LaunchLockTelemetry.Capture capture, IJobReader job,
+            HostReading baseline, long timestamp)
+        {
+            _attemptKey = attemptKey;
+            _capture = capture;
+            _job = job;
+            _busyTicks = baseline.BusyTicks;
+            _previousTimestamp = timestamp;
+            StartedAt = timestamp;
+            InitialProcessCount = ReadJobSafely().ProcessesCreated;
+            _capture.Samples.Clear();
+        }
+
+        internal long StartedAt { get; }
+        internal uint? InitialProcessCount { get; }
+
+        internal GateHostSampleRow TakeSample(TimeProvider clock, HostReading host, long now,
+            DateTimeOffset observedAt, string? phase, bool cancelled)
+        {
+            var flags = cancelled ? GateHostSampleFlags.Cancelled : GateHostSampleFlags.None;
+            ulong busyMillicores = 0;
+            var elapsedTicks = clock.GetElapsedTime(_previousTimestamp, now).Ticks;
+            if (_busyTicks is { } before && host.BusyTicks is { } after && after >= before && elapsedTicks > 0)
+                busyMillicores = (ulong)((after - before) * 1000.0 / elapsedTicks);
+            else
+                flags |= GateHostSampleFlags.CpuUnavailable;
+            _busyTicks = host.BusyTicks;
+            _previousTimestamp = now;
+
+            if (!host.CommitAvailable)
+                flags |= GateHostSampleFlags.CommitUnavailable;
+            var job = ReadJobSafely();
+            if (job.ProcessesCreated is null)
+                flags |= GateHostSampleFlags.JobUnavailable;
+            if (!job.MemoryAvailable)
+                flags |= GateHostSampleFlags.JobMemoryUnavailable;
+            var launch = ReadLaunchTimings();
+            if (launch is null)
+                flags |= GateHostSampleFlags.LaunchTimingUnavailable;
+            return new(_attemptKey, observedAt, PhaseCode(phase), flags, busyMillicores, host.CommittedBytes,
+                host.CommitLimitBytes, job, launch.GetValueOrDefault());
+        }
+
+        private JobReading ReadJobSafely()
+        {
+            try { return _job.Read(); }
+            catch { return default; }
+        }
+
+        private LaunchReading? ReadLaunchTimings()
+        {
+            var samples = _capture.Samples;
+            var available = samples.Count;
+            var count = 0;
+            while (count < available && samples.TryDequeue(out var sample))
+            {
+                if (count < LaunchCapacity)
+                {
+                    _create[count] = sample.CreateTicks;
+                    _wait[count] = sample.WaitTicks;
+                }
+                count++;
+            }
+            // Mark an overflow unavailable rather than reporting percentiles from a truncated interval.
+            if (count == 0 || count > LaunchCapacity)
+                return null;
+
+            var create = _create.AsSpan(0, count);
+            var wait = _wait.AsSpan(0, count);
+            create.Sort();
+            wait.Sort();
+            var p50 = (count - 1) / 2;
+            var p95 = (count * 95 - 1) / 100;
+            return new(ToTimeTicks(create[p50]), ToTimeTicks(create[p95]), ToTimeTicks(create[^1]),
+                ToTimeTicks(wait[p50]), ToTimeTicks(wait[p95]), ToTimeTicks(wait[^1]));
+        }
+
+        private static ulong ToTimeTicks(long ticks) =>
+            (ulong)(Math.Max(ticks, 0) * ((double)TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency));
+
+        public void Dispose() => _job.Dispose();
+    }
+
+    private static int PhaseCode(string? phase) => phase switch
+    {
+        null => 0,
+        AcceptanceGatePhaseNames.GatePlan => 1,
+        AcceptanceGatePhaseNames.PlanConstruction => 2,
+        AcceptanceGatePhaseNames.SharedPrebuild => 3,
+        AcceptanceGatePhaseNames.LaneExecution => 4,
+        AcceptanceGatePhaseNames.CheckExecution => 5,
+        AcceptanceGatePhaseNames.PolicySynthesis => 6,
+        AcceptanceGatePhaseNames.StructuralCoverage => 7,
+        AcceptanceGatePhaseNames.AdvisoryAndTamper => 8,
+        AcceptanceGatePhaseNames.Finalize => 9,
+        AcceptanceGatePhaseNames.ShadowObservation => 10,
+        _ => 99
+    };
+
+    internal readonly record struct HostReading(ulong? BusyTicks, bool CommitAvailable,
+        ulong CommittedBytes, ulong CommitLimitBytes);
+
+    internal readonly record struct JobReading(uint? ProcessesCreated, uint ActiveProcesses,
+        ulong UserTimeTicks, ulong KernelTimeTicks, bool MemoryAvailable,
+        ulong PeakProcessBytes, ulong PeakJobBytes, ulong ReadBytes, ulong WriteBytes);
+
+    internal readonly record struct LaunchReading(ulong CreateP50Ticks, ulong CreateP95Ticks, ulong CreateMaxTicks,
+        ulong WaitP50Ticks, ulong WaitP95Ticks, ulong WaitMaxTicks);
+
+    internal interface INativeReader
+    {
+        HostReading ReadHost();
+        IJobReader OpenJob(string? name);
+    }
+
+    internal interface IJobReader : IDisposable
+    {
+        JobReading Read();
+    }
+
+    internal sealed class WindowsNativeReader : INativeReader
+    {
+        private const int JobObjectBasicAndIoAccountingInformation = 8;
+        private const int JobObjectExtendedLimitInformation = 9;
+        private const uint JobObjectQuery = 0x0004;
+        private static readonly uint PerformanceSize = (uint)Marshal.SizeOf<PerformanceInformation>();
+        private static readonly uint AccountingSize = (uint)Marshal.SizeOf<BasicAndIoAccounting>();
+        private static readonly uint ExtendedLimitSize = (uint)Marshal.SizeOf<ExtendedLimitInformation>();
+
+        public HostReading ReadHost()
+        {
+            var cpuAvailable = GetSystemTimes(out var idle, out var kernel, out var user);
+            var memory = new PerformanceInformation { Size = PerformanceSize };
+            var commitAvailable = GetPerformanceInfo(ref memory, PerformanceSize);
+            return new(cpuAvailable ? kernel.Ticks - idle.Ticks + user.Ticks : null, commitAvailable,
+                (ulong)memory.CommitTotal * memory.PageSize, (ulong)memory.CommitLimit * memory.PageSize);
+        }
+
+        // A holder is already in its acceptance job. A null handle queries its immediate job.
+        public IJobReader OpenJob(string? name) => new WindowsJobReader(
+            name is null ? null : OpenJobObjectW(JobObjectQuery, inherit: false, name));
+
+        private sealed class WindowsJobReader(SafeFileHandle? handle) : IJobReader
+        {
+            public JobReading Read()
+            {
+                if (handle is { IsInvalid: true })
+                    return default;
+
+                // The registration owns this handle and serializes reads and disposal.
+                var job = handle?.DangerousGetHandle() ?? IntPtr.Zero;
+                var available = QueryBasicAndIo(job, JobObjectBasicAndIoAccountingInformation,
+                    out var accounting, AccountingSize, IntPtr.Zero);
+                var memoryAvailable = QueryExtendedLimit(job, JobObjectExtendedLimitInformation,
+                    out var memory, ExtendedLimitSize, IntPtr.Zero);
+                return new(available ? accounting.Basic.Total : null, accounting.Basic.Active,
+                    accounting.Basic.User, accounting.Basic.Kernel, memoryAvailable,
+                    memory.PeakProcessMemoryUsed, memory.PeakJobMemoryUsed,
+                    accounting.Io.ReadTransferCount, accounting.Io.WriteTransferCount);
+            }
+
+            public void Dispose() => handle?.Dispose();
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileTime
+        {
+            public uint Low, High;
+            public readonly ulong Ticks => ((ulong)High << 32) | Low;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PerformanceInformation
+        {
+            public uint Size;
+            public nuint CommitTotal, CommitLimit, CommitPeak, PhysicalTotal, PhysicalAvailable;
+            public nuint SystemCache, KernelTotal, KernelPaged, KernelNonpaged, PageSize;
+            public uint HandleCount, ProcessCount, ThreadCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BasicAccounting
+        {
+            public ulong User, Kernel, PeriodUser, PeriodKernel;
+            public uint Faults, Total, Active, Terminated;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters
+        {
+            public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+            public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BasicAndIoAccounting
+        {
+            public BasicAccounting Basic;
+            public IoCounters Io;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BasicLimitInformation
+        {
+            public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public nuint MinimumWorkingSetSize, MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public nuint Affinity;
+            public uint PriorityClass, SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ExtendedLimitInformation
+        {
+            public BasicLimitInformation Basic;
+            public IoCounters Io;
+            public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetSystemTimes(out FileTime idle, out FileTime kernel, out FileTime user);
+
+        [DllImport("psapi.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetPerformanceInfo(ref PerformanceInformation info, uint size);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern SafeFileHandle OpenJobObjectW(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit,
+            string name);
+
+        [DllImport("kernel32.dll", EntryPoint = "QueryInformationJobObject", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryBasicAndIo(IntPtr job, int kind, out BasicAndIoAccounting info,
+            uint length, IntPtr returned);
+
+        [DllImport("kernel32.dll", EntryPoint = "QueryInformationJobObject", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryExtendedLimit(IntPtr job, int kind, out ExtendedLimitInformation info,
+            uint length, IntPtr returned);
+    }
+
+    private sealed class RestoreScope(GateHostSampler? previous) : IDisposable
+    {
+        public void Dispose() => Override.Value = previous;
+    }
+}

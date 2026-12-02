@@ -5,6 +5,7 @@ internal sealed class AttemptDirectoryFactSnapshot
 {
     private readonly string _directory;
     private readonly string _goalId;
+    private readonly StorageRetentionMaintenance.AttemptRecordPassCache? _attemptRecords;
     private readonly Func<string, IEnumerable<string>> _enumerate;
     private readonly SortedSet<string> _paths;
     private IReadOnlyCollection<RetentionAttemptIdentity> _attempts;
@@ -13,22 +14,23 @@ internal sealed class AttemptDirectoryFactSnapshot
     private bool _tainted;
 
     private AttemptDirectoryFactSnapshot(string directory, string goalId,
-        Func<string, IEnumerable<string>> enumerate)
+        Func<string, IEnumerable<string>> enumerate, StorageRetentionMaintenance.AttemptRecordPassCache? attemptRecords)
     {
         _directory = Path.GetFullPath(directory);
         _goalId = goalId;
         _enumerate = enumerate;
-        AttemptsReadable = StorageRetentionMaintenance.TryReadAttemptIdentities(
-            _directory, goalId, out _attempts, out _);
+        _attemptRecords = attemptRecords;
+        AttemptsReadable = TryReadAttempts(out _attempts, out _);
         _attemptRevision = EvidenceRetentionPolicy.ComputeFactRevision(_attempts, []);
         _paths = ReadPaths();
         Revision = HashPaths(_attempts, _paths);
     }
 
     internal static AttemptDirectoryFactSnapshot Capture(string goalDirectory, string goalId,
-        Func<string, IEnumerable<string>>? enumerate = null) =>
+        Func<string, IEnumerable<string>>? enumerate = null,
+        StorageRetentionMaintenance.AttemptRecordPassCache? attemptRecords = null) =>
         new(goalDirectory, goalId, enumerate ??
-            (directory => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)));
+            (directory => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)), attemptRecords);
 
     internal string Revision { get; private set; }
     internal bool AttemptsReadable { get; }
@@ -44,8 +46,7 @@ internal sealed class AttemptDirectoryFactSnapshot
     {
         try
         {
-            var readable = StorageRetentionMaintenance.TryReadAttemptIdentities(
-                _directory, _goalId, out var attempts, out _);
+            var readable = TryReadAttempts(out var attempts, out _);
             var paths = ReadPaths();
             var revision = HashPaths(attempts, paths);
             var unchanged = readable && AttemptFactsUnchanged(attempts) &&
@@ -95,8 +96,7 @@ internal sealed class AttemptDirectoryFactSnapshot
         }
 
         beforeDeletion?.Invoke(path);
-        if (!StorageRetentionMaintenance.TryReadAttemptIdentities(
-            _directory, _goalId, out var attempts, out var refreshReason))
+        if (!TryReadAttempts(out var attempts, out var refreshReason))
         {
             reason = refreshReason;
             return false;
@@ -118,6 +118,11 @@ internal sealed class AttemptDirectoryFactSnapshot
             return false;
         }
     }
+
+    private bool TryReadAttempts(out IReadOnlyCollection<RetentionAttemptIdentity> attempts, out string reason) =>
+        _attemptRecords is null
+            ? StorageRetentionMaintenance.TryReadAttemptIdentities(_directory, _goalId, out attempts, out reason)
+            : _attemptRecords.TryRead(out attempts, out reason);
 
     private SortedSet<string> ReadPaths()
     {
