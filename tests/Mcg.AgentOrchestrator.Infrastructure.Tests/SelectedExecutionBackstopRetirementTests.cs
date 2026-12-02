@@ -78,7 +78,7 @@ public sealed class SelectedExecutionBackstopRetirementTests(ITestOutputHelper o
         Assert.Equal(JsonSerializer.Serialize(miss), JsonSerializer.Serialize(state.OpenMiss));
         Assert.Equal(item.Id, Assert.Single(await fixture.Items.ListAsync()).Id);
         Assert.Equal(miss.Id, (await AcceptanceSelectedExecutionSessionSuspension.ReadAsync("unused", fixture.Home))!.MissId);
-        var events = await fixture.Events.ReadByTypeSinceAsync(SelectedExecutionBackstopStore.EventType, afterSequence: 0, maxCount: 100);
+        var events = await fixture.ReadRecordsAsync();
         Assert.Equal("legacy-request-cleared", events.Last().Operation);
         await restarted.ServiceAsync();
         Assert.Single(fixture.Lines.Where(line => line.Contains("result=legacy-request-cleared ")));
@@ -143,12 +143,14 @@ public sealed class SelectedExecutionBackstopRetirementTests(ITestOutputHelper o
 
     private static async Task AssertNoRunEvents(SelectedExecutionBackstopFixture fixture)
     {
-        var events = await fixture.Events.ReadByTypeSinceAsync(SelectedExecutionBackstopStore.EventType, afterSequence: 0, maxCount: 100);
-        Assert.Equal(2, events.Count);
+        var events = await fixture.ReadBackstopRowsAsync();
+        Assert.Equal(3, events.Length);
+        Assert.Equal(new[] { "range-start", "landing", "landing-record-unreadable" }, events.Select(entry => entry.Operation));
         Assert.All(events, entry =>
         {
             Assert.DoesNotContain(entry.Operation, new[] { "queued", "started", "coalesced", "resumed" });
-            Assert.Null(JsonSerializer.Deserialize<SelectedExecutionBackstopState>(entry.PayloadJson!)!.Request);
+            if (entry.EventType == SelectedExecutionBackstopStore.EventType)
+                Assert.Null(JsonSerializer.Deserialize<SelectedExecutionBackstopState>(entry.PayloadJson!)!.Request);
         });
     }
 

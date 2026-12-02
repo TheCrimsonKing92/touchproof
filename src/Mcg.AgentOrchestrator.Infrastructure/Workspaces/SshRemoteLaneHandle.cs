@@ -58,7 +58,8 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     internal SshRemoteLaneHandle(RemoteLaneRequest request, RemoteLaneExecutorEntry entry, string staging,
         string shortSha, string laneKey, TimeProvider clock,
         Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> transport,
-        TimeSpan pollInterval, Action<SshPollObservation>? onPollCompleted)
+        TimeSpan pollInterval, Action<SshPollObservation>? onPollCompleted,
+        AcceptanceArtifactOwnerRecord.Owner? owner = null)
     {
         _staging = staging;
         _cancelName = $"{request.AttemptId}-{laneKey}.cancel";
@@ -151,6 +152,8 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                                 try { File.Move(temporaryPath, paths[resultIndex], overwrite: true); }
                                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                                 { throw FetchFailure(fetch); }
+                                if (owner is not null)
+                                    AcceptanceArtifactOwnerRecord.Publish(owner, paths[resultIndex]);
                             }
                             for (var timingIndex = 0; timingIndex < slotTimingNames.Length; timingIndex++)
                             {
