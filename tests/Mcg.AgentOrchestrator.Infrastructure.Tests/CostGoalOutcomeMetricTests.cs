@@ -222,6 +222,53 @@ public sealed class CostGoalOutcomeMetricTests
         Assert.Equal(new OutcomeMetricGuard("replay-missed-failures", rule), Assert.Single(metrics).Guard);
     }
 
+    [Fact]
+    public void Parse_EscapedFailureCount_IsListedAndAcceptedAsANonIncreasingGuard()
+    {
+        var (metrics, defects) = CostGoalOutcomeMetric.Parse("## Outcome metric\n" + ValidLine +
+            "; guard: escaped-failure-count; must-not-increase");
+
+        Assert.Empty(defects);
+        Assert.Equal(new OutcomeMetricGuard("escaped-failure-count", "must-not-increase"),
+            Assert.Single(metrics).Guard);
+        Assert.Contains("escaped-failure-count", CostGoalOutcomeMetric.MetricNames);
+    }
+
+    [Theory]
+    [InlineData("metric: escaped-failure-count; direction: decrease; target: 0; window: 5 gates",
+        "metric 'escaped-failure-count' can only be a guard")]
+    [InlineData(ValidLine + "; guard: escaped-failure-count; must-not-decrease",
+        "guard 'escaped-failure-count' requires must-not-increase")]
+    [InlineData(ValidLine + "; guard: escaped-failures-count; must-not-increase",
+        "metric 'selection-milliseconds' has an unknown guard metric 'escaped-failures-count'")]
+    public void Parse_InvalidEscapedFailureCountDeclaration_NamesDefect(string line, string defect)
+    {
+        var (metrics, defects) = CostGoalOutcomeMetric.Parse("## Outcome metric\n" + line);
+
+        Assert.Empty(metrics);
+        Assert.Equal(defect, Assert.Single(defects));
+    }
+
+    [Fact]
+    public void Filing_EscapedFailureCountGuard_StartsAtZeroWithOneSample()
+    {
+        var filedAt = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero);
+        var unguarded = new OutcomeMetricLine("selection-milliseconds", "decrease", "20%", 3);
+        var ledgerGuard = unguarded with { Guard = new("escaped-failure-count", "must-not-increase") };
+        var gateGuard = unguarded with { Guard = new("full-gate-rate", "must-not-increase") };
+        var baselines = CostGoalOutcomeMetric.BaselinesAt([ledgerGuard, unguarded, gateGuard],
+        [
+            CostGoalOutcomeBaselineTests.Gate("first", filedAt.AddHours(-3), 90, reason: "Full"),
+            CostGoalOutcomeBaselineTests.Gate("second", filedAt.AddHours(-2), 100),
+            CostGoalOutcomeBaselineTests.Gate("third", filedAt.AddHours(-1), 110)
+        ], filedAt);
+
+        Assert.Collection(baselines,
+            baseline => Assert.Equal(new OutcomeMetricBaseline(ledgerGuard, 100, 3, null, new(0, 1)), baseline),
+            baseline => Assert.Equal(new OutcomeMetricBaseline(unguarded, 100, 3, null), baseline),
+            baseline => Assert.Equal(new OutcomeMetricBaseline(gateGuard, 100, 3, null, new(1d / 3, 3)), baseline));
+    }
+
     [Theory]
     [InlineData("; guard: unrecorded; must-not-increase", "unknown guard metric")]
     [InlineData("; guard: full-gate-rate", "invalid guard rule")]
