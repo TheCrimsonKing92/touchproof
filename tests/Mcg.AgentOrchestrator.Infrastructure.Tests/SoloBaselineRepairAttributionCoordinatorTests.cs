@@ -84,6 +84,52 @@ public sealed class SoloBaselineRepairAttributionCoordinatorTests
             Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName), "solo_repair_check"));
     }
 
+    [Fact]
+    public void Shared_focused_pass_accepts_the_older_finding_and_persists_the_unmoved_finding_escalation()
+    {
+        using var scenario = new SoloRepairFindingRetirementTests.Scenario();
+        var current = scenario.Finding(scenario.Candidate, "current");
+        var olderMain = new string('1', 40);
+        var older = current with { Main = olderMain, Baseline = olderMain, Attempt = "older" };
+        var goal = scenario.Goal.Id.Value;
+        var olderPair = new SoloRepairAttributionPair(goal, SoloBaselineRepairStore.AttributionFindingKey(older),
+            scenario.Candidate, scenario.Main);
+        var currentPair = olderPair with { FindingKey = SoloBaselineRepairStore.AttributionFindingKey(current) };
+
+        scenario.Retain(older);
+        scenario.Advance(pass: Guid.NewGuid());
+        var request = Assert.Single(scenario.Launches);
+        Assert.Equal(request.Key, SoloBaselineRepairStore.AttributionKey(goal, current, scenario.Candidate, scenario.Main));
+        scenario.CompletePassingChecks();
+        scenario.Advance(pass: Guid.NewGuid());
+        var accepted = SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, olderPair);
+        Assert.Equal(State.AttributionAccepted, accepted.State);
+
+        scenario.Retain(current);
+        var tick = Guid.NewGuid();
+        var result = Assert.IsType<ConductorAdvanceResult>(scenario.Advance(pass: tick));
+        SoloRepairWorkflowTests.AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        var reopened = new SoloBaselineRepairStore(scenario.StorePath);
+        var escalated = SoloBaselineRepairTransitions.ReadAttribution(reopened, currentPair);
+        Assert.Equal(State.AttributionEscalated, escalated.State);
+        Assert.Contains("FocusedPassedOnUnmovedPair", escalated.Detail);
+        Assert.Equal(escalated.Detail, SoloBaselineRepairTransitions.ReadEscalatedAttribution(
+            reopened, goal, scenario.Candidate, scenario.Main));
+        Assert.Equal(accepted, SoloBaselineRepairTransitions.ReadAttribution(reopened, olderPair));
+        Assert.Contains(reopened.ReadFindings(goal), finding => finding.Key == current.Key);
+        Assert.Single(scenario.Launches);
+
+        using var db = reopened.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT json_extract(evidence, '$.Proof.Sha256') FROM solo_repair_attribution_wait
+            WHERE goal = $goal AND finding_key = $finding AND candidate = $candidate AND main = $main
+                AND request_key = $request AND first_tick = $tick AND last_tick = $tick
+            """, ("$goal", goal), ("$finding", currentPair.FindingKey), ("$candidate", currentPair.Candidate),
+            ("$main", currentPair.Main), ("$request", request.Key), ("$tick", tick.ToString("D")));
+        var proof = Assert.IsType<string>(reopened.ReadVerifiedCheck(request.Key, request.ProofIdentity)?.Proof?.Sha256);
+        Assert.Equal(proof, Assert.IsType<string>(command.ExecuteScalar()));
+    }
+
     [Theory]
     [InlineData("introduced", false)]
     [InlineData("inherited", true)]

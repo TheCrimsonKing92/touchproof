@@ -510,8 +510,9 @@ internal sealed class SoloBaselineRepairStore
     }
 
     internal static string NormalGateKey(string goal, string candidate, string main) => Key("normal-gate", goal, candidate, main);
+    // Different recorded findings can reuse a focused request without sharing its attribution disposition.
     internal static string AttributionFindingKey(SoloRepairFinding finding) =>
-        Key("attribution-finding", finding.Check, finding.Identity, finding.Project, finding.RequestIdentity, finding.BaselineCheck);
+        Key("attribution-finding", finding.Key, finding.Project, finding.RequestIdentity, finding.BaselineCheck);
 
     internal static string AttributionKey(string goal, SoloRepairFinding finding, string candidate, string main) =>
         Key("attribution-selection", goal, finding.Check, finding.Identity, candidate, main,
