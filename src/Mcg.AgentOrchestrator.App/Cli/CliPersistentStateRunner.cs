@@ -564,7 +564,7 @@ internal static partial class CliPersistentStateRunner
             "backlog-supersede" or "backlog-unsupersede" or "backlog-link" or "backlog-reopen" or "backlog-view" or
             "cleanup-status" or
             "repo-process-info" or "repo-process-stop" or "worker-build-request" or "submit-worker-result" or "stable-slot-dotnet" or
-            "gate-status" or "acceptance-engine" or "run-event" or
+            "gate-status" or "acceptance-engine" or "run-event" or "selected-execution-backstop-prune" or
             "project" => true,
             "trial-compare" => !TrialCompareCliCommand.RequiresHistoricalState(args),
             "hermes-acp-trial" or "hermes-acp-verify-identity" => true,

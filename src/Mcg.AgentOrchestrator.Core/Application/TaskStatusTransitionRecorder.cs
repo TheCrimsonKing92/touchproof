@@ -18,6 +18,7 @@ internal static class TaskStatusTransitionRecorder
     internal const string GoalLifecycleHoldTaskForExistingHumanInput = "GoalLifecycle.HoldTaskForExistingHumanInput";
     internal const string GoalLifecycleSubmitHumanInputCoreSuppressionThreshold = "GoalLifecycle.SubmitHumanInputCore.SuppressionThreshold";
     internal const string GoalLifecycleRestoreTaskAfterHumanInputObsoletePlanner = "GoalLifecycle.RestoreTaskAfterHumanInput.ObsoletePlanner";
+    internal const string RevisedBriefCompletedPlannerReopeningReopen = "RevisedBriefCompletedPlannerReopening.Reopen";
     internal const string GoalLifecycleRestoreTaskAfterHumanInput = "GoalLifecycle.RestoreTaskAfterHumanInput";
     internal const string GoalLifecycleDismissHumanInput = "GoalLifecycle.DismissHumanInput";
     internal const string RecordingRecordDispatchExecutionResultStaleDispatch = "Recording.RecordDispatchExecutionResult.StaleDispatch";

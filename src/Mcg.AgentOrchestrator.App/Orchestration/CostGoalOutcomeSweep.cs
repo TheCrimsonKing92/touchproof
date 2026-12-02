@@ -16,7 +16,8 @@ internal sealed class CostGoalOutcomeSweep(
     Func<IReadOnlyList<TickStepObservation>>? readTicks = null,
     Func<WorkerUsageSampleSource>? readWorkerUsage = null,
     Func<string, DateTimeOffset?>? readLandedAt = null,
-    Func<string, string[], IReadOnlyDictionary<string, bool>>? readAncestryBatch = null)
+    Func<string, string[], IReadOnlyDictionary<string, bool>>? readAncestryBatch = null,
+    Func<EscapedFailureOutcomeSampleSource>? readEscapedFailures = null)
 {
     private static readonly ConditionalWeakTable<ConductorBatchLoop, CostGoalOutcomeSweep> TickSweeps = new();
     private readonly object runGate = new();
@@ -58,11 +59,13 @@ internal sealed class CostGoalOutcomeSweep(
             var gates = new Lazy<OutcomeGateObservation[]>(() => GateLedger.Read(evaluatedAt));
             var ticks = new Lazy<IReadOnlyList<TickStepObservation>>(() => readTicks?.Invoke() ?? []);
             var workerUsage = new Lazy<WorkerUsageSampleSource?>(() => readWorkerUsage?.Invoke());
+            var escapedFailures = new Lazy<EscapedFailureOutcomeSampleSource?>(() => readEscapedFailures?.Invoke());
             foreach (var goalId in ReadFiledGoalIds())
             {
                 try
                 {
-                    store.WithGoalLock(goalId, () => SweepGoal(goalId, evaluatedAt, adoptions, gates, ticks, workerUsage));
+                    store.WithGoalLock(goalId,
+                        () => SweepGoal(goalId, evaluatedAt, adoptions, gates, ticks, workerUsage, escapedFailures));
                     reportedFailures.Remove(goalId);
                 }
                 catch (Exception ex)
@@ -105,7 +108,8 @@ internal sealed class CostGoalOutcomeSweep(
 
     private void SweepGoal(GoalId goalId, DateTimeOffset evaluatedAt,
         Lazy<(string Commit, DateTimeOffset At)[]> adoptions, Lazy<OutcomeGateObservation[]> gates,
-        Lazy<IReadOnlyList<TickStepObservation>> ticks, Lazy<WorkerUsageSampleSource?> workerUsage)
+        Lazy<IReadOnlyList<TickStepObservation>> ticks, Lazy<WorkerUsageSampleSource?> workerUsage,
+        Lazy<EscapedFailureOutcomeSampleSource?> escapedFailures)
     {
         var record = store.Read(goalId);
         if (record is null) return;
@@ -144,7 +148,8 @@ internal sealed class CostGoalOutcomeSweep(
                 ticks: record.Filing.Baselines.Any(baseline => CostGoalOutcomeMetric.TickStepName(baseline.Line.Name) is not null)
                     ? ticks.Value : null,
                 measureWorkerUsage: MeasureWorkerUsage,
-                prefetchAncestry: readAncestryBatch is null ? null : PrefetchAncestry);
+                prefetchAncestry: readAncestryBatch is null ? null : PrefetchAncestry,
+                measureEscapedFailures: () => escapedFailures.Value?.Measure(goalId.Value));
         var (backlog, events) = stores ??= openStores();
         CostGoalOutcomeVerdict.Apply(goalId, results, store, backlog, events);
     }
@@ -194,7 +199,8 @@ internal sealed class CostGoalOutcomeSweep(
             }, reportFailure, () => TickStepLedgerReader.Read(workspace.ConductEventsLogPath),
             () => WorkerUsageSampleSource.Read(workspace.SqliteStatePath),
             commit => WorkerUsageSampleSource.ReadLandedAt(workspace.ExecutionDirectory, commit),
-            (ancestor, commits) => ReadGitAncestryBatch(workspace.ExecutionDirectory, ancestor, commits));
+            (ancestor, commits) => ReadGitAncestryBatch(workspace.ExecutionDirectory, ancestor, commits),
+            () => EscapedFailureOutcomeSampleSource.Open(workspace.RunEventStorePath));
     }
 
     internal static IReadOnlyDictionary<string, bool> ReadGitAncestryBatch(

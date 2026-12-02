@@ -118,6 +118,12 @@ public sealed partial class AgentOrchestratorKernel
             throw new InvalidOperationException("Dispatch execution evidence working directory does not match the recorded dispatch working directory.");
         }
 
+        if (PlannerEvidenceCompletion.IsStaleDispatch(goal, task, verification))
+        {
+            Append(goal, taskId, ProgressKind.TaskNote, "Ignored stale Planner evidence dispatch completion; current attempt is unchanged.");
+            return;
+        }
+
         if (task.LatestRetryAt is { } latestRetryAt &&
             (task.LastDispatch.DispatchedAt < latestRetryAt ||
              (task.LastDispatch.DispatchedAt == latestRetryAt &&
@@ -148,14 +154,6 @@ public sealed partial class AgentOrchestratorKernel
             ? verification.PlannerEvidenceBatch ?? AgentOutputDirectives.ParseHumanInputRequest(
                 verification.AuthoritativeStandardOutput ?? verification.StandardOutput, task.RequiredRole)
             : null;
-        if (incomingPlannerBatch is not null &&
-            (incomingPlannerBatch.IsMalformed || incomingPlannerBatch.Directives.Any(item => item.PlannerEvidence is not null ||
-                item.Kind == HumanWaitKind.PlannerBriefAmendment)) &&
-            verification.DispatchAttemptAt is { } plannerAttemptAt && plannerAttemptAt != task.LastDispatch.DispatchedAt)
-        {
-            Append(goal, taskId, ProgressKind.TaskNote, "Ignored stale Planner evidence dispatch completion; current attempt is unchanged.");
-            return;
-        }
         if (incomingPlannerBatch is not null)
             verification = verification with { PlannerEvidenceBatch = incomingPlannerBatch };
 
