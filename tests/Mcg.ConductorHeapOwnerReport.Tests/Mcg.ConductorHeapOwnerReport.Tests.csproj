@@ -12,6 +12,9 @@
     <ProjectReference Include="../../tools/Mcg.ConductorHeapOwnerReport/src/Mcg.ConductorHeapOwnerReport.csproj" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
     <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+    <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/AssemblyTempRedirect.cs" Link="AssemblyTempRedirect.cs" />
+    <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/AssemblyTempRootOwnership.cs" Link="AssemblyTempRootOwnership.cs" />
+    <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/ChildControlOutputFlood.cs" Link="ChildControlOutputFlood.cs" />
     <None Include="../../tools/Mcg.ConductorHeapOwnerReport/README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/minimal-console.gcdump" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
