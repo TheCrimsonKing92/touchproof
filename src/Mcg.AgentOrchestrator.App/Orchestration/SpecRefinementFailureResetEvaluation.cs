@@ -5,6 +5,32 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class SpecRefinementFailureResetEvaluation
 {
+    public static bool EvaluateForRevision(OrchestratorWorkspace workspace, Goal goal, string newBrief)
+    {
+        if (!Evaluate(workspace, goal))
+        {
+            if (goal.RefinedSpec is not { } currentSpec)
+                return false;
+
+            var removalSet = DeclaredTestRemovalSet.FromObjective(newBrief);
+            var declaredCriteria = CommittedArtifactCriterionOwner.RewriteAll(removalSet.Ordinary);
+            if ((declaredCriteria.Count == 0 && removalSet.Count == 0) ||
+                currentSpec.AcceptanceCriteria.SequenceEqual(declaredCriteria, StringComparer.Ordinal))
+                return false;
+        }
+
+        try
+        {
+            goal.EnsureFailedRefinementCanBeDiscarded();
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            // Preserve the evidence and let the kernel re-derive the spec for this revision.
+            return false;
+        }
+    }
+
     public static bool Evaluate(OrchestratorWorkspace workspace, Goal goal)
     {
         var store = SpecRefinementLaunchAttemptStore.ForWorkspace(workspace);

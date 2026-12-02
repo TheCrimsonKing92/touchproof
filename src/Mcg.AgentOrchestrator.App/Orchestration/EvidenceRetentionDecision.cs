@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal enum EvidenceArtifactFamily
@@ -44,7 +46,8 @@ internal enum EvidenceOwnershipSource
     Declared,
     InferredFromName,
     Unresolved,
-    InferredFromDirectory
+    InferredFromDirectory,
+    RecordedAtCreation
 }
 
 internal enum EvidenceEligibility
@@ -173,8 +176,27 @@ internal static class EvidenceRetentionPolicy
 
     internal static RetentionPathOwner ResolveOwner(
         IReadOnlyCollection<RetentionAttemptIdentity> attempts,
-        string path)
+        string path,
+        AcceptanceArtifactOwnerRecord.ReadScope? ownerRecords = null)
     {
+        if (ownerRecords?.Read(path) is { } recorded)
+        {
+            var fault = recorded.RecordFault;
+            if (fault is null && recorded.AttemptId is { } attemptId)
+            {
+                var attempt = attempts.FirstOrDefault(candidate =>
+                    candidate.AttemptId.Equals(attemptId, StringComparison.OrdinalIgnoreCase));
+                if (attempt is not null)
+                    return new RetentionPathOwner(attempt, EvidenceOwnershipSource.RecordedAtCreation, Ambiguous: false);
+
+                fault = AcceptanceArtifactOwnerRecord.Fault.IdentityMismatch;
+            }
+
+            if (fault is { } problem)
+                return new RetentionPathOwner(null, EvidenceOwnershipSource.RecordedAtCreation,
+                    Ambiguous: true, RecordFault: OwnerRecordFaultReason(problem));
+        }
+
         var declared = attempts
             .Where(attempt => attempt.DeclaredPaths is { Count: > 0 } &&
                 OwnsPath(attempt, path, out _))
@@ -200,6 +222,21 @@ internal static class EvidenceRetentionPolicy
             _ => new RetentionPathOwner(null, EvidenceOwnershipSource.Unresolved, Ambiguous: false)
         };
     }
+
+    private const string OwnerRecordReasonPrefix = "artifact-owner-record-";
+
+    internal static bool IsOwnerRecordFaultReason(string reason) =>
+        reason.StartsWith(OwnerRecordReasonPrefix, StringComparison.Ordinal);
+
+    private static string OwnerRecordFaultReason(AcceptanceArtifactOwnerRecord.Fault fault) =>
+        OwnerRecordReasonPrefix + (fault switch
+        {
+            AcceptanceArtifactOwnerRecord.Fault.Malformed => "malformed",
+            AcceptanceArtifactOwnerRecord.Fault.UnsupportedFormat => "unsupported-format",
+            AcceptanceArtifactOwnerRecord.Fault.IdentityMismatch => "identity-mismatch",
+            AcceptanceArtifactOwnerRecord.Fault.Conflicting => "conflicting",
+            _ => throw new ArgumentOutOfRangeException(nameof(fault), fault, null)
+        });
 
     internal static EvidenceRetentionEligibility EvaluatePath(EvidenceRetentionFacts facts)
     {
@@ -294,7 +331,8 @@ internal static class EvidenceRetentionPolicy
 internal sealed record RetentionPathOwner(
     RetentionAttemptIdentity? Attempt,
     EvidenceOwnershipSource Source,
-    bool Ambiguous);
+    bool Ambiguous,
+    string? RecordFault = null);
 
 internal sealed record RetentionAttemptIdentity(
     string AttemptId,
