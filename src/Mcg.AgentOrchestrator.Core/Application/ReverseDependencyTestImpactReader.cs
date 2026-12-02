@@ -107,7 +107,8 @@ internal static class ReverseDependencyTestImpactReader
                 return Select(index, changedSourcePaths, repositoryRoot, hitReceipt, headroom, propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
             }
 
-            index = ParseSnapshot(snapshot, repositoryRoot, out var parseFailure, out reparsedFileCount)!;
+            var pool = bypassCache ? null : selectedCache.Pool;
+            index = ParseSnapshot(snapshot, repositoryRoot, pool, out var parseFailure, out reparsedFileCount)!;
             if (index is null)
             {
                 var failedReceipt = CreateReceipt(
@@ -608,6 +609,7 @@ internal static class ReverseDependencyTestImpactReader
     private static ReverseDependencyIndex? ParseSnapshot(
         SourceSnapshot snapshot,
         string repositoryRoot,
+        IdentifierStringPool? pool,
         out string? failure,
         out int reparsedFileCount)
     {
@@ -620,7 +622,7 @@ internal static class ReverseDependencyTestImpactReader
         {
             try
             {
-                if (CSharpTestClassScanner.TryReadSourceSymbols(sources[index].Source, out var symbols))
+                if (CSharpTestClassScanner.TryReadSourceSymbols(sources[index].Source, pool, out var symbols))
                     parsed[index] = symbols;
             }
             catch (Exception error)
