@@ -13,9 +13,14 @@ internal static class PlannerEvidenceCompletion
             dispatch.BriefVersion < goal.AuthoritativeBrief.Version)
             return true;
 
-        return verification.DispatchAttemptAt is { } attemptAt
-            ? attemptAt != dispatch.DispatchedAt
-            : verification.CompletedAt < dispatch.DispatchedAt;
+        if (verification.DispatchAttemptAt is { } attemptAt)
+            return attemptAt != dispatch.DispatchedAt;
+
+        // Dispatch timestamps can be advanced to allocate unique attempt IDs.
+        // For legacy results, use the brief revision to identify a superseded round.
+        return task.DispatchHistory.Any(previous => previous.BriefVersion < dispatch.BriefVersion) &&
+            goal.BriefVersions.Any(brief => brief.Version == dispatch.BriefVersion &&
+                verification.CompletedAt < brief.RecordedAt);
     }
 
     // Historical directive provenance survives retry; only the current accepted
