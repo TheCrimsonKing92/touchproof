@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Mcg.AgentOrchestrator.Core;
 
@@ -63,12 +64,19 @@ public static class CurrentSpecificationProjection
         return projected.Length < source.Length ? projected : source;
     }
 
+    public static byte[] ProjectDeveloperView(byte[] currentView, string fullSourcePath)
+    {
+        var root = JsonNode.Parse(currentView)!.AsObject();
+        root["FullSourcePath"] = fullSourcePath;
+        return JsonSerializer.SerializeToUtf8Bytes(root);
+    }
+
     public static string ProjectObjective(string objective, RefinedSpec? spec)
     {
         if (spec is null) return objective;
         // Preserve original line endings and all unrecognized material. Recognize criteria
         // only inside an explicitly headed section, and only by ordinal exact equality.
-        var lines = System.Text.RegularExpressions.Regex.Split(objective, "(?<=\\n)");
+        var lines = Regex.Split(objective, "(?<=\\n)");
         var inCriteria = false;
         for (var i = 0; i < lines.Length; i++)
         {
@@ -90,5 +98,28 @@ public static class CurrentSpecificationProjection
             }
         }
         return string.Concat(lines);
+    }
+
+    public static string ReferenceCriteria(string text, IReadOnlyList<string> criteria)
+    {
+        var criterionNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < criteria.Count; index++)
+        {
+            if (!string.IsNullOrWhiteSpace(criteria[index]))
+                criterionNumbers.TryAdd(criteria[index], index + 1);
+        }
+        if (criterionNumbers.Count == 0) return text;
+
+        // Match longer criteria first, and replace directly from the input so references
+        // introduced by one match cannot be picked up by another.
+        var alternatives = string.Join('|', criterionNumbers.Keys.OrderByDescending(key => key.Length).Select(Regex.Escape));
+        var pattern = $@"^(?:- |[0-9]+\. )(?<item>{alternatives})(?=\r?$)|{alternatives}";
+        return Regex.Replace(text, pattern, match =>
+        {
+            var item = match.Groups["item"];
+            return item.Success
+                ? $"- See current specification, acceptance criterion {criterionNumbers[item.Value]}."
+                : $"see current specification, acceptance criterion {criterionNumbers[match.Value]}";
+        }, RegexOptions.Multiline | RegexOptions.CultureInvariant);
     }
 }

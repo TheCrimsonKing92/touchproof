@@ -91,14 +91,10 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
         var goal = kernel.CreateGoal("Deliver current retry feedback", [task]);
         const string current = "The stale ratchet is obsolete; apply the current findings.\r\nPreserve the verified behavior.";
         kernel.RetryTaskWithAuthoritativeFeedback(goal.Id, task.Id, current, RetryCause.NewSourceFinding);
-        var artifact = WorkerContextArtifact.Create(
-            new LogicalArtifactIdentity("task/criterion-retry-feedback.json"),
-            ContextArtifactKind.AcceptanceCriteria,
-            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(task.CriterionRetryFeedback),
-            [AgentRole.Developer],
-            ContextDeliveryMode.InlineFull,
-            ContextContractVersion.V1);
-        var package = new WorkerContextPackage("ctxpkg-test", ContextContractVersion.V1, AgentRole.Developer, [artifact]);
+        File.WriteAllText(Path.Combine(root, "artifact-registry.json"), "{\"artifacts\":[]}");
+        var source = kernel.BuildTaskBriefSource(goal.Id, task.Id);
+        var package = WorkerProfileDispatcher.BuildContextPackage(goal, task, root, root, source);
+        var artifact = Assert.Single(package.Artifacts, item => item.Identity.Value == "task/criterion-retry-feedback.json");
         var promptPath = Path.Combine(root, "prompt.md");
         File.WriteAllText(promptPath, WorkerContextPackageBuilder.Render(package));
 
@@ -113,6 +109,7 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
         Assert.Equal(artifact.ContentHash, delivery.TypedArtifactSha256);
         Assert.Equal(ContextDeliveryMode.InlineFull, delivery.DeliveryMode);
         Assert.Equal(task.Id.Value, delivery.AcceptedRetryTaskId);
+        Assert.Contains(current, File.ReadAllText(promptPath), StringComparison.Ordinal);
         Assert.Equal(WorkerContextArtifact.Hash(File.ReadAllBytes(promptPath)), delivery.GeneratedPromptSha256);
     }
 

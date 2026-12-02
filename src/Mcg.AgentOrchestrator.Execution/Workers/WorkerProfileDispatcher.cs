@@ -1760,12 +1760,26 @@ public static partial class WorkerProfileDispatcher
             ContextArtifactKind kind,
             byte[] bytes,
             IReadOnlyList<AgentRole>? roleVisibility = null,
-            ContextDeliveryMode? deliveryMode = null)
+            ContextDeliveryMode? deliveryMode = null) =>
+            AddArtifact(source, identityValue, kind, bytes, roleVisibility, deliveryMode);
+
+        string? AddArtifact(
+            WorkerContextSemanticSource source,
+            string identityValue,
+            ContextArtifactKind kind,
+            byte[] bytes,
+            IReadOnlyList<AgentRole>? roleVisibility = null,
+            ContextDeliveryMode? deliveryMode = null,
+            string? fullSpecificationSourcePath = null,
+            AcceptedRetryFeedback? acceptedRetryNote = null)
         {
             var identity = new LogicalArtifactIdentity(identityValue);
             if (source is not (WorkerContextSemanticSource.DeferredNoChangeEvidence or WorkerContextSemanticSource.RepositoryWorkerPolicy) &&
                 identityValue is not (CriterionWaiverProjection.SpecificationHistoryArtifactIdentity or CriterionWaiverProjection.ArtifactIdentity))
-                bytes = ApplyHumanInputRetractions(bytes, goalHumanInputRequests, clarificationAnswerHistory);
+                bytes = WorkerSpecificationArtifacts.PrepareDeliveryBytes(bytes, goalHumanInputRequests,
+                    clarificationAnswerHistory, fullSpecificationSourcePath);
+            if (acceptedRetryNote is not null)
+                bytes = WorkerSpecificationArtifacts.AttachAcceptedRetryNote(identityValue, bytes, acceptedRetryNote, goal.RefinedSpec);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
             if ((deliveryMode, identityValue) is not (ContextDeliveryMode.MandatoryFile, RepositoryWorkerPolicyIdentity or "context/AGENTS.md") &&
                 (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
@@ -1797,11 +1811,16 @@ public static partial class WorkerProfileDispatcher
                 ContextContractVersion.V1,
                 relativePath));
             observedSources?.Add(new SemanticSourceObservation(source, identity.Value));
+            return relativePath;
         }
 
-        var objectiveChanged = WorkerSpecificationArtifacts.AddObjective(goal,
+        var acceptedRetryNoteIdentity = WorkerSpecificationArtifacts.AcceptedRetryNoteArtifactIdentity(task, goal.RefinedSpec);
+        var acceptedRetryNote = targetRole == AgentRole.Developer ? task.AcceptedRetryFeedback : null;
+
+        var objectiveChanged = WorkerSpecificationArtifacts.AddObjective(goal, targetRole, acceptedRetryNote, acceptedRetryNoteIdentity,
             (source, identity, kind, bytes, mode) => AddSource(source, identity, kind, bytes, deliveryMode: mode));
-        AddSource(WorkerContextSemanticSource.TaskDescription, "task/description.md", ContextArtifactKind.RoleOutputContract, Encoding.UTF8.GetBytes(task.Description));
+        AddSource(WorkerContextSemanticSource.TaskDescription, "task/description.md", ContextArtifactKind.RoleOutputContract,
+            WorkerSpecificationArtifacts.ProjectTaskText(task, goal.RefinedSpec, task.Description, acceptedRetryNoteIdentity));
         AddSource(
             WorkerContextSemanticSource.TaskMetadata,
             "task/metadata.json",
@@ -1816,15 +1835,19 @@ public static partial class WorkerProfileDispatcher
             }));
         if (!string.IsNullOrWhiteSpace(task.VerificationPlan))
         {
-            AddSource(WorkerContextSemanticSource.TaskVerificationPlan, "task/verification-plan.md", ContextArtifactKind.OperatorInstructions, Encoding.UTF8.GetBytes(task.VerificationPlan));
+            AddSource(WorkerContextSemanticSource.TaskVerificationPlan, "task/verification-plan.md", ContextArtifactKind.OperatorInstructions,
+                WorkerSpecificationArtifacts.ProjectTaskText(task, goal.RefinedSpec, task.VerificationPlan, acceptedRetryNoteIdentity));
         }
         AddSource(
             WorkerContextSemanticSource.CriterionRetryFeedback,
-            "task/criterion-retry-feedback.json",
+            WorkerSpecificationArtifacts.RetryFeedbackIdentity,
             ContextArtifactKind.AcceptanceCriteria,
-            JsonSerializer.SerializeToUtf8Bytes(task.CriterionRetryFeedback));
-        WorkerSpecificationArtifacts.AddSpecification(goal, objectiveChanged, goalHumanInputRequests,
-            (source, identity, kind, bytes, mode) => AddSource(source, identity, kind, bytes, deliveryMode: mode));
+            WorkerSpecificationArtifacts.SerializeRetryFeedback(task, goal.RefinedSpec, acceptedRetryNoteIdentity));
+        WorkerSpecificationArtifacts.AddSpecification(goal, targetRole, objectiveChanged, goalHumanInputRequests,
+            acceptedRetryNoteIdentity == WorkerSpecificationArtifacts.SpecificationWithRetryIdentity ? acceptedRetryNote : null,
+            (source, identity, kind, bytes, mode, fullSourcePath, retryNote) =>
+                AddArtifact(source, identity, kind, bytes, deliveryMode: mode, fullSpecificationSourcePath: fullSourcePath,
+                    acceptedRetryNote: retryNote));
         if (goal.EffectiveAcceptanceCriteriaCorrections.Count > 0)
         {
             AddSource(
@@ -2050,16 +2073,15 @@ public static partial class WorkerProfileDispatcher
             AddSource(WorkerContextSemanticSource.LegacyHandoffArtifact, recovered.LogicalIdentity, ContextArtifactKind.PriorTaskEvidence, recovered.Bytes);
         }
 
-        var headerResidual = WorkerContextRenderer.CreateHeaderResidual(typedSource);
-        if (!string.IsNullOrWhiteSpace(headerResidual))
-        {
-            AddSource(WorkerContextSemanticSource.HeaderResidual, "brief/header-residual.md", ContextArtifactKind.OperatorInstructions, Encoding.UTF8.GetBytes(headerResidual));
-        }
+        WorkerSpecificationArtifacts.AddHeaderResidual(typedSource, goal.RefinedSpec, acceptedRetryNoteIdentity, acceptedRetryNote,
+            (bytes, note) => AddArtifact(WorkerContextSemanticSource.HeaderResidual, WorkerSpecificationArtifacts.HeaderResidualIdentity,
+                ContextArtifactKind.OperatorInstructions, bytes, acceptedRetryNote: note));
 
         var residualBrief = WorkerContextRenderer.CreateCurrentBrief(
             typedSource,
             reviewerScopeTotalChangedFileCount > WorkerGitContext.ReviewerChangedFilePromptMaxFiles,
-            reviewerMergeTreeTotalConflictPathCount > WorkerGitContext.ReviewerChangedFilePromptMaxFiles);
+            reviewerMergeTreeTotalConflictPathCount > WorkerGitContext.ReviewerChangedFilePromptMaxFiles,
+            goal.RefinedSpec?.AcceptanceCriteria, acceptedRetryNote, acceptedRetryNoteIdentity);
         AddSource(WorkerContextSemanticSource.CurrentBrief, "brief/current.md", ContextArtifactKind.OperatorInstructions, Encoding.UTF8.GetBytes(residualBrief));
 
         var builder = new WorkerContextPackageBuilder();
@@ -2160,28 +2182,6 @@ public static partial class WorkerProfileDispatcher
                 ContextArtifactKind.RegisteredContext,
                 RegistryArtifactDisposition.Deliver,
                 WorkerRepositoryDiffArtifacts.IsSupplementalName(path) ? null : ContextDeliveryMode.InlineFull);
-
-    private static byte[] ApplyHumanInputRetractions(
-        byte[] bytes,
-        IReadOnlyList<HumanInputRequest> requests,
-        IReadOnlyList<HumanInputAnswerRecord> clarificationAnswerHistory)
-    {
-        string content;
-        try
-        {
-            content = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                .GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            return bytes;
-        }
-
-        var filtered = HumanInputRetractionPolicy.Apply(content, requests, clarificationAnswerHistory);
-        return string.Equals(content, filtered, StringComparison.Ordinal)
-            ? bytes
-            : Encoding.UTF8.GetBytes(filtered);
-    }
 
     internal static void RequireRegistryArtifactReady(string logicalPath, bool exists, bool hashVerified) =>
         WorkerArtifactWriter.RequireRegistryArtifactReady(logicalPath, exists, hashVerified);
