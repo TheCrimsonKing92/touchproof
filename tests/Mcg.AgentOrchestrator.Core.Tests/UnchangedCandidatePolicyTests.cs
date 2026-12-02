@@ -146,6 +146,18 @@ public sealed class UnchangedCandidatePolicyTests
     }
 
     [Xunit.Theory]
+    [Xunit.InlineData("Tester", "needs-work")]
+    [Xunit.InlineData("Reviewer", "passed")]
+    [Xunit.InlineData("Reviewer", "")]
+    public void ReplayRejectsRoutedIdsForNonRouteVerdicts(string role, string verdict)
+    {
+        var facts = new UnchangedCandidateFacts("goal-123") { Role = role, PriorVerdict = verdict };
+        var invalid = facts.ToRecordedFacts().Append(new PolicyDecisionFact("routedFindingIds", "[\"first\"]")).ToArray();
+
+        Assert.Throws<InvalidOperationException>(() => UnchangedCandidateFacts.FromRecordedFacts(invalid));
+    }
+
+    [Xunit.Theory]
     [Xunit.InlineData("missing")]
     [Xunit.InlineData("duplicate")]
     [Xunit.InlineData("misspelled")]
@@ -156,7 +168,8 @@ public sealed class UnchangedCandidatePolicyTests
     [Xunit.InlineData("duplicate-id")]
     public void InvalidRecordedFactsFailLoudly(string invalidShape)
     {
-        var facts = UnchangedCandidateFacts.From(new GoalId("goal-123"), HoldReason()).ToRecordedFacts();
+        var facts = UnchangedCandidateFacts.From(new GoalId("goal-123"), HoldReason() with { PriorVerdict = "needs-work" })
+            .ToRecordedFacts();
         var invalid = invalidShape switch
         {
             "missing" => facts.Take(5).ToArray(),

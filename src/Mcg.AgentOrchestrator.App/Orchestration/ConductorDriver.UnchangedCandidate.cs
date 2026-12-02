@@ -110,7 +110,7 @@ internal sealed partial class ConductorDriver
         if (reasons.Any(reason => reason is null)) { ResetUnchangedCandidateHold(goal.Id); return false; }
         var typed = reasons[0]!;
         var (routed, outcome) = UnchangedCandidateFindingRoute.EvaluateAndRoute(goal, goalPrefix, policy, fromState, ready[0].Id, typed,
-            GetCurrentGoal, _retryTask, ExecuteDispatchAndStart, _recordTaskNote, RecordEscalation);
+            GetCurrentGoal, _retryTask, ExecuteDispatchAndStart, kernel, _recordTaskNote, RecordEscalation);
         if (routed) ResetUnchangedCandidateHold(goal.Id);
         else TrackUnchangedCandidateHold(goal, ready[0], typed);
         result = outcome;

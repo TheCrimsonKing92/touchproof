@@ -16,10 +16,20 @@ internal static class UnchangedCandidateFindingRoute
         Func<Goal, Goal> refresh,
         Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, TaskSpec> retry,
         Func<Goal, string, ConductorAutonomyPolicy, GoalLifecycleState, ConductorAdvanceResult> dispatchAndStart,
+        AgentOrchestratorKernel? kernel,
         Action<GoalId, TaskId, string> recordTaskNote,
         Action<Goal, GoalLifecycleState, string> recordEscalation)
     {
+        var retryMarker = $"unchanged_candidate_finding_route verdictTask={hold.PriorVerdictTaskId.Value} " +
+            $"verdictAt={hold.PriorVerdictAt.UtcDateTime:O} identity={hold.CandidateIdentity.Canonical}";
         var selection = Select(goal, hold);
+        if (selection is not null)
+        {
+            goal = refresh(goal);
+            // Retry history survives dispatch, completion and downstream invalidation.
+            if (FindIssuedRetry(goal, retryMarker) is not null)
+                selection = null;
+        }
         var facts = UnchangedCandidateFacts.From(goal.Id, hold);
         if (selection is not null)
             facts = facts.WithRoutedFindingIds(selection.FindingIds);
@@ -34,38 +44,22 @@ internal static class UnchangedCandidateFindingRoute
             return (false, new ConductorAdvanceResult(goal.Id.Value, goalPrefix, policy.Name, outcome));
         }
 
-        goal = refresh(goal);
-        var failure = TryIssue(goal, heldTaskId, hold, selection!, policy, retry, out var developerId);
-        if (failure is null && developerId is not null)
+        var failure = TryIssue(goal, heldTaskId, hold, selection!, policy, retryMarker, retry, out var developerId);
+        if (failure is null)
         {
             goal = refresh(goal);
-            recordTaskNote(goal.Id, developerId, decision.Reason);
-            // Reenter dispatch only with an admitted Developer retry. Its readiness
-            // blocks Reviewer dispatch until the Developer completes.
-            if (ConductorDriver.ReadyCandidateTasks(goal).Any(task => task.Id == developerId &&
-                    task.PendingRetryCause == RetryCause.NewSourceFinding) &&
-                !goal.Tasks.Any(task => task.LastProcess is { IsRunning: true }))
+            if (FindIssuedRetry(goal, retryMarker) is { } admission && admission.TaskId == developerId)
             {
-                var dispatch = dispatchAndStart(goal, goalPrefix, policy, fromState);
-                if (dispatch.Outcome is ConductorAdvanceOutcome.Executed
-                    { Decision.Stage: DispatchStartPolicy.StageName } started)
-                    return (true, dispatch with { Outcome = started with { Decision = decision.ToRecord() } });
-                failure = dispatch.Outcome switch
-                {
-                    ConductorAdvanceOutcome.Held held => $"developer-dispatch-held: {held.Reason}",
-                    ConductorAdvanceOutcome.Escalated escalated => $"developer-dispatch-escalated: {escalated.Reason}",
-                    _ => "developer-dispatch-did-not-start"
-                };
+                kernel?.RecordGoalPolicyDecision(goal.Id, decision.Reason,
+                    new ConductorTickOutcomePayload("Executed", fromState.ToString(), null, decision.ToRecord()));
+                return (true, dispatchAndStart(goal, goalPrefix, policy, fromState));
             }
-            else
-            {
-                failure = "developer-not-ready-after-retry";
-            }
+            failure = "developer-retry-not-admitted";
         }
 
         var reason = $"UNCHANGED_CANDIDATE_FINDING_ROUTE_FAILED heldTask={heldTaskId.Value} " +
             $"verdictTask={hold.PriorVerdictTaskId.Value} developerTask={developerId?.Value ?? "unavailable"} " +
-            $"reason={failure ?? "developer-unavailable"}";
+            $"reason={failure}";
         var marker = $"UNCHANGED_CANDIDATE_FINDING_ROUTE_ESCALATED {decision.Reason}";
         if (!goal.Timeline.Any(evt => evt.TaskId == heldTaskId && evt.Kind == ProgressKind.TaskNote && evt.Message == marker))
         {
@@ -76,6 +70,12 @@ internal static class UnchangedCandidateFindingRoute
         var escalation = new ConductorAdvanceOutcome.Escalated(fromState, reason) { Decision = decision.ToRecord() };
         return (true, new ConductorAdvanceResult(goal.Id.Value, goalPrefix, policy.Name, escalation));
     }
+
+    private static ProgressEvent? FindIssuedRetry(Goal goal, string retryMarker) =>
+        goal.Timeline.LastOrDefault(evt =>
+            (evt.Kind is ProgressKind.TaskRetried or ProgressKind.TaskRetryFeedbackUpdated) &&
+            evt.Message.EndsWith("\n" + retryMarker, StringComparison.Ordinal) &&
+            goal.Tasks.Any(task => task.Id == evt.TaskId && task.RequiredRole == AgentRole.Developer));
 
     private static Selection? Select(Goal goal, UnchangedCandidateHoldReason hold)
     {
@@ -119,7 +119,7 @@ internal static class UnchangedCandidateFindingRoute
 
     private static string? TryIssue(
         Goal goal, TaskId heldTaskId, UnchangedCandidateHoldReason hold, Selection recorded,
-        ConductorAutonomyPolicy policy,
+        ConductorAutonomyPolicy policy, string retryMarker,
         Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, TaskSpec> retry,
         out TaskId? developerId)
     {
@@ -146,8 +146,7 @@ internal static class UnchangedCandidateFindingRoute
             cap.Round, hold.Role, hold.PriorVerdictTaskId, "unchanged-candidate Reviewer findings",
             AgentRole.Developer, current.Verification.StandardOutputPath ?? "Reviewer verification history",
             current.Findings.Select(finding => $"stable_id: {finding.StableId}; {finding.Description}"),
-            current.Findings.Select(finding => finding.Location.File)) + Environment.NewLine +
-            $"unchanged_candidate_finding_route verdictTask={hold.PriorVerdictTaskId.Value} identity={hold.CandidateIdentity.Canonical}";
+            current.Findings.Select(finding => finding.Location.File)) + Environment.NewLine + retryMarker;
         try
         {
             retry(goal.Id, developer.Id, guidance, null, RetryCause.NewSourceFinding);

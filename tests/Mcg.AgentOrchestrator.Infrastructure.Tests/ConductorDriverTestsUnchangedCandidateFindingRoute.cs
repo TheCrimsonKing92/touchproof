@@ -34,9 +34,61 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         Assert.DoesNotContain(OperatorFinding.StableId, retry.Guidance, StringComparison.Ordinal);
         Assert.Equal(scenario.Developer.Id, Assert.Single(scenario.DispatchedTasks));
         Assert.Empty(scenario.Escalations);
-        Assert.Equal("Route", executed.Decision!.Action);
-        var ids = Assert.Single(executed.Decision.Facts, fact => fact.Name == "routedFindingIds").Value;
+        Assert.Equal(DispatchStartPolicy.StageName, executed.Decision!.Stage);
+        Assert.Equal("Proceed", executed.Decision.Action);
+        var route = Assert.Single(scenario.RouteDecisions);
+        Assert.Equal("Route", route.Action);
+        var ids = Assert.Single(route.Facts, fact => fact.Name == "routedFindingIds").Value;
         Assert.Equal(new[] { OwnerJob.StableId, PreReviewHolder.StableId }, JsonSerializer.Deserialize<string[]>(ids));
+    }
+
+    [Xunit.Fact(Timeout = 30_000)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void AdmittedDeveloperRetryKeepsDispatchDeferralAndStartsOnNextTick()
+    {
+        var scenario = new Scenario(deferFirstDispatch: true);
+        scenario.CompleteReview([OwnerJob]);
+        scenario.RetryTesterForEvidence();
+
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Advance().Outcome);
+
+        Assert.Equal("fixture provider cooldown", held.Reason);
+        Assert.Equal(ConductorHoldOwner.DurableOutbox, held.Owner);
+        Assert.Null(held.TypedReason);
+        Assert.Equal(DispatchStartPolicy.StageName, held.Decision!.Stage);
+        Assert.Equal("start-deferred", held.Decision.DiscriminatingEvidence);
+        Assert.Equal(RetryCause.NewSourceFinding, Assert.Single(scenario.Retries).Cause);
+        Assert.Equal(WorkTaskStatus.Assigned, scenario.Developer.Status);
+        Assert.Equal("Route", Assert.Single(scenario.RouteDecisions).Action);
+        Assert.Empty(scenario.DispatchedTasks);
+        Assert.Empty(scenario.Escalations);
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance().Outcome);
+        Assert.Equal(scenario.Developer.Id, Assert.Single(scenario.DispatchedTasks));
+        Assert.Single(scenario.Retries);
+        Assert.Single(scenario.RouteDecisions);
+        Assert.Empty(scenario.Escalations);
+    }
+
+    [Xunit.Fact(Timeout = 30_000)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void SameReviewerVerdictHoldsAndEscalatesAfterRoutedDeveloperCompletesUnchanged()
+    {
+        var scenario = new Scenario();
+        scenario.CompleteReview([OwnerJob]);
+        scenario.RetryTesterForEvidence();
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance().Outcome);
+        scenario.CompleteRoutedDeveloperAndTester();
+
+        AssertExistingHold(scenario.Advance(), scenario.Reviewer, "needs-work");
+        AssertExistingHold(scenario.Advance(), scenario.Reviewer, "needs-work");
+        Assert.Empty(scenario.Escalations);
+        AssertExistingHold(scenario.Advance(), scenario.Reviewer, "needs-work");
+
+        Assert.Contains("consecutive_holds=3", Assert.Single(scenario.Escalations), StringComparison.Ordinal);
+        Assert.Single(scenario.Retries);
+        Assert.Single(scenario.RouteDecisions);
+        Assert.Equal(scenario.Developer.Id, Assert.Single(scenario.DispatchedTasks));
     }
 
     [Xunit.Theory]
@@ -95,17 +147,20 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         Assert.Empty(scenario.DispatchedTasks);
     }
 
-    [Xunit.Fact]
-    public void RefusedDeveloperRetryEscalatesInSameTick()
+    [Xunit.Theory(Timeout = 30_000)]
+    [Xunit.Trait("Category", "CrossTick")]
+    [Xunit.InlineData(true, "developer-retry-refused: fixture retry refused")]
+    [Xunit.InlineData(false, "developer-retry-not-admitted")]
+    public void RefusedDeveloperRetryEscalatesInSameTick(bool throws, string failure)
     {
-        var scenario = new Scenario(refuseRetry: true);
+        var scenario = new Scenario(refuseRetry: throws, skipRetryAdmission: !throws);
         scenario.CompleteReview([OwnerJob, PreReviewHolder]);
         scenario.RetryTesterForEvidence();
 
         var escalated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance().Outcome);
 
         Assert.StartsWith("UNCHANGED_CANDIDATE_FINDING_ROUTE_FAILED", escalated.Reason, StringComparison.Ordinal);
-        Assert.Contains("developer-retry-refused: fixture retry refused", escalated.Reason, StringComparison.Ordinal);
+        Assert.Contains(failure, escalated.Reason, StringComparison.Ordinal);
         Assert.Contains(scenario.Developer.Id.Value, escalated.Reason, StringComparison.Ordinal);
         Assert.Equal("Route", escalated.Decision!.Action);
         Assert.Equal(scenario.Developer.Id, Assert.Single(scenario.Retries).TaskId);
@@ -115,6 +170,24 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         var repeated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance().Outcome);
         Assert.Equal(escalated.Reason, repeated.Reason);
         Assert.Single(scenario.Escalations);
+    }
+
+    [Xunit.Fact]
+    public void ReviewRetryCapEscalatesBeforeIssuingDeveloperRetry()
+    {
+        var scenario = new Scenario();
+        scenario.CompleteReview([OwnerJob]);
+        scenario.RetryTesterForEvidence();
+
+        var policy = ConductorAutonomyPolicy.Conservative with { ReviewAutoRetryStopRound = 1 };
+        var escalated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Advance(policy).Outcome);
+
+        Assert.StartsWith("UNCHANGED_CANDIDATE_FINDING_ROUTE_FAILED", escalated.Reason, StringComparison.Ordinal);
+        Assert.EndsWith("reason=review-retry-cap", escalated.Reason, StringComparison.Ordinal);
+        Assert.Equal("Route", escalated.Decision!.Action);
+        Assert.Equal(escalated.Reason, Assert.Single(scenario.Escalations));
+        Assert.Empty(scenario.Retries);
+        Assert.Empty(scenario.DispatchedTasks);
     }
 
     private static void AssertExistingHold(ConductorAdvanceResult result, TaskSpec task, string verdict)
@@ -150,8 +223,13 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         internal List<(TaskId TaskId, string Guidance, RetryCause Cause)> Retries { get; } = [];
         internal List<TaskId> DispatchedTasks { get; } = [];
         internal List<string> Escalations { get; } = [];
+        internal IEnumerable<PolicyDecisionRecord> RouteDecisions => _goal.Timeline
+            .Select(evt => evt.TickOutcome?.Decision)
+            .OfType<PolicyDecisionRecord>()
+            .Where(decision => decision.Stage == UnchangedCandidatePolicy.StageName && decision.Action == "Route");
 
-        internal Scenario(bool refuseRetry = false, bool testerNeedsWork = false)
+        internal Scenario(bool refuseRetry = false, bool testerNeedsWork = false,
+            bool deferFirstDispatch = false, bool skipRetryAdmission = false)
         {
             _kernel = new AgentOrchestratorKernel(_clock);
             _goal = _kernel.CreateGoal("Route retained Reviewer findings", [Developer, Tester, Reviewer]);
@@ -165,6 +243,15 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 dispatchAndStart: goal =>
                 {
+                    if (deferFirstDispatch)
+                    {
+                        deferFirstDispatch = false;
+                        return DispatchStartOutcome.Deferred("fixture provider cooldown") with
+                        {
+                            HoldOwner = ConductorHoldOwner.DurableOutbox
+                        };
+                    }
+
                     var task = Assert.Single(ConductorDriver.ReadyCandidateTasks(goal));
                     DispatchedTasks.Add(task.Id);
                     _kernel.RecordTaskDispatch(goal.Id, task.Id,
@@ -176,6 +263,8 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
                     Retries.Add((taskId, guidance, cause));
                     if (refuseRetry)
                         throw new InvalidOperationException("fixture retry refused");
+                    if (skipRetryAdmission)
+                        return Developer;
                     return _kernel.RetryTaskAutomatically(goalId, taskId, guidance, cause, retryRoundKind: round);
                 },
                 recordTaskNote: (goalId, taskId, note) => _kernel.RecordTaskNote(goalId, taskId, note),
@@ -226,12 +315,27 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         internal void RepeatUnchanged(TaskSpec task) =>
             _kernel.RetryTask(_goal.Id, task.Id, "Repeat without new input.", RetryCause.UnchangedContextRepeat);
 
-        internal ConductorAdvanceResult Advance() => _driver.AdvanceOnce(_goal, ConductorAutonomyPolicy.Conservative);
+        internal void CompleteRoutedDeveloperAndTester()
+        {
+            Assert.Equal(Developer.Id, Assert.Single(DispatchedTasks));
+            RecordVerification(Developer, "ok");
+            Verify(Tester, "ok");
+            Assert.Equal(WorkTaskStatus.Completed, Developer.Status);
+            Assert.Equal(WorkTaskStatus.Completed, Tester.Status);
+        }
+
+        internal ConductorAdvanceResult Advance(ConductorAutonomyPolicy? policy = null) =>
+            _driver.AdvanceOnce(_goal, policy ?? ConductorAutonomyPolicy.Conservative);
 
         private void Verify(TaskSpec task, string output, FindingEvidenceReceipt[]? receipts = null, int exitCode = 0)
         {
             _kernel.RecordTaskDispatch(_goal.Id, task.Id,
                 new TaskDispatchRecord("fixture", Worker, Directory, _clock.UtcNow, CandidateIdentity: _identity));
+            RecordVerification(task, output, receipts, exitCode);
+        }
+
+        private void RecordVerification(TaskSpec task, string output, FindingEvidenceReceipt[]? receipts = null, int exitCode = 0)
+        {
             _clock.Advance();
             _kernel.RecordTaskVerification(_goal.Id, task.Id,
                 new TaskVerificationRecord(Worker, Directory, exitCode, output, "", _clock.UtcNow, WorkerResultPresent: true,

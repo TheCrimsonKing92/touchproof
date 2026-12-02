@@ -101,7 +101,11 @@ public sealed record UnchangedCandidateFacts(string GoalId)
             ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
             throw new InvalidOperationException("Invalid routed finding ids in unchanged candidate replay.");
 
-        return restored with { RoutedFindingIds = recordedIds };
+        restored = restored with { RoutedFindingIds = recordedIds };
+        if (!restored.HasReviewerFindingRoute)
+            throw new InvalidOperationException("Routed finding ids require a Reviewer needs-work verdict.");
+
+        return restored;
     }
 }
 
