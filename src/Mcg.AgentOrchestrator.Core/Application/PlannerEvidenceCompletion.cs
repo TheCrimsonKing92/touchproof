@@ -3,6 +3,21 @@ namespace Mcg.AgentOrchestrator.Core;
 // Owns dispatch provenance and protocol rejection for completed Planner evidence.
 internal static class PlannerEvidenceCompletion
 {
+    internal static bool IsStaleDispatch(Goal goal, TaskSpec task, TaskVerificationRecord verification)
+    {
+        if (task.RequiredRole != AgentRole.Planner || task.LastDispatch is not { } dispatch)
+            return false;
+
+        // A reopened Planner retains its previous dispatch until its next attempt is recorded.
+        if (task.Status == WorkTaskStatus.Assigned && task.LastVerification is null &&
+            dispatch.BriefVersion < goal.AuthoritativeBrief.Version)
+            return true;
+
+        return verification.DispatchAttemptAt is { } attemptAt
+            ? attemptAt != dispatch.DispatchedAt
+            : verification.CompletedAt < dispatch.DispatchedAt;
+    }
+
     // Historical directive provenance survives retry; only the current accepted
     // round can authorize execution deferral or lifecycle reconciliation.
     internal static bool TryGetCurrentAcceptedBatch(Goal goal, TaskSpec task,

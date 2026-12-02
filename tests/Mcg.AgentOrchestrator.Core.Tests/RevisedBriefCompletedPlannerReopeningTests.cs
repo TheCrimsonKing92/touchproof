@@ -32,10 +32,15 @@ public sealed class RevisedBriefCompletedPlannerReopeningTests
             entry.Message.Contains("current brief v2", StringComparison.Ordinal));
         AssertDownstreamDispatchRefused(scenario);
 
+        AssertSupersededCompletionIgnored(scenario, originalVerification, WorkTaskStatus.Assigned);
+
         scenario.Dispatch(planner);
         Assert.Equal(2, planner.LastDispatch!.BriefVersion);
         Assert.Equal(WorkTaskStatus.Running, planner.Status);
         AssertDownstreamDispatchRefused(scenario);
+
+        AssertSupersededCompletionIgnored(scenario, originalVerification, WorkTaskStatus.Running);
+        AssertSupersededCompletionIgnored(scenario, originalVerification with { DispatchAttemptAt = null }, WorkTaskStatus.Running);
 
         scenario.CompletePlanner();
         foreach (var task in scenario.Downstream)
@@ -76,6 +81,17 @@ public sealed class RevisedBriefCompletedPlannerReopeningTests
         Assert.True(revision.RefinedCriteriaReDerived);
         Assert.Equal(status, developer.Status);
         AssertCompletedPlannerPreserved(scenario, originalVerification);
+    }
+
+    private static void AssertSupersededCompletionIgnored(
+        Scenario scenario, TaskVerificationRecord replay, WorkTaskStatus expectedStatus)
+    {
+        scenario.Kernel.RecordDispatchExecutionResult(scenario.Goal.Id, scenario.Planner.Id, replay);
+
+        Assert.Equal(expectedStatus, scenario.Planner.Status);
+        Assert.Null(scenario.Planner.LastVerification);
+        Assert.Single(scenario.Planner.VerificationHistory);
+        AssertDownstreamDispatchRefused(scenario);
     }
 
     private static void AssertDownstreamDispatchRefused(Scenario scenario)
