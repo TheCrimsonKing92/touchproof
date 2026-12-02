@@ -394,7 +394,7 @@ public sealed partial class BackgroundDispatchRunner
         ProcessSpawnGuard.ClearInheritableStateDatabaseHandles();
         var process = _startProcess(startInfo)
             ?? throw new InvalidOperationException("Failed to start background dispatch process.");
-        if (!WorkerProcessJobs.TryRegister(process, $"{goalId.Value}:{taskId.Value}", out var registrationFailure))
+        if (!DispatchHostLaunchOwnership.TryRegisterWorker(process, $"{goalId.Value}:{taskId.Value}", heartbeatPath, out var registrationFailure))
         {
             TerminateUnreleasedDispatchHost(process);
             kernel.ReportTaskProgress(goalId, taskId, WorkTaskStatus.Failed, registrationFailure);

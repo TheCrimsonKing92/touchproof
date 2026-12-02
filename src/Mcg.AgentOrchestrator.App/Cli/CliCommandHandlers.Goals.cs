@@ -1363,14 +1363,10 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 if (loopPolicyResolution is null)
                     return false;
 
-                if (!noDispatch) ConductorTargetGitExclude.Apply(context.Workspace, Console.WriteLine);
+                using var hostAttribution = noDispatch ? null : HostAttributionSampler.Start(context.Workspace.ExecutionDirectory);
                 var supervisedChild = HasCliConfirmation(parts, ConductorContinuitySupervisor.ChildFlag);
                 var continuityExitArtifactPath = GetFlagValue(parts, ConductorContinuitySupervisor.ExitArtifactFlag);
-                CliConductLoopStartup.PrintConductorPolicyWarnings(loopPolicyResolution);
-                var loopPolicy = loopPolicyResolution.Policy;
-                if (noDispatch)
-                    loopPolicy = loopPolicy with { MaxConcurrentPaidWorkers = 0, AcceptanceWidth = 0,
-                        AutoPromoteRiskThreshold = null, TransitionMap = ConductorAutonomyPolicy.Manual.TransitionMap };
+                var loopPolicy = CliConductLoopStartup.ConfigureLoopPolicy(loopPolicyResolution, context.Workspace, noDispatch);
                 var activePolicy = loopPolicy;
                 int? loopMaxIter = null;
                 if (GetFlagValue(parts, "--max-iterations") is { } miStr)

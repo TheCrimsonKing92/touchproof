@@ -8,6 +8,19 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class CliConductLoopStartup
 {
+    internal static ConductorAutonomyPolicy ConfigureLoopPolicy(ConductorPolicyResolution resolution,
+        OrchestratorWorkspace workspace, bool noDispatch)
+    {
+        if (!noDispatch)
+            ConductorTargetGitExclude.Apply(workspace, Console.WriteLine);
+
+        PrintConductorPolicyWarnings(resolution);
+        return noDispatch
+            ? resolution.Policy with { MaxConcurrentPaidWorkers = 0, AcceptanceWidth = 0,
+                AutoPromoteRiskThreshold = null, TransitionMap = ConductorAutonomyPolicy.Manual.TransitionMap }
+            : resolution.Policy;
+    }
+
     internal static PreTesterResolverObservationWindow? CreateResolverObservation(
         IReadOnlyList<string> parts, bool noDispatch, OrchestratorWorkspace workspace,
         Func<int, int?>? readParentProcessId = null, string? appOutputDirectory = null)

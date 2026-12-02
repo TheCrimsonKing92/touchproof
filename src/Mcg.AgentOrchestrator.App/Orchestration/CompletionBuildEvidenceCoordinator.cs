@@ -192,6 +192,7 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
             return operation with { Diagnostic = "Completion build child liveness is unknown; reconciliation is held." };
         if (liveness == CompletionBuildChildLiveness.Live)
         {
+            ProcessOwnerAccountingJob.ObserveExisting(ProcessOwnerKind.Evidence, operation.Id, operation.ChildPid.Value);
             if (_utcNow() >= operation.Deadline)
                 return Terminal(kernel, goal, operation, CompletionBuildEvidencePhase.TimedOut, "Completion build evidence exceeded its deadline.");
             return operation;
@@ -386,7 +387,7 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
             Process process;
             if (_startProcess is null)
             {
-                var native = HandleListProcessLauncher.StartSuppressed(info);
+                var native = ProcessOwnerAccountingJob.StartSuppressed(info, ProcessOwnerKind.Evidence, operation.Id);
                 capture.Attach(native, () => (native.StandardOutput, native.StandardError));
                 process = native.AttachProcess();
             }

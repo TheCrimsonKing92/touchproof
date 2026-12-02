@@ -83,11 +83,27 @@ internal sealed class PreTesterTestImpactPlanAttemptCoordinator(
         var directory = Path.Combine(root, key.Hash);
         try
         {
+            var path = Path.Combine(directory, MetadataFile);
             using var writer = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
             if (writer is null)
+            {
+                if (ProcessOwnerRegistry.Current is not null)
+                {
+                    try
+                    {
+                        var running = Read<Attempt>(path);
+                        if (running is { Outcome: "running", Owner: { } active } && running.Key == key)
+                            ProcessOwnerAccountingJob.ObserveExisting(ProcessOwnerKind.Evidence,
+                                $"{path}:{running.LaunchId:D}", active.ProcessId);
+                    }
+                    catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+                    {
+                        // This attempt remains pending while its writer owns the lease.
+                    }
+                }
                 return new(State.Pending, "running");
+            }
 
-            var path = Path.Combine(directory, MetadataFile);
             var attempt = Read<Attempt>(path);
             if (attempt is null)
                 return Start(path, key);
@@ -244,7 +260,7 @@ internal sealed class PreTesterTestImpactPlanAttemptCoordinator(
         info.ArgumentList.Add(launchId.ToString("D"));
         CrosswalkExecutableComposition.PropagateDataRoot(info.Environment);
 
-        var process = HandleListProcessLauncher.StartSuppressed(info);
+        var process = ProcessOwnerAccountingJob.StartSuppressed(info, ProcessOwnerKind.Evidence, $"{metadataPath}:{launchId:D}");
         try { return AcceptanceHolderIdentity.Capture(process.Id); }
         finally { _ = DrainAndReleaseAsync(process); }
     }

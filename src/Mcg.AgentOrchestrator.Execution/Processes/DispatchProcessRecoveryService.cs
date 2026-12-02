@@ -119,6 +119,9 @@ internal sealed class DispatchProcessRecoveryService
             ? refreshHeartbeat
             : null;
         var hasLiveTrackedProcess = AnyTrackedProcessStillRunning(processRecord);
+        if (hasLiveTrackedProcess && ProcessOwnerRegistry.Current is not null)
+            ProcessOwnerAccountingJob.ObserveExisting(ProcessOwnerKind.Worker, GetHeartbeatPath(processRecord),
+                processRecord.ProcessId);
         heartbeatObserved(observedHeartbeat);
         // A missing or temporarily unreadable identity cannot authorize ownership,
         // completion blocking, or termination. It also cannot prove that a launch-time

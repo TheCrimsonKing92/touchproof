@@ -89,7 +89,8 @@ internal static class PlannerSampleDispatcher
                     continue;
                 }
 
-                if (!WorkerProcessJobs.TryRegister(process, $"{jobPrefix}:planner-sample-{sample.Index}", out var failure))
+                if (!DispatchHostLaunchOwnership.TryRegisterWorker(process, $"{jobPrefix}:planner-sample-{sample.Index}",
+                        sample.HeartbeatPath, out var failure))
                 {
                     TryTerminate(process);
                     WriteLaunchDiagnosticOrTerminateAdmitted(sample, failure, launches);

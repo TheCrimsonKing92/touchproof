@@ -42,7 +42,8 @@ internal static class CliGateStatsHostCommand
                     [GateHostHeadroomReport.CommittedBytes] = JsonCapacity(report.Memory)
                 },
                 report.Binding,
-                report.Skipped
+                report.Skipped,
+                report.Owners
             }, JsonOptions));
             return;
         }
@@ -53,6 +54,30 @@ internal static class CliGateStatsHostCommand
         PrintCapacity(output, GateHostHeadroomReport.CommittedBytes, report.Memory);
         output.WriteLine($"binding={report.Binding}");
         output.WriteLine(FormattableString.Invariant($"skipped={report.Skipped}"));
+        foreach (var window in report.Owners)
+            PrintOwnerWindow(output, window);
+    }
+
+    private static void PrintOwnerWindow(TextWriter output, GateHostOwnerWindow window)
+    {
+        var prefix = $"window={Cell(window.Id)}\tkind={Cell(window.Kind)}";
+        if (window.ConductorPid is { } pid)
+            prefix += FormattableString.Invariant($"\tconductorPid={pid}");
+        var split = window.Split;
+        output.WriteLine($"{prefix}\townerSplit={split.Status}");
+        if (split.Owners is null || split.Largest is null)
+            return;
+
+        foreach (var (owner, resources) in split.Owners)
+            foreach (var (resource, cell) in resources)
+            {
+                var stats = cell.Peak.HasValue && cell.P95.HasValue
+                    ? $"\tpeak={Number(JsonSerializer.SerializeToElement(cell.Peak.Value))}\tp95={Number(JsonSerializer.SerializeToElement(cell.P95.Value))}"
+                    : "";
+                output.WriteLine($"{prefix}\towner={Cell(owner)}\tresource={Cell(resource)}\tstatus={cell.Status}{stats}\tsource={Cell(cell.Source)}");
+            }
+        foreach (var (resource, owner) in split.Largest)
+            output.WriteLine($"{prefix}\tresource={Cell(resource)}\tlargest={Cell(owner ?? "unavailable")}");
     }
 
     private static object JsonCapacity(GateHostHeadroomReport.Prediction? prediction) => prediction is null

@@ -45,6 +45,15 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
         Assert.Equal("committedBytes", report.GetProperty("binding").GetString());
         Assert.Equal(1, report.GetProperty("skipped").GetInt32());
+        Assert.Collection(report.GetProperty("owners").EnumerateArray(),
+            window => AssertUnavailableOwnerWindow(window, "g2"),
+            window => AssertUnavailableOwnerWindow(window, "g1"));
+        Assert.Equal(new[]
+        {
+            "window=g2\tkind=gate\townerSplit=unavailable",
+            "window=g1\tkind=gate\townerSplit=unavailable"
+        }, Dispatch().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith("window=", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -321,7 +330,15 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         report.GetProperty("gates").EnumerateArray().Select(gate => gate.GetProperty("attemptId").GetString());
 
     private static string[] Lines(string output) =>
-        output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith("window=", StringComparison.Ordinal)).ToArray();
+
+    private static void AssertUnavailableOwnerWindow(JsonElement window, string gate)
+    {
+        Assert.Equal(gate, window.GetProperty("id").GetString());
+        Assert.Equal("gate", window.GetProperty("kind").GetString());
+        AssertUnavailable(window.GetProperty("split"));
+    }
 
     private static readonly string[] EmptyReport =
     [
