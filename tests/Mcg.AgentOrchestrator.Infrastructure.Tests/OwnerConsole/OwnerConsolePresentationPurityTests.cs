@@ -26,6 +26,8 @@ public sealed class OwnerConsolePresentationPurityTests
         ConsolePath + "OwnerConsoleGateLanePlanReader.cs",
         ConsolePath + "OwnerConsoleGateProgressLoader.cs",
         ConsolePath + "OwnerConsoleInputTraceOptions.cs",
+        // Reads operation-journal file stamps for change detection, not presentation.
+        ConsolePath + "OwnerConsoleJournalAttemptCache.cs",
         ConsolePath + "OwnerConsoleJsonlTail.cs",
         ConsolePath + "OwnerConsoleLandedToday.cs",
         // Reads lifecycle event files to reconcile the landed-today scan with stream deliveries.
