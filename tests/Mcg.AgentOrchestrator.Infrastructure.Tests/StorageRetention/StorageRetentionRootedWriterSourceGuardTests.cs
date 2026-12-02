@@ -1,5 +1,4 @@
 // Parallel-safe: reads StorageRetention test sources without changing them.
-using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -135,18 +134,8 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
     public void InertText_IsIgnored(string body) =>
         Assert.Empty(FindSweeps("class Sample { void Example() { " + body + " } }", "Sample.cs"));
 
-    private static string StorageRetentionSourceDirectory([CallerFilePath] string sourcePath = "")
-    {
-        var root = Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT");
-        if (root is not null && Path.IsPathFullyQualified(root) &&
-            (File.Exists(Path.Combine(root, ".git")) || Directory.Exists(Path.Combine(root, ".git"))) &&
-            File.Exists(Path.Combine(root, "Mcg.AgentOrchestrator.sln")))
-        {
-            return Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "StorageRetention");
-        }
-
-        return Path.GetDirectoryName(sourcePath)!;
-    }
+    private static string StorageRetentionSourceDirectory() =>
+        Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "StorageRetention");
 
     private static IEnumerable<Sweep> FindSweeps(string source, string file)
     {
