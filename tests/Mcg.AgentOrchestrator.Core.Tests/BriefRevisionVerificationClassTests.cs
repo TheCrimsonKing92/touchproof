@@ -34,6 +34,7 @@ public sealed class BriefRevisionVerificationClassTests
         Xunit.Assert.True(result.RefinedCriteriaReDerived);
         Xunit.Assert.Equal(2, result.RefinedCriteriaCount);
         var spec = goal.RefinedSpec!;
+        Xunit.Assert.Equal("Brief.", spec.BehavioralContract);
         Xunit.Assert.Equal([GateCriterion, WorkerCriterion], spec.AcceptanceCriteria);
         // Negative control: unchanged revision derivation retains RealWorldDependent here.
         Xunit.Assert.Equal(VerificationClass.TestVerifiable, spec.VerificationClass);
@@ -56,7 +57,7 @@ public sealed class BriefRevisionVerificationClassTests
         Xunit.Assert.Equal(VerificationClass.TestVerifiable,
             restored.AuthoritativeRefinedSpecVersion!.Spec.VerificationClass);
         Xunit.Assert.Equal(spec.BehavioralContract, restored.RefinedSpec.BehavioralContract);
-        Xunit.Assert.Equal(decision, Xunit.Assert.Single(restored.RefinedSpec.Decisions));
+        Xunit.Assert.Empty(restored.RefinedSpec.Decisions);
         Xunit.Assert.Equal(question, Xunit.Assert.Single(restored.RefinedSpec.OpenQuestions));
         Xunit.Assert.True(restored.RefinedSpec.HasOpenQuestions);
         Xunit.Assert.Equal(answer, Xunit.Assert.Single(restored.RefinedSpec.ClarificationAnswerHistory));

@@ -162,7 +162,8 @@ internal static class BrokerDeliveryTestFixture
             Assert.NotEmpty(ReadProjection(name));
             Assert.Equal(section.ContentHash,
                 WorkerContextArtifact.Hash(File.ReadAllBytes(Path.Combine(ContextDirectory, name))));
-            using var manifest = JsonDocument.Parse(ReadInlineDelivered("context/manifest.v1.json"));
+            using var manifest = JsonDocument.Parse(WorkerSpecificationComparisonTests.ReadFullInventory(WorkingDirectory,
+                ReadInlineDelivered("context/manifest.v1.json")));
             var registration = Assert.Single(manifest.RootElement.GetProperty("Artifacts").EnumerateArray(),
                 entry => entry.GetProperty("LogicalIdentity").GetString() == identity);
             Assert.Equal(section.ContentHash, registration.GetProperty("Sha256").GetString());

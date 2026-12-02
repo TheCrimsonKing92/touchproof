@@ -353,6 +353,116 @@ public sealed class GoalBriefRevisionTests
     }
 
     [Xunit.Fact]
+    public void ReviseGoalBrief_ReDerivingRevision_ReplacesStaleNumericBarInContractDecisionsAndWorkerText()
+    {
+        var kernel = new AgentOrchestratorKernel(new FakeClock());
+        var task = new TaskSpec(TaskId.New(), "Consume the revised specification", AgentRole.Developer);
+        var goal = kernel.CreateGoal("Original coverage brief.", [task]);
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
+            "Require at least 40 percent coverage.",
+            ["Coverage reaches 40 percent."],
+            VerificationClass.TestVerifiable,
+            [
+                new("What coverage is needed?", "40 percent", "Use the initial bar."),
+                new("When does the gate pass?", "At 40%", "Apply the initial bar.")
+            ],
+            []));
+
+        var result = kernel.ReviseGoalBrief(goal.Id, """
+            Require at least 60 percent coverage.
+
+            ## Acceptance criteria
+
+            1. Coverage reaches 60 percent.
+
+            ## Reporting
+
+            Record the measured coverage.
+            """);
+
+        Assert.True(result.RefinedCriteriaReDerived);
+        var spec = goal.RefinedSpec!;
+        Assert.Equal("Require at least 60 percent coverage.\n\n## Reporting\n\nRecord the measured coverage.",
+            spec.BehavioralContract);
+        Assert.Empty(spec.Decisions);
+        Assert.Equal(["Coverage reaches 60 percent."], spec.AcceptanceCriteria);
+
+        var renderedSpec = Assert.Single(kernel.BuildTaskBriefSource(goal.Id, task.Id).Segments,
+            segment => segment.TypedProjectionIdentity == new LogicalArtifactIdentity("goal/refined-spec.json"));
+        var renderedText = string.Join("\n", renderedSpec.Lines);
+        Assert.Contains("Behavioral contract: Require at least 60 percent coverage.", renderedText,
+            StringComparison.Ordinal);
+        Assert.Contains("Coverage reaches 60 percent.", renderedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("40 percent", renderedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("40%", renderedText, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void ReviseGoalBrief_UnchangedCriteria_KeepsPriorContractAndDecisions()
+    {
+        var kernel = new AgentOrchestratorKernel(new FakeClock());
+        var goal = kernel.CreateGoal("""
+            Original brief.
+
+            ## Acceptance criteria
+
+            1. Measure coverage.
+            """);
+        var decision = new RefinedSpecDecision("What coverage is needed?", "60 percent", "Use the agreed bar.");
+        var original = new RefinedSpec("Measure coverage against the agreed bar.", ["Measure coverage."],
+            VerificationClass.TestVerifiable, [decision], []);
+        kernel.SetGoalRefinedSpec(goal.Id, original);
+
+        var result = kernel.ReviseGoalBrief(goal.Id, """
+            Revised brief prose.
+
+            ## Acceptance criteria
+
+            1. Measure coverage.
+            """);
+
+        Assert.False(result.RefinedCriteriaReDerived);
+        Assert.Equal(original.BehavioralContract, goal.RefinedSpec!.BehavioralContract);
+        Assert.Equal(decision, Assert.Single(goal.RefinedSpec.Decisions));
+        Assert.Single(goal.RefinedSpecVersions);
+    }
+
+    [Xunit.Fact]
+    public void ReviseGoalBrief_ReDerivingRevision_KeepsClarificationHistoryAndNonOwnershipQuestions()
+    {
+        const string retainedCriterion = "Record the measured coverage.";
+        var kernel = new AgentOrchestratorKernel(new FakeClock());
+        var goal = kernel.CreateGoal("Original brief.");
+        var question = new RefinedSpecOpenQuestion("report-label", "What label should the report use?",
+            "behavior", "Open", NormalizedQuestionKey: "report-label");
+        var answer = new HumanInputAnswerRecord("report-format", "Keep the report in plain text.",
+            DateTimeOffset.UnixEpoch, BriefVersion: 1);
+        var declaration = new CriterionEvidenceDeclaration(retainedCriterion);
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Original behavior.",
+            [retainedCriterion, "Use the old reporting destination."],
+            VerificationClass.TestVerifiable, [], [question])
+        {
+            ClarificationAnswerHistory = [answer],
+            CriterionEvidenceDeclarations = [declaration]
+        });
+
+        var result = kernel.ReviseGoalBrief(goal.Id, $"""
+            Revised reporting behavior.
+
+            ## Acceptance criteria
+
+            1. {retainedCriterion}
+            2. Deliver the report to the new destination.
+            """);
+
+        Assert.True(result.RefinedCriteriaReDerived);
+        var spec = goal.RefinedSpec!;
+        Assert.Equal(question, Assert.Single(spec.OpenQuestions));
+        Assert.Equal(answer, Assert.Single(spec.ClarificationAnswerHistory));
+        Assert.Equal(declaration, Assert.Single(spec.CriterionEvidenceDeclarations));
+    }
+
+    [Xunit.Fact]
     public void ReviseGoalBrief_StandaloneAcceptanceLabel_ReDerivesFourCriteriaWithoutRewritingBrief()
     {
         var clock = new FakeClock();

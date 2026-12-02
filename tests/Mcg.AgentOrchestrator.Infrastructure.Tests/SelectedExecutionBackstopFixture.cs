@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 internal sealed class SelectedExecutionBackstopFixture : IDisposable
 {
     internal string Home { get; } = Path.Combine(Path.GetTempPath(), "mcg-backstop-tests", Guid.NewGuid().ToString("N"));
+    internal string RunEventsPath => Path.Combine(Home, "run-events.db");
     internal SqliteRunEventStore Events { get; }
     internal SelectedExecutionBackstopStore Store { get; }
     internal CollaborationItemStore Items { get; }
@@ -18,11 +19,14 @@ internal sealed class SelectedExecutionBackstopFixture : IDisposable
     internal SelectedExecutionBackstopFixture()
     {
         Directory.CreateDirectory(Home);
-        Events = new(Path.Combine(Home, "run-events.db"));
+        Events = new(RunEventsPath);
         Store = new(Events);
         Items = CollaborationItemStore.ForDirectory(Home);
         Coordinator = CreateCoordinator();
     }
+
+    internal SelectedExecutionBackstopStore CreateCountingStore(Action<RunEventRecord> recordMaterialized) =>
+        new(new SqliteRunEventStore(RunEventsPath, ensureSchema: false) { RecordMaterialized = recordMaterialized });
 
     internal SelectedExecutionBackstopCoordinator CreateCoordinator(Action<string>? progress = null) =>
         new(Store, Items, Home, () => Now, line => { Lines.Enqueue(line); progress?.Invoke(line); });

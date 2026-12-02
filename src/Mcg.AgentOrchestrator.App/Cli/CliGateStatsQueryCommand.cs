@@ -21,6 +21,13 @@ internal static class CliGateStatsQueryCommand
         if (form == "cpu") { CliGateStatsCpuCommand.Execute(args, workspace.OrchestratorDirectory, Console.Out); return; }
         if (form == "memory") { CliGateStatsMemoryCommand.Execute(args, workspace.OrchestratorDirectory, Console.Out); return; }
         if (form == "git") { CliGateStatsGitCommand.Execute(args, Mcg.AgentOrchestrator.Infrastructure.GateLaneReceiptLedger.ResolveStorePath(workspace.ExecutionDirectory), workspace.LogDirectory, Console.Out); return; }
+        if (form == "host")
+        {
+            CliGateStatsHostCommand.Execute(args,
+                Mcg.AgentOrchestrator.Infrastructure.GateHostSampleLedger.ResolveStorePath(workspace.ExecutionDirectory),
+                Console.Out);
+            return;
+        }
         if (form is not ("lanes" or "classes" or "compare" or "flakes" or "waits" or "failures" or "failure")) throw Usage();
         var flags = new Dictionary<string, string>(StringComparer.Ordinal);
         var json = false;

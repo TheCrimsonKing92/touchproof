@@ -1771,7 +1771,8 @@ public static partial class WorkerProfileDispatcher
             IReadOnlyList<AgentRole>? roleVisibility = null,
             ContextDeliveryMode? deliveryMode = null,
             string? fullSpecificationSourcePath = null,
-            AcceptedRetryFeedback? acceptedRetryNote = null)
+            AcceptedRetryFeedback? acceptedRetryNote = null,
+            Func<byte[], byte[]>? projectDelivery = null)
         {
             var identity = new LogicalArtifactIdentity(identityValue);
             if (source is not (WorkerContextSemanticSource.DeferredNoChangeEvidence or WorkerContextSemanticSource.RepositoryWorkerPolicy) &&
@@ -1780,6 +1781,8 @@ public static partial class WorkerProfileDispatcher
                     clarificationAnswerHistory, fullSpecificationSourcePath);
             if (acceptedRetryNote is not null)
                 bytes = WorkerSpecificationArtifacts.AttachAcceptedRetryNote(identityValue, bytes, acceptedRetryNote, goal.RefinedSpec);
+            if (projectDelivery is not null)
+                bytes = projectDelivery(bytes);
             var mode = deliveryMode ?? WorkerContextPackageBuilder.SelectDeliveryMode(kind);
             if ((deliveryMode, identityValue) is not (ContextDeliveryMode.MandatoryFile, RepositoryWorkerPolicyIdentity or "context/AGENTS.md") &&
                 (DeveloperReducedPackagePolicy.Applies(targetRole, identity.Value, reducedDeveloperPackage) ||
@@ -1833,16 +1836,38 @@ public static partial class WorkerProfileDispatcher
                 TaskRole = task.RequiredRole.ToString(),
                 TaskStatus = task.Status.ToString()
             }));
-        if (!string.IsNullOrWhiteSpace(task.VerificationPlan))
-        {
-            AddSource(WorkerContextSemanticSource.TaskVerificationPlan, "task/verification-plan.md", ContextArtifactKind.OperatorInstructions,
-                WorkerSpecificationArtifacts.ProjectTaskText(task, goal.RefinedSpec, task.VerificationPlan, acceptedRetryNoteIdentity));
-        }
         AddSource(
             WorkerContextSemanticSource.CriterionRetryFeedback,
             WorkerSpecificationArtifacts.RetryFeedbackIdentity,
             ContextArtifactKind.AcceptanceCriteria,
             WorkerSpecificationArtifacts.SerializeRetryFeedback(task, goal.RefinedSpec, acceptedRetryNoteIdentity));
+        if (!string.IsNullOrWhiteSpace(task.VerificationPlan))
+        {
+            var plan = WorkerSpecificationArtifacts.ProjectTaskText(task, goal.RefinedSpec, task.VerificationPlan, acceptedRetryNoteIdentity);
+            Func<byte[], byte[]>? projectDelivery = null;
+            if (targetRole == AgentRole.Developer)
+            {
+                var feedback = artifacts[^1].AuthoritativeBytes!;
+                var objective = artifacts.Single(artifact => artifact.Kind == ContextArtifactKind.TaskObjective &&
+                    artifact.DeliveryMode == ContextDeliveryMode.InlineFull);
+                var sourcePlan = Encoding.UTF8.GetBytes(task.VerificationPlan);
+                projectDelivery = filteredPlan =>
+                {
+                    var projected = WorkerSpecificationArtifacts.ProjectVerificationPlan(filteredPlan, objective, feedback);
+                    if (sourcePlan.AsSpan().SequenceEqual(plan) && filteredPlan.AsSpan().SequenceEqual(projected))
+                        return filteredPlan;
+
+                    var path = AddArtifact(WorkerContextSemanticSource.TaskVerificationPlan,
+                        "task/verification-plan-source.md", ContextArtifactKind.OperatorInstructions, sourcePlan,
+                        deliveryMode: ContextDeliveryMode.OnDemandFile)
+                        ?? throw new InvalidOperationException("The on-demand verification plan was not materialized.");
+                    return Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(projected) +
+                        $"{Environment.NewLine}{Environment.NewLine}Full verification plan (on demand): {path}");
+                };
+            }
+            AddArtifact(WorkerContextSemanticSource.TaskVerificationPlan, "task/verification-plan.md",
+                ContextArtifactKind.OperatorInstructions, plan, projectDelivery: projectDelivery);
+        }
         WorkerSpecificationArtifacts.AddSpecification(goal, targetRole, objectiveChanged, goalHumanInputRequests,
             acceptedRetryNoteIdentity == WorkerSpecificationArtifacts.SpecificationWithRetryIdentity ? acceptedRetryNote : null,
             (source, identity, kind, bytes, mode, fullSourcePath, retryNote) =>
@@ -2090,7 +2115,7 @@ public static partial class WorkerProfileDispatcher
             ReviewFindingProjection = reviewFindingProjection?.Metrics,
             InterruptedWorkCheckpointProjection = interruptedCheckpointProjection?.Metrics
         };
-        return FinalizeContextPackageWithManifest(builder, preparedWithoutManifest, observedSources);
+        return FinalizeContextPackageWithManifest(builder, preparedWithoutManifest, observedSources, workingDirectory);
     }
 
     private static byte[]? ReadOptionalPolicy(string path) =>
@@ -2147,32 +2172,14 @@ public static partial class WorkerProfileDispatcher
     internal static WorkerContextPackage FinalizeContextPackageWithManifest(
         WorkerContextPackageBuilder builder,
         WorkerContextPackage preparedWithoutManifest,
-        ICollection<SemanticSourceObservation>? observedSources = null)
+        ICollection<SemanticSourceObservation>? observedSources = null,
+        string? contextRoot = null)
     {
-        var inventory = preparedWithoutManifest.Artifacts
-            .Where(artifact => artifact.DeliveryMode is not (ContextDeliveryMode.OnDemandFile or ContextDeliveryMode.HistoricalFile))
-            .Select(artifact => new ContextArtifactInventoryEntry(
-            artifact.Identity.Value,
-            artifact.ContentHash,
-            artifact.RoleVisibility.Select(role => role.ToString()).ToArray(),
-            artifact.DeliveryMode.ToString(),
-            artifact.ContractVersion.Value)).ToArray();
-        var authoritativeInventoryBytes = JsonSerializer.SerializeToUtf8Bytes(new ContextArtifactInventoryDocument(
-            ContextContractVersion.V1.Value,
-            ["artifact-registry.json", "context-package.json", "manifest.md"],
-            inventory));
-        var manifestArtifact = WorkerContextArtifact.Create(
-            new LogicalArtifactIdentity("context/manifest.v1.json"),
-            ContextArtifactKind.ContextManifest,
-            authoritativeInventoryBytes,
-            [preparedWithoutManifest.TargetRole],
-            ContextDeliveryMode.InlineFull,
-            ContextContractVersion.V1);
-
+        var finalized = builder.FinalizeWithManifest(preparedWithoutManifest, contextRoot);
         observedSources?.Add(new SemanticSourceObservation(
             WorkerContextSemanticSource.ContextManifest,
-            manifestArtifact.Identity.Value));
-        return builder.AppendFinalizedInlineArtifact(preparedWithoutManifest, manifestArtifact);
+            WorkerContextPackageBuilder.ManifestIdentity));
+        return finalized;
     }
 
     private static RegistryArtifactSource ClassifyRegistryArtifact(string path) =>
@@ -2249,16 +2256,6 @@ public static partial class WorkerProfileDispatcher
         string Sha256,
         IReadOnlyList<string> RoleVisibility,
         bool HashVerified);
-    private sealed record ContextArtifactInventoryEntry(
-        string LogicalIdentity,
-        string Sha256,
-        IReadOnlyList<string> RoleVisibility,
-        string DeliveryMode,
-        int ContractVersion);
-    private sealed record ContextArtifactInventoryDocument(
-        int ContractVersion,
-        IReadOnlyList<string> CompatibilityAliases,
-        IReadOnlyList<ContextArtifactInventoryEntry> Artifacts);
     private sealed record RegistryArtifactSource(
         ContextArtifactKind Kind,
         RegistryArtifactDisposition Disposition,
