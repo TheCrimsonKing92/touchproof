@@ -42,8 +42,8 @@ internal static class GoalAcceptanceVerifierTestTelemetry
         AcceptanceTestTelemetryResolver.Resolve(
             check, environment, attemptResultsPrefix, invocationContext, resultsDirectoryOverride);
 
-    internal static void PrepareTestTelemetryForRun(DotnetTestTelemetry telemetry) =>
-        AcceptanceTestRunPreparation.Prepare(telemetry.Paths);
+    internal static void PrepareTestTelemetryForRun(DotnetTestTelemetry telemetry, IAcceptanceRunExecutionContext? context = null) =>
+        AcceptanceTestRunPreparation.Prepare(telemetry.Paths, AcceptanceArtifactOwnerRecord.OwnerFor(context));
 
     internal static IReadOnlyList<string>? CopyCompletedTestReceiptsToAttemptFolder(
         IReadOnlyList<string>? sourcePaths,
