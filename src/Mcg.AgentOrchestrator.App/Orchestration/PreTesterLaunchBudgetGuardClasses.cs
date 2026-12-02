@@ -8,7 +8,10 @@ internal static class PreTesterLaunchBudgetGuardClasses
 
     internal static IReadOnlyList<Entry> Entries { get; } = Array.AsReadOnly<Entry>(
     [
-        new("MultiRepositoryLandingRepairLaunchBudgetTests", "Bound aggregate git launches across landing-repair call paths.")
+        new("MultiRepositoryLandingRepairLaunchBudgetTests", "Bound aggregate git launches across landing-repair call paths."),
+        new("HeavyFixtureGitLaunchReductionTests", "Enforce measured git launch baselines across heavy fixture rows."),
+        new("MergeTrainWorkspaceGitLaunchBudgetTests", "Pin per-verb git launch counts across merge-train workspace operations."),
+        new("GoalWorktreeEnsureLaunchBudgetTests", "Pin the total git launches for goal worktree creation and reuse.")
     ]);
 
     internal static (IReadOnlyList<FindingEvidenceSelection> Selections, string? TriggerPath) Select(
