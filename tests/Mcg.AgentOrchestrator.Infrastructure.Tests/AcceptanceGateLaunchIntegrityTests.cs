@@ -84,6 +84,106 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
         Assert.Equal(0, launches);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(2)] // ERROR_FILE_NOT_FOUND
+    [InlineData(3)] // ERROR_PATH_NOT_FOUND
+    public void VanishedFileBetweenEnumerationAndQueryIsSkipped(int? nativeQueryError)
+    {
+        var first = WriteOutput(root, "bin", "first.txt");
+        var second = WriteOutput(root, "bin", "second.txt");
+        string? vanished = null;
+        var labels = new RecordingLabeler
+        {
+            QueryOverride = (path, state) =>
+            {
+                if (vanished is not null || (path != first && path != second))
+                    return state;
+
+                Assert.True(state.Exists);
+                File.Delete(path);
+                vanished = path;
+                return state with { Exists = false, NativeQueryError = nativeQueryError };
+            }
+        };
+        using var labelOverride = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(labels);
+
+        AcceptanceGateLaunchIntegrityVerifier.Verify(root, null, null);
+
+        Assert.NotNull(vanished);
+        Assert.Contains(vanished, labels.Queries);
+        Assert.False(File.Exists(vanished));
+        Assert.DoesNotContain(vanished, labels.Relabels);
+        var kept = vanished == first ? second : first;
+        Assert.Contains(kept, labels.Relabels);
+    }
+
+    [Fact]
+    public void VanishedDirectoryBeforeEnumerationIsSkipped()
+    {
+        var inner = WriteOutput(root, "doomed", "inner.txt");
+        var doomed = Path.GetDirectoryName(inner)!;
+        var labels = new RecordingLabeler
+        {
+            QueryOverride = (path, state) =>
+            {
+                if (path == doomed)
+                {
+                    Assert.True(state is { Exists: true, Medium: true, Inheritable: true, Low: false });
+                    Directory.Delete(doomed, recursive: true);
+                }
+
+                return state;
+            }
+        };
+        labels.SetIntegrity(doomed, "(OI)(CI)M", recursive: false);
+        using var labelOverride = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(labels);
+
+        AcceptanceGateLaunchIntegrityVerifier.Verify(root, null, null);
+
+        Assert.Contains(doomed, labels.Queries);
+        Assert.False(Directory.Exists(doomed));
+        Assert.DoesNotContain(inner, labels.Queries);
+    }
+
+    [Fact]
+    public void MissingLabelForEntryStillOnDiskNamesPath()
+    {
+        var file = WriteOutput(root, "bin", "missing-label.txt");
+        var labels = new RecordingLabeler
+        {
+            QueryOverride = (path, state) => path == file ? state with { Exists = false } : state
+        };
+        using var labelOverride = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(labels);
+
+        var error = Assert.Throws<AcceptanceGateIntegrityPreparationException>(
+            () => AcceptanceGateLaunchIntegrityVerifier.Verify(root, null, null));
+
+        Assert.Contains(file, error.Message);
+        Assert.True(File.Exists(file));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NativeQueryErrorForEntryOnDiskNamesPath(bool reportedExists)
+    {
+        var file = WriteOutput(root, "bin", "query-error.txt");
+        var labels = new RecordingLabeler
+        {
+            QueryOverride = (path, state) => path == file
+                ? state with { Exists = reportedExists, NativeQueryError = 5 }
+                : state
+        };
+        using var labelOverride = AcceptanceGateIntegrityNormalizer.PushIntegrityLabelerForTests(labels);
+
+        var error = Assert.Throws<AcceptanceGateIntegrityPreparationException>(
+            () => AcceptanceGateLaunchIntegrityVerifier.Verify(root, null, null));
+
+        Assert.Contains(file, error.Message);
+        Assert.True(File.Exists(file));
+    }
+
     [Fact]
     public async Task NextManagedLaunchRepairsLateFileWithOneRootPreparation()
     {
@@ -371,6 +471,7 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
         internal List<string> Queries { get; } = [];
         internal string? UnrepairablePath { get; set; }
         internal bool ReportRepairSuccess { get; set; }
+        internal Func<string, IntegrityLabelState, IntegrityLabelState>? QueryOverride { get; set; }
         private readonly HashSet<string> medium = new();
 
         public bool SetIntegrity(string path, string level, bool recursive)
@@ -388,8 +489,9 @@ public sealed class AcceptanceGateLaunchIntegrityTests : IDisposable
             Queries.Add(path);
             var directory = Directory.Exists(path);
             var isMedium = medium.Contains(path);
-            return new IntegrityLabelState(directory || File.Exists(path), Low: !isMedium,
+            var state = new IntegrityLabelState(directory || File.Exists(path), Low: !isMedium,
                 Inheritable: directory, Medium: isMedium);
+            return QueryOverride?.Invoke(path, state) ?? state;
         }
     }
 }

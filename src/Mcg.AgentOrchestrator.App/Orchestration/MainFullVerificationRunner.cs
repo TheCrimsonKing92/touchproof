@@ -39,7 +39,7 @@ internal sealed class MainFullVerificationRunner(
                 return new("incomplete", "checkout-revision-mismatch");
 
             var verification = RunAttempt(verifier, checkout, commit, lease, cancellationToken, workspace);
-            return Conclude(verification, tests => Attribute(tests, checkout, commit, lastPassed),
+            return Conclude(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
                 (test, token) => MainFullVerificationConfirmation.RunFocused(verifier, checkout, lease,
                     workspace, verification.Checks ?? [], test, token),
                 cancellationToken);
@@ -134,8 +134,8 @@ internal sealed class MainFullVerificationRunner(
             .Where(selector => !string.IsNullOrWhiteSpace(selector));
     }
 
-    private IReadOnlyList<MainFullVerificationFailure> Attribute(
-        IReadOnlyList<string> tests, string checkout, string commit, string? lastPassed)
+    internal static IReadOnlyList<MainFullVerificationFailure> Attribute(
+        SelectedExecutionBackstopStore landings, IReadOnlyList<string> tests, string checkout, string commit, string? lastPassed)
     {
         try
         {
@@ -143,7 +143,7 @@ internal sealed class MainFullVerificationRunner(
             return MainFullVerificationLandingAttribution.Resolve(checkout, commit, lastPassed, tests, knownLandings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException)
+            InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException)
         {
             return tests.Select(test => new MainFullVerificationFailure(test)).ToArray();
         }

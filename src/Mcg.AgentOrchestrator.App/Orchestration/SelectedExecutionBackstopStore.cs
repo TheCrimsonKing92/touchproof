@@ -8,6 +8,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed class SelectedExecutionBackstopStore(SqliteRunEventStore events)
 {
     internal const string EventType = "acceptance.selected-execution-backstop";
+    private const string UnreadableStateMessage = "Backstop state is unreadable.";
     private readonly SemaphoreSlim _projection = new(1, 1);
     private long _afterSequence;
     private SelectedExecutionBackstopState? _latest;
@@ -16,14 +17,23 @@ internal sealed class SelectedExecutionBackstopStore(SqliteRunEventStore events)
         await _projection.WaitAsync().ConfigureAwait(false);
         try
         {
-            while (true)
+            var newest = await events.ReadLatestAsync(EventType).ConfigureAwait(false);
+            if (newest is null || newest.Sequence <= _afterSequence)
+                return _latest;
+
+            try
             {
-                var page = await events.ReadByTypeSinceAsync(EventType, afterSequence: _afterSequence, maxCount: 5000).ConfigureAwait(false);
-                if (page.Count == 0) return _latest;
-                _latest = JsonSerializer.Deserialize<SelectedExecutionBackstopState>(page[^1].PayloadJson!)
-                    ?? throw new InvalidDataException("Backstop state is unreadable.");
-                _afterSequence = page[^1].Sequence;
+                _latest = (newest.PayloadJson is { } payload
+                    ? JsonSerializer.Deserialize<SelectedExecutionBackstopState>(payload)
+                    : null) ?? throw new InvalidDataException(UnreadableStateMessage);
             }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException(UnreadableStateMessage, ex);
+            }
+
+            _afterSequence = newest.Sequence;
+            return _latest;
         }
         finally { _projection.Release(); }
     }

@@ -26,7 +26,26 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
     internal bool HasConflictingProofs => Reason == SoloBaselineRepairStore.ConflictingProofs;
 }
 
-internal sealed record SoloRepairGroup(string Key, string IntakePayload, string? RepairGoal);
+internal sealed record SoloRepairGroup(string Key, string IntakePayload, string? RepairGoal,
+    SoloRepairGroupState State, string IntakeIdentity, string? RetiredGoal, long? BoundAt, long? ValidatedAt)
+{
+    internal bool SuppliesLandingEvidence => State == SoloRepairGroupState.Bound && RepairGoal is not null;
+
+    internal bool CanUseStoredValidation(long now) => SuppliesLandingEvidence &&
+        (ValidatedAt.HasValue || IntakeIdentity == Key && !SoloBaselineRepairTransitions.BindingDeadlineReached(BoundAt, now));
+
+    internal static SoloRepairGroupState ReadState(string? state, string? goal) => state is not null
+        ? Enum.Parse<SoloRepairGroupState>(state)
+        : goal is null ? SoloRepairGroupState.Reserved : SoloRepairGroupState.Bound;
+}
+
+internal readonly record struct SoloRepairDependency(SoloRepairLinkState State, long? LinkedAt, long? SatisfiedAt, long? LinkedGeneration)
+{
+    internal bool BlocksStoredValidation(long now) => State == SoloRepairLinkState.Escalated ||
+        State == SoloRepairLinkState.Linked && SatisfiedAt is null &&
+        SoloBaselineRepairTransitions.BindingDeadlineReached(LinkedAt, now);
+}
+
 internal sealed record SoloRepairFindingRetirement(SoloRepairFinding Finding, string SupersedingAttempt);
 internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IReadOnlyList<SoloAcceptanceArtifact> Artifacts,
     IReadOnlyList<SoloAcceptanceArtifact>? CandidateArtifacts = null, string? Feedback = null,
@@ -60,9 +79,14 @@ internal sealed class SoloBaselineRepairStore
             CREATE INDEX IF NOT EXISTS solo_repair_finding_test ON solo_repair_finding (
                 json_extract(finding, '$.Project'), json_extract(finding, '$.Identity')) WHERE rank = 3;
             CREATE TABLE IF NOT EXISTS solo_repair_group (
-                group_key TEXT PRIMARY KEY, intake_payload TEXT NOT NULL, repair_goal TEXT);
+                group_key TEXT PRIMARY KEY, intake_payload TEXT NOT NULL, repair_goal TEXT,
+                state TEXT, reserved_at_utc_ticks INTEGER, intake_ticks TEXT, bound_at_utc_ticks INTEGER,
+                validated_at_utc_ticks INTEGER, intake_identity TEXT, prior_intakes TEXT,
+                retired_goal TEXT, disposition_detail TEXT, disposition_at_utc_ticks INTEGER);
             CREATE TABLE IF NOT EXISTS solo_repair_dependency (
-                goal TEXT NOT NULL, group_key TEXT NOT NULL, PRIMARY KEY (goal, group_key));
+                goal TEXT NOT NULL, group_key TEXT NOT NULL, state TEXT, linked_at_utc_ticks INTEGER,
+                satisfied_at_utc_ticks INTEGER, group_fault_tick TEXT, generation INTEGER, disposition_detail TEXT,
+                disposition_at_utc_ticks INTEGER, PRIMARY KEY (goal, group_key));
             CREATE TABLE IF NOT EXISTS solo_repair_check (
                 request_key TEXT PRIMARY KEY, result TEXT, claimed_at_utc_ticks INTEGER);
             CREATE TABLE IF NOT EXISTS solo_repair_check_execution (
@@ -93,7 +117,41 @@ internal sealed class SoloBaselineRepairStore
             command.CommandText = "ALTER TABLE solo_repair_finding ADD COLUMN focused_retirement INTEGER NOT NULL DEFAULT 0";
             command.ExecuteNonQuery();
         }
+        AddBindingColumns(command, "SELECT name FROM pragma_table_info('solo_repair_group')",
+            ("state", "ALTER TABLE solo_repair_group ADD COLUMN state TEXT"),
+            ("reserved_at_utc_ticks", "ALTER TABLE solo_repair_group ADD COLUMN reserved_at_utc_ticks INTEGER"),
+            ("intake_ticks", "ALTER TABLE solo_repair_group ADD COLUMN intake_ticks TEXT"),
+            ("bound_at_utc_ticks", "ALTER TABLE solo_repair_group ADD COLUMN bound_at_utc_ticks INTEGER"),
+            ("validated_at_utc_ticks", "ALTER TABLE solo_repair_group ADD COLUMN validated_at_utc_ticks INTEGER"),
+            ("intake_identity", "ALTER TABLE solo_repair_group ADD COLUMN intake_identity TEXT"),
+            ("prior_intakes", "ALTER TABLE solo_repair_group ADD COLUMN prior_intakes TEXT"),
+            ("retired_goal", "ALTER TABLE solo_repair_group ADD COLUMN retired_goal TEXT"),
+            ("disposition_detail", "ALTER TABLE solo_repair_group ADD COLUMN disposition_detail TEXT"),
+            ("disposition_at_utc_ticks", "ALTER TABLE solo_repair_group ADD COLUMN disposition_at_utc_ticks INTEGER"));
+        AddBindingColumns(command, "SELECT name FROM pragma_table_info('solo_repair_dependency')",
+            ("state", "ALTER TABLE solo_repair_dependency ADD COLUMN state TEXT"),
+            ("linked_at_utc_ticks", "ALTER TABLE solo_repair_dependency ADD COLUMN linked_at_utc_ticks INTEGER"),
+            ("satisfied_at_utc_ticks", "ALTER TABLE solo_repair_dependency ADD COLUMN satisfied_at_utc_ticks INTEGER"),
+            ("group_fault_tick", "ALTER TABLE solo_repair_dependency ADD COLUMN group_fault_tick TEXT"),
+            ("generation", "ALTER TABLE solo_repair_dependency ADD COLUMN generation INTEGER"),
+            ("disposition_detail", "ALTER TABLE solo_repair_dependency ADD COLUMN disposition_detail TEXT"),
+            ("disposition_at_utc_ticks", "ALTER TABLE solo_repair_dependency ADD COLUMN disposition_at_utc_ticks INTEGER"));
         transaction.Commit();
+    }
+
+    private static void AddBindingColumns(SqliteCommand command, string readColumns,
+        params (string Column, string AddColumn)[] migrations)
+    {
+        command.CommandText = readColumns;
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var rows = command.ExecuteReader())
+            while (rows.Read()) present.Add(rows.GetString(0));
+        foreach (var (column, addColumn) in migrations)
+        {
+            if (present.Contains(column)) continue;
+            command.CommandText = addColumn;
+            command.ExecuteNonQuery();
+        }
     }
 
     internal static string Key(params string?[] fields) =>
@@ -104,6 +162,7 @@ internal sealed class SoloBaselineRepairStore
     {
         using var db = Open();
         using var transaction = db.BeginTransaction();
+        var now = TimeProvider.System.GetUtcNow().UtcTicks;
         foreach (var incoming in findings)
         {
             // Independently proven rows supersede missing evidence for the same revision pair.
@@ -147,18 +206,16 @@ internal sealed class SoloBaselineRepairStore
                 ("$replaceUnavailableProof", replaceUnavailableProof), ("$replacesUnverified", replacesUnverified));
             command.Transaction = transaction;
             var changed = command.ExecuteNonQuery() != 0;
-            if (disputed is not null) RemoveConflictingDependency(db, transaction, goal, disputed);
+            if (disputed is not null) RemoveConflictingDependency(db, transaction, goal, disputed, now);
             if (!changed || !finding.Inherited) continue;
             // The link is an acceptance obligation. Goal-wide dependencies would
             // also block Developer dispatch for introduced failures in this partition.
-            var group = ReadTestGroups(db, transaction, finding).FirstOrDefault();
-            using var link = Command(db, """
-                INSERT OR IGNORE INTO solo_repair_dependency SELECT $goal, $group
-                WHERE $goal <> COALESCE((SELECT repair_goal FROM solo_repair_group WHERE group_key = $group), '')
-                """,
-                ("$goal", goal), ("$group", group?.Key ?? finding.GroupKey));
-            link.Transaction = transaction;
-            link.ExecuteNonQuery();
+            var groups = ReadTestGroups(db, transaction, finding).ToArray();
+            var group = groups.FirstOrDefault(group => group.RepairGoal == goal) ?? PreferredGroup(groups);
+            var groupKey = group?.Key ?? finding.GroupKey;
+            SoloBaselineRepairTransitions.Apply(transaction,
+                new SoloRepairBindingEvent.Link(groupKey, goal,
+                    SoloBaselineRepairTransitions.ReadLinkGeneration(transaction, groupKey, goal)), now);
         }
         transaction.Commit();
     }
@@ -201,7 +258,7 @@ internal sealed class SoloBaselineRepairStore
     }
 
     private static void RemoveConflictingDependency(SqliteConnection db, SqliteTransaction transaction, string goal,
-        SoloRepairFinding finding)
+        SoloRepairFinding finding, long now)
     {
         using (var remaining = Command(db, "SELECT finding FROM solo_repair_finding WHERE goal = $goal AND rank = 3",
                    ("$goal", goal)))
@@ -215,12 +272,9 @@ internal sealed class SoloBaselineRepairStore
         var keys = ReadTestGroups(db, transaction, finding).Select(group => group.Key)
             .Concat([finding.GroupKey, finding.LegacyGroupKey]).Distinct(StringComparer.Ordinal);
         foreach (var key in keys)
-        {
-            using var delete = Command(db, "DELETE FROM solo_repair_dependency WHERE goal = $goal AND group_key = $group",
-                ("$goal", goal), ("$group", key));
-            delete.Transaction = transaction;
-            delete.ExecuteNonQuery();
-        }
+            SoloBaselineRepairTransitions.Apply(transaction,
+                new SoloRepairBindingEvent.Withdraw(key, goal, SoloRepairWithdrawalReason.ConflictingProof,
+                    SoloBaselineRepairTransitions.ReadLinkGeneration(transaction, key, goal)), now);
     }
 
     internal IReadOnlyList<SoloRepairFinding> ReadFindings(string goal, bool introduced = false)
@@ -325,11 +379,17 @@ internal sealed class SoloBaselineRepairStore
     private static SoloRepairGroup? ReadGroup(SqliteConnection db, SqliteTransaction? transaction, string key)
     {
         using var command = Command(db, """
-            SELECT intake_payload, repair_goal FROM solo_repair_group WHERE group_key = $key
+            SELECT intake_payload, repair_goal, state, COALESCE(intake_identity, group_key), retired_goal,
+                bound_at_utc_ticks, validated_at_utc_ticks
+            FROM solo_repair_group WHERE group_key = $key
             """, ("$key", key));
         command.Transaction = transaction;
         using var row = command.ExecuteReader();
-        return row.Read() ? new(key, row.GetString(0), row.IsDBNull(1) ? null : row.GetString(1)) : null;
+        if (!row.Read()) return null;
+        var goal = row.IsDBNull(1) ? null : row.GetString(1);
+        return new(key, row.GetString(0), goal, SoloRepairGroup.ReadState(row.IsDBNull(2) ? null : row.GetString(2), goal),
+            row.GetString(3), row.IsDBNull(4) ? null : row.GetString(4),
+            row.IsDBNull(5) ? null : row.GetInt64(5), row.IsDBNull(6) ? null : row.GetInt64(6));
     }
 
     internal IReadOnlyList<SoloRepairGroup> ReadTestGroups(SoloRepairFinding finding)
@@ -338,8 +398,37 @@ internal sealed class SoloBaselineRepairStore
         return ReadTestGroups(db, null, finding).ToArray();
     }
 
+    internal IReadOnlyList<SoloRepairGroup> ReadTestGroups(SoloRepairFinding finding, out HashSet<string> keys)
+    {
+        using var db = Open();
+        keys = new(StringComparer.Ordinal) { finding.GroupKey, finding.LegacyGroupKey };
+        return ReadTestGroups(db, null, finding, keys).ToArray();
+    }
+
+    internal static SoloRepairGroup? PreferredGroup(IReadOnlyList<SoloRepairGroup> groups) =>
+        groups.FirstOrDefault(group => group.State is SoloRepairGroupState.Bound or SoloRepairGroupState.Reserved) ??
+        groups.FirstOrDefault();
+
+    internal IReadOnlyDictionary<string, SoloRepairDependency> ReadDependencies(string goal)
+    {
+        using var db = Open();
+        using var command = Command(db, """
+            SELECT group_key, COALESCE(state, 'Linked'), linked_at_utc_ticks, satisfied_at_utc_ticks, COALESCE(generation, 0)
+            FROM solo_repair_dependency WHERE goal = $goal
+            """, ("$goal", goal));
+        using var rows = command.ExecuteReader();
+        var links = new Dictionary<string, SoloRepairDependency>(StringComparer.Ordinal);
+        while (rows.Read())
+        {
+            var state = Enum.Parse<SoloRepairLinkState>(rows.GetString(1));
+            links.Add(rows.GetString(0), new(state, rows.IsDBNull(2) ? null : rows.GetInt64(2),
+                rows.IsDBNull(3) ? null : rows.GetInt64(3), state == SoloRepairLinkState.Linked ? rows.GetInt64(4) : null));
+        }
+        return links;
+    }
+
     private static IEnumerable<SoloRepairGroup> ReadTestGroups(
-        SqliteConnection db, SqliteTransaction? transaction, SoloRepairFinding finding)
+        SqliteConnection db, SqliteTransaction? transaction, SoloRepairFinding finding, HashSet<string>? keys = null)
     {
         var legacyKey = finding.LegacyGroupKey;
         var legacy = ReadGroup(db, transaction, legacyKey);
@@ -359,6 +448,7 @@ internal sealed class SoloBaselineRepairStore
             while (rows.Read())
                 siblingKeys.Add(JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!.LegacyGroupKey);
         }
+        keys?.UnionWith(siblingKeys);
         siblingKeys.Remove(legacyKey);
         var reserved = new List<SoloRepairGroup>();
         if (legacy is { RepairGoal: null }) reserved.Add(legacy);
@@ -378,42 +468,24 @@ internal sealed class SoloBaselineRepairStore
         return command.ExecuteScalar() is not null;
     }
 
-    internal SoloRepairGroup ReserveGroup(string key, string intakePayload)
+    internal SoloRepairGroup ReserveGroup(string key, string intakePayload, Guid? tick = null)
     {
-        using var db = Open();
-        using var command = Command(db, """
-            INSERT OR IGNORE INTO solo_repair_group (group_key, intake_payload) VALUES ($key, $payload)
-            """, ("$key", key), ("$payload", intakePayload));
-        command.ExecuteNonQuery();
+        SoloBaselineRepairTransitions.Apply(this, new SoloRepairBindingEvent.Reserve(key, intakePayload, tick), TimeProvider.System);
         return ReadGroup(key)!;
     }
 
-    internal void AcknowledgeRepair(string key, string goal)
+    internal SoloRepairBindingTransitionOutcome AcknowledgeRepair(string key, string goal, Guid? tick = null)
     {
-        using var db = Open();
-        using var transaction = db.BeginTransaction();
-        using var command = Command(db, """
-            UPDATE solo_repair_group SET repair_goal = $goal
-            WHERE group_key = $key AND (repair_goal IS NULL OR repair_goal = $goal)
-            """, ("$key", key), ("$goal", goal));
-        command.Transaction = transaction;
-        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException($"Conflicting repair goal for {key}.");
-        using var clear = Command(db, "DELETE FROM solo_repair_dependency WHERE goal = $goal AND group_key = $key",
-            ("$goal", goal), ("$key", key));
-        clear.Transaction = transaction;
-        clear.ExecuteNonQuery();
-        transaction.Commit();
+        var outcome = SoloBaselineRepairTransitions.Apply(this, new SoloRepairBindingEvent.Acknowledge(key, goal, tick),
+            TimeProvider.System);
+        if (outcome.Rejection == SoloRepairBindingRejection.ConflictingBinding)
+            throw new InvalidOperationException($"Conflicting repair goal for {key}.");
+        return outcome;
     }
 
-    internal void RemoveSelfDependency(string group, string goal)
-    {
-        using var db = Open();
-        using var command = Command(db, """
-            DELETE FROM solo_repair_dependency WHERE goal = $goal AND group_key = $group
-                AND EXISTS (SELECT 1 FROM solo_repair_group WHERE group_key = $group AND repair_goal = $goal)
-            """, ("$goal", goal), ("$group", group));
-        command.ExecuteNonQuery();
-    }
+    internal void RemoveSelfDependency(string group, string goal) =>
+        SoloBaselineRepairTransitions.Apply(this,
+            new SoloRepairBindingEvent.Withdraw(group, goal, SoloRepairWithdrawalReason.SelfBinding), TimeProvider.System);
 
     internal SoloRepairCheckReceipt? ReadCheckExecution(string key)
     {
@@ -552,17 +624,21 @@ internal sealed class SoloBaselineRepairStore
     {
         if (findings.Count == 0) return true;
         if (candidate is null || main is null) return false;
+        var dependencies = new Lazy<IReadOnlyDictionary<string, SoloRepairDependency>>(() => ReadDependencies(goal));
+        var now = TimeProvider.System.GetUtcNow().UtcTicks;
         return findings.All(finding => finding.Inherited
-            ? ReadRepairValidation(finding, main)?.Outcome == "passed" && HasOtherRepair(finding, goal)
+            ? ReadRepairValidation(finding, main)?.Outcome == "passed" && HasOtherRepair(finding, goal, dependencies.Value, now)
             : HasExactReplacement(finding, findings, candidate, main) ||
                 ((finding.Candidate != candidate || finding.Main != main) &&
                  IsVerifiedAttributionPass(goal, finding, candidate, main)));
     }
 
-    private bool HasOtherRepair(SoloRepairFinding finding, string goal)
+    private bool HasOtherRepair(SoloRepairFinding finding, string goal,
+        IReadOnlyDictionary<string, SoloRepairDependency> dependencies, long now)
     {
-        var groups = ReadTestGroups(finding);
-        return groups.Any(group => group.RepairGoal is not null) && groups.All(group => group.RepairGoal != goal);
+        var groups = ReadTestGroups(finding, out var keys);
+        return groups.Any(group => group.CanUseStoredValidation(now)) && groups.All(group => group.RepairGoal != goal) &&
+            !keys.Any(key => dependencies.GetValueOrDefault(key).BlocksStoredValidation(now));
     }
 
     private bool IsVerifiedAttributionPass(string goal, SoloRepairFinding finding, string candidate, string main)

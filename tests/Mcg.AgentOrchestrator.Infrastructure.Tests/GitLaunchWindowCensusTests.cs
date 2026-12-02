@@ -63,11 +63,99 @@ public sealed class GitLaunchWindowCensusTests
         static void AssertRoundTrip(GitLaunchWindowCensus.Totals totals, long expected)
         {
             var detail = GitLaunchWindowCensus.FormatTick(1, 20, totals);
-            Assert.Equal($"{LegacyTick} treeContentFallbacks={expected}", detail);
+            Assert.Equal($"{LegacyTick} treeContentFallbacks={expected} planMemoDeclines=none", detail);
             Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
             Assert.NotNull(tick);
             Assert.Equal(expected, tick.TreeContentFallbacks);
         }
+    }
+
+    [Fact]
+    public void PlanMemoDeclines_PreserveInspectorAndScannerReasonsInTheCurrentWindow()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var head = fixture.Git("rev-parse", "HEAD").Trim();
+        var candidate = new TickTestImpactPlanMemo.Candidate(fixture.Repo, head, head, head);
+        var info = Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));
+        File.WriteAllText(Path.Combine(info.FullName, "exclude"), "[ab].tmp\n");
+        var rooted = Path.Combine(fixture.Root, "outside.cs");
+        using var census = GitLaunchWindowCensus.Install();
+        _ = TickTestImpactPlanMemo.CanReuse(candidate, [rooted], fixture.ReadEnvironment);
+
+        using var window = census.OpenWindow("tick");
+        _ = TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment);
+        var scannerReason = WorktreeChangeSetScanner.LastDeclineReason;
+        Assert.NotNull(scannerReason);
+        Assert.Contains("ignore pattern", scannerReason);
+        var scannerLabel = "scanner:" + scannerReason;
+        _ = TickTestImpactPlanMemo.CanReuse(candidate, [rooted], fixture.ReadEnvironment);
+        _ = TickTestImpactPlanMemo.CanReuse(candidate, [rooted], fixture.ReadEnvironment);
+        var totals = window.Close();
+
+        var detail = GitLaunchWindowCensus.FormatTick(1, 20, totals);
+        Assert.EndsWith($" planMemoDeclines=changed-path-invalid:2,{Uri.EscapeDataString(scannerLabel)}:1", detail);
+        Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
+        Assert.NotNull(tick);
+        Assert.Equal(2, tick.PlanMemoDeclines.Count);
+        Assert.Equal(2, tick.PlanMemoDeclines["changed-path-invalid"]);
+        Assert.Equal(1, tick.PlanMemoDeclines[scannerLabel]);
+        using var next = census.OpenWindow("tick");
+        Assert.Empty(next.Close().PlanMemoDeclines);
+    }
+
+    [Fact]
+    public void PlanMemoDeclines_GroupUnmodeledCoreSettingsUnderOneReason()
+    {
+        using var fixture = new WorktreeTreeDigestFixture(globalConfig: "[core]\nunknown-first = true\n");
+        var head = fixture.Git("rev-parse", "HEAD").Trim();
+        var candidate = new TickTestImpactPlanMemo.Candidate(fixture.Repo, head, head, head);
+        using var census = GitLaunchWindowCensus.Install();
+        using var window = census.OpenWindow("tick");
+
+        _ = TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment);
+        var reason = WorktreeChangeSetScanner.LastDeclineReason;
+        Assert.NotNull(reason);
+        Assert.EndsWith(": unmodeled core setting", reason);
+
+        File.WriteAllText(fixture.ReadEnvironment("GIT_CONFIG_GLOBAL")!, "[core]\nunknown-second = true\n");
+        _ = TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment);
+        Assert.Equal(reason, WorktreeChangeSetScanner.LastDeclineReason);
+
+        var label = "scanner:" + reason;
+        var detail = GitLaunchWindowCensus.FormatTick(1, 20, window.Close());
+        Assert.EndsWith($" planMemoDeclines={Uri.EscapeDataString(label)}:2", detail);
+        Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
+        Assert.NotNull(tick);
+        Assert.Equal(new KeyValuePair<string, long>(label, 2), Assert.Single(tick.PlanMemoDeclines));
+    }
+
+    [Fact]
+    public void PlanMemoDeclines_RoundTripFieldDelimiters()
+    {
+        const string reason = "scanner: config = 100%, malformed";
+        using var census = GitLaunchWindowCensus.Install();
+        using var window = census.OpenWindow("tick");
+        GitLaunchWindowCensus.NotifyPlanMemoDecline(reason);
+
+        var detail = GitLaunchWindowCensus.FormatTick(1, 20, window.Close());
+        Assert.EndsWith(" planMemoDeclines=scanner%3A%20config%20%3D%20100%25%2C%20malformed:1", detail);
+        Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
+        Assert.NotNull(tick);
+        Assert.Equal(new KeyValuePair<string, long>(reason, 1), Assert.Single(tick.PlanMemoDeclines));
+    }
+
+    [Fact]
+    public void PlanMemoDeclines_IgnoreEmptyReason()
+    {
+        using var census = GitLaunchWindowCensus.Install();
+        using var window = census.OpenWindow("tick");
+        GitLaunchWindowCensus.NotifyPlanMemoDecline("");
+
+        var detail = GitLaunchWindowCensus.FormatTick(1, 20, window.Close());
+        Assert.EndsWith(" planMemoDeclines=none", detail);
+        Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
+        Assert.NotNull(tick);
+        Assert.Empty(tick.PlanMemoDeclines);
     }
 
     [Fact]
@@ -76,6 +164,20 @@ public sealed class GitLaunchWindowCensusTests
         Assert.True(GitLaunchWindowCensus.TryParseTick(LegacyTick, out var tick));
         Assert.NotNull(tick);
         Assert.Equal(0, tick.TreeContentFallbacks);
+        Assert.Empty(tick.PlanMemoDeclines);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("label")]
+    [InlineData("%QQ:1")]
+    [InlineData("%6Cabel:1")]
+    [InlineData("label:1,label:2")]
+    [InlineData("label:1\0")]
+    public void TryParseTick_RejectsMalformedPlanMemoDeclines(string field)
+    {
+        Assert.False(GitLaunchWindowCensus.TryParseTick($"{LegacyTick} planMemoDeclines={field}", out var tick));
+        Assert.Null(tick);
     }
 
     [Theory]

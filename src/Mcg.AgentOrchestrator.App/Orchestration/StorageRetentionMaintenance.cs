@@ -2009,11 +2009,45 @@ internal static partial class StorageRetentionMaintenance
     private static AttemptIdentityRead ReadAttemptRecord(string path, string goalDirectory, string expectedGoalId,
         CachedAttemptRecord? cached, Action<string>? parseObserver)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = OpenAttemptRecord(path);
         if (cached?.ParsedMetadata is { } parsed)
             return BuildAttemptIdentity(parsed, path, goalDirectory, expectedGoalId, cached);
 
         parseObserver?.Invoke(path);
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        var bytes = buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length));
+        if (AttemptRecordForwardReader.Read(bytes, path, goalDirectory, expectedGoalId, out var read) ==
+            AttemptRecordForwardReader.ReadStatus.Completed)
+        {
+            if (cached is not null)
+            {
+                cached.ParsedMetadata = null;
+                cached.IdentityRead = read;
+            }
+            return read;
+        }
+
+        buffer.Position = 0;
+        return ReadAttemptRecordWithDocument(buffer, path, goalDirectory, expectedGoalId, cached);
+    }
+
+    private static FileStream OpenAttemptRecord(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    internal static AttemptIdentityRead ReadAttemptRecordForTests(string path, string goalDirectory,
+        string expectedGoalId) => ReadAttemptRecord(path, goalDirectory, expectedGoalId, null, null);
+
+    internal static AttemptIdentityRead ReadAttemptRecordWithDocumentForTests(string path, string goalDirectory,
+        string expectedGoalId)
+    {
+        using var stream = OpenAttemptRecord(path);
+        return ReadAttemptRecordWithDocument(stream, path, goalDirectory, expectedGoalId, null);
+    }
+
+    private static AttemptIdentityRead ReadAttemptRecordWithDocument(Stream stream, string path, string goalDirectory,
+        string expectedGoalId, CachedAttemptRecord? cached)
+    {
         JsonDocument document;
         try
         {
@@ -2060,17 +2094,14 @@ internal static partial class StorageRetentionMaintenance
             !startedAtValue.TryGetDateTimeOffset(out var startedAt) ||
             !root.TryGetProperty("outcome", out var outcomeValue))
         {
-            return new(null, "attempt-metadata-missing-authoritative-identity");
+            return new(null, MissingAttemptIdentity);
         }
 
         var attemptId = attemptIdValue.GetString()!;
         var serializedGoalId = goalIdValue.GetString();
-        var expectedAttemptId = Path.GetFileName(path)[..^".attempt.json".Length];
-        if (!expectedGoalId.Equals(Path.GetFileName(goalDirectory), StringComparison.OrdinalIgnoreCase) ||
-            !expectedGoalId.Equals(serializedGoalId, StringComparison.OrdinalIgnoreCase) ||
-            !expectedAttemptId.Equals(attemptId, StringComparison.OrdinalIgnoreCase))
+        if (!MatchesAttemptRecordIdentity(path, goalDirectory, expectedGoalId, attemptId, serializedGoalId))
         {
-            return new(null, "attempt-metadata-canonical-identity-mismatch");
+            return new(null, MismatchedAttemptIdentity);
         }
 
         var failed = outcomeValue.ValueKind == JsonValueKind.Number && outcomeValue.TryGetInt32(out var numeric)
@@ -2088,7 +2119,19 @@ internal static partial class StorageRetentionMaintenance
             declaredPaths.Count == 0 ? null : declaredPaths, lifecycleRevision), null);
     }
 
-    private readonly record struct AttemptIdentityRead(RetentionAttemptIdentity? Identity, string? Failure);
+    internal const string MissingAttemptIdentity = "attempt-metadata-missing-authoritative-identity";
+    internal const string MismatchedAttemptIdentity = "attempt-metadata-canonical-identity-mismatch";
+
+    internal static bool MatchesAttemptRecordIdentity(string path, string goalDirectory, string expectedGoalId,
+        string attemptId, string? serializedGoalId)
+    {
+        var expectedAttemptId = Path.GetFileName(path)[..^".attempt.json".Length];
+        return expectedGoalId.Equals(Path.GetFileName(goalDirectory), StringComparison.OrdinalIgnoreCase) &&
+            expectedGoalId.Equals(serializedGoalId, StringComparison.OrdinalIgnoreCase) &&
+            expectedAttemptId.Equals(attemptId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal readonly record struct AttemptIdentityRead(RetentionAttemptIdentity? Identity, string? Failure);
     private readonly record struct AttemptRecordFile(string Path, AttemptRecordStamp? Stamp);
     private readonly record struct AttemptRecordStamp(Guid FileId, long Length, long LastWriteTime);
 
@@ -2295,16 +2338,7 @@ internal static partial class StorageRetentionMaintenance
     private static IReadOnlyList<string> ReadDeclaredAttemptPaths(JsonElement root, string goalDirectory)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var propertyName in new[]
-        {
-            "stdoutPath",
-            "stderrPath",
-            "exitCodePath",
-            "heartbeatPath",
-            "resultPath",
-            "metadataPath",
-            "executionDirectory"
-        })
+        foreach (var propertyName in AttemptRecordForwardReader.DeclaredPathProperties)
         {
             if (root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String)
             {
@@ -2338,7 +2372,7 @@ internal static partial class StorageRetentionMaintenance
         return paths.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static void AddDeclaredPath(HashSet<string> paths, string goalDirectory, string? candidate)
+    internal static void AddDeclaredPath(HashSet<string> paths, string goalDirectory, string? candidate)
     {
         if (string.IsNullOrWhiteSpace(candidate))
         {

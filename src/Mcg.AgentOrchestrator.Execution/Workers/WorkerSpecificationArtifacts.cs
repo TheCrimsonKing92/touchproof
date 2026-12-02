@@ -13,6 +13,11 @@ internal static class WorkerSpecificationArtifacts
     internal const string HeaderResidualIdentity = "brief/header-residual.md";
     internal const string SpecificationWithRetryIdentity = "goal/current-specification.md";
     private const string AcceptedRetryNoteHeading = "## Accepted retry note (item 1)";
+    private const string PlanItemPrefixPattern = @"[ \t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)?";
+    private static readonly Regex PlanItemPrefix = new(@"\A" + PlanItemPrefixPattern,
+        RegexOptions.CultureInvariant);
+    private static readonly Regex StandaloneCriterionReferenceLine = new(
+        @"\Asee (current specification, acceptance criterion [0-9]+)\n", RegexOptions.CultureInvariant);
 
     internal static string AcceptedRetryNoteReference(string identity) =>
         $"See accepted retry note, item 1, in {identity}.";
@@ -27,6 +32,58 @@ internal static class WorkerSpecificationArtifacts
 
         return Encoding.UTF8.GetBytes(ReferenceAcceptedRetryNote(text, task.AcceptedRetryFeedback, acceptedRetryNoteIdentity));
     }
+
+    internal static byte[] ProjectVerificationPlan(byte[] planBytes, WorkerContextArtifact objective, byte[] retryFeedback)
+    {
+        var references = new Dictionary<string, string>(StringComparer.Ordinal);
+        var objectiveLines = Regex.Split(Encoding.UTF8.GetString(objective.AuthoritativeBytes!), @"\r\n|\r|\n");
+        for (var index = 0; index < objectiveLines.Length; index++)
+        {
+            var item = objectiveLines[index][PlanItemPrefix.Match(objectiveLines[index]).Length..].TrimEnd();
+            if (item.Length > 0 && !item.StartsWith('#') && !item.StartsWith("See ", StringComparison.OrdinalIgnoreCase))
+                references.TryAdd(item, $"See {objective.Identity.Value}, line {index + 1}.");
+        }
+
+        var feedbackItems = JsonSerializer.Deserialize<string[]>(retryFeedback)!;
+        for (var index = 0; index < feedbackItems.Length; index++)
+        {
+            var item = NormalizePlanLineEndings(feedbackItems[index]);
+            if (!string.IsNullOrWhiteSpace(item) && (!item.StartsWith('#') || item.Contains('\n')) &&
+                !item.StartsWith("See accepted retry note, item 1, in ", StringComparison.Ordinal))
+            {
+                var reference = $"See {RetryFeedbackIdentity}, item {index + 1}.";
+                references.TryAdd(item, reference);
+                // ReferenceCriteria renders an exact criterion on a list line with sentence casing and punctuation.
+                var listItem = StandaloneCriterionReferenceLine.Replace(item, "See $1.\n");
+                references.TryAdd(listItem, reference);
+            }
+        }
+
+        var plan = Encoding.UTF8.GetString(planBytes);
+        var multilineItems = string.Join("|", references.Keys.Where(item => item.Contains('\n'))
+            .OrderByDescending(item => item.Length)
+            .Select(item => string.Join(@"(?:\r\n|\r|\n)", item.Split('\n').Select(Regex.Escape))));
+        // Match whole feedback blocks before individual lines, without consuming the following line ending.
+        var pattern = multilineItems.Length == 0
+            ? @"[^\r\n]+"
+            : $@"(?<![^\r\n]){PlanItemPrefixPattern}(?<block>{multilineItems})(?=[^\S\r\n]*(?:[\r\n]|\z))|[^\r\n]+";
+        var projected = Regex.Replace(plan, pattern, match =>
+        {
+            var block = match.Groups["block"];
+            if (block.Success)
+                return match.Value[..(block.Index - match.Index)] + references[NormalizePlanLineEndings(block.Value)];
+
+            var prefixLength = PlanItemPrefix.Match(match.Value).Length;
+            var item = match.Value[prefixLength..].TrimEnd();
+            return references.TryGetValue(item, out var reference)
+                ? match.Value[..prefixLength] + reference + match.Value[(prefixLength + item.Length)..]
+                : match.Value;
+        });
+        return projected == plan ? planBytes : Encoding.UTF8.GetBytes(projected);
+    }
+
+    private static string NormalizePlanLineEndings(string text) =>
+        text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 
     internal static string ReferenceAcceptedRetryNote(
         string text, AcceptedRetryFeedback? acceptedRetryNote, string? acceptedRetryNoteIdentity)
