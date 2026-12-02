@@ -12,7 +12,7 @@ public sealed class StorageRetentionTerminalGoalAttemptTests
         var young = fixture.WriteFlatAttempt(RetentionReclaimFixture.CompletedId, "young", 1, 2);
         var active = fixture.WriteFlatAttempt(RetentionReclaimFixture.ActiveId, "active-old", 1, 30);
 
-        var result = fixture.Run(null,
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null,
             fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed),
             fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
 
@@ -40,7 +40,7 @@ public sealed class StorageRetentionTerminalGoalAttemptTests
         var active = fixture.WriteAttempt(RetentionReclaimFixture.ActiveId, "active-old", 1, 30);
         fixture.WriteAttempt(RetentionReclaimFixture.FailedId, "failed-old", 1, 30);
 
-        var result = fixture.Run(null,
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null,
             fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed),
             fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active),
             fixture.Goal(RetentionReclaimFixture.FailedId, GoalStatus.Failed));
@@ -64,7 +64,7 @@ public sealed class StorageRetentionTerminalGoalAttemptTests
         using var fixture = new RetentionReclaimFixture();
         var young = fixture.WriteAttempt(RetentionReclaimFixture.CompletedId, "young-final", 2, 2);
 
-        fixture.Run(null, fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed));
+        FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed));
 
         Assert.True(File.Exists(young));
         Assert.True(File.Exists(Path.Combine(fixture.AttemptRoot(),
@@ -81,7 +81,7 @@ public sealed class StorageRetentionTerminalGoalAttemptTests
             "locked.attempt.json");
         using var locked = new FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.None);
 
-        var result = fixture.Run(null,
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null,
             fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed));
 
         Assert.True(File.Exists(metadata));
