@@ -176,11 +176,27 @@ internal static class WorktreeChangeSetScanner
         private bool ReadConfig(string text, bool local)
         {
             var section = "";
+            var hasSubsection = false;
             foreach (var raw in text.Split('\n'))
             {
                 var line = raw.TrimEnd('\r').Trim(' ', '\t');
                 if (line.Length == 0 || line[0] is '#' or ';') continue;
-                if (line.Contains('\\') || line.Any(c => c is not (' ' or '\t') && char.IsControl(c)))
+                if (line.Any(c => c is not (' ' or '\t') && char.IsControl(c)))
+                    return Decline("unsupported config syntax");
+                if (local && line.StartsWith('[') &&
+                    GitRevisionReader.TryParseConfigSection(line, out var configSection, out hasSubsection) &&
+                    GitRevisionReader.IsRefIndependentConfigSection(configSection))
+                {
+                    section = configSection;
+                    continue;
+                }
+                if (local && !line.StartsWith('[') && GitRevisionReader.IsRefIndependentConfigSection(section))
+                {
+                    if (!GitRevisionReader.IsRefIndependentConfigAssignment(section, hasSubsection, line))
+                        return Decline("unsupported config assignment");
+                    continue;
+                }
+                if (line.Contains('\\'))
                     return Decline("unsupported config syntax");
                 line = line.Split(['#', ';'], 2)[0].TrimEnd(' ', '\t');
                 if (line.StartsWith('['))
@@ -199,8 +215,15 @@ internal static class WorktreeChangeSetScanner
                     !key.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') || parts[1].Contains('"'))
                     return Decline("unsupported config assignment");
                 var value = parts[1].Trim(' ', '\t');
-                if (section == "extensions" && (!local || key != "objectformat" || value != "sha1"))
+                if (section == "extensions")
+                {
+                    // Discovery rejects core.worktree and the scan tracks the absence of config.worktree.
+                    // Enabling that config source adds no overrides while the file is absent.
+                    if (local && (key == "objectformat" && value == "sha1" ||
+                        key == "worktreeconfig" && (value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                            value.Equals("false", StringComparison.OrdinalIgnoreCase)))) continue;
                     return Decline("repository extension");
+                }
                 if (section != "core") continue;
                 var boolean = value.ToLowerInvariant() switch
                 {
@@ -216,7 +239,7 @@ internal static class WorktreeChangeSetScanner
                     case "symlinks" or "longpaths" or "fscache" when boolean.HasValue: break;
                     case "logallrefupdates" when boolean.HasValue || value == "always": break;
                     case "repositoryformatversion" when local && value is "0" or "1": break;
-                    default: return Decline($"unmodeled core.{key} setting");
+                    default: return Decline("unmodeled core setting");
                 }
             }
             return true;

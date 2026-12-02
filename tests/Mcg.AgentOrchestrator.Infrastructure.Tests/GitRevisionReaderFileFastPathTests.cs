@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 using Fixture = GitRefFileResolverParityTests.Fixture;
 
-// Parallel-safe: fixture-owned repositories/readers and test-identity-scoped census windows.
+// Parallel-safe: fixture-owned repositories/readers and flow-scoped census windows.
 public sealed class GitRevisionReaderFileFastPathTests
 {
     [Theory]
@@ -12,20 +12,106 @@ public sealed class GitRevisionReaderFileFastPathTests
     [InlineData("HEAD^{tree}")]
     [InlineData("fixture-main^{commit}")]
     [InlineData("refs/heads/fixture-main^{tree}")]
-    public void ColdRef_ResolvesWithoutGitLaunch(string revision)
+    public void ColdRef_WithRemoteAndUpstream_ResolvesWithoutGitLaunch(string revision)
     {
         using var fixture = new Fixture();
         using var reader = new GitRevisionReader(admissionReads: 0);
+        fixture.Git("remote", "add", "origin", "https://example.test/repo.git");
+        fixture.Git("config", "branch.fixture-main.remote", "origin");
+        fixture.Git("config", "branch.fixture-main.merge", "refs/heads/fixture-main");
         fixture.Git("config", "user.name", "Reader");
         fixture.Git("config", "user.email", "reader@example.test");
-        var expected = fixture.Oracle(revision);
+        var expected = GitCli.RunDirect(fixture.Repo, "rev-parse", "--verify", revision);
+        Assert.True(expected.Succeeded, expected.Error);
         Assert.True(GitRefFileResolver.TryResolve(fixture.Repo, revision, out var fileValue));
-        Assert.Equal(expected, fileValue);
-        var window = Observe();
-        Assert.True(reader.TryResolve(fixture.Repo, revision, out var actual));
-        AssertCommands(window);
-        Assert.Equal(expected, actual);
+        Assert.Equal(expected.Output.Trim(), fileValue);
+        AssertResolutionAndCommands(reader, fixture.Repo, revision, expected.Output.Trim());
         Assert.Null(reader.GetReader(fixture.Repo));
+    }
+
+    [Theory]
+    [InlineData("""[remote "a\"b#;c"]""", """remote.a"b#;c.url""")]
+    [InlineData("""[remote "a\\b"]""", """remote.a\b.url""")]
+    [InlineData("""[remote "a\qb"]""", "remote.aqb.url")]
+    public void ColdRef_WithEscapedSubsection_MatchesGit(string header, string key)
+    {
+        using var fixture = new Fixture();
+        const string url = "https://example.test/repo.git#fragment";
+        File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), $"\n{header} # note\n\turl = \"{url}\"\n");
+        var readConfig = GitCli.Run(fixture.Repo, "config", "--local", "--get", key);
+        Assert.True(readConfig.Succeeded, readConfig.Error);
+        Assert.Equal(url, readConfig.Output.Trim());
+
+        var expected = GitCli.RunDirect(fixture.Repo, "rev-parse", "--verify", "HEAD");
+        Assert.True(expected.Succeeded, expected.Error);
+        Assert.True(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out var actual));
+        Assert.Equal(expected.Output.Trim(), actual);
+    }
+
+    [Theory]
+    [InlineData("[includeIf \"gitdir:elsewhere/\"]\npath = other.conf")]
+    [InlineData("[extensions]\nobjectFormat = sha256")]
+    [InlineData("[core]\nworktree = elsewhere")]
+    [InlineData("[core]\nfilemode = \"false\"")]
+    [InlineData("[core]\nfilemode = fa\\\nlse")]
+    [InlineData("[remote \"origin\" ]\nurl = https://example.test/repo.git")]
+    [InlineData("[remote \"origin\"]\nurl = \"unterminated")]
+    [InlineData("[remote \"origin\"]\npromisor = true")]
+    [InlineData("[remote \"origin\"]\npartialclonefilter = blob:none")]
+    [InlineData("[user]\nuseConfigOnly = nonsense")]
+    [InlineData("[user]\nname")]
+    [InlineData("[user]\nemail")]
+    [InlineData("[branch]\nautoSetupMerge = nonsense")]
+    [InlineData("[branch]\nautoSetupRebase = nonsense")]
+    [InlineData("[branch]\nsort")]
+    public void ColdRef_WithUnsupportedConfiguration_DeclinesInProcessResolution(string config)
+    {
+        using var fixture = new Fixture();
+        var path = Path.Combine(fixture.Repo, ".git", "config");
+        Assert.True(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out _));
+        File.AppendAllText(path, $"\n{config}\n");
+
+        Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out var actual));
+        Assert.Empty(actual);
+    }
+
+    [Fact]
+    public void ShowCurrentBranch_WithValuelessSort_DeclinesLikeGit()
+    {
+        using var fixture = new Fixture();
+        string[] arguments = ["branch", "--show-current"];
+        var config = Path.Combine(fixture.Repo, ".git", "config");
+        File.AppendAllText(config, "\n[branch]\n\tsort = refname\n");
+        Assert.True(GitMetadataLookup.TryAnswer(fixture.Repo, arguments, static _ => null, out var branch));
+        Assert.Equal("fixture-main", branch.TrimEnd());
+
+        File.AppendAllText(config, "\n[branch]\n\tsort\n");
+        var native = GitCli.RunDirect(fixture.Repo, arguments);
+        Assert.False(native.Succeeded);
+        Assert.Contains("branch.sort", native.Error);
+        Assert.False(GitMetadataLookup.TryAnswer(fixture.Repo, arguments, static _ => null, out var actual));
+        Assert.Empty(actual);
+    }
+
+    [Theory]
+    [InlineData("caf\u00e9")]
+    [InlineData("refs/heads/caf\u00e9")]
+    public void ColdRef_WithNonAsciiName_LeavesResolutionToGit(string revision)
+    {
+        using var fixture = new Fixture();
+        fixture.Git("branch", "caf\u00e9");
+        fixture.Git("pack-refs", "--all");
+        var expected = fixture.Oracle("HEAD");
+        Assert.Equal(expected, fixture.Oracle(revision));
+        Assert.True(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out var asciiHead));
+        Assert.Equal(expected, asciiHead);
+        Assert.True(GitRefFileResolver.TryResolveFullReference(fixture.Repo, "HEAD", out var fullHead, static _ => null));
+        Assert.Equal(expected, fullHead);
+
+        Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, revision, out var actual));
+        Assert.Empty(actual);
+        Assert.False(GitRefFileResolver.TryResolveFullReference(fixture.Repo, revision, out actual, static _ => null));
+        Assert.Empty(actual);
     }
 
     [Theory]
@@ -37,10 +123,8 @@ public sealed class GitRevisionReaderFileFastPathTests
         using var reader = new GitRevisionReader(admissionReads: 0);
         if (!provable) File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[reader-unsupported]\nvalue = true\n");
         Assert.Equal(provable, GitRevisionReader.TryConfirmBranchAbsent(fixture.Repo, "absent"));
-        var window = Observe();
-        Assert.False(reader.TryResolve(fixture.Repo, "refs/heads/absent", out var actual));
-        AssertCommands(window, provable ? ["cat-file"] : ["cat-file", "rev-parse"]);
-        Assert.Empty(actual);
+        AssertResolutionAndCommands(reader, fixture.Repo, "refs/heads/absent", null,
+            provable ? ["cat-file"] : ["cat-file", "rev-parse"]);
         Assert.NotNull(reader.GetReader(fixture.Repo));
     }
 
@@ -55,10 +139,8 @@ public sealed class GitRevisionReaderFileFastPathTests
         var revision = abbreviated ? head[..12] : head + "~0^{tree}";
         var expected = fixture.Oracle(revision);
         Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, revision, out _));
-        var window = Observe();
-        Assert.True(reader.TryResolve(fixture.Repo, revision, out var actual));
-        AssertCommands(window, abbreviated ? ["cat-file", "rev-parse"] : ["cat-file"]);
-        Assert.Equal(expected, actual);
+        AssertResolutionAndCommands(reader, fixture.Repo, revision, expected,
+            abbreviated ? ["cat-file", "rev-parse"] : ["cat-file"]);
         Assert.NotNull(reader.GetReader(fixture.Repo));
     }
 
@@ -71,10 +153,7 @@ public sealed class GitRevisionReaderFileFastPathTests
         var process = Assert.IsType<GitRevisionReader.ReaderProcess>(reader.GetReader(fixture.Repo));
         fixture.Git("branch", "late");
         var expected = fixture.Oracle("refs/heads/late");
-        var window = Observe();
-        Assert.True(reader.TryResolve(fixture.Repo, "refs/heads/late", out var actual));
-        AssertCommands(window);
-        Assert.Equal(expected, actual);
+        AssertResolutionAndCommands(reader, fixture.Repo, "refs/heads/late", expected);
         Assert.Same(process, reader.GetReader(fixture.Repo));
     }
 
@@ -103,28 +182,26 @@ public sealed class GitRevisionReaderFileFastPathTests
         {
             var expected = GitCli.Run(directory, "rev-parse", "--verify", revision);
             Assert.True(expected.Succeeded, expected.Error);
-            var window = Observe();
-            Assert.True(reader.TryResolve(directory, revision, out var actual));
-            AssertCommands(window);
-            Assert.Equal(expected.Output.Trim(), actual);
+            AssertResolutionAndCommands(reader, directory, revision, expected.Output.Trim());
             Assert.Null(reader.GetReader(directory));
         }
     }
 
-    private static HostCapacitySlotGitCensus.Window Observe()
+    private static void AssertResolutionAndCommands(GitRevisionReader reader, string directory, string revision,
+        string? expected, params string[] commands)
     {
-        // GitCli.LaunchObserver feeds this census; ReaderProcess.Start reports cat-file there too.
-        var identity = HostCapacitySlotTimingWriter.CurrentTestName();
-        Assert.NotEqual("<unknown>", identity);
-        HostCapacitySlotGitCensus.EnsureInstalled(nameof(GitRevisionReaderFileFastPathTests));
-        return Assert.IsType<HostCapacitySlotGitCensus.Window>(HostCapacitySlotGitCensus.Shared.Open(identity));
-    }
+        // The scoped census can observe launches even when another census already owns the hook.
+        var ((found, objectId), launches) = FixtureGitLaunchBudget.Measure(revision,
+            () => (reader.TryResolve(directory, revision, out var actual), actual));
 
-    private static void AssertCommands(HostCapacitySlotGitCensus.Window window, params string[] commands)
-    {
-        var delta = Assert.IsType<HostCapacitySlotGitCensus.GitLaunchDelta>(window.Close());
-        Assert.Equal(commands.Length, delta.Launches);
-        Assert.Equal(commands.GroupBy(command => command).ToDictionary(group => group.Key, group => group.Count())
-            .OrderBy(pair => pair.Key, StringComparer.Ordinal), delta.Subcommands.OrderBy(pair => pair.Key, StringComparer.Ordinal));
+        Assert.Equal(expected is not null, found);
+        Assert.Equal(expected ?? string.Empty, objectId);
+        Assert.Equal(commands.Length, launches.Total);
+        var expectedCommands = commands.GroupBy(command => command)
+            .Select(group => KeyValuePair.Create(group.Key, group.LongCount()));
+        var actualCommands = launches.Git.Subcommands
+            .Select(pair => KeyValuePair.Create(pair.Key, pair.Value.Launches));
+        Assert.Equal(expectedCommands.OrderBy(pair => pair.Key, StringComparer.Ordinal),
+            actualCommands.OrderBy(pair => pair.Key, StringComparer.Ordinal));
     }
 }
