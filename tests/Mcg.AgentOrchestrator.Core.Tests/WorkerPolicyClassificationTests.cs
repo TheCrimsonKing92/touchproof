@@ -110,6 +110,24 @@ public sealed class WorkerPolicyClassificationTests
         Assert.Equal($"Unclassified AGENTS.md unit: {unclassified}", Assert.Single(violations));
     }
 
+    [Fact]
+    public void RejectsAnUnclassifiedParagraphImmediatelyAfterHarnessContract()
+    {
+        var (agents, policy, classification) = ReadInputs();
+        const string endMarker = "<!-- HARNESS-COUNTERPART-CONTRACT:END -->";
+        const string unclassified = "A Developer must record the affected paths before editing.";
+        var markerStart = agents.IndexOf(endMarker, StringComparison.Ordinal);
+        Assert.True(markerStart >= 0);
+        var markerEnd = markerStart + endMarker.Length;
+        var paragraphStart = agents.IndexOf('\n', markerEnd) + 1;
+        Assert.True(paragraphStart > markerEnd);
+        var lineEnding = agents[markerEnd..paragraphStart];
+        var mutatedAgents = agents.Insert(paragraphStart, unclassified + lineEnding);
+
+        var violations = Validate(mutatedAgents, policy, classification);
+        Assert.Equal($"Unclassified AGENTS.md unit: {unclassified}", Assert.Single(violations));
+    }
+
     [Theory]
     [InlineData("### Worker build rule", "A Developer must record the affected paths before editing.")]
     [InlineData("```text", "## A heading inside the fence\n```")]
@@ -277,6 +295,7 @@ public sealed class WorkerPolicyClassificationTests
                 if (line == blockEnd)
                 {
                     blockEnd = null;
+                    canStartParagraph = true;
                 }
 
                 continue;
