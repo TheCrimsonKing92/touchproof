@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevance.Setting;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -307,16 +308,14 @@ internal static class WorktreeDirtyTreeHasher
     {
         mode = false;
         var found = false;
-        var core = false;
-        foreach (var raw in File.ReadLines(path))
+        if (!OptionalText(path, out var text) ||
+            !GitScanConfigRelevance.TryReadAssignments(text, out var assignments, out _)) return false;
+        foreach (var assignment in assignments)
         {
-            var line = raw.Split(['#', ';'], 2)[0].Trim();
-            if (line.StartsWith('[')) { core = line.Equals("[core]", StringComparison.OrdinalIgnoreCase); continue; }
-            var parts = line.Split('=', 2, StringSplitOptions.TrimEntries);
-            if (!core || parts.Length != 2 || !parts[0].Equals("filemode", StringComparison.OrdinalIgnoreCase)) continue;
-            mode = parts[1].Length == 0 || parts[1].Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                parts[1].Equals("yes", StringComparison.OrdinalIgnoreCase) ||
-                parts[1].Equals("on", StringComparison.OrdinalIgnoreCase) || parts[1] == "1";
+            if (assignment.Kind != ConfigSetting.FileMode) continue;
+            if (!assignment.TryParseValue(out var value) ||
+                GitScanConfigRelevance.ParseBoolean(value) is not { } boolean) return false;
+            mode = boolean;
             found = true;
         }
         return found;
@@ -328,15 +327,26 @@ internal static class WorktreeDirtyTreeHasher
         foreach (var path in sources)
         {
             if (path.Equals("NUL", StringComparison.OrdinalIgnoreCase) || path == "/dev/null") continue;
-            if (!OptionalText(path, out var text)) return false;
-            // Includes and attribute configuration (including attr.tree) require Git's parser.
-            // Driver configuration itself has no effect; filter assignments are declined below.
-            if (text.Contains("include", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("safecrlf", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("attr", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("sparsecheckout", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("worktree", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains('\\')) return false;
+            if (!OptionalText(path, out var text) ||
+                !GitScanConfigRelevance.TryReadAssignments(text, out var assignments, out _)) return false;
+            foreach (var assignment in assignments)
+            {
+                if (assignment.Kind == ConfigSetting.Irrelevant) continue;
+                if (assignment.RawValue?.Contains('\\') == true || !assignment.TryParseValue(out var value))
+                    return false;
+                // Status already resolved the path delta. Hashing still needs to
+                // rule out config that can change the conversion or index source.
+                var safe = assignment.Kind switch
+                {
+                    ConfigSetting.Command or ConfigSetting.Text => value is not null,
+                    ConfigSetting.AutoCrlf or ConfigSetting.Bare => GitScanConfigRelevance.ParseBoolean(value) == false,
+                    ConfigSetting.Boolean => GitScanConfigRelevance.ParseBoolean(value).HasValue,
+                    ConfigSetting.LogAllRefUpdates => GitScanConfigRelevance.ParseBoolean(value).HasValue ||
+                        string.Equals(value, "always", StringComparison.OrdinalIgnoreCase),
+                    _ => false,
+                };
+                if (!safe) return false;
+            }
         }
         return true;
     }
