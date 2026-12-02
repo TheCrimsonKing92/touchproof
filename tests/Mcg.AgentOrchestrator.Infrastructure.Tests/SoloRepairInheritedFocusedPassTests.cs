@@ -158,7 +158,7 @@ public sealed class SoloRepairInheritedFocusedPassTests
     }
 
     [Fact]
-    public async Task UnmovedPairCandidatePassWithAbsentBaseline_AdmitsFreshGateOnFirstTick()
+    public async Task UnmovedPairCandidatePassWithAbsentBaseline_EscalatesOnFirstTick()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var workspace = Workspace(fixture);
@@ -172,7 +172,8 @@ public sealed class SoloRepairInheritedFocusedPassTests
             (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory));
         var policy = ConductorAutonomyPolicy.Permissive with { MaxCriterionRetries = 0 };
 
-        var result = Assert.IsType<ConductorAdvanceResult>(coordinator.TryAdvance(goal, goal.Id.Value[..8], policy));
+        var result = Assert.IsType<ConductorAdvanceResult>(
+            coordinator.TryAdvance(goal, goal.Id.Value[..8], policy, pass: Guid.NewGuid()));
 
         Assert.Equal((finding.Request!, finding.Candidate), Assert.Single(verifier.FocusedRuns));
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
@@ -182,9 +183,15 @@ public sealed class SoloRepairInheritedFocusedPassTests
         var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, finding.Candidate, finding.Main,
             runBaseline: true, allowCandidatePass: allowCandidatePass);
         Assert.Equal("passed", store.ReadVerifiedCheck(key, proofIdentity)?.Outcome);
-        Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome);
-        Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
-        Assert.False(coordinator.TryDeclineAdmission(goal, finding.Candidate, finding.Main, out _));
+        AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        var pair = new SoloRepairAttributionPair(goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding),
+            finding.Candidate, finding.Main);
+        var escalation = SoloBaselineRepairTransitions.ReadAttribution(store, pair);
+        Assert.Equal(SoloRepairAttributionState.AttributionEscalated, escalation.State);
+        Assert.Contains("FocusedPassedOnUnmovedPair", escalation.Detail);
+        Assert.False(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
+        Assert.True(coordinator.TryDeclineAdmission(goal, finding.Candidate, finding.Main, out var reason));
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, reason);
     }
 
     private static (SoloRepairCheckReceipt Receipt, string BaselineDigest, string CandidateDigest) ReadAttribution(
