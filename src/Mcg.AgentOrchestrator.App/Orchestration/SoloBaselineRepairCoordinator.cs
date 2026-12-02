@@ -385,6 +385,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 if (_store.HasConflictingProofs(goal.Id.Value, finding))
                 {
                     var detail = $"Resolve conflicting verifier proofs for check {finding.Check}, test {finding.Identity}, at {candidate} / {main}.";
+                    // The wait retains the request key. The disputed result cannot settle this observation.
                     if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Unresolved(pair, attributionTick, detail, Proof: finding.Proof))))
                         missing ??= detail;
                     continue;

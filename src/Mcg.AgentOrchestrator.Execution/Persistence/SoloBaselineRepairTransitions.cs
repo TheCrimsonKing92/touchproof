@@ -94,7 +94,7 @@ internal static class SoloBaselineRepairTransitions
             request is not null && check is not null ? ReconcileAttributionProof(store, transaction, request, check) : null;
 
         string? disposition = null;
-        if (observation is SoloRepairAttributionEvent.Accepted || reconciled?.Outcome is "inherited" or "introduced" ||
+        if (observation is SoloRepairAttributionEvent.Accepted ||
             reconciled?.Outcome == "passed" && request!.MovedPair)
         {
             state = SoloRepairAttributionState.AttributionAccepted;
@@ -105,10 +105,13 @@ internal static class SoloBaselineRepairTransitions
             state = SoloRepairAttributionState.AttributionEscalated;
             disposition = $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {request!.Key}: {reconciled?.Detail ?? detail}";
         }
-        else if (now - firstWaitAt >= AttributionBudget.Ticks)
+        // A recovered classification still needs the coordinator's current-pair and conflict checks.
+        // Return it for that decision before evaluating the deadline on the resulting observation.
+        else if (reconciled is null && now - firstWaitAt >= AttributionBudget.Ticks)
         {
             state = SoloRepairAttributionState.AttributionEscalated;
-            disposition = $"AttributionEscalated at the 60-minute deadline: {check?.Result?.Detail ?? detail}";
+            var unresolvedDetail = observation is SoloRepairAttributionEvent.Unresolved ? detail : check?.Result?.Detail ?? detail;
+            disposition = $"AttributionEscalated at the 60-minute deadline: {unresolvedDetail}";
         }
 
         var staged = check?.StagedJson is { } stagedJson ? Deserialize(stagedJson) : null;
@@ -121,7 +124,7 @@ internal static class SoloBaselineRepairTransitions
         });
         if (row is not null && row.LastTick == tick && row.ObservationId == observationId && row.State == state &&
             row.RequestKey == requestKey && row.Evidence == evidence)
-            return new(SoloRepairCheckTransitionKind.Replayed, state, row.Disposition, firstWaitAt);
+            return new(SoloRepairCheckTransitionKind.Replayed, state, row.Disposition, firstWaitAt, Reconciled: reconciled);
 
         WriteAttribution(transaction, pair, tick, now, firstWaitAt, state, observationId, requestKey, evidence, disposition);
         return new(SoloRepairCheckTransitionKind.Applied, state, disposition, firstWaitAt, Reconciled: reconciled);

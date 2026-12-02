@@ -77,10 +77,23 @@ public sealed class SoloBaselineRepairAttributionModelTests
         model.Reopen();
         if (observeAtDeadline) model.Clock.Advance(TimeSpan.FromTicks(1));
 
-        var accepted = Apply(model, wait with { Tick = Guid.NewGuid() });
+        var observation = wait with { Tick = Guid.NewGuid() };
+        var reconciled = Apply(model, observation);
+        var proof = Assert.IsType<SoloRepairCheckReceipt>(reconciled.Reconciled);
+        Assert.Equal(receipt.Proof, proof.Proof);
+        var accepted = reconciled;
+        if (outcome != "passed")
+        {
+            Assert.Equal(State.AttributionWaiting, reconciled.State);
+            Apply(model, observation); // Observe the now-committed check stage.
+            var replay = Apply(model, observation);
+            Assert.Equal(Transition.Replayed, replay.Kind);
+            Assert.Equal(proof.Proof, replay.Reconciled?.Proof);
+            accepted = Apply(model, new Attribution.Accepted(Pair, observation.Tick,
+                SoloRepairAttributionAcceptance.Classified, request, proof));
+        }
         Assert.Equal(State.AttributionAccepted, accepted.State);
         Assert.Equal(anchor, accepted.FirstWaitAt);
-        Assert.Equal(receipt.Proof, accepted.Reconciled?.Proof);
         Assert.Equal(outcome, model.Store.ReadVerifiedCheck(request.Key, request.ProofIdentity)?.Outcome);
         Assert.Null(model.Store.ReadCheckExecution(request.Key));
         Assert.Null(SoloBaselineRepairTransitions.ReadEscalatedAttribution(model.Store, Pair.Goal, Pair.Candidate, Pair.Main));
@@ -136,7 +149,8 @@ public sealed class SoloBaselineRepairAttributionModelTests
         var payload = new byte[] { 1, 2, 3 };
         File.WriteAllBytes(artifact, payload);
         var receipt = new SoloRepairCheckReceipt(outcome, "Focused test evidence",
-            [new(artifact, SoloBaselineRepairStore.Digest(payload))]) { LaneEnvironmentVerified = true };
+            [new(artifact, SoloBaselineRepairStore.Digest(payload))], CandidateArtifacts: [])
+            { LaneEnvironmentVerified = true };
         var path = Path.Combine(root, "focused-result.json");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new SoloRepairVerifierResult(request.ProofIdentity, receipt, ProjectBound: true));
         File.WriteAllBytes(path, bytes);
