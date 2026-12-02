@@ -38,17 +38,17 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         var directory = Path.Combine(workspace.OrchestratorDirectory, "pretester-resolver-observation");
         int? ReadParent(int _) => supervisor.Self.ProcessId;
 
-        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent));
+        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent, staged.AppOutputDirectory));
         Assert.False(Directory.Exists(directory));
 
         using var grant = ConductorResolverObservationLaunch.Authorize(artifactPath, supervisor,
             typeof(PreTesterReverseDependencyObservation).Assembly.Location, checkpoint: null);
-        Assert.Null(CliConductLoopStartup.CreateResolverObservation(["conduct", "--loop"], false, workspace, ReadParent));
-        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, true, workspace, ReadParent));
-        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, _ => null));
+        Assert.Null(CliConductLoopStartup.CreateResolverObservation(["conduct", "--loop"], false, workspace, ReadParent, staged.AppOutputDirectory));
+        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, true, workspace, ReadParent, staged.AppOutputDirectory));
+        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, _ => null, staged.AppOutputDirectory));
         using var window = Assert.IsType<PreTesterResolverObservationWindow>(
-            CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent));
-        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent));
+            CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent, staged.AppOutputDirectory));
+        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent, staged.AppOutputDirectory));
         Assert.Null(window.BeginTick(null, () => throw new InvalidOperationException("Disabled policy read the clock.")));
         Assert.False(Directory.Exists(directory));
 
@@ -76,7 +76,8 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         // The legacy supervisor launches the adopted build without a grant. The child
         // retains this startup result when the supervisory lease moves to the new build.
         var inheritedArgs = ChildArguments(workspace, out _);
-        var inherited = CliConductLoopStartup.CreateResolverObservation(inheritedArgs, false, workspace, ReadParent);
+        var inherited = CliConductLoopStartup.CreateResolverObservation(
+            inheritedArgs, false, workspace, ReadParent, staged.AppOutputDirectory);
         Assert.Null(inherited);
         var inheritedLog = RunWithPolicyReload(inherited, "inherited");
         Assert.Contains($"pid={Environment.ProcessId} resolverObservationLaunch=unverified", inheritedLog, StringComparison.Ordinal);
@@ -89,7 +90,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using var grant = ConductorResolverObservationLaunch.Authorize(successorArtifact, supervisor,
             typeof(PreTesterReverseDependencyObservation).Assembly.Location, checkpoint: null);
         var successor = Assert.IsType<PreTesterResolverObservationWindow>(
-            CliConductLoopStartup.CreateResolverObservation(successorArgs, false, workspace, ReadParent));
+            CliConductLoopStartup.CreateResolverObservation(successorArgs, false, workspace, ReadParent, staged.AppOutputDirectory));
         var successorLog = RunWithPolicyReload(successor, "successor");
         Assert.Contains($"pid={Environment.ProcessId} resolverObservationLaunch=verified", successorLog, StringComparison.Ordinal);
         Assert.Contains("POLICY_RELOAD ", successorLog, StringComparison.Ordinal);
@@ -142,7 +143,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using (ConductorResolverObservationLaunch.Authorize(firstArtifact, supervisor,
             typeof(PreTesterReverseDependencyObservation).Assembly.Location, checkpoint: null))
         using (var first = Assert.IsType<PreTesterResolverObservationWindow>(
-            CliConductLoopStartup.CreateResolverObservation(firstArgs, false, workspace, ReadParent)))
+            CliConductLoopStartup.CreateResolverObservation(firstArgs, false, workspace, ReadParent, staged.AppOutputDirectory)))
         {
             using var tick = Assert.IsType<Tick>(first.BeginTick(id, () => Start));
             tick.Complete();
@@ -151,14 +152,14 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         var originalHash = Sha256(path);
         var args = ChildArguments(workspace, out var artifactPath, checkpoint);
 
-        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent));
+        Assert.Null(CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent, staged.AppOutputDirectory));
         Assert.Equal(originalHash, Sha256(path));
         Assert.False(File.Exists(path + ".receipt.json"));
 
         using var grant = ConductorResolverObservationLaunch.Authorize(artifactPath, supervisor,
             typeof(PreTesterReverseDependencyObservation).Assembly.Location, checkpoint);
         using var child = Assert.IsType<PreTesterResolverObservationWindow>(
-            CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent));
+            CliConductLoopStartup.CreateResolverObservation(args, false, workspace, ReadParent, staged.AppOutputDirectory));
         using var resumed = Assert.IsType<Tick>(child.BeginTick(id, () => Start.AddHours(2)));
         resumed.Complete();
         Assert.NotNull(child.CloseForRenewal(() => Start.AddHours(3)));
@@ -187,7 +188,8 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using var grant = ConductorResolverObservationLaunch.Authorize(artifactPath, supervisor,
             typeof(PreTesterReverseDependencyObservation).Assembly.Location, checkpoint);
         using var successor = Assert.IsType<PreTesterResolverObservationWindow>(
-            CliConductLoopStartup.CreateResolverObservation(args, false, workspace, _ => supervisor.Self.ProcessId));
+            CliConductLoopStartup.CreateResolverObservation(
+                args, false, workspace, _ => supervisor.Self.ProcessId, staged.AppOutputDirectory));
 
         Assert.Null(successor.BeginTick(id, () => Start.AddHours(2)));
         Assert.Equal(originalHash, Sha256(path));
@@ -401,7 +403,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         {
             var id = Guid.NewGuid();
             var now = Start;
-            using var window = PreTesterResolverObservationWindow.ForConductLoop(workspace, launch);
+            using var window = PreTesterResolverObservationWindow.ForConductLoop(workspace, launch, appRevision.AppOutputDirectory);
             var started = Environment.CpuUsage.TotalTime;
             using var tick = window.BeginTick(enabled ? id : null, () => now);
             for (var repeat = 0; repeat < repetitions; repeat++)
@@ -514,27 +516,38 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
     internal static Seal Receipt(string path) =>
         JsonSerializer.Deserialize<Seal>(File.ReadAllText(path + ".receipt.json"))!;
 
+    [Fact]
+    public void DefaultAppOutputDirectoryResolvesLoadedAssemblyLocation()
+    {
+        var loadedApp = typeof(PreTesterReverseDependencyObservation).Assembly.Location;
+        var tempRoot = Path.GetTempPath();
+        Assert.Equal(loadedApp, AppPathFor(null));
+        Assert.Equal(Path.Combine(tempRoot, Path.GetFileName(loadedApp)), AppPathFor(tempRoot));
+    }
+
     internal sealed class StagedProducerRevision : IDisposable
     {
-        private readonly string _marker;
-        private readonly bool _created;
-        internal string Revision { get; }
+        internal string AppOutputDirectory { get; } = InfrastructureTestSupport.CreateTempDirectory();
+        internal string Revision { get; } = new('1', 40);
         internal string AppSha256 { get; }
 
         internal StagedProducerRevision()
         {
-            var app = typeof(PreTesterReverseDependencyObservation).Assembly.Location;
-            _marker = app + ".git-head";
-            _created = !File.Exists(_marker);
-            if (_created)
-                File.WriteAllText(_marker, new string('1', 40));
-            Revision = File.ReadAllText(_marker).Trim();
-            AppSha256 = Sha256(app);
+            try
+            {
+                var loadedApp = typeof(PreTesterReverseDependencyObservation).Assembly.Location;
+                var stagedApp = Path.Combine(AppOutputDirectory, Path.GetFileName(loadedApp));
+                File.Copy(loadedApp, stagedApp);
+                File.WriteAllText(stagedApp + ".git-head", Revision);
+                AppSha256 = Sha256(stagedApp);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
-        public void Dispose()
-        {
-            if (_created) File.Delete(_marker);
-        }
+        public void Dispose() => Directory.Delete(AppOutputDirectory, recursive: true);
     }
 }

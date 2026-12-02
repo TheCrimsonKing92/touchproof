@@ -14,9 +14,9 @@ internal sealed class PreTesterResolverObservationWindow(
     internal Tick? ActiveTick { get; private set; }
 
     internal static PreTesterResolverObservationWindow ForConductLoop(OrchestratorWorkspace workspace,
-        ConductorResolverObservationLaunch.VerifiedLaunch launch) =>
+        ConductorResolverObservationLaunch.VerifiedLaunch launch, string? appOutputDirectory = null) =>
         new(Path.Combine(workspace.OrchestratorDirectory, "pretester-resolver-observation"),
-            session => CurrentProducer(workspace, session, launch), Console.WriteLine, launch.Checkpoint);
+            session => CurrentProducer(workspace, session, launch, appOutputDirectory), Console.WriteLine, launch.Checkpoint);
 
     internal Tick? BeginTick(Guid? request, Func<DateTimeOffset> utcNow)
     {

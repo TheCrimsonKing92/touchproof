@@ -5,20 +5,25 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorJudgePanelTriggerSources
 {
-    private IEnumerable<string> NewLines(string path, PanelSourceState state, HashSet<string> observed)
+    private IEnumerable<string> NewLines(PanelProducerFileEntry entry, PanelSourceState state, HashSet<string> observed)
     {
-        if (!File.Exists(path)) yield break;
-        var source = Path.GetFullPath(path);
+        var source = entry.Path;
         observed.Add(source);
-        var info = new FileInfo(path);
         state.Cursors.TryGetValue(source, out var old);
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        // Windows listing IDs distinguish replacements even when size and both timestamps match.
+        // An in-place rewrite that preserves all listed fields is indistinguishable from an idle file.
+        if (old is not null && entry.Identity is not null && old.Length == entry.Length && old.WriteTicks == entry.WriteTicks &&
+            old.CreationTicks == entry.CreationTicks && old.Identity == entry.Identity) yield break;
+
+        using var stream = OpenProducer(source);
+        if (stream is null) yield break;
+        var info = new FileInfo(source);
         // Snapshot metadata before reading, including for a first-seen file.
         info.Refresh();
         var length = info.Length;
         var writeTicks = info.LastWriteTimeUtc.Ticks;
         var creationTicks = info.CreationTimeUtc.Ticks;
-        var identity = FileIdentity(stream, info);
+        var identity = FileIdentity(stream, info, entry.UsesExtendedId);
         if (old is not null && old.Length == length && old.WriteTicks == writeTicks &&
             old.CreationTicks == creationTicks && old.Identity == identity) yield break;
         var offset = old is not null && stream.Length >= old.Length && old.Identity == identity &&
@@ -56,6 +61,20 @@ internal sealed partial class ConductorJudgePanelTriggerSources
         // Bytes appended after EOF have not been observed and must remain discoverable.
         state.Cursors[source] = new(offset, offset + pending.Length, writeTicks,
             creationTicks, Fingerprint(stream, offset), identity);
+    }
+
+    private FileStream? OpenProducer(string path)
+    {
+        try
+        {
+            Reads?.FileOpen();
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // The entry can disappear after the listing.
+            return null;
+        }
     }
 
     private static string Fingerprint(FileStream stream, long offset)

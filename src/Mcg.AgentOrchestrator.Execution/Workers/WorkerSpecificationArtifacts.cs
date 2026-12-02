@@ -1,5 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using WorkerContextSemanticSource = Mcg.AgentOrchestrator.Infrastructure.WorkerProfileDispatcher.WorkerContextSemanticSource;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -7,11 +9,69 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 /// <summary>Contributes current delivery views and their preserved authoritative sources.</summary>
 internal static class WorkerSpecificationArtifacts
 {
+    internal const string RetryFeedbackIdentity = "task/criterion-retry-feedback.json";
+    internal const string HeaderResidualIdentity = "brief/header-residual.md";
+    internal const string SpecificationWithRetryIdentity = "goal/current-specification.md";
+    private const string AcceptedRetryNoteHeading = "## Accepted retry note (item 1)";
+
+    internal static string AcceptedRetryNoteReference(string identity) =>
+        $"See accepted retry note, item 1, in {identity}.";
+
+    internal static byte[] ProjectTaskText(TaskSpec task, RefinedSpec? spec, string text, string? acceptedRetryNoteIdentity)
+    {
+        if (task.RequiredRole != AgentRole.Developer)
+            return Encoding.UTF8.GetBytes(text);
+
+        if (spec is not null)
+            text = CurrentSpecificationProjection.ReferenceCriteria(text, spec.AcceptanceCriteria);
+
+        return Encoding.UTF8.GetBytes(ReferenceAcceptedRetryNote(text, task.AcceptedRetryFeedback, acceptedRetryNoteIdentity));
+    }
+
+    internal static string ReferenceAcceptedRetryNote(
+        string text, AcceptedRetryFeedback? acceptedRetryNote, string? acceptedRetryNoteIdentity)
+    {
+        if (acceptedRetryNote is null)
+            return text;
+
+        var reference = acceptedRetryNoteIdentity is null
+            ? $"See the accepted retry note in {RetryFeedbackIdentity}."
+            : AcceptedRetryNoteReference(acceptedRetryNoteIdentity);
+        return text.Replace(acceptedRetryNote.Message, reference, StringComparison.Ordinal);
+    }
+
+    internal static void AddHeaderResidual(
+        TaskBriefSource source,
+        RefinedSpec? spec,
+        string? acceptedRetryNoteIdentity,
+        AcceptedRetryFeedback? acceptedRetryNote,
+        Action<byte[], AcceptedRetryFeedback?> addHeader)
+    {
+        var header = WorkerContextRenderer.CreateHeaderResidual(source, acceptedRetryNote);
+        if (source.Role == AgentRole.Developer)
+        {
+            header = ReferenceAcceptedRetryNote(header, acceptedRetryNote, acceptedRetryNoteIdentity);
+            if (spec is not null)
+                header = CurrentSpecificationProjection.ReferenceCriteria(header, spec.AcceptanceCriteria);
+        }
+
+        var headerNote = acceptedRetryNoteIdentity == HeaderResidualIdentity ? acceptedRetryNote : null;
+        if (!string.IsNullOrWhiteSpace(header) || headerNote is not null)
+            addHeader(Encoding.UTF8.GetBytes(header), headerNote);
+    }
+
     internal static bool AddObjective(
         Goal goal,
+        AgentRole role,
+        AcceptedRetryFeedback? acceptedRetryNote,
+        string? acceptedRetryNoteIdentity,
         Action<WorkerContextSemanticSource, string, ContextArtifactKind, byte[], ContextDeliveryMode?> addSource)
     {
-        var projectedObjective = CurrentSpecificationProjection.ProjectObjective(goal.Objective, goal.RefinedSpec);
+        var projectedObjective = role == AgentRole.Developer
+            ? ReferenceAcceptedRetryNote(goal.Objective, acceptedRetryNote, acceptedRetryNoteIdentity)
+            : CurrentSpecificationProjection.ProjectObjective(goal.Objective, goal.RefinedSpec);
+        if (role == AgentRole.Developer && goal.RefinedSpec is { } spec)
+            projectedObjective = CurrentSpecificationProjection.ReferenceCriteria(projectedObjective, spec.AcceptanceCriteria);
         var objectiveChanged = !projectedObjective.Equals(goal.Objective, StringComparison.Ordinal);
         addSource(WorkerContextSemanticSource.GoalObjective, "goal/objective.md", ContextArtifactKind.TaskObjective,
             Encoding.UTF8.GetBytes(goal.Objective), objectiveChanged ? ContextDeliveryMode.OnDemandFile : null);
@@ -23,39 +83,182 @@ internal static class WorkerSpecificationArtifacts
 
     internal static void AddSpecification(
         Goal goal,
+        AgentRole role,
         bool objectiveChanged,
         IReadOnlyList<HumanInputRequest> humanInputRequests,
-        Action<WorkerContextSemanticSource, string, ContextArtifactKind, byte[], ContextDeliveryMode?> addSource)
+        AcceptedRetryFeedback? specificationRetryNote,
+        Func<WorkerContextSemanticSource, string, ContextArtifactKind, byte[], ContextDeliveryMode?, string?, AcceptedRetryFeedback?, string?> addSource)
     {
         var projectionChanged = false;
+        string? fullSourcePath = null;
         byte[]? historyBytes = null;
         if (goal.RefinedSpec is { } refinedSpec)
         {
             var sourceBytes = CurrentSpecificationProjection.SourceBytes(refinedSpec);
+            var showFullSourcePath = role == AgentRole.Developer &&
+                refinedSpec.ClarificationAnswerHistory.Count > 0;
+            if (showFullSourcePath)
+            {
+                fullSourcePath = addSource(WorkerContextSemanticSource.RefinedSpec,
+                    CriterionWaiverProjection.SpecificationHistoryArtifactIdentity, ContextArtifactKind.RegisteredContext,
+                    CriterionWaiverProjection.SerializeSpecificationHistory(goal), ContextDeliveryMode.OnDemandFile, null, null)
+                    ?? throw new InvalidOperationException("The on-demand specification history was not materialized.");
+            }
             var projectedBytes = CurrentSpecificationProjection.Project(refinedSpec);
-            projectionChanged = !sourceBytes.AsSpan().SequenceEqual(projectedBytes);
+            projectionChanged = showFullSourcePath || specificationRetryNote is not null ||
+                !sourceBytes.AsSpan().SequenceEqual(projectedBytes);
             addSource(
                 WorkerContextSemanticSource.RefinedSpec,
                 CriterionWaiverProjection.RefinedSpecArtifactIdentity,
                 ContextArtifactKind.AcceptanceCriteria,
                 sourceBytes,
-                projectionChanged ? ContextDeliveryMode.OnDemandFile : null);
+                projectionChanged ? ContextDeliveryMode.OnDemandFile : null,
+                null, null);
             if (projectionChanged)
-                addSource(WorkerContextSemanticSource.RefinedSpec, "goal/current-specification.json", ContextArtifactKind.AcceptanceCriteria,
-                    projectedBytes, null);
+            {
+                var identity = specificationRetryNote is null ? "goal/current-specification.json" : SpecificationWithRetryIdentity;
+                addSource(WorkerContextSemanticSource.RefinedSpec, identity, ContextArtifactKind.AcceptanceCriteria,
+                    projectedBytes, null, fullSourcePath, specificationRetryNote);
+            }
             // Redact the waiver text before serialization so artifact references retain their exact spelling.
             if (CriterionWaiverProjection.ProjectForDelivery(goal, content =>
                 HumanInputRetractionPolicy.Apply(content, humanInputRequests, refinedSpec.ClarificationAnswerHistory)) is { } waiverDelivery)
             {
                 addSource(WorkerContextSemanticSource.RefinedSpec, CriterionWaiverProjection.ArtifactIdentity,
-                    ContextArtifactKind.AcceptanceCriteria, waiverDelivery.Projection, null);
+                    ContextArtifactKind.AcceptanceCriteria, waiverDelivery.Projection, null, null, null);
                 historyBytes = waiverDelivery.RequiredHistory;
             }
         }
         // Actual stored versions and supersession relationships, never reconstructed history.
-        if (historyBytes is not null || objectiveChanged || goal.BriefVersions.Count > 1 || goal.RefinedSpecVersions.Count > 1 || projectionChanged)
+        if (fullSourcePath is null &&
+            (historyBytes is not null || objectiveChanged || goal.BriefVersions.Count > 1 || goal.RefinedSpecVersions.Count > 1 || projectionChanged))
             addSource(WorkerContextSemanticSource.RefinedSpec, CriterionWaiverProjection.SpecificationHistoryArtifactIdentity,
                 ContextArtifactKind.RegisteredContext, historyBytes ?? CriterionWaiverProjection.SerializeSpecificationHistory(goal),
-                ContextDeliveryMode.OnDemandFile);
+                ContextDeliveryMode.OnDemandFile, null, null);
+    }
+
+    internal static string? AcceptedRetryNoteArtifactIdentity(TaskSpec task, RefinedSpec? spec)
+    {
+        if (task.RequiredRole != AgentRole.Developer || task.AcceptedRetryFeedback is not { } accepted)
+            return null;
+
+        // Keep verbatim criterion quotations in the section that owns the criteria.
+        if (spec is not null &&
+            (CurrentSpecificationProjection.ReferenceCriteria(accepted.Message, spec.AcceptanceCriteria) != accepted.Message ||
+             spec.AcceptanceCriteria.Any(criterion => criterion.Contains(accepted.Message, StringComparison.Ordinal))))
+            return SpecificationWithRetryIdentity;
+
+        return accepted.Obligation is not null ||
+            JsonSerializer.Serialize(accepted.Message)[1..^1] != accepted.Message
+            ? HeaderResidualIdentity
+            : null;
+    }
+
+    internal static string RenderAcceptedRetryNote(AcceptedRetryFeedback accepted, string body) =>
+        AcceptedRetryNoteHeading + Environment.NewLine +
+        (accepted.Obligation is { } obligation
+            ? RenderVerbatimObligation(obligation, body)
+            : body);
+
+    internal static string AcceptedRetryNoteBody(string message, RefinedSpec? spec)
+    {
+        if (spec is null)
+            return message;
+
+        var prefix = string.Empty;
+        var suffix = string.Empty;
+        // Start with the longest criterion, then align shorter criteria at the same note.
+        // A shared passage preserves literals when their text on either side is compatible.
+        foreach (var criterion in spec.AcceptanceCriteria.OrderByDescending(criterion => criterion.Length))
+        {
+            var start = criterion.IndexOf(message, StringComparison.Ordinal);
+            if (start < 0 || start != criterion.LastIndexOf(message, StringComparison.Ordinal))
+                continue;
+
+            var beforeNote = criterion[..start];
+            var afterNote = criterion[(start + message.Length)..];
+            if ((!prefix.EndsWith(beforeNote, StringComparison.Ordinal) &&
+                 !beforeNote.EndsWith(prefix, StringComparison.Ordinal)) ||
+                (!suffix.StartsWith(afterNote, StringComparison.Ordinal) &&
+                 !afterNote.StartsWith(suffix, StringComparison.Ordinal)))
+                continue;
+
+            if (beforeNote.Length > prefix.Length)
+                prefix = beforeNote;
+            if (afterNote.Length > suffix.Length)
+                suffix = afterNote;
+        }
+
+        return prefix.Length == 0 && suffix.Length == 0 ? message :
+            $"Item 1 occupies {message.Length} UTF-16 code units starting at offset {prefix.Length} (zero-based) in the criterion passage below." +
+            Environment.NewLine + prefix + message + suffix;
+    }
+
+    internal static string RenderVerbatimObligation(RetryCorrectionObligation obligation, string message) =>
+        RetryCorrectionObligationBriefSection.Projection(obligation, string.Empty) + message;
+
+    internal static byte[] AttachAcceptedRetryNote(string identity, byte[] bytes, AcceptedRetryFeedback accepted, RefinedSpec? spec)
+    {
+        var content = Encoding.UTF8.GetString(bytes);
+        var note = RenderAcceptedRetryNote(accepted, AcceptedRetryNoteBody(accepted.Message, spec));
+        var separator = Environment.NewLine + Environment.NewLine;
+        if (identity == HeaderResidualIdentity)
+            return Encoding.UTF8.GetBytes(content.Length == 0 ? note : note + separator + content);
+
+        // The note passage owns the verbatim occurrence. Matching JSON strings still
+        // decode to the complete criteria, including any text before or after the note.
+        if (content.Contains(accepted.Message, StringComparison.Ordinal))
+        {
+            content = Regex.Replace(content, "\"(?:\\\\.|[^\"\\\\])*\"", token =>
+                token.Value.Contains(accepted.Message, StringComparison.Ordinal)
+                    ? "\"" + string.Concat(JsonSerializer.Deserialize<string>(token.Value)!
+                        .Select(character => FormattableString.Invariant($@"\u{(int)character:x4}"))) + "\""
+                    : token.Value);
+        }
+        return Encoding.UTF8.GetBytes(string.Join(Environment.NewLine,
+            "## Current specification", string.Empty, "~~~json", content, "~~~", string.Empty, note));
+    }
+
+    internal static byte[] SerializeRetryFeedback(
+        TaskSpec task, RefinedSpec? spec, string? acceptedRetryNoteIdentity)
+    {
+        if (acceptedRetryNoteIdentity is not null)
+            return JsonSerializer.SerializeToUtf8Bytes(new[] { AcceptedRetryNoteReference(acceptedRetryNoteIdentity) });
+
+        var retryFeedback = task.CriterionRetryFeedback;
+        if (task.RequiredRole == AgentRole.Developer && task.AcceptedRetryFeedback is null &&
+            retryFeedback.Count > 0 && spec is not null)
+        {
+            retryFeedback = retryFeedback.Select(item =>
+                CurrentSpecificationProjection.ReferenceCriteria(item, spec.AcceptanceCriteria)).ToArray();
+        }
+        return JsonSerializer.SerializeToUtf8Bytes(retryFeedback);
+    }
+
+    internal static byte[] PrepareDeliveryBytes(
+        byte[] bytes,
+        IReadOnlyList<HumanInputRequest> requests,
+        IReadOnlyList<HumanInputAnswerRecord> clarificationAnswerHistory,
+        string? fullSpecificationSourcePath)
+    {
+        string content;
+        try
+        {
+            content = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                .GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return bytes;
+        }
+
+        var filtered = HumanInputRetractionPolicy.Apply(content, requests, clarificationAnswerHistory);
+        if (!string.Equals(content, filtered, StringComparison.Ordinal))
+            bytes = Encoding.UTF8.GetBytes(filtered);
+
+        // Attach the generated path after filtering prose so the reference remains usable.
+        return fullSpecificationSourcePath is null
+            ? bytes
+            : CurrentSpecificationProjection.ProjectDeveloperView(bytes, fullSpecificationSourcePath);
     }
 }

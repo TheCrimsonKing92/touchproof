@@ -1431,8 +1431,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 {
                     MergeTrainsFeatureEnabled = loopPolicy.Features.MergeTrains
                 };
-                loopDriver.PreTesterResolverObservation = CliConductLoopStartup.CreateResolverObservation(
-                    parts, noDispatch, context.Workspace, context.ResolverObservationParentProcessIdForTests);
+                loopDriver.PreTesterResolverObservation = CliConductLoopStartup.CreateResolverObservation(parts, noDispatch, context.Workspace,
+                    context.ResolverObservationParentProcessIdForTests, context.ResolverObservationAppOutputDirectoryForTests);
                 if (!noDispatch) loopDriver.EnvironmentGate?.ProbeAtStart(context.Kernel.Goals);
                 if (!context.RunInjectedAcceptanceVerifierInCurrentProcess)
                     loopDriver.EnableOwnedGroupedGateAttempts();
