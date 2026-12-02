@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using WorkerContextSemanticSource = Mcg.AgentOrchestrator.Infrastructure.WorkerProfileDispatcher.WorkerContextSemanticSource;
 
@@ -12,6 +13,7 @@ internal static class WorkerSpecificationArtifacts
     internal const string RetryFeedbackIdentity = "task/criterion-retry-feedback.json";
     internal const string HeaderResidualIdentity = "brief/header-residual.md";
     internal const string SpecificationWithRetryIdentity = "goal/current-specification.md";
+    private const string ObjectiveIdentity = "goal/objective.md";
     private const string AcceptedRetryNoteHeading = "## Accepted retry note (item 1)";
     private const string PlanItemPrefixPattern = @"[ \t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)?";
     private static readonly Regex PlanItemPrefix = new(@"\A" + PlanItemPrefixPattern,
@@ -47,7 +49,7 @@ internal static class WorkerSpecificationArtifacts
         var feedbackItems = JsonSerializer.Deserialize<string[]>(retryFeedback)!;
         for (var index = 0; index < feedbackItems.Length; index++)
         {
-            var item = NormalizePlanLineEndings(feedbackItems[index]);
+            var item = NormalizeLineEndings(feedbackItems[index]);
             if (!string.IsNullOrWhiteSpace(item) && (!item.StartsWith('#') || item.Contains('\n')) &&
                 !item.StartsWith("See accepted retry note, item 1, in ", StringComparison.Ordinal))
             {
@@ -71,7 +73,7 @@ internal static class WorkerSpecificationArtifacts
         {
             var block = match.Groups["block"];
             if (block.Success)
-                return match.Value[..(block.Index - match.Index)] + references[NormalizePlanLineEndings(block.Value)];
+                return match.Value[..(block.Index - match.Index)] + references[NormalizeLineEndings(block.Value)];
 
             var prefixLength = PlanItemPrefix.Match(match.Value).Length;
             var item = match.Value[prefixLength..].TrimEnd();
@@ -82,7 +84,7 @@ internal static class WorkerSpecificationArtifacts
         return projected == plan ? planBytes : Encoding.UTF8.GetBytes(projected);
     }
 
-    private static string NormalizePlanLineEndings(string text) =>
+    private static string NormalizeLineEndings(string text) =>
         text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 
     internal static string ReferenceAcceptedRetryNote(
@@ -130,7 +132,7 @@ internal static class WorkerSpecificationArtifacts
         if (role == AgentRole.Developer && goal.RefinedSpec is { } spec)
             projectedObjective = CurrentSpecificationProjection.ReferenceCriteria(projectedObjective, spec.AcceptanceCriteria);
         var objectiveChanged = !projectedObjective.Equals(goal.Objective, StringComparison.Ordinal);
-        addSource(WorkerContextSemanticSource.GoalObjective, "goal/objective.md", ContextArtifactKind.TaskObjective,
+        addSource(WorkerContextSemanticSource.GoalObjective, ObjectiveIdentity, ContextArtifactKind.TaskObjective,
             Encoding.UTF8.GetBytes(goal.Objective), objectiveChanged ? ContextDeliveryMode.OnDemandFile : null);
         if (objectiveChanged)
             addSource(WorkerContextSemanticSource.GoalObjective, "goal/current-objective.md", ContextArtifactKind.TaskObjective,
@@ -162,6 +164,16 @@ internal static class WorkerSpecificationArtifacts
                     ?? throw new InvalidOperationException("The on-demand specification history was not materialized.");
             }
             var projectedBytes = CurrentSpecificationProjection.Project(refinedSpec);
+            if (role == AgentRole.Developer)
+            {
+                var contract = ReferenceObjectiveInContract(refinedSpec.BehavioralContract, goal.Objective);
+                if (contract != refinedSpec.BehavioralContract)
+                {
+                    var projectedSpec = JsonNode.Parse(projectedBytes)!.AsObject();
+                    projectedSpec[nameof(RefinedSpec.BehavioralContract)] = contract;
+                    projectedBytes = JsonSerializer.SerializeToUtf8Bytes(projectedSpec);
+                }
+            }
             projectionChanged = showFullSourcePath || specificationRetryNote is not null ||
                 !sourceBytes.AsSpan().SequenceEqual(projectedBytes);
             addSource(
@@ -192,6 +204,59 @@ internal static class WorkerSpecificationArtifacts
             addSource(WorkerContextSemanticSource.RefinedSpec, CriterionWaiverProjection.SpecificationHistoryArtifactIdentity,
                 ContextArtifactKind.RegisteredContext, historyBytes ?? CriterionWaiverProjection.SerializeSpecificationHistory(goal),
                 ContextDeliveryMode.OnDemandFile, null, null);
+    }
+
+    private static string? ReferenceObjectiveInContract(string? contract, string objective)
+    {
+        if (string.IsNullOrEmpty(contract) || string.IsNullOrWhiteSpace(objective))
+            return contract;
+
+        var normalizedObjective = NormalizeLineEndings(objective);
+        var normalizedContract = NormalizeLineEndings(contract);
+        var lines = normalizedObjective.Split('\n');
+        if (normalizedContract.Contains(normalizedObjective, StringComparison.Ordinal))
+        {
+            var lineCount = normalizedObjective.EndsWith('\n') ? lines.Length - 1 : lines.Length;
+            var location = lineCount == 1
+                ? $"{ObjectiveIdentity}, line 1"
+                : FormattableString.Invariant($"{ObjectiveIdentity}, lines 1-{lineCount}");
+            if (normalizedContract == normalizedObjective)
+                return $"See {location}.";
+
+            // Preserve the shorter range reference for complete quotations embedded in prose.
+            var pattern = string.Join(@"(?>\r\n|\r|\n)", lines.Select(Regex.Escape));
+            contract = Regex.Replace(contract, pattern, match =>
+            {
+                var text = match.Value;
+                var leadingBreaks = text.Length - text.TrimStart('\r', '\n').Length;
+                var trailingStart = text.TrimEnd('\r', '\n').Length;
+                return text[..leadingBreaks] + $"see {location}" + text[trailingStart..];
+            }, RegexOptions.CultureInvariant);
+        }
+
+        // A contract can quote only part of the objective or use different list markers.
+        var objectiveFactLines = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var content = lines[index].Trim();
+            var fact = content[PlanItemPrefix.Match(content).Length..];
+            if (fact.Length > 0 && !fact.StartsWith('#'))
+                objectiveFactLines.TryAdd(fact, index + 1);
+        }
+
+        return Regex.Replace(contract, @"[^\r\n]+", match =>
+        {
+            var trimmedStart = match.Value.TrimStart();
+            var content = trimmedStart.TrimEnd();
+            var markerLength = PlanItemPrefix.Match(content).Length;
+            if (!objectiveFactLines.TryGetValue(content[markerLength..], out var lineNumber))
+                return match.Value;
+
+            var indentationLength = match.Length - trimmedStart.Length;
+            var reference = FormattableString.Invariant($"See {ObjectiveIdentity}, line {lineNumber}.");
+            return match.Value[..(indentationLength + markerLength)] + reference +
+                match.Value[(indentationLength + content.Length)..];
+        });
     }
 
     internal static string? AcceptedRetryNoteArtifactIdentity(TaskSpec task, RefinedSpec? spec)

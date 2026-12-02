@@ -586,15 +586,16 @@ public sealed class WorkerSpecificationDeliveryTests
     private static string FullPlanPath(Goal goal, TaskSpec task) =>
         $".orchestrator-context/{goal.Id.Value}/authoritative/{task.Id.Value}/typed/task/verification-plan-source.md";
 
-    private static readonly string[] ScopeEntries = ["- Preserve the staging route.", "- Keep the audit sink within scope."];
+    internal static readonly string[] ScopeEntries = ["- Preserve the staging route.", "- Keep the audit sink within scope."];
     private const string IndependentFeedback = "Confirm the trace collector starts before the test.";
     private const string MultilineFeedback = "## Retry report\n\nCompare the recorded destination with the staging route.";
     private const string RetryContinuation = "Compare the retry failure with the fallback record.";
-    private const string ObjectiveStatement = "Keep the current deployment recoverable after routing changes.";
+    internal const string ObjectiveStatement = "Keep the current deployment recoverable after routing changes.";
     private const string ActionableCheck = "Compare the captured report with the staging trace.";
 
-    private static (TaskBriefSource Source, WorkerContextPackage Package, TaskSpec Task) BuildCriterionQuotationPackage(
-        WorkerSpecificationComparisonTests.Fixture fixture, bool includePlan = false)
+    internal static (TaskBriefSource Source, WorkerContextPackage Package, TaskSpec Task) BuildCriterionQuotationPackage(
+        WorkerSpecificationComparisonTests.Fixture fixture, bool includePlan = false,
+        Func<string, string>? behavioralContractFromObjective = null, string? acceptedRetryNote = null)
     {
         string[] criteria =
         [
@@ -607,6 +608,7 @@ public sealed class WorkerSpecificationDeliveryTests
         fixture.Goal.ReviseBrief(objective, "Add scoped requirements.", DateTimeOffset.UnixEpoch.AddDays(1));
         fixture.Kernel.RecordGoalRefinement(fixture.Goal.Id, fixture.Goal.RefinedSpec! with
         {
+            BehavioralContract = behavioralContractFromObjective?.Invoke(objective) ?? fixture.Goal.RefinedSpec!.BehavioralContract,
             AcceptanceCriteria = criteria,
             ClarificationAnswerHistory =
             [
@@ -617,8 +619,17 @@ public sealed class WorkerSpecificationDeliveryTests
         var task = fixture.Kernel.AddTask(fixture.Goal.Id, fixture.Task.RequiredRole, criteria[0]);
         string[] feedback = [$"{criteria[1]}: check failed with the captured trace.", IndependentFeedback];
         var criterionAndContinuation = $"{criteria[1]}\n{RetryContinuation}";
-        fixture.Kernel.RecordCriterionRetryFeedback(fixture.Goal.Id, task.Id,
-            includePlan ? [.. feedback, MultilineFeedback, criterionAndContinuation] : feedback);
+        if (acceptedRetryNote is null)
+        {
+            fixture.Kernel.RecordCriterionRetryFeedback(fixture.Goal.Id, task.Id,
+                includePlan ? [.. feedback, MultilineFeedback, criterionAndContinuation] : feedback);
+        }
+        else
+        {
+            fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, task.Id, acceptedRetryNote, RetryCause.NewSourceFinding,
+                authoritativeRetryFeedback: true,
+                obligation: RetryCorrectionObligation.ForSourceSizeRatchet(new string('b', 40)));
+        }
         if (includePlan)
             fixture.Kernel.SetTaskVerificationPlan(fixture.Goal.Id, task.Id, string.Join("\r\n",
                 "## Verification steps", $"- {ObjectiveStatement}", $"* {ScopeEntries[0][2..]}", $"2. {ScopeEntries[1][2..]}",
