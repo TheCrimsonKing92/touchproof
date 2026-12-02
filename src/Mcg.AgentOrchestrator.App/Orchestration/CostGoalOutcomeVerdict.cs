@@ -99,7 +99,8 @@ internal static class CostGoalOutcomeVerdict
         DateTimeOffset adoptedAt, DateTimeOffset evaluatedAt, CostGoalOutcomeReplay? replay = null,
         IEnumerable<TickStepObservation>? ticks = null,
         Func<OutcomeMetricLine, (OutcomeMetricSample Before, OutcomeMetricSample After)?>? measureWorkerUsage = null,
-        Action<string, IEnumerable<string>>? prefetchAncestry = null)
+        Action<string, IEnumerable<string>>? prefetchAncestry = null,
+        Func<OutcomeMetricSample?>? measureEscapedFailures = null)
     {
         if (record.FinalVerdicts.Count == record.Filing.Baselines.Count) return record.FinalVerdicts;
         ArgumentException.ThrowIfNullOrWhiteSpace(landedHomeCommit);
@@ -123,18 +124,21 @@ internal static class CostGoalOutcomeVerdict
                 tick.Timestamp < deadline && tick.Timestamp <= evaluatedAt)
             .OrderBy(tick => tick.Timestamp).ToArray();
         var finals = record.FinalVerdicts.ToDictionary(result => result.LineIndex);
+        var escapedFailures = new Lazy<OutcomeMetricSample?>(() => measureEscapedFailures?.Invoke());
         return record.Filing.Baselines.Select((baseline, index) => finals.TryGetValue(index, out var final)
             ? final : EvaluateLine(index, baseline, eligible, evaluatedAt >= deadline, replay,
                 CostGoalOutcomeMetric.TickStepName(baseline.Line.Name) is { } step
                     ? CostGoalOutcomeMetric.MeasureTickStep(baseline.Line, step, eligibleTicks, baseline.Line.Window)
                     : null,
                 CostGoalOutcomeMetric.IsWorkerUsageMetric(baseline.Line.Name)
-                    ? measureWorkerUsage?.Invoke(baseline.Line) : null)).ToArray();
+                    ? measureWorkerUsage?.Invoke(baseline.Line) : null,
+                escapedFailures)).ToArray();
     }
 
     private static CostGoalOutcomeResult EvaluateLine(int index, OutcomeMetricBaseline baseline,
         IReadOnlyList<OutcomeGateObservation> eligible, bool expired, CostGoalOutcomeReplay? replay,
-        OutcomeMetricSample? tickSample, (OutcomeMetricSample Before, OutcomeMetricSample After)? workerSamples)
+        OutcomeMetricSample? tickSample, (OutcomeMetricSample Before, OutcomeMetricSample After)? workerSamples,
+        Lazy<OutcomeMetricSample?> escapedFailures)
     {
         var line = baseline.Line;
         var window = new OutcomeGateWindow(line);
@@ -149,12 +153,14 @@ internal static class CostGoalOutcomeVerdict
         var (gateSample, gateGuard) = window.Measure(line.Window);
         var replayMetric = CostGoalOutcomeMetric.IsReplayMetric(line.Name);
         var replayGuard = CostGoalOutcomeMetric.IsReplayMetric(line.Guard?.Name);
+        var escapedGuard = CostGoalOutcomeMetric.IsEscapedFailureMetric(line.Guard?.Name);
         var usesReplay = replayMetric || replayGuard;
         var (before, after) = workerSamples ?? (replayMetric ? MeasureReplay(line.Name) :
             (new OutcomeMetricSample(baseline.Value, baseline.SampleSize), tickSample ?? gateSample));
         var guard = line.Guard is null ? null : replayGuard
             ? ReplayGuard(line.Guard.Name)
-            : new OutcomeGuardResult(baseline.Guard ?? new(null, 0), gateGuard ?? new(null, 0));
+            : new OutcomeGuardResult(baseline.Guard ?? new(null, 0),
+                (escapedGuard ? escapedFailures.Value : gateGuard) ?? new(null, 0));
 
         (OutcomeMetricSample Before, OutcomeMetricSample After) MeasureReplay(string metric) =>
             replay?.Measure(metric, line.Window) ?? (new(null, 0), new(null, 0));
@@ -168,7 +174,12 @@ internal static class CostGoalOutcomeVerdict
                 guard, usesReplay ? replay?.AttemptSetSize : null);
         CostGoalOutcomeResult WaitForWindow(string reason) => expired
             ? Result(CostGoalOutcomeState.InsufficientData, reason) : Result(CostGoalOutcomeState.Pending);
+        bool IsGuardRegressed() => guard?.Before.Value is { } guardBefore && guard.After.Value is { } guardAfter &&
+            GuardRegressed(line.Guard!.Rule, guardBefore, guardAfter);
 
+        // A ledger escape is conclusive even while the primary metric is collecting samples.
+        if (escapedGuard && IsGuardRegressed())
+            return Result(CostGoalOutcomeState.Missed, "guard-regressed");
         if (CostGoalOutcomeMetric.IsWorkerUsageMetric(line.Name))
         {
             if (workerSamples is null) return Result(CostGoalOutcomeState.Pending, "worker-usage-unavailable");
@@ -176,6 +187,8 @@ internal static class CostGoalOutcomeVerdict
             if (after.Value is null)
                 return Result(expired ? CostGoalOutcomeState.InsufficientData : CostGoalOutcomeState.Pending, "insufficient-samples");
         }
+        if (escapedGuard && guard?.Before.Value is not null && guard.After.Value is null)
+            return Result(CostGoalOutcomeState.InsufficientData, "escaped-failure-ledger-unavailable");
         if (usesReplay && replay is { AttemptSetSize: null })
             return Result(CostGoalOutcomeState.InsufficientData, "replay-set-mismatch");
         if (after.Value is null)
@@ -189,8 +202,7 @@ internal static class CostGoalOutcomeVerdict
         var decrease = line.Direction == "decrease";
         var target = relative ? RelativeBound(before.Value!.Value, targetText, decrease) :
             double.Parse(targetText, CultureInfo.InvariantCulture);
-        if (guard?.Before.Value is { } guardBefore && guard.After.Value is { } guardAfter &&
-            GuardRegressed(line.Guard!.Rule, guardBefore, guardAfter))
+        if (!escapedGuard && IsGuardRegressed())
             return Result(CostGoalOutcomeState.Missed, "guard-regressed");
         if (decrease ? after.Value > target : after.Value < target)
             return Result(CostGoalOutcomeState.Missed);
