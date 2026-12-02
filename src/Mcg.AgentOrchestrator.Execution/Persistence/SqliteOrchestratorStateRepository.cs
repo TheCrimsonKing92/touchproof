@@ -594,13 +594,27 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
     }
 
     public async Task<IReadOnlyList<ProviderUsageGoalEvidence>?> ReadProviderHoldSeedEvidenceAsync(
-        IReadOnlyCollection<GoalId> goalIds, CancellationToken cancellationToken = default)
-    {
-        return await WithBusyRetryAsync(async () =>
+        IReadOnlyCollection<GoalId> goalIds, CancellationToken cancellationToken = default) =>
+        (await ReadProviderHoldEvidenceAsync(goalIds, waitForIndex: null, cancellationToken)).Evidence;
+
+    internal Task<ProviderHoldIndexRead> ReadProviderHoldSeedEvidenceAsync(
+        IReadOnlyCollection<GoalId> goalIds, bool waitForIndex, CancellationToken cancellationToken = default) =>
+        ReadProviderHoldEvidenceAsync(goalIds, waitForIndex, cancellationToken);
+
+    private Task<ProviderHoldIndexRead> ReadProviderHoldEvidenceAsync(
+        IReadOnlyCollection<GoalId> goalIds, bool? waitForIndex, CancellationToken cancellationToken) =>
+        WithBusyRetryAsync(async () =>
         {
             await using var connection = OpenConnection();
+            if (waitForIndex is { } wait &&
+                _connectionProfile is StateDbConnectionProfile.QueryOnlyRead or StateDbConnectionProfile.OfflineCopyRead &&
+                await ProviderHoldSeedEvidenceStore.TryReadIndexedAsync(connection, _dbPath, goalIds, wait,
+                    SerializerOptions, _readObserver, cancellationToken) is { } indexed)
+                return indexed;
+
             if (_readObserver is null || goalIds.Count == 0)
-                return await ProviderHoldSeedEvidenceStore.ReadAsync(connection, goalIds, SerializerOptions, cancellationToken, _readObserver);
+                return new ProviderHoldIndexRead(await ProviderHoldSeedEvidenceStore.ReadAsync(connection, goalIds,
+                    SerializerOptions, cancellationToken, _readObserver));
 
             // Pin the marker/length query and the canonical evidence read to one SQLite snapshot.
             // This is observation only: no payload is copied into the measurement query.
@@ -608,7 +622,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             var lengths = await ReadProviderEvidenceLengthsAsync(connection, goalIds, cancellationToken);
             foreach (var row in lengths.Where(row => row.Value.Stored is not null))
                 _readObserver(new("provider-evidence-stored", row.Key, row.Value.Stored!.Value));
-            return await ProviderHoldSeedEvidenceStore.ReadAsync(connection, goalIds, SerializerOptions, cancellationToken,
+            var evidence = await ProviderHoldSeedEvidenceStore.ReadAsync(connection, goalIds, SerializerOptions, cancellationToken,
                 observation =>
                 {
                     if (observation.Operation == "provider-seed-snapshot-decode" && observation.GoalId is { } id &&
@@ -616,8 +630,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                         _readObserver(new("provider-evidence-decoded", id, length.Snapshot));
                     _readObserver(observation);
                 });
+            return new ProviderHoldIndexRead(evidence);
         }, cancellationToken);
-    }
 
     private static async Task<Dictionary<string, (long Snapshot, long? Stored)>> ReadProviderEvidenceLengthsAsync(
         SqliteConnection connection, IReadOnlyCollection<GoalId> ids, CancellationToken token)
