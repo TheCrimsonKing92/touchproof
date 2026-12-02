@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../tools/Mcg.ConductorHeapOwnerReport/src/Mcg.ConductorHeapOwnerReport.csproj" />
+    <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
+    <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+    <None Include="../../tools/Mcg.ConductorHeapOwnerReport/README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/minimal-console.gcdump" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
