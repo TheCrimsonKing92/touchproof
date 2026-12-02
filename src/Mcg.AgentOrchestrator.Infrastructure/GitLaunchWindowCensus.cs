@@ -12,16 +12,25 @@ internal sealed class GitLaunchWindowCensus : IDisposable
     internal sealed record Measure(long Launches, long Timed, double WallMs);
     internal sealed record Totals(string Name, Measure Total,
         IReadOnlyDictionary<string, Measure> Subcommands, IReadOnlyDictionary<string, Measure> CallSites,
-        long TreeContentFallbacks = 0);
+        long TreeContentFallbacks = 0)
+    {
+        internal IReadOnlyDictionary<string, long> PlanMemoDeclines { get; init; } = ReadOnlyDictionary<string, long>.Empty;
+    }
+
     internal sealed record Tick(int Number, double ElapsedMs, long Launches, double WallMs, long Timed,
         IReadOnlyDictionary<string, long> Subcommands, IReadOnlyDictionary<string, long> CallSites,
-        long TreeContentFallbacks = 0);
+        long TreeContentFallbacks = 0)
+    {
+        internal IReadOnlyDictionary<string, long> PlanMemoDeclines { get; init; } = ReadOnlyDictionary<string, long>.Empty;
+    }
 
     private static Action? treeContentFallbackObserver;
+    private static Action<string>? planMemoDeclineObserver;
     private readonly AsyncLocal<Window?> current = new();
     private Action<string>? launchHook, priorLaunch;
     private Func<string, Action<GitCli.GitProcessTiming>?>? completionHook, priorCompletion;
     private Action? fallbackHook, priorFallback;
+    private Action<string>? planMemoDeclineHook, priorPlanMemoDecline;
     private int disposed;
 
     private Window? ActiveWindow
@@ -77,6 +86,18 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             };
         } while (Interlocked.CompareExchange(ref treeContentFallbackObserver, census.fallbackHook, fallback) != fallback);
         census.priorFallback = fallback;
+        Action<string>? decline;
+        do
+        {
+            decline = Volatile.Read(ref planMemoDeclineObserver);
+            var captured = decline;
+            census.planMemoDeclineHook = reason =>
+            {
+                try { census.RecordPlanMemoDecline(reason); }
+                finally { captured?.Invoke(reason); }
+            };
+        } while (Interlocked.CompareExchange(ref planMemoDeclineObserver, census.planMemoDeclineHook, decline) != decline);
+        census.priorPlanMemoDecline = decline;
         return census;
     }
 
@@ -107,6 +128,18 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             window.RecordTreeContentFallback();
     }
 
+    internal static void NotifyPlanMemoDecline(string reason)
+    {
+        if (reason.Length != 0) Volatile.Read(ref planMemoDeclineObserver)?.Invoke(reason);
+    }
+
+    private void RecordPlanMemoDecline(string reason)
+    {
+        if (Volatile.Read(ref disposed) != 0) return;
+        for (var window = ActiveWindow; window is not null; window = window.Parent)
+            window.RecordPlanMemoDecline(reason);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal Action<GitCli.GitProcessTiming>? BeginTiming(string subcommand, string? caller = null)
     {
@@ -131,12 +164,15 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         if (launchHook is not null) Interlocked.CompareExchange(ref GitCli.LaunchObserver, priorLaunch, launchHook);
         if (completionHook is not null) Interlocked.CompareExchange(ref GitCli.CompletionObserver, priorCompletion, completionHook);
         if (fallbackHook is not null) Interlocked.CompareExchange(ref treeContentFallbackObserver, priorFallback, fallbackHook);
+        if (planMemoDeclineHook is not null)
+            Interlocked.CompareExchange(ref planMemoDeclineObserver, priorPlanMemoDecline, planMemoDeclineHook);
     }
 
     internal sealed class Window(GitLaunchWindowCensus owner, string name, Window? parent) : IDisposable
     {
         private readonly object sync = new();
         private readonly Dictionary<string, Measure> commands = new(StringComparer.Ordinal), sites = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, long> planMemoDeclines = new(StringComparer.Ordinal);
         private Measure total = new(0, 0, 0);
         private long treeContentFallbacks;
         private Totals? closed;
@@ -162,6 +198,14 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             }
         }
 
+        internal void RecordPlanMemoDecline(string reason)
+        {
+            lock (sync)
+            {
+                if (closed is null) planMemoDeclines[reason] = planMemoDeclines.GetValueOrDefault(reason) + 1;
+            }
+        }
+
         private static Measure Add(Measure value, double? wall) => wall is { } ms
             ? value with { Timed = value.Timed + 1, WallMs = value.WallMs + ms }
             : value with { Launches = value.Launches + 1 };
@@ -171,7 +215,10 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             lock (sync)
             {
                 closed ??= new(name, total, new ReadOnlyDictionary<string, Measure>(new Dictionary<string, Measure>(commands)),
-                    new ReadOnlyDictionary<string, Measure>(new Dictionary<string, Measure>(sites)), treeContentFallbacks);
+                    new ReadOnlyDictionary<string, Measure>(new Dictionary<string, Measure>(sites)), treeContentFallbacks)
+                {
+                    PlanMemoDeclines = new ReadOnlyDictionary<string, long>(planMemoDeclines),
+                };
                 if (ReferenceEquals(owner.current.Value, this)) owner.current.Value = parent;
                 return closed;
             }
@@ -217,8 +264,12 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         string.Join(',', counts.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal)
             .Take(top).Select(p => $"{MethodName(p.Key)}:{p.Value.ToString(CultureInfo.InvariantCulture)}"));
 
+    private static string FormatPlanMemoDeclines(IReadOnlyDictionary<string, long> counts) => counts.Count == 0 ? "none" :
+        string.Join(',', counts.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => FormattableString.Invariant($"{Uri.EscapeDataString(pair.Key)}:{pair.Value}")));
+
     internal static string FormatTick(int tick, double elapsedMs, Totals totals) => FormattableString.Invariant(
-        $"TICK_GIT_CENSUS tick={tick} elapsed_ms={elapsedMs:0.###} git_launches={totals.Total.Launches} git_wall_ms={totals.Total.WallMs:0.###} git_timed={totals.Total.Timed} git_subcommands={FormatCounts(totals.Subcommands.ToDictionary(p => p.Key, p => p.Value.Launches))} git_call_sites={FormatCounts(totals.CallSites.ToDictionary(p => p.Key, p => p.Value.Launches))} treeContentFallbacks={totals.TreeContentFallbacks}");
+        $"TICK_GIT_CENSUS tick={tick} elapsed_ms={elapsedMs:0.###} git_launches={totals.Total.Launches} git_wall_ms={totals.Total.WallMs:0.###} git_timed={totals.Total.Timed} git_subcommands={FormatCounts(totals.Subcommands.ToDictionary(p => p.Key, p => p.Value.Launches))} git_call_sites={FormatCounts(totals.CallSites.ToDictionary(p => p.Key, p => p.Value.Launches))} treeContentFallbacks={totals.TreeContentFallbacks} planMemoDeclines={FormatPlanMemoDeclines(totals.PlanMemoDeclines)}");
 
     internal static bool TryParseTick(string detail, out Tick? tick)
     {
@@ -243,7 +294,8 @@ internal sealed class GitLaunchWindowCensus : IDisposable
         if (fields.TryGetValue("treeContentFallbacks", out var fallbackText) &&
             (!fallbackText.All(char.IsAsciiDigit) ||
              !long.TryParse(fallbackText, NumberStyles.None, CultureInfo.InvariantCulture, out fallbacks))) return false;
-        tick = new((int)n, elapsed, launches, wall, timed, commands, sites, fallbacks);
+        if (!TryParsePlanMemoDeclines(fields.GetValueOrDefault("planMemoDeclines"), out var declines)) return false;
+        tick = new((int)n, elapsed, launches, wall, timed, commands, sites, fallbacks) { PlanMemoDeclines = declines };
         return true;
 
         bool Counts(string key, out IReadOnlyDictionary<string, long> result)
@@ -261,5 +313,23 @@ internal sealed class GitLaunchWindowCensus : IDisposable
             }
             return true;
         }
+    }
+
+    private static bool TryParsePlanMemoDeclines(string? text, out IReadOnlyDictionary<string, long> result)
+    {
+        result = ReadOnlyDictionary<string, long>.Empty;
+        if (text is null or "none") return true;
+
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var item in text.Split(','))
+        {
+            var pair = item.Split(':', 2);
+            if (pair.Length != 2 || pair[0].Length == 0 || !pair[1].All(char.IsAsciiDigit) ||
+                !long.TryParse(pair[1], NumberStyles.None, CultureInfo.InvariantCulture, out var count)) return false;
+            var reason = Uri.UnescapeDataString(pair[0]);
+            if (Uri.EscapeDataString(reason) != pair[0] || !counts.TryAdd(reason, count)) return false;
+        }
+        result = new ReadOnlyDictionary<string, long>(counts);
+        return true;
     }
 }

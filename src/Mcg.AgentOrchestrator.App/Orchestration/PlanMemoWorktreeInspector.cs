@@ -8,27 +8,46 @@ internal static class PlanMemoWorktreeInspector
     internal sealed record Inspection(bool IsDirty, IReadOnlyList<string> IgnoredFiles, string Head);
 
     internal static bool TryInspect(string worktree, HashSet<string> changedPaths, Func<string, string?> environment,
-        [NotNullWhen(true)] out Inspection? inspection)
+        [NotNullWhen(true)] out Inspection? inspection, [NotNullWhen(false)] out string? declineReason)
     {
         inspection = null;
+        declineReason = null;
         if (changedPaths.Any(path => Path.IsPathRooted(path) || !WorktreeDirtyTreeHasher.ValidPath(path)))
+        {
+            declineReason = "changed-path-invalid";
             return false;
+        }
 
         var resolveHeadTree = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
-        // Decline when the scanner cannot prove the HEAD listing from the index alone.
-        if (resolveHeadTree is null || !WorktreeChangeSetScanner.TryScan(worktree, environment, resolveHeadTree,
-            static _ => null, out var scan, path => IsIgnoredPlanningPath(path, changedPaths)))
+        if (resolveHeadTree is null)
+        {
+            declineReason = "head-tree-resolver-missing";
             return false;
+        }
+
+        // Decline when the scanner cannot prove the HEAD listing from the index alone.
+        if (!WorktreeChangeSetScanner.TryScan(worktree, environment, resolveHeadTree,
+            static _ => null, out var scan, path => IsIgnoredPlanningPath(path, changedPaths)))
+        {
+            declineReason = "scanner:" + (WorktreeChangeSetScanner.LastDeclineReason ?? "unknown");
+            return false;
+        }
 
         // Git's porcelain v1 path quoting and rename syntax affect the legacy artifact filter.
         // Give Git the decision when a touched path needs that interpretation.
         if (scan.Touched.Keys.Any(path => path.Any(character => character is ' ' or '"' || !char.IsAscii(character))))
+        {
+            declineReason = "touched-path-character";
             return false;
+        }
 
         // Use GitRevisionReader's file resolver directly so an inconclusive HEAD read
         // reaches the memo's original git fallback.
         if (!GitRefFileResolver.TryResolve(worktree, "HEAD", out var head, environment))
+        {
+            declineReason = "head-ref-unresolved";
             return false;
+        }
 
         var dirty = scan.Touched.Keys.Any(path => !GitCli.IsOrchestratorInternalArtifactPath(path));
         inspection = new(dirty, scan.IgnoredFiles, head);

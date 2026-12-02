@@ -28,14 +28,18 @@ public sealed class SoloBaselineRepairRevisionWaitWriterArchitectureTests
     [Fact]
     public void Production_revision_wait_row_writes_belong_to_Apply()
     {
+        Assert.Equal(new[] { typeof(SoloBaselineRepairTransitions) }, FindProductionWriters(IsRevisionWaitWrite));
+    }
+
+    internal static Type[] FindProductionWriters(Func<string, bool> isWrite)
+    {
         Assembly[] assemblies =
         [
             typeof(AgentOrchestratorKernel).Assembly, typeof(GoalAcceptanceVerifier).Assembly,
             typeof(SoloBaselineRepairStore).Assembly, typeof(ProviderSmokeTester).Assembly,
             typeof(SubscriptionPlanBuilder).Assembly
         ];
-        Assert.Equal(new[] { typeof(SoloBaselineRepairTransitions) },
-            FindWriters(assemblies.Distinct().SelectMany(assembly => assembly.GetTypes())));
+        return FindWriters(assemblies.Distinct().SelectMany(assembly => assembly.GetTypes()), isWrite);
     }
 
     [Fact]
@@ -46,11 +50,15 @@ public sealed class SoloBaselineRepairRevisionWaitWriterArchitectureTests
             FindWriters([typeof(FixtureReader), typeof(FixtureWriterUsingBuilder)]));
     }
 
-    private static Type[] FindWriters(IEnumerable<Type> types) => types
+    private static Type[] FindWriters(IEnumerable<Type> types) => FindWriters(types, IsRevisionWaitWrite);
+
+    private static bool IsRevisionWaitWrite(string sql) => WriteSql.IsMatch(sql) || TableArgument.IsMatch(sql);
+
+    internal static Type[] FindWriters(IEnumerable<Type> types, Func<string, bool> isWrite) => types
         .Where(type => type.GetMethods(DeclaredMembers).Cast<MethodBase>()
             .Concat(type.GetConstructors(DeclaredMembers))
             .Concat(type.TypeInitializer is { } initializer ? [initializer] : Array.Empty<MethodBase>())
-            .SelectMany(StringOperands).Any(sql => WriteSql.IsMatch(sql) || TableArgument.IsMatch(sql)))
+            .SelectMany(StringOperands).Any(isWrite))
         .Distinct().OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
 
     private static IEnumerable<string> StringOperands(MethodBase method)

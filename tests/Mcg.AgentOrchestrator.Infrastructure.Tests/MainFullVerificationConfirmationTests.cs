@@ -26,6 +26,34 @@ public sealed class MainFullVerificationConfirmationTests
         Assert.Equal(names, reruns);
     }
 
+    [Theory]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData(null)]
+    public async Task UnreadableNewestBackstopSnapshotStillRunsFocusedConfirmation(string? payload)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        var events = new SqliteRunEventStore(workspace.RunEventStorePath);
+        var landings = new SelectedExecutionBackstopStore(events);
+        await landings.WriteAsync("landing", new("previous", "current", 1), Now);
+        await events.AppendAsync(new(SelectedExecutionBackstopStore.EventType, null, null, null, null, payload, Now));
+        var verification = ReadFailures(fixture, First, Second);
+        var reruns = new List<string>();
+
+        var result = MainFullVerificationRunner.Conclude(verification,
+            tests => MainFullVerificationRunner.Attribute(landings, tests, workspace.ExecutionDirectory, "current", "previous"),
+            (test, _) =>
+            {
+                reruns.Add(test);
+                return new(Confirmed);
+            }, CancellationToken.None);
+
+        Assert.Equal([First, Second], reruns);
+        Assert.Equal("failed", result.Outcome);
+        Assert.Equal(new[] { new MainFullVerificationFailure(First), new MainFullVerificationFailure(Second) }, result.Failures);
+    }
+
     [Fact]
     public void MixedRerunsPreserveOnlyConfirmedFailuresWithAttribution()
     {
