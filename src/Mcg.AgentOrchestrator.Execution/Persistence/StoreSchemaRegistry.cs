@@ -122,6 +122,7 @@ public static class StoreSchemaRegistry
         BoardFill,
         ProgressiveReviewGlanceCircuit,
         ProgressiveReviewSteering,
+        new("provider-hold-index", Persistence + "ProviderHoldIndexPass.cs", "provider-hold-index.db", "review", null),
         // CLI-owned output artifact, independently versioned with PRAGMA user_version.
         new("impact-replay-checkpoint", Conductor + "ImpactReplayCheckpointStore.cs", "impact-replay.checkpoint.db", "report-artifact", null),
         new("reconcile-sweep-remediation", Persistence + "ReconcileSweepRemediationStore.cs", "state.db", "review", null),
