@@ -1,14 +1,18 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.IO.Enumeration;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Text.Unicode;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Win32.SafeHandles;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -185,7 +189,9 @@ internal static partial class StorageRetentionMaintenance
         string? workerBuildScopeToolCacheRoot = null,
         long? treeOutputStoreMaxBytes = null,
         HostSharedCacheOwnership? hostSharedCacheOwnership = null,
-        string? relaunchBuildCacheParent = null)
+        string? relaunchBuildCacheParent = null,
+        Action<string>? attemptRecordParseObserverForTests = null,
+        Action<string>? terminalAttemptEnumerationObserverForTests = null)
     {
         var decisions = new List<EvidenceRetentionDecision>();
         var attemptDecisions = new AttemptRetentionDecisions(decisions);
@@ -290,7 +296,8 @@ internal static partial class StorageRetentionMaintenance
                     attemptDecisions,
                     beforeEachAttemptCandidateDeletionForTests,
                     attemptDirectoryEnumeratorForTests,
-                    attemptDirectoryPassObserverForTests, cursor);
+                    attemptDirectoryPassObserverForTests, cursor, attemptRecordParseObserverForTests,
+                    terminalAttemptEnumerationObserverForTests);
                 SweepPrompts(orchestratorDirectory, goals, now, decisions);
                 RecordGoalEventPreservation(orchestratorDirectory, goals, decisions);
                 beforeGoalJournalArchiveForTests?.Invoke();
@@ -767,7 +774,9 @@ internal static partial class StorageRetentionMaintenance
         Action<string>? beforeEachAttemptCandidateDeletionForTests,
         Func<string, IEnumerable<string>>? attemptDirectoryEnumeratorForTests,
         Action<AttemptDirectoryPassStats>? attemptDirectoryPassObserverForTests,
-        StorageRetentionResumeCursor cursor)
+        StorageRetentionResumeCursor cursor,
+        Action<string>? attemptRecordParseObserver,
+        Action<string>? terminalAttemptEnumerationObserver)
     {
         var totals = (Receipts: 0, Deleted: 0);
         foreach (var family in new[]
@@ -789,7 +798,8 @@ internal static partial class StorageRetentionMaintenance
                 attemptDecisions,
                 beforeEachAttemptCandidateDeletionForTests,
                 attemptDirectoryEnumeratorForTests,
-                attemptDirectoryPassObserverForTests, cursor, family.Directory);
+                attemptDirectoryPassObserverForTests, cursor, family.Directory, attemptRecordParseObserver,
+                terminalAttemptEnumerationObserver);
             totals.Receipts += result.Receipts;
             totals.Deleted += result.Deleted;
         }
@@ -811,7 +821,9 @@ internal static partial class StorageRetentionMaintenance
         Action<string>? beforeEachAttemptCandidateDeletionForTests,
         Func<string, IEnumerable<string>>? attemptDirectoryEnumeratorForTests,
         Action<AttemptDirectoryPassStats>? attemptDirectoryPassObserverForTests,
-        StorageRetentionResumeCursor cursor, string cursorFamily)
+        StorageRetentionResumeCursor cursor, string cursorFamily,
+        Action<string>? attemptRecordParseObserver,
+        Action<string>? terminalAttemptEnumerationObserver)
     {
         if (!Directory.Exists(root))
         {
@@ -857,7 +869,8 @@ internal static partial class StorageRetentionMaintenance
                 deleted += SweepOperatorAttemptEntries(goalDirectory, family, now, reclaim, attemptDecisions);
                 continue;
             }
-            if (AcceptanceHolderDirectoryPreventsRetention(goalDirectory, out var holderMetadataInvalidReason))
+            var attemptRecords = new AttemptRecordPassCache(goalDirectory, goalId, attemptRecordParseObserver);
+            if (attemptRecords.HolderDirectoryPreventsRetention(out var holderMetadataInvalidReason))
             {
                 attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family,
                     holderMetadataInvalidReason is null ? EvidenceRetentionAction.Preserved : EvidenceRetentionAction.RetainedUndecidable,
@@ -903,7 +916,7 @@ internal static partial class StorageRetentionMaintenance
                 continue;
             }
 
-            if (!TryReadAttemptIdentities(goalDirectory, goal.GoalId, out var attempts, out var invalidReason))
+            if (!attemptRecords.TryRead(out var attempts, out var invalidReason))
             {
                 attemptDecisions.AddDirectory(new EvidenceRetentionDecision(
                     family,
@@ -945,12 +958,12 @@ internal static partial class StorageRetentionMaintenance
                 wholeAttemptExclusions = exclusions;
             }
                 deleted += ReclaimTerminalGoalAttempts(goalDirectory, family, goal, attempts, now,
-                    reclaim, decisions, retainedAttemptIds, wholeAttemptExclusions);
+                    reclaim, decisions, retainedAttemptIds, wholeAttemptExclusions, terminalAttemptEnumerationObserver);
                 if (!Directory.Exists(goalDirectory))
                 {
                     continue;
                 }
-                if (!TryReadAttemptIdentities(goalDirectory, goal.GoalId, out attempts, out invalidReason))
+                if (!attemptRecords.TryRead(out attempts, out invalidReason))
                 {
                     attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                         goalDirectory, goal.GoalId, EvidenceOwnerResolution.UniqueTerminal, invalidReason));
@@ -1180,7 +1193,7 @@ internal static partial class StorageRetentionMaintenance
 
             var totalCandidateBytes = candidates.Sum(candidate => SafeLength(candidate.File.FullName));
             var snapshot = AttemptDirectoryFactSnapshot.Capture(
-                goalDirectory, goal.GoalId, attemptDirectoryEnumeratorForTests);
+                goalDirectory, goal.GoalId, attemptDirectoryEnumeratorForTests, attemptRecords);
             var snapshotMatchesDiscovery = snapshot.AttemptFactsUnchanged(attempts);
             var directoryDeleted = 0;
             beforeAttemptCandidateDeletionForTests?.Invoke(goalDirectory);
@@ -1198,7 +1211,7 @@ internal static partial class StorageRetentionMaintenance
                         "terminal-attempt-unit-retained", candidate.Owner.AttemptId, candidate.Owner.Ordinal));
                     continue;
                 }
-                if (!TryReadAttemptIdentities(goalDirectory, goal.GoalId, out var refreshedAttempts, out var refreshReason))
+                if (!attemptRecords.TryRead(out var refreshedAttempts, out var refreshReason))
                 {
                     attemptDecisions.AddFile(new EvidenceRetentionDecision(
                         family,
@@ -1373,11 +1386,7 @@ internal static partial class StorageRetentionMaintenance
                     directoryDeleted++;
                     snapshot.RecordDeletion(candidate.File.FullName);
                     totalCandidateBytes = Math.Max(0, totalCandidateBytes - length);
-                    if (!TryReadAttemptIdentities(
-                        goalDirectory,
-                        goal.GoalId,
-                        out var postEffectAttempts,
-                        out var postEffectReason))
+                    if (!attemptRecords.TryRead(out var postEffectAttempts, out var postEffectReason))
                     {
                         attemptDecisions.AddUnexaminedFiles(new EvidenceRetentionDecision(
                             family,
@@ -1994,82 +2003,294 @@ internal static partial class StorageRetentionMaintenance
         string goalDirectory,
         string expectedGoalId,
         out IReadOnlyCollection<RetentionAttemptIdentity> attempts,
-        out string reason)
+        out string reason) =>
+        AttemptRecordPassCache.TryReadFresh(goalDirectory, expectedGoalId, out attempts, out reason);
+
+    private static AttemptIdentityRead ReadAttemptRecord(string path, string goalDirectory, string expectedGoalId,
+        CachedAttemptRecord? cached, Action<string>? parseObserver)
     {
-        var result = new List<RetentionAttemptIdentity>();
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (cached?.ParsedMetadata is { } parsed)
+            return BuildAttemptIdentity(parsed, path, goalDirectory, expectedGoalId, cached);
+
+        parseObserver?.Invoke(path);
+        JsonDocument document;
         try
         {
-            foreach (var path in Directory.EnumerateFiles(goalDirectory, "*.attempt.json", SearchOption.TopDirectoryOnly))
+            document = JsonDocument.Parse(stream);
+        }
+        catch (JsonException ex)
+        {
+            var read = new AttemptIdentityRead(null, $"attempt-metadata-unreadable:{ex.GetType().Name}");
+            if (cached is not null) cached.IdentityRead = read;
+            return read;
+        }
+
+        using (document)
+            return BuildAttemptIdentity(document.RootElement, path, goalDirectory, expectedGoalId, cached);
+    }
+
+    private static AttemptIdentityRead BuildAttemptIdentity(JsonElement root, string path, string goalDirectory,
+        string expectedGoalId, CachedAttemptRecord? cached)
+    {
+        var read = BuildAttemptIdentity(root, path, goalDirectory, expectedGoalId, out var blockedByHolder);
+        if (cached is not null)
+        {
+            // Holder state comes from the lease or process, so evaluate it again on each refresh.
+            cached.ParsedMetadata = read.Identity is not null &&
+                (root.TryGetProperty("holderContractVersion", out _) || root.TryGetProperty("executionProtocol", out _))
+                ? cached.ParsedMetadata ?? root.Clone()
+                : null;
+            cached.IdentityRead = read;
+        }
+        return blockedByHolder ? read with { Identity = read.Identity! with { Reconciled = false } } : read;
+    }
+
+    private static AttemptIdentityRead BuildAttemptIdentity(JsonElement root, string path, string goalDirectory,
+        string expectedGoalId, out bool blockedByHolder)
+    {
+        blockedByHolder = false;
+        if (!root.TryGetProperty("attemptId", out var attemptIdValue) ||
+            attemptIdValue.ValueKind != JsonValueKind.String ||
+            !root.TryGetProperty("goalId", out var goalIdValue) ||
+            goalIdValue.ValueKind != JsonValueKind.String ||
+            !root.TryGetProperty("ordinal", out var ordinalValue) ||
+            !ordinalValue.TryGetInt32(out var ordinal) ||
+            !root.TryGetProperty("startedAt", out var startedAtValue) ||
+            !startedAtValue.TryGetDateTimeOffset(out var startedAt) ||
+            !root.TryGetProperty("outcome", out var outcomeValue))
+        {
+            return new(null, "attempt-metadata-missing-authoritative-identity");
+        }
+
+        var attemptId = attemptIdValue.GetString()!;
+        var serializedGoalId = goalIdValue.GetString();
+        var expectedAttemptId = Path.GetFileName(path)[..^".attempt.json".Length];
+        if (!expectedGoalId.Equals(Path.GetFileName(goalDirectory), StringComparison.OrdinalIgnoreCase) ||
+            !expectedGoalId.Equals(serializedGoalId, StringComparison.OrdinalIgnoreCase) ||
+            !expectedAttemptId.Equals(attemptId, StringComparison.OrdinalIgnoreCase))
+        {
+            return new(null, "attempt-metadata-canonical-identity-mismatch");
+        }
+
+        var failed = outcomeValue.ValueKind == JsonValueKind.Number && outcomeValue.TryGetInt32(out var numeric)
+            ? numeric == (int)ConductorParallelAcceptanceAttemptOutcome.Failed
+            : outcomeValue.ValueKind == JsonValueKind.String &&
+              outcomeValue.GetString()?.Equals("failed", StringComparison.OrdinalIgnoreCase) == true;
+        var reconciled = root.TryGetProperty("reconciledAt", out var reconciledAt) &&
+            reconciledAt.ValueKind == JsonValueKind.String &&
+            reconciledAt.TryGetDateTimeOffset(out _);
+        blockedByHolder = AcceptanceHolderPreventsRetention(root);
+        var declaredPaths = ReadDeclaredAttemptPaths(root, goalDirectory);
+        var lifecycleRevision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.GetRawText())))
+            .ToLowerInvariant();
+        return new(new RetentionAttemptIdentity(attemptId, ordinal, startedAt, failed, reconciled,
+            declaredPaths.Count == 0 ? null : declaredPaths, lifecycleRevision), null);
+    }
+
+    private readonly record struct AttemptIdentityRead(RetentionAttemptIdentity? Identity, string? Failure);
+    private readonly record struct AttemptRecordFile(string Path, AttemptRecordStamp? Stamp);
+    private readonly record struct AttemptRecordStamp(Guid FileId, long Length, long LastWriteTime);
+
+    private sealed class CachedAttemptRecord(AttemptRecordStamp stamp)
+    {
+        internal AttemptRecordStamp Stamp { get; } = stamp;
+        internal JsonElement? ParsedMetadata { get; set; }
+        internal AttemptIdentityRead? IdentityRead { get; set; }
+    }
+
+    internal sealed class AttemptRecordPassCache(string directory, string goalId, Action<string>? parseObserver = null)
+    {
+        private readonly Dictionary<string, CachedAttemptRecord> _records = new(StringComparer.Ordinal);
+
+        internal bool TryRead(out IReadOnlyCollection<RetentionAttemptIdentity> attempts, out string reason) =>
+            TryReadIdentities(directory, goalId, this, out attempts, out reason);
+
+        internal static bool TryReadFresh(string directory, string goalId,
+            out IReadOnlyCollection<RetentionAttemptIdentity> attempts, out string reason) =>
+            TryReadIdentities(directory, goalId, null, out attempts, out reason);
+
+        private static bool TryReadIdentities(string directory, string goalId, AttemptRecordPassCache? cache,
+            out IReadOnlyCollection<RetentionAttemptIdentity> attempts, out string reason)
+        {
+            var result = new List<RetentionAttemptIdentity>();
+            try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var document = JsonDocument.Parse(stream);
-                var root = document.RootElement;
-                if (!root.TryGetProperty("attemptId", out var attemptIdValue) ||
-                    attemptIdValue.ValueKind != JsonValueKind.String ||
-                    !root.TryGetProperty("goalId", out var goalIdValue) ||
-                    goalIdValue.ValueKind != JsonValueKind.String ||
-                    !root.TryGetProperty("ordinal", out var ordinalValue) ||
-                    !ordinalValue.TryGetInt32(out var ordinal) ||
-                    !root.TryGetProperty("startedAt", out var startedAtValue) ||
-                    !startedAtValue.TryGetDateTimeOffset(out var startedAt) ||
-                    !root.TryGetProperty("outcome", out var outcomeValue))
+                var records = cache?.ReadFileStamps() ?? EnumerateAttemptRecordPaths(directory);
+                foreach (var record in records)
+                {
+                    var read = cache is null
+                        ? ReadAttemptRecord(record.Path, directory, goalId, null, null)
+                        : cache.ReadIdentity(record);
+                    if (read.Identity is not { } identity)
+                    {
+                        attempts = [];
+                        reason = read.Failure!;
+                        return false;
+                    }
+                    result.Add(identity);
+                }
+
+                if (result.Count == 0)
                 {
                     attempts = [];
-                    reason = "attempt-metadata-missing-authoritative-identity";
+                    reason = "goal-directory-has-no-attempt-metadata";
                     return false;
                 }
 
-                var attemptId = attemptIdValue.GetString()!;
-                var serializedGoalId = goalIdValue.GetString();
-                var expectedAttemptId = Path.GetFileName(path)[..^".attempt.json".Length];
-                if (!expectedGoalId.Equals(Path.GetFileName(goalDirectory), StringComparison.OrdinalIgnoreCase) ||
-                    !expectedGoalId.Equals(serializedGoalId, StringComparison.OrdinalIgnoreCase) ||
-                    !expectedAttemptId.Equals(attemptId, StringComparison.OrdinalIgnoreCase))
-                {
-                    attempts = [];
-                    reason = "attempt-metadata-canonical-identity-mismatch";
-                    return false;
-                }
-
-                var failed = outcomeValue.ValueKind == JsonValueKind.Number && outcomeValue.TryGetInt32(out var numeric)
-                    ? numeric == (int)ConductorParallelAcceptanceAttemptOutcome.Failed
-                    : outcomeValue.ValueKind == JsonValueKind.String &&
-                      outcomeValue.GetString()?.Equals("failed", StringComparison.OrdinalIgnoreCase) == true;
-                var reconciled = root.TryGetProperty("reconciledAt", out var reconciledAt) &&
-                    reconciledAt.ValueKind == JsonValueKind.String &&
-                    reconciledAt.TryGetDateTimeOffset(out _);
-                reconciled &= !AcceptanceHolderPreventsRetention(root);
-                var declaredPaths = ReadDeclaredAttemptPaths(root, goalDirectory);
-                var lifecycleRevision = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                    System.Text.Encoding.UTF8.GetBytes(root.GetRawText()))).ToLowerInvariant();
-                result.Add(new RetentionAttemptIdentity(
-                    attemptId,
-                    ordinal,
-                    startedAt,
-                    failed,
-                    reconciled,
-                    declaredPaths.Count == 0 ? null : declaredPaths,
-                    lifecycleRevision));
+                attempts = result;
+                reason = string.Empty;
+                return true;
             }
-
-            if (result.Count == 0)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 attempts = [];
-                reason = "goal-directory-has-no-attempt-metadata";
+                reason = $"attempt-metadata-unreadable:{ex.GetType().Name}";
                 return false;
             }
-
-            attempts = result;
-            reason = string.Empty;
-            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+
+        internal bool HolderDirectoryPreventsRetention(out string? invalidReason)
         {
-            attempts = [];
-            reason = $"attempt-metadata-unreadable:{ex.GetType().Name}";
-            return false;
+            invalidReason = null;
+            try
+            {
+                foreach (var file in ReadFileStamps())
+                {
+                    var bytes = File.ReadAllBytes(file.Path);
+                    // Both readers skip a UTF-8 BOM. Keep text decoding for other encodings
+                    // and malformed UTF-8, where the holder and identity readers can differ.
+                    ReadOnlyMemory<byte> json = bytes;
+                    if (json.Span.StartsWith(Encoding.UTF8.Preamble))
+                        json = json[Encoding.UTF8.Preamble.Length..];
+                    var canShare = Utf8.IsValid(json.Span);
+                    parseObserver?.Invoke(file.Path);
+                    using var document = canShare
+                        ? JsonDocument.Parse(json)
+                        : JsonDocument.Parse(ReadHolderText(bytes));
+                    var root = document.RootElement;
+                    if (AcceptanceHolderPreventsRetention(root)) return true;
+                    if (canShare && GetRecord(file) is { } record)
+                        record.ParsedMetadata = root.Clone();
+                }
+                return false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+                InvalidDataException or InvalidOperationException or FormatException)
+            {
+                invalidReason = $"attempt-metadata-unreadable:{ex.GetType().Name}";
+                return true;
+            }
+        }
+
+        private static string ReadHolderText(byte[] bytes)
+        {
+            using var reader = new StreamReader(new MemoryStream(bytes));
+            return reader.ReadToEnd();
+        }
+
+        private CachedAttemptRecord? GetRecord(AttemptRecordFile file)
+        {
+            if (file.Stamp is not { } stamp)
+            {
+                _records.Remove(file.Path);
+                return null;
+            }
+            if (!_records.TryGetValue(file.Path, out var record) || record.Stamp != stamp)
+                _records[file.Path] = record = new CachedAttemptRecord(stamp);
+            return record;
+        }
+
+        private AttemptIdentityRead ReadIdentity(AttemptRecordFile file)
+        {
+            var record = GetRecord(file);
+            if (record?.IdentityRead is not { } read)
+                return ReadAttemptRecord(file.Path, directory, goalId, record, parseObserver);
+            // A lock or access change can make an unchanged record unreadable.
+            using var access = File.OpenHandle(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return record.ParsedMetadata is { } metadata && AcceptanceHolderPreventsRetention(metadata)
+                ? read with { Identity = read.Identity! with { Reconciled = false } }
+                : read;
+        }
+
+        private IEnumerable<AttemptRecordFile> ReadFileStamps()
+        {
+            // Use the content reader when the filesystem cannot report a trustworthy file id.
+            var records = OperatingSystem.IsWindows() ? TryReadWindowsAttemptRecordStamps(directory) : null;
+            if (records is not null) return records;
+            _records.Clear();
+            return EnumerateAttemptRecordPaths(directory);
         }
     }
+
+    private static IEnumerable<AttemptRecordFile> EnumerateAttemptRecordPaths(string directory) =>
+        Directory.EnumerateFiles(directory, "*.attempt.json", SearchOption.TopDirectoryOnly)
+            .Select(path => new AttemptRecordFile(path, null));
+
+    private static List<AttemptRecordFile>? TryReadWindowsAttemptRecordStamps(string directory)
+    {
+        const uint listDirectory = 1;
+        const uint backupSemantics = 0x02000000;
+        const int fileIdExtdDirectoryInfo = 19;
+        const int noMoreFiles = 18;
+        using var handle = OpenAttemptRecordDirectory(directory, listDirectory,
+            FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, backupSemantics, IntPtr.Zero);
+        if (handle.IsInvalid) return null;
+
+        // FILE_ID_EXTD_DIR_INFO returns file id, length and last-write time alongside each name.
+        // Read the directory in batches without opening every record to check those fields.
+        var records = new List<AttemptRecordFile>();
+        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            while (GetAttemptRecordDirectoryInfo(handle, fileIdExtdDirectoryInfo, buffer, (uint)buffer.Length))
+            {
+                var offset = 0;
+                AttemptRecordDirectoryEntry info;
+                do
+                {
+                    var entry = buffer.AsSpan(offset);
+                    info = MemoryMarshal.Read<AttemptRecordDirectoryEntry>(entry);
+                    var name = MemoryMarshal.Cast<byte, char>(entry.Slice(AttemptRecordDirectoryEntry.Size, info.FileNameLength));
+                    if ((info.Attributes & FileAttributes.Directory) == 0 &&
+                        name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var stamp = info.FileId == Guid.Empty || (info.Attributes & FileAttributes.ReparsePoint) != 0
+                            ? (AttemptRecordStamp?)null
+                            : new(info.FileId, info.Length, info.LastWriteTime);
+                        records.Add(new AttemptRecordFile(Path.Join(directory, name.ToString()), stamp));
+                    }
+                    offset += info.NextEntryOffset;
+                } while (info.NextEntryOffset != 0);
+            }
+            return Marshal.GetLastPInvokeError() == noMoreFiles ? records : null;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = AttemptRecordDirectoryEntry.Size)]
+    private readonly struct AttemptRecordDirectoryEntry
+    {
+        internal const int Size = 88;
+        [FieldOffset(0)] internal readonly int NextEntryOffset;
+        [FieldOffset(24)] internal readonly long LastWriteTime;
+        [FieldOffset(40)] internal readonly long Length;
+        [FieldOffset(56)] internal readonly FileAttributes Attributes;
+        [FieldOffset(60)] internal readonly int FileNameLength;
+        [FieldOffset(72)] internal readonly Guid FileId;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle OpenAttemptRecordDirectory(string path, uint access, FileShare share,
+        IntPtr security, FileMode creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetAttemptRecordDirectoryInfo(SafeFileHandle directory, int informationClass,
+        [Out] byte[] buffer, uint bufferSize);
 
     private static IReadOnlyList<string> ReadDeclaredAttemptPaths(JsonElement root, string goalDirectory)
     {
@@ -2243,14 +2464,14 @@ internal static partial class StorageRetentionMaintenance
         return fileName.Equals("attempt-sequence.txt", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsPathContainedBy(string directory, string path)
-    {
-        var relative = Path.GetRelativePath(Path.GetFullPath(directory), Path.GetFullPath(path));
-        return !Path.IsPathRooted(relative) &&
-            !relative.Equals("..", StringComparison.Ordinal) &&
-            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
-            !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
-    }
+    private static bool IsPathContainedBy(string directory, string path) =>
+        IsContainedRelativePath(Path.GetRelativePath(Path.GetFullPath(directory), Path.GetFullPath(path)));
+
+    internal static bool IsContainedRelativePath(string relative) =>
+        !Path.IsPathRooted(relative) &&
+        !relative.Equals("..", StringComparison.Ordinal) &&
+        !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+        !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
 
     private static int SweepPrompts(
         string orchestratorDirectory,

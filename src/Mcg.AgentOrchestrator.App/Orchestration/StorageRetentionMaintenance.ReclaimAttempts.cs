@@ -64,15 +64,21 @@ internal static partial class StorageRetentionMaintenance
         return decision.Action == EvidenceRetentionAction.Deleted ? 1 : 0;
     }
 
-    private static int ReclaimTerminalGoalAttempts(
+    internal static int ReclaimTerminalGoalAttempts(
         string directory, EvidenceArtifactFamily family, StorageRetentionGoal goal,
         IReadOnlyCollection<RetentionAttemptIdentity> attempts, DateTimeOffset now,
         StorageRetentionReclaimOptions options, List<EvidenceRetentionDecision> decisions,
-        ISet<string> retainedAttemptIds, IReadOnlySet<string> retainedMtpAttemptOwnerKeys)
+        ISet<string> retainedAttemptIds, IReadOnlySet<string> retainedMtpAttemptOwnerKeys,
+        Action<string>? enumerationObserver = null,
+        Func<string, IEnumerable<FileSystemInfo>, IReadOnlyCollection<RetentionAttemptIdentity>,
+            StorageRetentionAttemptEntryOwnership>? buildOwnership = null)
     {
         if (options.TerminalGoalAttemptMaxAge is not { } ageLimit) return 0;
         var deleted = 0;
         var protectedAttemptIds = EvidenceRetentionPolicy.ProtectedAttemptIds(attempts);
+        // A failed enumeration must produce a decision for each eligible attempt at its original position.
+        var ownership = new Lazy<StorageRetentionAttemptEntryOwnership>(() =>
+            (buildOwnership ?? StorageRetentionAttemptEntryOwnership.Build)(directory, EnumerateEntries(), attempts));
         foreach (var attempt in attempts.OrderByDescending(item => item.AttemptId.Length))
         {
             if (retainedMtpAttemptOwnerKeys.Contains(AttemptOwnerKey(goal.GoalId, attempt.AttemptId)))
@@ -80,12 +86,10 @@ internal static partial class StorageRetentionMaintenance
                 retainedAttemptIds.Add(attempt.AttemptId);
                 continue;
             }
-            FileSystemInfo[] entries;
+            IReadOnlyList<FileSystemInfo> entries;
             try
             {
-                entries = new DirectoryInfo(directory).EnumerateFileSystemInfos()
-                    .Where(entry => IsAttemptUnitEntry(directory, entry, attempt, attempts))
-                    .ToArray();
+                entries = ownership.Value.EntriesFor(attempt);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -95,7 +99,7 @@ internal static partial class StorageRetentionMaintenance
                     FailureExceptionType: ex.GetType().Name));
                 continue;
             }
-            if (entries.Length == 0) continue;
+            if (entries.Count == 0) continue;
             // Other flat attempts retain the existing per-file TRX receipt policy.
             if (!entries.Any(entry => entry is DirectoryInfo) &&
                 !protectedAttemptIds.Contains(attempt.AttemptId)) continue;
@@ -137,24 +141,13 @@ internal static partial class StorageRetentionMaintenance
         }
         TryRemoveEmptyAttemptDirectory(directory, family, goal.GoalId, decisions);
         return deleted;
-    }
 
-    private static bool IsAttemptUnitEntry(
-        string goalDirectory, FileSystemInfo entry, RetentionAttemptIdentity attempt,
-        IReadOnlyCollection<RetentionAttemptIdentity> attempts)
-    {
-        var declaredOwners = attempts.Where(candidate => candidate.DeclaredPaths?.Any(path =>
-            IsPathContainedBy(goalDirectory, path) && IsPathContainedBy(entry.FullName, path)) == true).ToArray();
-        if (declaredOwners.Length > 0)
-            return declaredOwners.Length == 1 &&
-                declaredOwners[0].AttemptId.Equals(attempt.AttemptId, StringComparison.OrdinalIgnoreCase);
-        var namedOwner = attempts.Where(candidate =>
-                entry.Name.Equals(candidate.AttemptId, StringComparison.OrdinalIgnoreCase) ||
-                entry.Name.StartsWith(candidate.AttemptId + ".", StringComparison.OrdinalIgnoreCase) ||
-                entry.Name.StartsWith(candidate.AttemptId + "-", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(candidate => candidate.AttemptId.Length)
-            .FirstOrDefault();
-        return namedOwner?.AttemptId.Equals(attempt.AttemptId, StringComparison.OrdinalIgnoreCase) == true;
+        IEnumerable<FileSystemInfo> EnumerateEntries()
+        {
+            enumerationObserver?.Invoke(directory);
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+                yield return entry;
+        }
     }
 
     private static void TryRemoveEmptyAttemptDirectory(
