@@ -5,6 +5,8 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
 {
+    private const int CrossTickHangFailsafeMilliseconds = 30_000;
+
     private static readonly ReviewFinding OwnerJob = Finding(
         "owner-job-name-lost-across-conductor-generations", "Retain the owner job name across conductor generations.",
         FindingCategory.Correctness, "Conductor.Restart");
@@ -42,7 +44,7 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         Assert.Equal(new[] { OwnerJob.StableId, PreReviewHolder.StableId }, JsonSerializer.Deserialize<string[]>(ids));
     }
 
-    [Xunit.Fact(Timeout = 30_000)]
+    [Xunit.Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
     public void AdmittedDeveloperRetryKeepsDispatchDeferralAndStartsOnNextTick()
     {
@@ -70,7 +72,7 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         Assert.Empty(scenario.Escalations);
     }
 
-    [Xunit.Fact(Timeout = 30_000)]
+    [Xunit.Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
     public void SameReviewerVerdictHoldsAndEscalatesAfterRoutedDeveloperCompletesUnchanged()
     {
@@ -147,7 +149,7 @@ public sealed class ConductorDriverTestsUnchangedCandidateFindingRoute
         Assert.Empty(scenario.DispatchedTasks);
     }
 
-    [Xunit.Theory(Timeout = 30_000)]
+    [Xunit.Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
     [Xunit.InlineData(true, "developer-retry-refused: fixture retry refused")]
     [Xunit.InlineData(false, "developer-retry-not-admitted")]
