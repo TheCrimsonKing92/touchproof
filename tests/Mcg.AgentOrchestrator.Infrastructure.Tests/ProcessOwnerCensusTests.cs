@@ -61,6 +61,10 @@ public sealed class ProcessOwnerCensusTests
         AssertWiring("App/Orchestration/AcceptanceHolderLease.cs", "RegisterNamed(owner, binding.JobName");
         AssertWiring("App/Orchestration/AcceptanceHolderLease.cs", "CompleteNamed(record.JobName");
         AssertWiring("App/Orchestration/ConductorParallelAcceptanceAttempts.cs", "? ProcessOwnerKind.Evidence : ProcessOwnerKind.Gate");
+        AssertWiring("App/Orchestration/ConductorParallelAcceptanceAttempts.HolderLease.cs",
+            "if (observation.CanAdopt) _ = HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind));");
+        AssertWiring("App/Orchestration/ConductorParallelAcceptanceAttempts.HolderLease.cs",
+            "if (!HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind))) continue;");
         AssertWiring("App/Orchestration/CompletionBuildEvidenceCoordinator.cs", "StartSuppressed(info, ProcessOwnerKind.Evidence,");
         AssertWiring("App/Orchestration/PreTesterTestImpactPlanAttemptCoordinator.cs", "StartSuppressed(info, ProcessOwnerKind.Evidence,");
         AssertWiring("App/Orchestration/SoloRepairCheckAttemptCoordinator.cs", "StartSuppressed(info, ProcessOwnerKind.Repair,");

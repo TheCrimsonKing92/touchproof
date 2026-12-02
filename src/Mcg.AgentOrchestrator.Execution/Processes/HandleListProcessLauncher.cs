@@ -67,14 +67,15 @@ internal static class HandleListProcessLauncher
 
     internal static HandleListLaunchedProcess StartSuppressed(ProcessStartInfo info, bool requestOwnConsole = false,
         LaunchLockEntryPoint entry = LaunchLockEntryPoint.Start,
-        ProcessTreeGuiSuppression.ErrorModeAccess? errorModeAccess = null, SafeFileHandle? job = null)
+        ProcessTreeGuiSuppression.ErrorModeAccess? errorModeAccess = null, SafeFileHandle? job = null,
+        Action<HandleListLaunchedProcess>? createdObserver = null)
     {
-        if (!OperatingSystem.IsWindows()) return Start(info, entry, errorModeAccess, job);
+        if (!OperatingSystem.IsWindows()) return Start(info, entry, errorModeAccess, job, createdObserver: createdObserver);
         var original = info.CreateNoWindow;
         try
         {
             info.CreateNoWindow = ChildConsoleLaunchPolicy.Prepare(requestOwnConsole).ChildCreateNoWindow;
-            return Start(info, entry, errorModeAccess, job);
+            return Start(info, entry, errorModeAccess, job, createdObserver: createdObserver);
         }
         finally { info.CreateNoWindow = original; }
     }

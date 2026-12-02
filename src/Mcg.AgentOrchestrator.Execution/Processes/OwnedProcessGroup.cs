@@ -16,6 +16,7 @@ internal sealed class OwnedProcessGroup : IDisposable
     private readonly List<int> _processIds = [];
     private readonly ProcessOwnerRegistry? _ownerRegistry;
     private readonly long _ownerRegistration;
+    private readonly string? _ownerJobName;
     private SafeFileHandle? _jobHandle;
     private int? _processGroupId;
     private bool _disposed;
@@ -26,13 +27,13 @@ internal sealed class OwnedProcessGroup : IDisposable
         {
             _ownerRegistry = ProcessOwnerRegistry.Current;
             var scope = ProcessOwnerScope.Current;
-            var name = _ownerRegistry is not null && scope?.HeartbeatPath is { } heartbeatPath
+            _ownerJobName = _ownerRegistry is not null && scope?.HeartbeatPath is { } heartbeatPath
                 ? ProcessOwnerRegistry.WorkerJobName(heartbeatPath)
                 : null;
-            _jobHandle = WindowsJob.CreateKillOnCloseJob(allowBreakaway, name);
+            _jobHandle = WindowsJob.CreateKillOnCloseJob(allowBreakaway, _ownerJobName);
             if (_ownerRegistry is not null && TryDuplicateAccountingHandle(out var duplicate))
                 _ownerRegistration = _ownerRegistry.Register(scope?.Owner ?? ProcessOwnerKind.Conductor,
-                    duplicate, scope?.DispatchPid ?? 0, scope?.HeartbeatPath, name);
+                    duplicate, scope?.DispatchPid ?? 0, scope?.HeartbeatPath, _ownerJobName);
         }
     }
 
@@ -433,20 +434,23 @@ internal sealed class OwnedProcessGroup : IDisposable
     /// limit must be cleared before the final job handle is closed; otherwise a logical detach
     /// still kills the worker tree when the conductor exits.
     /// </summary>
-    public bool TryDetachWithoutKill()
+    public bool TryDetachWithoutKill(int processId)
     {
         if (_disposed)
         {
             return true;
         }
 
-        if (OperatingSystem.IsWindows() &&
-            (_jobHandle is null ||
-             _jobHandle.IsClosed ||
-             _jobHandle.IsInvalid ||
-             !WindowsJob.TryDisableKillOnClose(_jobHandle)))
+        if (OperatingSystem.IsWindows())
         {
-            return false;
+            if (_jobHandle is not { IsClosed: false, IsInvalid: false } job)
+                return false;
+            // Transfer custody before releasing containment so a conductor exit cannot
+            // leave a live dispatch host with a job name that can no longer be opened.
+            if (_ownerJobName is not null && !ProcessOwnerAccountingJob.TryKeepNameAliveInChild(job, processId))
+                return false;
+            if (!WindowsJob.TryDisableKillOnClose(job))
+                return false;
         }
 
         _disposed = true;

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -23,7 +24,11 @@ internal static class ProcessOwnerAccountingJob
         var id = Register(registry, job, owner, name);
         try
         {
-            var child = HandleListProcessLauncher.StartSuppressed(info, job: job);
+            var child = HandleListProcessLauncher.StartSuppressed(info, job: job, createdObserver: launchedChild =>
+            {
+                if (!TryKeepNameAliveInChild(job, launchedChild.SafeHandle))
+                    throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not retain the owner accounting job in its child.");
+            });
             registry.KeepUntilEmpty(id);
             return child;
         }
@@ -32,6 +37,23 @@ internal static class ProcessOwnerAccountingJob
             registry.Drop(id);
             throw;
         }
+    }
+
+    internal static bool TryKeepNameAliveInChild(SafeFileHandle job, int pid)
+    {
+        const uint processDupHandle = 0x0040;
+        const uint processQueryLimitedInformation = 0x1000;
+        using var child = OpenProcess(processDupHandle | processQueryLimitedInformation, false, pid);
+        return !child.IsInvalid && OwnedProcessGroup.WindowsJob.Contains(child, job) &&
+            TryKeepNameAliveInChild(job, child);
+    }
+
+    private static bool TryKeepNameAliveInChild(SafeFileHandle job, SafeProcessHandle child)
+    {
+        // Windows removes the name when the last handle closes. The exact child keeps a
+        // query-only copy until exit, independently of the conductor and its registry.
+        const uint jobObjectQuery = 0x0004;
+        return DuplicateHandle(GetCurrentProcess(), job, child, out _, jobObjectQuery, false, 0);
     }
 
     internal static void ObserveExisting(ProcessOwnerKind owner, string identity, int pid)
@@ -68,4 +90,15 @@ internal static class ProcessOwnerAccountingJob
         try { return OwnedProcessGroup.WindowsJob.CreateAccountingJob(name); }
         catch (Win32Exception) { return null; }
     }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern nint GetCurrentProcess();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, int pid);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateHandle(nint sourceProcess, SafeFileHandle source, SafeProcessHandle targetProcess,
+        out nint target, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
 }
