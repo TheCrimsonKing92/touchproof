@@ -7,11 +7,14 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 internal sealed class OwnerConsoleGateProgressLoader(string logPath, string manifestPath, string durationPath, TimeProvider clock,
     string? executorConfigPath = null, int? coreBudget = null,
     OwnerConsoleJsonlTail? conductTail = null, OwnerConsoleJsonlTail? durationTail = null,
-    OwnerConsoleHostRowOwner? owners = null)
+    OwnerConsoleHostRowOwner? owners = null, Func<string, string>? readManifest = null)
 {
     private static readonly OwnerConsoleGateFailureNames FailureNames = new();
     private readonly OwnerConsoleJsonlTail _conductTail = conductTail ?? new(logPath);
     private readonly OwnerConsoleJsonlTail _durationTail = durationTail ?? new(durationPath);
+    private readonly OwnerConsoleStampedFileCache<ManifestFacts> _manifest =
+        new(manifestPath, path => ParseManifest((readManifest ?? File.ReadAllText)(path)));
+
     internal OwnerConsoleGateProgress? Load(IReadOnlyDictionary<string, string> titles)
     {
         try
@@ -19,22 +22,16 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
             var now = clock.GetUtcNow();
             var events = _conductTail.Select("gate-progress", OwnerConsoleGateProgress.ParseEvent, 1_048_576)
                 .OfType<OwnerConductEvent>().ToArray();
-            using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
-            var engine = manifest.RootElement.GetProperty("engine");
-            var maxConcurrentShards = engine.TryGetProperty("maxConcurrentShards", out var shards) &&
-                shards.ValueKind == JsonValueKind.Number && shards.TryGetInt32(out var value) && value > 0 ? value : 1;
+            var manifest = _manifest.Get();
             var executors = executorConfigPath is null ? Array.Empty<OwnerConsoleGateExecutorSlots>() :
                 RemoteLaneExecutorConfiguration.LoadExecutors(executorConfigPath)
                     .Select(executor => new OwnerConsoleGateExecutorSlots(executor.Id, executor.Slots, executor.AdmissionEnabled)).ToArray();
-            var lanes = engine.GetProperty("infrastructureTestLanes").EnumerateArray()
-                .Select(lane => new OwnerConsoleGateManifestLane(lane.GetProperty("name").GetString()!,
-                    lane.GetProperty("estimatedSerialSeconds").GetDouble())).ToArray();
             var history = File.Exists(durationPath)
                 ? _durationTail.Select("lane-duration", ParseDuration, long.MaxValue).OfType<OwnerConsoleGateDuration>().ToArray()
                 : [];
             var capacity = new OwnerConsoleGateCapacity(executors,
-                Math.Min(maxConcurrentShards, coreBudget ?? Math.Max(1, Environment.ProcessorCount / 2)), owners);
-            var gate = OwnerConsoleGateProgress.Build(now, events, lanes, history,
+                Math.Min(manifest.MaxConcurrentShards, coreBudget ?? Math.Max(1, Environment.ProcessorCount / 2)), owners);
+            var gate = OwnerConsoleGateProgress.Build(now, events, manifest.Lanes, history,
                 id => titles.FirstOrDefault(pair => pair.Key.StartsWith(id, StringComparison.Ordinal)).Value,
                 capacity: capacity.LocalBudget, executors: executors, planReader: new OwnerConsoleGateLanePlanReader());
             var evidence = _conductTail.Select("host-evidence", OwnerConsoleHostEvidenceRuns.Parse, 1_048_576).ToArray();
@@ -67,6 +64,20 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
         {
             return null;
         }
+    }
+
+    private sealed record ManifestFacts(int MaxConcurrentShards, IReadOnlyList<OwnerConsoleGateManifestLane> Lanes);
+
+    private static ManifestFacts ParseManifest(string text)
+    {
+        using var manifest = JsonDocument.Parse(text);
+        var engine = manifest.RootElement.GetProperty("engine");
+        var maxConcurrentShards = engine.TryGetProperty("maxConcurrentShards", out var shards) &&
+            shards.ValueKind == JsonValueKind.Number && shards.TryGetInt32(out var value) && value > 0 ? value : 1;
+        var lanes = engine.GetProperty("infrastructureTestLanes").EnumerateArray()
+            .Select(lane => new OwnerConsoleGateManifestLane(lane.GetProperty("name").GetString()!,
+                lane.GetProperty("estimatedSerialSeconds").GetDouble())).ToArray();
+        return new(maxConcurrentShards, lanes);
     }
 
     private static IReadOnlyList<OwnerConsoleGateLane> LoadLanes(IReadOnlyList<OwnerConsoleGateLane> lanes) =>
