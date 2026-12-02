@@ -23,10 +23,14 @@ public sealed class WorkerPolicyClassificationTests
     };
 
     private static readonly Regex SectionAnchor = new(@"^<!-- shared-discipline:(?<id>[a-z0-9-]+) -->$");
-    private static readonly Regex Heading = new(@"^ {0,3}##(?!#)(?:[ \t].*)?$");
+    private static readonly Regex H2Heading = new(@"^ {0,3}##(?!#)(?:[ \t].*)?$");
+    private static readonly Regex AtxHeading = new(@"^ {0,3}#{1,6}(?:[ \t].*)?$");
     private static readonly Regex BlockStart = new(@"^<!-- (?<name>[A-Z-]+):BEGIN -->$");
     private static readonly Regex ListItem = new(@"^(?<indent> {0,3})(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)");
     private static readonly Regex BlockQuote = new(@"^(?<indent> {0,3})>");
+    private static readonly Regex BlockText = new(@"^(?<indent> {0,3})\S");
+    private static readonly Regex ThematicBreak = new(@"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$");
+    private static readonly Regex CodeFence = new(@"^ {0,3}(?:(?<marker>`{3,})(?<info>[^`]*)|(?<marker>~{3,})(?<info>.*))$");
 
     [Fact]
     public void WorkerPolicyContainsExactlyTheClassifiedWorkerUnits()
@@ -58,6 +62,33 @@ public sealed class WorkerPolicyClassificationTests
         var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n\n", StringComparison.Ordinal);
 
         Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
+    }
+
+    [Fact]
+    public void RejectsAnUnclassifiedIndentedTopLevelParagraph()
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var precedingUnit = ReadUnit(agents, classification, "dogfood-boundary/provider-provisioning");
+        const string unclassified = " A Developer must record the affected paths before editing.";
+        var mutatedAgents = agents.Replace(precedingUnit, precedingUnit + unclassified + "\n\n", StringComparison.Ordinal);
+
+        Assert.Contains($"Unclassified AGENTS.md unit: {unclassified}", Validate(mutatedAgents, policy, classification));
+    }
+
+    [Theory]
+    [InlineData("### Worker build rule", "A Developer must record the affected paths before editing.")]
+    [InlineData("```text", "## A heading inside the fence\n```")]
+    [InlineData("***", "")]
+    public void RejectsAnUnclassifiedBlockInterruptingAParagraph(string firstLine, string restOfBlock)
+    {
+        var (agents, policy, classification) = ReadInputs();
+        var precedingUnit = ReadUnit(agents, classification, "dogfood-boundary/provider-provisioning");
+        var replacement = precedingUnit.TrimEnd('\r', '\n') + "\n" + firstLine + "\n" + restOfBlock + "\n\n";
+        var mutatedAgents = agents.Replace(precedingUnit, replacement, StringComparison.Ordinal);
+
+        var violations = Validate(mutatedAgents, policy, classification);
+        Assert.Contains($"Unclassified AGENTS.md unit: {firstLine}", violations);
+        Assert.DoesNotContain("Unanchored H2 heading: ## A heading inside the fence", violations);
     }
 
     [Fact]
@@ -194,7 +225,8 @@ public sealed class WorkerPolicyClassificationTests
         var section = "preamble";
         string? pendingHeading = null;
         string? blockEnd = null;
-        var previousBlank = true;
+        string? openFence = null;
+        var canStartParagraph = true;
         var listContentIndent = 0;
         foreach (Match match in Regex.Matches(agents, @"^[^\n]*\n?", RegexOptions.Multiline))
         {
@@ -214,7 +246,21 @@ public sealed class WorkerPolicyClassificationTests
                 continue;
             }
 
-            var isHeading = Heading.IsMatch(line);
+            var fence = CodeFence.Match(line);
+            var fenceMarker = fence.Groups["marker"].Value;
+            if (openFence is not null)
+            {
+                if (fenceMarker.Length >= openFence.Length && fenceMarker[0] == openFence[0] &&
+                    string.IsNullOrWhiteSpace(fence.Groups["info"].Value))
+                {
+                    openFence = null;
+                    canStartParagraph = true;
+                }
+
+                continue;
+            }
+
+            var isHeading = H2Heading.IsMatch(line);
             if (pendingHeading is not null)
             {
                 if (!isHeading)
@@ -225,6 +271,7 @@ public sealed class WorkerPolicyClassificationTests
                 pendingHeading = null;
                 if (isHeading)
                 {
+                    canStartParagraph = true;
                     continue;
                 }
             }
@@ -252,21 +299,31 @@ public sealed class WorkerPolicyClassificationTests
             }
 
             var blank = string.IsNullOrWhiteSpace(line);
+            var text = BlockText.Match(line);
+            var isTopLevelText = text.Success &&
+                (listContentIndent == 0 || text.Groups["indent"].Length < listContentIndent);
+            var isStandaloneBlock = isTopLevelText &&
+                (AtxHeading.IsMatch(line) || fence.Success || ThematicBreak.IsMatch(line));
+            if (isTopLevelText && fence.Success)
+            {
+                openFence = fenceMarker;
+            }
+
             var item = ListItem.Match(line);
-            var isTopLevelItem = item.Success &&
+            var isTopLevelItem = !isStandaloneBlock && item.Success &&
                 (listContentIndent == 0 || item.Groups["indent"].Length < listContentIndent);
             var quote = BlockQuote.Match(line);
             var isTopLevelQuote = quote.Success &&
                 (listContentIndent == 0 || quote.Groups["indent"].Length < listContentIndent);
             // Indented continuations and trailing blank lines belong to the unit before the next boundary.
-            if (anchor.Success || block.Success || isHeading || isTopLevelItem || isTopLevelQuote ||
-                (previousBlank && !blank && !char.IsWhiteSpace(line[0])))
+            if (anchor.Success || block.Success || isHeading || isStandaloneBlock || isTopLevelItem || isTopLevelQuote ||
+                (canStartParagraph && isTopLevelText))
             {
                 starts.Add((match.Index, section, anchor.Success));
                 listContentIndent = isTopLevelItem ? GetListContentIndent(line, item.Length) : 0;
             }
 
-            previousBlank = blank;
+            canStartParagraph = blank || isStandaloneBlock;
         }
 
         if (pendingHeading is not null)

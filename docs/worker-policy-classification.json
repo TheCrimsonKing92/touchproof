@@ -513,8 +513,8 @@
     {
       "id": "safety/stuck-worker",
       "startsWith": "For a stuck worker, use `cancel-dispatch <task-number>` (add",
-      "classification": "driver-and-operator-guidance",
-      "reason": "Tells the operator how to cancel a dispatch or stop an observed worker process."
+      "classification": "worker-guidance",
+      "reason": "Workers diagnosing build locks or stuck processes must stop only an exact known process ID and avoid broad cleanup."
     },
     {
       "id": "safety/apphost-firewall",
