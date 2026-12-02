@@ -22,8 +22,12 @@ public sealed record PlannerEvidencePayload(
 {
     public bool SemanticallyEquals(PlannerEvidencePayload? other) => other is not null &&
         CriterionIndex == other.CriterionIndex && EvidenceKey == other.EvidenceKey &&
-        Availability == other.Availability && Owner == other.Owner && Needed == other.Needed &&
-        Reason == other.Reason && Store == other.Store && StoreReference == other.StoreReference &&
+        Availability == other.Availability && Owner == other.Owner &&
+        string.Equals(PlannerEvidenceTextNormalizer.Normalize(Needed),
+            PlannerEvidenceTextNormalizer.Normalize(other.Needed), StringComparison.Ordinal) &&
+        string.Equals(PlannerEvidenceTextNormalizer.Normalize(Reason),
+            PlannerEvidenceTextNormalizer.Normalize(other.Reason), StringComparison.Ordinal) &&
+        Store == other.Store && StoreReference == other.StoreReference &&
         Repository == other.Repository &&
         (Selectors ?? []).SequenceEqual(other.Selectors ?? [], StringComparer.Ordinal);
 }
