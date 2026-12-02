@@ -93,6 +93,14 @@ internal sealed class SoloBaselineRepairStore
                 request_key TEXT PRIMARY KEY, result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS solo_repair_revision_wait (
                 goal TEXT PRIMARY KEY, state TEXT NOT NULL, missing INTEGER NOT NULL, counted_ticks TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS solo_repair_attribution_wait (
+                goal TEXT NOT NULL, finding_key TEXT NOT NULL, candidate TEXT NOT NULL, main TEXT NOT NULL,
+                state TEXT NOT NULL, first_wait_at_utc_ticks INTEGER NOT NULL, first_tick TEXT NOT NULL, last_tick TEXT NOT NULL,
+                observation_id TEXT NOT NULL, request_key TEXT, evidence TEXT NOT NULL,
+                disposition_detail TEXT, disposition_at_utc_ticks INTEGER,
+                PRIMARY KEY (goal, finding_key, candidate, main));
+            CREATE INDEX IF NOT EXISTS solo_repair_attribution_disposition
+                ON solo_repair_attribution_wait (goal, state, candidate, main, finding_key);
             CREATE TABLE IF NOT EXISTS solo_repair_conflicting_proof (
                 goal TEXT NOT NULL, identity_key TEXT NOT NULL, proof TEXT NOT NULL,
                 PRIMARY KEY (goal, identity_key, proof));
@@ -502,6 +510,9 @@ internal sealed class SoloBaselineRepairStore
     }
 
     internal static string NormalGateKey(string goal, string candidate, string main) => Key("normal-gate", goal, candidate, main);
+    internal static string AttributionFindingKey(SoloRepairFinding finding) =>
+        Key("attribution-finding", finding.Check, finding.Identity, finding.Project, finding.RequestIdentity, finding.BaselineCheck);
+
     internal static string AttributionKey(string goal, SoloRepairFinding finding, string candidate, string main) =>
         Key("attribution-selection", goal, finding.Check, finding.Identity, candidate, main,
             finding.Project, finding.RequestIdentity, finding.BaselineCheck);
@@ -622,6 +633,7 @@ internal sealed class SoloBaselineRepairStore
 
     internal bool IsEvidenceCurrent(string goal, IReadOnlyList<SoloRepairFinding> findings, string? candidate, string? main)
     {
+        if (SoloBaselineRepairTransitions.ReadEscalatedAttribution(this, goal, candidate, main) is not null) return false;
         if (findings.Count == 0) return true;
         if (candidate is null || main is null) return false;
         var dependencies = new Lazy<IReadOnlyDictionary<string, SoloRepairDependency>>(() => ReadDependencies(goal));
@@ -657,9 +669,11 @@ internal sealed class SoloBaselineRepairStore
             runBaseline.ToString(), allowCandidatePass.ToString(), finding.RequestIdentity, finding.Check, finding.Identity,
             finding.Project, finding.BaselineCheck);
 
-    internal SoloRepairCheckReceipt? ReadVerifiedCheck(string key, string identity)
+    internal SoloRepairCheckReceipt? ReadVerifiedCheck(string key, string identity) =>
+        VerifyCheckReceipt(key, identity, ReadCheck(key));
+
+    internal SoloRepairCheckReceipt? VerifyCheckReceipt(string key, string identity, SoloRepairCheckReceipt? stored)
     {
-        var stored = ReadCheck(key);
         if (stored is null || stored.Outcome == "unresolved") return stored;
         var root = ResultDirectory(key);
         if (stored.Proof is { } proof && proof.Path == Path.Combine(root, "focused-result.json"))
