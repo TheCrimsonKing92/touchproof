@@ -1,10 +1,14 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using static CostGoalOutcomeBaselineTests;
 
-// Parallel-safe: fixed instants, immutable gate observations, fixture commit ancestry and owned logs.
+// Parallel-safe: fixed instants, immutable observations, fixture ancestry, and owned logs and databases.
 public sealed class CostGoalOutcomeVerdictTests
 {
     private static readonly DateTimeOffset AdoptedAt = new(2026, 11, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly OutcomeMetricLine EscapedFailureGuardedSelection =
+        new("selection-milliseconds", "decrease", "20%", 3, new("escaped-failure-count", "must-not-increase"));
 
     [Theory]
     [InlineData(80, true)]
@@ -184,6 +188,125 @@ public sealed class CostGoalOutcomeVerdictTests
         Assert.Equal(regressed ? "guard-regressed" : null, result.Reason);
     }
 
+    [Theory]
+    [InlineData("goal", false, 1)]
+    [InlineData(null, false, 0)]
+    [InlineData("other-goal", false, 0)]
+    [InlineData(null, true, null)]
+    public async Task Evaluate_EscapedFailureCount_UsesTheEvaluatedGoalsLedgerEntries(
+        string? recordedGoalId, bool unreadable, int? expectedCount)
+    {
+        var root = Directory.CreateTempSubdirectory("escaped-failure-verdict-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "run-events.db");
+            if (unreadable)
+            {
+                await File.WriteAllTextAsync(path, new string('x', 512));
+            }
+            else
+            {
+                var ledger = new EscapedFailureLedger(new SqliteRunEventStore(path));
+                if (recordedGoalId is not null)
+                    Assert.True(await ledger.RecordAsync(recordedGoalId, "Candidate.X.First", "landed", "miss", AdoptedAt));
+            }
+
+            var source = EscapedFailureOutcomeSampleSource.Open(path);
+            var record = new CostGoalOutcomeRecord(EscapedFailureFiling(), [], [], null, false);
+            var gates = new[]
+            {
+                Gate("one", AdoptedAt, 50),
+                Gate("two", AdoptedAt.AddHours(1), 50),
+                Gate("three", AdoptedAt.AddHours(2), 50)
+            };
+
+            var result = Assert.Single(CostGoalOutcomeVerdict.Evaluate(record, gates, "landed",
+                (_, _) => false, AdoptedAt, AdoptedAt.AddDays(1), measureEscapedFailures: () => source.Measure("goal")));
+
+            var (state, reason) = expectedCount switch
+            {
+                1 => (CostGoalOutcomeState.Missed, "guard-regressed"),
+                0 => (CostGoalOutcomeState.Met, (string?)null),
+                _ => (CostGoalOutcomeState.InsufficientData, "escaped-failure-ledger-unavailable")
+            };
+            Assert.Equal(50, result.After);
+            Assert.Equal(state, result.State);
+            Assert.Equal(reason, result.Reason);
+            Assert.Equal(new OutcomeGuardResult(new(0, 1), new(expectedCount, expectedCount.HasValue ? 1 : 0)),
+                result.Guard);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    public async Task Evaluate_WorkerUsageWindowUnfilled_ReportsUnavailableLedger(int daysSinceAdoption)
+    {
+        var root = Directory.CreateTempSubdirectory("escaped-failure-worker-usage-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "run-events.db");
+            await File.WriteAllTextAsync(path, new string('x', 512));
+            var source = EscapedFailureOutcomeSampleSource.Open(path);
+            var line = EscapedFailureGuardedSelection with
+            {
+                Name = CostGoalOutcomeMetric.WorkerTurns,
+                Role = AgentRole.Developer
+            };
+            var filing = new CostGoalOutcomeFiling(AdoptedAt.AddDays(-1), null,
+                [new(line, 100, 3, null, new(0, 1))]);
+            var record = new CostGoalOutcomeRecord(filing, [], [], null, false);
+
+            var result = Assert.Single(CostGoalOutcomeVerdict.Evaluate(record, [], "landed",
+                (_, _) => false, AdoptedAt, AdoptedAt.AddDays(daysSinceAdoption),
+                measureWorkerUsage: _ => (new(100, 3), new(null, 0)),
+                measureEscapedFailures: () => source.Measure("goal")));
+
+            Assert.Equal(100, result.Before);
+            Assert.Null(result.After);
+            Assert.Equal(new OutcomeGuardResult(new(0, 1), new(null, 0)), result.Guard);
+            Assert.Equal(CostGoalOutcomeState.InsufficientData, result.State);
+            Assert.Equal("escaped-failure-ledger-unavailable", result.Reason);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    [Fact]
+    public async Task Run_DefaultSweepStoresEscapedFailureGuardRegression()
+    {
+        var root = Directory.CreateTempSubdirectory("escaped-failure-sweep-").FullName;
+        try
+        {
+            var registry = new OrchestratorProjectRegistry(Path.Combine(root, "registry"), root);
+            var workspace = OrchestratorWorkspace.ForDirectory(root, root, null, registry);
+            var goal = GoalId.New();
+            var landed = new string('a', 40);
+            var outcomes = new CostGoalOutcomeStore(workspace.OrchestratorDirectory);
+            outcomes.RecordFiling(goal, EscapedFailureFiling());
+            new MultiRepositoryLandingRecordStore(workspace.OrchestratorDirectory).Write(new MultiRepositoryLandingRecord(
+                goal, "fixture", new Dictionary<string, string> { ["default"] = landed },
+                new Dictionary<string, string>(), ["default"], AdoptedAt.AddHours(-1)));
+            new ConductEventLogWriter(workspace.ConductEventsLogPath).Append(
+                "loop-handoff", null, $"FLEET_BUILD_ADOPTED commit={landed} adopted=home", AdoptedAt);
+            var ledger = new EscapedFailureLedger(new SqliteRunEventStore(workspace.RunEventStorePath));
+            Assert.True(await ledger.RecordAsync(goal.Value, "Candidate.X.First", landed, "miss", AdoptedAt));
+            var failures = new List<string>();
+
+            CostGoalOutcomeSweep.CreateDefault(workspace, failures.Add).Run(() => AdoptedAt.AddHours(1));
+
+            Assert.Empty(failures);
+            var saved = outcomes.Read(goal)!;
+            Assert.Equal(new CostGoalOutcomeAdoption(landed, landed, AdoptedAt), saved.Adoption);
+            var verdict = Assert.Single(saved.FinalVerdicts);
+            Assert.Equal(EscapedFailureGuardedSelection, verdict.Line);
+            Assert.Equal(CostGoalOutcomeState.Missed, verdict.State);
+            Assert.Equal("guard-regressed", verdict.Reason);
+            Assert.Equal(new OutcomeGuardResult(new(0, 1), new(1, 1)), verdict.Guard);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
     [Fact]
     public void Evaluate_MatchingReplayReports_AggregatesOnlyResolvedSelectionsAndCheckedFailures()
     {
@@ -285,4 +408,7 @@ public sealed class CostGoalOutcomeVerdictTests
 
     private static CostGoalOutcomeRecord Record(OutcomeMetricLine line, double? baseline) =>
         new(new(AdoptedAt.AddDays(-1), null, [new(line, baseline, baseline is null ? 0 : 3, null)]), [], [], null, false);
+
+    private static CostGoalOutcomeFiling EscapedFailureFiling() =>
+        new(AdoptedAt.AddDays(-1), null, [new(EscapedFailureGuardedSelection, 100, 3, null, new(0, 1))]);
 }
