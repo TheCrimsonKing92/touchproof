@@ -64,8 +64,9 @@ public sealed class OwnerConsoleGateProgressPaneRouteTests
 
     private static int Calls(OwnerConsoleRefreshReuseFixture fixture, string loader)
     {
-        var match = Regex.Match(fixture.TimingLine!, @"\b" + loader + @"=(\d+)/");
-        Assert.True(match.Success, $"No {loader} count in {fixture.TimingLine}");
+        var detail = fixture.Timings.Detail();
+        var match = Regex.Match(detail, @"\b" + loader + @"=(\d+)/");
+        Assert.True(match.Success, $"No {loader} count in {detail}");
         return int.Parse(match.Groups[1].Value);
     }
 }

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
@@ -11,18 +13,65 @@ internal static class FindingEvidenceReceiptSelector
         string executionBasis, out FindingEvidenceReviewContinuation? continuation, out string reason)
     {
         continuation = null;
-        reason = "review-context-or-lineage-unavailable";
         var prior = reviewer.LastVerification ?? reviewer.VerificationHistory.LastOrDefault();
-        if (reviewer.RequiredRole != AgentRole.Reviewer || prior?.CandidateIdentity is null ||
-            !CandidateIdentity.AreSameCandidate(prior.CandidateIdentity, identity) ||
-            !string.Equals(prior.ReviewedCommit, candidateSha, StringComparison.OrdinalIgnoreCase) ||
-            prior.DispatchStartedAt is not { } dispatchAt ||
-            !WorkerResultBlockers.TryFindReviewFindingRound(prior, out var reviewRound, out _)) return false;
+        if (prior is null)
+        {
+            reason = FormatPrerequisiteFailure("prior-verification", null, "present");
+            return false;
+        }
+        if (reviewer.RequiredRole != AgentRole.Reviewer)
+        {
+            reason = FormatPrerequisiteFailure("prior-verification-role", reviewer.RequiredRole.ToString(), nameof(AgentRole.Reviewer));
+            return false;
+        }
+        if (prior.CandidateIdentity is null || !CandidateIdentity.AreSameCandidate(prior.CandidateIdentity, identity))
+        {
+            reason = FormatPrerequisiteFailure("candidate-identity", prior.CandidateIdentity?.Canonical, identity.Canonical);
+            return false;
+        }
+        if (!string.Equals(prior.ReviewedCommit, candidateSha, StringComparison.OrdinalIgnoreCase))
+        {
+            reason = FormatPrerequisiteFailure("reviewed-commit", prior.ReviewedCommit, candidateSha);
+            return false;
+        }
+        if (prior.DispatchStartedAt is not { } dispatchAt)
+        {
+            reason = FormatPrerequisiteFailure("dispatch-time", null, "present");
+            return false;
+        }
+        if (!WorkerResultBlockers.TryFindReviewFindingRound(prior, out var reviewRound, out _))
+        {
+            reason = FormatPrerequisiteFailure("review-finding-round", null, "present");
+            return false;
+        }
         var delivered = reviewer.DispatchHistory.SingleOrDefault(dispatch => dispatch.DispatchedAt == dispatchAt)
             ?.FindingEvidenceReviewContext;
-        if (delivered is null || delivered.GoalId != goal.Id.Value || delivered.TaskId != reviewer.Id.Value ||
-            delivered.DispatchAt != dispatchAt || !string.Equals(delivered.CandidateSha, candidateSha, StringComparison.OrdinalIgnoreCase))
+        if (delivered is null)
+        {
+            reason = FormatPrerequisiteFailure("delivered-context", null, "present");
             return false;
+        }
+        if (delivered.GoalId != goal.Id.Value)
+        {
+            reason = FormatPrerequisiteFailure("delivered-context-goal", delivered.GoalId, goal.Id.Value);
+            return false;
+        }
+        if (delivered.TaskId != reviewer.Id.Value)
+        {
+            reason = FormatPrerequisiteFailure("delivered-context-task", delivered.TaskId, reviewer.Id.Value);
+            return false;
+        }
+        if (delivered.DispatchAt != dispatchAt)
+        {
+            reason = FormatPrerequisiteFailure("delivered-context-dispatch-time",
+                delivered.DispatchAt.ToString("O", CultureInfo.InvariantCulture), dispatchAt.ToString("O", CultureInfo.InvariantCulture));
+            return false;
+        }
+        if (!string.Equals(delivered.CandidateSha, candidateSha, StringComparison.OrdinalIgnoreCase))
+        {
+            reason = FormatPrerequisiteFailure("delivered-context-candidate-sha", delivered.CandidateSha, candidateSha);
+            return false;
+        }
         var required = ReviewFindings.GetOpenBlockingFindings(reviewRound.Findings, goal.EffectiveAcceptanceCriteriaCorrections);
         reason = "source-correction-or-required-request-unavailable";
         if (required.Count == 0 || required.Any(finding => finding.Category != FindingCategory.TestEvidence || finding.EvidenceRequest is null))
@@ -90,6 +139,9 @@ internal static class FindingEvidenceReceiptSelector
         reason = "complete-newly-applicable-evidence-round";
         return true;
     }
+
+    private static string FormatPrerequisiteFailure(string fact, string? observed, string expected) =>
+        $"{fact}: observed={JsonSerializer.Serialize(observed)}; expected={JsonSerializer.Serialize(expected)}";
 
     // Receipt closure is a decision over an existing worker round, not a new execution round.
     // Recover only its explicitly retained finding/outcome and receipt lineage, never arbitrary history.
