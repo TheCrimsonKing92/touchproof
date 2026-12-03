@@ -1,0 +1,10 @@
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testId="2ea3224a-b8e8-7d59-11b6-e71086f18ad0" testName="OwnerExperimentReadingQuestionTests.ReadAsync_UnrecognisedKey_SkipsItemWithoutHiddenQuestion(key: &quot;experiment-reading-due:1a2b3c4d0000000000000000000&quot;···)" duration="00:00:00.2133661" outcome="Passed" />
+    <UnitTestResult testId="0a4426d9-e30b-69d7-aa84-1d57e3b04713" testName="OwnerExperimentReadingQuestionTests.ReadAsync_UnrecognisedKey_SkipsItemWithoutHiddenQuestion(key: &quot;experiment-reading-due:1a2b3c4d0000000000000000000&quot;···)" duration="00:00:00.0584351" outcome="Passed" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest id="2ea3224a-b8e8-7d59-11b6-e71086f18ad0" name="OwnerExperimentReadingQuestionTests.ReadAsync_UnrecognisedKey_SkipsItemWithoutHiddenQuestion(key: &quot;experiment-reading-due:1a2b3c4d0000000000000000000&quot;···)"><TestMethod className="OwnerExperimentReadingQuestionTests" name="ReadAsync_UnrecognisedKey_SkipsItemWithoutHiddenQuestion" /></UnitTest>
+    <UnitTest id="0a4426d9-e30b-69d7-aa84-1d57e3b04713" name="OwnerExperimentReadingQuestionTests.ReadAsync_UnrecognisedKey_SkipsItemWithoutHiddenQuestion(key: &quot;experiment-reading-due:1a2b3c4d0000000000000000000&quot;···)"><TestMethod className="OwnerExperimentReadingQuestionTests" name="ReadAsync_UnrecognisedKey_SkipsItemWithoutHiddenQuestion" /></UnitTest>
+  </TestDefinitions>
+</TestRun>

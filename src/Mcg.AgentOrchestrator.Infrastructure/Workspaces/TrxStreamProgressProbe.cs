@@ -14,7 +14,7 @@ internal sealed class TrxStreamProgressProbe(string resultsDirectory) : IAccepta
             if (!Directory.Exists(resultsDirectory))
                 return null;
 
-            var files = new DirectoryInfo(resultsDirectory).EnumerateFiles("trx-stream-*.bin",
+            var files = new DirectoryInfo(resultsDirectory).EnumerateFiles(AcceptanceLaneResultsDirectory.StreamFilePattern,
                 new EnumerationOptions
                 {
                     RecurseSubdirectories = true,

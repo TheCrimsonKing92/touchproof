@@ -23,14 +23,17 @@ internal static class CliTimingRecorder
             if (path is null) return;
             var verb = args.Count == 0 ? "" : args[0];
             var root = OrchestratorWorkspace.ResolveRepoRoot();
+            var phases = CliInvocationPhases.Begin();
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             {
+                using var invocation = phases;
                 try
                 {
                     var completed = DateTimeOffset.UtcNow;
                     var elapsed = watch.Elapsed.TotalMilliseconds;
                     var directory = OrchestratorWorkspace.ForDirectory(root).LogDirectory;
-                    Write(directory, verb, path, started, completed, elapsed, Environment.ExitCode);
+                    Write(directory, verb, path, started, completed, elapsed, Environment.ExitCode,
+                        phases: invocation.Snapshot());
                 }
                 catch { /* Telemetry never changes command output or results. */ }
             };
@@ -40,7 +43,8 @@ internal static class CliTimingRecorder
 
     internal static void Write(string directory, string verb, string? path, string? started,
         DateTimeOffset completed, double appElapsedMs, int exitCode,
-        Func<DateTimeOffset>? processStarted = null)
+        Func<DateTimeOffset>? processStarted = null,
+        IReadOnlyList<CliInvocationPhases.Phase>? phases = null)
     {
         try
         {
@@ -53,13 +57,32 @@ internal static class CliTimingRecorder
             double? launcherElapsed = valid
                 ? Math.Max(0, (completed - launcherStarted!.Value).TotalMilliseconds)
                 : null;
-            CliTimingLogWriter.Append(directory, new
+            var record = new
             {
                 timestamp = completed.ToUniversalTime(), verb,
                 launcher_path = valid ? path : null,
                 launcher_elapsed_ms = launcherElapsed,
                 app_elapsed_ms = Math.Max(0, appElapsedMs), exit_code = exitCode
-            });
+            };
+            if (phases is { Count: > 0 })
+            {
+                CliTimingLogWriter.Append(directory, new
+                {
+                    record.timestamp, record.verb,
+                    record.launcher_path, record.launcher_elapsed_ms,
+                    record.app_elapsed_ms, record.exit_code,
+                    phases = phases.Select(phase => new
+                    {
+                        name = phase.Name,
+                        wall_elapsed_ms = phase.WallElapsedMs,
+                        bytes_read = phase.BytesRead
+                    }).ToArray()
+                });
+            }
+            else
+            {
+                CliTimingLogWriter.Append(directory, record);
+            }
         }
         catch { }
     }

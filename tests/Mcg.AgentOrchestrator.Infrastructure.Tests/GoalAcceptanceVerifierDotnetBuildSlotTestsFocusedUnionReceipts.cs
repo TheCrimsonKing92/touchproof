@@ -97,7 +97,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedUnionReceip
     {
         var root = CreateManifestWorkspace("""{"version":1,"checks":[],"forbiddenChangedPathGlobs":[]}""");
         var goal = new GoalId(Guid.NewGuid().ToString("N"));
-        var receipts = new List<string>();
+        var receipts = new List<(string InvocationPath, string CanonicalPath)>();
         try
         {
             var directory = Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
@@ -114,15 +114,18 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedUnionReceip
                 var classIndex = Array.IndexOf(argv, "--filter-class");
                 var identity = classIndex >= 0 ? ClassA + ".Executed" : MethodA;
                 WriteMtpTrx(argv, 1, [identity]);
-                receipts.Add(Path.Combine(argv[Array.IndexOf(argv, "--results-directory") + 1],
-                    argv[Array.IndexOf(argv, "--report-trx-filename") + 1]));
+                var invocationDirectory = argv[Array.IndexOf(argv, "--results-directory") + 1];
+                var trxFileName = argv[Array.IndexOf(argv, "--report-trx-filename") + 1];
+                var invocationPath = Path.Combine(invocationDirectory, trxFileName);
+                var canonicalPath = Path.Combine(Directory.GetParent(invocationDirectory)!.FullName, trxFileName);
+                receipts.Add((invocationPath, canonicalPath));
                 if (index == failingPartition)
                 {
-                    var trx = System.Xml.Linq.XDocument.Load(receipts[^1]);
+                    var trx = System.Xml.Linq.XDocument.Load(invocationPath);
                     trx.Descendants("UnitTestResult").Single().SetAttributeValue("outcome", "Failed");
                     trx.Descendants("Counters").Single().SetAttributeValue("passed", 0);
                     trx.Descendants("Counters").Single().SetAttributeValue("failed", 1);
-                    trx.Save(receipts[^1]);
+                    trx.Save(invocationPath);
                 }
                 return Task.FromResult(new CommandResult(index == failingPartition ? 1 : 0, "Executed one test."));
             });
@@ -134,13 +137,14 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedUnionReceip
             Assert.Contains(result.Checks, check => !check.Passed);
             Assert.Contains(result.Checks, check => check.Passed);
             Assert.Equal(2, Assert.Single(result.Coverage!.TargetToChecks).CheckNames.Count);
-            Assert.Equal(2, receipts.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            Assert.Equal(2, receipts.Select(receipt => receipt.CanonicalPath).Distinct(StringComparer.OrdinalIgnoreCase).Count());
             Assert.Empty(Assert.Single(result.Arms!).NotRunSelections!);
-            Assert.All(receipts, path =>
+            Assert.All(receipts, receipt =>
             {
-                Assert.True(File.Exists(path));
-                Assert.Contains(result.Checks, check => (check.TestResultPaths ?? []).Contains(path));
-                Assert.Contains(path, result.Summary, StringComparison.Ordinal);
+                Assert.False(File.Exists(receipt.InvocationPath));
+                Assert.True(File.Exists(receipt.CanonicalPath));
+                Assert.Contains(result.Checks, check => (check.TestResultPaths ?? []).Contains(receipt.CanonicalPath));
+                Assert.Contains(receipt.CanonicalPath, result.Summary, StringComparison.Ordinal);
             });
         }
         finally

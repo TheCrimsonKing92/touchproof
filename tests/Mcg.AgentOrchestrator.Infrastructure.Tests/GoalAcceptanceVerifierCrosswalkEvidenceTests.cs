@@ -231,10 +231,15 @@ public sealed class GoalAcceptanceVerifierCrosswalkEvidenceTests
         Assert.Equal(result.AttemptId, solution.TestResultAttemptId);
         Assert.Equal(0, solution.TestResultRunOrdinal);
         Assert.False(solution.TestResultIsExplicitCrossAttemptReuse);
-        Assert.True(File.Exists(Assert.Single(solution.TestResultPaths!)));
+        var retainedTrxPath = Assert.Single(solution.TestResultPaths!);
+        Assert.True(File.Exists(retainedTrxPath));
         Assert.True(AcceptanceCohortGateEvidence.HasCoherentTrxEvidence(solution.TestResultPaths));
         Assert.Null(solution.NormalizedTestResultWriteFailure);
-        Assert.Single(solution.NormalizedTestResultPaths!);
+        Assert.True(solution.TrxFailureProjectionValidated);
+        Assert.Null(solution.NormalizedTestResultPaths);
+        Assert.False(File.Exists(NormalizedTestResultWriter.PathFor(retainedTrxPath)));
+        var projection = Assert.IsType<TestResultReadResult>(NormalizedGateResultStep.ReadProjection(retainedTrxPath));
+        Assert.Single(projection.Records);
         var project = Assert.Single(result.Checks, check => check.Name == "project tests");
         Assert.Equal([solution.Name], project.CoveredBy);
         Assert.Equal("covered by: solution tests", project.ResultSummary);
@@ -260,7 +265,6 @@ public sealed class GoalAcceptanceVerifierCrosswalkEvidenceTests
         }
 
         // A producer pass cannot compensate for an invalid declared TRX contract.
-        var retainedTrxPath = Assert.Single(solution.TestResultPaths!);
         var validTrx = File.ReadAllText(retainedTrxPath);
         foreach (var missingNamespace in new[] { false, true })
         {

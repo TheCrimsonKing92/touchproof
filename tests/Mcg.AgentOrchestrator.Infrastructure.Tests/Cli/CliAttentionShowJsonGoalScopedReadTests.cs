@@ -265,7 +265,7 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
             throw new NotSupportedException("The JSON command must load goals through the counted seam.");
     }
 
-    private sealed class CountingStore(ICollaborationItemStore inner) : ICollaborationItemStore
+    internal sealed class CountingStore(ICollaborationItemStore inner) : ICollaborationItemStore
     {
         public int WholeStoreReads { get; private set; }
         public int QueueReads { get; private set; }

@@ -10,7 +10,6 @@ public sealed class PreReviewFocusedEvidenceVerifierTests : GoalAcceptanceVerifi
         const string infrastructureTestName =
             "Mcg.AgentOrchestrator.Infrastructure.Tests.GoalAcceptanceVerifierTests.VerifiesSafeCommand";
         var calls = new List<string[]>();
-        string? infrastructureTrxPath = null;
         var root = CreateManifestWorkspace("""
             {
               "version": 1,
@@ -25,7 +24,7 @@ public sealed class PreReviewFocusedEvidenceVerifierTests : GoalAcceptanceVerifi
                 calls.Add(args);
                 if (IsMtpExecutableCall(args, "Mcg.AgentOrchestrator.Infrastructure.Tests"))
                 {
-                    infrastructureTrxPath = WriteMtpTrx(args, infrastructureTestName);
+                    _ = WriteMtpTrx(args, infrastructureTestName);
                     return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(
                         0,
                         "Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1."));
@@ -51,7 +50,7 @@ public sealed class PreReviewFocusedEvidenceVerifierTests : GoalAcceptanceVerifi
             Assert.True(result.Passed);
             var candidate = Assert.Single(result.Arms!);
             Assert.Equal(FindingEvidenceArm.Candidate, candidate.Arm);
-            Assert.Contains(candidate.Checks, check => check.TestProjectPath ==
+            var infrastructureCheck = Assert.Single(candidate.Checks, check => check.TestProjectPath ==
                 "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj");
             Assert.Contains(candidate.Checks, check => check.TestProjectPath ==
                 "tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj");
@@ -61,7 +60,7 @@ public sealed class PreReviewFocusedEvidenceVerifierTests : GoalAcceptanceVerifi
                 IsMtpExecutableCall(call, "Mcg.AgentOrchestrator.Infrastructure.Tests"));
             AssertArgumentPair(infrastructureCall, "--filter-class", "*GoalAcceptanceVerifierTests*");
             AssertArgumentPair(infrastructureCall, "--filter-not-trait", "Category=HostIntegration");
-            var infrastructureTrx = File.ReadAllText(Assert.IsType<string>(infrastructureTrxPath));
+            var infrastructureTrx = File.ReadAllText(Assert.Single(infrastructureCheck.TestResultPaths!));
             Assert.Contains($"testName=\"{infrastructureTestName}\"", infrastructureTrx, StringComparison.Ordinal);
             Assert.DoesNotContain("Mcg.Tests.PassingTest", infrastructureTrx, StringComparison.Ordinal);
             Assert.DoesNotContain(calls, call =>

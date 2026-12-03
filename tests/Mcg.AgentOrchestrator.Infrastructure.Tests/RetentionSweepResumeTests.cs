@@ -145,7 +145,7 @@ public sealed class RetentionSweepResumeTests
     private static string CursorPath(RetentionReclaimFixture fixture) =>
         StorageRetentionResumeCursor.PathFor(fixture.OrchestratorDirectory);
 
-    private static StorageRetentionResult Run(RetentionReclaimFixture fixture,
+    internal static StorageRetentionResult Run(RetentionReclaimFixture fixture,
         Action<string>? hook = null, List<string>? visited = null, DateTimeOffset? now = null,
         Action<AttemptDirectoryPassStats>? observer = null) =>
         StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory,
@@ -155,5 +155,7 @@ public sealed class RetentionSweepResumeTests
             {
                 visited?.Add(Path.GetFileName(pass.Directory));
                 observer?.Invoke(pass);
-            });
+            },
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(
+                fixture.ExecutionDirectory, fixture.RecordStorageHealthMeasurement).Writer);
 }

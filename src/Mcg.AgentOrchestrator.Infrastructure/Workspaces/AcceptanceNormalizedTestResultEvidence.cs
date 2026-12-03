@@ -12,6 +12,10 @@ public sealed partial record AcceptanceCheckResult
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? NormalizedTestResultPaths { get; init; }
 
+    // A new single-TRX receipt can reproduce the normalized failure list on demand.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TrxFailureProjectionValidated { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NormalizedTestResultWriteFailure? NormalizedTestResultWriteFailure { get; init; }
 }

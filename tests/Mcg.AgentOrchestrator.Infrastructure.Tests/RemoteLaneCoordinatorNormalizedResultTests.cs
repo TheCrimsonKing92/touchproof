@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
@@ -8,22 +7,22 @@ public sealed class RemoteLaneCoordinatorNormalizedResultTests
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
-    public async Task RetainedGreen_AttachesEveryReadablePeerWithSourceIdentities(int count)
+    public async Task RetainedGreen_ProjectsEveryCanonicalTrxWithSourceIdentities(int count)
     {
         using var fixture = new Fixture(count);
 
         var receipt = fixture.AssertAccepted(await fixture.RunAsync());
 
         Assert.Null(receipt.NormalizedTestResultWriteFailure);
-        Assert.Equal(fixture.RetainedPaths.Select(NormalizedTestResultWriter.PathFor), receipt.NormalizedTestResultPaths);
-        Assert.All(receipt.NormalizedTestResultPaths!, path => AssertReadablePeer(path));
+        Assert.Null(receipt.NormalizedTestResultPaths);
+        Assert.All(fixture.RetainedPaths, AssertProjected);
         Assert.Empty(Directory.EnumerateFiles(fixture.RemoteDirectory, "*.ctrf.json"));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ObstructedPeers_PreserveSuccessesFailuresAndAcceptedSource(bool multiple)
+    public async Task ObstructedFormerPeers_PreserveAcceptedSource(bool multiple)
     {
         using var fixture = new Fixture(4);
         var blockedIndices = multiple ? new[] { 1, 2 } : new[] { 1 };
@@ -32,23 +31,9 @@ public sealed class RemoteLaneCoordinatorNormalizedResultTests
 
         var receipt = fixture.AssertAccepted(await fixture.RunAsync());
 
-        var expected = fixture.RetainedPaths.Where((_, index) => !blockedIndices.Contains(index))
-            .Select(NormalizedTestResultWriter.PathFor).ToArray();
-        Assert.Equal(expected, receipt.NormalizedTestResultPaths);
-        Assert.All(expected, path => AssertReadablePeer(path));
-        var failure = Assert.IsType<NormalizedTestResultWriteFailure>(receipt.NormalizedTestResultWriteFailure);
-        Assert.Equal(NormalizedTestResultWriter.PathFor(fixture.RetainedPaths[1]), failure.TargetPath);
-        Assert.Equal(NormalizedTestResultWriteFailure.WriteFailed, failure.Reason);
-        Assert.True(failure.Detail.Contains(nameof(IOException), StringComparison.Ordinal) ||
-            failure.Detail.Contains(nameof(UnauthorizedAccessException), StringComparison.Ordinal), failure.Detail);
-        if (multiple)
-        {
-            var secondTarget = NormalizedTestResultWriter.PathFor(fixture.RetainedPaths[2]);
-            Assert.Contains($"TargetPath={secondTarget}; Reason={NormalizedTestResultWriteFailure.WriteFailed}; Detail=", failure.Detail);
-            var secondDetail = failure.Detail.Split("; Detail=", StringSplitOptions.None)[1];
-            Assert.True(secondDetail.StartsWith(nameof(IOException), StringComparison.Ordinal) ||
-                secondDetail.StartsWith(nameof(UnauthorizedAccessException), StringComparison.Ordinal), secondDetail);
-        }
+        Assert.Null(receipt.NormalizedTestResultPaths);
+        Assert.Null(receipt.NormalizedTestResultWriteFailure);
+        Assert.All(fixture.RetainedPaths, AssertProjected);
         Assert.Empty(Directory.EnumerateFiles(fixture.AttemptDirectory, "*.tmp"));
         Assert.Empty(Directory.EnumerateFiles(fixture.RemoteDirectory, "*.ctrf.json"));
     }
@@ -75,13 +60,12 @@ public sealed class RemoteLaneCoordinatorNormalizedResultTests
         Assert.All(fixture.SourcePaths, path => Assert.Equal(fixture.SourceContents[path], File.ReadAllText(path)));
     }
 
-    private static void AssertReadablePeer(string path)
+    private static void AssertProjected(string path)
     {
         Assert.True(File.Exists(path), path);
-        using var document = JsonDocument.Parse(File.ReadAllText(path));
-        Assert.Equal("trx", document.RootElement.GetProperty("results").GetProperty("tool").GetProperty("name").GetString());
-        var normalized = new NormalizedTestResultSource().Read(path);
-        var source = new TrxTestResultSource().Read(path[..^NormalizedTestResultWriter.FileSuffix.Length] + ".trx");
+        Assert.False(File.Exists(NormalizedTestResultWriter.PathFor(path)));
+        var normalized = Assert.IsType<TestResultReadResult>(NormalizedGateResultStep.ReadProjection(path));
+        var source = new TrxTestResultSource().Read(path);
         Assert.Equal(TestResultReadStatus.Readable, source.Status);
         Assert.Equal(TestResultReadStatus.Readable, normalized.Status);
         Assert.Equal(2, normalized.Records.Count);
@@ -171,7 +155,10 @@ public sealed class RemoteLaneCoordinatorNormalizedResultTests
             var expected = new AcceptanceCheckResult(_check.Name, true, 0, null,
                 ResultSummary: "remote-executor=executor", TestResultPaths: receipt.TestResultPaths,
                 TestResultAttemptId: request.AttemptId, ExecutedTestCount: SourcePaths.Length * 2,
-                DiscoveredTestCount: SourcePaths.Length * 2, CompletionDecision: decision, TestProjectPath: _check.Project);
+                DiscoveredTestCount: SourcePaths.Length * 2, CompletionDecision: decision, TestProjectPath: _check.Project)
+            {
+                TrxFailureProjectionValidated = SourcePaths.Length == 1
+            };
             Assert.Equal(expected, receipt with { NormalizedTestResultPaths = null, NormalizedTestResultWriteFailure = null });
             Assert.Equal(RetainedPaths, receipt.TestResultPaths);
             foreach (var path in SourcePaths)
