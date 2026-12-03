@@ -13,6 +13,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private const string OtherTest = "UnownedTests.Other";
     private const string Inconclusive = "outcome=Failed attempts=1 fallback=ordinary reason=inconclusive";
     private const string SharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/Candidate0.cs";
+    private const string RenamedSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/RenamedCandidate0.cs";
     private const string SharedBase = "public class Candidate0Tests {\n    // Main original\n    // Separator\n    // Goal original\n}\n";
     private static readonly string SharedChange = SharedBase.Replace("Goal original", "Goal change", StringComparison.Ordinal);
     private static readonly ConductorAutonomyPolicy Policy = ConductorAutonomyPolicy.Permissive;
@@ -167,16 +168,24 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         });
     }
 
-    [Fact]
-    public void ThirdAdmission_MainIntegrationOnlyRevisionChange_KeepsSharedMemberOutOfTrain()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThirdAdmission_MainIntegrationOnlyRevisionChange_KeepsSharedMemberOutOfTrain(bool renameSharedSource)
     {
         WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
         {
             var repo = scenario.Workspace.ExecutionDirectory;
             // This edit falls inside the old patch ID's diff context but merges cleanly.
-            CommitSharedSource(repo, SharedBase.Replace("Main original", "Main change", StringComparison.Ordinal), "Edit nearby lines on main");
+            var mainChange = SharedBase.Replace("Main original", "Main change", StringComparison.Ordinal);
+            CommitSharedSource(repo, mainChange, "Edit nearby lines on main");
             var worktree = Assert.IsType<string>(GoalWorktrees.TryResolve(repo, scenario.Shared.GoalId));
             RunGit(worktree, "merge", "--no-edit", "main");
+            if (renameSharedSource)
+            {
+                Assert.Equal(mainChange, File.ReadAllText(Path.Combine(worktree, RenamedSharedPath)));
+                Assert.False(File.Exists(Path.Combine(worktree, SharedPath)));
+            }
             RunGit(repo, "repack", "-a", "-d");
 
             var projections = ProjectForAdmission(scenario);
@@ -206,7 +215,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
                 onSkipped: (goal, reason) => skipped.Add((goal, reason))));
             Assert.Equal((shared.GoalId, ConductorMergeTrainSkipReason.TrainImplicatedMember), Assert.Single(skipped));
             Assert.Equal(projections.Skip(1).Take(3).Select(member => member.GoalId), selection.Members.Select(member => member.GoalId));
-        });
+        }, renameSharedSource: renameSharedSource);
     }
 
     [Fact]
@@ -293,16 +302,26 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     }
 
     private void WithTwoInconclusiveFailures(bool includePassingTrain, Action<Scenario> verify,
-        Action<OrchestratorWorkspace>? beforeSecondFailure = null)
+        Action<OrchestratorWorkspace>? beforeSecondFailure = null, bool renameSharedSource = false)
     {
         string[] projects = ["Core", "Infrastructure", "Dashboard", "Execution", "Domain"];
-        var copy = template.Copy("inconclusive-isolation", projects.Length, (repo, ids) =>
+        var recipe = renameSharedSource ? "inconclusive-isolation-rename" : "inconclusive-isolation";
+        var copy = template.Copy(recipe, projects.Length, (repo, ids) =>
         {
             // Keep checkout bytes consistent with the template's hermetic index refresh.
             RunGit(repo, "config", "--local", "core.autocrlf", "false");
             AddAcceptanceManifest(repo);
             CommitSharedSource(repo, SharedBase, "Seed shared candidate source");
-            CreateWorktreeCandidate(repo, ids[0], SharedPath, SharedChange);
+            if (renameSharedSource)
+            {
+                var worktree = GoalWorktrees.Ensure(repo, ids[0]);
+                RunGit(worktree, "mv", SharedPath, RenamedSharedPath);
+                RunGit(worktree, "commit", "-m", "Rename shared candidate source");
+            }
+            else
+            {
+                CreateWorktreeCandidate(repo, ids[0], SharedPath, SharedChange);
+            }
             for (var index = 1; index < ids.Length; index++)
                 CreateWorktreeCandidate(repo, ids[index], $"tests/Mcg.AgentOrchestrator.{projects[index]}.Tests/Candidate{index}.cs",
                     $"public class Candidate{index}Tests {{ }}");

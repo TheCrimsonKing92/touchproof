@@ -9,34 +9,25 @@ internal static class MergeTrainOwnChangePatchId
         MergeTrainGitObjectReader objects)
     {
         if (changes.Count == 0) return null;
+        var renames = FindExactRenames(changes);
+        var destinations = renames.Values.ToHashSet();
         Span<byte> sum = stackalloc byte[SHA1.HashSizeInBytes];
         sum.Clear();
         foreach (var change in changes)
         {
-            var oldExists = change.OldMode != "000000";
-            var newExists = change.NewMode != "000000";
-            var path = Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(change.Path));
-            var patch = new StringBuilder();
-            AppendNormalized(patch, $"diff --git a/{path} b/{path}");
-            if (!oldExists) patch.Append("newfilemode").Append(change.NewMode);
-            else if (!newExists) patch.Append("deletedfilemode").Append(change.OldMode);
-            else if (change.OldMode != change.NewMode)
-                patch.Append("oldmode").Append(change.OldMode).Append("newmode").Append(change.NewMode);
+            if (destinations.Contains(change)) continue;
 
-            if (change.OldId != change.NewId)
+            var patch = new StringBuilder();
+            if (renames.TryGetValue(change, out var destination))
             {
-                var before = ReadContent(objects, change.OldMode, change.OldId);
-                var after = ReadContent(objects, change.NewMode, change.NewId);
-                if (IsBinary(before) || IsBinary(after))
-                {
-                    patch.Append(change.OldId).Append(change.NewId);
-                }
-                else if (before.Length != 0 || after.Length != 0)
-                {
-                    AppendNormalized(patch, "--- " + (oldExists ? $"a/{path}" : "/dev/null"));
-                    AppendNormalized(patch, "+++ " + (newExists ? $"b/{path}" : "/dev/null"));
-                    if (!AppendTextChanges(patch, Lines(before), Lines(after))) return null;
-                }
+                var from = EncodePath(change.Path);
+                var to = EncodePath(destination.Path);
+                AppendNormalized(patch, $"diff --git a/{from} b/{to}");
+                AppendNormalized(patch, $"similarity index 100%\nrename from {from}\nrename to {to}");
+            }
+            else if (!AppendFilePatch(patch, change, objects))
+            {
+                return null;
             }
 
             // Sum the file hashes in little-endian order, as in stable patch IDs.
@@ -51,6 +42,57 @@ internal static class MergeTrainOwnChangePatchId
         }
         return Convert.ToHexStringLower(sum);
     }
+
+    private static Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry> FindExactRenames(
+        IReadOnlyList<GoalBranchTreeContentDetector.Entry> changes)
+    {
+        // Match one-to-one moves by object and mode so that edits inherited from main
+        // can change the object on both sides without becoming part of the move's patch.
+        var additions = changes.Where(entry => entry.OldMode == "000000")
+            .ToLookup(entry => (entry.NewMode, entry.NewId));
+        var deletions = changes.Where(entry => entry.NewMode == "000000")
+            .GroupBy(entry => (entry.OldMode, entry.OldId));
+        var renames = new Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry>();
+        foreach (var sources in deletions)
+        {
+            var targets = additions[sources.Key];
+            if (sources.Count() == 1 && targets.Count() == 1)
+                renames.Add(sources.Single(), targets.Single());
+        }
+
+        return renames;
+    }
+
+    private static bool AppendFilePatch(StringBuilder patch, GoalBranchTreeContentDetector.Entry change,
+        MergeTrainGitObjectReader objects)
+    {
+        var oldExists = change.OldMode != "000000";
+        var newExists = change.NewMode != "000000";
+        var path = EncodePath(change.Path);
+        AppendNormalized(patch, $"diff --git a/{path} b/{path}");
+        if (!oldExists) patch.Append("newfilemode").Append(change.NewMode);
+        else if (!newExists) patch.Append("deletedfilemode").Append(change.OldMode);
+        else if (change.OldMode != change.NewMode)
+            patch.Append("oldmode").Append(change.OldMode).Append("newmode").Append(change.NewMode);
+
+        if (change.OldId == change.NewId) return true;
+        var before = ReadContent(objects, change.OldMode, change.OldId);
+        var after = ReadContent(objects, change.NewMode, change.NewId);
+        if (IsBinary(before) || IsBinary(after))
+        {
+            patch.Append(change.OldId).Append(change.NewId);
+        }
+        else if (before.Length != 0 || after.Length != 0)
+        {
+            AppendNormalized(patch, "--- " + (oldExists ? $"a/{path}" : "/dev/null"));
+            AppendNormalized(patch, "+++ " + (newExists ? $"b/{path}" : "/dev/null"));
+            return AppendTextChanges(patch, Lines(before), Lines(after));
+        }
+
+        return true;
+    }
+
+    private static string EncodePath(string path) => Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(path));
 
     private static byte[] ReadContent(MergeTrainGitObjectReader objects, string mode, string id) => mode switch
     {
