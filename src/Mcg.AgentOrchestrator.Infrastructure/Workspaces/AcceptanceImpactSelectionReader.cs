@@ -44,6 +44,7 @@ internal static class AcceptanceImpactSelectionReader
             : impact.Selection;
         return new(selection, classes, (guards?.Classes ?? []).Concat(impact.DeclaredGuards.Selections
             .Select(item => item.ClassName)).Concat(LaunchBudgetGuardClasses.Select(changedFiles, classes))
+            .Concat(HeavyFixtureBaselineGuardClasses.Select(changedFiles, classes))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
             ProjectClasses: project => routing.TestProjects.FirstOrDefault(item => item.Path.Equals(
                 Path.GetFullPath(project, checkout), StringComparison.OrdinalIgnoreCase)) is { } match
