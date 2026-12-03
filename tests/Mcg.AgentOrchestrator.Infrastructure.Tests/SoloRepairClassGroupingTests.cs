@@ -171,6 +171,78 @@ public sealed class SoloRepairClassGroupingTests
     }
 
     [Fact]
+    public async Task SameGoal_BatchedSignedRows_KeepsOneLinkAndRegatesAfterLanding()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var goal = NewCandidate(fixture, fixture.Kernel);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        var driver = Driver(fixture.Kernel, workspace, new ControlledVerifier(fixture.Root));
+        var path = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
+        var store = new SoloBaselineRepairStore(path);
+
+        await fixture.Produce(baselineFails: true, attemptId: goal.Id.Value, candidateWorktree: Worktree(fixture, goal),
+            goal: goal, firstCase: "(value: 1)");
+        AssertHold(Complete(driver, goal, fixture.Summary), SoloHoldReasons.RepairPending);
+        var findings = store.ReadFindings(goal.Id.Value);
+        Assert.Equal(new[] { First + "(value: 1)", Long }, findings.Select(finding => finding.Identity).Order());
+        var signature = Assert.IsType<SoloRepairFailureSignature>(findings[0].FailureSignature);
+        Assert.All(findings, finding =>
+        {
+            Assert.True(finding.Inherited, finding.Reason);
+            Assert.Equal(findings[0].Main, finding.Main);
+            Assert.Equal(signature, finding.FailureSignature);
+        });
+
+        var key = ReadDependency(path, goal);
+        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(key));
+        Assert.Equal(SoloRepairGroupState.Bound, group.State);
+        driver.BeginTick(fixture.Kernel, 2);
+        AssertHold(driver.AdvanceOnce(goal, Policy), SoloHoldReasons.RepairPending);
+        Assert.Equal(SoloRepairLinkState.Linked, store.ReadDependencies(goal.Id.Value)[key].State);
+
+        var repair = fixture.Kernel.GetGoal(new GoalId(Assert.IsType<string>(group.RepairGoal)));
+        var main = LandRepair(fixture, workspace, repair);
+        Assert.Equal(main, SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repair.Id, main));
+        RunGit(Worktree(fixture, goal), "rebase", "main");
+        foreach (var finding in findings)
+            RecordPassedValidation(store, finding, main);
+        driver.BeginTick(fixture.Kernel, 3);
+        AssertFreshRepairGate(driver.AdvanceOnce(goal, Policy), goal, main);
+        Assert.NotNull(store.ReadDependencies(goal.Id.Value)[key].SatisfiedAt);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConflictingProof_WithdrawsSharedLinkOnlyAfterBothRowsAreDisputed(bool disputeFirst)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var path = Path.Combine(fixture.Root, SoloBaselineRepairStore.FileName);
+        var store = new SoloBaselineRepairStore(path);
+        var goal = fixture.Goal.Id.Value;
+        var first = SignedFinding(SoloRepairReplayTests.Finding(), First + "(value: 1)", "expected true");
+        var second = SignedFinding(first, First + "(value: 2)", "expected true");
+        store.Retain(goal, [first, second]);
+        var disputed = disputeFirst ? first : second;
+
+        store.Retain(goal, [disputed with { Inherited = false }]);
+
+        Assert.True(store.HasConflictingProofs(goal, disputed));
+        var remaining = Assert.Single(store.ReadFindings(goal), finding => finding.Inherited);
+        Assert.Empty(store.ReadTestGroups(remaining, out _, out var reservationKey));
+        Assert.Equal(first.GroupKey, reservationKey);
+        Assert.Equal(first.GroupKey, ReadDependency(path, fixture.Goal));
+
+        store.Retain(goal, [remaining with { Inherited = false }]);
+
+        Assert.True(store.HasConflictingProofs(goal, remaining));
+        Assert.Equal(SoloRepairLinkState.Withdrawn, store.ReadDependencies(goal)[first.GroupKey].State);
+    }
+
+    [Fact]
     public void NoSiblingOrNoSignature_KeepsPerTestGroupKey()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
