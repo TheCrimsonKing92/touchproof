@@ -101,6 +101,8 @@ public sealed class OwnerConsoleGateLanePlanCacheTests : IDisposable
         Assert.Equal(2, _reads);
 
         WriteEvents(otherPlan);
+        // Make the final rewrite shrink the log even when both events have the same length and tail probe.
+        File.AppendAllText(Log, Environment.NewLine);
         var other = Load(loader);
         Assert.Equal(OtherAttempt, other.ExecutionId);
         Assert.False(other.LanePlanAvailable);
