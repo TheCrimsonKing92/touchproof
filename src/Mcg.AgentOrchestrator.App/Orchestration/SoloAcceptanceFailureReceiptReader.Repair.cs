@@ -338,14 +338,21 @@ internal static partial class SoloAcceptanceFailureReceiptReader
 
     private static TrxRow? ReadExactRow(IEnumerable<TrxRow> rows, string identity)
     {
-        var matches = rows.Where(row => row.Key == identity ||
-            row.AmbiguousIdentities?.Contains(identity, StringComparer.Ordinal) == true).ToArray();
+        var matches = rows.Where(row => MatchesRepairIdentity(row, identity)).ToArray();
         return matches is [{ AmbiguousIdentities: null } exact] ? exact : null;
     }
 
+    private static bool MatchesRepairIdentity(TrxRow row, string identity) => row.Key == identity ||
+        row.AmbiguousIdentities?.Contains(identity, StringComparer.Ordinal) == true;
+
     internal static SoloRepairCheckReceipt ReadRepairCheck(FocusedEvidenceRunResult result, FindingEvidenceArm arm,
-        string revision, SoloRepairFinding finding, string resultsRoot)
+        string revision, SoloRepairFinding finding, string resultsRoot) =>
+        ReadRepairCheck(result, arm, revision, finding, resultsRoot, out _);
+
+    internal static SoloRepairCheckReceipt ReadRepairCheck(FocusedEvidenceRunResult result, FindingEvidenceArm arm,
+        string revision, SoloRepairFinding finding, string resultsRoot, out bool identityNotReproduced)
     {
+        identityNotReproduced = false;
         var arms = result.Arms?.Where(item => item.Arm == arm).ToArray();
         if (arms is [{ Checks: [var executed] }] && executed.LaneToolResolution?.MissingTool is { } missingTool)
             return new("unresolved", $"Acceptance lane environment cannot resolve {missingTool}.", []);
@@ -383,14 +390,31 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             if (classified.Single().Origin == AcceptanceTestFailureOrigin.Inherited)
                 return new("failed", check.Name, artifacts, Feedback: RepairFeedback(exact)) { LaneEnvironmentVerified = true };
         }
+        identityNotReproduced = arm == FindingEvidenceArm.Baseline &&
+            IsConclusivePassWithoutIdentity(arms[0], check, rows, finding.Identity);
         return new("unresolved", "The verifier did not produce a unique executed row for the original identity.", artifacts);
     }
+
+    private static bool IsConclusivePassWithoutIdentity(FocusedEvidenceArmRunResult arm, AcceptanceCheckResult check,
+        IReadOnlyList<TrxRow> rows, string identity) =>
+        arm.Passed && check.Passed && check.ExecutedTestCount is > 0 && rows.Count > 0 &&
+        rows.All(row => row.Value.Outcome != "Failed" && !MatchesRepairIdentity(row, identity));
+
+    internal static SoloRepairCheckReceipt WithBaselineRowNotReproduced(SoloRepairCheckReceipt candidate,
+        IReadOnlyList<SoloAcceptanceArtifact> baselineArtifacts, string identity, string baselineSha) => candidate with
+        {
+            Detail = $"The original exact identity {identity} was not reproduced. " +
+                $"Baseline revision {baselineSha} executed the selection without that row.",
+            Artifacts = baselineArtifacts,
+            CandidateArtifacts = candidate.Artifacts
+        };
 
     internal static SoloRepairCheckReceipt ReadRepairAttribution(FocusedEvidenceRunResult result, string candidateSha,
         string baselineSha, SoloRepairFinding finding, string resultsRoot, bool allowCandidatePass = false)
     {
         var candidate = ReadRepairCheck(result, FindingEvidenceArm.Candidate, candidateSha, finding, resultsRoot);
-        var baseline = ReadRepairCheck(result, FindingEvidenceArm.Baseline, baselineSha, finding, resultsRoot);
+        var baseline = ReadRepairCheck(result, FindingEvidenceArm.Baseline, baselineSha, finding, resultsRoot,
+            out var identityNotReproduced);
         if (candidate.Outcome == "passed" && result.Passed && baseline.Outcome is "failed" or "passed")
         {
             if (baseline.Outcome == "failed")
@@ -399,6 +423,8 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         }
         if (candidate.Outcome == "passed" && result.Passed)
         {
+            if (identityNotReproduced)
+                return WithBaselineRowNotReproduced(candidate, baseline.Artifacts, finding.Identity, baselineSha);
             var selector = AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity);
             var rejection = ReadBaselineAbsenceRejection(result, baselineSha, finding, selector, baseline.Detail);
             if (rejection is null)

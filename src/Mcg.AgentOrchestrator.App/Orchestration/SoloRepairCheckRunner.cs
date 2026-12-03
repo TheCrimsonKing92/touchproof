@@ -275,10 +275,11 @@ internal static class SoloRepairCheckRunner
 
         var names = covered.SelectMany(item => item.CheckNames).ToHashSet(StringComparer.Ordinal);
         var request = member.Request;
-        var candidate = ReadBatchArm(result, FindingEvidenceArm.Candidate, request.CheckoutSha, member, names, artifacts, out _);
+        var candidate = ReadBatchArm(result, FindingEvidenceArm.Candidate, request.CheckoutSha, member, names, artifacts,
+            out _, out _);
         if (!request.RunBaseline) return candidate;
         var baseline = ReadBatchArm(result, FindingEvidenceArm.Baseline, request.BaselineSha, member, names, artifacts,
-            out var absentAtBaseline);
+            out var absentAtBaseline, out var baselineWithoutIdentity);
 
         // Route only exact failures as inherited or introduced. A mapped check can fail on a sibling row.
         if (IsMappedCheckFailure(candidate)) return candidate;
@@ -291,6 +292,9 @@ internal static class SoloRepairCheckRunner
                 Detail = $"{candidate.Detail} The original selector was absent at baseline revision {request.BaselineSha}.",
                 CandidateArtifacts = candidate.Artifacts
             };
+        if (candidate.Outcome == "passed" && baselineWithoutIdentity is not null)
+            return SoloAcceptanceFailureReceiptReader.WithBaselineRowNotReproduced(candidate, baselineWithoutIdentity,
+                request.Finding.Identity, request.BaselineSha);
         if (candidate.Outcome is "passed" or "failed" && baseline.Outcome == "failed")
             return baseline with { Outcome = "inherited", CandidateArtifacts = candidate.Artifacts,
                 Feedback = candidate.Outcome == "failed" ? candidate.Feedback : baseline.Feedback };
@@ -303,9 +307,11 @@ internal static class SoloRepairCheckRunner
     }
 
     private static SoloRepairCheckReceipt ReadBatchArm(FocusedEvidenceRunResult result, FindingEvidenceArm armKind, string revision,
-        SoloRepairCheckBatch.Member member, HashSet<string> names, string artifacts, out bool absentAtBaseline)
+        SoloRepairCheckBatch.Member member, HashSet<string> names, string artifacts, out bool absentAtBaseline,
+        out IReadOnlyList<SoloAcceptanceArtifact>? baselineWithoutIdentity)
     {
         absentAtBaseline = false;
+        baselineWithoutIdentity = null;
         if (result.Arms?.Where(arm => arm.Arm == armKind).ToArray() is not [{ Accepted: true } arm] || arm.Sha != revision)
             return new("unresolved", "The focused batch arm did not execute on " + revision, []);
 
@@ -320,6 +326,10 @@ internal static class SoloRepairCheckRunner
         absentAtBaseline = armKind == FindingEvidenceArm.Baseline && names.Count == 1 && mapped is [var only] &&
             only.Name == $"{names.Single()} [{selector}]" && IsBaselineSourceAbsence(only);
         var failed = mapped.Where(check => !check.Passed).ToArray();
+        // The projected checks below carry their own dispositions. Row absence also requires a green baseline arm.
+        List<SoloAcceptanceArtifact>? absenceArtifacts = armKind == FindingEvidenceArm.Baseline &&
+            arm is { Passed: true, Disposition: FindingEvidenceArmDisposition.Green } &&
+            allMappedChecksReturned && mapped.Length > 0 && failed.Length == 0 ? [] : null;
         SoloRepairCheckReceipt? failure = null;
         foreach (var check in failed.Length > 0 ? failed : mapped)
         {
@@ -330,13 +340,19 @@ internal static class SoloRepairCheckRunner
             };
             var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(
                 result with { Request = finding.Request!, Arms = [projected] }, armKind, revision,
-                finding with { BaselineCheck = null, Project = check.TestProjectPath }, artifacts);
+                finding with { BaselineCheck = null, Project = check.TestProjectPath }, artifacts,
+                out var identityNotReproduced);
             if (receipt.Outcome == "failed") return receipt;
             if (receipt.Outcome == "passed" && allMappedChecksReturned) return receipt;
+            if (identityNotReproduced)
+                absenceArtifacts?.AddRange(receipt.Artifacts);
+            else
+                absenceArtifacts = null;
             if (!check.Passed && receipt.Artifacts.Count > 0)
                 failure ??= receipt with { Outcome = "failed", Detail = MappedCheckFailure + check.Name, LaneEnvironmentVerified = true };
         }
 
+        baselineWithoutIdentity = absenceArtifacts?.Distinct().ToArray();
         return failure ?? new("unresolved", "The focused batch did not execute a conclusive check for the original selection on " + revision, []);
     }
 
