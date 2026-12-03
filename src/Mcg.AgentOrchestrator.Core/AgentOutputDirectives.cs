@@ -242,6 +242,8 @@ public static class AgentOutputDirectives
         var question = lines.Select(line => TryReadDirective(line.Trim(), "HUMAN_INPUT:") ??
             TryReadDirective(line.Trim(), "HUMAN INPUT:")).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
         var amendment = PlannerBriefAmendmentRequest.TryParse(lines);
+        if (amendment is not null && role is { } emitter && emitter != AgentRole.Planner)
+            return new(null, $"PLANNER_BRIEF_AMENDMENT may only be emitted by Planner. Emitting role: {emitter}.");
         if (amendment is { IsMalformed: true }) return amendment;
         if (amendment is not null && evidenceLines.Length == 0)
             return PlannerBriefAmendmentRequest.Resolve(amendment, question);

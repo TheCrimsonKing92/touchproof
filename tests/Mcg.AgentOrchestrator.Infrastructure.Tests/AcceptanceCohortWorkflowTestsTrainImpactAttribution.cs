@@ -48,10 +48,11 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImpactAttribution : Accept
     }
 
     [Fact]
-    public void AmbiguousImpactRed_RecordsNoImplicationOrEjection()
+    public void AmbiguousImpactRed_ExcludesBothReachingMembersAtNextAdmission()
     {
         WithTrain(ownership: false, (repo, driver, selection, goals, result, verifier) =>
         {
+            Assert.Equal("outcome=Failed attempts=1 fallback=ordinary reason=inconclusive", result.Detail);
             Assert.Equal(1, verifier.RunCount);
             Assert.Empty(result.Ejections);
             Assert.Equal(selection.Members.SelectMany(member => member.LandingPaths), verifier.ChangedFiles[0]);
@@ -60,14 +61,28 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImpactAttribution : Accept
             Assert.Equal(MergeTrainGateOutcome.Failed, red.Outcome);
             Assert.Equal(goals.Select(goal => goal.Id), red.Identity.Members.Select(member => member.GoalId));
             Assert.Empty(result.MemberResults);
-            Assert.Contains("attempts=1 fallback=ordinary reason=inconclusive", result.Detail, StringComparison.Ordinal);
 
+            var reaching = selection.Members.Take(2).ToArray();
             var keys = driver.ReadTrainImplicatedMemberKeys();
-            Assert.Empty(keys);
+            Assert.Equal(reaching.SelectMany(member => new[]
+            {
+                ConductorAcceptanceCohortAttributedMembers.Key(member.GoalId, member.CandidateRevision),
+                ConductorAcceptanceCohortAttributedMembers.OwnChangeKey(member.GoalId, Assert.IsType<string>(member.OwnChangeIdentity))
+            }).Order(StringComparer.Ordinal), keys.Order(StringComparer.Ordinal));
+            var skipped = new List<(GoalId, ConductorMergeTrainSkipReason)>();
             var next = ConductorMergeTrainSelector.Select(selection.Members.Select(Candidate).ToArray(),
-                trainImplicatedMemberKeys: keys);
-            Assert.Equal(goals.Select(goal => goal.Id), Assert.IsType<ConductorMergeTrainSelection>(next).Members.Select(member => member.GoalId));
-            Assert.Empty(File.Exists(OrchestratorWorkspace.ForDirectory(repo).ConductEventsLogPath) ? AttributionEvents(repo) : []);
+                trainImplicatedMemberKeys: keys, onSkipped: (goal, reason) => skipped.Add((goal, reason)));
+            Assert.Equal(reaching.Select(member => (member.GoalId, ConductorMergeTrainSkipReason.TrainImplicatedMember)), skipped);
+            Assert.Null(next);
+
+            var events = AttributionEvents(repo);
+            Assert.Equal(reaching.Select(member => member.GoalId.Value).Order(StringComparer.Ordinal),
+                events.Select(record => record.GoalId).Order(StringComparer.Ordinal));
+            Assert.All(events, record =>
+            {
+                Assert.StartsWith($"TRAIN_INCONCLUSIVE_REACH_IMPLICATED train={red.Identity.Value} member={record.GoalId} ", record.Detail);
+                Assert.Contains("failing_tests=Ns.ProbeTests.Fails failing_classes=ProbeTests reach=ProbeTests:reach", record.Detail, StringComparison.Ordinal);
+            });
         }, ambiguousImpact: true);
     }
 
@@ -144,11 +159,22 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImpactAttribution : Accept
             var red = new AcceptanceVerificationResult(false, false, 1, "train failed",
                 Checks: [new AcceptanceCheckResult("train", false, 1, "train failed")], TestResultPaths: [path]);
             Assert.Equal(AcceptanceCohortGateOutcome.Failed, ConductorDriver.ClassifyCohortVerification(red));
-            // A still-red remainder supplies no isolation proof against the dropped member.
-            var verifier = new SequenceAcceptanceVerifier([red, ambiguousImpact ? red : new AcceptanceVerificationResult(true, false, 0, null,
-                Checks: [new AcceptanceCheckResult("remainder", true, 0, null)], TestResultPaths: [WritePassingTrx(repo, "pass.trx")])]);
-            var driver = new ConductorDriver(kernel, OrchestratorWorkspace.ForDirectory(repo), verifier,
-                AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), cleanupHooks: cleanup.Hooks);
+            var verifier = new SequenceAcceptanceVerifier(ambiguousImpact ? [red] :
+                [red, new AcceptanceVerificationResult(true, false, 0, null,
+                    Checks: [new AcceptanceCheckResult("remainder", true, 0, null)], TestResultPaths: [WritePassingTrx(repo, "pass.trx")])]);
+            var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var storageRoot = cleanup.Hooks.BuildStorageRoot!;
+            var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+                Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
+                buildStorageRoot: storageRoot,
+                acquireCohortStableSlotRound: (_, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storageRoot.RootPath));
+            var driver = new ConductorDriver(kernel, workspace, verifier, AgentCatalog.Default().Agents,
+                WorkerProfileCatalog.Default(), cleanupHooks: cleanup.Hooks, parallelAcceptanceAttemptCoordinator: coordinator);
+            if (ambiguousImpact)
+            {
+                driver.MergeTrainBisectionRunner = (_, _, _, _) => null;
+                driver.MergeTrainMemberRunner = (_, _, _, _) => null;
+            }
             var selection = ProjectTrainSelection(driver, goals);
             if (!ownership)
             {
