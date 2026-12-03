@@ -66,12 +66,15 @@ internal static class ProviderHoldHistoryStartupSeed
             var pruneStarted = time.GetTimestamp();
             var index = ProviderHoldSeedIndex.Evaluate(working, existing, inputs, selection.Sources);
             var pruneMs = Elapsed(pruneStarted);
-            // The sparse inputs preserve historical refusals and recovery witnesses. Keep full
-            // snapshots for current hold owners and operator/probe marker owners.
-            var holdOwners = index.Evaluations.Values.Select(entry => entry.Schedule?.Hold.SourceGoalId)
-                .OfType<GoalId>().ToHashSet();
-            var hydrate = index.RequiredGoals.Where(projected.ContainsKey).Select(id => new GoalId(id))
-                .Where(id => holdOwners.Contains(id) || markerGoals.Contains(id))
+            // Hold evaluation, dispatch admission and retry use projected goal IDs, task state,
+            // bindings, verification evidence and provider markers. Standalone probes also use the
+            // matching projected dispatch. Reset and probe-result writes reload the stored source.
+            // Pruning and runtime retention use the same evidence. CopyFrom copies the retained goals.
+            // Candidates without usable projections were loaded above. Among projected goals, only
+            // retained taskless markers need a full load because their projections are metadata-only.
+            var hydrate = index.RequiredGoals
+                .Where(id => projected.TryGetValue(id, out var goal) && goal.IsMetadataOnly)
+                .Select(id => new GoalId(id))
                 .ToArray();
             foreach (var (id, goal) in Load(hydrate)) canonical.Add(id, goal);
             var byId = existing.ToDictionary(goal => goal.Id.Value, StringComparer.Ordinal);
@@ -111,5 +114,104 @@ internal static class ProviderHoldHistoryStartupSeed
     {
         try { return heartbeat?.Begin(PhaseName); }
         catch (Exception) { return null; } // Visibility must not change the seed's outcome.
+    }
+}
+
+internal static class ConductStartupSweepSnapshots
+{
+    internal static AgentOrchestratorKernel Load(
+        ITransactionalOrchestratorStateRepository stateRepository,
+        AgentOrchestratorKernel workingSetKernel,
+        string executionDirectory, string integrationBranch,
+        GoalId? onlyGoalId,
+        GoalWorktreeCleanupHooks cleanupHooks, Lazy<IReadOnlyList<GoalId>> openWorkGoalIds)
+    {
+        var candidates = ResolveTerminalSweepCandidateIds(stateRepository, executionDirectory, integrationBranch, onlyGoalId, cleanupHooks, openWorkGoalIds)
+            .Where(id => workingSetKernel.Goals.FirstOrDefault(goal => goal.Id == id) is not { IsMetadataOnly: false })
+            .ToArray();
+        if (candidates.Length == 0)
+        {
+            return workingSetKernel;
+        }
+
+        var terminalKernel = stateRepository.LoadGoalsAsync(candidates).GetAwaiter().GetResult();
+        return MergeKernels(workingSetKernel, terminalKernel.ExportSnapshot().Goals);
+    }
+
+    private static IReadOnlyList<GoalId> ResolveTerminalSweepCandidateIds(
+        ITransactionalOrchestratorStateRepository stateRepository,
+        string executionDirectory, string integrationBranch,
+        GoalId? onlyGoalId,
+        GoalWorktreeCleanupHooks cleanupHooks, Lazy<IReadOnlyList<GoalId>> openWorkGoalIds)
+    {
+        if (onlyGoalId is not null)
+        {
+            return [onlyGoalId];
+        }
+
+        var summaries = stateRepository.ListConductLoopGoalMetadataAsync().GetAwaiter().GetResult();
+        return ResolveTerminalSweepCandidateIds(summaries, executionDirectory, integrationBranch, onlyGoalId, cleanupHooks)
+            .Concat(openWorkGoalIds.Value)
+            .Distinct().ToArray();
+    }
+
+    private static IReadOnlyList<GoalId> ResolveTerminalSweepCandidateIds(
+        IReadOnlyList<GoalSummary> summaries,
+        string executionDirectory, string integrationBranch,
+        GoalId? onlyGoalId,
+        GoalWorktreeCleanupHooks cleanupHooks)
+    {
+        if (onlyGoalId is not null)
+        {
+            return [onlyGoalId];
+        }
+
+        using var gitFacts = GoalGitFactIndex.Build(executionDirectory, integrationBranch);
+        return summaries
+            .Where(summary => ConductLoopGoalStatus.IsTerminal(summary.Status))
+            .Select(summary => new GoalId(summary.Id))
+            // Presence-only test: the owner changes no selection, but owns the backoff-read warning.
+            .Where(id =>
+                gitFacts.HasGoalBranch(GoalWorktrees.BranchName(id)) ||
+                GoalWorktrees.TryResolve(executionDirectory, id) is not null ||
+                GoalWorktrees.TryGetCleanupBackoff(executionDirectory, id, cleanupHooks) is not null)
+            .Distinct()
+            .ToArray();
+    }
+
+    internal static int CountMetadataOnlyExclusions(
+        ITransactionalOrchestratorStateRepository stateRepository,
+        string executionDirectory, string integrationBranch,
+        GoalId? onlyGoalId,
+        GoalWorktreeCleanupHooks cleanupHooks, Lazy<IReadOnlyList<GoalId>> openWorkGoalIds)
+    {
+        if (onlyGoalId is not null)
+        {
+            return 0;
+        }
+
+        var summaries = stateRepository.ListConductLoopGoalMetadataAsync().GetAwaiter().GetResult();
+        var hydratedSweepCandidateIds = ResolveTerminalSweepCandidateIds(summaries, executionDirectory, integrationBranch, onlyGoalId, cleanupHooks)
+            .Concat(openWorkGoalIds.Value)
+            .Select(id => id.Value)
+            .ToHashSet(StringComparer.Ordinal);
+        return summaries
+            .Where(summary => ConductLoopGoalStatus.IsTerminal(summary.Status))
+            .Select(summary => summary.Id)
+            .Where(id => !hydratedSweepCandidateIds.Contains(id))
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+    }
+
+    private static AgentOrchestratorKernel MergeKernels(
+        AgentOrchestratorKernel baseKernel,
+        IReadOnlyList<GoalSnapshot> additionalGoals)
+    {
+        var snapshot = OrchestratorSnapshot.Capture(baseKernel, includeDeferredRows: false);
+        var existing = snapshot.Goals.Select(goal => goal.Id).ToHashSet(StringComparer.Ordinal);
+        var mergedGoals = snapshot.Goals
+            .Concat(additionalGoals.Where(goal => existing.Add(goal.Id)))
+            .ToArray();
+        return AgentOrchestratorKernel.FromSnapshot(snapshot with { Goals = mergedGoals });
     }
 }

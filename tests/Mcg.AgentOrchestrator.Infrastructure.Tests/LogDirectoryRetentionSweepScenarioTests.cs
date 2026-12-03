@@ -63,7 +63,8 @@ public sealed class LogDirectoryRetentionSweepScenarioTests
             Assert.Contains(goals, goal => goal.GoalId == RetentionReclaimFixture.CompletedId && goal.IsTerminal);
             Assert.Contains(goals, goal => goal.GoalId == RetentionReclaimFixture.ActiveId && !goal.IsTerminal);
             return StorageRetentionMaintenance.Run(current.LogDirectory, current.OrchestratorDirectory,
-                current.ExecutionDirectory, goals, now, mtpResultsRoot: mtpRoot, reclaimOptions: options);
+                current.ExecutionDirectory, goals, now, mtpResultsRoot: mtpRoot, reclaimOptions: options,
+                storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(current.ExecutionDirectory).Writer);
         }
 
         var result = RunEventMaintenanceCadence.TryRunIfDue(workspace.RunEventStorePath, workspace.ConductEventsLogPath,

@@ -44,7 +44,8 @@ public sealed class WorkerDispatchResidueSweepScenarioTests
             Assert.True(savedGoal.IsTerminal);
             Assert.Equal(WorkTaskStatus.Completed, savedGoal.TaskStatuses[taskId]);
             return StorageRetentionMaintenance.Run(current.LogDirectory, current.OrchestratorDirectory,
-                current.ExecutionDirectory, goals, now, mtpResultsRoot: mtpRoot);
+                current.ExecutionDirectory, goals, now, mtpResultsRoot: mtpRoot,
+                storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(current.ExecutionDirectory).Writer);
         }
 
         var first = RunAt(dispatchedAt.AddDays(14.5));
