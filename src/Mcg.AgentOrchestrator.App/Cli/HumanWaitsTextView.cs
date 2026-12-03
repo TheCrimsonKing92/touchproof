@@ -5,15 +5,27 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class HumanWaitsTextView
 {
-    internal static void Print(
+    internal static int Print(
         IReadOnlyList<HumanInputRequest> requests,
         DateTimeOffset now,
-        bool includeHistory = false, IReadOnlyCollection<Goal>? goals = null)
+        bool includeHistory = false, IReadOnlyCollection<Goal>? goals = null, bool compact = false)
     {
-        foreach (var goal in goals ?? [])
-            foreach (var item in goal.GateTestObligations.Where(item => item.BriefVersion == goal.AuthoritativeBrief.Version))
-                Console.WriteLine($"  Gate evidence: identity={System.Text.Json.JsonSerializer.Serialize(item.PlannerIdentity)} goal={goal.Id} owner=acceptance-gate availability=post-implementation next=Acceptance executes [{string.Join(", ", item.Selectors)}]" +
-                    (GateTestObligationWaivers.DescribeWaiver(goal, item) is { } waiver ? " " + waiver : ""));
+        if (compact)
+        {
+            var compaction = GlobalAttentionWaitCompaction.Compute(requests, goals ?? []);
+            if (compaction.HasOmissions)
+                Console.WriteLine($"Omitted: {compaction.OmittedGateEvidenceLines} Gate evidence lines; {compaction.OmittedFollowUpWaits} follow-up waits on completed goals. See attention show <goal>.");
+            requests = compaction.Retained;
+            if (requests.Count == 0)
+                return 0;
+        }
+        else
+        {
+            foreach (var goal in goals ?? [])
+                foreach (var item in GlobalAttentionWaitCompaction.CurrentGateEvidence(goal))
+                    Console.WriteLine($"  Gate evidence: identity={System.Text.Json.JsonSerializer.Serialize(item.PlannerIdentity)} goal={goal.Id} owner=acceptance-gate availability=post-implementation next=Acceptance executes [{string.Join(", ", item.Selectors)}]" +
+                        (GateTestObligationWaivers.DescribeWaiver(goal, item) is { } waiver ? " " + waiver : ""));
+        }
         Console.WriteLine();
         Console.WriteLine(includeHistory
             ? $"Human waits: {requests.Count} wait(s)"
@@ -23,7 +35,7 @@ internal static class HumanWaitsTextView
         {
             Console.WriteLine("  none");
             Console.WriteLine();
-            return;
+            return 0;
         }
 
         foreach (var request in requests)
@@ -42,7 +54,7 @@ internal static class HumanWaitsTextView
             Console.WriteLine($"    question: {request.Question}");
             if (request.PlannerEvidence is { } payload)
                 Console.WriteLine($"    evidence: identity={System.Text.Json.JsonSerializer.Serialize(request.PlannerIdentity)} owner={request.EvidenceOwner ?? "operator"} availability={payload.Availability} next={request.ResumeCommand}");
-            if ((goals ?? []).Any(goal => PostLandingFollowUpAttention.IsFollowUp(goal, request)))
+            if (!compact && (goals ?? []).Any(goal => PostLandingFollowUpAttention.IsFollowUp(goal, request)))
                 Console.WriteLine($"    follow-up: {PostLandingFollowUpAttention.Label}");
             var resumeCommand = string.Equals(
                 request.ResumeCommand,
@@ -54,6 +66,7 @@ internal static class HumanWaitsTextView
         }
 
         Console.WriteLine();
+        return requests.Count;
     }
 
 }
