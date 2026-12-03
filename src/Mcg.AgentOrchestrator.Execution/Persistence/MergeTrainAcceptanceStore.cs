@@ -525,14 +525,42 @@ public sealed class MergeTrainAcceptanceStore
         return landings.OrderBy(landing => landing.ReceiptId, StringComparer.Ordinal).ToArray();
     }
 
+    private const string OwnChangeImplicationPrefix = "own-change:";
+
+    internal static string OwnChangeImplicationToken(string identity) => OwnChangeImplicationPrefix + identity;
+
     public void RecordTrainImplicatedCandidate(
-        GoalId goalId, string candidateRevision, string trainId, string observedMainRevision)
+        GoalId goalId, string candidateRevision, string trainId, string observedMainRevision) =>
+        RecordTrainImplication(goalId, candidateRevision, trainId, observedMainRevision, ownChangeToken: null);
+
+    internal void RecordTrainImplicatedOwnChange(
+        GoalId goalId, string identity, string candidateRevision, string trainId, string observedMainRevision)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(identity);
+        RecordTrainImplication(goalId, candidateRevision, trainId, observedMainRevision, OwnChangeImplicationToken(identity));
+    }
+
+    private void RecordTrainImplication(
+        GoalId goalId, string candidateRevision, string trainId, string observedMainRevision, string? ownChangeToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(candidateRevision);
         ArgumentException.ThrowIfNullOrWhiteSpace(trainId);
         ArgumentException.ThrowIfNullOrWhiteSpace(observedMainRevision);
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
+        var now = _clock.GetUtcNow();
+
+        // Keep the exact-revision guard for legacy pair-cohort selection. The own-change guard
+        // is durable so a goal returning to an implicated change is still excluded from trains.
+        RecordImplication(connection, transaction, goalId, candidateRevision, trainId, observedMainRevision, now);
+        if (ownChangeToken is not null)
+            RecordImplication(connection, transaction, goalId, ownChangeToken, trainId, observedMainRevision, now);
+        transaction.Commit();
+    }
+
+    private static void RecordImplication(SqliteConnection connection, SqliteTransaction transaction,
+        GoalId goalId, string candidate, string trainId, string observedMainRevision, DateTimeOffset now)
+    {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -540,10 +568,16 @@ public sealed class MergeTrainAcceptanceStore
             WHERE goal_id=$goal AND candidate_revision=$candidate;
             """;
         command.Parameters.AddWithValue("$goal", goalId.Value);
-        command.Parameters.AddWithValue("$candidate", candidateRevision);
-        var now = _clock.GetUtcNow();
-        var key = $"{goalId.Value}:{candidateRevision}";
+        command.Parameters.AddWithValue("$candidate", candidate);
         var since = command.ExecuteScalar() as string;
+        if (IsOwnChangeImplication(candidate))
+        {
+            if (since is null)
+                Persistence.RecordImplication(connection, transaction, goalId, candidate, trainId, observedMainRevision, now);
+            return;
+        }
+
+        var key = $"{goalId.Value}:{candidate}";
         var guard = since is null ? new(Stage.Absent) : ReadGuard(since, now);
         if (since is not null && guard.GuardSince is null)
             guard = ReadRenewal(connection, transaction, "implication", key, now);
@@ -554,11 +588,12 @@ public sealed class MergeTrainAcceptanceStore
                 Persistence.RenewGuard(connection, transaction, "implication", key, observedMainRevision, trainId,
                     decision.State.GuardSince!.Value);
             else
-                Persistence.RecordImplication(connection, transaction, goalId, candidateRevision, trainId,
+                Persistence.RecordImplication(connection, transaction, goalId, candidate, trainId,
                     observedMainRevision, decision.State.GuardSince!.Value);
         }
-        transaction.Commit();
     }
+
+    private static bool IsOwnChangeImplication(string candidate) => candidate.StartsWith(OwnChangeImplicationPrefix, StringComparison.Ordinal);
 
     public IReadOnlySet<string> ReadTrainImplicatedCandidateKeys()
     {
@@ -571,8 +606,9 @@ public sealed class MergeTrainAcceptanceStore
         {
             while (reader.Read())
             {
-                if (ReadGuard(reader.GetString(2), now).GuardSince is not null)
-                    keys.Add($"{reader.GetString(0)}:{reader.GetString(1)}");
+                var candidate = reader.GetString(1);
+                if (IsOwnChangeImplication(candidate) || ReadGuard(reader.GetString(2), now).GuardSince is not null)
+                    keys.Add($"{reader.GetString(0)}:{candidate}");
             }
         }
         ReadRenewals(connection, "implication", keys, now);

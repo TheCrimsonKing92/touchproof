@@ -16,7 +16,8 @@ internal sealed record ConductorMergeTrainSelection(IReadOnlyList<GateReadyCandi
             member.ChangeRiskTier,
             member.AutoPromotionDisposition,
             member.MergeEvidence.Status.ToString(),
-            member.MergeEvidence.Reason.ToString(), BriefVersion: briefVersion?.Invoke(member.GoalId))).ToArray();
+            member.MergeEvidence.Reason.ToString(), BriefVersion: briefVersion?.Invoke(member.GoalId),
+            OwnChangeIdentity: member.OwnChangeIdentity)).ToArray();
 }
 
 internal sealed record ConductorMergeTrainRunResult(
@@ -81,7 +82,10 @@ internal static class ConductorMergeTrainSelector
             return ConductorMergeTrainSkipReason.IneligibleCriterionEvidence;
         if (attributedMemberKeys?.Contains(ConductorAcceptanceCohortAttributedMembers.Key(goalId, projection.CandidateRevision)) == true)
             return ConductorMergeTrainSkipReason.CohortAttributedMember;
-        if (trainImplicatedMemberKeys?.Contains(ConductorAcceptanceCohortAttributedMembers.Key(goalId, projection.CandidateRevision)) == true)
+        if (trainImplicatedMemberKeys is { Count: > 0 } implicated &&
+            (implicated.Contains(ConductorAcceptanceCohortAttributedMembers.Key(goalId, projection.CandidateRevision)) ||
+             (projection.OwnChangeIdentity is { } identity &&
+              implicated.Contains(ConductorAcceptanceCohortAttributedMembers.OwnChangeKey(goalId, identity)))))
             return ConductorMergeTrainSkipReason.TrainImplicatedMember;
         if (projection.GoalId != goalId) return ConductorMergeTrainSkipReason.ProjectionGoalMismatch;
         if (projection.LandingPaths.Count == 0) return ConductorMergeTrainSkipReason.NoLandingPaths;
