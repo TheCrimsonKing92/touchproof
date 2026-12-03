@@ -37,7 +37,9 @@ public sealed class OwnerConsoleCandidateRevisionTests
         if (shape == "malformed") File.WriteAllText(repo.RefPath, "invalid\n");
         if (shape == "locked") File.WriteAllText(repo.RefPath + ".lock", "pending");
         if (shape == "symbolic") File.WriteAllText(repo.RefPath, "ref: refs/heads/other\n");
-        if (shape == "config") File.AppendAllText(Path.Combine(repo.Common, "config"), "[unknown]\nvalue = true\n");
+        if (shape == "config")
+            File.AppendAllText(Path.Combine(repo.Common, "config"),
+                "[includeIf \"gitdir:unused/\"]\npath = unused.inc\n");
         if (shape == "headerless-packed")
         {
             File.Delete(repo.RefPath);
