@@ -17,7 +17,7 @@ public sealed class StorageRetentionGoalJournalCompressionTests
             new GoalId(RetentionReclaimFixture.CompletedId)).Entries;
         Assert.NotEmpty(before);
 
-        var result = fixture.Run(null,
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null,
             fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed),
             fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active),
             fixture.Goal(RetentionReclaimFixture.FailedId, GoalStatus.Failed));
@@ -49,7 +49,7 @@ public sealed class StorageRetentionGoalJournalCompressionTests
         var valid = WriteJournal(fixture, RetentionReclaimFixture.ActiveId);
         File.WriteAllText(invalid + ".gz", "invalid gzip");
 
-        var result = fixture.Run(null,
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null,
             fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed),
             fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Cancelled));
 
@@ -69,7 +69,7 @@ public sealed class StorageRetentionGoalJournalCompressionTests
     {
         using var fixture = new RetentionReclaimFixture();
         WriteJournal(fixture, RetentionReclaimFixture.CompletedId);
-        fixture.Run(null, fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed));
+        FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed));
         var goalId = new GoalId(RetentionReclaimFixture.CompletedId);
         var archive = GoalOperationJournal.ArchivePathFor(fixture.ExecutionDirectory, goalId);
         Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
@@ -109,7 +109,7 @@ public sealed class StorageRetentionGoalJournalCompressionTests
     {
         using var fixture = new RetentionReclaimFixture();
         var path = WriteJournal(fixture, RetentionReclaimFixture.CompletedId);
-        fixture.Run(null, fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed));
+        FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, fixture.Goal(RetentionReclaimFixture.CompletedId, GoalStatus.Completed));
         var goalId = new GoalId(RetentionReclaimFixture.CompletedId);
         using (var gzip = new GZipStream(File.OpenRead(path + ".gz"), CompressionMode.Decompress))
         using (var plain = File.Create(path))

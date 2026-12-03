@@ -1,6 +1,7 @@
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static SoloAttributedFailureRouteFixture;
 
@@ -506,6 +507,101 @@ public sealed class SoloRepairEvidenceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MovedPairCandidateOnlyTheoryRow_RetiresOrAdmitsWithoutOperatorHold(bool goalAddsEnumeratedProject)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        const string addedProject = "tests/CandidateOnly.Tests/CandidateOnly.Tests.csproj";
+        const string projectCase = "(project: \"CandidateOnly.Tests\")";
+        var row = goalAddsEnumeratedProject ? projectCase : FirstCase;
+        await fixture.Produce(baselineFails: true, singleRow: true, firstCase: row);
+        fixture.ReplaceProof(proof => proof with { Checks = proof.Checks.Select(check => check with { Artifacts = [] }).ToArray() });
+        fixture.Record(fixture.Summary);
+        var goal = fixture.Goal;
+        Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
+        var finding = Assert.Single(Read(fixture).Findings);
+        Assert.Equal(First + row, finding.Identity);
+        Assert.False(finding.Inherited);
+        Assert.NotNull(finding.Request);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        store.Retain(goal.Id.Value, [finding]);
+
+        var changedPath = goalAddsEnumeratedProject ? addedProject : "unrelated.txt";
+        var changedFile = Path.Combine(fixture.Repo, changedPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(changedFile)!);
+        File.WriteAllText(changedFile, goalAddsEnumeratedProject ? "<Project />" : "unrelated change");
+        fixture.Git("add", changedPath);
+        fixture.Git("commit", "-m", "Move candidate for focused attribution");
+        var candidateSha = fixture.Git("rev-parse", "HEAD");
+        var main = fixture.Context.MainSha;
+        Assert.NotEqual(finding.Candidate, candidateSha);
+        Assert.Equal(main, fixture.Git("merge-base", candidateSha, "main"));
+        var changedPaths = fixture.Git("diff", "--name-only", main, candidateSha).Split('\n', StringSplitOptions.TrimEntries);
+        Assert.Contains(changedPath, changedPaths);
+        var scope = new SoloRepairRecheckScope(true, changedPaths,
+            ReverseDependencyTestSelection.Resolved(goalAddsEnumeratedProject ? ["SoloTests"] : []),
+            new Dictionary<string, IReadOnlyList<string>> { ["Sample.Tests.SoloTests"] = ["tests/Sample.Tests/SoloTests.cs"] })
+            { Reason = "resolved" };
+        Assert.Equal(goalAddsEnumeratedProject, new SoloRepairFindingRecheckEligibility(scope).IsAffected(finding));
+        var verifier = new FocusedRepairVerifier((checkout, request, runBaseline) =>
+        {
+            Assert.True(runBaseline);
+            Assert.Equal(candidateSha, GoalWorktrees.ResolveRequiredRef(checkout, "HEAD"));
+            Assert.Equal(goalAddsEnumeratedProject, File.Exists(Path.Combine(checkout, addedProject)));
+            var mergeBase = GitCli.Run(checkout, "merge-base", "HEAD", "main");
+            Assert.True(mergeBase.Succeeded, mergeBase.Error);
+            Assert.Equal(main, mergeBase.Output.Trim());
+            var candidate = WritePassingArm(fixture.Root, finding, candidateSha, FindingEvidenceArm.Candidate, finding.Identity);
+            var baseline = WritePassingArm(fixture.Root, finding, mergeBase.Output.Trim(), FindingEvidenceArm.Baseline,
+                First + (goalAddsEnumeratedProject ? "(project: \"Sample.Tests\")" : "(value: 2)"));
+            return new(request, true, true, "focused attribution", candidate.Checks, Arms: [candidate, baseline]);
+        });
+        var escalations = new List<string>();
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
+            _ => new(candidateSha, main), _ => fixture.Context,
+            () => throw new InvalidOperationException("Unexpected Developer route."), _ => GoalLifecycleFacts.None,
+            (_, _, detail, _) =>
+            {
+                escalations.Add(detail);
+                return LandingEscalationWriteResult.CompletedWithoutExternalSinks;
+            }, (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            readRecheckScope: (_, _, _) => scope);
+        var (key, allowCandidatePass) = store.ResolveAttributionRequest(goal.Id.Value, finding, candidateSha, main);
+
+        for (var pass = 0; pass < 3; pass++)
+        {
+            var result = coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
+            if (result?.Outcome is ConductorAdvanceOutcome.Held hold)
+                Assert.NotEqual(SoloHoldReasons.RepairEvidenceRequired, hold.Decision?.DiscriminatingEvidence);
+            Assert.Null(SoloBaselineRepairTransitions.ReadEscalatedAttribution(store, goal.Id.Value, candidateSha, main));
+        }
+
+        Assert.Empty(escalations);
+        Assert.Single(verifier.Requests);
+        var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, candidateSha, main, true, allowCandidatePass);
+        var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(key, proofIdentity));
+        Assert.Equal("passed", receipt.Outcome);
+        Assert.Contains("was not reproduced", receipt.Detail, StringComparison.Ordinal);
+        var (active, retired) = store.ReadRepairCandidates(goal.Id.Value);
+        if (goalAddsEnumeratedProject)
+        {
+            Assert.Empty(retired);
+            Assert.Equal(finding.Key, Assert.Single(active).Key);
+            Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, candidateSha, main));
+            Assert.Equal(GoalStatus.Verified, goal.Status);
+        }
+        else
+        {
+            Assert.Empty(active);
+            var retirement = Assert.Single(retired);
+            Assert.Equal(finding.Key, retirement.Finding.Key);
+            Assert.Equal(key, retirement.SupersedingAttempt);
+        }
+    }
+
+    [Theory]
     [InlineData("passed", true, true, 1, "passed")]
     [InlineData("failed", false, true, 1, "failed")]
     [InlineData("sibling", true, true, 2, "unresolved")]
@@ -568,6 +664,32 @@ public sealed class SoloRepairEvidenceTests
         return new(finding.Request!, true, passed, "focused test receipt", [check], Arms:
             [new(arm, sha, passed ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red,
                 true, passed, "focused test arm", [check])]);
+    }
+
+    internal static FocusedEvidenceArmRunResult WritePassingArm(string root, SoloRepairFinding finding, string sha,
+        FindingEvidenceArm kind, params string[] identities)
+    {
+        var trx = Path.Combine(root, $"{kind}.trx");
+        WriteTrx(trx, true, identities);
+        var arm = Assert.Single(FocusedResult(finding, sha, trx, true, true, identities[0], kind).Arms!);
+        return arm with { Checks = [Assert.Single(arm.Checks) with { ExecutedTestCount = identities.Length }] };
+    }
+
+    internal sealed class FocusedRepairVerifier(Func<string, string, bool, FocusedEvidenceRunResult> respond) : IGoalAcceptanceVerifier
+    {
+        internal List<string> Requests { get; } = [];
+
+        public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(string worktreePath, GoalId? goalId,
+            string request, IAcceptanceFocusedVerificationOwner executionOwner, int? stableSlotIndex = null,
+            DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
+        {
+            Requests.Add(request);
+            return Task.FromResult(respond(worktreePath, request, runBaselineArm));
+        }
+
+        public Task<AcceptanceVerificationResult> RunOwnedAsync(string worktreePath, GoalId? goalId,
+            IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
+            IAcceptanceAttemptExecutionOwner executionOwner) => throw new InvalidOperationException("Unexpected full acceptance run.");
     }
 
     internal static SoloRepairPartition Read(SoloAttributedFailureRouteFixture fixture,

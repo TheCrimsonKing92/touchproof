@@ -74,6 +74,7 @@ internal static class FindingEvidenceCandidateAttribution
     }
 
     private static bool IsDeveloperOwnedFindingAnchor(string path) =>
+        string.Equals(path, ReviewFindingConvergence.NoFileAnchor, StringComparison.Ordinal) ||
         RepositoryOwnershipMap.Classify(path).Area is RepositoryOwnershipArea.Source or
             RepositoryOwnershipArea.Test or RepositoryOwnershipArea.SharedInfrastructure;
 }
