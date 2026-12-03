@@ -99,10 +99,6 @@ public sealed class PlannerOutputContractTests : WorkerDispatchTestSupport
         "- **`src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SourceSizeRatchet.cs`**: the row at line 136 and a new row placed after the `ConductEvents.cs` row. A rough estimate is about 2690 lines for `ConductorBatchLoop.cs` and about 750 for the new file. The Developer must use the measured values.",
         "ConductEvents.cs",
         new string[] { "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SourceSizeRatchet.cs", "ConductorBatchLoop.cs" })]
-    [Xunit.InlineData(
-        "- **Fact.** `FindFocusedEvidenceClassFiles` (line 370) walks every `*.cs` under the project directory, skipping `bin` and `obj`, and parses each file with Roslyn (`ParseCSharpRoot`, line 401).",
-        "*.cs",
-        new string[] { })]
     public void PlannerContract_UnmarkedLiveCitations_AreRejected(
         string targetBody, string offendingCitation, string[] existingPaths)
     {
@@ -997,11 +993,9 @@ public sealed class PlannerOutputContractTests : WorkerDispatchTestSupport
 
     [Xunit.Theory]
     [Xunit.InlineData("src/Absent/Missing.cs")]
-    [Xunit.InlineData("*.cs")]
-    [Xunit.InlineData("tests/**/*.csproj")]
     [Xunit.InlineData("src/Absent/Missing.cs::Some Method")]
     [Xunit.InlineData("src/Absent/Missing.cs::Method<T>")]
-    public void PlannerContract_WildcardAndAbsentPathsStillFailAsMissing(string citation)
+    public void PlannerContract_AbsentPathsStillFailAsMissing(string citation)
     {
         var workingDirectory = CreateTempDirectory();
         var plan = ReplaceSectionBody(
@@ -1014,6 +1008,20 @@ public sealed class PlannerOutputContractTests : WorkerDispatchTestSupport
         Xunit.Assert.False(result.Succeeded);
         Xunit.Assert.Contains($"target citation '{citation}' does not exist", result.Diagnostic, StringComparison.Ordinal);
         Xunit.Assert.Contains($"Offending citation: '{citation}'", result.Diagnostic, StringComparison.Ordinal);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("- **Fact.** `FindFocusedEvidenceClassFiles` (line 370) walks every `*.cs` under the project directory, skipping `bin` and `obj`, and parses each file with Roslyn (`ParseCSharpRoot`, line 401).")]
+    [Xunit.InlineData("- Inspect `*.cs` for the concrete implementation seam.")]
+    [Xunit.InlineData("- Inspect `tests/**/*.csproj` for the concrete implementation seam.")]
+    public void PlannerContract_UnmarkedWildcardProse_IsAccepted(string targetBody)
+    {
+        var plan = ReplaceSectionBody(PlannerContractPlanFixture(), "## Target seams and symbols", targetBody);
+
+        var result = PlannerOutputContract.Resolve(plan, string.Empty, CreateTempDirectory());
+
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
+        Xunit.Assert.Contains(targetBody, result.Plan, StringComparison.Ordinal);
     }
 
     [Xunit.Theory]

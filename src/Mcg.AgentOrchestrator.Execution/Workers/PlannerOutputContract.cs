@@ -936,6 +936,12 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
+            // Wildcard spans without a new-file marker describe file sets in prose.
+            if (citation.IndexOfAny(['*', '?']) >= 0)
+            {
+                continue;
+            }
+
             if (PlannerSearchPatternMention.IsSearchPatternMention(plan, targetHeading.Index + match.Index))
             {
                 continue;

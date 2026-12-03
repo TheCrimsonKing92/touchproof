@@ -69,15 +69,16 @@ internal static class StateDbConnectionFactory
             {
                 throw new InvalidOperationException("Could not select a private WAL index for the offline state copy.");
             }
-            if (offlineCopy)
-                ExecuteNonQuery(connection, "PRAGMA temp_store=MEMORY", statementObserver);
             ExecuteNonQuery(
                 connection,
                 "PRAGMA busy_timeout=" + timeoutMilliseconds.ToString(CultureInfo.InvariantCulture),
                 statementObserver);
 
             if (profile != StateDbConnectionProfile.ReadWrite)
+            {
+                ExecuteNonQuery(connection, "PRAGMA temp_store=MEMORY", statementObserver);
                 ExecuteNonQuery(connection, "PRAGMA query_only=1", statementObserver);
+            }
 
             var journalMode = ReadJournalMode(connection, statementObserver);
             if (profile == StateDbConnectionProfile.ReadWrite &&
