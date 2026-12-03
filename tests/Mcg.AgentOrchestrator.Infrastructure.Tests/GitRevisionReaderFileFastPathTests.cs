@@ -52,7 +52,6 @@ public sealed class GitRevisionReaderFileFastPathTests
     [InlineData("[includeIf \"gitdir:elsewhere/\"]\npath = other.conf")]
     [InlineData("[extensions]\nobjectFormat = sha256")]
     [InlineData("[core]\nworktree = elsewhere")]
-    [InlineData("[core]\nfilemode = \"false\"")]
     [InlineData("[core]\nfilemode = fa\\\nlse")]
     [InlineData("[remote \"origin\" ]\nurl = https://example.test/repo.git")]
     [InlineData("[remote \"origin\"]\nurl = \"unterminated")]
@@ -73,6 +72,18 @@ public sealed class GitRevisionReaderFileFastPathTests
 
         Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out var actual));
         Assert.Empty(actual);
+    }
+
+    [Fact]
+    public void ColdRef_WithQuotedFileMode_ResolvesLikeGit()
+    {
+        using var fixture = new Fixture();
+        File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[core]\nfilemode = \"false\"\n");
+
+        var expected = GitCli.RunDirect(fixture.Repo, "rev-parse", "--verify", "HEAD");
+        Assert.True(expected.Succeeded, expected.Error);
+        Assert.True(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out var actual));
+        Assert.Equal(expected.Output.Trim(), actual);
     }
 
     [Fact]
@@ -117,14 +128,19 @@ public sealed class GitRevisionReaderFileFastPathTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void MissingBranch_ConfirmsOnlyWhenAbsenceIsUnproven(bool provable)
+    public void MissingBranch_ConfirmsAbsenceLikeGit(bool withIrrelevantConfig)
     {
         using var fixture = new Fixture();
         using var reader = new GitRevisionReader(admissionReads: 0);
-        if (!provable) File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[reader-unsupported]\nvalue = true\n");
-        Assert.Equal(provable, GitRevisionReader.TryConfirmBranchAbsent(fixture.Repo, "absent"));
-        AssertResolutionAndCommands(reader, fixture.Repo, "refs/heads/absent", null,
-            provable ? ["cat-file"] : ["cat-file", "rev-parse"]);
+        if (withIrrelevantConfig)
+            File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[reader-unsupported]\nvalue = true\n");
+
+        const string revision = "refs/heads/absent";
+        var oracle = GitCli.RunDirect(fixture.Repo, "rev-parse", "--verify", "--quiet", revision);
+        Assert.True(oracle.ProcessStarted);
+        Assert.Equal(1, oracle.ExitCode);
+        Assert.Equal(!oracle.Succeeded, GitRevisionReader.TryConfirmBranchAbsent(fixture.Repo, "absent"));
+        AssertResolutionAndCommands(reader, fixture.Repo, revision, null, "cat-file");
         Assert.NotNull(reader.GetReader(fixture.Repo));
     }
 
