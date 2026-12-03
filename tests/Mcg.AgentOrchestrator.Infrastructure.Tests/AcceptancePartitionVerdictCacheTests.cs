@@ -586,23 +586,12 @@ public sealed class AcceptancePartitionVerdictCacheTests : IDisposable
         Assert.Equal(AcceptanceShardCompletionPredicates.IncompleteExecution, incomplete.FailedPredicate);
     }
 
-    [Fact]
-    public void WithinAttemptRetryReceipt_RetainsCapturedStderrAndTypedDecision()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WithinAttemptRetryReceipt_RetainsCapturedStderrAndTypedDecision(bool hasStderr)
     {
         const string stderr = "retry-driving stderr from the original process";
-        var retained = AcceptanceAttemptArtifactCustody.RetainRetryDiagnostic(
-            Path.Combine(_root, "attempt", "acceptance"),
-            fallbackArtifactsPath: null,
-            "cache-run-0",
-            Path.Combine(_root, "deleted-temp.err"),
-            stderr,
-            "{\"fallback\":true}");
-        var retainedBytes = File.ReadAllBytes(retained.Path);
-        var expectedHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(retainedBytes));
-        Assert.EndsWith(".err", retained.Path, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(stderr, File.ReadAllText(retained.Path));
-        Assert.Equal(expectedHash, retained.Sha256);
-
         var cache = CreateCache("receipt-attempt", withinAttemptRerunEnabled: true);
         var decision = new AcceptanceShardCompletionDecision(
             false,
@@ -613,6 +602,21 @@ public sealed class AcceptancePartitionVerdictCacheTests : IDisposable
             109,
             "passed",
             NotExecutedTestCount: 0);
+        var typedEvidence = System.Text.Json.JsonSerializer.Serialize(decision);
+        var capturedDiagnostic = hasStderr ? stderr : null;
+        var retained = AcceptanceAttemptArtifactCustody.RetainRetryDiagnostic(
+            Path.Combine(_root, "attempt", "acceptance"),
+            fallbackArtifactsPath: null,
+            "cache-run-0",
+            Path.Combine(_root, "deleted-temp.err"),
+            capturedDiagnostic,
+            typedEvidence);
+        var retainedBytes = File.ReadAllBytes(retained.Path);
+        var expectedHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(retainedBytes));
+        Assert.EndsWith(hasStderr ? ".err" : ".json", retained.Path, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(capturedDiagnostic ?? typedEvidence, File.ReadAllText(retained.Path));
+        Assert.Equal(expectedHash, retained.Sha256);
+
         var original = new AcceptanceCheckResult(
             _partition.Name,
             false,
@@ -620,7 +624,7 @@ public sealed class AcceptancePartitionVerdictCacheTests : IDisposable
             "incomplete execution",
             CompletionDecision: decision,
             ProcessStderrPath: Path.Combine(_root, "deleted-temp.err"),
-            ProcessStderr: stderr);
+            ProcessStderr: capturedDiagnostic);
 
         cache.RecordWithinAttemptRetry(
             _partition,

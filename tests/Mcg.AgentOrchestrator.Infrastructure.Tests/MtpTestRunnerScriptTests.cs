@@ -556,6 +556,8 @@ public sealed class MtpTestRunnerScriptTests
         Assert.Equal(behavior != "success", Directory.Exists(original));
         if (behavior == "success")
         {
+            Assert.Empty(GateAttemptFileKinds.Census(GateAttemptFileKinds.Catalog,
+                Directory.EnumerateFiles(retained, "*", SearchOption.AllDirectories)));
             using var receipt = JsonDocument.Parse(File.ReadAllText(Path.Combine(retained, "run-identity.json")));
             var files = receipt.RootElement.GetProperty("nestedManagedProjects").EnumerateArray().ToArray();
             Assert.Equal(3, files.Length);
@@ -597,8 +599,8 @@ public sealed class MtpTestRunnerScriptTests
     [Xunit.Fact]
     public void NestedDiagnostics_DirectMtpTelemetry_ProvidesValidatedCustody()
     {
-        using var sandbox = ScriptSandbox.Create("success");
-        var directory = Path.Combine(sandbox.ResultsRoot, "direct");
+        using var results = new NestedDiagnosticsResultsDirectory();
+        var directory = results.Path;
         GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(
             new GoalAcceptanceVerifier.DotnetTestTelemetry([Path.Combine(directory, "case.trx")], []));
         string diagnosticsPath;
@@ -614,6 +616,84 @@ public sealed class MtpTestRunnerScriptTests
         using var final = JsonDocument.Parse(records[1]);
         Assert.Equal("project-exit", final.RootElement.GetProperty("kind").GetString());
         Assert.Equal("passed", final.RootElement.GetProperty("outcome").GetString());
+    }
+
+    [Xunit.Fact]
+    public void NestedDiagnostics_PhaseRecords_WriteIdentityOnceAndReferenceLastOutput()
+    {
+        using var results = new NestedDiagnosticsResultsDirectory();
+        var directory = results.Path;
+        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(
+            new GoalAcceptanceVerifier.DotnetTestTelemetry([Path.Combine(directory, "case.trx")], []));
+        string recordsPath;
+        const string failureText = "Successful nested build did not retain its binlog.";
+        using (var diagnostics = new MtpManagedProjectDiagnostics(directory, "project.csproj", "SelectedTests"))
+        {
+            recordsPath = Path.Combine(diagnostics.DirectoryPath, "phases.jsonl");
+            Assert.Equal(3, diagnostics.RunPhase("test", Child("test", 3)).ExitCode);
+            var failure = Assert.Throws<IOException>(() => diagnostics.RunPhase("build", Child("build", 0)));
+            Assert.Equal(failureText, failure.Message);
+        }
+
+        var records = File.ReadLines(recordsPath).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Assert.Equal(Enumerable.Range(1, records.Length), records.Select(record => record.GetProperty("seq").GetInt32()));
+        AssertPhase("test", "phase-exit", 3);
+        var failed = AssertPhase("build", "phase-failure", 0);
+        Assert.Equal("exception", failed.GetProperty("outcome").GetString());
+        Assert.Contains(failureText, failed.GetProperty("error").GetString(), StringComparison.Ordinal);
+
+        ProcessStartInfo Child(string phase, int exitCode)
+        {
+            var path = recordsPath.Replace("'", "''", StringComparison.Ordinal);
+            var start = PowerShellStartInfo(directory);
+            start.ArgumentList.Add("-Command");
+            // Wait until the observer has recorded the live child before allowing it to exit.
+            start.ArgumentList.Add(
+                "do { " +
+                $"$file = [IO.File]::Open('{path}', 'Open', 'Read', 'ReadWrite'); " +
+                "$reader = [IO.StreamReader]::new($file); try { $records = $reader.ReadToEnd() } finally { $reader.Dispose() }; " +
+                $"}} until ($records -match '\"kind\":\"phase-start\"[^\r\n]*\"phase\":\"{phase}\"'); " +
+                $"[Console]::Out.Write('{phase}-stdout-' + ('x' * 5000)); [Console]::Error.Write('{phase}-stderr'); exit {exitCode}");
+            return start;
+        }
+
+        JsonElement AssertPhase(string phase, string terminalKind, int exitCode)
+        {
+            var phaseRecords = records.Where(record => record.TryGetProperty("phase", out var value) &&
+                value.GetString() == phase).ToArray();
+            var start = phaseRecords.First();
+            Assert.Equal("phase-start", start.GetProperty("kind").GetString());
+            Assert.Equal(JsonValueKind.Object, start.GetProperty("identity").ValueKind);
+            Assert.Single(phaseRecords, record => record.TryGetProperty("identity", out _));
+            var outputs = phaseRecords[1..^1];
+            Assert.True(outputs.Length >= 3, $"Expected multiple chunks from both streams for {phase}.");
+            Assert.All(outputs, record =>
+            {
+                Assert.Equal("output", record.GetProperty("kind").GetString());
+                Assert.Equal(new[] { "kind", "output", "phase", "seq" },
+                    record.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            });
+            string ReadOutput(string stream) => string.Concat(outputs.Select(record => record.GetProperty("output"))
+                .Where(chunk => chunk.GetProperty("stream").GetString() == stream)
+                .Select(chunk => chunk.GetProperty("text").GetString()));
+            Assert.Equal(phase + "-stdout-" + new string('x', 5000), ReadOutput("stdout"));
+            Assert.Equal(phase + "-stderr", ReadOutput("stderr"));
+            var terminal = phaseRecords.Last();
+            Assert.Equal(terminalKind, terminal.GetProperty("kind").GetString());
+            Assert.Equal(exitCode, terminal.GetProperty("ExitCode").GetInt32());
+            Assert.True(terminal.GetProperty("elapsedMs").GetDouble() >= 0);
+            Assert.Equal(outputs[^1].GetProperty("seq").GetInt32(), terminal.GetProperty("lastOutputSeq").GetInt32());
+            Assert.False(terminal.TryGetProperty("lastOutput", out _));
+            Assert.False(terminal.TryGetProperty("output", out _));
+            return terminal;
+        }
+    }
+
+    private sealed class NestedDiagnosticsResultsDirectory : IDisposable
+    {
+        internal string Path { get; } = SharedTestSupport.CreateTempDirectory();
+
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(Path);
     }
 
     [Xunit.Fact]
@@ -3085,6 +3165,7 @@ internal sealed class MtpManagedProjectDiagnostics : IDisposable
     private readonly string _project;
     private readonly string _testClass;
     private readonly Stopwatch _case = Stopwatch.StartNew();
+    private int _recordSequence;
     private string _outcome = "incomplete";
     private Exception? _failure;
     internal string DirectoryPath { get; }
@@ -3166,7 +3247,7 @@ internal sealed class MtpManagedProjectDiagnostics : IDisposable
         _stderr = new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false));
         try
         {
-            Record(new { kind = "project-start", project, testClass, atUtc = DateTimeOffset.UtcNow });
+            Record(seq => new { seq, kind = "project-start", project, testClass, atUtc = DateTimeOffset.UtcNow });
             Label($"project-start project={project} testClass={testClass} diagnostics={DirectoryPath}");
         }
         catch
@@ -3268,25 +3349,25 @@ internal sealed class MtpManagedProjectDiagnostics : IDisposable
     internal MtpTestRunnerScriptTests.ProcessResult RunPhase(string phase, ProcessStartInfo startInfo)
     {
         var elapsed = Stopwatch.StartNew();
-        object? identity = null;
-        object? lastOutput = null;
+        int? lastOutputSeq = null;
+        int? exitCode = null;
         try
         {
             var result = MtpTestRunnerScriptTests.Run(startInfo,
                 timeout: MtpTestRunnerScriptTests.NativeMtpRealProcessHangGuard,
                 observeStarted: process =>
                 {
-                    identity = new { pid = process.Id, startedAtUtc = process.StartTime.ToUniversalTime(),
+                    var identity = new { pid = process.Id, startedAtUtc = process.StartTime.ToUniversalTime(),
                         image = process.MainModule?.FileName, command = startInfo.FileName, arguments = startInfo.ArgumentList.ToArray() };
-                    Record(new { kind = "phase-start", project = _project, phase, identity, atUtc = DateTimeOffset.UtcNow });
+                    Record(seq => new { seq, kind = "phase-start", project = _project, phase, identity, atUtc = DateTimeOffset.UtcNow });
                     Label($"phase-start project={_project} phase={phase} pid={process.Id}");
                 },
                 observeOutput: (stream, chunk) =>
                 {
                     lock (_sync)
                     {
-                        lastOutput = new { stream, text = chunk, elapsedMs = elapsed.Elapsed.TotalMilliseconds, atUtc = DateTimeOffset.UtcNow };
-                        Record(new { kind = "output", project = _project, phase, identity, output = lastOutput });
+                        lastOutputSeq = Record(seq => new { seq, kind = "output", phase,
+                            output = new { stream, text = chunk, elapsedMs = elapsed.Elapsed.TotalMilliseconds, atUtc = DateTimeOffset.UtcNow } });
                         // xUnit may replace Console.Out/Error with per-test capture. These writers
                         // use the OS handles so actual chunks reach the enclosing runner immediately.
                         var writer = stream == "stdout" ? _stdout : _stderr;
@@ -3294,10 +3375,11 @@ internal sealed class MtpManagedProjectDiagnostics : IDisposable
                         writer.Flush();
                     }
                 });
+            exitCode = result.ExitCode;
             if (phase == "build" && result.ExitCode == 0 && !File.Exists(Path.Combine(DirectoryPath, "build.binlog")))
                 throw new IOException("Successful nested build did not retain its binlog.");
-            Record(new { kind = "phase-exit", project = _project, phase, identity, result.ExitCode,
-                elapsedMs = elapsed.Elapsed.TotalMilliseconds, lastOutput, atUtc = DateTimeOffset.UtcNow });
+            Record(seq => new { seq, kind = "phase-exit", project = _project, phase, result.ExitCode,
+                elapsedMs = elapsed.Elapsed.TotalMilliseconds, lastOutputSeq, atUtc = DateTimeOffset.UtcNow });
             Label($"phase-exit project={_project} phase={phase} exit={result.ExitCode} elapsedMs={elapsed.Elapsed.TotalMilliseconds:F0}");
             return result;
         }
@@ -3306,10 +3388,10 @@ internal sealed class MtpManagedProjectDiagnostics : IDisposable
             Fail(error);
             try
             {
-                Record(new { kind = "phase-failure", project = _project, phase, identity,
+                Record(seq => new { seq, kind = "phase-failure", project = _project, phase, ExitCode = exitCode,
                     outcome = error is MtpTestRunnerScriptTests.RealProcessHangGuardException ? "timeout" : "exception",
                     binlogStatus = phase == "build" ? "partial-or-unavailable" : null,
-                    error = error.ToString(), elapsedMs = elapsed.Elapsed.TotalMilliseconds, lastOutput, atUtc = DateTimeOffset.UtcNow });
+                    error = error.ToString(), elapsedMs = elapsed.Elapsed.TotalMilliseconds, lastOutputSeq, atUtc = DateTimeOffset.UtcNow });
                 Label($"phase-failure project={_project} phase={phase} error={error.GetType().Name} elapsedMs={elapsed.Elapsed.TotalMilliseconds:F0}");
             }
             catch (Exception retentionError)
@@ -3320,9 +3402,14 @@ internal sealed class MtpManagedProjectDiagnostics : IDisposable
         }
     }
 
-    private void Record(object entry)
+    private int Record(Func<int, object> createEntry)
     {
-        lock (_sync) _records.WriteLine(JsonSerializer.Serialize(entry));
+        lock (_sync)
+        {
+            var sequence = ++_recordSequence;
+            _records.WriteLine(JsonSerializer.Serialize(createEntry(sequence)));
+            return sequence;
+        }
     }
 
     internal void Complete() => _outcome = "passed";
@@ -3342,7 +3429,7 @@ internal sealed class MtpManagedProjectDiagnostics : IDisposable
         var errors = new List<Exception>();
         try
         {
-            Record(new { kind = "project-exit", project = _project, testClass = _testClass,
+            Record(seq => new { seq, kind = "project-exit", project = _project, testClass = _testClass,
                 outcome = _outcome, elapsedMs = _case.Elapsed.TotalMilliseconds, atUtc = DateTimeOffset.UtcNow });
             Label($"project-exit project={_project} outcome={_outcome} elapsedMs={_case.Elapsed.TotalMilliseconds:F0}");
         }
