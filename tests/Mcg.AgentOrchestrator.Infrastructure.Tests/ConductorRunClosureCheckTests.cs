@@ -12,6 +12,10 @@ public sealed class ConductorRunClosureCheckTests
 {
     private const string AppLeaf = "Mcg.AgentOrchestrator.App.dll";
     private const string DeletedFile = "de/x.resources.dll";
+    private const string ChangedFile = "a-b.dll";
+    private const string LatestWriteUtcText = "2099-01-02T03:04:05.1234567Z";
+    private const string ExpectedLastChange = ChangedFile + "@" + LatestWriteUtcText;
+    private static readonly DateTime LatestWriteUtc = new DateTime(2099, 1, 2, 3, 4, 5, DateTimeKind.Utc).AddTicks(1234567);
 
     [Xunit.Fact]
     public void Intact_sealed_folder_is_reported_intact()
@@ -21,10 +25,12 @@ public sealed class ConductorRunClosureCheckTests
         var verdict = fixture.Check();
 
         Assert.True(verdict.Intact, verdict.ToString());
+        Assert.Equal(fixture.RunDirectory, verdict.Folder);
         Assert.Equal(fixture.ExpectedCount, verdict.Expected);
         Assert.Equal(fixture.ExpectedCount, verdict.Actual);
         Assert.Equal("intact", verdict.Reason);
         Assert.Equal("none", verdict.FirstMissing);
+        Assert.Equal("unavailable", verdict.LastChange);
         Assert.Equal(fixture.Inventory.Order(StringComparer.Ordinal),
             verdict.VerifiedInventory!.Order(StringComparer.Ordinal));
     }
@@ -45,6 +51,33 @@ public sealed class ConductorRunClosureCheckTests
         Assert.Equal("files-missing", verdict.Reason);
     }
 
+    [Xunit.Fact]
+    public void Failed_verdict_names_newest_changed_file_and_time()
+    {
+        using var fixture = new PublishedFixture();
+        fixture.Delete(DeletedFile);
+        fixture.SetLatestWrite(ChangedFile);
+
+        var verdict = fixture.Check();
+
+        Assert.False(verdict.Intact);
+        Assert.Equal("files-missing", verdict.Reason);
+        Assert.Equal(ExpectedLastChange, verdict.LastChange);
+    }
+
+    [Xunit.Fact]
+    public void Missing_folder_reports_last_change_unavailable()
+    {
+        using var fixture = new PublishedFixture();
+        var missing = Path.Combine(fixture.Root, "absent");
+
+        var verdict = ConductorRunClosureCheck.Verify(missing, AppLeaf, fixture.Inventory);
+
+        Assert.False(verdict.Intact);
+        Assert.Equal("folder-missing", verdict.Reason);
+        Assert.Equal("unavailable", verdict.LastChange);
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData("marker-missing")]
     [Xunit.InlineData("marker-malformed")]
@@ -52,9 +85,18 @@ public sealed class ConductorRunClosureCheckTests
     public void Unusable_marker_is_unverifiable_with_available_actual_count(string reason)
     {
         using var fixture = new PublishedFixture();
-        if (reason == "marker-missing") File.Delete(fixture.MarkerPath);
-        else File.WriteAllText(fixture.MarkerPath, reason == "marker-malformed"
-            ? "{invalid" : "{\"schemaVersion\":99,\"digest\":\"unsupported\",\"fileCount\":10}");
+        var markerMissing = reason == "marker-missing";
+        if (markerMissing)
+        {
+            File.Delete(fixture.MarkerPath);
+            Directory.SetLastWriteTimeUtc(fixture.RunDirectory, LatestWriteUtc);
+        }
+        else
+        {
+            File.WriteAllText(fixture.MarkerPath, reason == "marker-malformed"
+                ? "{invalid" : "{\"schemaVersion\":99,\"digest\":\"unsupported\",\"fileCount\":10}");
+            fixture.SetLatestWrite(ConductorRunClosureCheck.MarkerName);
+        }
 
         var verdict = fixture.Check();
 
@@ -63,6 +105,8 @@ public sealed class ConductorRunClosureCheckTests
         Assert.Equal(fixture.ExpectedCount, verdict.Actual);
         Assert.Equal("unavailable", verdict.FirstMissing);
         Assert.Equal(reason, verdict.Reason);
+        var latestPath = markerMissing ? "." : ConductorRunClosureCheck.MarkerName;
+        Assert.Equal($"{latestPath}@{LatestWriteUtcText}", verdict.LastChange);
     }
 
     [Xunit.Theory]
@@ -74,11 +118,12 @@ public sealed class ConductorRunClosureCheckTests
         using var fixture = new PublishedFixture();
         var relative = change switch
         {
-            "altered" => "a-b.dll",
+            "altered" => ChangedFile,
             "nested-marker" => "de/.mcg-run-closure.json",
             _ => "extra.dll"
         };
         File.WriteAllText(Path.Combine(fixture.RunDirectory, relative), "changed");
+        fixture.SetLatestWrite(relative);
 
         var verdict = fixture.Check();
 
@@ -87,6 +132,7 @@ public sealed class ConductorRunClosureCheckTests
         Assert.Equal(fixture.ExpectedCount + extra, verdict.Actual);
         Assert.Equal("none", verdict.FirstMissing);
         Assert.Equal("digest-mismatch", verdict.Reason);
+        Assert.Equal($"{relative}@{LatestWriteUtcText}", verdict.LastChange);
     }
 
     [Xunit.Fact]
@@ -94,6 +140,9 @@ public sealed class ConductorRunClosureCheckTests
     {
         using var fixture = new PublishedFixture();
         fixture.Delete(DeletedFile);
+        // Enumeration order is linguistic. The tied diagnostic paths use ordinal order.
+        fixture.SetLatestWrite("B.dll");
+        fixture.SetLatestWrite(ChangedFile);
 
         var verdict = ConductorRunClosureCheck.Verify(fixture.RunDirectory, AppLeaf);
 
@@ -102,6 +151,7 @@ public sealed class ConductorRunClosureCheckTests
         Assert.Equal(fixture.ExpectedCount - 1, verdict.Actual);
         Assert.Equal("unavailable", verdict.FirstMissing);
         Assert.Contains("inventory-unavailable", verdict.Reason, StringComparison.Ordinal);
+        Assert.Equal($"B.dll@{LatestWriteUtcText}", verdict.LastChange);
     }
 
     [Xunit.Fact]
@@ -156,6 +206,22 @@ public sealed class ConductorRunClosureCheckTests
         AssertDiagnostics(escalation, fixture, "unavailable");
         Assert.Contains("recovery=staging-unavailable", escalation, StringComparison.Ordinal);
         Assert.Single(probe.Attention);
+    }
+
+    [Xunit.Fact]
+    public async Task Incomplete_closure_check_event_names_last_change()
+    {
+        using var fixture = new PublishedFixture();
+        fixture.Delete(DeletedFile);
+        fixture.SetLatestWrite(ChangedFile);
+        var probe = new SupervisorProbe(fixture);
+
+        Assert.Equal(1, await probe.RunAsync());
+
+        var failed = Assert.Single(probe.Events.Where(IsFailedCheck));
+        Assert.EndsWith($" lastChange={ExpectedLastChange}", failed, StringComparison.Ordinal);
+        var escalation = Assert.Single(probe.Events.Where(IsClosureEscalation));
+        Assert.Contains($" lastChange={ExpectedLastChange} ", escalation, StringComparison.Ordinal);
     }
 
     [Xunit.Fact]
@@ -294,6 +360,7 @@ public sealed class ConductorRunClosureCheckTests
         using var successor = new PublishedFixture();
         using var home = new HomeBuildAdoptionFixture();
         var candidate = PublishDamagedFollowerSuccessor(home, successor);
+        successor.SetLatestWrite(ChangedFile);
         var probe = new SupervisorProbe(retained, new HomeBuildFollowerSuccessorSource(home.Root));
         probe.Host.OnLaunch = request =>
         {
@@ -321,6 +388,7 @@ public sealed class ConductorRunClosureCheckTests
             e.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal) &&
             e.Contains("phase=run-closure", StringComparison.Ordinal)));
         Assert.Contains($"folder={successor.RunDirectory}", dropped, StringComparison.Ordinal);
+        Assert.Contains($" lastChange={ExpectedLastChange} ", dropped, StringComparison.Ordinal);
         Assert.Contains("recovery=staging-unavailable", dropped, StringComparison.Ordinal);
         Assert.DoesNotContain(probe.Events, IsClosureEscalation);
         Assert.Empty(probe.Attention);
@@ -506,7 +574,7 @@ public sealed class ConductorRunClosureCheckTests
         {
             try
             {
-                var paths = new[] { AppLeaf, "a-b.dll", "ab.dll", "a_b.dll", "B.dll", DeletedFile,
+                var paths = new[] { AppLeaf, ChangedFile, "ab.dll", "a_b.dll", "B.dll", DeletedFile,
                     "fr/y.resources.dll", "runtimes/win-x64/native/e_sqlite3.dll", ".hidden" };
                 foreach (var relative in paths)
                 {
@@ -527,6 +595,8 @@ public sealed class ConductorRunClosureCheckTests
 
         internal string Publish() => RunPowerShell($"& {Quote(_resolver)} {Quote(Path.Combine(Root, "output", AppLeaf))}").Trim();
         internal void Delete(string relative) => File.Delete(Path.Combine(RunDirectory, relative));
+        internal void SetLatestWrite(string relative) =>
+            File.SetLastWriteTimeUtc(Path.Combine(RunDirectory, relative), LatestWriteUtc);
         internal ConductorRunClosureVerdict Check() => ConductorRunClosureCheck.Verify(RunDirectory, AppLeaf, Inventory);
         internal ConductorPreparedSuccessor Successor() => new(RunDirectory, Path.Combine(RunDirectory, AppLeaf),
             "commit-fresh", "commit-fresh", "self-check=true");

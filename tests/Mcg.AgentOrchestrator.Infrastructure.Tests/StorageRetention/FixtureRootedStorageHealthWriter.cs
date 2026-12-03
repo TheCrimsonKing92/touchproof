@@ -81,3 +81,5 @@ internal sealed class FixtureRootedStorageHealthWriter
         return roots;
     }
 }
+
+internal sealed record RetentionSweepDirectories(string LogDirectory, string OrchestratorDirectory, string ExecutionDirectory);
