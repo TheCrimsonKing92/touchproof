@@ -108,24 +108,8 @@
     "Callable": "AcceptanceCustodyProbe.Run(string,string)",
     "Api": "GetMethod",
     "Member": "Claim",
-    "Receiver": "type",
-    "Reason": "The fixture intentionally runs against old/new immutable App revisions. type is the explicitly named App AcceptanceGateExecutionLease type loaded above; reflection adapts the historical Claim signatures without rebuilding old revisions."
-  },
-  {
-    "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/SupervisorLaunchProbe/AcceptanceCustodyProbe.cs",
-    "Callable": "AcceptanceCustodyProbe.Run(string,string)",
-    "Api": "GetMethod",
-    "Member": "CurrentGeneration",
-    "Receiver": "type",
-    "Reason": "The fixture intentionally runs against old/new immutable App revisions. type is the explicitly named App AcceptanceGateExecutionLease type loaded above; reflection adapts the historical Claim signatures without rebuilding old revisions."
-  },
-  {
-    "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/SupervisorLaunchProbe/AcceptanceCustodyProbe.cs",
-    "Callable": "AcceptanceCustodyProbe.Run(string,string)",
-    "Api": "GetMethod",
-    "Member": "Reserve",
-    "Receiver": "type",
-    "Reason": "The fixture intentionally runs against old/new immutable App revisions. type is the explicitly named App AcceptanceGateExecutionLease type loaded above; reflection adapts the historical Claim signatures without rebuilding old revisions."
+    "Receiver": "typeof(AcceptanceHolderLease)",
+    "Reason": "The custody probe uses the same source with immutable App revisions whose Claim signatures differ. Reflection lets it supply the workspace argument when the selected revision requires it."
   },
   {
     "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/SupervisorLaunchProbe/AcceptanceCustodyProbe.cs",
