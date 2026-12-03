@@ -413,7 +413,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                     ResolveSoloRepairLanding(workspace, new GoalId(id), main) is not null)
                     landings.Add(candidateGroup.Key, id);
 
-            var validation = landings.Count > 0 ? _store.ReadRepairValidation(finding, main) : null;
+            var validation = _store.ReadRepairValidation(finding, main);
+            List<SoloRepairGroup> unvalidatedBindings = [];
             string? findingDisposition = null;
             string? selectedGroupDisposition = null;
             var observations = candidates.Select(candidateGroup => (candidateGroup.Key, Group: (SoloRepairGroup?)candidateGroup))
@@ -440,13 +441,16 @@ internal sealed class SoloBaselineRepairCoordinator(
                         }
                     }
                     var outcome = ObserveBinding(observedGroup, key, bindingTick, goal.Id.Value, link.LinkedGeneration,
-                        validated: landings.ContainsKey(key) && validation?.Outcome == "passed");
+                        validated: validation?.Outcome == "passed" &&
+                            (landings.ContainsKey(key) || landings.Count == 0 && observedGroup is { SuppliesLandingEvidence: true }));
                     groupState = outcome.Group;
                     linkState = outcome.Link;
                     if (outcome.Kind == SoloRepairCheckTransitionKind.Rejected)
                         waiting ??= "Rechecking a changed repair binding.";
                     if (outcome.Kind == SoloRepairCheckTransitionKind.Rejected || groupState != SoloRepairGroupState.Bound)
                         landings.Remove(key);
+                    else if (validation is null && observedGroup is { SuppliesLandingEvidence: true })
+                        unvalidatedBindings.Add(observedGroup);
                 }
                 if (linkState == SoloRepairLinkState.Escalated)
                     findingDisposition ??= LinkEscalationHold(key);
@@ -467,6 +471,32 @@ internal sealed class SoloBaselineRepairCoordinator(
                 continue;
             }
             var landed = landings.Values.FirstOrDefault();
+            // The original attribution already established failure at the finding's baseline.
+            if (validation is null && (landed is not null || main != finding.Baseline))
+            {
+                validation = RunSoloRepairCheck(SoloBaselineRepairStore.ValidationKey(finding, main), finding, main, main,
+                    pending, runBaseline: false);
+                if (validation.Outcome == "passed" && pass is { } validationTick)
+                {
+                    foreach (var validated in unvalidatedBindings.Where(binding => landed is null || landings.ContainsKey(binding.Key)))
+                    {
+                        var outcome = ObserveBinding(validated, validated.Key, validationTick, goal.Id.Value,
+                            links.GetValueOrDefault(validated.Key).LinkedGeneration, validated: true);
+                        bindingDisposition ??= BindingHold(outcome.Group, validated.Key, validated.RepairGoal);
+                        if (outcome.Link == SoloRepairLinkState.Escalated)
+                            bindingDisposition ??= LinkEscalationHold(validated.Key);
+                        if (outcome.Kind == SoloRepairCheckTransitionKind.Rejected)
+                            waiting ??= "Rechecking a changed repair binding.";
+                    }
+                }
+            }
+            if (validation?.Outcome == "passed")
+            {
+                if (!pass.HasValue && !SoloBaselineRepairStore.AllowsStoredRepairBinding(candidates, now))
+                    waiting ??= $"Waiting for owning reconciliation of the repair binding for {finding.Identity}.";
+                continue;
+            }
+
             if (landed is null)
             {
                 if (repair.Goal is null)
@@ -481,31 +511,14 @@ internal sealed class SoloBaselineRepairCoordinator(
                 continue;
             }
 
-            if (validation is null)
-            {
-                validation = RunSoloRepairCheck(SoloBaselineRepairStore.ValidationKey(finding, main), finding, main, main,
-                    pending, runBaseline: false);
-                if (validation.Outcome == "passed" && pass is { } validationTick)
-                {
-                    foreach (var validated in candidates.Where(candidateGroup => landings.ContainsKey(candidateGroup.Key)))
-                    {
-                        var outcome = ObserveBinding(validated, validated.Key, validationTick, goal.Id.Value,
-                            links.GetValueOrDefault(validated.Key).LinkedGeneration, validated: true);
-                        bindingDisposition ??= BindingHold(outcome.Group, validated.Key, validated.RepairGoal);
-                        if (outcome.Link == SoloRepairLinkState.Escalated)
-                            bindingDisposition ??= LinkEscalationHold(validated.Key);
-                        if (outcome.Kind == SoloRepairCheckTransitionKind.Rejected)
-                            waiting ??= "Rechecking a changed repair binding.";
-                    }
-                }
-            }
+            if (validation is null) throw new InvalidOperationException($"Missing validation for landed repair {landed}.");
             if (validation.Outcome == "pending") waiting ??= finding.Request;
             else if (validation.Outcome == "failed")
                 missing ??= SoloRepairCheckRunner.IsMappedCheckFailure(validation)
                     ? $"Refreshed baseline {main}, check {finding.Check}, test {finding.Identity}: {validation.Detail}"
                     : $"The original test {finding.Identity} executed and still fails on refreshed baseline {main} " +
                         $"in {validation.Detail}. Decide whether to reopen repair {landed} or designate a follow-up repair.";
-            else if (validation.Outcome != "passed")
+            else
                 missing ??= $"Refreshed baseline {main}, check {finding.Check}, test {finding.Identity}: {validation.Detail}";
         }
         if (repairOwnerAction is not null)
