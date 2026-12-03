@@ -5,11 +5,16 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
+using ReachFixture = RepositoryTestReachTests.RepositoryFixture;
 
 public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateTemplate template)
     : AcceptanceCohortWorkflowTests, IClassFixture<CohortCandidateTemplate>
 {
     private const string FailingTest = "UnownedTests.Fails";
+    private const string ReachFailingTest = "IsolationReachTests.Fails";
+    private const string ReachOtherSource = "src/Mcg.AgentOrchestrator.Core/Domain/OtherReachSource.cs";
+    private const string RemovedSource = "src/Mcg.AgentOrchestrator.App/Orchestration/RemovedReachSource.cs";
     private const string OtherTest = "UnownedTests.Other";
     private const string Inconclusive = "outcome=Failed attempts=1 fallback=ordinary reason=inconclusive";
     private const string SharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/Candidate0.cs";
@@ -92,6 +97,129 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         var evidence = Assert.IsType<MergeTrainInconclusiveCulpritIsolation.Evidence>(Find(current, [sameChangeNewRevision]));
         Assert.Equal(shared, evidence.Member);
         Assert.Equal([current.Identity.Value, sameChangeNewRevision.Identity.Value], evidence.FailedTrainIds);
+    }
+
+    [Fact]
+    public void FindReach_RequiresEveryFailingClassAndAnOwnChangeIdentity()
+    {
+        using var repository = new ReachFixture();
+        using var receipts = new ReceiptFixture();
+        repository.Write(ReachFixture.TestDirectory + "/IsolationReachTests.cs",
+            "public class IsolationReachTests { private ChangedSource first; private OtherSource second; [Xunit.Fact] public void Fails() { } }");
+        repository.Write(ReachFixture.TestDirectory + "/SecondReachTests.cs",
+            "public class SecondReachTests { private ChangedSource first; [Xunit.Fact] public void Fails() { } }");
+        var receipt = receipts.Receipt("both", [0, 1, 2, 3], ReachFailingTest, "SecondReachTests.Fails");
+        MergeTrainMemberBinding[] members =
+        [
+            receipts.Members[0] with { LandingPaths = [ReachFixture.Source] },
+            receipts.Members[1] with { LandingPaths = [ReachFixture.Other] },
+            receipts.Members[2] with { LandingPaths = [ReachFixture.Source, RemovedSource] },
+            receipts.Members[3] with { LandingPaths = [ReachFixture.Source], OwnChangeIdentity = null }
+        ];
+
+        var evidence = Assert.Single(MergeTrainInconclusiveReachImplication.Find(receipt, repository.Root, members));
+        Assert.Same(members[0], evidence.Member);
+        Assert.Equal(new[] { "IsolationReachTests:reach", "SecondReachTests:reach" }, evidence.Reach);
+        Assert.Empty(MergeTrainInconclusiveReachImplication.Find(
+            receipts.Receipt("unknown-class", [0, 1, 2, 3], ReachFailingTest, "MissingReachTests.Fails"), repository.Root, members));
+        File.WriteAllText(receipt.GateTestResultPaths[0], "<TestRun");
+        Assert.Empty(MergeTrainInconclusiveReachImplication.Find(receipt, repository.Root, members));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NextAdmission_OneInconclusiveFailure_ExcludesEveryReachingMember(bool bothReach)
+    {
+        WithInconclusiveReachFailure(bothReach, scenario =>
+        {
+            var implicated = scenario.Projections.Take(bothReach ? 2 : 1).ToArray();
+            var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
+            Assert.Equal(implicated.SelectMany(member => new[] { MemberKey(member),
+                    ConductorAcceptanceCohortAttributedMembers.Key(member.GoalId, member.CandidateRevision) }).Order(StringComparer.Ordinal),
+                keys.Order(StringComparer.Ordinal));
+            var records = ReachEvents(scenario.Workspace).ToArray();
+            Assert.Equal(implicated.Length, records.Length);
+            foreach (var member in implicated)
+                AssertReachEvent(scenario.Receipt, member, Assert.Single(records, record => record.GoalId == member.GoalId.Value));
+            AssertReachAdmission(scenario.Projections, keys, implicated.Select(member => member.GoalId).ToArray());
+        });
+    }
+
+    [Fact]
+    public void NextAdmission_AfterOneInconclusiveFailure_FollowsOwnChangeAcrossRevisions()
+    {
+        WithInconclusiveReachFailure(bothReach: false, scenario =>
+        {
+            var repo = scenario.Workspace.ExecutionDirectory;
+            var original = scenario.Projections[0];
+            var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
+            AssertImplicationKeys(original, keys);
+
+            File.WriteAllText(Path.Combine(repo, "MainIntegration.txt"), "Unrelated main change");
+            RunGit(repo, "add", "MainIntegration.txt");
+            RunGit(repo, "commit", "-m", "Advance main without changing the candidate patch");
+            var worktree = Assert.IsType<string>(GoalWorktrees.TryResolve(repo, original.GoalId));
+            RunGit(worktree, "merge", "--no-edit", "main");
+
+            var afterIntegration = ProjectForAdmission(scenario.Driver, scenario.Goals);
+            Assert.NotEqual(original.CandidateRevision, afterIntegration[0].CandidateRevision);
+            Assert.NotEqual(original.MainRevision, afterIntegration[0].MainRevision);
+            Assert.Equal(original.OwnChangeIdentity, afterIntegration[0].OwnChangeIdentity);
+            AssertReachAdmission(afterIntegration, keys, [original.GoalId]);
+
+            CreateWorktreeCandidate(repo, original.GoalId, ReachFixture.Source,
+                "public class ChangedSource { public int Value => 2; }");
+            var afterOwnChange = ProjectForAdmission(scenario.Driver, scenario.Goals);
+            Assert.NotEqual(original.OwnChangeIdentity, Assert.IsType<string>(afterOwnChange[0].OwnChangeIdentity));
+            AssertReachAdmission(afterOwnChange, keys, []);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunMergeTrain_ReplayCompletesReachImplicationWithOneAuditEvent(bool eventWritten)
+    {
+        WithInconclusiveReachFailure(bothReach: false, scenario =>
+        {
+            var member = scenario.Projections[0];
+            Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
+            if (eventWritten)
+            {
+                AssertReachEvent(scenario.Receipt, member, Assert.Single(ReachEvents(scenario.Workspace)));
+                ExecuteImplicationSql(scenario.Workspace, "DROP TRIGGER block_reach_implication;");
+            }
+            else
+            {
+                Assert.Empty(ReachEvents(scenario.Workspace));
+                File.Delete(PendingEventsPath(scenario.Workspace));
+            }
+
+            var replayed = RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 1, 2]);
+            Assert.Equal(scenario.Receipt.ReceiptId, replayed.ReceiptId);
+            AssertImplicationKeys(member, scenario.Driver.ReadTrainImplicatedMemberKeys());
+            AssertReachEvent(replayed, member, Assert.Single(ReachEvents(scenario.Workspace)));
+
+            RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 1, 2]);
+            AssertImplicationKeys(member, scenario.Driver.ReadTrainImplicatedMemberKeys());
+            Assert.Single(ReachEvents(scenario.Workspace));
+            Assert.Equal(1, scenario.Verifier.RunCount);
+        }, beforeFailure: workspace =>
+        {
+            if (eventWritten)
+                ExecuteImplicationSql(workspace, """
+                    CREATE TRIGGER block_reach_implication BEFORE INSERT ON merge_train_implicated_candidates
+                    BEGIN SELECT RAISE(ABORT, 'Block implication after audit append'); END;
+                    """);
+            else
+            {
+                var pending = PendingEventsPath(workspace);
+                Directory.CreateDirectory(Path.GetDirectoryName(pending)!);
+                if (Directory.Exists(pending)) Directory.Delete(pending);
+                File.WriteAllText(pending, "Block creation of the pending events directory");
+            }
+        });
     }
 
     [Fact]
@@ -220,7 +348,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
                 Assert.False(File.Exists(Path.Combine(worktree, SharedPath)));
             RunGit(repo, "repack", "-a", "-d");
 
-            var projections = ProjectForAdmission(scenario);
+            var projections = ProjectForAdmission(scenario.Driver, scenario.Goals);
             var shared = projections[0];
             string identity;
             using (var launches = LaunchLockTelemetry.BeginCapture())
@@ -260,7 +388,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             CreateWorktreeCandidate(scenario.Workspace.ExecutionDirectory, scenario.Shared.GoalId, SharedPath,
                 SharedChange.Replace("Goal change", "Goal revised", StringComparison.Ordinal));
 
-            var projections = ProjectForAdmission(scenario);
+            var projections = ProjectForAdmission(scenario.Driver, scenario.Goals);
             var shared = projections[0];
             Assert.NotEqual(scenario.Shared.OwnChangeIdentity, Assert.IsType<string>(shared.OwnChangeIdentity));
             var selection = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
@@ -333,6 +461,55 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         });
     }
 
+    private void WithInconclusiveReachFailure(bool bothReach, Action<ReachScenario> verify,
+        Action<OrchestratorWorkspace>? beforeFailure = null)
+    {
+        var copy = template.Copy(bothReach ? "two-inconclusive-reachers" : "one-inconclusive-reacher", 4, (repo, ids) =>
+        {
+            RunGit(repo, "config", "--local", "core.autocrlf", "false");
+            AddAcceptanceManifest(repo);
+            ReachFixture.Populate(repo);
+            ReachFixture.WriteAt(repo, ReachOtherSource, "public class OtherReachSource { }");
+            ReachFixture.WriteAt(repo, RemovedSource, "public class RemovedReachSource { }");
+            var otherType = bothReach ? "private OtherReachSource second;" : "";
+            ReachFixture.WriteAt(repo, ReachFixture.TestDirectory + "/IsolationReachTests.cs",
+                $"public class IsolationReachTests {{ private ChangedSource first; {otherType} [Xunit.Fact] public void Fails() {{ }} }}");
+            RunGit(repo, "add", "src", "tests");
+            RunGit(repo, "commit", "-m", "Seed reach attribution sources");
+
+            CreateWorktreeCandidate(repo, ids[0], ReachFixture.Source, "public class ChangedSource { public int Value => 1; }");
+            CreateWorktreeCandidate(repo, ids[1], ReachOtherSource, "public class OtherReachSource { public int Value => 1; }");
+            var unresolved = GoalWorktrees.Ensure(repo, ids[2]);
+            RunGit(unresolved, "rm", RemovedSource);
+            // Broad impact from this project edit leaves earlier impact attribution inconclusive.
+            CreateWorktreeCandidate(repo, ids[2], "src/Mcg.AgentOrchestrator.App/Mcg.AgentOrchestrator.App.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><Nullable>enable</Nullable></PropertyGroup></Project>");
+            CreateWorktreeCandidate(repo, ids[3], "tests/Mcg.AgentOrchestrator.Dashboard.Tests/ReserveCandidate.cs",
+                "public class ReserveCandidateTests { }");
+        });
+        try
+        {
+            var kernel = new AgentOrchestratorKernel();
+            var goals = CreateTrainGoals(copy, kernel);
+            var redTrx = MergeTrainFocusedRecheckTests.WriteTrx(copy.Repo, "reach-red.trx", [(ReachFailingTest, "Failed")]);
+            var verifier = new SequenceAcceptanceVerifier([new(false, false, 1, "train failed",
+                Checks: [new AcceptanceCheckResult("train", false, 1, "train failed")], TestResultPaths: [redTrx])]);
+            var soloTrx = MergeTrainFocusedRecheckTests.WriteTrx(copy.Repo, "reach-solo.trx", [(ReachFailingTest, "Passed")]);
+            var workspace = OrchestratorWorkspace.ForDirectory(copy.Repo);
+            var driver = CreateInconclusiveDriver(kernel, workspace, verifier, soloTrx);
+            var projections = ProjectForAdmission(driver, goals);
+            AssertReachAdmission(projections, driver.ReadTrainImplicatedMemberKeys(), []);
+            Assert.Contains(RemovedSource, projections[2].LandingPaths);
+
+            beforeFailure?.Invoke(workspace);
+            var receipt = RunInconclusive(driver, goals, projections, [0, 1, 2]);
+            Assert.Equal(1, verifier.RunCount);
+            verify(new(workspace, driver, verifier, goals, projections, receipt));
+            AssertNoMergeTrainWorkspaces(copy.Repo);
+        }
+        finally { DeleteDirectory(copy.Repo); }
+    }
+
     private void WithTwoInconclusiveFailures(bool includePassingTrain, Action<Scenario> verify,
         Action<OrchestratorWorkspace>? beforeSecondFailure = null, int renamedFileCount = 0,
         bool convergeRenameSources = false)
@@ -386,14 +563,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         try
         {
             var kernel = new AgentOrchestratorKernel();
-            var goals = copy.GoalIds.Select((_, index) =>
-            {
-                var goal = copy.CreateCompletedGoal(kernel, index, $"Train member {index}");
-                kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
-                    ["The full acceptance gate passes"], VerificationClass.TestVerifiable, [], [])
-                    { AcceptanceGateOwnedAcceptanceCriteria = ["The full acceptance gate passes"] });
-                return goal;
-            }).ToArray();
+            var goals = CreateTrainGoals(copy, kernel);
             var redTrx = MergeTrainFocusedRecheckTests.WriteTrx(copy.Repo, "red.trx", [(FailingTest, "Failed")]);
             var red = new AcceptanceVerificationResult(false, false, 1, "train failed",
                 Checks: [new AcceptanceCheckResult("train", false, 1, "train failed")], TestResultPaths: [redTrx]);
@@ -403,14 +573,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             var soloTrx = MergeTrainFocusedRecheckTests.WriteTrx(copy.Repo, "member-pass.trx", [(FailingTest, "Passed")]);
             var verifier = new SequenceAcceptanceVerifier(includePassingTrain ? [red, green, red] : [red, red]);
             var workspace = OrchestratorWorkspace.ForDirectory(copy.Repo);
-            var cleanup = CreateIsolatedCleanupContext(copy.Repo);
-            var driver = new ConductorDriver(kernel, workspace, verifier, AgentCatalog.Default().Agents,
-                WorkerProfileCatalog.Default(), cleanupHooks: cleanup.Hooks)
-            {
-                MergeTrainBisectionRunner = (_, _, _, _) => null,
-                MergeTrainMemberRunner = (_, main, _, _) => new("member-pass", main,
-                    new(ConductorCohortFocusedPassKind.Executed, [], [], 1, true, [soloTrx], new string('b', 40)))
-            };
+            var driver = CreateInconclusiveDriver(kernel, workspace, verifier, soloTrx);
             var projections = goals.Select(goal => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
                 driver.ProjectGateReadyCandidate(goal, Policy)).Projection).ToArray();
             var first = RunInconclusive(driver, goals, projections, [0, 1, 2]);
@@ -434,6 +597,26 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         finally { DeleteDirectory(copy.Repo); }
     }
 
+    private static Goal[] CreateTrainGoals(CohortCandidateTemplate.PreparedRepository copy, AgentOrchestratorKernel kernel) =>
+        copy.GoalIds.Select((_, index) =>
+        {
+            var goal = copy.CreateCompletedGoal(kernel, index, $"Train member {index}");
+            kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
+                ["The full acceptance gate passes"], VerificationClass.TestVerifiable, [], [])
+                { AcceptanceGateOwnedAcceptanceCriteria = ["The full acceptance gate passes"] });
+            return goal;
+        }).ToArray();
+
+    private static ConductorDriver CreateInconclusiveDriver(AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace,
+        SequenceAcceptanceVerifier verifier, string soloTrx) =>
+        new(kernel, workspace, verifier, AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
+            cleanupHooks: CreateIsolatedCleanupContext(workspace.ExecutionDirectory).Hooks)
+        {
+            MergeTrainBisectionRunner = (_, _, _, _) => null,
+            MergeTrainMemberRunner = (_, main, _, _) => new("member-pass", main,
+                new(ConductorCohortFocusedPassKind.Executed, [], [], 1, true, [soloTrx], new string('b', 40)))
+        };
+
     private static void CommitSharedSource(string repo, string contents, string message)
     {
         var file = Path.Combine(repo, SharedPath);
@@ -443,9 +626,44 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
         RunGit(repo, "commit", "-m", message);
     }
 
-    private static GateReadyCandidateProjection[] ProjectForAdmission(Scenario scenario) => scenario.Goals
+    private static GateReadyCandidateProjection[] ProjectForAdmission(ConductorDriver driver, Goal[] goals) => goals
         .Select(goal => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
-            scenario.Driver.ProjectGroupedAdmissionCandidate(goal, Policy, kernelArgument: null)).Projection).ToArray();
+            driver.ProjectGroupedAdmissionCandidate(goal, Policy, kernelArgument: null)).Projection).ToArray();
+
+    private static void AssertReachAdmission(GateReadyCandidateProjection[] projections, IReadOnlySet<string> keys,
+        GoalId[] excluded)
+    {
+        var skipped = new List<(GoalId, ConductorMergeTrainSkipReason)>();
+        var next = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
+            projections.Select(Candidate).ToArray(), trainImplicatedMemberKeys: keys,
+            onSkipped: (goal, reason) => skipped.Add((goal, reason))));
+        Assert.Equal(excluded.Select(goal => (goal, ConductorMergeTrainSkipReason.TrainImplicatedMember)), skipped);
+        Assert.Equal(projections.Select(member => member.GoalId).Except(excluded).Take(ConductorMergeTrainSelector.MaximumMembers),
+            next.Members.Select(member => member.GoalId));
+    }
+
+    private static void AssertReachEvent(MergeTrainReceipt receipt, GateReadyCandidateProjection member, ConductEventRecord record)
+    {
+        Assert.Equal("train-attribution", record.EventKind);
+        Assert.Equal(member.GoalId.Value, record.GoalId);
+        Assert.Equal($"train-inconclusive-reach:{receipt.Identity.Value}:{MemberKey(member)}", record.EventId);
+        Assert.Contains($"train={receipt.Identity.Value} member={member.GoalId.Value} ", record.Detail);
+        Assert.Contains($"candidate_revision={member.CandidateRevision} own_change={member.OwnChangeIdentity} ", record.Detail);
+        Assert.Contains($"failing_tests={ReachFailingTest} failing_classes=IsolationReachTests reach=IsolationReachTests:reach", record.Detail);
+    }
+
+    private static void ExecuteImplicationSql(OrchestratorWorkspace workspace, string sql)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"),
+            Pooling = false
+        }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
 
     private static MergeTrainReceipt RunInconclusive(ConductorDriver driver, Goal[] goals,
         GateReadyCandidateProjection[] projections, int[] indices)
@@ -459,9 +677,15 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     }
 
     private static IEnumerable<ConductEventRecord> IsolationEvents(OrchestratorWorkspace workspace) =>
+        AttributionEvents(workspace, "TRAIN_INCONCLUSIVE_ISOLATED ");
+
+    private static IEnumerable<ConductEventRecord> ReachEvents(OrchestratorWorkspace workspace) =>
+        AttributionEvents(workspace, "TRAIN_INCONCLUSIVE_REACH_IMPLICATED ");
+
+    private static IEnumerable<ConductEventRecord> AttributionEvents(OrchestratorWorkspace workspace, string prefix) =>
         File.ReadLines(workspace.ConductEventsLogPath)
             .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, new JsonSerializerOptions(JsonSerializerDefaults.Web))!)
-            .Where(record => record.Detail.StartsWith("TRAIN_INCONCLUSIVE_ISOLATED ", StringComparison.Ordinal));
+            .Where(record => record.Detail.StartsWith(prefix, StringComparison.Ordinal));
 
     private static string PendingEventsPath(OrchestratorWorkspace workspace) =>
         Path.Combine(Path.GetDirectoryName(workspace.ConductEventsLogPath)!, ConductEventLogWriter.PendingEventsDirectoryName);
@@ -488,6 +712,9 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     {
         internal GateReadyCandidateProjection Shared => Projections[0];
     }
+
+    private sealed record ReachScenario(OrchestratorWorkspace Workspace, ConductorDriver Driver,
+        SequenceAcceptanceVerifier Verifier, Goal[] Goals, GateReadyCandidateProjection[] Projections, MergeTrainReceipt Receipt);
 
     private sealed class ReceiptFixture : IDisposable
     {
