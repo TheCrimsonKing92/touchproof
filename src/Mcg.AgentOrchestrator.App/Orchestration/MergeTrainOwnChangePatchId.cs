@@ -12,7 +12,7 @@ internal static class MergeTrainOwnChangePatchId
         if (changes.Count == 0) return null;
         var renames = FindExactRenames(changes);
         if (renames.Count > 1 && readPreIntegrationChanges() is { } priorChanges)
-            PreserveDuplicateRenamePairing(renames, FindExactRenames(priorChanges));
+            PreservePriorRenamePairing(renames, FindExactRenames(priorChanges));
         var destinations = renames.Values.ToHashSet();
         Span<byte> sum = stackalloc byte[SHA1.HashSizeInBytes];
         sum.Clear();
@@ -85,25 +85,33 @@ internal static class MergeTrainOwnChangePatchId
         return renames;
     }
 
-    private static void PreserveDuplicateRenamePairing(
+    private static void PreservePriorRenamePairing(
         Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry> renames,
         Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry> priorRenames)
     {
-        var sources = renames.Keys.ToDictionary(entry => entry.Path, StringComparer.Ordinal);
-        var destinations = renames.Values.ToDictionary(entry => entry.Path, StringComparer.Ordinal);
-        foreach (var group in priorRenames.GroupBy(pair => (pair.Key.OldMode, pair.Key.OldId)))
+        var currentByDestination = renames.ToDictionary(pair => pair.Value.Path, StringComparer.Ordinal);
+        var priorBySource = priorRenames.ToDictionary(pair => pair.Key.Path, pair => pair.Value.Path, StringComparer.Ordinal);
+        var visited = new HashSet<GoalBranchTreeContentDetector.Entry>();
+        foreach (var (start, _) in currentByDestination.Values)
         {
-            if (group.Count() < 2) continue;
-            var pairs = group.Select(pair => (Source: sources.GetValueOrDefault(pair.Key.Path),
-                Destination: destinations.GetValueOrDefault(pair.Value.Path))).ToArray();
-            if (pairs.Any(pair => pair.Source is null || pair.Destination is null)) continue;
-            // Main may split identical blobs and Git may carry its edit along either
-            // move. Reuse the prior pairing only if exact renames still link this
-            // same set of sources to this same set of destinations.
-            var currentDestinations = pairs.Select(pair => renames[pair.Source!]).ToHashSet();
-            if (!currentDestinations.SetEquals(pairs.Select(pair => pair.Destination!))) continue;
-            foreach (var (source, destination) in pairs)
-                renames[source!] = destination!;
+            if (visited.Contains(start)) continue;
+
+            // Follow each prior destination to its current source. A closed
+            // cycle can restore the prior pairing without taking a destination
+            // from another rename, even when main splits or combines blob groups.
+            var cycle = new List<KeyValuePair<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry>>();
+            var source = start;
+            while (visited.Add(source) &&
+                   priorBySource.TryGetValue(source.Path, out var priorDestination) &&
+                   currentByDestination.TryGetValue(priorDestination, out var currentPair))
+            {
+                cycle.Add(new(source, currentPair.Value));
+                source = currentPair.Key;
+            }
+
+            if (source != start || cycle.Count < 2) continue;
+            foreach (var (from, to) in cycle)
+                renames[from] = to;
         }
     }
 
