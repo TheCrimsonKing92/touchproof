@@ -23,11 +23,11 @@ internal static class ConductorStatusSnapshotReader
         return LatestTick(logTick, runEventStorePath);
     }
 
-    internal static DateTimeOffset? LatestTick(DateTimeOffset? logTick, string runEventStorePath)
-    {
-        var dbTick = ReadLatestTick(runEventStorePath);
-        return logTick is null ? dbTick : dbTick is null ? logTick : (logTick > dbTick ? logTick : dbTick);
-    }
+    internal static DateTimeOffset? LatestTick(DateTimeOffset? logTick, string runEventStorePath) =>
+        LaterTick(logTick, ReadLatestTick(runEventStorePath));
+
+    internal static DateTimeOffset? LaterTick(DateTimeOffset? logTick, DateTimeOffset? dbTick) =>
+        logTick is null ? dbTick : dbTick is null ? logTick : (logTick > dbTick ? logTick : dbTick);
 
     internal static ConductorStatusSnapshot Read(OrchestratorWorkspace workspace, int? owner,
         DateTimeOffset bootTime, Func<string?>? mainCommit = null, ConductorLockOwnership? ownership = null,
@@ -390,7 +390,7 @@ internal static class ConductorStatusSnapshotReader
         catch (JsonException) { return ProcessJobReading.Unknown; }
     }
 
-    private static DateTimeOffset? ReadLatestTick(string path)
+    internal static DateTimeOffset? ReadLatestTick(string path)
     {
         if (!File.Exists(path)) return null;
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
