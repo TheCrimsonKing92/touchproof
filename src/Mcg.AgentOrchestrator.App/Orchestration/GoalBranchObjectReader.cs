@@ -102,6 +102,11 @@ internal sealed class GoalBranchObjectReader(string executionDirectory, Func<str
         lock (sync) return ReadCommit(id).Tree;
     }
 
+    internal IReadOnlyList<string> ReadCommitParents(string id)
+    {
+        lock (sync) return ReadCommit(id).Parents;
+    }
+
     internal IReadOnlyDictionary<string, TreeEntry> ReadTree(string id)
     {
         lock (sync)

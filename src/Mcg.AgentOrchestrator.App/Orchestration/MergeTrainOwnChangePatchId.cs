@@ -6,10 +6,13 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class MergeTrainOwnChangePatchId
 {
     internal static string? Compute(IReadOnlyList<GoalBranchTreeContentDetector.Entry> changes,
-        MergeTrainGitObjectReader objects)
+        MergeTrainGitObjectReader objects,
+        Func<IReadOnlyList<GoalBranchTreeContentDetector.Entry>?> readPreIntegrationChanges)
     {
         if (changes.Count == 0) return null;
         var renames = FindExactRenames(changes);
+        if (renames.Count > 1 && readPreIntegrationChanges() is { } priorChanges)
+            PreserveDuplicateRenamePairing(renames, FindExactRenames(priorChanges));
         var destinations = renames.Values.ToHashSet();
         Span<byte> sum = stackalloc byte[SHA1.HashSizeInBytes];
         sum.Clear();
@@ -61,20 +64,47 @@ internal static class MergeTrainOwnChangePatchId
             var sourcesByPath = sources.ToDictionary(entry => EncodePath(entry.Path), StringComparer.Ordinal);
             var available = new SortedSet<string>(sourcesByPath.Keys, StringComparer.Ordinal);
             var availableByName = available.GroupBy(GitPathFileName, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => new SortedSet<string>(group, StringComparer.Ordinal), StringComparer.Ordinal);
+                .ToDictionary(group => group.Key, group => new Queue<string>(group), StringComparer.Ordinal);
+            var unmatched = new List<GoalBranchTreeContentDetector.Entry>();
             foreach (var target in targets)
             {
-                // Prefer the same basename, then Git's bytewise path order, so the
-                // pairing survives when main splits a group of identical files.
-                var source = availableByName.GetValueOrDefault(GitPathFileName(target.Path))?.Min ?? available.Min;
-                if (source is null) break;
+                // Reserve basename matches before an earlier target can take their sources.
+                if (!availableByName.TryGetValue(GitPathFileName(target.Path), out var byName) ||
+                    !byName.TryDequeue(out var source))
+                {
+                    unmatched.Add(target.Entry);
+                    continue;
+                }
                 available.Remove(source);
-                availableByName[GitPathFileName(source)].Remove(source);
                 renames.Add(sourcesByPath[source], target.Entry);
             }
+            foreach (var (source, target) in available.Zip(unmatched))
+                renames.Add(sourcesByPath[source], target);
         }
 
         return renames;
+    }
+
+    private static void PreserveDuplicateRenamePairing(
+        Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry> renames,
+        Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry> priorRenames)
+    {
+        var sources = renames.Keys.ToDictionary(entry => entry.Path, StringComparer.Ordinal);
+        var destinations = renames.Values.ToDictionary(entry => entry.Path, StringComparer.Ordinal);
+        foreach (var group in priorRenames.GroupBy(pair => (pair.Key.OldMode, pair.Key.OldId)))
+        {
+            if (group.Count() < 2) continue;
+            var pairs = group.Select(pair => (Source: sources.GetValueOrDefault(pair.Key.Path),
+                Destination: destinations.GetValueOrDefault(pair.Value.Path))).ToArray();
+            if (pairs.Any(pair => pair.Source is null || pair.Destination is null)) continue;
+            // Main may split identical blobs and Git may carry its edit along either
+            // move. Reuse the prior pairing only if exact renames still link this
+            // same set of sources to this same set of destinations.
+            var currentDestinations = pairs.Select(pair => renames[pair.Source!]).ToHashSet();
+            if (!currentDestinations.SetEquals(pairs.Select(pair => pair.Destination!))) continue;
+            foreach (var (source, destination) in pairs)
+                renames[source!] = destination!;
+        }
     }
 
     private static string GitPathFileName(string gitPath) => gitPath[(gitPath.LastIndexOf('/') + 1)..];

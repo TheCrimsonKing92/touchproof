@@ -16,7 +16,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private const string RenamedSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/RenamedCandidate0.cs";
     private const string DuplicateSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/TwinCandidate0.cs";
     private const string MovedSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/Z/Candidate0.cs";
-    private const string MovedDuplicateSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/A/TwinCandidate0.cs";
+    private const string MovedDuplicateSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/A/RenamedTwinCandidate0.cs";
     private const string SharedBase = "public class Candidate0Tests {\n    // Main original\n    // Separator\n    // Goal original\n}\n";
     private static readonly string SharedChange = SharedBase.Replace("Goal original", "Goal change", StringComparison.Ordinal);
     private static readonly ConductorAutonomyPolicy Policy = ConductorAutonomyPolicy.Permissive;
@@ -172,10 +172,12 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void ThirdAdmission_MainIntegrationOnlyRevisionChange_KeepsSharedMemberOutOfTrain(int renamedFileCount)
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public void ThirdAdmission_MainIntegrationOnlyRevisionChange_KeepsSharedMemberOutOfTrain(
+        int renamedFileCount, bool resolveDuplicateByBasename)
     {
         WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
         {
@@ -184,18 +186,29 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             var mainChange = SharedBase.Replace("Main original", "Main change", StringComparison.Ordinal);
             CommitSharedSource(repo, mainChange, "Edit nearby lines on main");
             var worktree = Assert.IsType<string>(GoalWorktrees.TryResolve(repo, scenario.Shared.GoalId));
-            RunGit(worktree, "merge", "--no-edit", "main");
-            if (renamedFileCount > 0)
-            {
-                var renamedPath = renamedFileCount == 1 ? RenamedSharedPath : MovedSharedPath;
-                Assert.Equal(mainChange, File.ReadAllText(Path.Combine(worktree, renamedPath)));
-                Assert.False(File.Exists(Path.Combine(worktree, SharedPath)));
-            }
             if (renamedFileCount == 2)
             {
-                Assert.Equal(SharedBase, File.ReadAllText(Path.Combine(worktree, MovedDuplicateSharedPath)));
+                // The original files were identical. Exercise both ways a merge
+                // can carry the same main edit across their moves.
+                RunGit(worktree, "merge", "--no-commit", "main");
+                var edited = resolveDuplicateByBasename ? MovedSharedPath : MovedDuplicateSharedPath;
+                var unedited = resolveDuplicateByBasename ? MovedDuplicateSharedPath : MovedSharedPath;
+                File.WriteAllText(Path.Combine(worktree, edited), mainChange);
+                File.WriteAllText(Path.Combine(worktree, unedited), SharedBase);
+                RunGit(worktree, "add", MovedSharedPath, MovedDuplicateSharedPath);
+                RunGit(worktree, "commit", "--no-edit");
+                Assert.Equal(mainChange, File.ReadAllText(Path.Combine(worktree, edited)));
+                Assert.Equal(SharedBase, File.ReadAllText(Path.Combine(worktree, unedited)));
                 Assert.False(File.Exists(Path.Combine(worktree, DuplicateSharedPath)));
             }
+            else
+            {
+                RunGit(worktree, "merge", "--no-edit", "main");
+            }
+            if (renamedFileCount == 1)
+                Assert.Equal(mainChange, File.ReadAllText(Path.Combine(worktree, RenamedSharedPath)));
+            if (renamedFileCount > 0)
+                Assert.False(File.Exists(Path.Combine(worktree, SharedPath)));
             RunGit(repo, "repack", "-a", "-d");
 
             var projections = ProjectForAdmission(scenario);
@@ -338,7 +351,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
                 var worktree = GoalWorktrees.Ensure(repo, ids[0]);
                 if (renamedFileCount == 2)
                 {
-                    // Reverse destination order so pairing must prefer the matching basename.
+                    // The earlier destination has no basename match.
                     Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(worktree, MovedSharedPath))!);
                     Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(worktree, MovedDuplicateSharedPath))!);
                     RunGit(worktree, "mv", SharedPath, MovedSharedPath);
