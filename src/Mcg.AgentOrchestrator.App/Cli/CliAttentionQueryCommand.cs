@@ -19,7 +19,8 @@ internal static class CliAttentionQueryCommand
         IModelProviderRegistry providers,
         ref IReadOnlyList<AgentDefinition> agents,
         ref WorkerProfileCatalog workerProfiles,
-        ref Goal? currentGoal)
+        ref Goal? currentGoal,
+        ICollaborationItemStore? collaboration = null)
     {
         var itemsDb = Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db");
         if (!File.Exists(itemsDb))
@@ -27,14 +28,15 @@ internal static class CliAttentionQueryCommand
 
         if (args.Count == 1 || args[1].Equals("list", StringComparison.OrdinalIgnoreCase))
             return TryExecuteSelective(args, stateQueries, workspace, providers,
-                ref agents, ref workerProfiles, ref currentGoal);
+                ref agents, ref workerProfiles, ref currentGoal, collaboration);
 
         var routed = AttentionShowReadRoute.TryExecute(args, stateQueries, workspace, providers,
-            ref agents, ref workerProfiles, ref currentGoal);
+            ref agents, ref workerProfiles, ref currentGoal, collaboration);
         if (routed is not null)
             return routed.Value;
 
-        var metadata = stateQueries.ListGoalMetadataAsync().GetAwaiter().GetResult();
+        var metadata = CliInvocationPhases.Measure("goal-metadata",
+            () => stateQueries.ListGoalMetadataAsync().GetAwaiter().GetResult());
         if (metadata.Any(goal =>
                 goal.Status.Equals(nameof(GoalStatus.Parked), StringComparison.OrdinalIgnoreCase)))
             return false;
@@ -42,10 +44,11 @@ internal static class CliAttentionQueryCommand
         var ids = metadata.Select(goal => new GoalId(goal.Id)).ToArray();
         var kernel = ids.Length == 0
             ? new AgentOrchestratorKernel()
-            : stateQueries.LoadGoalsAsync(ids).GetAwaiter().GetResult();
+            : CliInvocationPhases.Measure("goal-load", () => stateQueries.LoadGoalsAsync(ids).GetAwaiter().GetResult());
         if (kernel.Goals.Count != metadata.Count || kernel.Goals.Any(goal => goal.Status == GoalStatus.Parked))
             return false;
 
+        using var phase = CliInvocationPhases.Start("render");
         CliReadOnlyQueryExecutor.Execute(args, kernel, workspace, providers,
             ref agents, ref workerProfiles, ref currentGoal);
         return true;
@@ -58,24 +61,31 @@ internal static class CliAttentionQueryCommand
         IModelProviderRegistry providers,
         ref IReadOnlyList<AgentDefinition> agents,
         ref WorkerProfileCatalog workerProfiles,
-        ref Goal? currentGoal)
+        ref Goal? currentGoal,
+        ICollaborationItemStore? collaboration)
     {
-        var metadata = stateQueries.ListGoalMetadataAsync().GetAwaiter().GetResult();
+        var metadata = CliInvocationPhases.Measure("goal-metadata",
+            () => stateQueries.ListGoalMetadataAsync().GetAwaiter().GetResult());
         IReadOnlyList<HumanInputRequestSnapshot> openWaits;
         try
         {
-            openWaits = stateQueries.ListOpenHumanInputRequestsAsync().GetAwaiter().GetResult();
+            openWaits = CliInvocationPhases.Measure("open-human-waits",
+                () => stateQueries.ListOpenHumanInputRequestsAsync().GetAwaiter().GetResult());
         }
         catch (NotSupportedException)
         {
             return false;
         }
 
-        var store = CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory);
-        var storedItems = store.ListAsync().GetAwaiter().GetResult();
-        var attentionQueue = store.GetAttentionQueueAsync().GetAwaiter().GetResult();
-        var projection = stateQueries.ReadAttentionProjectionAsync().GetAwaiter().GetResult();
-        var dutyIds = AttentionReadGoalSelection.ReadPostLandingDutyGoalIds(stateQueries, metadata, projection);
+        var store = collaboration ?? CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory);
+        var storedItems = CliInvocationPhases.Measure("collaboration-items",
+            () => store.ListAsync().GetAwaiter().GetResult());
+        var attentionQueue = CliInvocationPhases.Measure("attention-queue",
+            () => store.GetAttentionQueueAsync().GetAwaiter().GetResult());
+        var projection = CliInvocationPhases.Measure("attention-projection",
+            () => stateQueries.ReadAttentionProjectionAsync().GetAwaiter().GetResult());
+        var dutyIds = CliInvocationPhases.Measure("post-landing-duty-goal-ids",
+            () => AttentionReadGoalSelection.ReadPostLandingDutyGoalIds(stateQueries, metadata, projection));
         if (dutyIds is null)
             return false;
         var selection = AttentionReadGoalSelection.Select(metadata, openWaits, storedItems, attentionQueue, dutyIds);
@@ -84,16 +94,18 @@ internal static class CliAttentionQueryCommand
 
         var kernel = selection.GoalIds.Count == 0
             ? new AgentOrchestratorKernel()
-            : stateQueries.LoadGoalsAsync(selection.GoalIds).GetAwaiter().GetResult();
+            : CliInvocationPhases.Measure("goal-load",
+                () => stateQueries.LoadGoalsAsync(selection.GoalIds).GetAwaiter().GetResult());
         if (kernel.Goals.Count != selection.GoalIds.Count || kernel.Goals.Any(goal => goal.Status == GoalStatus.Parked))
             return false;
 
-        CliReadOnlyQueryExecutor.Execute(args, kernel, workspace, providers,
-            ref agents, ref workerProfiles, ref currentGoal);
-        var costGoalOutcomes = CostGoalOutcomeAttentionView.Read(
+        using (CliInvocationPhases.Start("render"))
+            CliReadOnlyQueryExecutor.Execute(args, kernel, workspace, providers,
+                ref agents, ref workerProfiles, ref currentGoal);
+        var costGoalOutcomes = CliInvocationPhases.Measure("cost-goal-outcomes", () => CostGoalOutcomeAttentionView.Read(
             metadata.Where(goal => goal.Status.Equals(nameof(GoalStatus.Completed), StringComparison.OrdinalIgnoreCase))
                 .Select(goal => goal.Id),
-            workspace.OrchestratorDirectory);
+            workspace.OrchestratorDirectory));
         CostGoalOutcomeAttentionView.Print(Console.Out, costGoalOutcomes);
         return true;
     }

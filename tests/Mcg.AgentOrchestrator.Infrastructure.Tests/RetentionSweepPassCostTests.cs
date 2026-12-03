@@ -78,7 +78,9 @@ public sealed class RetentionSweepPassCostTests
             RetentionReclaimFixture.Now, mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"),
             beforeAttemptCandidateDeletionForTests: beforePass,
             beforeEachAttemptCandidateDeletionForTests: hook,
-            attemptDirectoryEnumeratorForTests: enumerate, attemptDirectoryPassObserverForTests: observer);
+            attemptDirectoryEnumeratorForTests: enumerate, attemptDirectoryPassObserverForTests: observer,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(
+                fixture.ExecutionDirectory, fixture.RecordStorageHealthMeasurement).Writer);
 
     internal static void ChangeOrdinal(string directory)
     {
