@@ -14,17 +14,19 @@ internal sealed record ConductorGroupedGateMember(
     string CandidateRevision,
     IReadOnlyList<string> LandingPaths,
     IReadOnlyList<string> ResourceKeys,
-    ChangeRiskTier ChangeRiskTier)
+    ChangeRiskTier ChangeRiskTier,
+    string? OwnChangeIdentity = null)
 {
     internal static ConductorGroupedGateMember From(GateReadyCandidateProjection member) => new(
         member.GoalId.Value, member.BranchRevision, member.CandidateRevision,
-        member.LandingPaths, member.ResourceKeys, member.ChangeRiskTier);
+        member.LandingPaths, member.ResourceKeys, member.ChangeRiskTier, member.OwnChangeIdentity);
 
     internal GateReadyCandidateProjection ToProjection(string mainRevision) => new(
         new GoalId(GoalId), GoalLifecycleState.Verified, GateReadyVerificationState.Satisfied,
         ChangeRiskTier, ConductorTransitionDecision.Auto, LandingPaths, ResourceKeys,
         new GateReadyMergeEvidence(BranchRevision, mainRevision,
-            GateReadyMergeStatus.Clean, GateReadyMergeReason.NoConflictsDetected));
+            GateReadyMergeStatus.Clean, GateReadyMergeReason.NoConflictsDetected))
+        { OwnChangeIdentity = OwnChangeIdentity };
 }
 
 internal sealed record ConductorGroupedGateAttempt(

@@ -8,7 +8,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // One immutable fact snapshot owns the object memo and the cat-file session.
-internal sealed class GoalBranchObjectReader(string executionDirectory) : IDisposable
+internal sealed class GoalBranchObjectReader(string executionDirectory, Func<string, string, byte[]>? readStoredObject = null) : IDisposable
 {
     private readonly object sync = new();
     private readonly Dictionary<string, Commit> commits = new(StringComparer.Ordinal);
@@ -18,6 +18,7 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
     private GitCli.ProcessCompletion? completion;
     private PipeDrain? errors;
     private bool unavailable;
+    private bool storedAncestryConfirmed;
 
     internal int? LiveProcessId
     {
@@ -99,6 +100,11 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
     internal string ReadCommitTree(string id)
     {
         lock (sync) return ReadCommit(id).Tree;
+    }
+
+    internal IReadOnlyList<string> ReadCommitParents(string id)
+    {
+        lock (sync) return ReadCommit(id).Parents;
     }
 
     internal IReadOnlyDictionary<string, TreeEntry> ReadTree(string id)
@@ -208,6 +214,17 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
 
     private byte[] ReadObject(string id, string type)
     {
+        if (readStoredObject is not null)
+        {
+            if (!storedAncestryConfirmed)
+            {
+                if (!SupportsRawAncestry(Environment.GetEnvironmentVariable))
+                    throw new NotSupportedException("Git history cannot be read from raw objects.");
+                storedAncestryConfirmed = true;
+            }
+            return readStoredObject(id, type);
+        }
+
         Task<byte[]>? request = null;
         try
         {
@@ -239,7 +256,7 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
         string[] args = ["cat-file", "--batch"];
         foreach (var arg in args) info.ArgumentList.Add(arg);
         var suppressed = GitCli.ApplyLaunchSettings(info, readCommand: true);
-        if (!SupportsRawAncestry(info.Environment))
+        if (!SupportsRawAncestry(name => info.Environment.TryGetValue(name, out var value) ? value : null))
             throw new NotSupportedException("Git history cannot be read from raw objects.");
 
         info.Environment["GIT_NO_LAZY_FETCH"] = "1";
@@ -256,7 +273,7 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
         return child;
     }
 
-    private bool SupportsRawAncestry(IDictionary<string, string?> environment)
+    private bool SupportsRawAncestry(Func<string, string?> readEnvironment)
     {
         string[] overrides =
         [
@@ -264,7 +281,7 @@ internal sealed class GoalBranchObjectReader(string executionDirectory) : IDispo
             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
             "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_NAMESPACE"
         ];
-        if (overrides.Any(environment.ContainsKey)) return false;
+        if (overrides.Any(name => readEnvironment(name) is not null)) return false;
 
         var gitDirectory = Path.Combine(executionDirectory, ".git");
         var attributes = File.GetAttributes(gitDirectory);

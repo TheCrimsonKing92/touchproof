@@ -86,6 +86,8 @@ internal abstract record GateReadyCandidateProjectionResult
 
 internal sealed class GateReadyCandidateProjection : IEquatable<GateReadyCandidateProjection>
 {
+    private Lazy<string?>? _ownChangeIdentity;
+
     internal GateReadyCandidateProjection(
         GoalId goalId,
         GoalLifecycleState lifecycleState,
@@ -144,6 +146,11 @@ internal sealed class GateReadyCandidateProjection : IEquatable<GateReadyCandida
     // later substituting mutable branch names or advisory prose for the tested commit.
     public string CandidateRevision => MergeEvidence.BranchRevision;
     public string MainRevision => MergeEvidence.MainRevision;
+    internal string? OwnChangeIdentity
+    {
+        get => _ownChangeIdentity?.Value;
+        init => _ownChangeIdentity = value is null ? null : new Lazy<string?>(() => value);
+    }
     public GoalLifecycleState LifecycleState { get; }
     public GateReadyVerificationState VerificationState { get; }
     public ChangeRiskTier ChangeRiskTier { get; }
@@ -151,6 +158,14 @@ internal sealed class GateReadyCandidateProjection : IEquatable<GateReadyCandida
     public IReadOnlyList<string> LandingPaths { get; }
     public IReadOnlyList<string> ResourceKeys { get; }
     public GateReadyMergeEvidence MergeEvidence { get; }
+
+    internal GateReadyCandidateProjection WithOwnChangeIdentity(Func<string?> resolve)
+    {
+        // The projection and its collections are immutable. Resolve the Git identity only if a train uses it.
+        var projection = (GateReadyCandidateProjection)MemberwiseClone();
+        projection._ownChangeIdentity = new Lazy<string?>(resolve);
+        return projection;
+    }
 
     public bool Equals(GateReadyCandidateProjection? other) =>
         other is not null &&

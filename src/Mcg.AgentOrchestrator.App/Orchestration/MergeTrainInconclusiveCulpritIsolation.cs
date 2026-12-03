@@ -20,6 +20,7 @@ internal static class MergeTrainInconclusiveCulpritIsolation
             MergeTrainClassReachAttribution.FormatInconclusive(attemptId, receipt, sweepReason), "gate-progress");
 
         Evidence? evidence;
+        string identity;
         string key;
         string? passingTrainId;
         try
@@ -27,8 +28,9 @@ internal static class MergeTrainInconclusiveCulpritIsolation
             var rechecks = new MergeTrainMemberRecheckOutcomeCache(
                 Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
             evidence = Find(receipt, store.ReadReceiptsForGoal, prior => WasRecordedInconclusive(prior, store, rechecks));
-            if (evidence is null) return;
-            key = ConductorAcceptanceCohortAttributedMembers.Key(evidence.Member.GoalId, evidence.Member.CandidateRevision);
+            if (evidence?.Member.OwnChangeIdentity is not { } ownChangeIdentity) return;
+            identity = ownChangeIdentity;
+            key = ConductorAcceptanceCohortAttributedMembers.OwnChangeKey(evidence.Member.GoalId, identity);
             if (store.ReadTrainImplicatedCandidateKeys().Contains(key)) return;
             passingTrainId = FindPassingTrain(store.ReadReceiptsSince(DateTimeOffset.MinValue), evidence.Member.GoalId);
         }
@@ -42,7 +44,7 @@ internal static class MergeTrainInconclusiveCulpritIsolation
         if (writer.AppendRequired("train-attribution", evidence.Member.GoalId.Value,
                 FormatEvent(evidence, receipt.Identity.Value, passingTrainId), eventId: $"train-inconclusive-isolated:{key}"))
         {
-            store.RecordTrainImplicatedCandidate(evidence.Member.GoalId, evidence.Member.CandidateRevision,
+            store.RecordTrainImplicatedOwnChange(evidence.Member.GoalId, identity, evidence.Member.CandidateRevision,
                 receipt.Identity.Value, receipt.Identity.ObservedMainRevision);
         }
     }
@@ -57,7 +59,7 @@ internal static class MergeTrainInconclusiveCulpritIsolation
             failing.Count == 0)
             return null;
 
-        var members = current.Identity.Members;
+        var members = current.Identity.Members.Where(member => member.OwnChangeIdentity is not null).ToArray();
         // The shared reader returns distinct identities in ordinal order.
         var matching = members.SelectMany(member => readHistory(member.GoalId)
                 .Where(receipt => ContainsBinding(receipt, member)))
@@ -113,5 +115,5 @@ internal static class MergeTrainInconclusiveCulpritIsolation
 
     private static bool ContainsBinding(MergeTrainReceipt receipt, MergeTrainMemberBinding member) =>
         receipt.Identity.Members.Any(binding => binding.GoalId == member.GoalId &&
-            binding.CandidateRevision == member.CandidateRevision);
+            binding.OwnChangeIdentity is { } identity && identity == member.OwnChangeIdentity);
 }
