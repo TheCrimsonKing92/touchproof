@@ -36,7 +36,7 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
                 "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj" }]
             }
             """);
-        foreach (var name in HeavyFixtureBaselineGuardClasses.MemberClasses.Append(UnrelatedTest))
+        foreach (var name in HeavyFixtureBaselineTestData.MemberClasses.Append(UnrelatedTest))
             Write(TestPath(name), $$"""
                 namespace FixtureTests;
                 public class {{name}} { [Fact] public void ChecksBehavior() { } }
@@ -51,14 +51,14 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
     {
         var input = AcceptanceImpactSelectionReader.ReadLive(_checkout.FullName, [changedPath]);
 
-        Assert.NotEmpty(HeavyFixtureBaselineGuardClasses.MemberClasses);
-        Assert.All(HeavyFixtureBaselineGuardClasses.MemberClasses, name => Assert.Contains(name, input.GuardClasses));
+        Assert.NotEmpty(HeavyFixtureBaselineTestData.MemberClasses);
+        Assert.All(HeavyFixtureBaselineTestData.MemberClasses, name => Assert.Contains(name, input.GuardClasses));
     }
 
     [Fact]
     public void QualifyingSourceAddsOnlyMembersInTheCandidateInventory()
     {
-        var members = HeavyFixtureBaselineGuardClasses.MemberClasses;
+        var members = HeavyFixtureBaselineTestData.MemberClasses;
         var missing = members[0];
         File.Delete(Path.Combine(_checkout.FullName, TestPath(missing)));
 
@@ -80,8 +80,8 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
         var input = AcceptanceImpactSelectionReader.ReadLive(_checkout.FullName, [changedPath]);
         var qualifying = AcceptanceImpactSelectionReader.ReadLive(_checkout.FullName, [ResolverSource]);
 
-        Assert.NotEmpty(HeavyFixtureBaselineGuardClasses.MemberClasses);
-        Assert.All(HeavyFixtureBaselineGuardClasses.MemberClasses, name =>
+        Assert.NotEmpty(HeavyFixtureBaselineTestData.MemberClasses);
+        Assert.All(HeavyFixtureBaselineTestData.MemberClasses, name =>
         {
             Assert.Contains(input.Classes, test => test.FullName == Qualified(name));
             Assert.DoesNotContain(name, input.GuardClasses);
@@ -94,7 +94,7 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
     {
         string[] changedPaths = [ResolverSource];
         var input = AcceptanceImpactSelectionReader.ReadLive(_checkout.FullName, changedPaths);
-        var members = HeavyFixtureBaselineGuardClasses.MemberClasses;
+        var members = HeavyFixtureBaselineTestData.MemberClasses;
         Assert.NotEmpty(members);
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, input.Selection.Outcome);
         Assert.All(members, name => Assert.DoesNotContain(input.Selection.TestClassNames,
@@ -131,4 +131,12 @@ public sealed class AcceptanceHeavyFixtureBaselineSelectionTests : IDisposable
     }
 
     public void Dispose() => _checkout.Delete(recursive: true);
+}
+
+// Fixture names come from the declarations independently of the selector under test.
+file static class HeavyFixtureBaselineTestData
+{
+    internal static IReadOnlyList<string> MemberClasses { get; } = HeavyFixtureGitLaunchBoundCheck.Baselines
+        .SelectMany(baseline => baseline.Classes).Select(member => member.ClassName)
+        .Distinct(StringComparer.Ordinal).ToArray();
 }
