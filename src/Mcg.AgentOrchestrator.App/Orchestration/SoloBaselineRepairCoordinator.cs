@@ -378,6 +378,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                     BaselineCheck = finding.BaselineCheck ?? (result.Outcome == "inherited" ? result.Detail : null),
                     CandidateArtifacts = result.CandidateArtifacts!, BaselineArtifacts = result.Artifacts,
                     Reason = null, Feedback = result.Outcome == "introduced" ? result.Feedback : null,
+                    FailureSignature = SoloAcceptanceFailureReceiptReader.ReadFocusedFailureSignature(
+                        result, finding.Identity, _store.ResultDirectory(requestKey)),
                     Proof = result.Proof ?? finding.Proof,
                     LaneEnvironmentVerified = result.LaneEnvironmentVerified
                 };
@@ -397,10 +399,10 @@ internal sealed class SoloBaselineRepairCoordinator(
             else if (finding.MatchesAttributionPair(candidate, main))
                 ObserveClassifiedAttribution(goal, finding, pass);
 
-            var groups = _store.ReadTestGroups(finding, out var groupKeys);
+            var groups = _store.ReadTestGroups(finding, out var groupKeys, out var reservationKey);
             var group = groups.FirstOrDefault(group => group.RepairGoal == goal.Id.Value) ??
                 SoloBaselineRepairStore.PreferredGroup(groups);
-            var repair = EnsureSoloRepair(goal, finding, group, pass);
+            var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass);
             var candidates = groups.Where(other => other.Key != repair.Group?.Key).ToList();
             if (repair.Group is { } selected) candidates.Insert(0, selected);
 
@@ -596,7 +598,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         $"Escalated repair link for group {key}. Restore a usable repair group or obtain a recovery decision for the dependent.";
 
     private (Goal? Goal, SoloRepairGroup? Group, bool Pending, string Detail, SoloRepairGoalFault? Fault) EnsureSoloRepair(
-        Goal dependent, SoloRepairFinding finding, SoloRepairGroup? group, Guid? pass)
+        Goal dependent, SoloRepairFinding finding, SoloRepairGroup? group, string reservationKey, Guid? pass)
     {
         const string requestPrefix = "solo-baseline-repair-";
         if (group is null)
@@ -607,8 +609,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             if (owners.Length != 1)
                 return (null, null, false, $"Designate one baseline-maintenance epic for {finding.Check}, {finding.Identity} on {finding.Baseline}.", null);
             var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request);
-            var payload = RepairIntake.PrepareRepair(requestPrefix + finding.GroupKey, objective, owners[0].Id);
-            group = _store.ReserveGroup(finding.GroupKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), pass);
+            var payload = RepairIntake.PrepareRepair(requestPrefix + reservationKey, objective, owners[0].Id);
+            group = _store.ReserveGroup(reservationKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), pass);
         }
 
         if (group.State == SoloRepairGroupState.Reserved && pass is { } tick)
