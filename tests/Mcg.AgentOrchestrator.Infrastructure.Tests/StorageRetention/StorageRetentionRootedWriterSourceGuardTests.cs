@@ -32,6 +32,17 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
             "The writer is under test. Callers supply fixture entries or inject a measurement fault."),
     ];
 
+    private static readonly string[] ScenarioSources =
+    [
+        "LogDirectoryRetentionSweepScenarioTests.cs",
+        "RetentionSweepCadenceScenarioTests.cs",
+        "RetentionSweepResumeScenarioTests.cs",
+        "SweepLeaseGateAdmissionScenarioTests.cs",
+        "WorkerDispatchResidueSweepScenarioTests.cs",
+        "MtpNoBuildReceiptIdentityTests.cs",
+        "WorkerBuildScopeToolCacheRetentionTests.cs",
+    ];
+
     [Fact]
     public void StorageRetentionSources_UseRootedWriters()
     {
@@ -54,7 +65,7 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
             .ToArray();
         var unrooted = sweeps.Where(sweep => !sweep.Rooted).ToArray();
         var violations = unrooted.Where(sweep => !Exemptions.Any(exemption => exemption.Matches(sweep)))
-            .Select(sweep => $"{sweep.File}:{sweep.Line} {sweep.Member} {sweep.Family}: requires a fixture-rooted writer.")
+            .Select(DescribeUnrootedSweep)
             .ToList();
         foreach (var exemption in Exemptions)
         {
@@ -73,6 +84,40 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
         foreach (var migratedClass in MigratedClasses)
             Assert.Contains(migrated, sweep => sweep.File == migratedClass + ".cs" && sweep.Rooted);
         Assert.True(migrated.Length >= 19, $"Expected at least 19 migrated sweeps, found {migrated.Length}.");
+    }
+
+    [Fact]
+    public void ScenarioSources_UseRootedWriters()
+    {
+        var violations = ScenarioSources.SelectMany(file => ScenarioViolations(file, ReadScenarioSource(file))).ToArray();
+        Assert.True(violations.Length == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    [Theory]
+    [InlineData("LogDirectoryRetentionSweepScenarioTests.cs")]
+    [InlineData("RetentionSweepCadenceScenarioTests.cs")]
+    [InlineData("RetentionSweepResumeScenarioTests.cs")]
+    [InlineData("SweepLeaseGateAdmissionScenarioTests.cs")]
+    [InlineData("WorkerDispatchResidueSweepScenarioTests.cs")]
+    [InlineData("MtpNoBuildReceiptIdentityTests.cs")]
+    [InlineData("WorkerBuildScopeToolCacheRetentionTests.cs")]
+    public void ScenarioSweepWithoutWriter_IsReported(string file)
+    {
+        Assert.Contains(file, ScenarioSources);
+        var source = ReadScenarioSource(file);
+        var root = CSharpSyntaxTree.ParseText(source, path: file).GetRoot();
+        var call = root.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .First(invocation => InvocationFamily(invocation) == MaintenanceRun);
+        var arguments = call.ArgumentList.Arguments;
+        var writer = Assert.Single(arguments,
+            argument => argument.NameColon?.Name.Identifier.ValueText == "storageHealthSnapshotWriter");
+        var withoutWriter = root.ReplaceNode(call, call.WithArgumentList(call.ArgumentList.WithArguments(
+            arguments.Remove(writer))));
+
+        var violation = Assert.Single(ScenarioViolations(file, withoutWriter.ToFullString()));
+        Assert.StartsWith(file + ":", violation, StringComparison.Ordinal);
+        Assert.EndsWith(MaintenanceRun + ": requires a fixture-rooted writer.", violation, StringComparison.Ordinal);
+        Assert.Empty(ScenarioViolations(file, source));
     }
 
     [Theory]
@@ -191,8 +236,28 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
     public void InertText_IsIgnored(string body) =>
         Assert.Empty(FindSweeps("class Sample { void Example() { " + body + " } }", "Sample.cs"));
 
+    private static string InfrastructureTestSourceDirectory() =>
+        Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
+
     private static string StorageRetentionSourceDirectory() =>
-        Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "StorageRetention");
+        Path.Combine(InfrastructureTestSourceDirectory(), "StorageRetention");
+
+    private static string ReadScenarioSource(string file)
+    {
+        var path = Path.Combine(InfrastructureTestSourceDirectory(), file);
+        Assert.True(File.Exists(path), $"Missing retention sweep scenario source at '{path}'.");
+        return File.ReadAllText(path);
+    }
+
+    private static IEnumerable<string> ScenarioViolations(string file, string source)
+    {
+        var sweeps = FindSweeps(source, file).ToArray();
+        Assert.True(sweeps.Any(sweep => sweep.Family == MaintenanceRun), $"No retention sweep found in '{file}'.");
+        return sweeps.Where(sweep => !sweep.Rooted).Select(DescribeUnrootedSweep);
+    }
+
+    private static string DescribeUnrootedSweep(Sweep sweep) =>
+        $"{sweep.File}:{sweep.Line} {sweep.Member} {sweep.Family}: requires a fixture-rooted writer.";
 
     private static IEnumerable<Sweep> FindSweeps(string source, string file, TypeDeclarationSyntax? sharedFixture = null)
     {

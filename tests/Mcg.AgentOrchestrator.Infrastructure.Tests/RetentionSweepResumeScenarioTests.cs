@@ -136,7 +136,8 @@ public sealed class RetentionSweepResumeScenarioTests
                 beforeAttemptCandidateDeletionForTests: _ =>
                 {
                     if (++reached == InterruptOnDirectory) throw new IOException("cut attempt walk");
-                }, attemptDirectoryPassObserverForTests: pass => Visited.Add(Path.GetFileName(pass.Directory)));
+                }, attemptDirectoryPassObserverForTests: pass => Visited.Add(Path.GetFileName(pass.Directory)),
+                storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(workspace.ExecutionDirectory).Writer);
             // Discard the partial result as a process exit would: cadence must not append a receipt.
             if (InterruptOnDirectory > 0) throw new InvalidOperationException("cut conductor exit");
             return LastSweep;

@@ -102,14 +102,15 @@ public sealed class MtpNoBuildReceiptIdentityTests
         Xunit.Assert.Equal("unowned", ownership.RootElement.GetProperty("attemptId").GetString());
         Xunit.Assert.Equal("GoalWorktree", ownership.RootElement.GetProperty("runLabel").GetString());
 
+        var sweepDirectories = new RetentionSweepDirectories(
+            sandbox.Root, Path.Combine(sandbox.Root, ".orchestrator"), sandbox.Root);
         var retention = StorageRetentionMaintenance.Run(
-            sandbox.Root,
-            Path.Combine(sandbox.Root, ".orchestrator"),
-            sandbox.Root,
+            sweepDirectories.LogDirectory, sweepDirectories.OrchestratorDirectory, sweepDirectories.ExecutionDirectory,
             [],
             DateTimeOffset.UtcNow.AddDays(3),
             mtpResultsRoot: sandbox.ResultsRoot,
-            mtpProcessHasExitedForTests: _ => true);
+            mtpProcessHasExitedForTests: _ => true,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(sweepDirectories.ExecutionDirectory).Writer);
         Xunit.Assert.False(
             Directory.Exists(evidenceDirectory),
             string.Join(Environment.NewLine, retention.Decisions.Select(decision => $"{decision.Action}:{decision.Reason}:{decision.Path}")));

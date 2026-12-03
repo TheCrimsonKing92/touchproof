@@ -408,13 +408,9 @@ internal static partial class CliCommandHandlers
                     context.Kernel, context.Workspace, context.IsReadOnlyQuery, Console.Out);
                 var listNow = DateTimeOffset.UtcNow;
                 var ownerQuestionHeld = OwnerQuestionHoldAttentionView.Print(context.Kernel.Goals, listNow);
-                if (waits.Count > 0 || context.Kernel.Goals.Any(goal => goal.GateTestObligations
-                        .Any(item => item.BriefVersion == goal.AuthoritativeBrief.Version)))
-                {
-                    HumanWaitsTextView.Print(waits, listNow, goals: context.Kernel.Goals);
-                }
+                var retainedWaitCount = HumanWaitsTextView.Print(waits, listNow, goals: context.Kernel.Goals, compact: true);
                 PlannerBriefAmendmentHoldAttentionView.PrintWaits(amendmentWaits, Console.Out);
-                if (waits.Count > 0 || (amendmentWaits.Length > 0 && queue.Count == 0))
+                if (retainedWaitCount > 0 || (amendmentWaits.Length > 0 && queue.Count == 0))
                     return migratedHumanWaits > 0 || migratedCollaborationItems > 0;
 
                 if ((!printedCrossGoal && !ownerQuestionHeld) || queue.Count > 0) CollaborationItemsTextView.PrintAttentionQueue(queue);
