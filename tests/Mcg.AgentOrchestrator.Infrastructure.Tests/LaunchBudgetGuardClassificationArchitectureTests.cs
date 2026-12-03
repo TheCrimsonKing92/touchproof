@@ -120,11 +120,24 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
             $"Classify these Git launch ceilings: {string.Join(", ", unclassified)}");
         Assert.Empty(registered.Except(detectedNames, StringComparer.Ordinal));
         Assert.Empty(exempted.Except(detectedNames, StringComparer.Ordinal));
+    }
 
-        var names = PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => entry.TestClass).ToArray();
+    [Fact]
+    public void PreTesterEntriesMatchSharedLaunchBudgetList()
+    {
+        Assert.Equal(LaunchBudgetGuardClasses.Entries.ToArray(), PreTesterLaunchBudgetGuardClasses.Entries.ToArray());
+
+        var root = VerifiedRepositoryRoot.Find();
+        var names = LaunchBudgetGuardClasses.Entries.Select(entry => entry.TestClass).ToArray();
         var resolution = DeveloperDeferredTestSelections.ResolveNames(root, names, requireUniqueSourceFile: true);
         Assert.Empty(resolution.NotRun);
-        Assert.All(resolution.Selections, selection => Assert.Equal(ProjectName, selection.TestProject));
+        var inventory = AcceptanceTestClassSourceScanner.ScanProject(root, $"tests/{ProjectName}/{ProjectName}.csproj");
+        foreach (var name in names)
+        {
+            var resolved = Assert.Single(resolution.Selections, selection => selection.TestClass == name);
+            Assert.Equal(ProjectName, resolved.TestProject);
+            Assert.Single(inventory, test => test.FullName.Split('.', '+')[^1] == name);
+        }
     }
 
     [Theory]

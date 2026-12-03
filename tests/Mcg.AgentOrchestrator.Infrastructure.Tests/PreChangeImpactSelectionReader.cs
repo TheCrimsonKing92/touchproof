@@ -43,8 +43,10 @@ internal static class PreChangeImpactSelectionReader
             impact.ChangedTests.AbandonReason is { } reason
             ? ReverseDependencyTestSelection.Abandoned(ReverseDependencyDegradationKind.ChangedFileUnmapped, reason)
             : impact.Selection;
+        // Include the intentional launch-budget rule in the baseline for the remaining parity checks.
         return new(selection, classes, (guards?.Classes ?? []).Concat(impact.DeclaredGuards.Selections
-            .Select(item => item.ClassName)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+            .Select(item => item.ClassName)).Concat(LaunchBudgetGuardClasses.Select(changedFiles, classes))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
             ProjectClasses: project => routing.TestProjects.FirstOrDefault(item => item.Path.Equals(
                 Path.GetFullPath(project, checkout), StringComparison.OrdinalIgnoreCase)) is { } match
                 ? ScanFrozen(match.Path, match.Sources.ToArray(), sourceTexts: null) : [],
