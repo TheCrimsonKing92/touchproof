@@ -35,10 +35,7 @@ internal static class OwnerConsoleFullScreenHost
         Task<OwnerConsoleViewModel>? initialBoardRead = null;
         OwnerConsoleStartupLoader? startup = null;
         OwnerRefreshCoordinator? refresh = null;
-        SqliteStoreChangeObservation? stateChanges = null;
-        SqliteStoreChangeObservation? questionChanges = null;
-        SqliteStoreChangeObservation? portfolioChanges = null;
-        SqliteStoreChangeObservation? runEventChanges = null;
+        SqliteStoreChangeObservation[] storeObservers = [];
         using IApplication app = OwnerConsoleFrameOutputInstaller.CreateApplication();
         using var backoff = new OwnerConsoleLoopBackoff(clock,
             rate => GuiApplication.MaximumIterationsPerSecond = (ushort)rate, GuiApplication.MaximumIterationsPerSecond);
@@ -64,10 +61,12 @@ internal static class OwnerConsoleFullScreenHost
         try
         {
             IOrchestratorStateQueries state = new EmptyOwnerConsoleStateQueries(workspace.SqliteStatePath);
-            stateChanges = new(workspace.SqliteStatePath);
-            questionChanges = new(Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db"));
-            portfolioChanges = new(workspace.PortfolioStorePath);
-            runEventChanges = new(workspace.RunEventStorePath);
+            var stateChanges = new SqliteStoreChangeObservation(workspace.SqliteStatePath);
+            var questionChanges = new SqliteStoreChangeObservation(Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db"));
+            var portfolioChanges = new SqliteStoreChangeObservation(workspace.PortfolioStorePath);
+            var runEventChanges = new SqliteStoreChangeObservation(workspace.RunEventStorePath);
+            // Register all observers before any read can open their connections.
+            storeObservers = [stateChanges, questionChanges, portfolioChanges, runEventChanges];
             string? QuestionVersion()
             {
                 var stateVersion = stateChanges.Observe();
@@ -239,10 +238,8 @@ internal static class OwnerConsoleFullScreenHost
                 {
                     refresh?.Dispose();
                     boardSource?.Dispose();
-                    stateChanges?.Dispose();
-                    questionChanges?.Dispose();
-                    portfolioChanges?.Dispose();
-                    runEventChanges?.Dispose();
+                    foreach (var observer in storeObservers)
+                        observer.Dispose();
                 }
             }
             await OwnerConsoleScreenOperation.DrainAsync(pending,
