@@ -17,13 +17,6 @@ public sealed class SoloBaselineRepairCheckWriterArchitectureTests
         .Select(field => (OpCode)field.GetValue(null)!).ToDictionary(opcode => unchecked((ushort)opcode.Value));
 
     private const string CheckTable = """["`\[]?solo_repair_check(?:_execution)?["`\]]?""";
-    private static readonly Regex WriteSql = new(
-        """\b(?:(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:(?:\w+|"[^"]+"|`[^`]+`|\[[^\]]+\])\s*\.\s*)?"""
-        + CheckTable + @"(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
-    // Reserve bare identifiers too, so passing the target to a generic SQL builder is covered.
-    private static readonly Regex TableArgument = new(
-        "^" + CheckTable + "$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     [Fact]
     public void Production_check_row_writes_belong_to_Apply()
@@ -45,12 +38,20 @@ public sealed class SoloBaselineRepairCheckWriterArchitectureTests
             FindWriters([typeof(FixtureReader), typeof(FixtureWriterUsingBuilder)]));
     }
 
-    private static Type[] FindWriters(IEnumerable<Type> types) => types
-        .Where(type => type.GetMethods(DeclaredMembers).Cast<MethodBase>()
-            .Concat(type.GetConstructors(DeclaredMembers))
-            .Concat(type.TypeInitializer is { } initializer ? [initializer] : Array.Empty<MethodBase>())
-            .SelectMany(StringOperands).Any(sql => WriteSql.IsMatch(sql) || TableArgument.IsMatch(sql)))
-        .Distinct().OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
+    internal static Type[] FindWriters(IEnumerable<Type> types, string tablePattern = CheckTable)
+    {
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        var writeSql = new Regex(
+            """\b(?:(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:(?:\w+|"[^"]+"|`[^`]+`|\[[^\]]+\])\s*\.\s*)?"""
+            + tablePattern + @"(?!\w)", options);
+        // Reserve bare identifiers too, so passing the target to a generic SQL builder is covered.
+        var tableArgument = new Regex("^" + tablePattern + "$", options);
+        return types.Where(type => type.GetMethods(DeclaredMembers).Cast<MethodBase>()
+                .Concat(type.GetConstructors(DeclaredMembers))
+                .Concat(type.TypeInitializer is { } initializer ? [initializer] : Array.Empty<MethodBase>())
+                .SelectMany(StringOperands).Any(sql => writeSql.IsMatch(sql) || tableArgument.IsMatch(sql)))
+            .Distinct().OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
+    }
 
     private static IEnumerable<string> StringOperands(MethodBase method)
     {

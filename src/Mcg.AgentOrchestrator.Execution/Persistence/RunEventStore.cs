@@ -47,6 +47,13 @@ public sealed record RunEventRecord(
     string? Detail,
     string? PayloadJson);
 
+public readonly record struct RunEventTypeStats(
+    int Rows, long PayloadBytes, long? MaxSequence, long LatestPayloadBytes);
+
+public readonly record struct RunEventTypePruneBatch(int RowsDeleted, long PayloadBytes);
+
+public readonly record struct RunEventTypePruneResult(int RowsDeleted, long PayloadBytes, int BatchesCompleted);
+
 public sealed record RunEventMaintenanceOptions(
     TimeSpan ConductorTickMaxAge,
     int MinConductorTickRowsToKeep = 750,
@@ -140,8 +147,6 @@ public sealed class SqliteRunEventStore : IRunEventStore
         _beforeVacuumConvergenceCheckpoint = beforeVacuumConvergenceCheckpoint
             ?? throw new ArgumentNullException(nameof(beforeVacuumConvergenceCheckpoint));
     }
-
-    private string ConnectionString => $"Data Source={_dbPath};Mode=ReadWriteCreate;Pooling=False;";
 
     public async Task<RunEventRecord> AppendAsync(RunEventAppend evt, CancellationToken cancellationToken = default)
     {
@@ -335,6 +340,118 @@ public sealed class SqliteRunEventStore : IRunEventStore
             var records = await ReadRecordsAsync(cmd, cancellationToken).ConfigureAwait(false);
             return records.Count == 0 ? null : records[0];
         }, cancellationToken);
+    }
+
+    public Task<RunEventTypeStats> MeasureEventTypeAsync(
+        string eventType,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
+        return WithBusyRetryAsync(async () =>
+        {
+            try
+            {
+                File.GetAttributes(_dbPath);
+            }
+            catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return default(RunEventTypeStats);
+            }
+
+            await using var conn = OpenConnection(_busyTimeoutMilliseconds, SqliteOpenMode.ReadOnly);
+            await using var cmd = conn.CreateCommand();
+            // Measure the retained row and the totals in the same read snapshot.
+            cmd.CommandText = """
+                SELECT COUNT(*), COALESCE(SUM(octet_length(payload_json)), 0), MAX(seq),
+                       COALESCE((
+                           SELECT octet_length(payload_json)
+                           FROM run_events
+                           WHERE event_type = $event_type
+                           ORDER BY seq DESC
+                           LIMIT 1
+                       ), 0)
+                FROM run_events
+                WHERE event_type = $event_type
+                """;
+            cmd.Parameters.AddWithValue("$event_type", eventType);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            return new RunEventTypeStats(
+                reader.GetInt32(0), reader.GetInt64(1),
+                reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.GetInt64(3));
+        }, cancellationToken);
+    }
+
+    public async Task<RunEventTypePruneResult> PruneEventTypeBeforeAsync(
+        string eventType,
+        long beforeSequence,
+        int batchSize = 100,
+        Action<RunEventTypePruneBatch>? batchCommitted = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+        if (beforeSequence <= 1)
+            return default;
+
+        var rowsDeleted = 0;
+        var payloadBytes = 0L;
+        var batchesCompleted = 0;
+        while (true)
+        {
+            var batch = await WithBusyRetryAsync(
+                () => PruneEventTypeBatchAsync(eventType, beforeSequence, batchSize, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+            if (batch.RowsDeleted == 0)
+                return new(rowsDeleted, payloadBytes, batchesCompleted);
+
+            rowsDeleted += batch.RowsDeleted;
+            payloadBytes += batch.PayloadBytes;
+            batchesCompleted++;
+            batchCommitted?.Invoke(batch);
+        }
+    }
+
+    private async Task<RunEventTypePruneBatch> PruneEventTypeBatchAsync(
+        string eventType, long beforeSequence, int batchSize, CancellationToken cancellationToken)
+    {
+        await using var conn = OpenConnection(_busyTimeoutMilliseconds, SqliteOpenMode.ReadWrite);
+        await using var transaction = conn.BeginTransaction(deferred: false);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.Parameters.AddWithValue("$event_type", eventType);
+        cmd.Parameters.AddWithValue("$before_sequence", beforeSequence);
+        cmd.Parameters.AddWithValue("$batch_size", batchSize);
+
+        const string batchSequences = """
+            SELECT seq
+            FROM run_events
+            WHERE event_type = $event_type AND seq < $before_sequence
+            ORDER BY seq
+            LIMIT $batch_size
+            """;
+        cmd.CommandText = $"""
+            SELECT COUNT(*), COALESCE(SUM(octet_length(payload_json)), 0)
+            FROM run_events
+            WHERE seq IN ({batchSequences})
+            """;
+        RunEventTypePruneBatch batch;
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            batch = new(reader.GetInt32(0), reader.GetInt64(1));
+        }
+
+        if (batch.RowsDeleted > 0)
+        {
+            cmd.CommandText = $"DELETE FROM run_events WHERE seq IN ({batchSequences})";
+            var rowsDeleted = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (rowsDeleted != batch.RowsDeleted)
+                throw new InvalidOperationException($"Expected to prune {batch.RowsDeleted} rows but deleted {rowsDeleted}.");
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return batch;
     }
 
     public async Task<RunEventMaintenanceResult> MaintainAsync(
@@ -588,9 +705,15 @@ public sealed class SqliteRunEventStore : IRunEventStore
         return OpenConnection(_busyTimeoutMilliseconds);
     }
 
-    private SqliteConnection OpenConnection(int busyTimeoutMilliseconds)
+    private SqliteConnection OpenConnection(
+        int busyTimeoutMilliseconds, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
     {
-        var conn = new SqliteConnection(ConnectionString);
+        var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _dbPath,
+            Mode = mode,
+            Pooling = false
+        }.ToString());
         conn.Open();
         RunNonQuery(conn, $"PRAGMA busy_timeout={Math.Max(0, busyTimeoutMilliseconds)}");
         return conn;

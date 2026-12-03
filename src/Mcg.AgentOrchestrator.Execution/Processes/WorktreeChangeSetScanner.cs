@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevance.Setting;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -14,41 +15,6 @@ internal static class WorktreeChangeSetScanner
     private static long fallbackCount;
     [ThreadStatic] private static long threadFallbackCount;
     [ThreadStatic] private static string? lastDeclineReason;
-
-    private enum ConfigKey
-    {
-        Uninterpreted,
-        Include,
-        Extension,
-        FileMode,
-        IgnoreCase,
-        FalseOnly,
-        BooleanOnly,
-        LogAllRefUpdates,
-        RepositoryFormatVersion,
-        UnsupportedCore,
-        UnknownCore,
-        OtherSection,
-    }
-
-    private static bool IsIncludeSection(string section) => section is "include" or "includeif";
-
-    private static ConfigKey ClassifyConfigKey(string section, string key) =>
-        IsIncludeSection(section) ? ConfigKey.Include : (section, key) switch
-        {
-            ("core", "editor" or "pager" or "sshcommand") => ConfigKey.Uninterpreted,
-            ("extensions", _) => ConfigKey.Extension,
-            ("core", "filemode") => ConfigKey.FileMode,
-            ("core", "ignorecase") => ConfigKey.IgnoreCase,
-            ("core", "autocrlf" or "bare") => ConfigKey.FalseOnly,
-            ("core", "symlinks" or "longpaths" or "fscache") => ConfigKey.BooleanOnly,
-            ("core", "logallrefupdates") => ConfigKey.LogAllRefUpdates,
-            ("core", "repositoryformatversion") => ConfigKey.RepositoryFormatVersion,
-            ("core", "excludesfile" or "precomposeunicode" or "quotepath" or "attributesfile" or "worktree")
-                => ConfigKey.UnsupportedCore,
-            ("core", _) => ConfigKey.UnknownCore,
-            _ => ConfigKey.OtherSection,
-        };
 
     internal static long FallbackCount => Interlocked.Read(ref fallbackCount);
     internal static long ThreadFallbackCount => threadFallbackCount;
@@ -93,6 +59,7 @@ internal static class WorktreeChangeSetScanner
         private string? cacheTreeRoot;
         private bool fileMode = true;
         private bool ignoreCase;
+        private bool worktreeConfigEnabled;
 
         internal string? Reason { get; private set; }
 
@@ -115,9 +82,7 @@ internal static class WorktreeChangeSetScanner
                 environment("GIT_TEST_ASSUME_DIFFERENT_OWNER") is not null ||
                 !GitRevisionReader.TryLocateRefStore(root, environment, out var git, out var common))
                 return Decline("repository discovery");
-            if (!TryObserve(Path.Combine(git, "config.worktree"), out var worktreeConfig) ||
-                worktreeConfig.Kind != FileKind.Missing ||
-                !WorktreeDirtyTreeHasher.TryGetConfigurationSources(environment, out var sources))
+            if (!WorktreeDirtyTreeHasher.TryGetConfigurationSources(environment, out var sources))
                 return Decline("configuration sources");
             foreach (var source in sources)
             {
@@ -128,6 +93,9 @@ internal static class WorktreeChangeSetScanner
             if (!ReadText(Path.Combine(common, "config"), out var localConfig) || localConfig.Length == 0)
                 return Decline("local configuration");
             if (!ReadConfig(localConfig, local: true)) return false;
+            if (worktreeConfigEnabled &&
+                (!ReadText(Path.Combine(git, "config.worktree"), out var worktreeConfig) ||
+                    !ReadConfig(worktreeConfig, local: false, worktree: true))) return false;
             if (OperatingSystem.IsWindows() && fileMode) return Decline("Windows executable-mode detection");
 
             var home = WorktreeDirtyTreeHasher.EffectiveHome(environment);
@@ -208,89 +176,39 @@ internal static class WorktreeChangeSetScanner
             return true;
         }
 
-        private bool ReadConfig(string text, bool local)
+        private bool ReadConfig(string text, bool local, bool worktree = false)
         {
-            var section = "";
-            var hasSubsection = false;
-            foreach (var raw in text.Split('\n'))
+            if (!GitScanConfigRelevance.TryReadAssignments(text, out var assignments, out var error))
+                return Decline(error);
+            foreach (var assignment in assignments)
             {
-                var line = (raw.EndsWith('\r') ? raw[..^1] : raw).TrimStart(' ', '\t');
-                if (line.Length == 0 || line[0] is '#' or ';') continue;
-                var isSectionHeader = line[0] == '[';
-                var isLocalRefIndependent = local && GitRevisionReader.IsRefIndependentConfigSection(section);
-                if ((isSectionHeader || isLocalRefIndependent) &&
-                    line.Any(c => c is not (' ' or '\t') && char.IsControl(c)))
-                    return Decline("unsupported config syntax");
-                if (isSectionHeader)
+                if (assignment.Kind == ConfigSetting.Irrelevant) continue;
+                if (!assignment.TryParseValue(out var value))
+                    return Decline(assignment.Kind == ConfigSetting.Command
+                        ? "unsupported config syntax"
+                        : $"unparsable value for {assignment.Name}");
+                if (worktree) return Decline($"configuration sources: {assignment.Name}");
+
+                var boolean = GitScanConfigRelevance.ParseBoolean(value);
+                switch (assignment.Kind)
                 {
-                    // Conditional include headers can have path syntax in the subsection.
-                    if (GitRevisionReader.TryParseConfigSection(line, out var configSection, out hasSubsection) &&
-                        (IsIncludeSection(configSection) ||
-                            local && GitRevisionReader.IsRefIndependentConfigSection(configSection)))
-                    {
-                        section = configSection;
-                        continue;
-                    }
-                    line = line.Split(['#', ';'], 2)[0].TrimEnd(' ', '\t');
-                    if (!Regex.IsMatch(line, """^\[[a-zA-Z0-9-]+(?: "[a-zA-Z0-9 ._-]+")?\]$"""))
-                        return Decline("unsupported config section");
-                    section = line[1..^1].ToLowerInvariant();
-                    if (section.StartsWith("filter \"", StringComparison.Ordinal)) section = "filter";
-                    if (section is not ("core" or "extensions" or "filter" or "user" or "init" or "commit" or "gc" or "maintenance"))
-                        return Decline("unmodeled config section");
-                    continue;
-                }
-                if (isLocalRefIndependent)
-                {
-                    if (!GitRevisionReader.IsRefIndependentConfigAssignment(section, hasSubsection, line.TrimEnd(' ', '\t')))
-                        return Decline("unsupported config assignment");
-                    continue;
-                }
-                var separator = line.IndexOf('=');
-                if (section.Length == 0 || separator < 1) return Decline("unsupported config assignment");
-                var key = line[..separator].TrimEnd(' ', '\t');
-                if (key.Length == 0 || !char.IsAsciiLetter(key[0]) ||
-                    !key.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
-                    return Decline("unsupported config assignment");
-                key = key.ToLowerInvariant();
-                var setting = ClassifyConfigKey(section, key);
-                var rawValue = line.AsSpan(separator + 1);
-                if (setting == ConfigKey.Uninterpreted)
-                {
-                    // A continuation could consume the next assignment in Git.
-                    if (GitConfigValueParser.EndsWithContinuation(rawValue))
-                        return Decline("unsupported config syntax");
-                    continue;
-                }
-                var value = "";
-                if (setting != ConfigKey.UnknownCore && !GitConfigValueParser.TryParse(rawValue, out value))
-                    return Decline("unsupported config syntax");
-                if (setting == ConfigKey.Include) return Decline("unmodeled config section");
-                if (setting == ConfigKey.Extension)
-                {
-                    // Discovery rejects core.worktree and the scan tracks the absence of config.worktree.
-                    // Enabling that config source adds no overrides while the file is absent.
-                    if (local && (key == "objectformat" && value == "sha1" ||
-                        key == "worktreeconfig" && (value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                            value.Equals("false", StringComparison.OrdinalIgnoreCase)))) continue;
-                    return Decline("repository extension");
-                }
-                if (setting == ConfigKey.OtherSection) continue;
-                var boolean = value.ToLowerInvariant() switch
-                {
-                    "1" or "true" or "yes" or "on" => (bool?)true,
-                    "" or "0" or "false" or "no" or "off" => false,
-                    _ => null,
-                };
-                switch (setting)
-                {
-                    case ConfigKey.FileMode when local && boolean.HasValue: fileMode = boolean.Value; break;
-                    case ConfigKey.IgnoreCase when local && boolean.HasValue: ignoreCase = boolean.Value; break;
-                    case ConfigKey.FalseOnly when boolean == false: break;
-                    case ConfigKey.BooleanOnly when boolean.HasValue: break;
-                    case ConfigKey.LogAllRefUpdates when boolean.HasValue || value == "always": break;
-                    case ConfigKey.RepositoryFormatVersion when local && value is "0" or "1": break;
-                    default: return Decline("unmodeled core setting");
+                    case ConfigSetting.FileMode when local && boolean.HasValue: fileMode = boolean.Value; break;
+                    case ConfigSetting.IgnoreCase when local && boolean.HasValue: ignoreCase = boolean.Value; break;
+                    case ConfigSetting.Bare or ConfigSetting.AutoCrlf when boolean == false: break;
+                    case ConfigSetting.Boolean when boolean.HasValue: break;
+                    case ConfigSetting.LogAllRefUpdates when boolean.HasValue ||
+                        string.Equals(value, "always", StringComparison.OrdinalIgnoreCase): break;
+                    case ConfigSetting.RepositoryFormatVersion when local && value is "0" or "1": break;
+                    case ConfigSetting.ObjectFormat when local && value == "sha1": break;
+                    case ConfigSetting.WorktreeConfig when local && boolean.HasValue:
+                        worktreeConfigEnabled = boolean.Value;
+                        break;
+                    case ConfigSetting.Command or ConfigSetting.Text when value is not null: break;
+                    case ConfigSetting.Include: return Decline("unmodeled config section");
+                    case ConfigSetting.LegacyCorePath: return Decline("unmodeled core setting");
+                    case ConfigSetting.ObjectFormat or ConfigSetting.WorktreeConfig or ConfigSetting.UnknownExtension:
+                        return Decline($"repository extension: {assignment.Name}");
+                    default: return Decline($"unmodeled config setting: {assignment.Name}");
                 }
             }
             return true;

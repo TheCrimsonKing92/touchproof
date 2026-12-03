@@ -106,7 +106,7 @@ public sealed class GitLaunchWindowCensusTests
     [Fact]
     public void PlanMemoDeclines_GroupUnmodeledCoreSettingsUnderOneReason()
     {
-        using var fixture = new WorktreeTreeDigestFixture(globalConfig: "[core]\nunknown-first = true\n");
+        using var fixture = new WorktreeTreeDigestFixture(globalConfig: "[core]\nattributesFile = first-attributes\n");
         var head = fixture.Git("rev-parse", "HEAD").Trim();
         var candidate = new TickTestImpactPlanMemo.Candidate(fixture.Repo, head, head, head);
         using var census = GitLaunchWindowCensus.Install();
@@ -117,7 +117,7 @@ public sealed class GitLaunchWindowCensusTests
         Assert.NotNull(reason);
         Assert.EndsWith(": unmodeled core setting", reason);
 
-        File.WriteAllText(fixture.ReadEnvironment("GIT_CONFIG_GLOBAL")!, "[core]\nunknown-second = true\n");
+        File.WriteAllText(fixture.ReadEnvironment("GIT_CONFIG_GLOBAL")!, "[core]\nattributesFile = second-attributes\n");
         _ = TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment);
         Assert.Equal(reason, WorktreeChangeSetScanner.LastDeclineReason);
 
