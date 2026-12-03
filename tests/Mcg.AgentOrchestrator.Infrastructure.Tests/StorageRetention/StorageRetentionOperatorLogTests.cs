@@ -16,7 +16,7 @@ public sealed class StorageRetentionOperatorLogTests
             ProtectedOperatorLogPaths = () => [protectedLog]
         };
 
-        var result = fixture.Run(options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
 
         Assert.False(File.Exists(old));
         Assert.True(File.Exists(young));

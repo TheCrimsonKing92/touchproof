@@ -13,7 +13,7 @@ public sealed class StorageRetentionOwnerlessAttemptTests
         var unknown = fixture.WriteAgedFile(Path.Combine(fixture.AttemptRoot(), "not-a-goal-id", "payload.txt"), 30);
         var options = StorageRetentionReclaimOptions.Default with { OwnerlessAttemptMaxAge = TimeSpan.FromDays(21) };
 
-        var result = fixture.Run(options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
 
         Assert.False(File.Exists(oldOperator));
         Assert.False(File.Exists(unknown));
@@ -37,7 +37,7 @@ public sealed class StorageRetentionOwnerlessAttemptTests
             IsStoreStandIn = true
         };
 
-        var result = fixture.Run(null,
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null,
             fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active), standIn);
 
         Assert.True(File.Exists(protectedFile));
@@ -52,7 +52,7 @@ public sealed class StorageRetentionOwnerlessAttemptTests
         var file = fixture.WriteAgedFile(Path.Combine(fixture.AttemptRoot(), "operator", "within-grace", "payload.txt"), 10);
         var options = StorageRetentionReclaimOptions.Default with { OwnerlessAttemptMaxAge = TimeSpan.FromDays(1) };
 
-        var result = fixture.Run(options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
 
         Assert.True(File.Exists(file));
         Assert.Contains(result.Decisions, decision => decision.Path == Path.GetDirectoryName(file) &&
@@ -66,7 +66,7 @@ public sealed class StorageRetentionOwnerlessAttemptTests
         var unknown = fixture.WriteAgedFile(Path.Combine(fixture.AttemptRoot(), "not-a-goal-id", "payload.txt"), 30);
         var operatorFile = fixture.WriteAgedFile(Path.Combine(fixture.AttemptRoot(), "operator", "old", "payload.txt"), 30);
 
-        var result = fixture.Run();
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null);
 
         Assert.True(File.Exists(unknown));
         Assert.False(File.Exists(operatorFile));
@@ -84,7 +84,7 @@ public sealed class StorageRetentionOwnerlessAttemptTests
         var file = fixture.WriteAgedFile(Path.Combine(fixture.AttemptRoot(), "operator", "old", "payload.txt"), 30);
         var options = StorageRetentionReclaimOptions.Default with { OwnerlessAttemptMaxAge = null };
 
-        var result = fixture.Run(options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, options, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
 
         Assert.True(File.Exists(file));
         Assert.Contains(result.Decisions, decision => decision.Action == EvidenceRetentionAction.RetainedUndecidable &&
@@ -101,7 +101,8 @@ public sealed class StorageRetentionOwnerlessAttemptTests
 
         var result = StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory,
             fixture.ExecutionDirectory, load.Goals, RetentionReclaimFixture.Now,
-            mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"), goalLoad: load);
+            mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"), goalLoad: load,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer);
 
         Assert.True(File.Exists(file));
         Assert.False(result.Failed);

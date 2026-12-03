@@ -27,7 +27,7 @@ internal static class AcceptancePolicyShardPlannerLinkedSources
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupportGitProbeSeam.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/RetentionReclaimFixture.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestBuildOutputLocator.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
+            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchTestsSeededRepositoryFactory.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsoleHarness.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
