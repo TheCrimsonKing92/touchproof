@@ -13,11 +13,10 @@ internal static class AcceptanceCustodyProbe
             new OrchestratorProjectRegistry(Path.Combine(root, "registry"), Path.Combine(root, "data")));
         var binding = new AcceptanceHolderBinding(token, Path.Combine(root, token + ".attempt.json"), "fixture", "slot-0");
         var lease = new AcceptanceHolderLease();
+        var identity = AcceptanceHolderLease.CurrentGeneration();
+        lease.Reserve(binding, identity);
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-        var type = typeof(AcceptanceHolderLease);
-        var identity = type.GetMethod("CurrentGeneration", flags)!.Invoke(null, null)!;
-        type.GetMethod("Reserve", flags)!.Invoke(lease, [binding, identity]);
-        var claim = type.GetMethod("Claim", flags)!;
+        var claim = typeof(AcceptanceHolderLease).GetMethod("Claim", flags)!;
         object?[] arguments = claim.GetParameters().Length == 2 ? [binding, identity] : [binding, identity, workspace];
         var started = Stopwatch.GetTimestamp();
         using var containment = (IDisposable)claim.Invoke(lease, arguments)!;
