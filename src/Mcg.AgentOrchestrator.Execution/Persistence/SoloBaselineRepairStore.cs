@@ -173,6 +173,7 @@ internal sealed class SoloBaselineRepairStore
         using var db = Open();
         using var transaction = db.BeginTransaction();
         var now = TimeProvider.System.GetUtcNow().UtcTicks;
+        var retained = new Dictionary<string, SoloRepairFinding>(StringComparer.Ordinal);
         foreach (var incoming in findings)
         {
             // Independently proven rows supersede missing evidence for the same revision pair.
@@ -217,7 +218,13 @@ internal sealed class SoloBaselineRepairStore
             command.Transaction = transaction;
             var changed = command.ExecuteNonQuery() != 0;
             if (disputed is not null) RemoveConflictingDependency(db, transaction, goal, disputed, now);
-            if (!changed || !finding.Inherited) continue;
+            if (changed) retained[storageKey] = finding;
+        }
+
+        // Let each row see all retained siblings before choosing its group's link.
+        foreach (var (storageKey, finding) in retained)
+        {
+            if (!finding.Inherited) continue;
             // The link is an acceptance obligation. Goal-wide dependencies would
             // also block Developer dispatch for introduced failures in this partition.
             var groups = ReadRepairGroups(db, transaction, finding, out var reservationKey);

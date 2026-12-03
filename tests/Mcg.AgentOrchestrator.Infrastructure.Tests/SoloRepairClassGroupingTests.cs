@@ -216,6 +216,71 @@ public sealed class SoloRepairClassGroupingTests
         Assert.NotNull(store.ReadDependencies(goal.Id.Value)[key].SatisfiedAt);
     }
 
+    [Fact]
+    public async Task SameBatch_UsesLaterRowsBoundRepairAndRegatesAfterLanding()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        fixture.Git("checkout", "main");
+        var workspace = Workspace(fixture);
+        var kernel = fixture.Kernel;
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var earlier = NewCandidate(fixture, kernel);
+        await repository.SaveAsync(kernel);
+        var verifier = new ControlledVerifier(fixture.Root);
+        var path = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
+        var store = new SoloBaselineRepairStore(path);
+        var earlierFinding = await HoldOnRow(fixture, Driver(kernel, workspace, verifier), store, earlier, "(value: 1)");
+        var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(earlierFinding.GroupKey));
+        Assert.Equal(SoloRepairGroupState.Bound, group.State);
+        var repair = kernel.GetGoal(new GoalId(Assert.IsType<string>(group.RepairGoal)));
+
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main before the batch");
+        var goal = NewCandidate(fixture, kernel);
+        var worktree = Worktree(fixture, goal);
+        await fixture.Produce(baselineFails: true, attemptId: goal.Id.Value, candidateWorktree: worktree,
+            goal: goal, firstCase: "(value: 1)");
+        var failure = fixture.Summary;
+        var receipt = Assert.IsType<SoloAcceptanceFailureReceipt>(failure.SoloFailureReceipt);
+        kernel.RecordAcceptanceFailure(goal.Id, failure.FailedChecks!, failure.BranchHeadSha, failure.MainHeadSha,
+            failure.CheckAttributions, failure.BaselineAttestation, failure.AttemptId, receipt);
+        Assert.True(kernel.RouteRecordedAcceptanceFailure(goal.Id, "Fixture batched repair hold."));
+        var context = new SoloAcceptanceConsumptionContext(receipt.CandidateSha, receipt.MainSha,
+            RunGit(worktree, "rev-parse", "HEAD^{tree}"), receipt.BaselineSha);
+        var findings = Assert.IsType<SoloRepairPartition>(
+            SoloAcceptanceFailureReceiptReader.ReadRepairPartition(goal, context, failure)).Findings;
+        var unboundRow = Assert.Single(findings, finding => finding.Identity == Long);
+        var boundRow = Assert.Single(findings, finding => finding.Identity == earlierFinding.Identity);
+        Assert.True(unboundRow.Inherited, unboundRow.Reason);
+        Assert.True(boundRow.Inherited, boundRow.Reason);
+        Assert.Equal(Assert.IsType<SoloRepairFailureSignature>(unboundRow.FailureSignature), boundRow.FailureSignature);
+        Assert.Equal(unboundRow.Main, boundRow.Main);
+        Assert.NotEqual(earlierFinding.Main, boundRow.Main);
+        Assert.Equal(group.Key, boundRow.GroupKey);
+        Assert.Null(store.ReadGroup(unboundRow.GroupKey));
+        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+
+        store.Retain(goal.Id.Value, [unboundRow, boundRow]);
+        Assert.Equal(group.Key, ReadDependency(path, goal));
+
+        await repository.SaveAsync(kernel);
+        var driver = Driver(kernel, workspace, verifier);
+        AssertHold(driver.AdvanceOnce(goal, Policy), SoloHoldReasons.RepairPending);
+        driver.BeginTick(kernel, 2);
+        AssertHold(driver.AdvanceOnce(goal, Policy), SoloHoldReasons.RepairPending);
+        Assert.Equal(SoloRepairLinkState.Linked, store.ReadDependencies(goal.Id.Value)[group.Key].State);
+        Assert.Equal(group.Key, ReadDependency(path, goal));
+
+        var main = LandRepair(fixture, workspace, repair);
+        Assert.Equal(main, SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repair.Id, main));
+        RunGit(worktree, "rebase", "main");
+        RecordPassedValidation(store, unboundRow, main);
+        RecordPassedValidation(store, boundRow, main);
+        driver.BeginTick(kernel, 3);
+        AssertFreshRepairGate(driver.AdvanceOnce(goal, Policy), goal, main);
+        Assert.NotNull(store.ReadDependencies(goal.Id.Value)[group.Key].SatisfiedAt);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
