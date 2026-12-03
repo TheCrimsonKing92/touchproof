@@ -8,6 +8,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection(nameof(ConductorStartupMemoryReleaseTests))]
+[LiveTreeStructural]
 public sealed class ConductorStartupMemoryReleaseTests
 {
     private const string ReceiptPrefix = "STARTUP_COMPLETE phase=startup-memory-release ";
