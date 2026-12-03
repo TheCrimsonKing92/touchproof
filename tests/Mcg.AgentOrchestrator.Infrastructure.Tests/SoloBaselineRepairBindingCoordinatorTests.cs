@@ -145,6 +145,84 @@ public sealed class SoloBaselineRepairBindingCoordinatorTests
         Assert.True(store.IsEvidenceCurrent(dependentId, [finding], finding.Candidate, movedMain));
     }
 
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("pending")]
+    [InlineData("unresolved")]
+    public async Task Unlanded_repair_keeps_existing_hold_when_validation_does_not_pass(string outcome)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var finding = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        Assert.True(finding.Inherited, finding.Reason);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var dependent = fixture.Goal;
+        var repair = fixture.Kernel.CreateGoal("Running canonical repair");
+        store.ReserveGroup(finding.GroupKey, "{}");
+        store.AcknowledgeRepair(finding.GroupKey, repair.Id.Value);
+        store.Retain(dependent.Id.Value, [finding]);
+
+        fixture.Git("checkout", "main");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main independently of the repair");
+        var main = fixture.Git("rev-parse", "HEAD");
+        Assert.NotEqual(finding.Baseline, main);
+        Assert.Null(SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repair.Id, main));
+        var key = SoloBaselineRepairStore.ValidationKey(finding, main);
+        if (outcome == "unresolved")
+        {
+            Assert.True(store.TryClaimCheck(key));
+            store.CompleteCheck(key, new("unresolved", "The focused verifier did not execute the original row.", []));
+        }
+
+        var checkRequests = new List<string>();
+        var verifier = new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root) { Finding = finding, RefreshedBaselinePass = false };
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
+            _ => new(finding.Candidate, main), _ => fixture.Context,
+            () => throw new InvalidOperationException("The fixture has inherited proof only."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, detail, _) => throw new InvalidOperationException($"Unexpected escalation: {detail}"),
+            (request, _) =>
+            {
+                checkRequests.Add(request);
+                if (outcome == "pending") throw new DotnetBuildSlotsBusyException(new("fixture-stable-slot", []));
+                return AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory);
+            });
+        var result = coordinator.TryAdvance(dependent, dependent.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
+        Assert.Equal(SoloHoldReasons.RepairPending, hold.Decision?.DiscriminatingEvidence);
+        Assert.Equal($"Waiting for repair {repair.Id.Value} to land for {finding.Identity}.", hold.Decision?.Reason);
+        Assert.Equal(outcome == "unresolved" ? Array.Empty<string>() : new[] { key }, checkRequests);
+        Assert.Equal(outcome == "pending" ? null : outcome, store.ReadRepairValidation(finding, main)?.Outcome);
+        Assert.False(store.IsEvidenceCurrent(dependent.Id.Value, [finding], finding.Candidate, main));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Passed_validation_is_current_before_a_repair_is_bound(bool reserved)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var finding = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        Assert.True(finding.Inherited, finding.Reason);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var dependent = fixture.Goal.Id.Value;
+        if (reserved)
+            Assert.Equal(SoloRepairGroupState.Reserved, store.ReserveGroup(finding.GroupKey, "{}").State);
+
+        fixture.Git("checkout", "main");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main before a repair is bound");
+        var main = fixture.Git("rev-parse", "HEAD");
+        Assert.False(store.IsEvidenceCurrent(dependent, [finding], finding.Candidate, main));
+        SoloRepairWorkflowTests.RecordPassedValidation(store, finding, main);
+        Assert.True(store.IsEvidenceCurrent(dependent, [finding], finding.Candidate, main));
+        Assert.False(store.IsEvidenceCurrent(dependent, [finding], finding.Candidate, finding.Baseline));
+    }
+
     private static GoalId RecordLandedRepair(SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, string main)
     {
         var repair = AttributedFailureDeveloperRouteTests.CompletedGoal(fixture.Kernel);

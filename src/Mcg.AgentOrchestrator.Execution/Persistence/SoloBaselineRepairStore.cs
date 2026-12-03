@@ -640,17 +640,20 @@ internal sealed class SoloBaselineRepairStore
         var dependencies = new Lazy<IReadOnlyDictionary<string, SoloRepairDependency>>(() => ReadDependencies(goal));
         var now = TimeProvider.System.GetUtcNow().UtcTicks;
         return findings.All(finding => finding.Inherited
-            ? ReadRepairValidation(finding, main)?.Outcome == "passed" && HasOtherRepair(finding, goal, dependencies.Value, now)
+            ? ReadRepairValidation(finding, main)?.Outcome == "passed" &&
+                AllowsStoredRepairValidation(finding, goal, dependencies.Value, now)
             : HasExactReplacement(finding, findings, candidate, main) ||
                 ((finding.Candidate != candidate || finding.Main != main) &&
                  IsVerifiedAttributionPass(goal, finding, candidate, main)));
     }
 
-    private bool HasOtherRepair(SoloRepairFinding finding, string goal,
+    private bool AllowsStoredRepairValidation(SoloRepairFinding finding, string goal,
         IReadOnlyDictionary<string, SoloRepairDependency> dependencies, long now)
     {
         var groups = ReadTestGroups(finding, out var keys);
-        return groups.Any(group => group.CanUseStoredValidation(now)) && groups.All(group => group.RepairGoal != goal) &&
+        return (groups.Any(group => group.CanUseStoredValidation(now)) ||
+                PreferredGroup(groups) is null or { State: SoloRepairGroupState.Reserved }) &&
+            groups.All(group => group.RepairGoal != goal) &&
             !keys.Any(key => dependencies.GetValueOrDefault(key).BlocksStoredValidation(now));
     }
 
