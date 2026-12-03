@@ -12,15 +12,21 @@ internal sealed class RetentionSweepFixtureResolver(
     private readonly Dictionary<INamedTypeSymbol, bool?> rootedByType = new(SymbolEqualityComparer.Default);
 
     // Null means the receiver has no evidence of a retention sweep.
-    internal bool? Classify(ExpressionSyntax receiver, bool hasKnownFixtureDeclaration)
+    internal bool? Classify(InvocationExpressionSyntax call, ExpressionSyntax receiver, bool hasKnownFixtureDeclaration)
     {
-        if (Model(receiver.SyntaxTree).GetTypeInfo(receiver).Type is not INamedTypeSymbol { TypeKind: not TypeKind.Error } type)
+        var model = Model(call.SyntaxTree);
+        if (model.GetTypeInfo(receiver).Type is not INamedTypeSymbol { TypeKind: not TypeKind.Error } type)
             return hasKnownFixtureDeclaration ? false : null;
+
+        // Resolve inherited Run at the call site so a hiding member does not classify as the base sweep.
+        if (model.GetSymbolInfo(call).Symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary } method &&
+            !SymbolEqualityComparer.Default.Equals(method.ContainingType, type))
+            return ClassifyRunMethods([method]);
 
         if (rootedByType.TryGetValue(type, out var rooted))
             return rooted;
 
-        rooted = ClassifyRunMethods(type);
+        rooted = ClassifyRunMethods(type.GetMembers("Run").OfType<IMethodSymbol>());
         if (rooted is null && type.Name == nameof(RetentionReclaimFixture) &&
             type.ContainingType is null && type.ContainingNamespace.IsGlobalNamespace)
             rooted = false;
@@ -29,9 +35,9 @@ internal sealed class RetentionSweepFixtureResolver(
         return rooted;
     }
 
-    private bool? ClassifyRunMethods(INamedTypeSymbol type)
+    private bool? ClassifyRunMethods(IEnumerable<IMethodSymbol> runMethods)
     {
-        var pending = new Stack<IMethodSymbol>(type.GetMembers("Run").OfType<IMethodSymbol>());
+        var pending = new Stack<IMethodSymbol>(runMethods);
         var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var foundRootedSweep = false;
         while (pending.TryPop(out var method))

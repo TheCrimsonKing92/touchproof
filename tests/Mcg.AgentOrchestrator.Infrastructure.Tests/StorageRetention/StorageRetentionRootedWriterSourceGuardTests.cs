@@ -165,18 +165,30 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
                     public static void Sweep() => StorageRetentionMaintenance.Run(logs, state, execution, goals, now);
                 }
                 """);
+            File.WriteAllText(Path.Combine(wrappers, "DerivedWrappers.cs"), """
+                namespace Retention;
+                class DerivedWrapper : Wrapper { }
+                class HidingWrapper : Wrapper
+                {
+                    public new void Run() { }
+                }
+                """);
             File.WriteAllText(Path.Combine(scanRoot, "Calls.cs"), """
                 class Calls
                 {
                     void RetentionCall(Retention.Wrapper fixture) => fixture.Run();
+                    void InheritedCall(Retention.DerivedWrapper fixture) => fixture.Run();
+                    void HiddenCall(Retention.HidingWrapper fixture) => fixture.Run();
                     void UnrelatedCall(Unrelated.Wrapper fixture) => fixture.Run();
                     void UnresolvedCall() => fixture.Run();
                     void MissingForeignFixture(Unrelated.RetentionReclaimFixture fixture) => fixture.Run();
                 }
                 """);
 
-            var sweep = Assert.Single(DiscoverSweeps(scanRoot), sweep => sweep.Family == FixtureRun);
-            Assert.Equal(("Calls.cs", 3, "RetentionCall", false), (sweep.File, sweep.Line, sweep.Member, sweep.Rooted));
+            var sweeps = DiscoverSweeps(scanRoot).Where(sweep => sweep.Family == FixtureRun);
+            Assert.Collection(sweeps,
+                sweep => Assert.Equal(("Calls.cs", 3, "RetentionCall", false), (sweep.File, sweep.Line, sweep.Member, sweep.Rooted)),
+                sweep => Assert.Equal(("Calls.cs", 4, "InheritedCall", false), (sweep.File, sweep.Line, sweep.Member, sweep.Rooted)));
         });
     }
 
@@ -407,7 +419,7 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
         var declaredType = DeclaredFixtureType(receiver);
         var namesSharedFixture = declaredType is IdentifierNameSyntax { Identifier.ValueText: nameof(RetentionReclaimFixture) }
             or AliasQualifiedNameSyntax { Alias.Identifier.ValueText: "global", Name.Identifier.ValueText: nameof(RetentionReclaimFixture) };
-        return fixtures.Classify(receiver, namesSharedFixture);
+        return fixtures.Classify(call, receiver, namesSharedFixture);
     }
 
     private static bool HasRootedWriter(InvocationExpressionSyntax call)
