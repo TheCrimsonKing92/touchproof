@@ -279,7 +279,7 @@ internal static class SoloRepairCheckRunner
             out _, out _);
         if (!request.RunBaseline) return candidate;
         var baseline = ReadBatchArm(result, FindingEvidenceArm.Baseline, request.BaselineSha, member, names, artifacts,
-            out var absentAtBaseline, out var baselineWithoutIdentity);
+            out var absentAtBaseline, out var baselineWithoutIdentity, allowBaselineRowAbsence: candidate.Outcome == "passed");
 
         // Route only exact failures as inherited or introduced. A mapped check can fail on a sibling row.
         if (IsMappedCheckFailure(candidate)) return candidate;
@@ -308,7 +308,7 @@ internal static class SoloRepairCheckRunner
 
     private static SoloRepairCheckReceipt ReadBatchArm(FocusedEvidenceRunResult result, FindingEvidenceArm armKind, string revision,
         SoloRepairCheckBatch.Member member, HashSet<string> names, string artifacts, out bool absentAtBaseline,
-        out IReadOnlyList<SoloAcceptanceArtifact>? baselineWithoutIdentity)
+        out IReadOnlyList<SoloAcceptanceArtifact>? baselineWithoutIdentity, bool allowBaselineRowAbsence = false)
     {
         absentAtBaseline = false;
         baselineWithoutIdentity = null;
@@ -327,33 +327,53 @@ internal static class SoloRepairCheckRunner
             only.Name == $"{names.Single()} [{selector}]" && IsBaselineSourceAbsence(only);
         var failed = mapped.Where(check => !check.Passed).ToArray();
         // The projected checks below carry their own dispositions. Row absence also requires a green baseline arm.
-        List<SoloAcceptanceArtifact>? absenceArtifacts = armKind == FindingEvidenceArm.Baseline &&
+        if (allowBaselineRowAbsence && armKind == FindingEvidenceArm.Baseline &&
             arm is { Passed: true, Disposition: FindingEvidenceArmDisposition.Green } &&
-            allMappedChecksReturned && mapped.Length > 0 && failed.Length == 0 ? [] : null;
-        SoloRepairCheckReceipt? failure = null;
-        foreach (var check in failed.Length > 0 ? failed : mapped)
+            allMappedChecksReturned && mapped.Length > 0 && failed.Length == 0)
         {
-            var projected = arm with
-            {
-                Checks = [check], Passed = check.Passed,
-                Disposition = check.Passed ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red
-            };
-            var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(
-                result with { Request = finding.Request!, Arms = [projected] }, armKind, revision,
-                finding with { BaselineCheck = null, Project = check.TestProjectPath }, artifacts,
-                out var identityNotReproduced);
-            if (receipt.Outcome == "failed") return receipt;
-            if (receipt.Outcome == "passed" && allMappedChecksReturned) return receipt;
-            if (identityNotReproduced)
-                absenceArtifacts?.AddRange(receipt.Artifacts);
-            else
-                absenceArtifacts = null;
-            if (!check.Passed && receipt.Artifacts.Count > 0)
-                failure ??= receipt with { Outcome = "failed", Detail = MappedCheckFailure + check.Name, LaneEnvironmentVerified = true };
+            var receipt = ReadMappedChecks(detectBaselineRowAbsence: true, out baselineWithoutIdentity);
+            if (baselineWithoutIdentity is not null || (mapped.Length == 1 && receipt.Outcome == "passed"))
+                return receipt;
         }
 
-        baselineWithoutIdentity = absenceArtifacts?.Distinct().ToArray();
-        return failure ?? new("unresolved", "The focused batch did not execute a conclusive check for the original selection on " + revision, []);
+        // Partitioned rows can prove absence only for the full selection. Other outcomes use strict validation.
+        return ReadMappedChecks(detectBaselineRowAbsence: false, out baselineWithoutIdentity);
+
+        SoloRepairCheckReceipt ReadMappedChecks(bool detectBaselineRowAbsence,
+            out IReadOnlyList<SoloAcceptanceArtifact>? absence)
+        {
+            absence = null;
+            List<SoloAcceptanceArtifact>? absenceArtifacts = detectBaselineRowAbsence ? [] : null;
+            SoloRepairCheckReceipt? failure = null;
+            foreach (var check in failed.Length > 0 ? failed : mapped)
+            {
+                var projected = arm with
+                {
+                    Checks = [check], Passed = check.Passed,
+                    Disposition = check.Passed ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red
+                };
+                var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(
+                    result with { Request = finding.Request!, Arms = [projected] }, armKind, revision,
+                    finding with { BaselineCheck = null, Project = check.TestProjectPath }, artifacts,
+                    out var identityNotReproduced, detectBaselineRowAbsence);
+                if (receipt.Outcome == "failed") return receipt;
+                if (receipt.Outcome == "passed" && allMappedChecksReturned) return receipt;
+                if (absenceArtifacts is not null)
+                {
+                    if (!identityNotReproduced)
+                    {
+                        absenceArtifacts = null;
+                        break;
+                    }
+                    absenceArtifacts.AddRange(receipt.Artifacts);
+                }
+                if (!check.Passed && receipt.Artifacts.Count > 0)
+                    failure ??= receipt with { Outcome = "failed", Detail = MappedCheckFailure + check.Name, LaneEnvironmentVerified = true };
+            }
+
+            absence = absenceArtifacts?.Distinct().ToArray();
+            return failure ?? new("unresolved", "The focused batch did not execute a conclusive check for the original selection on " + revision, []);
+        }
     }
 
     private static AcceptanceCheckResult? FindPartitionedBaselineCheck(IReadOnlyList<AcceptanceCheckResult> checks,

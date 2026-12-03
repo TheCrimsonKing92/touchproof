@@ -347,10 +347,11 @@ internal static partial class SoloAcceptanceFailureReceiptReader
 
     internal static SoloRepairCheckReceipt ReadRepairCheck(FocusedEvidenceRunResult result, FindingEvidenceArm arm,
         string revision, SoloRepairFinding finding, string resultsRoot) =>
-        ReadRepairCheck(result, arm, revision, finding, resultsRoot, out _);
+        ReadRepairCheck(result, arm, revision, finding, resultsRoot, out _, detectBaselineRowAbsence: false);
 
     internal static SoloRepairCheckReceipt ReadRepairCheck(FocusedEvidenceRunResult result, FindingEvidenceArm arm,
-        string revision, SoloRepairFinding finding, string resultsRoot, out bool identityNotReproduced)
+        string revision, SoloRepairFinding finding, string resultsRoot, out bool identityNotReproduced,
+        bool detectBaselineRowAbsence)
     {
         identityNotReproduced = false;
         var arms = result.Arms?.Where(item => item.Arm == arm).ToArray();
@@ -378,7 +379,7 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             return new SoloAcceptanceArtifact(retained, digest);
         }).ToArray();
         var evidence = new SoloAcceptanceCheckEvidence(check, artifacts, new Dictionary<string, SoloAcceptanceArtifact>());
-        var partitionBaselineRows = arm == FindingEvidenceArm.Baseline && arms[0].Passed && check.Passed;
+        var partitionBaselineRows = detectBaselineRowAbsence && arm == FindingEvidenceArm.Baseline && arms[0].Passed && check.Passed;
         var rows = ReadRows(evidence, resultsRoot, partitionAmbiguousRows: partitionBaselineRows).ValidateRows();
         var exact = ReadExactRow(rows, finding.Identity);
         if (arms[0].Passed && check.Passed && exact?.Value.Outcome == "Passed" &&
@@ -397,7 +398,7 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             if (classified.Single().Origin == AcceptanceTestFailureOrigin.Inherited)
                 return new("failed", check.Name, artifacts, Feedback: RepairFeedback(exact)) { LaneEnvironmentVerified = true };
         }
-        identityNotReproduced = arm == FindingEvidenceArm.Baseline &&
+        identityNotReproduced = partitionBaselineRows &&
             IsConclusivePassWithoutIdentity(arms[0], check, rows, finding.Identity);
         return new("unresolved", "The verifier did not produce a unique executed row for the original identity.", artifacts);
     }
@@ -421,7 +422,7 @@ internal static partial class SoloAcceptanceFailureReceiptReader
     {
         var candidate = ReadRepairCheck(result, FindingEvidenceArm.Candidate, candidateSha, finding, resultsRoot);
         var baseline = ReadRepairCheck(result, FindingEvidenceArm.Baseline, baselineSha, finding, resultsRoot,
-            out var identityNotReproduced);
+            out var identityNotReproduced, detectBaselineRowAbsence: true);
         if (candidate.Outcome == "passed" && result.Passed && baseline.Outcome is "failed" or "passed")
         {
             if (baseline.Outcome == "failed")

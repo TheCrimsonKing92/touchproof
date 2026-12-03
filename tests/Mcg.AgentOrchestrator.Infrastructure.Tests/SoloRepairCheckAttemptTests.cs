@@ -190,6 +190,36 @@ public sealed class SoloRepairCheckAttemptTests
     public void BatchedCheck_BaselineRanSelectorWithoutRow_ReturnsPassedReceipt()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
+        var (receipt, companionReceipt) = RunBatchedTheoryRowCheck(fixture, candidatePassed: true, ambiguousBaseline: false);
+        var identity = First + "(value: 1)";
+
+        Assert.Equal("passed", receipt.Outcome);
+        Assert.Contains("was not reproduced", receipt.Detail, StringComparison.Ordinal);
+        var baselineTrx = TrxContent(Assert.Single(receipt.Artifacts));
+        Assert.DoesNotContain(identity, baselineTrx, StringComparison.Ordinal);
+        Assert.Contains(First + "(value: 2)", baselineTrx, StringComparison.Ordinal);
+        Assert.Contains(identity, TrxContent(Assert.Single(receipt.CandidateArtifacts!)), StringComparison.Ordinal);
+        Assert.Equal("passed", companionReceipt?.Outcome);
+    }
+
+    [Theory]
+    [InlineData(false, "failed")]
+    [InlineData(true, "unresolved")]
+    public void BatchedCheck_CandidateFailureRequiresUnambiguousBaseline(bool ambiguousBaseline, string expected)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (receipt, _) = RunBatchedTheoryRowCheck(fixture, candidatePassed: false, ambiguousBaseline: ambiguousBaseline);
+
+        Assert.Equal(expected, receipt.Outcome);
+        if (ambiguousBaseline)
+            Assert.StartsWith("solo-trx-ambiguous-definition", receipt.Detail, StringComparison.Ordinal);
+        else
+            Assert.Contains(First + "(value: 1)", TrxContent(Assert.Single(receipt.Artifacts)), StringComparison.Ordinal);
+    }
+
+    private static (SoloRepairCheckReceipt Receipt, SoloRepairCheckReceipt? Companion) RunBatchedTheoryRowCheck(
+        SoloAttributedFailureRouteFixture fixture, bool candidatePassed, bool ambiguousBaseline)
+    {
         var workspace = Workspace(fixture);
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         var first = BatchRequest("theory", First + "(value: 1)");
@@ -208,14 +238,22 @@ public sealed class SoloRepairCheckAttemptTests
             Assert.Equal(batch.CombinedRequest, request);
             var candidateSha = GoalWorktrees.ResolveRequiredRef(checkout, "HEAD");
             Assert.Equal(first.CheckoutSha, candidateSha);
-            var candidate = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, first.Finding, candidateSha,
-                FindingEvidenceArm.Candidate, first.Finding.Identity, Long);
+            var candidate = candidatePassed
+                ? SoloRepairEvidenceTests.WritePassingArm(fixture.Root, first.Finding, candidateSha,
+                    FindingEvidenceArm.Candidate, first.Finding.Identity, Long)
+                : Assert.Single(SoloRepairEvidenceTests.FocusedResult(first.Finding, candidateSha,
+                    WriteArtifact(fixture.Root, "candidate.trx", false, first.Finding.Identity).Path,
+                    false, true, first.Finding.Identity).Arms!);
             var baseline = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, first.Finding, first.BaselineSha,
-                FindingEvidenceArm.Baseline, First + "(value: 2)", Long);
+                FindingEvidenceArm.Baseline, candidatePassed ? First + "(value: 2)" : Long + "(value: 1)", Long);
             var checkName = Assert.Single(candidate.Checks).Name;
             var coverage = new FocusedEvidenceCoverage(batch.Members.SelectMany(member => member.Targets)
                 .Select(target => new FocusedEvidenceTargetCoverage(target, [checkName])).ToArray());
-            return new(request, true, true, "focused batch", candidate.Checks, coverage, [candidate, baseline]);
+            var result = new FocusedEvidenceRunResult(request, true, candidatePassed, "focused batch", candidate.Checks,
+                coverage, [candidate, baseline]);
+            if (ambiguousBaseline)
+                AddAlternateBaselineTrxDefinition(result, First);
+            return result;
         });
 
         coordinator.StartOrObserve(store, batch, maxConcurrentChecks: 1);
@@ -226,12 +264,7 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.True(exitCode == 0, File.ReadAllText(path));
         Assert.Equal(batch.CombinedRequest, Assert.Single(verifier.Requests));
         var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(first.Key, first.ProofIdentity));
-        Assert.Equal("passed", receipt.Outcome);
-        Assert.Contains("was not reproduced", receipt.Detail, StringComparison.Ordinal);
-        Assert.DoesNotContain(first.Finding.Identity, TrxContent(Assert.Single(receipt.Artifacts)), StringComparison.Ordinal);
-        Assert.Contains(First + "(value: 2)", TrxContent(Assert.Single(receipt.Artifacts)), StringComparison.Ordinal);
-        Assert.Contains(first.Finding.Identity, TrxContent(Assert.Single(receipt.CandidateArtifacts!)), StringComparison.Ordinal);
-        Assert.Equal("passed", store.ReadVerifiedCheck(companion.Key, companion.ProofIdentity)?.Outcome);
+        return (receipt, store.ReadVerifiedCheck(companion.Key, companion.ProofIdentity));
 
         SoloRepairCheckRequest BatchRequest(string key, string identity)
         {
