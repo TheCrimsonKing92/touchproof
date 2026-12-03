@@ -189,15 +189,17 @@ internal static class GitRefFileResolver
         return true;
     }
 
-    private static bool TryReadLooseObject(string commonDirectory, string id, string type, out byte[] contents)
+    private static bool TryReadLooseObject(string commonDirectory, string id, string type, out byte[] contents) =>
+        TryReadLooseObjectInStore(Path.Combine(commonDirectory, "objects"), id, type, 1_048_576, out contents);
+
+    internal static bool TryReadLooseObjectInStore(string objectsDirectory, string id, string type, int maximumBytes, out byte[] contents)
     {
         contents = [];
-        var path = Path.Combine(commonDirectory, "objects", id[..2], id[2..]);
+        var path = Path.Combine(objectsDirectory, id[..2], id[2..]);
         if (!HasOrdinaryDirectoryPath(Path.GetDirectoryName(path)!) ||
             (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
         using var file = File.OpenRead(path);
-        // Bound both allocations and decompression work; larger objects use the reader.
-        const int maximumBytes = 1_048_576;
+        // Bound both allocations and decompression work.
         if (file.Length > maximumBytes) return false;
         using var compressed = new ZLibStream(file, CompressionMode.Decompress);
         using var expanded = new MemoryStream();

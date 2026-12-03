@@ -177,10 +177,16 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             CommitSharedSource(repo, SharedBase.Replace("Main original", "Main change", StringComparison.Ordinal), "Edit nearby lines on main");
             var worktree = Assert.IsType<string>(GoalWorktrees.TryResolve(repo, scenario.Shared.GoalId));
             RunGit(worktree, "merge", "--no-edit", "main");
+            RunGit(repo, "repack", "-a", "-d");
 
             var projections = ProjectForAdmission(scenario);
             var shared = projections[0];
-            var identity = Assert.IsType<string>(shared.OwnChangeIdentity);
+            string identity;
+            using (var launches = LaunchLockTelemetry.BeginCapture())
+            {
+                identity = Assert.IsType<string>(shared.OwnChangeIdentity);
+                Assert.Equal(0, launches.Snapshot().Launches);
+            }
             Assert.NotEqual(scenario.Shared.CandidateRevision, shared.CandidateRevision);
             Assert.NotEqual(scenario.Shared.MainRevision, shared.MainRevision);
             var failedTrains = scenario.Driver.MergeTrainReceiptStore!.ReadReceiptsForGoal(shared.GoalId);

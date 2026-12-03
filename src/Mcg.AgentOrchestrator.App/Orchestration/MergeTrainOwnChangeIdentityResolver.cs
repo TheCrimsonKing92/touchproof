@@ -7,7 +7,6 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class MergeTrainOwnChangeIdentityResolver
 {
-    private const int GitTimeoutMilliseconds = 10_000;
     private static readonly ConditionalWeakTable<OrchestratorWorkspace, MergeTrainOwnChangeIdentityResolver> Resolvers = new();
     private readonly ConcurrentDictionary<GoalId, (string Candidate, string Main, string Identity)> _identities = new();
 
@@ -27,24 +26,26 @@ internal sealed class MergeTrainOwnChangeIdentityResolver
             cached.Candidate == candidate && cached.Main == main)
             return cached.Identity;
 
-        var mergeBase = GitCli.Run(directory, GitTimeoutMilliseconds, "merge-base", main, candidate);
-        var baseRevision = mergeBase.Output.Trim();
-        if (!IsUsable(mergeBase) || !ConductorGitRevisionReader.IsValid(baseRevision)) return null;
+        if (!GitRevisionReader.TryLocateRefStore(directory, Environment.GetEnvironmentVariable, out _, out var commonDirectory))
+            return null;
 
-        // Context can change when main edits nearby lines without changing the member's patch.
-        var diff = GitCli.Run(directory, GitTimeoutMilliseconds, "diff", "-U0", "--inter-hunk-context=0",
-            "--binary", "--no-color", "--no-ext-diff", "--no-textconv", baseRevision, candidate);
-        if (!IsUsable(diff) || string.IsNullOrEmpty(diff.Output)) return null;
+        try
+        {
+            var objects = new MergeTrainGitObjectReader(commonDirectory);
+            using var reader = new GoalBranchObjectReader(directory, objects.Read);
+            if (reader.FindUniqueMergeBase(main, candidate) is not { } mergeBase)
+                return null;
 
-        var patch = GitCli.RunWithStandardInput(directory, GitTimeoutMilliseconds, diff.Output, "patch-id", "--stable");
-        if (!IsUsable(patch)) return null;
-        var identity = patch.Output.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-        if (identity is null || identity.Length != 40 || !identity.All(Uri.IsHexDigit)) return null;
-
-        _identities[projection.GoalId] = (candidate, main, identity);
-        return identity;
+            var changes = GoalBranchTreeContentDetector.DiffTrees(reader,
+                reader.ReadCommitTree(mergeBase), reader.ReadCommitTree(candidate));
+            var identity = MergeTrainOwnChangePatchId.Compute(changes, objects);
+            if (identity is not null)
+                _identities[projection.GoalId] = (candidate, main, identity);
+            return identity;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            return null;
+        }
     }
-
-    private static bool IsUsable(GitCli.GitResult result) =>
-        result.Succeeded && !result.DrainTimedOut && result.ProcessStarted;
 }
