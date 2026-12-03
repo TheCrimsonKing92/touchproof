@@ -170,8 +170,23 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
         Assert.Equal("over", before.Status);
         Assert.Equal(Budget + 27, before.Bytes);
 
+        var measurements = new List<(IReadOnlyList<string> Roots, StorageHealthMeasurement.Report Report)>();
+        var storage = new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory,
+            (roots, report) => measurements.Add((roots, report)));
+        var externalEntries = storage.Entries.Where(entry => entry.ExternalRoot is not null).ToArray();
+        Assert.NotEmpty(externalEntries);
+        var expectedRoots = new List<string>();
+        for (var index = 0; index < externalEntries.Length; index++)
+        {
+            var root = externalEntries[index].ExternalRoot!();
+            expectedRoots.Add(root);
+            Directory.CreateDirectory(root);
+            File.WriteAllBytes(Path.Combine(root, "payload.bin"), new byte[index + 1]);
+        }
+
         var result = StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory,
             fixture.ExecutionDirectory, [], Now, mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"),
+            storageHealthSnapshotWriter: storage.Writer,
             workerBuildScopeToolCacheRoot: cache);
 
         Assert.False(result.Failed);
@@ -184,6 +199,17 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
         Assert.Equal(Budget, after.BudgetBytes);
         Assert.Equal(8, after.Bytes);
         Assert.Equal(8, after.Files);
+
+        var measurement = Assert.Single(measurements);
+        Assert.Equal<string>(expectedRoots, measurement.Roots);
+        var fixturePrefix = Path.GetFullPath(fixture.ExecutionDirectory) + Path.DirectorySeparatorChar;
+        Assert.All(measurement.Roots, root => Assert.StartsWith(fixturePrefix, root, StringComparison.Ordinal));
+        for (var index = 0; index < externalEntries.Length; index++)
+        {
+            var row = Assert.Single(measurement.Report.Classes, row => row.Pattern == externalEntries[index].Pattern);
+            Assert.Equal(1L, row.Files);
+            Assert.Equal(index + 1L, row.Bytes);
+        }
     }
 
     private static StorageHealthMeasurement.ClassRow Measure(RetentionReclaimFixture fixture, string cache) =>

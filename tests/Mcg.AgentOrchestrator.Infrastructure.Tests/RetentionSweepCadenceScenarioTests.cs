@@ -51,7 +51,8 @@ public sealed class RetentionSweepCadenceScenarioTests
                         changedId = id;
                         RetentionSweepPassCostTests.ChangeOrdinal(directory);
                     }
-                }, attemptDirectoryPassObserverForTests: passes.Add);
+                }, attemptDirectoryPassObserverForTests: passes.Add,
+                storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(current.ExecutionDirectory).Writer);
         }
 
         RunEventMaintenanceCadenceResult Run() => RunEventMaintenanceCadence.TryRunIfDue(
