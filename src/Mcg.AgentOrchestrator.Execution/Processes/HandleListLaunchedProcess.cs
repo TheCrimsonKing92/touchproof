@@ -16,7 +16,12 @@ internal sealed class HandleListLaunchedProcess : IDisposable
     private StreamReader? output, error;
     private StreamWriter? input;
     private Task? outputLines, errorLines;
-    private bool raisingEvents;
+    private volatile bool raisingEvents;
+    private readonly object exitGate = new();
+    private ExitWaitHandle? exitWait;
+    private RegisteredWaitHandle? exitRegistration;
+    private bool exitRaised;
+    private bool disposed;
     internal HandleListLaunchedProcess() { }
     internal HandleListLaunchedProcess(Process process) { portable = process; StartInfo = process.StartInfo; }
     internal sealed record Line(string? Data);
@@ -34,6 +39,12 @@ internal sealed class HandleListLaunchedProcess : IDisposable
     }
     private void EnableEvents()
     {
+        if (portable is null)
+        {
+            UpdateOwnedExitWait();
+            return;
+        }
+
         try
         {
             Attached.Exited += (_, e) => Exited?.Invoke(this, e);
@@ -44,6 +55,64 @@ internal sealed class HandleListLaunchedProcess : IDisposable
             if (raisingEvents) Exited?.Invoke(this, EventArgs.Empty);
         }
     }
+
+    private void UpdateOwnedExitWait()
+    {
+        lock (exitGate)
+        {
+            if (disposed || exitRaised) return;
+            if (!raisingEvents)
+            {
+                ReleaseOwnedExitWait();
+                return;
+            }
+            if (exitWait is not null) return;
+
+            var processHandle = SafeHandle;
+            var retained = false;
+            processHandle.DangerousAddRef(ref retained);
+            ExitWaitHandle? wait = null;
+            try
+            {
+                wait = new ExitWaitHandle(processHandle);
+                exitRegistration = ThreadPool.RegisterWaitForSingleObject(wait, OnOwnedExit,
+                    wait, Timeout.Infinite, executeOnlyOnce: true);
+                exitWait = wait;
+            }
+            catch
+            {
+                wait?.Dispose();
+                if (retained) processHandle.DangerousRelease();
+                throw;
+            }
+        }
+    }
+
+    private void OnOwnedExit(object? wait, bool _)
+    {
+        lock (exitGate)
+        {
+            // A disabled wait may still have a queued callback after another wait is registered.
+            if (disposed || !ReferenceEquals(exitWait, wait)) return;
+            ReleaseOwnedExitWait();
+            if (!raisingEvents) return;
+            exitRaised = true;
+        }
+
+        Exited?.Invoke(this, EventArgs.Empty);
+    }
+
+    // Called under exitGate. The wait borrows the handle until unregistration.
+    private void ReleaseOwnedExitWait()
+    {
+        if (exitWait is null) return;
+        exitRegistration!.Unregister(null);
+        exitWait.Dispose();
+        exitRegistration = null;
+        exitWait = null;
+        SafeHandle.DangerousRelease();
+    }
+
     internal DateTime StartTime => Attached.StartTime;
     internal ProcessStartInfo StartInfo { get; set; } = new();
     private int id;
@@ -278,6 +347,11 @@ internal sealed class HandleListLaunchedProcess : IDisposable
     }
     public void Dispose()
     {
+        lock (exitGate)
+        {
+            disposed = true;
+            ReleaseOwnedExitWait();
+        }
         input?.Dispose(); output?.Dispose(); error?.Dispose();
         attached?.Dispose(); portable?.Dispose(); handle?.Dispose();
     }

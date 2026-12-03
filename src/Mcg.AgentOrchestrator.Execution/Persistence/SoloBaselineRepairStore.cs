@@ -12,6 +12,8 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
 {
     // Preserve legacy group and attribution keys when the executable selection is qualified by path.
     public string? LegacyRequest { get; init; }
+    public SoloRepairFailureSignature? FailureSignature { get; init; }
+    public string? SiblingGroupKey { get; init; }
     public string? ProofBaselineCheck { get; init; }
     public bool LaneEnvironmentVerified { get; init; }
     internal string? RequestIdentity => LegacyRequest ?? Request;
@@ -171,10 +173,11 @@ internal sealed class SoloBaselineRepairStore
         using var db = Open();
         using var transaction = db.BeginTransaction();
         var now = TimeProvider.System.GetUtcNow().UtcTicks;
+        var retained = new Dictionary<string, SoloRepairFinding>(StringComparer.Ordinal);
         foreach (var incoming in findings)
         {
             // Independently proven rows supersede missing evidence for the same revision pair.
-            var finding = incoming;
+            var finding = incoming.SiblingGroupKey is null ? incoming : incoming with { SiblingGroupKey = null };
             var rank = finding.Inherited ? 3 : finding.Reason is null ? 2 : finding.Request is not null ? 1 : 0;
             SoloRepairFinding? disputed = null;
             var (storageKey, stored) = ReadSelectionFinding(db, transaction, goal, finding);
@@ -215,12 +218,28 @@ internal sealed class SoloBaselineRepairStore
             command.Transaction = transaction;
             var changed = command.ExecuteNonQuery() != 0;
             if (disputed is not null) RemoveConflictingDependency(db, transaction, goal, disputed, now);
-            if (!changed || !finding.Inherited) continue;
+            if (changed) retained[storageKey] = finding;
+        }
+
+        // Let each row see all retained siblings before choosing its group's link.
+        foreach (var (storageKey, finding) in retained)
+        {
+            if (!finding.Inherited) continue;
             // The link is an acceptance obligation. Goal-wide dependencies would
             // also block Developer dispatch for introduced failures in this partition.
-            var groups = ReadTestGroups(db, transaction, finding).ToArray();
+            var groups = ReadRepairGroups(db, transaction, finding, out var reservationKey);
             var group = groups.FirstOrDefault(group => group.RepairGoal == goal) ?? PreferredGroup(groups);
-            var groupKey = group?.Key ?? finding.GroupKey;
+            var groupKey = group?.Key ?? reservationKey;
+            if (finding.FailureSignature is not null && groupKey != finding.GroupKey)
+            {
+                // Keep the binding reachable even if the row whose key we reused loses its proof.
+                using var binding = Command(db, """
+                    UPDATE solo_repair_finding SET finding = $finding WHERE goal = $goal AND identity_key = $key
+                    """, ("$finding", JsonSerializer.Serialize(finding with { SiblingGroupKey = groupKey })),
+                    ("$goal", goal), ("$key", storageKey));
+                binding.Transaction = transaction;
+                binding.ExecuteNonQuery();
+            }
             SoloBaselineRepairTransitions.Apply(transaction,
                 new SoloRepairBindingEvent.Link(groupKey, goal,
                     SoloBaselineRepairTransitions.ReadLinkGeneration(transaction, groupKey, goal)), now);
@@ -268,17 +287,25 @@ internal sealed class SoloBaselineRepairStore
     private static void RemoveConflictingDependency(SqliteConnection db, SqliteTransaction transaction, string goal,
         SoloRepairFinding finding, long now)
     {
+        var stillNeeded = new HashSet<string>(StringComparer.Ordinal);
         using (var remaining = Command(db, "SELECT finding FROM solo_repair_finding WHERE goal = $goal AND rank = 3",
                    ("$goal", goal)))
         {
             remaining.Transaction = transaction;
             using var rows = remaining.ExecuteReader();
             while (rows.Read())
-                if (JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0)) is { } other &&
-                    other.Project == finding.Project && other.Identity == finding.Identity) return;
+            {
+                if (JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0)) is not { } other ||
+                    other.Project != finding.Project) continue;
+                if (other.Identity == finding.Identity) return;
+                if (finding.FailureSignature is not null && other.FailureSignature == finding.FailureSignature &&
+                    other.Main == finding.Main)
+                    stillNeeded.Add(other.SiblingGroupKey ?? other.GroupKey);
+            }
         }
-        var keys = ReadTestGroups(db, transaction, finding).Select(group => group.Key)
-            .Concat([finding.GroupKey, finding.LegacyGroupKey]).Distinct(StringComparer.Ordinal);
+        var keys = ReadRepairGroups(db, transaction, finding, out _).Select(group => group.Key)
+            .Concat([finding.GroupKey, finding.LegacyGroupKey, finding.SiblingGroupKey ?? finding.GroupKey])
+            .Except(stillNeeded, StringComparer.Ordinal);
         foreach (var key in keys)
             SoloBaselineRepairTransitions.Apply(transaction,
                 new SoloRepairBindingEvent.Withdraw(key, goal, SoloRepairWithdrawalReason.ConflictingProof,
@@ -400,17 +427,18 @@ internal sealed class SoloBaselineRepairStore
             row.IsDBNull(5) ? null : row.GetInt64(5), row.IsDBNull(6) ? null : row.GetInt64(6));
     }
 
-    internal IReadOnlyList<SoloRepairGroup> ReadTestGroups(SoloRepairFinding finding)
-    {
-        using var db = Open();
-        return ReadTestGroups(db, null, finding).ToArray();
-    }
+    internal IReadOnlyList<SoloRepairGroup> ReadTestGroups(SoloRepairFinding finding) =>
+        ReadTestGroups(finding, out _);
 
-    internal IReadOnlyList<SoloRepairGroup> ReadTestGroups(SoloRepairFinding finding, out HashSet<string> keys)
+    internal IReadOnlyList<SoloRepairGroup> ReadTestGroups(SoloRepairFinding finding, out HashSet<string> keys) =>
+        ReadTestGroups(finding, out keys, out _);
+
+    internal IReadOnlyList<SoloRepairGroup> ReadTestGroups(SoloRepairFinding finding, out HashSet<string> keys,
+        out string reservationKey)
     {
         using var db = Open();
         keys = new(StringComparer.Ordinal) { finding.GroupKey, finding.LegacyGroupKey };
-        return ReadTestGroups(db, null, finding, keys).ToArray();
+        return ReadRepairGroups(db, null, finding, out reservationKey, keys);
     }
 
     internal static SoloRepairGroup? PreferredGroup(IReadOnlyList<SoloRepairGroup> groups) =>
@@ -435,8 +463,18 @@ internal sealed class SoloBaselineRepairStore
         return links;
     }
 
-    private static IEnumerable<SoloRepairGroup> ReadTestGroups(
-        SqliteConnection db, SqliteTransaction? transaction, SoloRepairFinding finding, HashSet<string>? keys = null)
+    private static IReadOnlyList<SoloRepairGroup> ReadRepairGroups(SqliteConnection db, SqliteTransaction? transaction,
+        SoloRepairFinding finding, out string reservationKey, HashSet<string>? keys = null)
+    {
+        var matches = ReadClassMatches(db, transaction, finding);
+        // The first retained row anchors the key before intake, even if another row reaches intake first.
+        var first = matches.FirstOrDefault();
+        reservationKey = first?.SiblingGroupKey ?? first?.GroupKey ?? finding.GroupKey;
+        return ReadTestGroups(db, transaction, finding, matches, keys).ToArray();
+    }
+
+    private static IEnumerable<SoloRepairGroup> ReadTestGroups(SqliteConnection db, SqliteTransaction? transaction,
+        SoloRepairFinding finding, IReadOnlyList<SoloRepairFinding> classMatches, HashSet<string>? keys)
     {
         var legacyKey = finding.LegacyGroupKey;
         var legacy = ReadGroup(db, transaction, legacyKey);
@@ -467,6 +505,51 @@ internal sealed class SoloBaselineRepairStore
             else reserved.Add(sibling);
         }
         foreach (var group in reserved) yield return group;
+
+        var classSiblingKeys = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var sibling in classMatches)
+        {
+            if (sibling.SiblingGroupKey is { } sharedKey) classSiblingKeys.Add(sharedKey);
+            if (sibling.Identity != finding.Identity)
+            {
+                classSiblingKeys.Add(sibling.GroupKey);
+                classSiblingKeys.Add(sibling.LegacyGroupKey);
+            }
+        }
+        classSiblingKeys.Remove(finding.GroupKey);
+        classSiblingKeys.Remove(legacyKey);
+        classSiblingKeys.ExceptWith(siblingKeys);
+        keys?.UnionWith(classSiblingKeys);
+        reserved.Clear();
+        foreach (var key in classSiblingKeys)
+        {
+            if (ReadGroup(db, transaction, key) is not { } sibling) continue;
+            if (sibling.RepairGoal is not null) yield return sibling;
+            else reserved.Add(sibling);
+        }
+        foreach (var group in reserved) yield return group;
+    }
+
+    private static List<SoloRepairFinding> ReadClassMatches(SqliteConnection db, SqliteTransaction? transaction,
+        SoloRepairFinding finding)
+    {
+        if (finding.FailureSignature is not { } signature) return [];
+
+        using var command = Command(db, """
+            SELECT finding FROM solo_repair_finding WHERE rank = 3
+                AND json_extract(finding, '$.Project') IS $project
+                AND json_extract(finding, '$.Main') = $main
+                AND json_extract(finding, '$.FailureSignature.ClassName') = $class
+                AND json_extract(finding, '$.FailureSignature.Assertion') = $assertion
+            ORDER BY rowid
+            """, ("$project", (object?)finding.Project ?? DBNull.Value), ("$main", finding.Main),
+            ("$class", signature.ClassName), ("$assertion", signature.Assertion));
+        command.Transaction = transaction;
+        using var rows = command.ExecuteReader();
+        var matches = new List<SoloRepairFinding>();
+        while (rows.Read())
+            matches.Add(JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!);
+        return matches;
     }
 
     internal bool IsCanonicalRepair(string goal)
