@@ -163,15 +163,11 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImpactAttribution : Accept
                 [red, new AcceptanceVerificationResult(true, false, 0, null,
                     Checks: [new AcceptanceCheckResult("remainder", true, 0, null)], TestResultPaths: [WritePassingTrx(repo, "pass.trx")])]);
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
-            ConductorParallelAcceptanceAttemptCoordinator? coordinator = null;
-            if (ambiguousImpact)
-            {
-                var storageRoot = cleanup.Hooks.BuildStorageRoot!;
-                coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
-                    Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
-                    buildStorageRoot: storageRoot,
-                    acquireCohortStableSlotRound: (_, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storageRoot.RootPath));
-            }
+            var storageRoot = cleanup.Hooks.BuildStorageRoot!;
+            var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+                Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
+                buildStorageRoot: storageRoot,
+                acquireCohortStableSlotRound: (_, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storageRoot.RootPath));
             var driver = new ConductorDriver(kernel, workspace, verifier, AgentCatalog.Default().Agents,
                 WorkerProfileCatalog.Default(), cleanupHooks: cleanup.Hooks, parallelAcceptanceAttemptCoordinator: coordinator);
             if (ambiguousImpact)
