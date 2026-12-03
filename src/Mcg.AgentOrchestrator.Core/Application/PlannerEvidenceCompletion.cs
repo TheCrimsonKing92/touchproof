@@ -14,7 +14,22 @@ internal static class PlannerEvidenceCompletion
             return true;
 
         if (verification.DispatchAttemptAt is { } attemptAt)
-            return attemptAt != dispatch.DispatchedAt;
+        {
+            if (attemptAt == dispatch.DispatchedAt)
+                return false;
+
+            if (attemptAt < dispatch.DispatchedAt ||
+                task.DispatchHistory.Any(previous => previous.DispatchedAt == attemptAt) ||
+                !SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(dispatch) ||
+                !SubscriptionLimitEvidence.IsRecoverableSubscriptionLimitFailure(verification) ||
+                verification.HumanInputQuestion is not null)
+                return true;
+
+            // An unattributed provider limit can defer the task without accepting Planner directives.
+            var batch = verification.PlannerEvidenceBatch ?? AgentOutputDirectives.ParseHumanInputRequest(
+                verification.AuthoritativeStandardOutput ?? verification.StandardOutput, task.RequiredRole);
+            return batch.IsMalformed || batch.Directives.Count != 0;
+        }
 
         // Dispatch timestamps can be advanced to allocate unique attempt IDs.
         // For legacy results, use the brief revision to identify a superseded round.

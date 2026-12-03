@@ -29,7 +29,7 @@ internal sealed class FreshFindingEvidenceFixture : IDisposable
 
     internal FreshFindingEvidenceFixture(bool twoRequests = false, bool retryReview = true, bool sourceFinding = false,
         bool compositeRequest = false, bool negativeControl = false, bool unresolvedTesterFinding = false,
-        bool advisoryReviewSiblings = false)
+        bool advisoryReviewSiblings = false, bool classReviewRequest = false)
     {
         Directory.CreateDirectory(Root);
         Kernel = new AgentOrchestratorKernel(new FixedClock(Now.AddMinutes(5)));
@@ -61,6 +61,11 @@ internal sealed class FreshFindingEvidenceFixture : IDisposable
         var reviewFindings = compositeRequest
             ? [findings[0] with { EvidenceRequest = new FindingEvidenceRequest(findings.SelectMany(item => item.EvidenceRequest!.Selections).ToArray()) }]
             : findings.ToArray();
+        if (classReviewRequest)
+            reviewFindings[0] = reviewFindings[0] with
+            {
+                EvidenceRequest = reviewFindings[0].EvidenceRequest! with { Selections = [new(Project, TestClass)] }
+            };
         if (advisoryReviewSiblings)
             reviewFindings = [.. reviewFindings,
                 Finding("advisory-one", "OtherTests") with { Severity = FindingSeverity.Advisory },
@@ -171,6 +176,16 @@ internal sealed class FreshFindingEvidenceFixture : IDisposable
     internal bool Select(out FindingEvidenceReviewContinuation? continuation, out string reason) =>
         FindingEvidenceReceiptSelector.TrySelectReviewContinuation(Goal, Reviewer, Candidate, Identity,
             request => request, ConductorDriver.BuildFindingEvidenceExecutionBasisIdentity(Settings), out continuation, out reason);
+
+    internal TaskSpec UpdateReviewerSnapshot(Func<TaskSnapshot, TaskSnapshot> update)
+    {
+        var reviewerId = Reviewer.Id;
+        var snapshot = Kernel.ExportGoalSnapshot(Goal.Id);
+        var tasks = snapshot.Tasks.Select(task => task.Id == reviewerId.Value ? update(task) : task).ToArray();
+        Kernel = AgentOrchestratorKernel.FromSnapshot(new OrchestratorSnapshot([snapshot with { Tasks = tasks }], []),
+            new FixedClock(Now.AddMinutes(5)));
+        return Goal.Tasks.Single(task => task.Id == reviewerId);
+    }
 
     internal ConductorDriver Driver(Action<string>? focusedExecution = null)
     {

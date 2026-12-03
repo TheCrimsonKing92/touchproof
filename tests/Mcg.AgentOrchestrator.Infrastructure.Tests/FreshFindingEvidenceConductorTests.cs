@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -326,6 +327,151 @@ public sealed class FreshFindingEvidenceConductorTests
     }
 
     [Fact]
+    public void ReviewerRequestedPassingEvidenceRedispatchesTheSameReviewer()
+    {
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false, classReviewRequest: true);
+        var reviewer = fixture.Reviewer;
+        var prior = reviewer.LastVerification!;
+        Assert.Equal(WorkTaskStatus.Failed, reviewer.Status);
+        Assert.Equal(FreshFindingEvidenceFixture.Candidate, prior.ReviewedCommit);
+        Assert.Equal(fixture.Identity, prior.CandidateIdentity);
+        Assert.False(fixture.Select(out _, out var before));
+        Assert.Equal($"required-evidence-incomplete:{FreshFindingEvidenceFixture.FindingId}", before);
+
+        var executions = new List<string>();
+        var driver = fixture.Driver(request =>
+        {
+            Assert.Equal(0, fixture.Launches);
+            executions.Add(request);
+        });
+        for (var advance = 0; advance < 3 && fixture.Launches == 0; advance++)
+        {
+            var outcome = driver.AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Permissive).Outcome;
+            if (outcome is ConductorAdvanceOutcome.Held held)
+                Assert.DoesNotContain("Reviewer evidence continuation held", held.Reason);
+        }
+
+        Assert.Contains(FreshFindingEvidenceFixture.TestClass, Assert.Single(executions));
+        var round = reviewer.VerificationHistory.Single(record => record.CompletedAt == prior.CompletedAt);
+        var receipt = Assert.Single(round.FindingEvidenceReceipts!);
+        Assert.True(receipt.Accepted);
+        Assert.True(receipt.Passed);
+        Assert.Equal(prior.ReviewedCommit, receipt.CandidateSha);
+        Assert.Equal(1, fixture.Launches);
+        Assert.Equal(RetryCause.NewTestFinding, Assert.Single(fixture.Causes));
+        var continuation = Assert.IsType<FindingEvidenceReviewContinuation>(reviewer.LastDispatch!.FindingEvidenceReviewContinuation);
+        var selection = Assert.Single(continuation.Selections);
+        Assert.Equal(reviewer.Id.Value, selection.SourceTaskId);
+        Assert.Equal(prior.DispatchStartedAt, selection.SourceDispatchAt);
+        Assert.Equal(receipt.ReceiptId, selection.ReceiptId);
+        Assert.DoesNotContain(fixture.Goal.Timeline, item =>
+            item.Message.Contains("Reviewer evidence continuation held", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("prior-verification", "prior-verification: observed=null; expected=\"present\"")]
+    [InlineData("prior-verification-role", "prior-verification-role: observed=\"Tester\"; expected=\"Reviewer\"")]
+    [InlineData("candidate-identity", "candidate-identity: observed=null; expected=\"candidate:v1:patch:base:manifest\"")]
+    [InlineData("different-identity",
+        "candidate-identity: observed=\"candidate:v1:other:base:manifest\"; expected=\"candidate:v1:patch:base:manifest\"")]
+    [InlineData("reviewed-commit",
+        "reviewed-commit: observed=\"other-commit\"; expected=\"70e934810b0d94e45d596acd7b287cf798697691\"")]
+    [InlineData("dispatch-time", "dispatch-time: observed=null; expected=\"present\"")]
+    [InlineData("review-finding-round", "review-finding-round: observed=null; expected=\"present\"")]
+    public void ContinuationReportsFirstFailedVerificationPrerequisite(string failure, string expected)
+    {
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
+        fixture.Attach(fixture.Receipt());
+        Assert.True(fixture.Select(out _, out var baselineReason), baselineReason);
+        var reviewer = failure == "prior-verification-role" ? fixture.Tester : fixture.UpdateReviewerSnapshot(snapshot =>
+        {
+            var prior = snapshot.LastVerification!;
+            var changed = failure switch
+            {
+                "prior-verification" => null,
+                "candidate-identity" => prior with { CandidateIdentity = null },
+                "different-identity" => prior with { CandidateIdentity = new("other", "base", "manifest") },
+                "reviewed-commit" => prior with { ReviewedCommit = "other-commit" },
+                "dispatch-time" => prior with { DispatchStartedAt = null },
+                "review-finding-round" => prior with { StandardOutput = "", AuthoritativeStandardOutput = null },
+                _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, null)
+            };
+            return snapshot with { LastVerification = changed, VerificationHistory = changed is null ? [] : [changed] };
+        });
+
+        Assert.False(FindingEvidenceReceiptSelector.TrySelectReviewContinuation(fixture.Goal, reviewer,
+            FreshFindingEvidenceFixture.Candidate, fixture.Identity, request => request,
+            ConductorDriver.BuildFindingEvidenceExecutionBasisIdentity(fixture.Settings), out var continuation, out var reason));
+        Assert.Null(continuation);
+        Assert.Equal(expected, reason);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("goal")]
+    [InlineData("task")]
+    [InlineData("dispatch-time")]
+    [InlineData("candidate-sha")]
+    public void ContinuationReportsDeliveredContextPrerequisite(string failure)
+    {
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
+        fixture.Attach(fixture.Receipt());
+        Assert.True(fixture.Select(out _, out var baselineReason), baselineReason);
+        var dispatchAt = fixture.Reviewer.LastVerification!.DispatchStartedAt!.Value;
+        var wrongTime = dispatchAt.AddMinutes(1);
+        fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, context => failure switch
+        {
+            "missing" => null,
+            "goal" => context with { GoalId = "wrong-goal" },
+            "task" => context with { TaskId = "wrong-task" },
+            "dispatch-time" => context with { DispatchAt = wrongTime },
+            "candidate-sha" => context with { CandidateSha = "other-commit" },
+            _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, null)
+        }));
+
+        Assert.False(fixture.Select(out var continuation, out var reason));
+        Assert.Null(continuation);
+        var expected = failure switch
+        {
+            "missing" => "delivered-context: observed=null; expected=\"present\"",
+            "goal" => $"delivered-context-goal: observed=\"wrong-goal\"; expected=\"{fixture.Goal.Id.Value}\"",
+            "task" => $"delivered-context-task: observed=\"wrong-task\"; expected=\"{fixture.Reviewer.Id.Value}\"",
+            "dispatch-time" => "delivered-context-dispatch-time: " +
+                $"observed={JsonSerializer.Serialize(wrongTime.ToString("O", CultureInfo.InvariantCulture))}; " +
+                $"expected={JsonSerializer.Serialize(dispatchAt.ToString("O", CultureInfo.InvariantCulture))}",
+            "candidate-sha" => $"delivered-context-candidate-sha: observed=\"other-commit\"; expected=\"{FreshFindingEvidenceFixture.Candidate}\"",
+            _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, null)
+        };
+        Assert.Equal(expected, reason);
+    }
+
+    [Fact]
+    public void ReviewerContinuationHoldNamesMissingDeliveredContext()
+    {
+        using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
+        var receipt = fixture.Receipt();
+        fixture.Attach(receipt);
+        Assert.True(fixture.Select(out _, out var baselineReason), baselineReason);
+        var reviewer = fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, _ => null));
+
+        var observation = fixture.Driver().BuildReceiptClosureOrDeliveryRetry(fixture.Goal, reviewer,
+            FreshFindingEvidenceFixture.Candidate, reviewer.LastVerification!.MergedReviewFindings!, [receipt.ReceiptId],
+            "fresh exact evidence");
+
+        Assert.Equal(FailedGoalFindingObservationKind.FindingEvidencePending, observation.Kind);
+        Assert.Equal("Reviewer evidence continuation held: delivered-context: observed=null; expected=\"present\"; " +
+            "candidate_sha=70e934810b0d94e45d596acd7b287cf798697691.", observation.Evidence);
+    }
+
+    private static TaskSnapshot WithReviewerDelivery(TaskSnapshot snapshot,
+        Func<FindingEvidenceReviewContext, FindingEvidenceReviewContext?> update)
+    {
+        var dispatch = Assert.Single(snapshot.DispatchHistory!);
+        var changed = dispatch with { FindingEvidenceReviewContext = update(dispatch.FindingEvidenceReviewContext!) };
+        return snapshot with { LastDispatch = changed, DispatchHistory = [changed] };
+    }
+
+    [Fact]
     public void RemainingSourceFindingKeepsSourceCorrectionRoute()
     {
         using var fixture = new FreshFindingEvidenceFixture(sourceFinding: true);
@@ -376,7 +522,7 @@ public sealed class FreshFindingEvidenceConductorTests
         Assert.False(FindingEvidenceReceiptSelector.TrySelectReviewContinuation(goal, reviewer,
             FreshFindingEvidenceFixture.Candidate, fixture.Identity, request => request,
             ConductorDriver.BuildFindingEvidenceExecutionBasisIdentity(fixture.Settings), out _, out var reason));
-        Assert.Equal("review-context-or-lineage-unavailable", reason);
+        Assert.Equal("delivered-context: observed=null; expected=\"present\"", reason);
         Assert.NotNull(UnchangedCandidateRule.Evaluate(goal, reviewer, fixture.Identity));
     }
 
