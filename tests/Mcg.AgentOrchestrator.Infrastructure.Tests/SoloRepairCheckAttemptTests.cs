@@ -111,6 +111,27 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadRepairAttribution_ExactBaselinePassRejectsDuplicateDefinition(bool candidatePassed)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var candidateTrx = WriteArtifact(fixture.Root, "candidate.trx", candidatePassed, finding.Identity);
+        var candidate = SoloRepairEvidenceTests.FocusedResult(finding, finding.Candidate, candidateTrx.Path,
+            candidatePassed, true, finding.Identity);
+        var baseline = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, finding.Baseline,
+            FindingEvidenceArm.Baseline, Long, finding.Identity);
+        var result = candidate with { Arms = [Assert.Single(candidate.Arms!), baseline] };
+        AddAlternateBaselineTrxDefinition(result, Long);
+
+        var error = Assert.Throws<InvalidDataException>(() => SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(
+            result, finding.Candidate, finding.Baseline, finding, fixture.Root));
+
+        Assert.StartsWith("solo-trx-ambiguous-definition", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("identity-failed", "inherited", null)]
     [InlineData("sibling-failed", "unresolved", "did not produce a unique executed row")]
     [InlineData("zero-executed", "unresolved", "selection or its result artifacts are unavailable")]

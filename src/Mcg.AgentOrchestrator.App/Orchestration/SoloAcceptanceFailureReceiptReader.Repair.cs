@@ -377,12 +377,18 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             File.WriteAllBytes(retained, bytes);
             return new SoloAcceptanceArtifact(retained, digest);
         }).ToArray();
-        var rows = ReadRows(new(check, artifacts, new Dictionary<string, SoloAcceptanceArtifact>()), resultsRoot,
-            partitionAmbiguousRows: arm == FindingEvidenceArm.Baseline && arms[0].Passed && check.Passed).ValidateRows();
+        var evidence = new SoloAcceptanceCheckEvidence(check, artifacts, new Dictionary<string, SoloAcceptanceArtifact>());
+        var partitionBaselineRows = arm == FindingEvidenceArm.Baseline && arms[0].Passed && check.Passed;
+        var rows = ReadRows(evidence, resultsRoot, partitionAmbiguousRows: partitionBaselineRows).ValidateRows();
         var exact = ReadExactRow(rows, finding.Identity);
         if (arms[0].Passed && check.Passed && exact?.Value.Outcome == "Passed" &&
             rows.All(row => row.Value.Outcome != "Failed"))
+        {
+            // An exact baseline pass requires strict validation of the entire artifact set.
+            if (partitionBaselineRows)
+                ReadRows(evidence, resultsRoot).ValidateRows();
             return new("passed", SoloBaselineRepairStore.ExactIdentityPassed, artifacts) { LaneEnvironmentVerified = true };
+        }
         if (!arms[0].Passed && !check.Passed && exact?.Value.Outcome == "Failed")
         {
             var selector = AcceptanceFailureAttributionPlanner.NormalizeIdentity(finding.Identity);
