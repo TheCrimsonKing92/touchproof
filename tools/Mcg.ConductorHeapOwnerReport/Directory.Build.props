@@ -1,9 +1,3 @@
 <Project>
   <Import Project="../../Directory.Build.props" />
-  <PropertyGroup>
-    <RestorePackagesPath Condition="'$(McgIsolatedArtifactsPath)' != ''">$(McgIsolatedArtifactsPath)/conductor-heap-owner-packages</RestorePackagesPath>
-    <RestorePackagesPath Condition="'$(McgIsolatedArtifactsPath)' == '' and '$(ArtifactsPath)' != ''">$(ArtifactsPath)/conductor-heap-owner-packages</RestorePackagesPath>
-    <RestorePackagesPath Condition="'$(McgIsolatedArtifactsPath)' == '' and '$(ArtifactsPath)' == ''">$(MSBuildThisFileDirectory)artifacts/packages</RestorePackagesPath>
-    <NuGetPackageRoot>$(RestorePackagesPath)/</NuGetPackageRoot>
-  </PropertyGroup>
 </Project>
