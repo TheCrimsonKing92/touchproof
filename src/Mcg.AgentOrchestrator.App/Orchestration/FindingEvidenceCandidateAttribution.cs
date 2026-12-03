@@ -73,7 +73,7 @@ internal static class FindingEvidenceCandidateAttribution
             attributableFailingTests.ToArray(), candidate.TestResultPaths ?? [], baselineFailures);
     }
 
-    private static bool IsDeveloperOwnedFindingAnchor(string path) =>
+    internal static bool IsDeveloperOwnedFindingAnchor(string path) =>
         string.Equals(path, ReviewFindingConvergence.NoFileAnchor, StringComparison.Ordinal) ||
         RepositoryOwnershipMap.Classify(path).Area is RepositoryOwnershipArea.Source or
             RepositoryOwnershipArea.Test or RepositoryOwnershipArea.SharedInfrastructure;

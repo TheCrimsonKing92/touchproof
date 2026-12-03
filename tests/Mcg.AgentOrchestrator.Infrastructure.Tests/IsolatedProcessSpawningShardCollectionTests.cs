@@ -6,7 +6,7 @@ public sealed class IsolatedProcessSpawningShardCollectionTests
 {
     private const string OriginalCollection = "IsolatedProcessSpawning";
     private const string LaneName = "Process spawning parallel";
-    private const string BaselineFilter = "FullyQualifiedName~AcceptanceFailureCensusScriptTests|FullyQualifiedName~AcceptanceLaneClosureHasherTests|FullyQualifiedName~AcceptancePartitionVerdictCacheContentReuseTests|FullyQualifiedName~AssemblyTempRedirectTests|FullyQualifiedName~AssemblyTempRedirectChildSmokeTests|FullyQualifiedName~CitedPriorEvidenceResolverTests|FullyQualifiedName~CliHelpTests|FullyQualifiedName~ConductorDriverTests|FullyQualifiedName~ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy|FullyQualifiedName~ConductorDriverTestsPreReviewTesterInsertion|FullyQualifiedName~ExcessWorkerRoundAnalysisScriptTests|FullyQualifiedName~GitCliTests|FullyQualifiedName~LaneTimingMeasurementScriptTests|FullyQualifiedName~SemanticAcceptanceTests|FullyQualifiedName~WorkerContextArtifactsCharacterizationTests|(FullyQualifiedName~WorkerDispatchTestsModelSelection&FullyQualifiedName!~WorkerDispatchTestsModelSelectionEnvMutation)|FullyQualifiedName~MtpNoBuildReceiptIdentityTests|FullyQualifiedName~OrchestratorSnapshotStatusTimeoutTests|FullyQualifiedName~MtpManagedFilterDiscoveryTests|FullyQualifiedName~TestCostRankingScriptTests";
+    private const string BaselineFilter = "FullyQualifiedName~AcceptanceFailureCensusScriptTests|FullyQualifiedName~AcceptanceLaneClosureHasherTests|FullyQualifiedName~AcceptancePartitionVerdictCacheContentReuseTests|FullyQualifiedName~AssemblyTempRedirectTests|FullyQualifiedName~AssemblyTempRedirectChildSmokeTests|FullyQualifiedName~CitedPriorEvidenceResolverTests|FullyQualifiedName~CliHelpTests|FullyQualifiedName~ConductorDriverTests|FullyQualifiedName~ConductorDriverTestsUnchangedCandidateFindingRoute|FullyQualifiedName~ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy|FullyQualifiedName~ConductorDriverTestsPreReviewTesterInsertion|FullyQualifiedName~ExcessWorkerRoundAnalysisScriptTests|FullyQualifiedName~GitCliTests|FullyQualifiedName~LaneTimingMeasurementScriptTests|FullyQualifiedName~SemanticAcceptanceTests|FullyQualifiedName~WorkerContextArtifactsCharacterizationTests|(FullyQualifiedName~WorkerDispatchTestsModelSelection&FullyQualifiedName!~WorkerDispatchTestsModelSelectionEnvMutation)|FullyQualifiedName~MtpNoBuildReceiptIdentityTests|FullyQualifiedName~OrchestratorSnapshotStatusTimeoutTests|FullyQualifiedName~MtpManagedFilterDiscoveryTests|FullyQualifiedName~TestCostRankingScriptTests";
 
     private static readonly IReadOnlyDictionary<string, Type[]> Shards = new Dictionary<string, Type[]>(StringComparer.Ordinal)
     {
@@ -56,6 +56,16 @@ public sealed class IsolatedProcessSpawningShardCollectionTests
             Xunit.Assert.Equal(LaneName,
                 Xunit.Assert.Single(AcceptanceLaneMembership.LanesIncluding(resolved, type.FullName!)).Name);
         }
+    }
+
+    [Xunit.Fact]
+    public void UnchangedCandidateFindingRouteHasExplicitParallelMembership()
+    {
+        var className = typeof(ConductorDriverTestsUnchangedCandidateFindingRoute).FullName!;
+        var lane = Xunit.Assert.Single(AcceptanceLaneMembership.LanesIncluding(LoadLanes(), className));
+
+        Xunit.Assert.Equal(LaneName, lane.Name);
+        Xunit.Assert.Contains($"FullyQualifiedName~{className}", lane.Filter.Split('|'));
     }
 
     [Xunit.Fact]

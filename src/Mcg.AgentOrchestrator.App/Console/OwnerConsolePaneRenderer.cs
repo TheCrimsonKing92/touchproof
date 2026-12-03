@@ -87,6 +87,66 @@ internal sealed class OwnerConsolePaneRenderer
         finally { _state.Rendering = false; }
     }
 
+    internal void MarkRefreshed()
+    {
+        _state.RefreshedAt = _clock.GetUtcNow();
+        NoticeStrip.RefreshSucceeded();
+        RenderStatus();
+        RenderNotices();
+    }
+
+    internal static bool DisplayedContentEquals(OwnerConsoleViewModel left, OwnerConsoleViewModel right) =>
+        (left.Status with { LastEventAge = null }) == (right.Status with { LastEventAge = null }) &&
+        OwnerConsoleBoardRenderer.Age(left.Status.LastEventAge) == OwnerConsoleBoardRenderer.Age(right.Status.LastEventAge) &&
+        left.Decisions.SequenceEqual(right.Decisions) &&
+        // Copying board fields exposes the exact age, including fractions hidden by the board formatter.
+        left.Board.SequenceEqual(right.Board) &&
+        left.Activity.Length == right.Activity.Length && left.Activity.Zip(right.Activity).All(items =>
+            ActivityEquals(items.First, items.Second)) &&
+        left.DecisionsState == right.DecisionsState && left.ActivityState == right.ActivityState &&
+        BoardScopeEquals(left.BoardScope, right.BoardScope) &&
+        GateEquals(left.Gate, right.Gate);
+
+    private static bool ActivityEquals(OwnerConsoleActivityItem left, OwnerConsoleActivityItem right) =>
+        ReferenceEquals(left, right) ||
+        (left with { GoalPrefixes = null, Evidence = null, Spans = null }) ==
+            (right with { GoalPrefixes = null, Evidence = null, Spans = null }) &&
+        SameItems(left.GoalPrefixes, right.GoalPrefixes) && SameItems(left.Evidence, right.Evidence) &&
+        (left.Spans == right.Spans || left.Spans is { } leftSpans && right.Spans is { } rightSpans &&
+            leftSpans.OutcomeStart == rightSpans.OutcomeStart && leftSpans.OutcomeLength == rightSpans.OutcomeLength &&
+            SameItems(leftSpans.Titles, rightSpans.Titles));
+
+    private static bool BoardScopeEquals(OwnerConsoleBoardScope? left, OwnerConsoleBoardScope? right) =>
+        left == right || left is not null && right is not null &&
+        (left with { Sections = null }) == (right with { Sections = null }) && SameItems(left.Sections, right.Sections);
+
+    private static bool GateEquals(OwnerConsoleGateProgress? left, OwnerConsoleGateProgress? right) =>
+        ReferenceEquals(left, right) || left is not null && right is not null &&
+        IsIdleWithoutGateDetails(left) && IsIdleWithoutGateDetails(right) &&
+        IdleGateFields(left) == IdleGateFields(right) &&
+        CapacityEquals(left.Capacity, right.Capacity) &&
+        SameItems(left.HostActivity, right.HostActivity) && SameItems(left.Ended, right.Ended) &&
+        SameItems(left.EvidenceEnded, right.EvidenceEnded);
+
+    // The gate dialogs also expose raw durations, evidence and per-execution fields.
+    private static bool IsIdleWithoutGateDetails(OwnerConsoleGateProgress gate) =>
+        gate is { Live: false, Members.Count: 0, Lanes.Count: 0, ConcurrentRuns: null,
+            OtherLiveGates: null or { Count: 0 }, MemberViews: null or { Count: 0 }, Executions: null or { Count: 0 } };
+
+    private static OwnerConsoleGateProgress IdleGateFields(OwnerConsoleGateProgress gate) => gate with
+    {
+        Members = Array.Empty<OwnerConsoleGateMember>(), Lanes = Array.Empty<OwnerConsoleGateLane>(),
+        OtherLiveGates = null, MemberViews = null, Executions = null,
+        Capacity = null, HostActivity = null, Ended = null, EvidenceEnded = null
+    };
+
+    private static bool CapacityEquals(OwnerConsoleGateCapacity? left, OwnerConsoleGateCapacity? right) =>
+        left == right || left is not null && right is not null &&
+        left.LocalBudget == right.LocalBudget && left.Owners == right.Owners && SameItems(left.Executors, right.Executors);
+
+    private static bool SameItems<T>(IReadOnlyList<T>? left, IReadOnlyList<T>? right) =>
+        ReferenceEquals(left, right) || left is not null && right is not null && left.SequenceEqual(right);
+
     internal void Fit(int activityWidth, int boardTitleWidth)
     {
         using var trace = _diagnostics?.Begin("fit", _trace.State);
