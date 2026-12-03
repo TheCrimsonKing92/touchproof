@@ -253,8 +253,8 @@ public sealed partial class AgentOrchestratorKernel
             return;
         if (parsedHumanInput.Directives.Any(item => item.PlannerEvidence is not null))
         {
-            if (HumanInputAnswerRouting.RecordPlannerDispatchWait(this, goal, task,
-                verification, parsedHumanInput, capturedPlannerArtifact, _humanInputRequestLock)) return;
+            if (!HumanInputAnswerRouting.IsPlannerContractRejected(task, verification) && HumanInputAnswerRouting.RecordPlannerDispatchWait(
+                this, goal, task, verification, parsedHumanInput, capturedPlannerArtifact, _humanInputRequestLock)) return;
             parsedHumanInput = new(null, null);
             verification = verification with { HumanInputQuestion = null };
         }
