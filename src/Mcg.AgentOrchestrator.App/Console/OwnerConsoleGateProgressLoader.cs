@@ -8,7 +8,8 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
     string? executorConfigPath = null, int? coreBudget = null,
     OwnerConsoleJsonlTail? conductTail = null, OwnerConsoleJsonlTail? durationTail = null,
     OwnerConsoleHostRowOwner? owners = null, Func<string, string>? readManifest = null,
-    Func<string, IReadOnlyList<RemoteLaneExecutorEntry>>? readExecutors = null)
+    Func<string, IReadOnlyList<RemoteLaneExecutorEntry>>? readExecutors = null,
+    Func<string, string, AcceptanceGateLanePlan?>? readLanePlan = null)
 {
     private static readonly OwnerConsoleGateFailureNames FailureNames = new();
     private readonly OwnerConsoleJsonlTail _conductTail = conductTail ?? new(logPath);
@@ -18,6 +19,7 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
     private readonly OwnerConsoleStampedFileCache<OwnerConsoleGateExecutorSlots[]>? _executors =
         executorConfigPath is null ? null :
             new(executorConfigPath, path => ReadExecutorSlots(path, readExecutors));
+    private readonly OwnerConsoleGateLanePlanCache _lanePlans = new(readLanePlan);
 
     internal OwnerConsoleGateProgress? Load(IReadOnlyDictionary<string, string> titles)
     {
@@ -33,13 +35,14 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
                 : [];
             var capacity = new OwnerConsoleGateCapacity(executors,
                 Math.Min(manifest.MaxConcurrentShards, coreBudget ?? Math.Max(1, Environment.ProcessorCount / 2)), owners);
-            var gate = OwnerConsoleGateProgress.Build(now, events, manifest.Lanes, history,
+            var lanePlans = _lanePlans.BeginLoad();
+            var gate = OwnerConsoleGateProgressReader.Build(now, events, manifest.Lanes, history,
                 id => titles.FirstOrDefault(pair => pair.Key.StartsWith(id, StringComparison.Ordinal)).Value,
-                capacity: capacity.LocalBudget, executors: executors, planReader: new OwnerConsoleGateLanePlanReader());
+                capacity: capacity.LocalBudget, executors: executors, readPlan: lanePlans.Read);
             var evidence = _conductTail.Select("host-evidence", OwnerConsoleHostEvidenceRuns.Parse, 1_048_576).ToArray();
             var reproductions = _conductTail.Select("train-reproduction", OwnerConsoleGateProgress.ParseEvent, 1_048_576)
                 .OfType<OwnerConductEvent>().ToArray();
-            return gate with
+            var result = gate with
             {
                 Ended = OwnerConsoleGateEnd.Read(events),
                 Capacity = capacity,
@@ -53,6 +56,8 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
                 MemberViews = gate.MemberViews?.ToDictionary(pair => pair.Key, pair => Enrich(pair.Value)),
                 Executions = gate.Executions?.Select(Enrich).ToArray()
             };
+            lanePlans.Complete();
+            return result;
 
             OwnerConsoleGateProgress Enrich(OwnerConsoleGateProgress snapshot) => snapshot with
             {

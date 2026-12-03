@@ -19,15 +19,17 @@ internal static class OwnerConsoleGateProgressReader
         Func<string, string?>? title = null, IReadOnlyDictionary<string, double>? quietSeconds = null,
         OwnerConsoleGateLaneResolver? lanes = null, int? capacity = null,
         IReadOnlyList<OwnerConsoleGateExecutorSlots>? executors = null,
-        OwnerConsoleGateLanePlanReader? planReader = null)
+        OwnerConsoleGateLanePlanReader? planReader = null,
+        Func<string, string, AcceptanceGateLanePlan?>? readPlan = null)
     {
+        readPlan ??= planReader is null ? null : planReader.Read;
         var parsed = events.OrderBy(item => item.Timestamp).Select((item, order) => new Observation(item, Tokens(item.Detail), order)).ToArray();
         var breakdownConcurrency = BreakdownConcurrency(parsed) ?? Math.Max(1, capacity ?? 1);
         var executorSlots = executors?.Where(executor => executor.Enabled).Sum(executor => Math.Max(0, executor.Slots)) ?? 0;
         var gates = Reconstruct(parsed, out var ejections, out var lastEnd);
         var history = durations.Where(item => double.IsFinite(item.DurationSeconds) && item.DurationSeconds > 0).ToArray();
         lanes ??= new OwnerConsoleGateLaneResolver(manifest);
-        var snapshots = gates.Values.Select(gate => Snapshot(gate, parsed, now, manifest, history, title, quietSeconds, lanes, planReader, breakdownConcurrency, executorSlots)).ToArray();
+        var snapshots = gates.Values.Select(gate => Snapshot(gate, parsed, now, manifest, history, title, quietSeconds, lanes, readPlan, breakdownConcurrency, executorSlots)).ToArray();
         var live = snapshots.Where(gate => gate.Live).OrderBy(gate => gate.StartedAt).ToArray();
         var views = MemberProjections(snapshots, ejections, now);
         var primary = live.FirstOrDefault() ?? Idle(lastEnd is null ? null : Nonnegative(now - lastEnd.Value));
@@ -37,10 +39,10 @@ internal static class OwnerConsoleGateProgressReader
     private static OwnerConsoleGateProgress Snapshot(Gate gate, Observation[] parsed, DateTimeOffset now,
         IReadOnlyList<OwnerConsoleGateManifestLane> manifest, OwnerConsoleGateDuration[] history,
         Func<string, string?>? title, IReadOnlyDictionary<string, double>? quietSeconds,
-        OwnerConsoleGateLaneResolver lanes, OwnerConsoleGateLanePlanReader? planReader,
+        OwnerConsoleGateLaneResolver lanes, Func<string, string, AcceptanceGateLanePlan?>? readPlan,
         int breakdownConcurrency, int executorSlots)
     {
-        var (currentAttempt, plan, skipped) = ReadPlan(gate, planReader);
+        var (currentAttempt, plan, skipped) = ReadPlan(gate, readPlan);
         // Identified executions accept only their own remote receipts. Legacy
         // records without identity cannot fill gaps in an identified attempt.
         var remote = parsed.Where(item => item.Event.EventKind == "remote-lane" &&
@@ -79,7 +81,7 @@ internal static class OwnerConsoleGateProgressReader
     }
 
     private static (string currentAttempt, AcceptanceGateLanePlan? plan, Dictionary<string, string>? skipped)
-        ReadPlan(Gate gate, OwnerConsoleGateLanePlanReader? planReader)
+        ReadPlan(Gate gate, Func<string, string, AcceptanceGateLanePlan?>? readPlan)
     {
         var currentAttempt = gate.ExecutionId ?? "";
         var planEvent = gate.Events.LastOrDefault(item => item.Get("phase") == "lane-plan" &&
@@ -92,7 +94,7 @@ internal static class OwnerConsoleGateProgressReader
                 .StartsWith(currentAttempt + ".", StringComparison.OrdinalIgnoreCase))
             .Select(path => OwnerConsoleGateLanePlanReader.ArtifactPath(path, currentAttempt))
             .LastOrDefault(path => path is not null);
-        var plan = planPath is null ? null : planReader?.Read(planPath, currentAttempt);
+        var plan = planPath is null ? null : readPlan?.Invoke(planPath, currentAttempt);
         var skipped = plan?.Skipped.ToDictionary(row => row.Name, row => row.Reason, StringComparer.Ordinal);
         return (currentAttempt, plan, skipped);
     }
