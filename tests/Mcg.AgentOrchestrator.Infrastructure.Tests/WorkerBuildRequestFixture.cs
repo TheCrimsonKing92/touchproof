@@ -165,9 +165,13 @@ internal sealed class WorkerBuildRequestFixture : IDisposable
     }
 
     internal WorkerBuildRequestHost Host(Action<WorkerBuildInvocation>? observe = null,
-        Func<DeveloperCompletionStructuralFindings>? structuralEvaluator = null) => new(Reference, Time,
+        Func<DeveloperCompletionStructuralFindings>? structuralEvaluator = null,
+        WorkerBuildNuGetPrefetch? nuGetPrefetch = null) => new(Reference, Time,
         TimeSpan.FromMinutes(5), invocation => { lock (Observed) Observed.Add(invocation); observe?.Invoke(invocation); }, Storage,
-        launchOverride: LaunchOverride, structuralEvaluator: structuralEvaluator);
+        launchOverride: LaunchOverride, structuralEvaluator: structuralEvaluator, nuGetPrefetch: nuGetPrefetch);
+
+    internal string InvocationLogDirectory(string invocationId) => Path.Combine(
+        DotnetBuildEnvironmentManager.GoalArtifactsPath(GoalId, Storage), "worker-host-builds", invocationId);
 
     internal Func<string, ProcessStartInfo, ProcessStartInfo>? LaunchOverride =>
         _compilerMode == CompilerMode.Real ? null : FakeCompilerStartInfo;
@@ -292,7 +296,7 @@ internal sealed class WorkerBuildRequestFixture : IDisposable
             {
                 output.AppendLine($"invocation={invocation.Id}; outcome={invocation.Outcome}; compiler_exit={invocation.CompilerExitCode}; custody_released={invocation.CustodyReleased}; diagnostic={invocation.Diagnostic}");
                 output.AppendLine("last_phases=" + string.Join(",", invocation.Observations.TakeLast(20).Select(o => $"{o.Phase}@{o.At:O}")));
-                var logs = Path.Combine(DotnetBuildEnvironmentManager.GoalArtifactsPath(GoalId, Storage), "worker-host-builds", invocation.Id);
+                var logs = InvocationLogDirectory(invocation.Id);
                 foreach (var (child, index) in (invocation.Children ?? []).Take(2).Select((child, index) => (child, index)))
                 {
                     output.AppendLine($"compiler={child.Pid}/{child.StartedAt:O}/'{child.ImagePath}'");

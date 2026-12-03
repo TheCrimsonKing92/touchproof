@@ -10,6 +10,10 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Attribution needs positive dependency evidence, never blanket gate selection.
 internal static class MergeTrainClassReachAttribution
 {
+    internal sealed record FailingClassContext(string WorkspacePath, IReadOnlyList<string> Classes,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> Declarations,
+        IReadOnlyDictionary<string, CompilationUnitSyntax?[]> Readers);
+
     internal static MergeTrainMemberBinding? TryAttribute(MergeTrainReceipt receipt, string workspacePath,
         IReadOnlyList<MergeTrainMemberBinding> members, out IReadOnlyList<string> failingClasses)
     {
@@ -21,28 +25,16 @@ internal static class MergeTrainClassReachAttribution
         if (classes is null) return null;
         try
         {
-            var resolver = new AcceptanceTestSourceResolver.Request(workspacePath);
-            var declarations = classes.ToDictionary(name => name,
-                name => resolver.ResolveIdentity(name + ".Failure"), StringComparer.Ordinal);
-            if (declarations.Values.Any(paths => paths.Count == 0)) return null;
-            var readers = declarations.ToDictionary(pair => pair.Key,
-                pair => pair.Value.Select(path => resolver.ReadSyntax(path)).ToArray(), StringComparer.Ordinal);
-            if (readers.Values.Any(sources => sources.Any(source => source is null))) return null;
+            var context = TryReadFailingClassContext(workspacePath, classes);
+            if (context is null) return null;
             var candidates = new List<MergeTrainMemberBinding>();
             var unknown = false;
             foreach (var member in members)
             {
-                var paths = member.LandingPaths.Select(path => Normalize(workspacePath, path))
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                var sources = paths.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToArray();
-                var reach = sources.Length == 0 ? new HashSet<string>(StringComparer.Ordinal)
-                    : RepositoryTestReach.TryReadReachableTestClasses(workspacePath, sources);
+                var evidence = EvaluateMember(context, member);
                 // Unresolved members cannot be excluded from the common-member set.
-                if (reach is null) { unknown = true; continue; }
-                if (classes.All(name => reach.Contains(name) || paths.Intersect(declarations[name],
-                        StringComparer.OrdinalIgnoreCase).Any() || readers[name].Any(source =>
-                        ReadsChangedPath(source!, workspacePath, paths))))
-                    candidates.Add(member);
+                if (evidence is null) { unknown = true; continue; }
+                if (evidence.Count == classes.Count) candidates.Add(member);
             }
             if (unknown || candidates.Count != 1) return null;
             failingClasses = classes;
@@ -52,6 +44,41 @@ internal static class MergeTrainClassReachAttribution
         {
             return null;
         }
+    }
+
+    internal static FailingClassContext? TryReadFailingClassContext(string workspacePath, IReadOnlyList<string> classes)
+    {
+        var resolver = new AcceptanceTestSourceResolver.Request(workspacePath);
+        var declarations = classes.ToDictionary(name => name,
+            name => resolver.ResolveIdentity(name + ".Failure"), StringComparer.Ordinal);
+        if (declarations.Values.Any(paths => paths.Count == 0)) return null;
+        var readers = declarations.ToDictionary(pair => pair.Key,
+            pair => pair.Value.Select(path => resolver.ReadSyntax(path)).ToArray(), StringComparer.Ordinal);
+        return readers.Values.Any(sources => sources.Any(source => source is null))
+            ? null : new(workspacePath, classes, declarations, readers);
+    }
+
+    // Null means unresolved. An empty list means resolved without reaching every class.
+    internal static IReadOnlyList<string>? EvaluateMember(FailingClassContext context, MergeTrainMemberBinding member)
+    {
+        var paths = member.LandingPaths.Select(path => Normalize(context.WorkspacePath, path))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var sources = paths.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var reach = sources.Length == 0 ? new HashSet<string>(StringComparer.Ordinal)
+            : RepositoryTestReach.TryReadReachableTestClasses(context.WorkspacePath, sources);
+        if (reach is null) return null;
+
+        var evidence = new List<string>(context.Classes.Count);
+        foreach (var name in context.Classes)
+        {
+            string route;
+            if (reach.Contains(name)) route = "reach";
+            else if (paths.Intersect(context.Declarations[name], StringComparer.OrdinalIgnoreCase).Any()) route = "declaration";
+            else if (context.Readers[name].Any(source => ReadsChangedPath(source!, context.WorkspacePath, paths))) route = "data-read";
+            else return [];
+            evidence.Add($"{name}:{route}");
+        }
+        return evidence;
     }
 
     private static bool ReadsChangedPath(CompilationUnitSyntax source, string root, IReadOnlyList<string> paths)

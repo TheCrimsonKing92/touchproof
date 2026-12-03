@@ -122,7 +122,7 @@ public sealed class PlannerEvidenceBatchLifecycleTests
     public void InvalidProcessPlanCannotBeCompletedByAnAnswer(string defect)
     {
         using var f = new Fixture(researchFirst: true);
-        f.Refresh(PlannerMultipleEvidenceRequestMergeTests.HistoricalRequest, changePlan: plan => defect switch
+        f.Refresh(PlannerMultipleEvidenceRequestMergeTests.MixedRequests, changePlan: plan => defect switch
         {
             "missing" => "",
             "malformed" => plan.Replace("## Target seams and symbols", "## Invalid heading", StringComparison.Ordinal),
@@ -133,10 +133,10 @@ public sealed class PlannerEvidenceBatchLifecycleTests
         Assert.False(round.Succeeded);
         Assert.Null(round.PendingPlannerArtifact);
         Assert.False(WorkerArtifactWriter.TryResolveDurablePlannerPlan(round, out _, out _));
-        var request = Assert.Single(f.Kernel.GetPendingBlockingHumanInput(f.Goal.Id));
-        f.Kernel.SubmitHumanInput(request.Id, WorkerDispatchTestSupport.PlannerContractPlanFixture());
-
-        Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
+        Assert.Empty(f.Kernel.HumanInputRequests);
+        Assert.Empty(f.Goal.GateTestObligations);
+        Assert.Empty(f.Kernel.GetPendingBlockingHumanInput(f.Goal.Id));
+        Assert.Equal(WorkTaskStatus.Failed, f.Planner.Status);
         Assert.All(f.Planner.VerificationHistory, verification => Assert.Null(verification.PendingPlannerArtifact));
         var tester = f.Kernel.GetTask(f.Goal.Id, f.TesterId!);
         var preflight = WorkerProfileDispatcher.PreflightSubscriptionTask(f.Goal, tester, f.Agents, Fixture.Profiles,
