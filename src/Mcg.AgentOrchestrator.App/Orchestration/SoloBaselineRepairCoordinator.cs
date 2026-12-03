@@ -53,9 +53,12 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         var (retained, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
         var introducedFindings = _store.ReadFindings(goal.Id.Value, introduced: true);
-        if (retained.Count == 0 && focusedRetired.Count == 0 && introducedFindings.Count == 0) return null;
+        var hasFindings = retained.Count > 0 || focusedRetired.Count > 0 || introducedFindings.Count > 0;
+        if (!hasFindings && !SoloBaselineRepairTransitions.HasEscalatedAttribution(_store, goal.Id.Value)) return null;
         var observeRevisions = readRevisionObservation ?? readCurrentRevisions;
         var current = observeRevisions(goal);
+        if (!hasFindings)
+            return HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision);
         (retained, current) = RetireSuperseded(goal, retained, current, observeRevisions);
         var scope = new Lazy<SoloRepairRecheckScope?>(() => current is { BranchRevision: { } candidate, MainRevision: { } main }
             ? ReadRecheckScope(goal, candidate, main) : null);
@@ -76,6 +79,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             retained = retained.Concat(affected.Select(retirement => retirement.Finding)).ToArray();
         }
         var currentIntroduced = CurrentIntroduced(_store, goal, introducedFindings, current?.BranchRevision, current?.MainRevision);
+        foreach (var classified in currentIntroduced.Where(finding => finding.Reason is null))
+            ObserveClassifiedAttribution(goal, classified, pass);
         var findings = retained.Select(finding => CheckRetainedProof(_store, goal, finding))
             .Concat(currentIntroduced.Where(finding => finding.Reason is not null)).ToArray();
         var introduced = SoloAcceptanceFailureReceiptReader.RestoreIntroduced(currentIntroduced);
@@ -86,7 +91,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         introduced = ReadIntroduced(goal, current);
         if (introduced is not null && current is not null && readCurrentRevisions(goal) == current &&
             AttributedFailureDeveloperRoute.Decide(goal, introduced, current.BranchRevision, current.MainRevision) is { IsRoute: true } route)
-            return failureHandler().RouteIntroduced(goal, prefix, policy, introduced, route);
+            return HoldForEscalatedAttribution(goal, prefix, policy, current.BranchRevision, current.MainRevision) ??
+                failureHandler().RouteIntroduced(goal, prefix, policy, introduced, route);
         return repair;
     }
 
@@ -210,29 +216,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             readScope is null ? null : RecheckEligibility(goal, candidate, main, readScope));
         var retained = active.Concat(AffectedFocusedRetirements(focusedRetired, eligibility).Select(item => item.Finding))
             .Select(finding => CheckRetainedProof(store, goal, finding)).ToArray();
-        var findings = retained.Concat(CurrentIntroduced(store, goal, store.ReadFindings(goalId, introduced: true), candidate, main)
-            .Where(finding => finding.Reason is not null));
-        if (candidate is null || main is null) return findings.ToArray();
-
-        var unconfirmed = retained.Where(finding => HasUnconfirmedAttributionPass(store, goalId, finding, candidate, main))
-            .ToArray();
-        if (unconfirmed.Length == 0) return findings.ToArray();
-
-        // Without its exact replacement, a superseded check-only finding would block the fresh gate.
-        return findings.Where(finding => !unconfirmed.Contains(finding) &&
-            (finding.Inherited || finding.Identity.Length > 0 ||
-                !SoloBaselineRepairStore.HasExactReplacement(finding, unconfirmed, candidate, main))).ToArray();
-    }
-
-    private static bool HasUnconfirmedAttributionPass(SoloBaselineRepairStore store, string goalId,
-        SoloRepairFinding finding, string candidate, string main)
-    {
-        if (finding.Inherited || finding.Request is null || finding.HasConflictingProofs ||
-            finding.Candidate != candidate || finding.Main != main) return false;
-
-        var (key, allowCandidatePass) = store.ResolveAttributionRequest(goalId, finding, candidate, main);
-        return store.ReadVerifiedCheck(key, SoloBaselineRepairStore.FocusedProofIdentity(
-            key, finding, candidate, main, runBaseline: true, allowCandidatePass: allowCandidatePass))?.Outcome == "passed";
+        return retained.Concat(CurrentIntroduced(store, goal, store.ReadFindings(goalId, introduced: true), candidate, main)
+            .Where(finding => finding.Reason is not null)).ToArray();
     }
 
     private ConductorAdvanceResult? ReconcileSoloRepairs(Goal goal, string prefix, ConductorAutonomyPolicy policy,
@@ -284,7 +269,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             }
         }
 
-        if (findings.Count == 0) return null;
+        if (findings.Count == 0)
+            return HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision);
         if (current?.BranchRevision is not { } candidate || current.MainRevision is not { } main)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, CurrentRevisionsRequired);
 
@@ -292,7 +278,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         string? missing = null;
         string? repairOwnerAction = null;
         string? bindingDisposition = null;
-        var unconfirmed = new List<(SoloRepairFinding Finding, string AttributionKey)>();
+        var attributionDisposition = SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main);
+        var needsPreparation = false;
         var mainIsMergeBase = new Lazy<bool>(() => GitCli.Run(workspace.ExecutionDirectory, "merge-base", candidate, main) is
             { Succeeded: true, DrainTimedOut: false } mergeBase && mergeBase.Output.Trim() == main);
         foreach (var original in findings)
@@ -300,47 +287,88 @@ internal sealed class SoloBaselineRepairCoordinator(
             var finding = original;
             if (!finding.Inherited)
             {
+                var pair = AttributionPair(goal, finding, candidate, main);
+                var attributionTick = pass.GetValueOrDefault();
+                bool Escalated(SoloRepairAttributionTransitionOutcome outcome)
+                {
+                    if (outcome.State != SoloRepairAttributionState.AttributionEscalated) return false;
+                    attributionDisposition ??= outcome.Detail;
+                    return true;
+                }
+
                 // A later proof for the same row supersedes an earlier check-only placeholder.
-                if (SoloBaselineRepairStore.HasExactReplacement(finding, findings, candidate, main)) continue;
+                if (SoloBaselineRepairStore.HasExactReplacement(finding, findings, candidate, main))
+                {
+                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
+                        SoloRepairAttributionAcceptance.ExactReplacement)));
+                    continue;
+                }
                 var movedPair = finding.Candidate != candidate || finding.Main != main;
                 if (finding.HasConflictingProofs && !movedPair)
                 {
-                    missing ??= $"Resolve conflicting verifier proofs for check {finding.Check}, test {finding.Identity}, at {candidate} / {main}.";
+                    var detail = $"Resolve conflicting verifier proofs for check {finding.Check}, test {finding.Identity}, at {candidate} / {main}.";
+                    if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Unresolved(pair, attributionTick, detail, Proof: finding.Proof))))
+                        missing ??= detail;
                     continue;
                 }
                 if (finding.Request is null)
                 {
-                    missing ??= $"Check {finding.Check}, test {finding.Identity}, needs exact verifier evidence " +
+                    var detail = $"Check {finding.Check}, test {finding.Identity}, needs exact verifier evidence " +
                         $"({finding.Reason}, {finding.Proof?.Path ?? "receipt missing"}).";
+                    if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Unresolved(pair, attributionTick, detail, Proof: finding.Proof))))
+                        missing ??= detail;
                     continue;
                 }
 
                 // Attribution requires an executed candidate and its merge base at the observed main.
                 // Prepare the candidate before charging an attempt for the resulting pair.
                 if (!mainIsMergeBase.Value)
-                    return prepareAttribution?.Invoke(goal, prefix, policy) ??
-                        Hold(SoloHoldReasons.RepairPending,
-                            "Preparing the candidate for focused attribution on current main.");
+                {
+                    if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
+                        "Preparing the candidate for focused attribution on current main."))))
+                        needsPreparation = true;
+                    continue;
+                }
                 var (requestKey, allowCandidatePass) = _store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main);
-                var result = RunSoloRepairCheck(requestKey, finding, candidate, main,
+                var request = new SoloRepairAttributionRequest(requestKey,
+                    SoloBaselineRepairStore.FocusedProofIdentity(requestKey, finding, candidate, main, true, allowCandidatePass), movedPair);
+                var observation = ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
+                    $"Waiting for focused attribution of check {finding.Check}, test {finding.Identity}, request {requestKey}.", request));
+                if (Escalated(observation) && observation.Reconciled is null) continue;
+
+                var result = observation.Reconciled ?? RunSoloRepairCheck(requestKey, finding, candidate, main,
                     pending, runBaseline: true, allowCandidatePass: allowCandidatePass);
                 if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
                 if (result.Outcome == "passed")
                 {
+                    if (!movedPair)
+                    {
+                        var escalation = observation.Reconciled is not null ? observation : ObserveAttribution(
+                            new SoloRepairAttributionEvent.UnmovedPairPassed(pair, attributionTick, request, result));
+                        if (!Escalated(escalation))
+                            attributionDisposition ??= $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {requestKey}: {result.Detail}";
+                        continue;
+                    }
+
+                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
+                        SoloRepairAttributionAcceptance.MovedPairPass, request, result)));
                     if (eligibility.Value?.IsAffected(finding) == false && readCurrentRevisions(goal) == current)
                         _store.Retire(goal.Id.Value, original, requestKey, active =>
                             !SoloRepairFindingRetirementPolicy.IsExactReplacement(original, active, current), focusedCheck: true);
-                    if (!movedPair) unconfirmed.Add((finding, requestKey));
                     continue;
                 }
                 if (result.Outcome is not ("inherited" or "introduced"))
                 {
-                    missing ??= $"{finding.Check}, {finding.Identity}, attribution {requestKey}: {result.Detail}";
+                    var detail = $"{finding.Check}, {finding.Identity}, attribution {requestKey}: {result.Detail}";
+                    if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Unresolved(pair, attributionTick, detail, request, result.Proof))))
+                        missing ??= detail;
                     continue;
                 }
                 if (readCurrentRevisions(goal) != current)
                 {
-                    waiting ??= "The revision pair moved during attribution.";
+                    const string detail = "The revision pair moved during attribution.";
+                    waiting ??= detail;
+                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick, detail)));
                     continue;
                 }
                 finding = finding with
@@ -356,11 +384,18 @@ internal sealed class SoloBaselineRepairCoordinator(
                 RetainFindings(_store, goal, [finding]);
                 if (_store.HasConflictingProofs(goal.Id.Value, finding))
                 {
-                    missing ??= $"Resolve conflicting verifier proofs for check {finding.Check}, test {finding.Identity}, at {candidate} / {main}.";
+                    var detail = $"Resolve conflicting verifier proofs for check {finding.Check}, test {finding.Identity}, at {candidate} / {main}.";
+                    // The wait retains the request key. The disputed result cannot settle this observation.
+                    if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Unresolved(pair, attributionTick, detail, Proof: finding.Proof))))
+                        missing ??= detail;
                     continue;
                 }
+                Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
+                    SoloRepairAttributionAcceptance.Classified, request, result)));
                 if (!finding.Inherited) continue;
             }
+            else if (finding.MatchesAttributionPair(candidate, main))
+                ObserveClassifiedAttribution(goal, finding, pass);
 
             var groups = _store.ReadTestGroups(finding, out var groupKeys);
             var group = groups.FirstOrDefault(group => group.RepairGoal == goal.Id.Value) ??
@@ -477,8 +512,13 @@ internal sealed class SoloBaselineRepairCoordinator(
             return Hold(SoloHoldReasons.RepairOwnerActionRequired, repairOwnerAction);
         if (bindingDisposition is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, bindingDisposition);
+        if (attributionDisposition is not null)
+            return Hold(SoloHoldReasons.RepairEvidenceRequired, attributionDisposition);
         if (missing is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, missing);
+        if (needsPreparation)
+            return prepareAttribution?.Invoke(goal, prefix, policy) ??
+                Hold(SoloHoldReasons.RepairPending, "Preparing the candidate for focused attribution on current main.");
         if (waiting is not null || readCurrentRevisions(goal) != current)
             return waiting is not null ? Hold(SoloHoldReasons.RepairPending, waiting)
                 : SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending, "Rechecking a changed revision pair.");
@@ -492,32 +532,33 @@ internal sealed class SoloBaselineRepairCoordinator(
                 ? failureHandler().RouteIntroduced(goal, prefix, policy, standing, route)
                 : failureHandler().Hold(goal, prefix, policy, route.DeclineReason!);
         }
-        var admitted = SoloFreshGateAdmission.TryAdmit(kernel, goal, prefix, policy, new(candidate, main, "", ""), SoloHoldReasons.RepairValidated);
-        if (admitted is null)
-            return Hold(SoloHoldReasons.RepairPending, "Waiting for readiness to run normal acceptance.");
-        if (unconfirmed.Count == 0 || admitted.Outcome is not ConductorAdvanceOutcome.Executed { Decision: { } decision } executed)
-            return admitted;
-
-        var detail = string.Join("; ", unconfirmed.Select(item =>
-            $"check {item.Finding.Check}, test {item.Finding.Identity}, attribution {item.AttributionKey}"));
-        var facts = new List<PolicyDecisionFact>(decision.Facts);
-        foreach (var (finding, _) in unconfirmed)
-        {
-            facts.Add(new("unconfirmedCheck", finding.Check));
-            facts.Add(new("unconfirmedTest", finding.Identity));
-        }
-        return admitted with
-        {
-            Outcome = executed with
-            {
-                Decision = decision with
-                {
-                    Reason = $"{decision.Reason}. Unconfirmed (flaky) focused re-check passed on the recorded pair for {detail}.",
-                    Facts = facts
-                }
-            }
-        };
+        return SoloFreshGateAdmission.TryAdmit(kernel, goal, prefix, policy, new(candidate, main, "", ""), SoloHoldReasons.RepairValidated)
+            ?? Hold(SoloHoldReasons.RepairPending, "Waiting for readiness to run normal acceptance.");
     }
+
+    private static SoloRepairAttributionPair AttributionPair(Goal goal, SoloRepairFinding finding, string candidate, string main) =>
+        new(goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding), candidate, main);
+
+    private SoloRepairAttributionTransitionOutcome ObserveAttribution(SoloRepairAttributionEvent observation) =>
+        observation.Tick == Guid.Empty
+            ? SoloBaselineRepairTransitions.ReadAttribution(_store, observation.Pair)
+            : SoloBaselineRepairTransitions.Apply(_store, new SoloRepairAttributionEvent.CurrentPairObserved(observation), TimeProvider.System);
+
+    private void ObserveClassifiedAttribution(Goal goal, SoloRepairFinding finding, Guid? pass)
+    {
+        if (pass is not { } tick || finding.Reason is not null || finding.Proof is null) return;
+        var evidence = new SoloRepairCheckReceipt(finding.Inherited ? "inherited" : "introduced", finding.Attempt,
+            finding.BaselineArtifacts, finding.CandidateArtifacts, Proof: finding.Proof);
+        ObserveAttribution(new SoloRepairAttributionEvent.Accepted(
+            AttributionPair(goal, finding, finding.Candidate, finding.Main), tick, SoloRepairAttributionAcceptance.Classified,
+            Receipt: evidence));
+    }
+
+    private ConductorAdvanceResult? HoldForEscalatedAttribution(Goal goal, string prefix, ConductorAutonomyPolicy policy,
+        string? candidate, string? main) =>
+        SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is { } detail
+            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairEvidenceRequired, detail)
+            : null;
 
     private SoloRepairBindingTransitionOutcome ApplyBinding(SoloRepairBindingEvent bindingEvent) =>
         SoloBaselineRepairTransitions.Apply(_store, bindingEvent, TimeProvider.System);
@@ -784,15 +825,19 @@ internal sealed class SoloBaselineRepairCoordinator(
         var (active, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
         if (active.Count > 0) return true;
         if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null) return true;
-        if (focusedRetired.Count == 0) return false;
+        if (focusedRetired.Count == 0 && !SoloBaselineRepairTransitions.HasEscalatedAttribution(_store, goal.Id.Value)) return false;
         var current = readCurrentRevisions(goal);
+        if (SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value,
+            current?.BranchRevision, current?.MainRevision) is not null) return true;
+        if (focusedRetired.Count == 0) return false;
         var eligibility = RecheckEligibility(goal, current?.BranchRevision, current?.MainRevision, ReadRecheckScope);
         return focusedRetired.Any(retirement => eligibility?.IsAffected(retirement.Finding) != false);
     }
 
     internal bool TryDeclineAdmission(Goal goal, string? candidate, string? main, out string? reason)
     {
-        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null)
+        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null ||
+            SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is not null)
         {
             reason = SoloHoldReasons.RepairEvidenceRequired;
             return true;
@@ -832,6 +877,8 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         if (!HasObligations(goal) && _store.ReadFindings(goal.Id.Value, introduced: true).Count == 0) return null;
         var current = readCurrentRevisions(goal);
+        if (HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision) is { } attributionHold)
+            return attributionHold;
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, current?.BranchRevision, current?.MainRevision);
         return _store.IsEvidenceCurrent(goal.Id.Value, findings, current?.BranchRevision, current?.MainRevision)
             ? null
@@ -845,6 +892,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (!acceptance.Passed || acceptance.RequiredUnmetCriteria.Count > 0) return null;
         if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is { } escalatedMissing)
             return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
+        if (HoldForEscalatedAttribution(goal, prefix, policy, acceptance.BranchHeadSha, acceptance.MainHeadSha) is { } attributionHold)
+            return attributionHold;
 
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, acceptance.BranchHeadSha, acceptance.MainHeadSha);
         if (findings.Count == 0) return null;

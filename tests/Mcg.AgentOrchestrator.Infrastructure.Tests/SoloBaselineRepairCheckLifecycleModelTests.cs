@@ -19,7 +19,7 @@ public sealed class SoloBaselineRepairCheckLifecycleModelTests
     }
 
     [Fact]
-    public void M3_documents_the_enforced_writer_the_claim_bound_and_pending_slices()
+    public void M3_documents_the_enforced_writers_and_claim_bound()
     {
         var section = ReadM3();
         const string writer = "`SoloBaselineRepairTransitions.Apply`";
@@ -32,10 +32,7 @@ public sealed class SoloBaselineRepairCheckLifecycleModelTests
             row.Contains("effect acknowledged"));
         Assert.Contains("Requested has no persisted row or deadline", section);
         Assert.Contains("No background sweep expires idle requests", section);
-        Assert.Contains("Attribution disposition remains pending", section);
-        var pendingRows = section.Split('\n').Where(line => line.Contains("| Pending follow-up |")).ToArray();
-        Assert.Contains(pendingRows, row => row.Contains("AttributionEscalated", StringComparison.Ordinal));
-        Assert.All(pendingRows, row => Assert.Contains("Attribution", row));
+        Assert.DoesNotContain("| Pending follow-up |", section);
     }
 
     private static void Drive(string start, string receiptOutcome, SoloRepairCheckState exit)
