@@ -87,7 +87,24 @@ public sealed class MergeTrainReachRuleTests : AcceptanceCohortWorkflowTests
             var events = File.ReadAllLines(OrchestratorWorkspace.ForDirectory(repo).ConductEventsLogPath)
                 .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, new JsonSerializerOptions(JsonSerializerDefaults.Web))!)
                 .Where(record => record.EventKind == "train-attribution").ToArray();
-            if (shared) Assert.Empty(events);
+            if (shared)
+            {
+                Assert.Equal(goals.Take(2).Select(goal => goal.Id.Value).Order(StringComparer.Ordinal),
+                    events.Select(record => record.GoalId).Order(StringComparer.Ordinal));
+                Assert.All(events, record =>
+                {
+                    Assert.StartsWith("TRAIN_INCONCLUSIVE_REACH_IMPLICATED ", record.Detail);
+                    Assert.DoesNotContain("attribution=reach", record.Detail);
+                });
+
+                var candidates = selection.Members.Select(member => new ConductorSpeculativeAcceptanceCandidate(
+                    member.GoalId, new GateReadyCandidateProjectionResult.Ready(member))).ToArray();
+                var skipped = new List<(GoalId, ConductorMergeTrainSkipReason)>();
+                Assert.Null(ConductorMergeTrainSelector.Select(candidates,
+                    trainImplicatedMemberKeys: driver.ReadTrainImplicatedMemberKeys(),
+                    onSkipped: (goal, reason) => skipped.Add((goal, reason))));
+                Assert.Equal(goals.Take(2).Select(goal => (goal.Id, ConductorMergeTrainSkipReason.TrainImplicatedMember)), skipped);
+            }
             else
             {
                 Assert.NotEmpty(events);
