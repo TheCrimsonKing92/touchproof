@@ -36,7 +36,7 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
             .ToLookup(item => item.checkName, item => item.target, StringComparer.Ordinal);
         var normalizedSource = new NormalizedTestResultSource();
         var trxSource = new TrxTestResultSource();
-        var executedByPath = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var executedByPath = new Dictionary<(string Path, bool AllowRawTrx), string[]>();
         var stoppedAfterFailure = false;
         foreach (var check in planned)
         {
@@ -58,7 +58,8 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
                 check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) ||
                 DeclaredTestProjectInventory.IsDeclaredFocusedEvidenceProject(check.Project) ||
                 targets.Any(target => target.CheckNames.SelectMany(name => resultsByName[name])
-                    .Any(result => result.NormalizedTestResultPaths is { Count: > 0 })));
+                    .Any(result => result.TestResultPaths is { Count: > 0 } ||
+                        result.NormalizedTestResultPaths is { Count: > 0 })));
             if (hasClassSelection)
             {
                 var selectedTokens = check.FocusedEvidenceTokens
@@ -116,29 +117,39 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
         IEnumerable<string> ResultIdentities(AcceptanceCheckResult result)
         {
             var normalizedPaths = result.NormalizedTestResultPaths ?? [];
-            var identities = normalizedPaths.SelectMany(path => ExecutedIdentities(path, normalizedSource));
-            if (result.NormalizedTestResultWriteFailure is null)
-                return identities;
-
-            // A failed conversion can leave readable execution evidence in the retained TRX.
-            return identities.Concat((result.TestResultPaths ?? [])
-                .Where(path => !normalizedPaths.Contains(NormalizedTestResultWriter.PathFor(path), StringComparer.Ordinal))
-                .SelectMany(path => ExecutedIdentities(path, trxSource)));
+            var trxPaths = result.TestResultPaths ?? [];
+            var peerPaths = trxPaths.Select(NormalizedTestResultWriter.PathFor).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var standaloneIdentities = normalizedPaths.Where(path => !peerPaths.Contains(path))
+                .SelectMany(path => ExecutedIdentities(path, false, () => ReadExecutedIdentities(normalizedSource.Read(path))));
+            return standaloneIdentities.Concat(trxPaths.SelectMany(path =>
+            {
+                // A failed conversion can leave readable execution evidence in the retained TRX.
+                var allowRawTrx = result.NormalizedTestResultWriteFailure is not null &&
+                    !normalizedPaths.Contains(NormalizedTestResultWriter.PathFor(path), StringComparer.Ordinal);
+                return ExecutedIdentities(path, allowRawTrx, () => ReadProjectedTrxIdentities(path) ??
+                    (allowRawTrx ? ReadExecutedIdentities(trxSource.Read(path)) : []));
+            }));
         }
 
-        string[] ExecutedIdentities(string path, ITestResultSource source)
+        string[] ExecutedIdentities(string path, bool allowRawTrx, Func<string[]> read)
         {
-            if (!executedByPath.TryGetValue(path, out var identities))
+            var key = (path, allowRawTrx);
+            if (!executedByPath.TryGetValue(key, out var identities))
             {
-                var read = source.Read(path);
-                identities = read.Status == TestResultReadStatus.Readable
-                    ? read.Records.Where(record => record.Status != TestResultStatus.Skipped).Select(record => record.Id).ToArray()
-                    : [];
-                executedByPath.Add(path, identities);
+                identities = read();
+                executedByPath.Add(key, identities);
             }
             return identities;
         }
     }
+
+    internal static string[]? ReadProjectedTrxIdentities(string path) =>
+        NormalizedGateResultStep.ReadProjection(path) is { } projection ? ReadExecutedIdentities(projection) : null;
+
+    private static string[] ReadExecutedIdentities(TestResultReadResult result) =>
+        result.Status == TestResultReadStatus.Readable
+            ? result.Records.Where(record => record.Status != TestResultStatus.Skipped).Select(record => record.Id).ToArray()
+            : [];
 
     private static IEnumerable<(FocusedEvidenceTargetCoverage Target, FindingEvidenceSelection Selection, string Value, string ContainingClass)>
         ClassSelections(AcceptanceManifestCheck check, FocusedEvidenceTargetCoverage target, IReadOnlyList<FocusedEvidenceFilterToken> selectedTokens)

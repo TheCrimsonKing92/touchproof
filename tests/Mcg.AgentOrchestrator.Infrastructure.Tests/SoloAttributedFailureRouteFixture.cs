@@ -144,14 +144,17 @@ internal sealed class SoloAttributedFailureRouteFixture : IDisposable
                     "Test host exited before writing results.") { LaneToolResolution = new() });
             if (firstCase is not null)
                 names = names.Select(name => name == First ? name + firstCase : name).ToArray();
-            Directory.CreateDirectory(args[results + 1]);
+            var resultsDirectory = args[results + 1];
+            Directory.CreateDirectory(resultsDirectory);
             var passed = baseline && (mixed ? names.SequenceEqual([Long]) : !baselineFails);
-            var path = Path.Combine(args[results + 1], trxFile);
+            var path = Path.Combine(resultsDirectory, trxFile);
             if (collidingPassedRows && !baseline && method < 0) File.WriteAllText(path, CollisionTrx);
             else WriteTrx(path, passed, names);
             if (captureFails)
             {
-                if (!baseline) candidateTrx = path;
+                // MTP promotes the invocation TRX to its parent directory before attribution.
+                if (!baseline)
+                    candidateTrx = _vstest ? path : Path.Combine(Path.GetDirectoryName(resultsDirectory)!, trxFile);
                 else File.Delete(Assert.IsType<string>(candidateTrx));
             }
             return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(passed ? 0 : 1,

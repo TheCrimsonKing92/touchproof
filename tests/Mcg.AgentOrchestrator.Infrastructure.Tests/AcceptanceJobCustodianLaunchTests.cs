@@ -21,7 +21,7 @@ public sealed class AcceptanceJobCustodianLaunchTests
         start.ArgumentList.Clear();
         foreach (var arg in new[] { Path.Combine(closure, probe + ".dll"), "acceptance-claim", fixture.Root, Guid.NewGuid().ToString("N") })
             start.ArgumentList.Add(arg);
-        using var holder = ProcessTreeGuiSuppression.Start(start)!;
+        var holder = fixture.Track(ProcessTreeGuiSuppression.Start(start));
         var error = holder.StandardError.ReadToEndAsync();
         var identity = SpawnProcessIdentityReader.ReadForRegistration(holder).Identity!;
         Process? custody = null;
@@ -33,7 +33,7 @@ public sealed class AcceptanceJobCustodianLaunchTests
             var root = receipt.RootElement;
             var custodyIdentity = root.GetProperty("Custodian").Deserialize<SpawnProcessIdentity>()!;
             Assert.Equal("dotnet", Path.GetFileNameWithoutExtension(custodyIdentity.ImagePath));
-            custody = Process.GetProcessById(custodyIdentity.ProcessId);
+            custody = fixture.Track(Process.GetProcessById(custodyIdentity.ProcessId));
             Assert.False(custody.SafeHandle.IsInvalid);
             Assert.True(SpawnProcessIdentityReader.TryRead(custody, out var live));
             Assert.Equal(SpawnTrackedProcessStatus.LiveMatch,
@@ -64,7 +64,6 @@ public sealed class AcceptanceJobCustodianLaunchTests
             if (custody is not null)
             {
                 await custody.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                custody.Dispose();
             }
         }
     }
@@ -112,9 +111,28 @@ public sealed class AcceptanceJobCustodianLaunchTests
 
     private sealed class Fixture : IDisposable
     {
+        private readonly List<WorkspaceReleaseRemoval.StartedProcess> _started = [];
+
         internal string Root { get; } = Directory.CreateTempSubdirectory("custody-launch-").FullName;
         internal OrchestratorWorkspace Workspace => OrchestratorWorkspace.ForDirectory(Root, Root, null,
             new OrchestratorProjectRegistry(Path.Combine(Root, "registry"), Path.Combine(Root, "data")));
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+
+        internal Process Track(Process process)
+        {
+            _started.Add(new(process.Id, process));
+            return process;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                WorkspaceReleaseRemoval.Remove(Root, _started);
+            }
+            finally
+            {
+                foreach (var started in _started) started.Handle.Dispose();
+            }
+        }
     }
 }

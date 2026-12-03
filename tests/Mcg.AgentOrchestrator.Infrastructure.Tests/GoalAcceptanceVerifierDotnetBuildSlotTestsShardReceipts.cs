@@ -147,21 +147,18 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsShardReceipts : Go
                 $"Mcg.AgentOrchestrator.RealProcessShardProbe{(OperatingSystem.IsWindows() ? ".exe" : string.Empty)}");
             Assert.True(File.Exists(expectedAppHost), $"Missing validated MTP apphost '{expectedAppHost}'.");
             var attemptResultsDirectory = Path.GetDirectoryName(ownedAttemptPrefix)!;
-            Assert.Single(resultsDirectories);
-            Assert.All(
-                resultsDirectories,
-                path => Assert.Equal(attemptResultsDirectory, path, ignoreCase: true));
-            Assert.Single(result.TestResultPaths!);
-            var completedProbeTests = TestCoverageInvariant.ReadCompletedTests(result.TestResultPaths!);
+            var invocationResultsDirectory = Assert.Single(resultsDirectories);
+            Assert.Equal(attemptResultsDirectory, Path.GetDirectoryName(invocationResultsDirectory), ignoreCase: true);
+            Assert.StartsWith("mtp-", Path.GetFileName(invocationResultsDirectory), StringComparison.Ordinal);
+            Assert.False(invocationResultsDirectory.StartsWith(
+                primaryEnvironment.ArtifactsPath + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase));
+            var retainedTrxPath = Assert.Single(result.TestResultPaths!);
+            Assert.Equal(attemptResultsDirectory, Path.GetDirectoryName(retainedTrxPath), ignoreCase: true);
+            var completedProbeTests = TestCoverageInvariant.ReadCompletedTests([retainedTrxPath]);
             Assert.Contains(
                 "ShardProbeAlphaTests.SynchronizesWithBetaShard",
                 completedProbeTests);
-            Assert.All(
-                result.TestResultPaths!,
-                path => Assert.StartsWith(
-                    attemptResultsDirectory + Path.DirectorySeparatorChar,
-                    path,
-                    StringComparison.OrdinalIgnoreCase));
             Assert.All(
                 Enumerable.Range(0, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
                     .Where(slot => slot != primarySlot),

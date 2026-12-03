@@ -2521,10 +2521,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             AcceptanceAttemptResultsPrefix,
             _invocationContext,
             testResultsDirectoryOverride);
-        var arguments = BuildMtpTestArguments(check, EngineSettings, executableEnvironment ?? environment, telemetry, NeedsUnattendedHostIntegrationExclusion(check), TranslateCheckMtpFilter);
-        AcceptanceGateIntegrityNormalizer.PrepareBuildArtifacts(environment, _executionContext, managedImagePaths: [arguments[1]]);
-        ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease);
-        GoalAcceptanceVerifierTestTelemetry.PrepareTestTelemetryForRun(telemetry, _executionContext);
+        var (arguments, invocationTrxPath) = AcceptanceLaneResultsDirectory.PrepareInvocation(check, environment, telemetry,
+            EngineSettings, TranslateCheckMtpFilter, _executionContext, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease));
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
         var result = await RunLaneTestHostWithShardPermitAsync(
             arguments,
@@ -2534,6 +2532,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             cancellationToken, isMtpLane: true).ConfigureAwait(false);
 
         elapsed.Stop();
+        AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrxPath, telemetry.Paths[0]);
         var processPassed = !IsInterrupted(result) && result.ExitCode == 0;
         GoalAcceptanceVerifierTestTelemetry.EmitMissingTrxReceiptIfNeeded(processPassed, telemetry);
         var trxEvidence = GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(telemetry.Paths);

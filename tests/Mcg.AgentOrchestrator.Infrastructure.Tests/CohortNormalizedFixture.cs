@@ -48,11 +48,15 @@ internal sealed class CohortNormalizedFixture : IDisposable
         var second = Trx(name: "dotnet-second", id: "second");
         var check = first with { Name = "dotnet", TestResultPaths = [first.TestResultPaths![0], second.TestResultPaths![0]],
             ExecutedTestCount = 2 };
+        var peers = new List<string>();
         foreach (var path in check.TestResultPaths)
-            check = NormalizedGateResultStep.Apply(check, path, NormalizedGateResultStep.TrxSourceLabel);
-        Assert.Null(check.NormalizedTestResultWriteFailure);
-        Assert.Equal(2, check.NormalizedTestResultPaths!.Count);
-        return check;
+        {
+            var peer = NormalizedTestResultWriter.PathFor(path);
+            NormalizedTestResultWriter.Write(peer, NormalizedGateResultStep.TrxSourceLabel,
+                new TrxTestResultSource().Read(path).Records);
+            peers.Add(peer);
+        }
+        return check with { NormalizedTestResultPaths = peers };
     }
 
     internal AcceptanceVerificationResult Verification(params AcceptanceCheckResult[] checks) => new(true, false, 0, null,
