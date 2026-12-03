@@ -1243,10 +1243,10 @@ public sealed class SoloRepairWorkflowTests
         fixture.Git("checkout", "main");
         var workspace = Workspace(fixture);
         var kernel = fixture.Kernel;
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
         var first = NewCandidate(fixture, kernel);
-        var second = NewCandidate(fixture, kernel);
-        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
+        await repository.SaveAsync(kernel);
         var verifier = new ControlledVerifier(fixture.Root);
         var driver = Driver(kernel, workspace, verifier);
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
@@ -1265,7 +1265,12 @@ public sealed class SoloRepairWorkflowTests
         }
 
         var (firstFinding, landedRepair) = await HoldOnRow(first, "(value: 1)");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main");
+        var second = NewCandidate(fixture, kernel);
+        await repository.SaveAsync(kernel);
+        driver = Driver(kernel, workspace, verifier);
         var (secondFinding, unlandedRepair) = await HoldOnRow(second, "(value: 2)");
+        Assert.NotEqual(firstFinding.Main, secondFinding.Main);
         Assert.NotEqual(firstFinding.GroupKey, secondFinding.GroupKey);
         Assert.NotEqual(landedRepair.Id, unlandedRepair.Id);
         Assert.False(unlandedRepair.IsTerminal);
@@ -2145,7 +2150,7 @@ public sealed class SoloRepairWorkflowTests
         return receipt;
     }
 
-    private static ConductorDriver Driver(AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace,
+    internal static ConductorDriver Driver(AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace,
         ControlledVerifier verifier)
     {
         var now = DateTimeOffset.UtcNow;
@@ -2164,7 +2169,7 @@ public sealed class SoloRepairWorkflowTests
         return driver;
     }
 
-    private static Goal NewCandidate(SoloAttributedFailureRouteFixture fixture, AgentOrchestratorKernel kernel)
+    internal static Goal NewCandidate(SoloAttributedFailureRouteFixture fixture, AgentOrchestratorKernel kernel)
     {
         var goal = CompletedGoal(kernel, fixture.Repo);
         var worktree = GoalWorktrees.Ensure(fixture.Repo, goal.Id);
@@ -2177,10 +2182,10 @@ public sealed class SoloRepairWorkflowTests
         return goal;
     }
 
-    private static string Worktree(SoloAttributedFailureRouteFixture fixture, Goal goal) =>
+    internal static string Worktree(SoloAttributedFailureRouteFixture fixture, Goal goal) =>
         Assert.IsType<string>(GoalWorktrees.TryResolve(fixture.Repo, goal.Id));
 
-    private static string RunGit(string directory, params string[] arguments)
+    internal static string RunGit(string directory, params string[] arguments)
     {
         var result = GitCli.Run(directory, arguments);
         Assert.True(result.Succeeded, result.Error);
@@ -2203,7 +2208,7 @@ public sealed class SoloRepairWorkflowTests
         fixture.Git("commit", "-m", "Rename the acceptance lane");
     }
 
-    private static string LandRepair(SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, Goal repair)
+    internal static string LandRepair(SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, Goal repair)
     {
         fixture.Git("commit", "--allow-empty", "-m", $"Integrate goal/{repair.Id.Value}: repair baseline");
         var main = fixture.Git("rev-parse", "HEAD");
@@ -2214,7 +2219,7 @@ public sealed class SoloRepairWorkflowTests
         return main;
     }
 
-    private static string ReadDependency(string path, Goal goal)
+    internal static string ReadDependency(string path, Goal goal)
     {
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -2231,7 +2236,7 @@ public sealed class SoloRepairWorkflowTests
         return key;
     }
 
-    private static void AssertFreshRepairGate(ConductorAdvanceResult result, Goal goal, string main)
+    internal static void AssertFreshRepairGate(ConductorAdvanceResult result, Goal goal, string main)
     {
         var resumed = Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome);
         Assert.Equal("FreshGate", resumed.Decision?.Action);
@@ -2240,7 +2245,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(GoalStatus.Verified, goal.Status);
     }
 
-    private static ConductorAdvanceResult Complete(ConductorDriver driver, Goal goal, AcceptanceVerificationSummary summary,
+    internal static ConductorAdvanceResult Complete(ConductorDriver driver, Goal goal, AcceptanceVerificationSummary summary,
         ConductorAutonomyPolicy? policy = null) =>
         driver.CompleteParallelLandingAcceptance(
             ConductorParallelAcceptanceCandidate.Create(goal, 0, ["README.md"], summary.BranchHeadSha, summary.MainHeadSha),

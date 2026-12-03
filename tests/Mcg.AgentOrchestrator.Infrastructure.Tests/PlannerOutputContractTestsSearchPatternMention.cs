@@ -32,15 +32,15 @@ public sealed class PlannerOutputContractTestsSearchPatternMention : WorkerDispa
     }
 
     [Xunit.Fact]
-    public void UncuedWildcardTarget_IsRejected()
+    public void UncuedWildcardTarget_IsAccepted()
     {
         const string line = "- Inspect `*.json` for the concrete implementation seam.";
 
         var result = PlannerOutputContract.Resolve(
             PlanWithTargetLine(line), string.Empty, CreateTempDirectory());
 
-        AssertMissingFileRejection(result, "*.json");
-        Xunit.Assert.Contains(line, result.Diagnostic, StringComparison.Ordinal);
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
+        Xunit.Assert.Contains(line, result.Plan, StringComparison.Ordinal);
     }
 
     [Xunit.Theory]
@@ -59,14 +59,12 @@ public sealed class PlannerOutputContractTestsSearchPatternMention : WorkerDispa
     [Xunit.InlineData("- Inspect `*.json`.\nPatterns on a neighboring line.")]
     [Xunit.InlineData("- Inspect `*.json`.\r\nPatterns on a neighboring line.")]
     [Xunit.InlineData("- Inspect `*.json`.\rPatterns on a neighboring line.")]
-    public void MissingSameLineProseCue_KeepsMissingFileRejection(string line)
+    public void MissingSameLineProseCue_AcceptsWildcard(string line)
     {
         var result = PlannerOutputContract.Resolve(
             PlanWithTargetLine(line), string.Empty, CreateTempDirectory());
 
-        AssertMissingFileRejection(result, line.Contains("pattern*.json", StringComparison.Ordinal)
-            ? "pattern*.json"
-            : "*.json");
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
     }
 
     [Xunit.Fact]

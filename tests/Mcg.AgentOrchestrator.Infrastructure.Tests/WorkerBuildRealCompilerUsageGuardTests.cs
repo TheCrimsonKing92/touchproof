@@ -9,6 +9,7 @@ public sealed class WorkerBuildRealCompilerUsageGuardTests
     private static readonly IReadOnlyDictionary<string, string> Retained = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [ProjectPath + "WorkerBuildRequestIntegrationTests.cs"] = "Real compilation verifies low-integrity sandboxing and invalid-source compiler failure.",
+        [ProjectPath + "WorkerBuildNuGetPrefetchHostTests.cs"] = "The real Low-integrity build verifies that a previously uncached package is present in the shared cache at compiler launch and restores without ACCESS_DENIED.",
         [ProjectPath + "BuildRequestLauncherContractTests.cs"] = "Real compilation supplies the outcome, exit code and phase baseline for fake-launch parity.",
         [ProjectPath + "WorkerBuildRequestRecoveryTests.cs"] = "An MSBuild gate before CoreCompile verifies managed-host death interrupts the real compiler and preserves its recovery obligation.",
         [ProjectPath + "WorkerBuildRequestStructuralIntegrationTests.cs"] = "Real compilation feeds structural violation replay and a fresh successful correction.",

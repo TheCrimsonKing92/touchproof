@@ -51,8 +51,10 @@ internal static partial class SoloAcceptanceFailureReceiptReader
                 if (SoloCoveredCheckInheritance.CoveredChecks(check, checks) is not null) continue;
                 var canPartition = !introducedOnly || checkAttributions[check.Name].ToArray() is
                     [{ Origin: AcceptanceFailureOrigin.Introduced, Cause: AcceptanceFailureCause.NotClassified }];
+                var strictReadSucceeded = strict?.Failure is not null;
                 var candidateRows = new Lazy<ILookup<string, TrxRow>>(() =>
-                    ReadRows(item, receipt.ResultsRoot, partitionAmbiguousRows: true)
+                    ReadRows(item, receipt.ResultsRoot, allowConfirmedFlakes: strictReadSucceeded,
+                        partitionAmbiguousRows: !strictReadSucceeded)
                     .ValidateRows().SelectMany(row => (row.AmbiguousIdentities ?? [row.Key])
                         .Select(key => (Key: key, Row: row))).ToLookup(item => item.Key, item => item.Row, StringComparer.Ordinal));
                 var identities = (check.FailingTestIdentities ?? []).DefaultIfEmpty("").Distinct(StringComparer.Ordinal);
@@ -74,8 +76,10 @@ internal static partial class SoloAcceptanceFailureReceiptReader
                             var baseline = proof.BaselineChecks.Single(b => b.Check.Name == binding.BaselineCheckName);
                             var baselineAttested = baseline.Check.LaneToolResolution is { MissingTool: null } ||
                                 baseline.Check is { LaneToolResolution: null, BaselineSourceAbsence: not null };
+                            var failed = candidateRows.Value[identity].First(row => row.Value.Outcome == "Failed");
                             findings.Add(finding with { Reason = baselineAttested ? null : LaneEvidenceUnavailable,
                                 Feedback = baselineAttested ? feedback : null,
+                                FailureSignature = SoloRepairFailureSignature.From(identity, failed.Value.Message),
                                 ProofBaselineCheck = binding.BaselineCheckName == finding.BaselineCheck ? null : binding.BaselineCheckName,
                                 CandidateArtifacts = item.Artifacts, BaselineArtifacts = baseline.Artifacts });
                         }
@@ -245,6 +249,7 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         try { candidate = ReadExactRow(candidateRows.Value[identity], identity); }
         catch (Exception ex) when (IsRepairEvidenceError(ex)) { return finding with { Reason = ex.Message }; }
         if (candidate?.Value.Outcome != "Failed") return finding with { Reason = SoloHoldReasons.FailingTestsAbsent };
+        finding = finding with { FailureSignature = SoloRepairFailureSignature.From(identity, candidate.Value.Message) };
         // A check-local fault can explain the arm disposition without invalidating siblings.
         if (!proof.Baseline.Accepted ||
             (proof.Baseline.Disposition == FindingEvidenceArmDisposition.ApparatusFailure &&
@@ -344,6 +349,27 @@ internal static partial class SoloAcceptanceFailureReceiptReader
 
     private static bool MatchesRepairIdentity(TrxRow row, string identity) => row.Key == identity ||
         row.AmbiguousIdentities?.Contains(identity, StringComparer.Ordinal) == true;
+
+    internal static SoloRepairFailureSignature? ReadFocusedFailureSignature(
+        SoloRepairCheckReceipt receipt, string identity, string resultsRoot)
+    {
+        TrxRow? ReadRow(IEnumerable<SoloAcceptanceArtifact> artifacts) =>
+            ReadExactRow(artifacts.SelectMany(artifact => ReadTrx(artifact, resultsRoot)), identity);
+
+        try
+        {
+            // Use the candidate failure as in normal acceptance. If only main failed, use its exact row.
+            var row = ReadRow(receipt.CandidateArtifacts ?? []);
+            if (row?.Value.Outcome == "Passed" && receipt.Outcome == "inherited")
+                row = ReadRow(receipt.Artifacts);
+            return row?.Value.Outcome == "Failed" ? SoloRepairFailureSignature.From(identity, row.Value.Message) : null;
+        }
+        catch (Exception ex) when (IsRepairEvidenceError(ex))
+        {
+            // A retained receipt without a readable assertion still supports per-test grouping.
+            return null;
+        }
+    }
 
     internal static SoloRepairCheckReceipt ReadRepairCheck(FocusedEvidenceRunResult result, FindingEvidenceArm arm,
         string revision, SoloRepairFinding finding, string resultsRoot) =>
