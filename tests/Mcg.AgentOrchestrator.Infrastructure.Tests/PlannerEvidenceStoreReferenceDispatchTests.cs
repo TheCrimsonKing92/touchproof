@@ -28,10 +28,12 @@ public sealed class PlannerEvidenceStoreReferenceDispatchTests
         var stdout = Path.Combine(fixture.Root, "planner.out.log");
         var stderr = Path.Combine(fixture.Root, "planner.err.log");
         var exit = Path.Combine(fixture.Root, "planner.exit.txt");
-        var plan = WorkerDispatchTestSupport.PlannerContractPlanFixture().Replace(
-            WorkerDispatchTestSupport.PlannerContractAcceptanceMappingBody,
-            "1. disposition=planned; plan=retrieve the historical receipt from the named store before implementation",
-            StringComparison.Ordinal);
+        var plan = WorkerDispatchTestSupport.PlannerContractPlanFixture()
+            .Replace("`./seed.txt`, ", string.Empty, StringComparison.Ordinal)
+            .Replace(
+                WorkerDispatchTestSupport.PlannerContractAcceptanceMappingBody,
+                "1. disposition=planned; plan=retrieve the historical receipt from the named store before implementation",
+                StringComparison.Ordinal);
         File.WriteAllText(stdout, string.Join(Environment.NewLine,
             new string('H', VerificationTextBounds.PreviewHeadChars), plan, directive,
             new string('T', VerificationTextBounds.PreviewTailChars + 1_000),
@@ -47,6 +49,10 @@ public sealed class PlannerEvidenceStoreReferenceDispatchTests
 
         new BackgroundDispatchRunner(clock: fixture.Clock, isStillRunning: _ => false).RefreshLatestProcess(kernel, goal.Id, planner.Id);
 
+        Assert.DoesNotContain(
+            DispatchFailureDiagnosticMarker.Format(DispatchFailureDiagnosticMarker.PlannerOutputContractRejected),
+            planner.LastVerification!.StandardError,
+            StringComparison.Ordinal);
         var request = Assert.Single(kernel.GetPendingHumanInput(goal.Id));
         Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
         Assert.Equal(HumanWaitKind.PlannerPrerequisiteEvidence, request.Kind);
