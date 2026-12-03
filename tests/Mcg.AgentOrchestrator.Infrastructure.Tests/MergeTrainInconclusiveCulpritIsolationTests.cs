@@ -14,6 +14,9 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private const string Inconclusive = "outcome=Failed attempts=1 fallback=ordinary reason=inconclusive";
     private const string SharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/Candidate0.cs";
     private const string RenamedSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/RenamedCandidate0.cs";
+    private const string DuplicateSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/TwinCandidate0.cs";
+    private const string MovedSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/Z/Candidate0.cs";
+    private const string MovedDuplicateSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/A/TwinCandidate0.cs";
     private const string SharedBase = "public class Candidate0Tests {\n    // Main original\n    // Separator\n    // Goal original\n}\n";
     private static readonly string SharedChange = SharedBase.Replace("Goal original", "Goal change", StringComparison.Ordinal);
     private static readonly ConductorAutonomyPolicy Policy = ConductorAutonomyPolicy.Permissive;
@@ -169,9 +172,10 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ThirdAdmission_MainIntegrationOnlyRevisionChange_KeepsSharedMemberOutOfTrain(bool renameSharedSource)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ThirdAdmission_MainIntegrationOnlyRevisionChange_KeepsSharedMemberOutOfTrain(int renamedFileCount)
     {
         WithTwoInconclusiveFailures(includePassingTrain: false, scenario =>
         {
@@ -181,10 +185,16 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             CommitSharedSource(repo, mainChange, "Edit nearby lines on main");
             var worktree = Assert.IsType<string>(GoalWorktrees.TryResolve(repo, scenario.Shared.GoalId));
             RunGit(worktree, "merge", "--no-edit", "main");
-            if (renameSharedSource)
+            if (renamedFileCount > 0)
             {
-                Assert.Equal(mainChange, File.ReadAllText(Path.Combine(worktree, RenamedSharedPath)));
+                var renamedPath = renamedFileCount == 1 ? RenamedSharedPath : MovedSharedPath;
+                Assert.Equal(mainChange, File.ReadAllText(Path.Combine(worktree, renamedPath)));
                 Assert.False(File.Exists(Path.Combine(worktree, SharedPath)));
+            }
+            if (renamedFileCount == 2)
+            {
+                Assert.Equal(SharedBase, File.ReadAllText(Path.Combine(worktree, MovedDuplicateSharedPath)));
+                Assert.False(File.Exists(Path.Combine(worktree, DuplicateSharedPath)));
             }
             RunGit(repo, "repack", "-a", "-d");
 
@@ -215,7 +225,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
                 onSkipped: (goal, reason) => skipped.Add((goal, reason))));
             Assert.Equal((shared.GoalId, ConductorMergeTrainSkipReason.TrainImplicatedMember), Assert.Single(skipped));
             Assert.Equal(projections.Skip(1).Take(3).Select(member => member.GoalId), selection.Members.Select(member => member.GoalId));
-        }, renameSharedSource: renameSharedSource);
+        }, renamedFileCount: renamedFileCount);
     }
 
     [Fact]
@@ -302,20 +312,42 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     }
 
     private void WithTwoInconclusiveFailures(bool includePassingTrain, Action<Scenario> verify,
-        Action<OrchestratorWorkspace>? beforeSecondFailure = null, bool renameSharedSource = false)
+        Action<OrchestratorWorkspace>? beforeSecondFailure = null, int renamedFileCount = 0)
     {
         string[] projects = ["Core", "Infrastructure", "Dashboard", "Execution", "Domain"];
-        var recipe = renameSharedSource ? "inconclusive-isolation-rename" : "inconclusive-isolation";
+        var recipe = renamedFileCount switch
+        {
+            0 => "inconclusive-isolation",
+            1 => "inconclusive-isolation-rename",
+            _ => "inconclusive-isolation-duplicate-renames"
+        };
         var copy = template.Copy(recipe, projects.Length, (repo, ids) =>
         {
             // Keep checkout bytes consistent with the template's hermetic index refresh.
             RunGit(repo, "config", "--local", "core.autocrlf", "false");
             AddAcceptanceManifest(repo);
             CommitSharedSource(repo, SharedBase, "Seed shared candidate source");
-            if (renameSharedSource)
+            if (renamedFileCount == 2)
+            {
+                File.Copy(Path.Combine(repo, SharedPath), Path.Combine(repo, DuplicateSharedPath));
+                RunGit(repo, "add", DuplicateSharedPath);
+                RunGit(repo, "commit", "-m", "Seed duplicate shared candidate source");
+            }
+            if (renamedFileCount > 0)
             {
                 var worktree = GoalWorktrees.Ensure(repo, ids[0]);
-                RunGit(worktree, "mv", SharedPath, RenamedSharedPath);
+                if (renamedFileCount == 2)
+                {
+                    // Reverse destination order so pairing must prefer the matching basename.
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(worktree, MovedSharedPath))!);
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(worktree, MovedDuplicateSharedPath))!);
+                    RunGit(worktree, "mv", SharedPath, MovedSharedPath);
+                    RunGit(worktree, "mv", DuplicateSharedPath, MovedDuplicateSharedPath);
+                }
+                else
+                {
+                    RunGit(worktree, "mv", SharedPath, RenamedSharedPath);
+                }
                 RunGit(worktree, "commit", "-m", "Rename shared candidate source");
             }
             else

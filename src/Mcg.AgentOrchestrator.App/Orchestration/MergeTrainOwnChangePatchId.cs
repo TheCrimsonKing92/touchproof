@@ -46,8 +46,8 @@ internal static class MergeTrainOwnChangePatchId
     private static Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry> FindExactRenames(
         IReadOnlyList<GoalBranchTreeContentDetector.Entry> changes)
     {
-        // Match one-to-one moves by object and mode so that edits inherited from main
-        // can change the object on both sides without becoming part of the move's patch.
+        // Match moves by object and mode so that edits inherited from main can
+        // change the object on both sides without becoming part of the patch.
         var additions = changes.Where(entry => entry.OldMode == "000000")
             .ToLookup(entry => (entry.NewMode, entry.NewId));
         var deletions = changes.Where(entry => entry.NewMode == "000000")
@@ -55,13 +55,29 @@ internal static class MergeTrainOwnChangePatchId
         var renames = new Dictionary<GoalBranchTreeContentDetector.Entry, GoalBranchTreeContentDetector.Entry>();
         foreach (var sources in deletions)
         {
-            var targets = additions[sources.Key];
-            if (sources.Count() == 1 && targets.Count() == 1)
-                renames.Add(sources.Single(), targets.Single());
+            if (!additions.Contains(sources.Key)) continue;
+            var targets = additions[sources.Key].Select(entry => (Entry: entry, Path: EncodePath(entry.Path)))
+                .OrderBy(target => target.Path, StringComparer.Ordinal);
+            var sourcesByPath = sources.ToDictionary(entry => EncodePath(entry.Path), StringComparer.Ordinal);
+            var available = new SortedSet<string>(sourcesByPath.Keys, StringComparer.Ordinal);
+            var availableByName = available.GroupBy(GitPathFileName, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => new SortedSet<string>(group, StringComparer.Ordinal), StringComparer.Ordinal);
+            foreach (var target in targets)
+            {
+                // Prefer the same basename, then Git's bytewise path order, so the
+                // pairing survives when main splits a group of identical files.
+                var source = availableByName.GetValueOrDefault(GitPathFileName(target.Path))?.Min ?? available.Min;
+                if (source is null) break;
+                available.Remove(source);
+                availableByName[GitPathFileName(source)].Remove(source);
+                renames.Add(sourcesByPath[source], target.Entry);
+            }
         }
 
         return renames;
     }
+
+    private static string GitPathFileName(string gitPath) => gitPath[(gitPath.LastIndexOf('/') + 1)..];
 
     private static bool AppendFilePatch(StringBuilder patch, GoalBranchTreeContentDetector.Entry change,
         MergeTrainGitObjectReader objects)
