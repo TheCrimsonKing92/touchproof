@@ -24,6 +24,7 @@
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.cs" />
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" />
     <Compile Include="..\RetentionReclaimFixture.cs" Link="RetentionReclaimFixture.cs" />
+    <Compile Include="..\VerifiedRepositoryRoot.cs" Link="VerifiedRepositoryRoot.cs" />
     <ProjectReference Include="..\..\..\src\Mcg.AgentOrchestrator.Core\Mcg.AgentOrchestrator.Core.csproj" />
     <ProjectReference Include="..\..\..\src\Mcg.AgentOrchestrator.App\Mcg.AgentOrchestrator.App.csproj" />
     <ProjectReference Include="..\..\..\src\Mcg.AgentOrchestrator.Infrastructure\Mcg.AgentOrchestrator.Infrastructure.csproj" />

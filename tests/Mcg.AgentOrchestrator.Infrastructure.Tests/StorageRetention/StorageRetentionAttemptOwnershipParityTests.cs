@@ -265,7 +265,8 @@ public sealed class StorageRetentionAttemptOwnershipParityTests
             goals.Select(id => fixture.Goal(id, GoalStatus.Completed)).ToArray(), Now,
             mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"),
             beforeEachAttemptCandidateDeletionForTests: beforeDeletion,
-            attemptRecordParseObserverForTests: parse, terminalAttemptEnumerationObserverForTests: enumeration);
+            attemptRecordParseObserverForTests: parse, terminalAttemptEnumerationObserverForTests: enumeration,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer);
 
     private static string[] CreateCandidates(RetentionReclaimFixture fixture, string goalId, int count)
     {

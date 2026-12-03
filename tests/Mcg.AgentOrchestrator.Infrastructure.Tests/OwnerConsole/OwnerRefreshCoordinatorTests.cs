@@ -116,7 +116,7 @@ public sealed class OwnerRefreshCoordinatorTests
         await Finished(fixture.Refresh.RefreshAsync(skipIfBusy: true));
         Assert.Equal(2, fixture.Reads);
         Assert.Equal(1, fixture.Renders);
-        Assert.Equal(2, fixture.TimingWrites);
+        Assert.Equal(1, fixture.TimingWrites);
     }
 
     [Fact]

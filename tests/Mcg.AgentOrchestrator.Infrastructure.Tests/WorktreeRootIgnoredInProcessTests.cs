@@ -112,7 +112,7 @@ public sealed class WorktreeRootIgnoredInProcessTests : IDisposable
         if (unexpectedHead)
             File.WriteAllText(Path.Combine(expected, "HEAD"), "unknown\n");
         else
-            File.AppendAllText(Path.Combine(expected, "config"), "\n[core]\n unknown = true\n");
+            File.AppendAllText(Path.Combine(expected, "config"), "\n[core]\n abbrev = 12\n");
 
         var reference = GitCli.RunDirect(repo, "rev-parse", "--git-dir");
         if (reference.Succeeded && !string.IsNullOrWhiteSpace(reference.Output))

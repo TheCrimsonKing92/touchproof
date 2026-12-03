@@ -86,6 +86,201 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadRepairAttribution_CandidateOnlyTheoryRow_IsNotReproducedAtBaseline(bool unrelatedAmbiguity)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var result = CandidateOnlyTheoryRowAttribution(fixture.Root, finding, First + "(value: 2)", Long);
+        if (unrelatedAmbiguity)
+            AddAlternateBaselineTrxDefinition(result, Long);
+        var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result,
+            finding.Candidate, finding.Baseline, finding, fixture.Root);
+
+        Assert.Equal("passed", receipt.Outcome);
+        Assert.Contains("was not reproduced", receipt.Detail, StringComparison.Ordinal);
+        Assert.Contains(finding.Identity, receipt.Detail, StringComparison.Ordinal);
+        Assert.Contains(finding.Baseline, receipt.Detail, StringComparison.Ordinal);
+        Assert.True(receipt.LaneEnvironmentVerified);
+        Assert.Equal(ArtifactDigest(FindingEvidenceArm.Baseline), Assert.Single(receipt.Artifacts).Sha256);
+        Assert.Equal(ArtifactDigest(FindingEvidenceArm.Candidate), Assert.Single(receipt.CandidateArtifacts!).Sha256);
+
+        string ArtifactDigest(FindingEvidenceArm kind) => SoloBaselineRepairStore.Digest(File.ReadAllBytes(
+            Assert.Single(Assert.Single(result.Arms!, arm => arm.Arm == kind).Checks.Single().TestResultPaths!)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadRepairAttribution_ExactBaselinePassRejectsDuplicateDefinition(bool candidatePassed)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var candidateTrx = WriteArtifact(fixture.Root, "candidate.trx", candidatePassed, finding.Identity);
+        var candidate = SoloRepairEvidenceTests.FocusedResult(finding, finding.Candidate, candidateTrx.Path,
+            candidatePassed, true, finding.Identity);
+        var baseline = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, finding.Baseline,
+            FindingEvidenceArm.Baseline, Long, finding.Identity);
+        var result = candidate with { Arms = [Assert.Single(candidate.Arms!), baseline] };
+        AddAlternateBaselineTrxDefinition(result, Long);
+
+        var error = Assert.Throws<InvalidDataException>(() => SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(
+            result, finding.Candidate, finding.Baseline, finding, fixture.Root));
+
+        Assert.StartsWith("solo-trx-ambiguous-definition", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("identity-failed", "inherited", null)]
+    [InlineData("sibling-failed", "unresolved", "did not produce a unique executed row")]
+    [InlineData("zero-executed", "unresolved", "selection or its result artifacts are unavailable")]
+    [InlineData("other-revision", "unresolved", "does not match the requested revision")]
+    [InlineData("ambiguous-identity", "unresolved", "did not produce a unique executed row")]
+    [InlineData("alternate-definition-matches", "unresolved", "did not produce a unique executed row")]
+    public void ReadRepairAttribution_CandidateOnlyTheoryRow_NegativeControlsKeepTodaysOutcome(
+        string scenario, string expected, string? expectedDetail)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var result = scenario == "identity-failed"
+            ? AttributionArms(fixture.Root, finding, candidatePassed: true, baselinePassed: false).Result
+            : CandidateOnlyTheoryRowAttribution(fixture.Root, finding, scenario switch
+            {
+                "ambiguous-identity" => [finding.Identity, finding.Identity],
+                "alternate-definition-matches" => [Long + "(value: 1)"],
+                _ => [First + "(value: 2)"]
+            });
+        if (scenario == "alternate-definition-matches")
+            AddAlternateBaselineTrxDefinition(result, First);
+        var candidate = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
+        var baseline = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+        var check = Assert.Single(baseline.Checks);
+        switch (scenario)
+        {
+            case "sibling-failed":
+                var failed = WriteArtifact(fixture.Root, "sibling.trx", false, Long);
+                baseline = baseline with { Checks = [check with
+                {
+                    TestResultPaths = [.. check.TestResultPaths!, failed.Path],
+                    ExecutedTestCount = 2,
+                    FailingTestIdentities = [Long]
+                }] };
+                break;
+            case "zero-executed":
+                baseline = baseline with { Checks = [check with { ExecutedTestCount = 0 }] };
+                break;
+            case "other-revision":
+                baseline = baseline with { Sha = new string('c', 40) };
+                break;
+        }
+
+        var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result with { Arms = [candidate, baseline] },
+            finding.Candidate, finding.Baseline, finding, fixture.Root);
+
+        Assert.Equal(expected, receipt.Outcome);
+        if (expectedDetail is not null) Assert.Contains(expectedDetail, receipt.Detail, StringComparison.Ordinal);
+        else Assert.Equal(finding.BaselineCheck, receipt.Detail);
+        Assert.NotEmpty(receipt.CandidateArtifacts!);
+        if (scenario == "alternate-definition-matches")
+            Assert.Single(receipt.Artifacts);
+    }
+
+    [Fact]
+    public void BatchedCheck_BaselineRanSelectorWithoutRow_ReturnsPassedReceipt()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (receipt, companionReceipt) = RunBatchedTheoryRowCheck(fixture, candidatePassed: true, ambiguousBaseline: false);
+        var identity = First + "(value: 1)";
+
+        Assert.Equal("passed", receipt.Outcome);
+        Assert.Contains("was not reproduced", receipt.Detail, StringComparison.Ordinal);
+        var baselineTrx = TrxContent(Assert.Single(receipt.Artifacts));
+        Assert.DoesNotContain(identity, baselineTrx, StringComparison.Ordinal);
+        Assert.Contains(First + "(value: 2)", baselineTrx, StringComparison.Ordinal);
+        Assert.Contains(identity, TrxContent(Assert.Single(receipt.CandidateArtifacts!)), StringComparison.Ordinal);
+        Assert.Equal("passed", companionReceipt?.Outcome);
+    }
+
+    [Theory]
+    [InlineData(false, "failed")]
+    [InlineData(true, "unresolved")]
+    public void BatchedCheck_CandidateFailureRequiresUnambiguousBaseline(bool ambiguousBaseline, string expected)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (receipt, _) = RunBatchedTheoryRowCheck(fixture, candidatePassed: false, ambiguousBaseline: ambiguousBaseline);
+
+        Assert.Equal(expected, receipt.Outcome);
+        if (ambiguousBaseline)
+            Assert.StartsWith("solo-trx-ambiguous-definition", receipt.Detail, StringComparison.Ordinal);
+        else
+            Assert.Contains(First + "(value: 1)", TrxContent(Assert.Single(receipt.Artifacts)), StringComparison.Ordinal);
+    }
+
+    private static (SoloRepairCheckReceipt Receipt, SoloRepairCheckReceipt? Companion) RunBatchedTheoryRowCheck(
+        SoloAttributedFailureRouteFixture fixture, bool candidatePassed, bool ambiguousBaseline)
+    {
+        var workspace = Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var first = BatchRequest("theory", First + "(value: 1)");
+        var companion = BatchRequest("companion", Long);
+        var batch = Assert.Single(SoloRepairCheckBatch.Plan(fixture.Goal.Id.Value, [first, companion],
+            sha => SoloRepairCheckBatch.ReadSettings(workspace, sha)));
+        var launched = new List<(string Path, Guid Id)>();
+        var coordinator = AttemptCoordinator(workspace, (path, id) =>
+        {
+            launched.Add((path, id));
+            return Owner;
+        });
+        var verifier = new SoloRepairEvidenceTests.FocusedRepairVerifier((checkout, request, runBaseline) =>
+        {
+            Assert.True(runBaseline);
+            Assert.Equal(batch.CombinedRequest, request);
+            var candidateSha = GoalWorktrees.ResolveRequiredRef(checkout, "HEAD");
+            Assert.Equal(first.CheckoutSha, candidateSha);
+            var candidate = candidatePassed
+                ? SoloRepairEvidenceTests.WritePassingArm(fixture.Root, first.Finding, candidateSha,
+                    FindingEvidenceArm.Candidate, first.Finding.Identity, Long)
+                : Assert.Single(SoloRepairEvidenceTests.FocusedResult(first.Finding, candidateSha,
+                    WriteArtifact(fixture.Root, "candidate.trx", false, first.Finding.Identity).Path,
+                    false, true, first.Finding.Identity).Arms!);
+            var baseline = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, first.Finding, first.BaselineSha,
+                FindingEvidenceArm.Baseline, candidatePassed ? First + "(value: 2)" : Long + "(value: 1)", Long);
+            var checkName = Assert.Single(candidate.Checks).Name;
+            var coverage = new FocusedEvidenceCoverage(batch.Members.SelectMany(member => member.Targets)
+                .Select(target => new FocusedEvidenceTargetCoverage(target, [checkName])).ToArray());
+            var result = new FocusedEvidenceRunResult(request, true, candidatePassed, "focused batch", candidate.Checks,
+                coverage, [candidate, baseline]);
+            if (ambiguousBaseline)
+                AddAlternateBaselineTrxDefinition(result, First);
+            return result;
+        });
+
+        coordinator.StartOrObserve(store, batch, maxConcurrentChecks: 1);
+        var (path, id) = Assert.Single(launched);
+        var exitCode = SoloRepairCheckAttemptCoordinator.RunAttempt(path, id, attempt =>
+            SoloRepairCheckAttemptCoordinator.ExecuteAttempt(workspace, store, verifier, (_, _) => Lease(workspace), attempt));
+
+        Assert.True(exitCode == 0, File.ReadAllText(path));
+        Assert.Equal(batch.CombinedRequest, Assert.Single(verifier.Requests));
+        var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(first.Key, first.ProofIdentity));
+        return (receipt, store.ReadVerifiedCheck(companion.Key, companion.ProofIdentity));
+
+        SoloRepairCheckRequest BatchRequest(string key, string identity)
+        {
+            var (candidate, main) = (fixture.Context.CandidateSha, fixture.Context.MainSha);
+            var selector = AcceptanceTrxTestIdentityResolver.NormalizeSelector(identity);
+            var finding = SoloRepairReplayTests.Finding() with
+            {
+                Candidate = candidate, Baseline = main, Main = main, Identity = identity,
+                Request = $"{Project}: FullyQualifiedName~{selector}"
+            };
+            return new(key, finding, candidate, main, true, false,
+                SoloBaselineRepairStore.FocusedProofIdentity(key, finding, candidate, main, true, false));
+        }
+    }
+
+    [Theory]
     [InlineData(false, "inherited")]
     [InlineData(true, "introduced")]
     public void ReadRepairAttribution_CandidateFailure_KeepsInheritedOrIntroducedWhateverAllowCandidatePass(
@@ -120,7 +315,7 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Fact]
-    public async Task DisallowedCandidatePassRequest_FocusedPass_LeavesEvidenceHoldAndAdmitsFreshGateOnFirstTick()
+    public async Task DisallowedCandidatePassRequest_FocusedPass_EscalatesOnFirstTick()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var finding = await RecordUnresolvedFailure(fixture);
@@ -134,24 +329,25 @@ public sealed class SoloRepairCheckAttemptTests
         var (coordinator, verifier) = PassingAttributionCoordinator(fixture, workspace, finding);
         Assert.True(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
 
-        var result = Advance(coordinator, goal);
+        var result = coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
 
-        AssertFreshAttributionGate(result, goal, finding, key);
+        AssertAttributionEscalated(result, goal, finding, key);
         Assert.Equal((finding.Request!, candidate), Assert.Single(verifier.FocusedRuns));
         var identity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, candidate, main, true, false);
         var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(key, identity));
         Assert.Equal("passed", receipt.Outcome);
         Assert.NotNull(receipt.Proof);
         Assert.NotEmpty(receipt.CandidateArtifacts!);
-        Assert.False(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
+        Assert.True(coordinator.TryDeclineAdmission(goal, candidate, main, out var reason));
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, reason);
         var earlier = finding with { Candidate = main };
-        Assert.True(store.IsEvidenceCurrent(goal.Id.Value, [earlier], candidate, main));
+        Assert.False(store.IsEvidenceCurrent(goal.Id.Value, [earlier], candidate, main));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StoredUnresolvedCandidatePass_UnderDisallowedRequest_RerunsAttributionAndAdmitsFreshGate(bool staged)
+    public async Task StoredUnresolvedCandidatePass_UnderDisallowedRequest_RerunsAttributionAndEscalates(bool staged)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var finding = await RecordUnresolvedFailure(fixture);
@@ -181,16 +377,17 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Equal((currentKey, true), store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main));
         var (coordinator, verifier) = PassingAttributionCoordinator(fixture, workspace, finding);
 
-        var result = Advance(coordinator, goal);
+        var result = coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
 
-        AssertFreshAttributionGate(result, goal, finding, currentKey);
+        AssertAttributionEscalated(result, goal, finding, currentKey);
         Assert.Equal((finding.Request!, candidate), Assert.Single(verifier.FocusedRuns));
         Assert.Equal((currentKey, true), store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main));
         var currentIdentity = SoloBaselineRepairStore.FocusedProofIdentity(currentKey, finding, candidate, main, true, true);
         var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(currentKey, currentIdentity));
         Assert.Equal("passed", receipt.Outcome);
         Assert.NotNull(receipt.Proof);
-        Assert.False(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
+        Assert.True(coordinator.TryDeclineAdmission(goal, candidate, main, out var reason));
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, reason);
         var retained = Assert.IsType<SoloRepairCheckReceipt>(staged
             ? store.ReadCheckExecution(previousKey)
             : store.ReadCheck(previousKey));
@@ -720,6 +917,29 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Empty(verifier.FocusedRuns);
     }
 
+    private static FocusedEvidenceRunResult CandidateOnlyTheoryRowAttribution(string root, SoloRepairFinding finding,
+        params string[] baselineRows)
+    {
+        var candidate = SoloRepairEvidenceTests.WritePassingArm(root, finding, finding.Candidate,
+            FindingEvidenceArm.Candidate, finding.Identity);
+        var baseline = SoloRepairEvidenceTests.WritePassingArm(root, finding, finding.Baseline,
+            FindingEvidenceArm.Baseline, baselineRows);
+        return new(finding.Request!, true, true, "focused test receipt", candidate.Checks, Arms: [candidate, baseline]);
+    }
+
+    private static void AddAlternateBaselineTrxDefinition(FocusedEvidenceRunResult result, string qualifiedMethod)
+    {
+        var baseline = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+        var path = Assert.Single(Assert.Single(baseline.Checks).TestResultPaths!);
+        var trx = XDocument.Load(path);
+        var primary = trx.Descendants("UnitTest").First();
+        var separator = qualifiedMethod.LastIndexOf('.');
+        primary.AddAfterSelf(new XElement("UnitTest", new XAttribute(primary.Attribute("id")!),
+            new XElement("TestMethod", new XAttribute("className", qualifiedMethod[..separator]),
+                new XAttribute("name", qualifiedMethod[(separator + 1)..]))));
+        trx.Save(path);
+    }
+
     private static (FocusedEvidenceRunResult Result, SoloAcceptanceArtifact Candidate, SoloAcceptanceArtifact Baseline)
         AttributionArms(string root, SoloRepairFinding finding, bool candidatePassed, bool baselinePassed)
     {
@@ -766,18 +986,14 @@ public sealed class SoloRepairCheckAttemptTests
         return (coordinator, verifier);
     }
 
-    private static void AssertFreshAttributionGate(ConductorAdvanceResult? result, Goal goal, SoloRepairFinding finding, string key)
+    private static void AssertAttributionEscalated(ConductorAdvanceResult? result, Goal goal, SoloRepairFinding finding, string key)
     {
-        if (result?.Outcome is ConductorAdvanceOutcome.Held held)
-            Assert.Fail($"Expected a fresh gate for attribution {key}. Held ({held.Decision?.DiscriminatingEvidence}): {held.Reason}");
-        var outcome = Assert.IsType<ConductorAdvanceOutcome.Executed>(result?.Outcome);
-        Assert.Equal(GoalStatus.Verified, goal.Status);
-        Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
-        var decision = Assert.IsType<PolicyDecisionRecord>(outcome.Decision);
-        Assert.Contains("Unconfirmed (flaky)", decision.Reason);
-        Assert.Contains($"check {finding.Check}, test {finding.Identity}, attribution {key}", decision.Reason);
-        Assert.Contains(new PolicyDecisionFact("unconfirmedCheck", finding.Check), decision.Facts);
-        Assert.Contains(new PolicyDecisionFact("unconfirmedTest", finding.Identity), decision.Facts);
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, held.Decision?.DiscriminatingEvidence);
+        Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
+        Assert.False(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
+        Assert.Contains("FocusedPassedOnUnmovedPair", held.Reason);
+        Assert.Contains(key, held.Reason);
     }
 
     private static async Task WaitForEventAsync(Task completion, string eventDescription)

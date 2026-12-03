@@ -32,7 +32,7 @@ internal static class TesterFindingOwnerRoute
     internal static IEnumerable<ReviewFinding> Select(IReadOnlyList<ReviewFinding> openBlocking) =>
         openBlocking.Where(finding => IsSourceFile(finding.Location?.File) && !IsTypedEvidenceRequest(finding));
 
-    private static bool IsTypedEvidenceRequest(ReviewFinding finding) =>
+    internal static bool IsTypedEvidenceRequest(ReviewFinding finding) =>
         finding.Category == FindingCategory.TestEvidence && finding.EvidenceRequest is not null;
 
     internal static bool NeedsOwnerRoute(IReadOnlyList<ReviewFinding> findings) =>

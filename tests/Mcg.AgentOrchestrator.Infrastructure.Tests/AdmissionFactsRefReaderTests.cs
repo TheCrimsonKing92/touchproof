@@ -49,8 +49,8 @@ public sealed class AdmissionFactsRefReaderTests(ITestOutputHelper output) : Con
         fixture.Git("config", "user.name", "Admission Reader");
         fixture.Git("config", "core.autocrlf", "false");
         fixture.Git("config", "commit.gpgSign", "false");
-        fixture.Git("config", "gc.reflogExpire", "never");
-        // This is intentionally outside the general resolver's proof-of-git-success contract.
+        // The general resolver declines conditional includes even when Git does not load the file.
+        fixture.Git("config", "includeIf.gitdir:unused/.path", "unused.inc");
         Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, "HEAD", out _));
         var repo = fixture.Repo;
         if (shape == "packed") fixture.Git("pack-refs", "--all");

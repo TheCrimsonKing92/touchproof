@@ -6,6 +6,8 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 
+using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevance.Setting;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Caches processes, never revisions. All production callers share this bounded owner.
@@ -164,10 +166,8 @@ internal sealed class GitRevisionReader : IDisposable
                     if (!probe.HasOrdinaryDirectoryPath(commonDirectory) ||
                         !Directory.Exists(Path.Combine(commonDirectory, "objects")) ||
                         !Directory.Exists(Path.Combine(commonDirectory, "refs")) ||
-                        !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out _, allowIdentityConfiguration)) return false;
-                    var worktreeConfig = Path.Combine(gitDirectory, "config.worktree");
-                    if (WorkTreeMetadataEntryExists(worktreeConfig) &&
-                        !HasConclusiveWorkTreeConfig(worktreeConfig, out _, allowIdentityConfiguration)) return false;
+                        !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out _,
+                            allowIdentityConfiguration, Path.Combine(gitDirectory, "config.worktree"))) return false;
 
                     if (OperatingSystem.IsWindows())
                     {
@@ -477,7 +477,7 @@ internal sealed class GitRevisionReader : IDisposable
     private static bool HasConclusiveWorkTreeConfig(string path) => HasConclusiveWorkTreeConfig(path, out _);
 
     internal static bool HasConclusiveWorkTreeConfig(string path, out int objectIdLength,
-        bool allowIdentityConfiguration = true)
+        bool allowIdentityConfiguration = true, string? worktreeConfigPath = null)
     {
         objectIdLength = 40;
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
@@ -486,88 +486,44 @@ internal sealed class GitRevisionReader : IDisposable
         var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
         if (count > 65536) return false;
         var text = new UTF8Encoding(false, true).GetString(bytes, 0, count);
-        if (text.Contains('\0') || text.StartsWith('\uFEFF')) return false;
-        var section = "";
-        var hasSubsection = false;
+        if (text.Contains('\0') || !GitScanConfigRelevance.TryReadAssignments(text, out var assignments, out _))
+            return false;
+
         var repositoryFormatVersion = "0";
         var hasObjectFormat = false;
-        foreach (var raw in text.Split('\n'))
+        var worktreeConfigEnabled = false;
+        foreach (var assignment in assignments)
         {
-            var line = raw.EndsWith('\r') ? raw[..^1] : raw;
-            // Git's config whitespace is ASCII; do not normalize malformed input into valid syntax.
-            if (line.Any(c => c is not (' ' or '\t') && (char.IsControl(c) || char.IsWhiteSpace(c)))) return false;
-            line = line.Trim(' ', '\t');
-            if (line.Length == 0 || line[0] is '#' or ';') continue;
-            if (line.StartsWith('['))
+            if (!allowIdentityConfiguration && assignment.Section == "user") return false;
+            if (assignment.Kind == ConfigSetting.Irrelevant) continue;
+            if (!assignment.TryParseValue(out var value)) return false;
+            var boolean = GitScanConfigRelevance.ParseBoolean(value);
+            switch (assignment.Kind)
             {
-                if (!TryParseConfigSection(line, out section, out hasSubsection) ||
-                    section is "include" or "includeif" ||
-                    (!IsRefIndependentConfigSection(section) && (hasSubsection || line.Contains('"') || line.Contains('\\'))))
-                    return false;
-                continue;
-            }
-            if (IsRefIndependentConfigSection(section))
-            {
-                if ((section == "user" && !allowIdentityConfiguration) ||
-                    !IsRefIndependentConfigAssignment(section, hasSubsection, line)) return false;
-                continue;
-            }
-
-            // Settings that contribute to discovery still require a validated literal value.
-            if (line.Contains('"') || line.Contains('\\')) return false;
-            line = line.Split(['#', ';'], 2)[0].TrimEnd(' ', '\t');
-            var separator = line.IndexOf('=');
-            if (section.Length == 0 || separator < 1) return false;
-            var key = line[..separator].TrimEnd(' ', '\t');
-            var value = line[(separator + 1)..].Trim(' ', '\t');
-            if (!IsConfigKey(key)) return false;
-            key = key.ToLowerInvariant();
-            var isBoolean = value.Length == 0 || value is "0" or "1" ||
-                value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("false", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("no", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("on", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("off", StringComparison.OrdinalIgnoreCase);
-            if (section == "core")
-            {
-                // Git interprets config before answering rev-parse. Only confirm settings whose
-                // values we validate; unknown keys (even in other sections) retain its probe.
-                var supported = key switch
-                {
-                    "repositoryformatversion" => value is "0" or "1",
-                    "bare" => value.Equals("false", StringComparison.OrdinalIgnoreCase),
-                    "filemode" or "symlinks" or "ignorecase" => isBoolean,
-                    "autocrlf" => isBoolean || value == "input",
-                    "longpaths" => isBoolean,
-                    "logallrefupdates" => isBoolean || value.Equals("always", StringComparison.OrdinalIgnoreCase),
-                    _ => false
-                };
-                if (!supported) return false;
-                if (key == "repositoryformatversion") repositoryFormatVersion = value;
-            }
-            else if (section == "extensions")
-            {
-                if (key == "objectformat" && value is "sha1" or "sha256")
-                {
+                case ConfigSetting.RepositoryFormatVersion when value is "0" or "1":
+                    repositoryFormatVersion = value;
+                    break;
+                case ConfigSetting.Bare when string.Equals(value, "false", StringComparison.OrdinalIgnoreCase): break;
+                case ConfigSetting.FileMode or ConfigSetting.IgnoreCase or ConfigSetting.Boolean
+                    when value is not null && boolean.HasValue: break;
+                case ConfigSetting.AutoCrlf when value is not null && (boolean.HasValue || value == "input"): break;
+                case ConfigSetting.LogAllRefUpdates when value is not null && (boolean.HasValue ||
+                    value.Equals("always", StringComparison.OrdinalIgnoreCase)): break;
+                case ConfigSetting.ObjectFormat when value is "sha1" or "sha256":
                     hasObjectFormat = true;
                     objectIdLength = value == "sha256" ? 64 : 40;
-                }
-                else if (!(key == "worktreeconfig" && (value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                    value.Equals("false", StringComparison.OrdinalIgnoreCase)))) return false;
+                    break;
+                case ConfigSetting.WorktreeConfig when boolean.HasValue:
+                    worktreeConfigEnabled = boolean.Value;
+                    break;
+                case ConfigSetting.Command or ConfigSetting.Text when value is not null: break;
+                default: return false;
             }
-            else if (section == "commit")
-            {
-                if (key != "gpgsign" || !isBoolean) return false;
-            }
-            else if (section == "gc")
-            {
-                if (key != "auto" || value.Length == 0 || !value.All(char.IsAsciiDigit) ||
-                    !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _)) return false;
-            }
-            else return false;
         }
-        return !hasObjectFormat || repositoryFormatVersion == "1";
+        if (hasObjectFormat && repositoryFormatVersion != "1") return false;
+        return !worktreeConfigEnabled || worktreeConfigPath is null ||
+            !WorkTreeMetadataEntryExists(worktreeConfigPath) ||
+            HasConclusiveWorkTreeConfig(worktreeConfigPath, out _, allowIdentityConfiguration);
     }
 
     // Subsections are opaque to these readers, but their quotes and escapes determine where the header ends.
@@ -602,49 +558,6 @@ internal sealed class GitRevisionReader : IDisposable
         section = sectionName.ToLowerInvariant();
         return true;
     }
-
-    internal static bool IsRefIndependentConfigSection(string section) => section is "remote" or "branch" or "user";
-
-    internal static bool IsRefIndependentConfigAssignment(string section, bool hasSubsection, string line)
-    {
-        var separator = line.IndexOf('=');
-        var key = separator < 0 ? line : line[..separator].TrimEnd(' ', '\t');
-        if (!IsConfigKey(key)) return false;
-        var needsGit = (section, key.ToLowerInvariant()) switch
-        {
-            // Promisor remotes can supply missing objects.
-            ("remote", "promisor" or "partialclonefilter") => true,
-            // Git validates these keys while loading config, including for local ref queries.
-            ("user", "useconfigonly") or ("branch", "autosetupmerge" or "autosetuprebase") => !hasSubsection,
-            ("user", "name" or "email") => !hasSubsection && separator < 0,
-            // git branch --show-current rejects a valueless branch.sort.
-            ("branch", "sort") => !hasSubsection && separator < 0,
-            _ => false
-        };
-        if (needsGit) return false;
-        if (separator < 0) return true;
-
-        var quoted = false;
-        for (var index = separator + 1; index < line.Length; index++)
-        {
-            switch (line[index])
-            {
-                case '#' or ';' when !quoted:
-                    return true;
-                case '"':
-                    quoted = !quoted;
-                    break;
-                case '\\':
-                    if (++index == line.Length || line[index] is not ('\\' or '"' or 'n' or 't' or 'b'))
-                        return false;
-                    break;
-            }
-        }
-        return !quoted;
-    }
-
-    private static bool IsConfigKey(string key) => key.Length > 0 && char.IsAsciiLetter(key[0]) &&
-        key.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
 
     internal static string? ReadBranchMetadataLine(string path)
     {
