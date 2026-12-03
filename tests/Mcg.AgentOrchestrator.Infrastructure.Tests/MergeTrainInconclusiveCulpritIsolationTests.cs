@@ -221,7 +221,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
                 if (Directory.Exists(pending)) Directory.Delete(pending);
                 File.WriteAllText(pending, "Block creation of the pending events directory");
             }
-        });
+        }, expectImplicationStoreFailure: eventWritten);
     }
 
     [Fact]
@@ -464,7 +464,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     }
 
     private void WithInconclusiveReachFailure(bool bothReach, Action<ReachScenario> verify,
-        Action<OrchestratorWorkspace>? beforeFailure = null)
+        Action<OrchestratorWorkspace>? beforeFailure = null, bool expectImplicationStoreFailure = false)
     {
         var copy = template.Copy(bothReach ? "two-inconclusive-reachers" : "one-inconclusive-reacher", 4, (repo, ids) =>
         {
@@ -504,7 +504,21 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             Assert.Contains(RemovedSource, projections[2].LandingPaths);
 
             beforeFailure?.Invoke(workspace);
-            var receipt = RunInconclusive(driver, goals, projections, [0, 1, 2]);
+            MergeTrainReceipt receipt;
+            if (expectImplicationStoreFailure)
+            {
+                var error = Assert.Throws<SqliteException>(() =>
+                {
+                    RunInconclusive(driver, goals, projections, [0, 1, 2]);
+                });
+                Assert.Contains("Block implication after audit append", error.Message);
+                receipt = Assert.Single(driver.MergeTrainReceiptStore!.ReadReceiptsForGoal(goals[0].Id));
+                Assert.Equal(MergeTrainGateOutcome.Failed, receipt.Outcome);
+            }
+            else
+            {
+                receipt = RunInconclusive(driver, goals, projections, [0, 1, 2]);
+            }
             Assert.Equal(1, verifier.RunCount);
             verify(new(workspace, driver, verifier, goals, projections, receipt));
             AssertNoMergeTrainWorkspaces(copy.Repo);

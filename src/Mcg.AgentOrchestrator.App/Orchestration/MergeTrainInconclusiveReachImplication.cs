@@ -68,15 +68,8 @@ internal static class MergeTrainInconclusiveReachImplication
             if (!writer.AppendRequired("train-attribution", member.GoalId.Value, FormatEvent(train, item),
                     eventId: $"train-inconclusive-reach:{train}:{key}")) continue;
 
-            try
-            {
-                store.RecordTrainImplicatedOwnChange(member.GoalId, item.OwnChangeIdentity, member.CandidateRevision,
-                    train, receipt.Identity.ObservedMainRevision);
-            }
-            catch (SqliteException)
-            {
-                // The audit event survives a failed store write and replay can finish it.
-            }
+            store.RecordTrainImplicatedOwnChange(member.GoalId, item.OwnChangeIdentity, member.CandidateRevision,
+                train, receipt.Identity.ObservedMainRevision);
         }
     }
 
