@@ -13,8 +13,12 @@ internal static class NormalizedGateResultStep
             if (read.Status != TestResultReadStatus.Readable)
                 return WithFailure(receipt, new(target, NormalizedTestResultWriteFailure.SourceNotReadable,
                     read.Detail ?? read.Status.ToString()));
-            NormalizedTestResultWriter.Write(target, sourceLabel, read.Records);
-            return receipt with { NormalizedTestResultPaths = [.. (receipt.NormalizedTestResultPaths ?? []), target] };
+            // Keep reporting conversion failures on the receipt. Readers project the
+            // canonical TRX on demand using the same serialization.
+            _ = NormalizedTestResultWriter.Serialize(sourceLabel, read.Records);
+            return receipt.TestResultPaths is [var resultPath] && string.Equals(resultPath, trxPath, StringComparison.Ordinal)
+                ? receipt with { TrxFailureProjectionValidated = true }
+                : receipt;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -22,6 +26,24 @@ internal static class NormalizedGateResultStep
                 ?? "No message provided.";
             return WithFailure(receipt, new(target, NormalizedTestResultWriteFailure.WriteFailed,
                 $"{ex.GetType().Name}: {firstLine}"));
+        }
+    }
+
+    internal static TestResultReadResult? ReadProjection(string trxPath)
+    {
+        try
+        {
+            var trx = new TrxTestResultSource().Read(trxPath);
+            if (trx.Status != TestResultReadStatus.Readable)
+                return null;
+
+            var json = NormalizedTestResultWriter.Serialize(TrxSourceLabel, trx.Records);
+            var projection = new NormalizedTestResultSource().ReadJson(json, trxPath);
+            return projection.Status == TestResultReadStatus.Readable ? projection : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
         }
     }
 

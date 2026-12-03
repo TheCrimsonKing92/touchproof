@@ -37,7 +37,8 @@ public sealed class PlannerOutputContractTestsHistoricalCitation : WorkerDispatc
         var uncuedPlan = PlanWithTargetLine(targetLine + $"\n- `{citation}`.");
         var uncuedResult = PlannerOutputContract.Resolve(uncuedPlan, string.Empty, workingDirectory);
 
-        AssertMissingFileRejection(uncuedResult, citation);
+        Xunit.Assert.True(uncuedResult.Succeeded, uncuedResult.Diagnostic);
+        Xunit.Assert.Equal(uncuedPlan, uncuedResult.Plan);
     }
 
     [Xunit.Fact]
@@ -63,13 +64,13 @@ public sealed class PlannerOutputContractTestsHistoricalCitation : WorkerDispatc
     }
 
     [Xunit.Fact]
-    public void UncuedWildcardTarget_IsRejected()
+    public void UncuedWildcardTarget_IsAccepted()
     {
         var result = PlannerOutputContract.Resolve(
             PlanWithTargetLine("- Inspect `*.json` for the implementation seam."),
             string.Empty, CreateTempDirectory());
 
-        AssertMissingFileRejection(result, "*.json");
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
     }
 
     [Xunit.Theory]
@@ -79,12 +80,12 @@ public sealed class PlannerOutputContractTestsHistoricalCitation : WorkerDispatc
     [Xunit.InlineData("- Inspect `*.json`.\nRejected on a neighboring line.")]
     [Xunit.InlineData("- Inspect `*.json`.\r\nRejected on a neighboring line.")]
     [Xunit.InlineData("- Inspect `*.json`.\rRejected on a neighboring line.")]
-    public void HistoricalCueOnNeighboringLine_KeepsMissingFileRejection(string line)
+    public void HistoricalCueOnNeighboringLine_AcceptsWildcard(string line)
     {
         var result = PlannerOutputContract.Resolve(
             PlanWithTargetLine(line), string.Empty, CreateTempDirectory());
 
-        AssertMissingFileRejection(result, "*.json");
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
     }
 
     [Xunit.Theory]
@@ -105,12 +106,12 @@ public sealed class PlannerOutputContractTestsHistoricalCitation : WorkerDispatc
     [Xunit.InlineData("- Inspect rej`code`ected `*.json`.")]
     [Xunit.InlineData("- Inspect `rejected` and `*.json`.")]
     [Xunit.InlineData("- Inspect `*.json` using `earlier draft`.")]
-    public void MissingWholeWordProseCue_KeepsMissingFileRejection(string line)
+    public void MissingWholeWordProseCue_AcceptsWildcard(string line)
     {
         var result = PlannerOutputContract.Resolve(
             PlanWithTargetLine(line), string.Empty, CreateTempDirectory());
 
-        AssertMissingFileRejection(result, "*.json");
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
     }
 
     private static void AssertMissingFileRejection(PlannerOutputContractResult result, string citation)

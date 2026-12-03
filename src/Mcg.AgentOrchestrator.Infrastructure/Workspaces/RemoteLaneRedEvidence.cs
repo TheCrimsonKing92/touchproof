@@ -13,20 +13,26 @@ internal static class RemoteLaneRedEvidence
             var folder = Path.GetDirectoryName(attemptPrefix);
             if (string.IsNullOrWhiteSpace(folder)) return missing;
             Directory.CreateDirectory(folder);
+            var retainedFolder = Path.GetFullPath(folder);
             var laneKey = SshRemoteLaneExecutor.LaneKey(lane);
-            var copied = new List<string>();
+            var retained = new List<string>();
             foreach (var source in fetchedTrxPaths)
             {
                 string? temporary = null;
                 try
                 {
                     if (!File.Exists(source)) continue;
+                    if (string.Equals(Path.GetDirectoryName(Path.GetFullPath(source)), retainedFolder, StringComparison.OrdinalIgnoreCase))
+                    {
+                        retained.Add(source);
+                        continue;
+                    }
                     var destination = Path.Combine(folder,
-                        AcceptanceArtifactFileNames.BoundFileName($"remote-red-{executorId}-{laneKey}", $"-{copied.Count + 1}.trx"));
+                        AcceptanceArtifactFileNames.BoundFileName($"remote-red-{executorId}-{laneKey}", $"-{retained.Count + 1}.trx"));
                     temporary = destination + $".tmp-{Guid.NewGuid():N}";
                     File.Copy(source, temporary);
                     File.Move(temporary, destination, overwrite: true);
-                    copied.Add(destination);
+                    retained.Add(destination);
                 }
                 catch (Exception) { /* Skip this receipt and retain any later evidence. */ }
                 finally
@@ -37,22 +43,28 @@ internal static class RemoteLaneRedEvidence
                 }
             }
 
-            foreach (var path in copied)
-            {
-                try
-                {
-                    var trx = AcceptanceTrxFailureReader.Read(path);
-                    if (trx.Status != AcceptanceTrxReadStatus.Readable || trx.Failures.Count == 0) continue;
-                    var first = trx.Failures[0];
-                    var name = string.IsNullOrWhiteSpace(first.TestName) ? "unknown" : first.TestName;
-                    var message = string.IsNullOrWhiteSpace(first.Message) ? "" : first.Message;
-                    if (message.Length > 300) message = message[..300];
-                    return $"exit={exitCode} failed={trx.Failures.Count} first={name}: {message}";
-                }
-                catch (Exception) { /* An unreadable receipt does not hide later failures. */ }
-            }
+            return Describe(retained, exitCode);
         }
         catch (Exception) { /* Optional diagnostics must never escape into execution. */ }
         return missing;
+    }
+
+    private static string Describe(IReadOnlyList<string> retainedTrxPaths, int exitCode)
+    {
+        foreach (var path in retainedTrxPaths)
+        {
+            try
+            {
+                var trx = AcceptanceTrxFailureReader.Read(path);
+                if (trx.Status != AcceptanceTrxReadStatus.Readable || trx.Failures.Count == 0) continue;
+                var first = trx.Failures[0];
+                var name = string.IsNullOrWhiteSpace(first.TestName) ? "unknown" : first.TestName;
+                var message = string.IsNullOrWhiteSpace(first.Message) ? "" : first.Message;
+                if (message.Length > 300) message = message[..300];
+                return $"exit={exitCode} failed={trx.Failures.Count} first={name}: {message}";
+            }
+            catch (Exception) { /* An unreadable receipt does not hide later failures. */ }
+        }
+        return $"exit={exitCode} trx=missing";
     }
 }

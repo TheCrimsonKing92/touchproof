@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -877,52 +878,13 @@ internal static partial class CliPersistentStateRunner
             loaded => $"{ConductorContinuitySupervisor.LoopReadyLinePrefix}lock=acquired state=loaded goals={loaded.Goals.Count}",
             line => EmitPreLoopReadiness(workspace, line),
             RunStartupSweep);
-
+        _ = ConductorStartupMemoryRelease.Release(Console.WriteLine);
         AgentOrchestratorKernel RunStartupSweep(AgentOrchestratorKernel startupKernel)
         {
             tickBaselines = OrchestratorSnapshot.Capture(startupKernel, includeDeferredRows: false).Goals.ToDictionary(goal => goal.Id, StringComparer.Ordinal);
-            // Copied goals retain process, worktree and build paths owned by the live workspace.
-            if (CliShadowStartCommand.IsNoDispatch(args))
-                return SeedProviderHoldHistory();
-            try
-            {
-                var openWorkGoalIds = new Lazy<IReadOnlyList<GoalId>>(() => TerminalOpenWorkCandidates.Read(stateRepository, Console.WriteLine));
-                var watchGoalId = ResolveConductWatchGoalId(args, startupKernel, currentGoalAtStartup, stateRepository);
-                var heartbeat = ConductorStartupHeartbeat.Shipped;
-                var sweepKernel = heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepKernelLoad, () => LoadConductLoopSweepKernel(
-                    stateRepository, startupKernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId, cleanupContext.Hooks, openWorkGoalIds));
-                var sweepTimelineBaseline = TerminalGoalSweepLifecycleEvents.Capture(sweepKernel);
-                var sweepCheckpoint = new CliOwnedGoalCheckpoint(stateRepository, sweepKernel);
-                var sweep = heartbeat.Run(ConductorStartupHeartbeat.Phases.TerminalSweep, () => StartupTerminalSweep.Run(
-                    sweepKernel, workspace, watchGoalId, cleanupContext.Hooks));
-                var metadataOnlyExcludedGoalCount = heartbeat.Run(ConductorStartupHeartbeat.Phases.MetadataExclusionCount, () => CountMetadataOnlyTerminalSweepExclusions(
-                    stateRepository, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId, cleanupContext.Hooks, openWorkGoalIds));
-                if (metadataOnlyExcludedGoalCount > 0)
-                {
-                    sweep = sweep with { ExcludedGoalCount = sweep.ExcludedGoalCount + metadataOnlyExcludedGoalCount };
-                }
-
-                heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepSurfacing, () => { TerminalGoalSweepTextView.PrintTerminalGoalSweep(sweep, includeBlockers: ConductLoopWillExitBeforeFirstTick(args, workspace.ConductorStopFilePath));
-                    TerminalGoalSweepAttention.Surface(sweepKernel, sweep, workspace.OrchestratorDirectory, watchGoalId); });
-                heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepPersistence, () => {
-                    PersistSweepChanges(sweepKernel, sweepCheckpoint, workspace.OrchestratorDirectory);
-                    TerminalGoalSweepLifecycleEvents.Publish(
-                        sweepKernel, sweepTimelineBaseline, sweep.Goals.Select(goal => goal.GoalId),
-                        new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch), Console.WriteLine);
-                    startupKernel = LoadLoopKernel();
-                    tickBaselines = OrchestratorSnapshot.Capture(startupKernel, includeDeferredRows: false).Goals.ToDictionary(goal => goal.Id, StringComparer.Ordinal);
-                });
-                heartbeat.Run(ConductorStartupHeartbeat.Phases.OrphanWorktreeSweep, () => cleanupContext.Scheduler.SweepIfDue(workspace.ExecutionDirectory, sweepKernel, "conductor-startup"));
-                heartbeat.Run(ConductorStartupHeartbeat.Phases.RemoteMirrorStart, () => RemoteGitMirror.TryStartBackgroundProcessing(sweepKernel, workspace.ExecutionDirectory, watchGoalId, workspace.IntegrationBranch));
-            }
-            catch (Exception ex)
-            {
-                EmitPreLoopJanitorialFailure(workspace, ex);
-            }
-            return SeedProviderHoldHistory();
-
-            AgentOrchestratorKernel SeedProviderHoldHistory() => ProviderHoldHistoryStartupSeed.ApplyRequired(
-                startupKernel, stateRepository, Console.WriteLine, ConductorStartupHeartbeat.Shipped);
+            return RunConductStartupSweep(args, stateRepository, workspace, startupKernel, currentGoalAtStartup,
+                cleanupContext, LoadLoopKernel, reloaded => tickBaselines = OrchestratorSnapshot.Capture(
+                    reloaded, includeDeferredRows: false).Goals.ToDictionary(goal => goal.Id, StringComparer.Ordinal)).Kernel;
         }
 
         var loopCurrentGoal = ResolveCurrentGoal(kernel, currentGoal?.Id.Value);
@@ -1444,88 +1406,81 @@ internal static partial class CliPersistentStateRunner
             : stateRepository.LoadGoalsAsync(resolvedIds).GetAwaiter().GetResult();
     }
 
-    private static AgentOrchestratorKernel LoadConductLoopSweepKernel(
-        ITransactionalOrchestratorStateRepository stateRepository,
-        AgentOrchestratorKernel workingSetKernel,
-        string executionDirectory, string integrationBranch,
-        GoalId? onlyGoalId,
-        GoalWorktreeCleanupHooks cleanupHooks, Lazy<IReadOnlyList<GoalId>> openWorkGoalIds)
+    internal static (AgentOrchestratorKernel Kernel, TerminalGoalSweepResult? Sweep) RunConductStartupSweep(
+        IReadOnlyList<string> args, ITransactionalOrchestratorStateRepository stateRepository,
+        OrchestratorWorkspace workspace, AgentOrchestratorKernel startupKernel, Goal? currentGoal,
+        WorktreeCleanupContext cleanupContext, Func<AgentOrchestratorKernel> loadLoopKernel,
+        Action<AgentOrchestratorKernel> onReload, ConductorStartupHeartbeat? heartbeat = null,
+        Action<AgentOrchestratorKernel>? observeSweepKernel = null)
     {
-        var candidates = ResolveTerminalSweepCandidateIds(stateRepository, executionDirectory, integrationBranch, onlyGoalId, cleanupHooks, openWorkGoalIds)
-            .Where(id => workingSetKernel.Goals.FirstOrDefault(goal => goal.Id == id) is not { IsMetadataOnly: false })
-            .ToArray();
-        if (candidates.Length == 0)
+        heartbeat ??= ConductorStartupHeartbeat.Shipped;
+        TerminalGoalSweepResult? sweep = null;
+        // Copied goals retain process, worktree and build paths owned by the live workspace.
+        if (!CliShadowStartCommand.IsNoDispatch(args))
         {
-            return workingSetKernel;
+            try
+            {
+                sweep = RunConductStartupSweepPhases(args, stateRepository, workspace, startupKernel, currentGoal,
+                    cleanupContext, heartbeat, ReloadLoopKernel, observeSweepKernel);
+            }
+            catch (Exception ex)
+            {
+                EmitPreLoopJanitorialFailure(workspace, ex);
+            }
         }
 
-        var terminalKernel = stateRepository.LoadGoalsAsync(candidates).GetAwaiter().GetResult();
-        return MergeKernels(workingSetKernel, terminalKernel.ExportSnapshot().Goals);
+        var kernel = ProviderHoldHistoryStartupSeed.ApplyRequired(startupKernel, stateRepository, Console.WriteLine, heartbeat);
+        return (kernel, sweep);
+
+        void ReloadLoopKernel()
+        {
+            startupKernel = loadLoopKernel();
+            onReload(startupKernel);
+        }
     }
 
-    private static IReadOnlyList<GoalId> ResolveTerminalSweepCandidateIds(
-        ITransactionalOrchestratorStateRepository stateRepository,
-        string executionDirectory, string integrationBranch,
-        GoalId? onlyGoalId,
-        GoalWorktreeCleanupHooks cleanupHooks, Lazy<IReadOnlyList<GoalId>> openWorkGoalIds)
+    // The sweep-only kernel and checkpoint leave this frame before provider history is seeded.
+    // The mirror owns its goal array independently until its background processing completes.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static TerminalGoalSweepResult RunConductStartupSweepPhases(
+        IReadOnlyList<string> args, ITransactionalOrchestratorStateRepository stateRepository,
+        OrchestratorWorkspace workspace, AgentOrchestratorKernel startupKernel, Goal? currentGoal,
+        WorktreeCleanupContext cleanupContext, ConductorStartupHeartbeat heartbeat,
+        Action reloadLoopKernel, Action<AgentOrchestratorKernel>? observeSweepKernel)
     {
-        if (onlyGoalId is not null)
+        var openWorkGoalIds = new Lazy<IReadOnlyList<GoalId>>(() => TerminalOpenWorkCandidates.Read(stateRepository, Console.WriteLine));
+        var watchGoalId = ResolveConductWatchGoalId(args, startupKernel, currentGoal, stateRepository);
+        var sweepKernel = heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepKernelLoad, () => ConductStartupSweepSnapshots.Load(
+            stateRepository, startupKernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId,
+            cleanupContext.Hooks, openWorkGoalIds));
+        observeSweepKernel?.Invoke(sweepKernel);
+        var sweepTimelineBaseline = TerminalGoalSweepLifecycleEvents.Capture(sweepKernel);
+        var sweepCheckpoint = new CliOwnedGoalCheckpoint(stateRepository, sweepKernel);
+        var sweep = heartbeat.Run(ConductorStartupHeartbeat.Phases.TerminalSweep, () => StartupTerminalSweep.Run(
+            sweepKernel, workspace, watchGoalId, cleanupContext.Hooks));
+        var metadataOnlyExcludedGoalCount = heartbeat.Run(ConductorStartupHeartbeat.Phases.MetadataExclusionCount, () => ConductStartupSweepSnapshots.CountMetadataOnlyExclusions(
+            stateRepository, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId, cleanupContext.Hooks, openWorkGoalIds));
+        if (metadataOnlyExcludedGoalCount > 0)
         {
-            return [onlyGoalId];
+            sweep = sweep with { ExcludedGoalCount = sweep.ExcludedGoalCount + metadataOnlyExcludedGoalCount };
         }
 
-        var summaries = stateRepository.ListConductLoopGoalMetadataAsync().GetAwaiter().GetResult();
-        return ResolveTerminalSweepCandidateIds(summaries, executionDirectory, integrationBranch, onlyGoalId, cleanupHooks)
-            .Concat(openWorkGoalIds.Value)
-            .Distinct().ToArray();
-    }
-
-    private static IReadOnlyList<GoalId> ResolveTerminalSweepCandidateIds(
-        IReadOnlyList<GoalSummary> summaries,
-        string executionDirectory, string integrationBranch,
-        GoalId? onlyGoalId,
-        GoalWorktreeCleanupHooks cleanupHooks)
-    {
-        if (onlyGoalId is not null)
+        heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepSurfacing, () =>
         {
-            return [onlyGoalId];
-        }
-
-        using var gitFacts = GoalGitFactIndex.Build(executionDirectory, integrationBranch);
-        return summaries
-            .Where(summary => IsConductLoopTerminalStatus(summary.Status))
-            .Select(summary => new GoalId(summary.Id))
-            // Presence-only test: the owner changes no selection, but owns the backoff-read warning.
-            .Where(id =>
-                gitFacts.HasGoalBranch(GoalWorktrees.BranchName(id)) ||
-                GoalWorktrees.TryResolve(executionDirectory, id) is not null ||
-                GoalWorktrees.TryGetCleanupBackoff(executionDirectory, id, cleanupHooks) is not null)
-            .Distinct()
-            .ToArray();
-    }
-
-    private static int CountMetadataOnlyTerminalSweepExclusions(
-        ITransactionalOrchestratorStateRepository stateRepository,
-        string executionDirectory, string integrationBranch,
-        GoalId? onlyGoalId,
-        GoalWorktreeCleanupHooks cleanupHooks, Lazy<IReadOnlyList<GoalId>> openWorkGoalIds)
-    {
-        if (onlyGoalId is not null)
+            TerminalGoalSweepTextView.PrintTerminalGoalSweep(sweep, includeBlockers: ConductLoopWillExitBeforeFirstTick(args, workspace.ConductorStopFilePath));
+            TerminalGoalSweepAttention.Surface(sweepKernel, sweep, workspace.OrchestratorDirectory, watchGoalId);
+        });
+        heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepPersistence, () =>
         {
-            return 0;
-        }
-
-        var summaries = stateRepository.ListConductLoopGoalMetadataAsync().GetAwaiter().GetResult();
-        var hydratedSweepCandidateIds = ResolveTerminalSweepCandidateIds(summaries, executionDirectory, integrationBranch, onlyGoalId, cleanupHooks)
-            .Concat(openWorkGoalIds.Value)
-            .Select(id => id.Value)
-            .ToHashSet(StringComparer.Ordinal);
-        return summaries
-            .Where(summary => IsConductLoopTerminalStatus(summary.Status))
-            .Select(summary => summary.Id)
-            .Where(id => !hydratedSweepCandidateIds.Contains(id))
-            .Distinct(StringComparer.Ordinal)
-            .Count();
+            PersistSweepChanges(sweepKernel, sweepCheckpoint, workspace.OrchestratorDirectory);
+            TerminalGoalSweepLifecycleEvents.Publish(
+                sweepKernel, sweepTimelineBaseline, sweep.Goals.Select(goal => goal.GoalId),
+                new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch), Console.WriteLine);
+            reloadLoopKernel();
+        });
+        heartbeat.Run(ConductorStartupHeartbeat.Phases.OrphanWorktreeSweep, () => cleanupContext.Scheduler.SweepIfDue(workspace.ExecutionDirectory, sweepKernel, "conductor-startup"));
+        heartbeat.Run(ConductorStartupHeartbeat.Phases.RemoteMirrorStart, () => RemoteGitMirror.TryStartBackgroundProcessing(sweepKernel, workspace.ExecutionDirectory, watchGoalId, workspace.IntegrationBranch));
+        return sweep;
     }
 
     internal static void PersistSweepChanges(
@@ -1533,18 +1488,6 @@ internal static partial class CliPersistentStateRunner
         CliOwnedGoalCheckpoint checkpoint,
         string orchestratorDirectory)
         => checkpoint.PersistSweep(sweepKernel, orchestratorDirectory);
-
-    private static AgentOrchestratorKernel MergeKernels(
-        AgentOrchestratorKernel baseKernel,
-        IReadOnlyList<GoalSnapshot> additionalGoals)
-    {
-        var snapshot = OrchestratorSnapshot.Capture(baseKernel, includeDeferredRows: false);
-        var existing = snapshot.Goals.Select(goal => goal.Id).ToHashSet(StringComparer.Ordinal);
-        var mergedGoals = snapshot.Goals
-            .Concat(additionalGoals.Where(goal => existing.Add(goal.Id)))
-            .ToArray();
-        return AgentOrchestratorKernel.FromSnapshot(snapshot with { Goals = mergedGoals });
-    }
 
     private static bool IsConductLoopTerminalStatus(string status) => ConductLoopGoalStatus.IsTerminal(status);
 

@@ -54,7 +54,6 @@ public sealed class PlannerOutputContractRuntimeMentionTests : WorkerDispatchTes
     [Xunit.Theory]
     [Xunit.InlineData("  - Inspect `tests/Shared.cs`.", "tests/Shared.cs")]
     [Xunit.InlineData("  - Inspect `Shared.cs` (fixture path).", "Shared.cs")]
-    [Xunit.InlineData("  - Inspect `tests/*.cs` (fixture path).", "tests/*.cs")]
     [Xunit.InlineData("  - Inspect `tests/Shared.cs` alongside `src/Present.cs` (fixture path).", "tests/Shared.cs")]
     public void Resolve_FixturePathWithoutAdjacentEligibleMarker_KeepsDiagnostic(string excerpt, string citation)
     {
@@ -80,9 +79,6 @@ public sealed class PlannerOutputContractRuntimeMentionTests : WorkerDispatchTes
     [Xunit.InlineData("Missing.yaml")]
     [Xunit.InlineData("lease/lease.json")]
     [Xunit.InlineData(".orchestrator-other/settings.json")]
-    [Xunit.InlineData("*.json")]
-    [Xunit.InlineData(".orchestrator/*.json")]
-    [Xunit.InlineData(".orchestrator/settings?.json")]
     [Xunit.InlineData("$1.cs")]
     [Xunit.InlineData("${var}/Missing.cs")]
     public void Resolve_MissingCitation_KeepsDiagnostic(string citation)
@@ -94,6 +90,19 @@ public sealed class PlannerOutputContractRuntimeMentionTests : WorkerDispatchTes
             $"target citation '{citation}' does not exist and is not marked as a new file",
             result.Diagnostic, StringComparison.Ordinal);
         Xunit.Assert.Contains($"Offending citation: '{citation}'", result.Diagnostic, StringComparison.Ordinal);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("  - Inspect `*.json` for the concrete implementation seam.")]
+    [Xunit.InlineData("  - Inspect `.orchestrator/*.json` for the concrete implementation seam.")]
+    [Xunit.InlineData("  - Inspect `.orchestrator/settings?.json` for the concrete implementation seam.")]
+    [Xunit.InlineData("  - Inspect `tests/*.cs` (fixture path).")]
+    public void Resolve_UnmarkedWildcardCitation_IsAccepted(string excerpt)
+    {
+        var result = ResolveExcerpt(excerpt);
+
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
+        Xunit.Assert.Contains(excerpt.Trim(), result.Plan, StringComparison.Ordinal);
     }
 
     [Xunit.Fact]

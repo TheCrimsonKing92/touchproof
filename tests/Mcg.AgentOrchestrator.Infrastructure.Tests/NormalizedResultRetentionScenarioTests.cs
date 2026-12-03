@@ -164,6 +164,10 @@ public sealed class NormalizedResultRetentionScenarioTests
             }, ["go", "test", "-json", "-count=1", "./..."],
             new(0, GoTestJsonGateReceiptTests.StreamA), sources, Path.Combine(goalDirectory, attemptId),
             value => value, new("go test", true, 0, null));
+        var trx = Assert.Single(receipt.TestResultPaths!);
+        var peer = NormalizedTestResultWriter.PathFor(trx);
+        NormalizedTestResultWriter.Write(peer, "go-test-json", new TrxTestResultSource().Read(trx).Records);
+        receipt = receipt with { NormalizedTestResultPaths = [peer] };
         var metadata = Path.Combine(goalDirectory, attemptId + ".attempt.json");
         File.WriteAllText(metadata, JsonSerializer.Serialize(new
         {

@@ -69,6 +69,14 @@ internal static class HumanInputAnswerOutcomePredictor
 
 internal static class HumanInputAnswerRouting
 {
+    private static readonly string PlannerContractRejectionMarker =
+        DispatchFailureDiagnosticMarker.Format(DispatchFailureDiagnosticMarker.PlannerOutputContractRejected);
+
+    internal static bool IsPlannerContractRejected(TaskSpec task, TaskVerificationRecord verification) =>
+        task.RequiredRole == AgentRole.Planner && verification.StandardError
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains(PlannerContractRejectionMarker, StringComparer.Ordinal);
+
     internal static bool RecordPlannerDispatchWait(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task,
         TaskVerificationRecord verification, HumanInputDirectiveParseResult batch, PendingPlannerArtifact? artifact,
         object requestLock)

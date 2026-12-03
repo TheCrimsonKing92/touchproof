@@ -289,11 +289,13 @@ internal static class RemoteFirstFocusedEvidence
                 TestProjectPath: run.Check.Project, FailingTestIdentities: retainedFailures);
             // Normalize only retained evidence; conversion cannot change the source verdict.
             var normalizedPaths = new List<string>();
+            var trxFailureProjectionValidated = false;
             NormalizedTestResultWriteFailure? conversionFailure = null;
             foreach (var path in paths)
             {
                 var normalized = NormalizedGateResultStep.Apply(verdict, path, NormalizedGateResultStep.TrxSourceLabel);
                 if (normalized.NormalizedTestResultPaths is { } written) normalizedPaths.AddRange(written);
+                trxFailureProjectionValidated |= normalized.TrxFailureProjectionValidated;
                 if (normalized.NormalizedTestResultWriteFailure is not { } failure) continue;
                 conversionFailure = conversionFailure is null ? failure : conversionFailure with
                 {
@@ -304,6 +306,7 @@ internal static class RemoteFirstFocusedEvidence
             verdict = verdict with
             {
                 NormalizedTestResultPaths = normalizedPaths.ToArray(),
+                TrxFailureProjectionValidated = trxFailureProjectionValidated,
                 NormalizedTestResultWriteFailure = conversionFailure
             };
             Finish(run, code, reason, result, verdict);

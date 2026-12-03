@@ -300,16 +300,33 @@ internal sealed partial class ConductorContinuitySupervisor(
             }
             // This is the common launch boundary for first, renewal, restore and
             // successor children. An inherited child is observed, never launched here.
-            if (activeChild is null && (successor is not null || currentBuild.CommandPrefix is not null))
+            while (activeChild is null && (successor is not null || currentBuild.CommandPrefix is not null))
             {
                 var folder = successor?.RunDirectory ?? currentBuild.StagedBuildId;
                 var appLeaf = Path.GetFileName(successor?.AppDllPath ?? currentBuild.CommandPrefix![1]);
                 var launch = successor is not null ? "successor" : restoring ? "restore-child" :
                     attempt == 1 ? "first-child" : "renewal-child";
+                // Drop a damaged successor before considering home adoption for the retained launch.
+                var followerRunning = successor is null && homeBuildFollower is not null
+                    ? new ConductorSupervisorBuildIdentity(currentBuild.CommitSha, currentBuild.StagedBuildId)
+                    : null;
                 if (!EnsureLaunchClosure(folder, appLeaf, launch, attempt, closureInventories,
-                    blockedActivationCommit, restoring ? currentBuild.CommitSha : null,
+                    blockedActivationCommit, restoring ? currentBuild.CommitSha : null, followerRunning,
                     cancellationToken, out var fresh, out var closureFailure))
                 {
+                    if (successor is not null)
+                    {
+                        EmitHandoff("failed", attempt,
+                            $"LOOP_HANDOFF_FAILED attempt={attempt} phase=run-closure {closureFailure} activationSuppressed=true",
+                            0, stdoutPath, stderrPath);
+                        blockedActivationCommit = successor.RepositoryHead;
+                        successor.RunDirectoryLease?.Dispose();
+                        pendingSuccessor = successor = null;
+                        fallbackStoreObservation = null;
+                        if (appliedUpgrade is not null && !CanRestore(0, stdoutPath, stderrPath)) return 1;
+                        continue;
+                    }
+
                     var detail = $"SUPERVISOR_ESCALATED reason=run-closure-damaged {closureFailure}";
                     TryAppendConductEvent(detail);
                     Record("restart", "escalated", attempt, detail, 0, stdoutPath, stderrPath);
@@ -331,6 +348,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                         NoteAdoptedBuild(currentBuild);
                     }
                 }
+                break;
             }
             var childArgs = ComposeChildArguments(args, projectName, tenantName, artifactPath,
                 homeBuildFollower is not null ? blockedActivationCommit : null,
@@ -964,7 +982,8 @@ internal sealed partial class ConductorContinuitySupervisor(
     private bool EnsureLaunchClosure(
         string folder, string appLeaf, string launch, int attempt,
         Dictionary<string, IReadOnlyCollection<string>> inventories,
-        string? blockedActivationCommit, string? retainedCommit, CancellationToken cancellationToken,
+        string? blockedActivationCommit, string? retainedCommit,
+        ConductorSupervisorBuildIdentity? followerRunning, CancellationToken cancellationToken,
         out ConductorPreparedSuccessor? fresh, out string? failure)
     {
         ConductorRunClosureVerdict Check(string directory, string leaf)
@@ -983,7 +1002,7 @@ internal sealed partial class ConductorContinuitySupervisor(
         static string Describe(ConductorRunClosureVerdict verdict) =>
             $"folder={Sanitize(verdict.Folder)} expected={verdict.Expected?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"} " +
             $"actual={verdict.Actual?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"} " +
-            $"firstMissing={Sanitize(verdict.FirstMissing)} reason={verdict.Reason}";
+            $"firstMissing={Sanitize(verdict.FirstMissing)} reason={verdict.Reason} lastChange={Sanitize(verdict.LastChange)}";
 
         fresh = null;
         failure = null;
@@ -991,7 +1010,7 @@ internal sealed partial class ConductorContinuitySupervisor(
         var original = Check(folder, appLeaf);
         if (original.Intact) return true;
         failure = Describe(original);
-        if (stageSuccessor is null && stageSuccessorWithHook is null)
+        if (stageSuccessor is null && stageSuccessorWithHook is null && followerRunning is null)
         {
             failure += " recovery=staging-unavailable";
             return false;
@@ -999,10 +1018,10 @@ internal sealed partial class ConductorContinuitySupervisor(
         ConductorPreparedSuccessor? replacement = null;
         try
         {
-            // Reuse the launcher's publication path. Recovery does not run schema
-            // upgrade hooks; it preserves the pending launch's continuity role.
+            // Publication and follower adoption both recover the closure without schema upgrades.
             replacement = stageSuccessor is not null ? stageSuccessor(cancellationToken) :
-                stageSuccessorWithHook!(static (_, _, _) => { }, cancellationToken);
+                stageSuccessorWithHook is not null ? stageSuccessorWithHook(static (_, _, _) => { }, cancellationToken) :
+                homeBuildFollower!.PrepareCurrent(followerRunning!, blockedActivationCommit, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (replacement is null)
             {

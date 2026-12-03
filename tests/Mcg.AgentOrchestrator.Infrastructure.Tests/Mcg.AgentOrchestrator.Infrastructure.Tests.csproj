@@ -40,9 +40,12 @@
     <Compile Remove="Fixtures\NativeArgumentProbe\**\*.cs" />
     <Compile Remove="Fixtures\SupervisorLaunchProbe\**\*.cs" />
     <Compile Remove="Fixtures\WorktreeSerializationProbe\**\*.cs" />
+    <Compile Include="StorageRetention\FixtureRootedStorageHealthWriter.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ProcessImagePathResolver.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ConductorStartCallerProbe.cs" />
     <Content Include="TestData\Fixtures\progressive-review-10bd7223.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="TestData\Fixtures\FocusedTrxProjection\retained.trx;TestData\Fixtures\FocusedTrxProjection\retained.ctrf.json"
+             CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\impact-replay-retained-3d6a5860.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\impact-replay-retained-94-regression.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\impact-replay-retained-94-regression.provenance.json" CopyToOutputDirectory="PreserveNewest" />

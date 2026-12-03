@@ -35,10 +35,10 @@ public sealed class RemoteFirstFocusedEvidenceNormalizedResultTests : RemoteFirs
         var check = Assert.Single(result.Checks);
         AssertSourcePreserved(scenario, fake, check, sources, red);
         Assert.Null(check.NormalizedTestResultWriteFailure);
-        var normalizedPath = Assert.Single(check.NormalizedTestResultPaths!);
-        Assert.Equal(NormalizedTestResultWriter.PathFor(Assert.Single(check.TestResultPaths!)), normalizedPath);
-        AssertRoundTrip(sources[0], normalizedPath);
-        var records = new NormalizedTestResultSource().Read(normalizedPath).Records;
+        Assert.Empty(check.NormalizedTestResultPaths ?? []);
+        Assert.True(check.TrxFailureProjectionValidated);
+        var retainedPath = Assert.Single(check.TestResultPaths!);
+        var records = AssertRoundTrip(sources[0], retainedPath).Records;
         Assert.Equal(3, records.Count);
         Assert.Equal(red ? TestResultStatus.Failed : TestResultStatus.Passed, records[0].Status);
         Assert.Equal(125L, records[0].DurationMs);
@@ -86,15 +86,12 @@ public sealed class RemoteFirstFocusedEvidenceNormalizedResultTests : RemoteFirs
         var check = Assert.Single(result.Checks);
         AssertSourcePreserved(scenario, fake, check, sources, red);
         var retained = check.TestResultPaths!;
-        var expectedPaths = retained.Where((_, index) => !failedIndices.Contains(index))
-            .Select(NormalizedTestResultWriter.PathFor).ToArray();
-        Assert.NotNull(check.NormalizedTestResultPaths);
-        Assert.Equal(expectedPaths, check.NormalizedTestResultPaths);
+        Assert.Empty(check.NormalizedTestResultPaths ?? []);
         for (var index = 0; index < sources.Length; index++)
         {
-            var target = NormalizedTestResultWriter.PathFor(retained[index]);
-            if (failedIndices.Contains(index)) Assert.False(File.Exists(target));
-            else AssertRoundTrip(sources[index], target);
+            Assert.False(File.Exists(NormalizedTestResultWriter.PathFor(retained[index])));
+            if (failedIndices.Contains(index)) Assert.Null(NormalizedGateResultStep.ReadProjection(retained[index]));
+            else AssertRoundTrip(sources[index], retained[index]);
         }
         var failure = Assert.IsType<NormalizedTestResultWriteFailure>(check.NormalizedTestResultWriteFailure);
         Assert.Equal(NormalizedTestResultWriter.PathFor(retained[failedIndices[0]]), failure.TargetPath);
@@ -198,11 +195,11 @@ public sealed class RemoteFirstFocusedEvidenceNormalizedResultTests : RemoteFirs
         Assert.Equal(health.Expected, health.Observed);
     }
 
-    private static void AssertRoundTrip(string source, string normalizedPath)
+    private static TestResultReadResult AssertRoundTrip(string source, string retainedPath)
     {
-        Assert.True(File.Exists(normalizedPath));
+        Assert.False(File.Exists(NormalizedTestResultWriter.PathFor(retainedPath)));
         var original = new TrxTestResultSource().Read(source);
-        var normalized = new NormalizedTestResultSource().Read(normalizedPath);
+        var normalized = Assert.IsType<TestResultReadResult>(NormalizedGateResultStep.ReadProjection(retainedPath));
         Assert.Equal(TestResultReadStatus.Readable, original.Status);
         Assert.Equal(TestResultReadStatus.Readable, normalized.Status);
         Assert.NotEmpty(original.Records);
@@ -218,5 +215,6 @@ public sealed class RemoteFirstFocusedEvidenceNormalizedResultTests : RemoteFirs
             Assert.Equal(expected with { SuitePath = actual.SuitePath, Attempts = actual.Attempts }, actual);
             Assert.Equal("trx", actual.ReportedBy);
         }
+        return normalized;
     }
 }

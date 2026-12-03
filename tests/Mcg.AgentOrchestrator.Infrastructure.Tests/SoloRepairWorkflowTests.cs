@@ -1193,6 +1193,114 @@ public sealed class SoloRepairWorkflowTests
     }
 
     [Fact]
+    public async Task UnlandedRepair_PassingValidationOnCurrentMain_ReleasesDependentToFreshGate()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        fixture.Git("checkout", "main");
+        var workspace = Workspace(fixture);
+        var kernel = fixture.Kernel;
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var goal = NewCandidate(fixture, kernel);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
+        var verifier = new ControlledVerifier(fixture.Root);
+        var driver = Driver(kernel, workspace, verifier);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+
+        AssertHold(Complete(driver, goal, await ProduceFailure(fixture, goal)), SoloHoldReasons.RepairPending);
+        var finding = Assert.Single(store.ReadFindings(goal.Id.Value));
+        Assert.True(finding.Inherited, finding.Reason);
+        var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(finding.GroupKey));
+        Assert.Equal(SoloRepairGroupState.Bound, group.State);
+        var repair = kernel.GetGoal(new GoalId(Assert.IsType<string>(group.RepairGoal)));
+        var repairStatus = repair.Status;
+        Assert.False(repair.IsTerminal);
+        Assert.Empty(verifier.FocusedRuns);
+
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main independently of the repair");
+        var main = fixture.Git("rev-parse", "HEAD");
+        Assert.NotEqual(finding.Baseline, main);
+        Assert.Null(SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repair.Id, main));
+        var worktree = Worktree(fixture, goal);
+        RunGit(worktree, "rebase", "main");
+        var candidate = RunGit(worktree, "rev-parse", "HEAD");
+        verifier.Finding = finding;
+
+        AssertFreshRepairGate(driver.AdvanceOnce(goal, Policy), goal, main);
+        Assert.Equal((finding.Request!, main), Assert.Single(verifier.FocusedRuns));
+        Assert.True(store.IsEvidenceCurrent(goal.Id.Value, [finding], candidate, main));
+        Assert.False(store.IsEvidenceCurrent(goal.Id.Value, [finding], candidate, finding.Baseline));
+        Assert.Equal(repairStatus, kernel.GetGoal(repair.Id).Status);
+        var reconciled = Assert.IsType<SoloRepairGroup>(store.ReadGroup(group.Key));
+        Assert.Equal(group, reconciled with { ValidatedAt = group.ValidatedAt });
+        Assert.NotNull(reconciled.ValidatedAt);
+        Assert.Null(SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repair.Id, main));
+    }
+
+    [Fact]
+    public async Task TwoRowsOfOneClass_OneLanding_ReleasesDependentsOfBothRepairGroups()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        fixture.Git("checkout", "main");
+        var workspace = Workspace(fixture);
+        var kernel = fixture.Kernel;
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var first = NewCandidate(fixture, kernel);
+        await repository.SaveAsync(kernel);
+        var verifier = new ControlledVerifier(fixture.Root);
+        var driver = Driver(kernel, workspace, verifier);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+
+        async Task<(SoloRepairFinding Finding, Goal Repair)> HoldOnRow(Goal goal, string testCase)
+        {
+            await fixture.Produce(baselineFails: true, attemptId: goal.Id.Value, candidateWorktree: Worktree(fixture, goal),
+                goal: goal, singleRow: true, firstCase: testCase);
+            AssertHold(Complete(driver, goal, fixture.Summary), SoloHoldReasons.RepairPending);
+            var finding = Assert.Single(store.ReadFindings(goal.Id.Value));
+            Assert.True(finding.Inherited, finding.Reason);
+            Assert.Equal(First + testCase, finding.Identity);
+            var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(finding.GroupKey));
+            Assert.Equal(SoloRepairGroupState.Bound, group.State);
+            return (finding, kernel.GetGoal(new GoalId(Assert.IsType<string>(group.RepairGoal))));
+        }
+
+        var (firstFinding, landedRepair) = await HoldOnRow(first, "(value: 1)");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main");
+        var second = NewCandidate(fixture, kernel);
+        await repository.SaveAsync(kernel);
+        driver = Driver(kernel, workspace, verifier);
+        var (secondFinding, unlandedRepair) = await HoldOnRow(second, "(value: 2)");
+        Assert.NotEqual(firstFinding.Main, secondFinding.Main);
+        Assert.NotEqual(firstFinding.GroupKey, secondFinding.GroupKey);
+        Assert.NotEqual(landedRepair.Id, unlandedRepair.Id);
+        Assert.False(unlandedRepair.IsTerminal);
+        var unlandedStatus = unlandedRepair.Status;
+        Assert.Empty(verifier.FocusedRuns);
+
+        var main = LandRepair(fixture, workspace, landedRepair);
+        Assert.Equal(main, SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, landedRepair.Id, main));
+        Assert.Null(SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, unlandedRepair.Id, main));
+        Assert.NotEqual(SoloBaselineRepairStore.ValidationKey(firstFinding, main),
+            SoloBaselineRepairStore.ValidationKey(secondFinding, main));
+
+        RunGit(Worktree(fixture, first), "rebase", "main");
+        verifier.Finding = firstFinding;
+        AssertFreshRepairGate(driver.AdvanceOnce(first, Policy), first, main);
+        Assert.NotNull(store.ReadGroup(firstFinding.GroupKey)?.ValidatedAt);
+        Assert.Equal("passed", store.ReadRepairValidation(firstFinding, main)?.Outcome);
+        Assert.Null(store.ReadRepairValidation(secondFinding, main));
+
+        RunGit(Worktree(fixture, second), "rebase", "main");
+        verifier.Finding = secondFinding;
+        AssertFreshRepairGate(driver.AdvanceOnce(second, Policy), second, main);
+        Assert.Equal("passed", store.ReadRepairValidation(secondFinding, main)?.Outcome);
+        Assert.Equal(new[] { (firstFinding.Request!, main), (secondFinding.Request!, main) }, verifier.FocusedRuns);
+        Assert.Equal(unlandedRepair.Id.Value, store.ReadGroup(secondFinding.GroupKey)?.RepairGoal);
+        Assert.Equal(unlandedStatus, kernel.GetGoal(unlandedRepair.Id).Status);
+        Assert.Null(SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, unlandedRepair.Id, main));
+    }
+
+    [Fact]
     public async Task SharedRepair_DifferentLanesAndRevisions_JoinsOneRepairAndReleasesBothOnLanding()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
@@ -1204,7 +1312,7 @@ public sealed class SoloRepairWorkflowTests
         var maintenance = await portfolio.AddEpicAsync("baseline-maintenance");
         var first = NewCandidate(fixture, kernel);
         await repository.SaveAsync(kernel);
-        var verifier = new ControlledVerifier(fixture.Root);
+        var verifier = new ControlledVerifier(fixture.Root) { ValidationPass = (identity, _) => identity == First };
         var driver = Driver(kernel, workspace, verifier);
         var path = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         var store = new SoloBaselineRepairStore(path);
@@ -1256,9 +1364,11 @@ public sealed class SoloRepairWorkflowTests
             AssertFreshRepairGate(driver.AdvanceOnce(waiter, Policy), waiter, main);
         }
         RunGit(Worktree(fixture, differentTest), "rebase", "main");
+        verifier.Finding = otherFinding;
         AssertHold(driver.AdvanceOnce(differentTest, Policy), SoloHoldReasons.RepairPending);
-        Assert.Equal((firstFinding.Request!, main), Assert.Single(verifier.FocusedRuns));
+        Assert.Equal(new[] { (firstFinding.Request!, main), (otherFinding.Request!, main) }, verifier.FocusedRuns);
         Assert.Equal("passed", store.ReadRepairValidation(secondFinding, main)?.Outcome);
+        Assert.Equal("failed", store.ReadRepairValidation(otherFinding, main)?.Outcome);
     }
 
     [Fact]
@@ -1307,7 +1417,12 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(first.Finding.GroupKey, second.Finding.GroupKey);
         Assert.NotEqual(first.Group.Key, second.Group.Key);
         Assert.NotEqual(first.Repair.Id, second.Repair.Id);
-        var verifier = new ControlledVerifier(fixture.Root) { Finding = first.Finding };
+        var preLandingMain = fixture.Git("rev-parse", "main");
+        var verifier = new ControlledVerifier(fixture.Root)
+        {
+            Finding = first.Finding,
+            ValidationPass = (_, revision) => revision != preLandingMain
+        };
         var driver = Driver(kernel, workspace, verifier);
         foreach (var legacy in new[] { first, second })
         {
@@ -1316,7 +1431,7 @@ public sealed class SoloRepairWorkflowTests
             Assert.Contains(legacy.Repair.Id.Value, Assert.IsType<ConductorAdvanceOutcome.Held>(held.Outcome).Reason);
             Assert.Equal(legacy.Group.Key, ReadDependency(path, legacy.Waiter));
         }
-        Assert.Empty(verifier.FocusedRuns);
+        Assert.Equal((first.Finding.Request!, preLandingMain), Assert.Single(verifier.FocusedRuns));
 
         var main = LandRepair(fixture, workspace, first.Repair);
         foreach (var legacy in new[] { first, second })
@@ -1330,7 +1445,7 @@ public sealed class SoloRepairWorkflowTests
             Assert.Equal(legacy.Group.Key, ReadDependency(path, legacy.Waiter));
         }
         Assert.NotNull(store.ReadGroup(first.Group.Key)?.ValidatedAt);
-        Assert.Equal((first.Finding.Request!, main), Assert.Single(verifier.FocusedRuns));
+        Assert.Equal(new[] { (first.Finding.Request!, preLandingMain), (first.Finding.Request!, main) }, verifier.FocusedRuns);
         Assert.Null(store.ReadGroup(first.Finding.GroupKey));
         Assert.Equal(2, SoloRepairReplayTests.Count(path, "solo_repair_group"));
         Assert.Equal(2, SoloRepairReplayTests.Count(workspace.SqliteStatePath, "goal_intake_requests"));
@@ -2035,7 +2150,7 @@ public sealed class SoloRepairWorkflowTests
         return receipt;
     }
 
-    private static ConductorDriver Driver(AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace,
+    internal static ConductorDriver Driver(AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace,
         ControlledVerifier verifier)
     {
         var now = DateTimeOffset.UtcNow;
@@ -2054,7 +2169,7 @@ public sealed class SoloRepairWorkflowTests
         return driver;
     }
 
-    private static Goal NewCandidate(SoloAttributedFailureRouteFixture fixture, AgentOrchestratorKernel kernel)
+    internal static Goal NewCandidate(SoloAttributedFailureRouteFixture fixture, AgentOrchestratorKernel kernel)
     {
         var goal = CompletedGoal(kernel, fixture.Repo);
         var worktree = GoalWorktrees.Ensure(fixture.Repo, goal.Id);
@@ -2067,10 +2182,10 @@ public sealed class SoloRepairWorkflowTests
         return goal;
     }
 
-    private static string Worktree(SoloAttributedFailureRouteFixture fixture, Goal goal) =>
+    internal static string Worktree(SoloAttributedFailureRouteFixture fixture, Goal goal) =>
         Assert.IsType<string>(GoalWorktrees.TryResolve(fixture.Repo, goal.Id));
 
-    private static string RunGit(string directory, params string[] arguments)
+    internal static string RunGit(string directory, params string[] arguments)
     {
         var result = GitCli.Run(directory, arguments);
         Assert.True(result.Succeeded, result.Error);
@@ -2093,7 +2208,7 @@ public sealed class SoloRepairWorkflowTests
         fixture.Git("commit", "-m", "Rename the acceptance lane");
     }
 
-    private static string LandRepair(SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, Goal repair)
+    internal static string LandRepair(SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, Goal repair)
     {
         fixture.Git("commit", "--allow-empty", "-m", $"Integrate goal/{repair.Id.Value}: repair baseline");
         var main = fixture.Git("rev-parse", "HEAD");
@@ -2104,7 +2219,7 @@ public sealed class SoloRepairWorkflowTests
         return main;
     }
 
-    private static string ReadDependency(string path, Goal goal)
+    internal static string ReadDependency(string path, Goal goal)
     {
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -2121,7 +2236,7 @@ public sealed class SoloRepairWorkflowTests
         return key;
     }
 
-    private static void AssertFreshRepairGate(ConductorAdvanceResult result, Goal goal, string main)
+    internal static void AssertFreshRepairGate(ConductorAdvanceResult result, Goal goal, string main)
     {
         var resumed = Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome);
         Assert.Equal("FreshGate", resumed.Decision?.Action);
@@ -2130,7 +2245,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(GoalStatus.Verified, goal.Status);
     }
 
-    private static ConductorAdvanceResult Complete(ConductorDriver driver, Goal goal, AcceptanceVerificationSummary summary,
+    internal static ConductorAdvanceResult Complete(ConductorDriver driver, Goal goal, AcceptanceVerificationSummary summary,
         ConductorAutonomyPolicy? policy = null) =>
         driver.CompleteParallelLandingAcceptance(
             ConductorParallelAcceptanceCandidate.Create(goal, 0, ["README.md"], summary.BranchHeadSha, summary.MainHeadSha),
@@ -2174,6 +2289,7 @@ public sealed class SoloRepairWorkflowTests
         internal bool? AttributionBaselinePass { get; init; }
         internal bool AttributionCandidatePass { get; init; }
         internal bool RefreshedBaselinePass { get; init; } = true;
+        internal Func<string, string, bool>? ValidationPass { get; init; }
         internal List<(string Request, string Sha)> FocusedRuns { get; } = [];
         internal List<(GoalId Goal, string Sha)> NormalRuns { get; } = [];
         internal bool NormalPass { get; set; }
@@ -2197,7 +2313,9 @@ public sealed class SoloRepairWorkflowTests
             if (FocusedSelection is { } select)
                 finding = finding with { BaselineCheck = select(worktreePath, request, runBaselineArm) };
             var trx = Path.Combine(root, sha + "-candidate.trx");
-            var candidatePass = runBaselineArm ? AttributionCandidatePass : RefreshedBaselinePass;
+            var candidatePass = runBaselineArm
+                ? AttributionCandidatePass
+                : ValidationPass?.Invoke(finding.Identity, sha) ?? RefreshedBaselinePass;
             WriteTrx(trx, candidatePass, finding.Identity);
             var candidate = SoloRepairEvidenceTests.FocusedResult(finding, sha, trx, candidatePass, true, finding.Identity);
             if (!runBaselineArm) return Task.FromResult(candidate);

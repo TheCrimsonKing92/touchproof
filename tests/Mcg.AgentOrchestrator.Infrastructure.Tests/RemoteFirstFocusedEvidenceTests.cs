@@ -208,7 +208,7 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
         Assert.Equal(RemoteLaneOutcomeCode.RemoteRed, row.Outcome);
         Assert.Equal(result.OutputTail, row.Reason);
         var laneFolder = Path.GetDirectoryName(Assert.Single(result.TestResultPaths!))!;
-        Assert.Single(Directory.GetFiles(laneFolder, "remote-red-*.trx"));
+        Assert.Empty(Directory.GetFiles(laneFolder, "remote-red-*.trx"));
     }
 
     [Theory]

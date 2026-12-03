@@ -176,7 +176,8 @@ public sealed class GoTestJsonGateReceiptTests
         {
             TestResultPaths = attached.TestResultPaths, ExecutedTestCount = attached.ExecutedTestCount,
             FailingTestIdentities = attached.FailingTestIdentities, OutputTail = attached.OutputTail,
-            NormalizedTestResultPaths = attached.NormalizedTestResultPaths
+            NormalizedTestResultPaths = attached.NormalizedTestResultPaths,
+            TrxFailureProjectionValidated = true
         }, attached);
     }
 

@@ -74,7 +74,7 @@ public sealed class CliAttentionShowSelectiveReadTests : CliTaskQueryTestSupport
     public void ScopedUnknownAndAmbiguousPrefixMatchWriterErrors()
     {
         using var fixture = new Fixture();
-        foreach (var prefix in new[] { "zzzz", "c" })
+        foreach (var prefix in new[] { "zzzz", "c%", "c" })
         {
             var repository = new CountingQueries(fixture.Kernel);
             string[] args = ["attention", "show", prefix];
@@ -86,7 +86,7 @@ public sealed class CliAttentionShowSelectiveReadTests : CliTaskQueryTestSupport
             Assert.NotNull(actual);
             Assert.Equal(expected.GetType(), actual.GetType());
             Assert.Equal(expected.Message, actual.Message);
-            if (prefix == "zzzz")
+            if (prefix != "c")
             {
                 Assert.IsType<KeyNotFoundException>(actual);
                 Assert.Empty(repository.LoadCalls);
@@ -102,17 +102,16 @@ public sealed class CliAttentionShowSelectiveReadTests : CliTaskQueryTestSupport
         }
     }
 
-    [Theory]
-    [InlineData("attention show")]
-    [InlineData("attention show c3000000")]
-    public async Task ParkedGoalWithOpenRowDeclinesBeforeLoading(string command)
+    [Fact]
+    public async Task UnscopedShowWithParkedOpenRowDeclinesBeforeLoading()
     {
         using var fixture = new Fixture();
         var item = await fixture.Store.RaiseAsync(CollaborationItemType.Decision, P, "Parked decision", "Needs sweep",
             cancellationToken: TestContext.Current.CancellationToken);
         var repository = new CountingQueries(fixture.Kernel);
 
-        var read = Run(command.Split(' '), repository, fixture.Workspace);
+        string[] args = ["attention", "show"];
+        var read = Run(args, repository, fixture.Workspace);
 
         Assert.False(read.Served);
         Assert.Empty(read.Output);
@@ -121,10 +120,27 @@ public sealed class CliAttentionShowSelectiveReadTests : CliTaskQueryTestSupport
 
         Assert.True(await fixture.Store.TryResolveByIdAsync(item.Id, "Resolved by owner",
             TestContext.Current.CancellationToken));
-        var resolved = Run(command.Split(' '), repository, fixture.Workspace);
+        var resolved = Run(args, repository, fixture.Workspace);
         Assert.True(resolved.Served);
         Assert.Single(repository.QueryFilters);
         Assert.Single(repository.LoadCalls);
+    }
+
+    [Fact]
+    public async Task ScopedParkedGoalDeclinesEvenAfterItsRowIsResolved()
+    {
+        using var fixture = new Fixture();
+        var item = await fixture.Store.RaiseAsync(CollaborationItemType.Decision, P, "Parked decision", "Needs sweep",
+            cancellationToken: TestContext.Current.CancellationToken);
+        var repository = new CountingQueries(fixture.Kernel);
+        string[] args = ["attention", "show", "b3000000"];
+
+        Assert.Equal((false, ""), Run(args, repository, fixture.Workspace));
+        Assert.True(await fixture.Store.TryResolveByIdAsync(item.Id, "Resolved by owner",
+            TestContext.Current.CancellationToken));
+        Assert.Equal((false, ""), Run(args, repository, fixture.Workspace));
+        Assert.Empty(repository.QueryFilters);
+        Assert.Empty(repository.LoadCalls);
     }
 
     [Fact]
@@ -228,6 +244,8 @@ public sealed class CliAttentionShowSelectiveReadTests : CliTaskQueryTestSupport
             Assert.Equal(36, Kernel.Goals.Count);
             Assert.Equal(GoalStatus.Active, Kernel.GetGoal(new GoalId(A)).Status);
             Assert.Single(Kernel.HumanInputRequests);
+            StateDbMigrations.EnsureUpToDate(Workspace.SqliteStatePath);
+            new SqliteOrchestratorStateRepository(Workspace.SqliteStatePath).SaveAsync(Kernel).GetAwaiter().GetResult();
             Store = CollaborationItemStore.ForDirectory(Workspace.OrchestratorDirectory);
             Store.RaiseAsync(CollaborationItemType.Decision, B, "Decision B", "Body").GetAwaiter().GetResult();
             Store.RaiseAsync(CollaborationItemType.Decision, null, "Cross-goal decision", "Body")

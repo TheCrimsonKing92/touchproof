@@ -26,6 +26,7 @@ public sealed class CliTimingRecordTests
         Assert.Equal(JsonValueKind.Number, record.GetProperty("app_elapsed_ms").ValueKind);
         Assert.Equal(JsonValueKind.Number, record.GetProperty("launcher_elapsed_ms").ValueKind);
         Assert.True(record.GetProperty("timestamp").TryGetDateTimeOffset(out _));
+        Assert.False(record.TryGetProperty("phases", out _));
 
         Directory.Delete(fixture.Logs, true);
         File.WriteAllText(fixture.Logs, "logs directory is unavailable");
