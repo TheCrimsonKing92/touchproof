@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ProcessTreeGuiSuppressionTestsWindowlessConsoleGuard(ITestOutputHelper output)
 {
     [Fact]

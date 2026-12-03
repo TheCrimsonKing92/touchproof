@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 using Mcg.AgentOrchestrator.App.Orchestration;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ProcessTreeGuiSuppressionTestsLaunchTelemetryCoverage
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

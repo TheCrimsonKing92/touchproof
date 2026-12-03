@@ -30,13 +30,10 @@ public sealed class ProcessSpawningCollectionSplitTests
     [
         typeof(DispatchProcessHostTests),
         typeof(GoalWorktreeIsolatedDotnetTests),
-        typeof(IcaclsIntegrityLabelerTests),
         typeof(LauncherScriptTests),
         typeof(MtpTestRunnerScriptTests),
         typeof(OwnedProcessExitObservationTests),
-        typeof(ProcessTreeGuiSuppressionTests),
-        typeof(ConsoleIoPreservationTests),
-        typeof(RunGoalServiceProcessContractTests)
+        typeof(ProcessTreeGuiSuppressionTests)
     ];
 
     // Parallel safe: reads the manifest and resolves class membership without starting processes.

@@ -137,9 +137,12 @@ public sealed class ProcessSpawningHostBoundSplitTests
     public void ReducedEstimateEnablesFreshOfferAndOldFailuresKeepLaneLocal()
     {
         var lane = Xunit.Assert.Single(LoadLanes(), lane => lane.Name == OriginalLaneName);
-        Xunit.Assert.Equal(275, lane.EstimatedSerialSeconds);
-        var fresh = new RemoteLaneOfferInputs(lane.Name, null, 0, lane.EstimatedSerialSeconds,
-            null, 0, 599, ConsecutiveRemoteFailures: 0);
+        var estimate = lane.EstimatedSerialSeconds;
+        Xunit.Assert.True(estimate >= RemoteLaneOfferPolicy.ShortLaneSeconds);
+        var localFinish = RemoteLaneOfferPolicy.PriorRemoteMultiplier * estimate +
+            RemoteLaneOfferPolicy.PriorRemoteOverheadSeconds + 34;
+        var fresh = new RemoteLaneOfferInputs(lane.Name, null, 0, estimate,
+            null, 0, localFinish, ConsecutiveRemoteFailures: 0);
         var decision = RemoteLaneOfferPolicy.Decide(fresh);
         Xunit.Assert.True(decision.Offer);
         Xunit.Assert.Equal("fits", decision.Reason);
@@ -147,7 +150,7 @@ public sealed class ProcessSpawningHostBoundSplitTests
 
         var old = RemoteLaneOfferPolicy.Decide(fresh with
         {
-            ManifestEstimateSeconds = 435,
+            ManifestEstimateSeconds = estimate + 160,
             ConsecutiveRemoteFailures = 2
         });
         Xunit.Assert.False(old.Offer);

@@ -8,7 +8,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuthority(Xunit.ITestOutputHelper output)
 {
     public static bool IsWindows => OperatingSystem.IsWindows();
