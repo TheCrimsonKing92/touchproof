@@ -651,11 +651,14 @@ internal sealed class SoloBaselineRepairStore
         IReadOnlyDictionary<string, SoloRepairDependency> dependencies, long now)
     {
         var groups = ReadTestGroups(finding, out var keys);
-        return (groups.Any(group => group.CanUseStoredValidation(now)) ||
-                PreferredGroup(groups) is null or { State: SoloRepairGroupState.Reserved }) &&
+        return AllowsStoredRepairBinding(groups, now) &&
             groups.All(group => group.RepairGoal != goal) &&
             !keys.Any(key => dependencies.GetValueOrDefault(key).BlocksStoredValidation(now));
     }
+
+    internal static bool AllowsStoredRepairBinding(IReadOnlyList<SoloRepairGroup> groups, long now) =>
+        groups.Any(group => group.CanUseStoredValidation(now)) ||
+        PreferredGroup(groups) is null or { State: SoloRepairGroupState.Reserved };
 
     private bool IsVerifiedAttributionPass(string goal, SoloRepairFinding finding, string candidate, string main)
     {

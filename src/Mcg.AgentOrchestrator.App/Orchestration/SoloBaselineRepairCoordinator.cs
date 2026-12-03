@@ -490,7 +490,12 @@ internal sealed class SoloBaselineRepairCoordinator(
                     }
                 }
             }
-            if (validation?.Outcome == "passed") continue;
+            if (validation?.Outcome == "passed")
+            {
+                if (!pass.HasValue && !SoloBaselineRepairStore.AllowsStoredRepairBinding(candidates, now))
+                    waiting ??= $"Waiting for owning reconciliation of the repair binding for {finding.Identity}.";
+                continue;
+            }
 
             if (landed is null)
             {

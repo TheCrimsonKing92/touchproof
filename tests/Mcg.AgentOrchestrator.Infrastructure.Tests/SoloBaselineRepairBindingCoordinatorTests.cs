@@ -223,6 +223,76 @@ public sealed class SoloBaselineRepairBindingCoordinatorTests
         Assert.False(store.IsEvidenceCurrent(dependent, [finding], finding.Candidate, finding.Baseline));
     }
 
+    [Fact]
+    public async Task Passed_validation_for_rebound_repair_waits_for_owning_reconciliation()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var finding = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        Assert.True(finding.Inherited, finding.Reason);
+        var dependent = fixture.Goal;
+        Assert.Equal(GoalStatus.AcceptanceFailed, dependent.Status);
+        var dependentId = dependent.Id.Value;
+        var prefix = dependentId[..8];
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var groupKey = finding.GroupKey;
+        var priorRepair = fixture.Kernel.CreateGoal("Original repair");
+        var successor = fixture.Kernel.CreateGoal("Successor repair");
+        store.ReserveGroup(groupKey, "{}");
+        store.AcknowledgeRepair(groupKey, priorRepair.Id.Value);
+        store.Retain(dependentId, [finding]);
+        fixture.Kernel.CancelGoal(priorRepair.Id, "Replace the original repair");
+        var retired = SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.RepairGoalInvalid(
+            groupKey, priorRepair.Id.Value, groupKey, SoloRepairGoalFault.Abandoned), TimeProvider.System);
+        Assert.Equal(SoloRepairGroupState.Retired, retired.Group);
+        const string successorIntake = "successor-intake";
+        var rebound = SoloBaselineRepairTransitions.Apply(store, new SoloRepairBindingEvent.Rebind(
+            groupKey, groupKey, successorIntake, successor.Id.Value), TimeProvider.System);
+        Assert.Equal(SoloRepairGroupState.Bound, rebound.Group);
+        var binding = Assert.IsType<SoloRepairGroup>(store.ReadGroup(groupKey));
+        Assert.Equal(successorIntake, binding.IntakeIdentity);
+        Assert.Null(binding.ValidatedAt);
+
+        fixture.Git("checkout", "main");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance main while the successor runs");
+        var main = fixture.Git("rev-parse", "HEAD");
+        Assert.NotEqual(finding.Baseline, main);
+        Assert.Null(SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, successor.Id, main));
+        var successorStatus = successor.Status;
+        SoloRepairWorkflowTests.RecordPassedValidation(store, finding, main);
+        Assert.Equal("passed", store.ReadRepairValidation(finding, main)?.Outcome);
+
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel,
+            new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root),
+            _ => new(finding.Candidate, main), _ => fixture.Context,
+            () => throw new InvalidOperationException("The fixture has inherited proof only."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, detail, _) => throw new InvalidOperationException($"Unexpected escalation: {detail}"),
+            (_, _) => throw new InvalidOperationException("Only retained validation is expected."));
+        var policy = ConductorAutonomyPolicy.Permissive;
+        SoloRepairWorkflowTests.AssertHold(
+            Assert.IsType<ConductorAdvanceResult>(coordinator.HoldIfUnprepared(dependent, prefix, policy)),
+            SoloHoldReasons.RepairPending);
+        SoloRepairWorkflowTests.AssertHold(
+            Assert.IsType<ConductorAdvanceResult>(coordinator.TryAdvance(dependent, prefix, policy)),
+            SoloHoldReasons.RepairPending);
+        Assert.Equal(GoalStatus.AcceptanceFailed, dependent.Status);
+        Assert.Equal(binding, store.ReadGroup(groupKey));
+
+        var result = coordinator.TryAdvance(dependent, prefix, policy, pass: Guid.NewGuid());
+        var resumed = Assert.IsType<ConductorAdvanceOutcome.Executed>(result?.Outcome);
+        Assert.Equal("FreshGate", resumed.Decision?.Action);
+        Assert.Equal(SoloHoldReasons.RepairValidated, resumed.Decision?.DiscriminatingEvidence);
+        Assert.Contains(new PolicyDecisionFact("mainSha", main), resumed.Decision!.Facts);
+        Assert.Equal(GoalStatus.Verified, dependent.Status);
+        Assert.NotNull(store.ReadGroup(groupKey)?.ValidatedAt);
+        Assert.Null(coordinator.HoldIfUnprepared(dependent, prefix, policy));
+        Assert.Equal(successorStatus, successor.Status);
+        Assert.Null(SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, successor.Id, main));
+    }
+
     private static GoalId RecordLandedRepair(SoloAttributedFailureRouteFixture fixture, OrchestratorWorkspace workspace, string main)
     {
         var repair = AttributedFailureDeveloperRouteTests.CompletedGoal(fixture.Kernel);
