@@ -35,9 +35,7 @@ internal static class OwnerConsoleFullScreenHost
         Task<OwnerConsoleViewModel>? initialBoardRead = null;
         OwnerConsoleStartupLoader? startup = null;
         OwnerRefreshCoordinator? refresh = null;
-        SqliteStoreChangeObservation? stateChanges = null;
-        SqliteStoreChangeObservation? questionChanges = null;
-        SqliteStoreChangeObservation? portfolioChanges = null;
+        SqliteStoreChangeObservation[] storeObservers = [];
         using IApplication app = OwnerConsoleFrameOutputInstaller.CreateApplication();
         using var backoff = new OwnerConsoleLoopBackoff(clock,
             rate => GuiApplication.MaximumIterationsPerSecond = (ushort)rate, GuiApplication.MaximumIterationsPerSecond);
@@ -63,9 +61,12 @@ internal static class OwnerConsoleFullScreenHost
         try
         {
             IOrchestratorStateQueries state = new EmptyOwnerConsoleStateQueries(workspace.SqliteStatePath);
-            stateChanges = new(workspace.SqliteStatePath);
-            questionChanges = new(Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db"));
-            portfolioChanges = new(workspace.PortfolioStorePath);
+            var stateChanges = new SqliteStoreChangeObservation(workspace.SqliteStatePath);
+            var questionChanges = new SqliteStoreChangeObservation(Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db"));
+            var portfolioChanges = new SqliteStoreChangeObservation(workspace.PortfolioStorePath);
+            var runEventChanges = new SqliteStoreChangeObservation(workspace.RunEventStorePath);
+            // Register all observers before any read can open their connections.
+            storeObservers = [stateChanges, questionChanges, portfolioChanges, runEventChanges];
             string? QuestionVersion()
             {
                 var stateVersion = stateChanges.Observe();
@@ -90,7 +91,8 @@ internal static class OwnerConsoleFullScreenHost
             var durationPath = AcceptanceLaneDurationStore.ResolveStorePath(workspace.RootDirectory);
             var durationTail = new OwnerConsoleJsonlTail(durationPath);
             var gateMotion = new OwnerGateMotionReader(workspace.ConductEventsLogPath, clock, conductTail);
-            var latestTick = new OwnerConsoleLatestTickReader(conductTail, workspace.RunEventStorePath);
+            var runEventTick = new OwnerConsoleRunEventLatestTickReader(workspace.RunEventStorePath, runEventChanges.Observe);
+            var latestTick = new OwnerConsoleLatestTickReader(conductTail, runEventTick);
             var gateProgress = new OwnerConsoleGateProgressLoader(workspace.ConductEventsLogPath,
                 Path.Combine(workspace.RootDirectory, "config", "acceptance-manifest.json"),
                 durationPath, clock,
@@ -236,9 +238,8 @@ internal static class OwnerConsoleFullScreenHost
                 {
                     refresh?.Dispose();
                     boardSource?.Dispose();
-                    stateChanges?.Dispose();
-                    questionChanges?.Dispose();
-                    portfolioChanges?.Dispose();
+                    foreach (var observer in storeObservers)
+                        observer.Dispose();
                 }
             }
             await OwnerConsoleScreenOperation.DrainAsync(pending,

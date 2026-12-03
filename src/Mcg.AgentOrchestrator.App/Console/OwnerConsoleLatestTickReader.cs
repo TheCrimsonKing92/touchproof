@@ -2,8 +2,14 @@ using Mcg.AgentOrchestrator.App.Cli;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
-internal sealed class OwnerConsoleLatestTickReader(OwnerConsoleJsonlTail conductTail, string runEventStorePath)
+internal sealed class OwnerConsoleLatestTickReader(
+    OwnerConsoleJsonlTail conductTail, OwnerConsoleRunEventLatestTickReader runEvents)
 {
+    internal OwnerConsoleLatestTickReader(OwnerConsoleJsonlTail conductTail, string runEventStorePath)
+        : this(conductTail, new OwnerConsoleRunEventLatestTickReader(runEventStorePath, () => null))
+    {
+    }
+
     internal DateTimeOffset? Read()
     {
         DateTimeOffset? tick = null;
@@ -15,6 +21,6 @@ internal sealed class OwnerConsoleLatestTickReader(OwnerConsoleJsonlTail conduct
         }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
-        return ConductorStatusSnapshotReader.LatestTick(tick, runEventStorePath);
+        return ConductorStatusSnapshotReader.LaterTick(tick, runEvents.Read());
     }
 }
