@@ -119,9 +119,7 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
     }
 
     internal void Fit(int activityWidth, int boardTitleWidth) => _paneRenderer.Fit(activityWidth, boardTitleWidth);
-
     public void RenderBoard() => _paneRenderer.RenderBoard();
-
     public int BoardBodyRows() => _renderCoordinator.BoardBodyRows();
     public void RenderOverflow() => _renderCoordinator.RenderOverflow();
 
@@ -143,6 +141,8 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
     public void ShowNotice(string message, OwnerConsoleNoticeSeverity severity, OwnerConsoleNoticeSource source) => _renderCoordinator.ShowNotice(message, severity, source);
     internal void RenderNotices() => _renderCoordinator.RenderNotices();
     internal void RenderStatus() => _renderCoordinator.RenderStatus();
+    internal void MarkRefreshed() => _paneRenderer.MarkRefreshed();
+    internal void EvaluateNotifications() => _controller.EvaluateNotifications();
     // Host ticks repaint freshness even when the state refresh is blocked or has failed.
     internal void RefreshStatus() => _renderCoordinator.RefreshStatus();
 

@@ -3,33 +3,42 @@ namespace Mcg.AgentOrchestrator.Core;
 // Owns dispatch provenance and protocol rejection for completed Planner evidence.
 internal static class PlannerEvidenceCompletion
 {
-    internal static bool IsStaleDispatch(Goal goal, TaskSpec task, TaskVerificationRecord verification)
+    internal static bool IsStaleDispatch(Goal goal, TaskSpec task, TaskVerificationRecord verification,
+        out HumanInputDirectiveParseResult? batch)
     {
+        batch = null;
         if (task.RequiredRole != AgentRole.Planner || task.LastDispatch is not { } dispatch)
             return false;
 
+        if (IsSupersededDispatch(goal, task, verification, dispatch))
+            return true;
+
+        var hasUnattributedAttempt = verification.DispatchAttemptAt is { } attemptAt &&
+            attemptAt != dispatch.DispatchedAt;
+        if (hasUnattributedAttempt &&
+            (!SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(dispatch) ||
+             !SubscriptionLimitEvidence.IsRecoverableSubscriptionLimitFailure(verification) ||
+             verification.HumanInputQuestion is not null))
+            return true;
+
+        // An unattributed provider limit can defer the task without accepting Planner directives.
+        batch = verification.PlannerEvidenceBatch ?? AgentOutputDirectives.ParseHumanInputRequest(
+            verification.AuthoritativeStandardOutput ?? verification.StandardOutput, task.RequiredRole);
+        return hasUnattributedAttempt && (batch.IsMalformed || batch.Directives.Count != 0);
+    }
+
+    private static bool IsSupersededDispatch(Goal goal, TaskSpec task, TaskVerificationRecord verification,
+        TaskDispatchRecord dispatch)
+    {
         // A reopened Planner retains its previous dispatch until its next attempt is recorded.
         if (task.Status == WorkTaskStatus.Assigned && task.LastVerification is null &&
             dispatch.BriefVersion < goal.AuthoritativeBrief.Version)
             return true;
 
         if (verification.DispatchAttemptAt is { } attemptAt)
-        {
-            if (attemptAt == dispatch.DispatchedAt)
-                return false;
-
-            if (attemptAt < dispatch.DispatchedAt ||
-                task.DispatchHistory.Any(previous => previous.DispatchedAt == attemptAt) ||
-                !SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(dispatch) ||
-                !SubscriptionLimitEvidence.IsRecoverableSubscriptionLimitFailure(verification) ||
-                verification.HumanInputQuestion is not null)
-                return true;
-
-            // An unattributed provider limit can defer the task without accepting Planner directives.
-            var batch = verification.PlannerEvidenceBatch ?? AgentOutputDirectives.ParseHumanInputRequest(
-                verification.AuthoritativeStandardOutput ?? verification.StandardOutput, task.RequiredRole);
-            return batch.IsMalformed || batch.Directives.Count != 0;
-        }
+            return attemptAt != dispatch.DispatchedAt &&
+                (attemptAt < dispatch.DispatchedAt ||
+                 task.DispatchHistory.Any(previous => previous.DispatchedAt == attemptAt));
 
         // Dispatch timestamps can be advanced to allocate unique attempt IDs.
         // For legacy results, use the brief revision to identify a superseded round.

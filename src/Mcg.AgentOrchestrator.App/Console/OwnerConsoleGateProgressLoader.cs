@@ -7,13 +7,17 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 internal sealed class OwnerConsoleGateProgressLoader(string logPath, string manifestPath, string durationPath, TimeProvider clock,
     string? executorConfigPath = null, int? coreBudget = null,
     OwnerConsoleJsonlTail? conductTail = null, OwnerConsoleJsonlTail? durationTail = null,
-    OwnerConsoleHostRowOwner? owners = null, Func<string, string>? readManifest = null)
+    OwnerConsoleHostRowOwner? owners = null, Func<string, string>? readManifest = null,
+    Func<string, IReadOnlyList<RemoteLaneExecutorEntry>>? readExecutors = null)
 {
     private static readonly OwnerConsoleGateFailureNames FailureNames = new();
     private readonly OwnerConsoleJsonlTail _conductTail = conductTail ?? new(logPath);
     private readonly OwnerConsoleJsonlTail _durationTail = durationTail ?? new(durationPath);
     private readonly OwnerConsoleStampedFileCache<ManifestFacts> _manifest =
         new(manifestPath, path => ParseManifest((readManifest ?? File.ReadAllText)(path)));
+    private readonly OwnerConsoleStampedFileCache<OwnerConsoleGateExecutorSlots[]>? _executors =
+        executorConfigPath is null ? null :
+            new(executorConfigPath, path => ReadExecutorSlots(path, readExecutors));
 
     internal OwnerConsoleGateProgress? Load(IReadOnlyDictionary<string, string> titles)
     {
@@ -23,9 +27,7 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
             var events = _conductTail.Select("gate-progress", OwnerConsoleGateProgress.ParseEvent, 1_048_576)
                 .OfType<OwnerConductEvent>().ToArray();
             var manifest = _manifest.Get();
-            var executors = executorConfigPath is null ? Array.Empty<OwnerConsoleGateExecutorSlots>() :
-                RemoteLaneExecutorConfiguration.LoadExecutors(executorConfigPath)
-                    .Select(executor => new OwnerConsoleGateExecutorSlots(executor.Id, executor.Slots, executor.AdmissionEnabled)).ToArray();
+            var executors = LoadExecutorSlots();
             var history = File.Exists(durationPath)
                 ? _durationTail.Select("lane-duration", ParseDuration, long.MaxValue).OfType<OwnerConsoleGateDuration>().ToArray()
                 : [];
@@ -65,6 +67,23 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
             return null;
         }
     }
+
+    private OwnerConsoleGateExecutorSlots[] LoadExecutorSlots()
+    {
+        if (_executors is null) return [];
+        try { return _executors.Get(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Stamp capture can fail before the configuration parser handles the path itself.
+            return ReadExecutorSlots(executorConfigPath!, readExecutors);
+        }
+    }
+
+    private static OwnerConsoleGateExecutorSlots[] ReadExecutorSlots(string path,
+        Func<string, IReadOnlyList<RemoteLaneExecutorEntry>>? readExecutors) =>
+        (readExecutors ?? RemoteLaneExecutorConfiguration.LoadExecutors)(path)
+            .Select(executor => new OwnerConsoleGateExecutorSlots(executor.Id, executor.Slots, executor.AdmissionEnabled))
+            .ToArray();
 
     private sealed record ManifestFacts(int MaxConcurrentShards, IReadOnlyList<OwnerConsoleGateManifestLane> Lanes);
 

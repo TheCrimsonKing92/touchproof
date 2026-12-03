@@ -109,14 +109,11 @@ internal sealed partial class ConductorDriver
         var reasons = ready.Select(task => UnchangedCandidateRule.Evaluate(goal, task, identity)).ToArray();
         if (reasons.Any(reason => reason is null)) { ResetUnchangedCandidateHold(goal.Id); return false; }
         var typed = reasons[0]!;
-        TrackUnchangedCandidateHold(goal, ready[0], typed);
-        var decision = UnchangedCandidatePolicy.Evaluate(UnchangedCandidateFacts.From(goal.Id, typed));
-        var hold = new ConductorAdvanceOutcome.Held(fromState, decision.Reason, identity.Canonical)
-        {
-            TypedReason = typed,
-            Decision = decision.ToRecord()
-        };
-        result = MakeResult(goal.Id.Value, goalPrefix, policy, hold);
+        var (routed, outcome) = UnchangedCandidateFindingRoute.EvaluateAndRoute(goal, goalPrefix, policy, fromState, ready[0].Id, typed,
+            GetCurrentGoal, _retryTask, ExecuteDispatchAndStart, kernel, _recordTaskNote, RecordEscalation);
+        if (routed) ResetUnchangedCandidateHold(goal.Id);
+        else TrackUnchangedCandidateHold(goal, ready[0], typed);
+        result = outcome;
         return true;
     }
 
