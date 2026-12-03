@@ -108,22 +108,24 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             "public class IsolationReachTests { private ChangedSource first; private OtherSource second; [Xunit.Fact] public void Fails() { } }");
         repository.Write(ReachFixture.TestDirectory + "/SecondReachTests.cs",
             "public class SecondReachTests { private ChangedSource first; [Xunit.Fact] public void Fails() { } }");
-        var receipt = receipts.Receipt("both", [0, 1, 2, 3], ReachFailingTest, "SecondReachTests.Fails");
-        MergeTrainMemberBinding[] members =
-        [
-            receipts.Members[0] with { LandingPaths = [ReachFixture.Source] },
-            receipts.Members[1] with { LandingPaths = [ReachFixture.Other] },
-            receipts.Members[2] with { LandingPaths = [ReachFixture.Source, RemovedSource] },
-            receipts.Members[3] with { LandingPaths = [ReachFixture.Source], OwnChangeIdentity = null }
-        ];
+        receipts.Members[0] = receipts.Members[0] with { LandingPaths = [ReachFixture.Source] };
+        receipts.Members[1] = receipts.Members[1] with { LandingPaths = [ReachFixture.Other] };
+        receipts.Members[2] = receipts.Members[2] with { LandingPaths = [ReachFixture.Source, RemovedSource] };
+        receipts.Members[3] = receipts.Members[3] with { LandingPaths = [ReachFixture.Source], OwnChangeIdentity = null };
 
-        var evidence = Assert.Single(MergeTrainInconclusiveReachImplication.Find(receipt, repository.Root, members));
-        Assert.Same(members[0], evidence.Member);
+        var receipt = receipts.Receipt("both", [0, 1, 2], ReachFailingTest, "SecondReachTests.Fails");
+        var evidence = Assert.Single(MergeTrainInconclusiveReachImplication.Find(receipt, repository.Root, receipt.Identity.Members));
+        Assert.Same(receipts.Members[0], evidence.Member);
         Assert.Equal(new[] { "IsolationReachTests:reach", "SecondReachTests:reach" }, evidence.Reach);
+
+        var noOwnChange = receipts.Receipt("no-own-change", [3, 1, 2], ReachFailingTest, "SecondReachTests.Fails");
+        Assert.Empty(MergeTrainInconclusiveReachImplication.Find(noOwnChange, repository.Root, noOwnChange.Identity.Members));
+
+        var unknownClass = receipts.Receipt("unknown-class", [0, 1, 2], ReachFailingTest, "MissingReachTests.Fails");
         Assert.Empty(MergeTrainInconclusiveReachImplication.Find(
-            receipts.Receipt("unknown-class", [0, 1, 2, 3], ReachFailingTest, "MissingReachTests.Fails"), repository.Root, members));
+            unknownClass, repository.Root, unknownClass.Identity.Members));
         File.WriteAllText(receipt.GateTestResultPaths[0], "<TestRun");
-        Assert.Empty(MergeTrainInconclusiveReachImplication.Find(receipt, repository.Root, members));
+        Assert.Empty(MergeTrainInconclusiveReachImplication.Find(receipt, repository.Root, receipt.Identity.Members));
     }
 
     [Theory]
@@ -682,10 +684,15 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private static IEnumerable<ConductEventRecord> ReachEvents(OrchestratorWorkspace workspace) =>
         AttributionEvents(workspace, "TRAIN_INCONCLUSIVE_REACH_IMPLICATED ");
 
-    private static IEnumerable<ConductEventRecord> AttributionEvents(OrchestratorWorkspace workspace, string prefix) =>
-        File.ReadLines(workspace.ConductEventsLogPath)
+    private static IEnumerable<ConductEventRecord> AttributionEvents(OrchestratorWorkspace workspace, string prefix)
+    {
+        var path = workspace.ConductEventsLogPath;
+        if (!File.Exists(path)) return [];
+
+        return File.ReadLines(path)
             .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, new JsonSerializerOptions(JsonSerializerDefaults.Web))!)
             .Where(record => record.Detail.StartsWith(prefix, StringComparison.Ordinal));
+    }
 
     private static string PendingEventsPath(OrchestratorWorkspace workspace) =>
         Path.Combine(Path.GetDirectoryName(workspace.ConductEventsLogPath)!, ConductEventLogWriter.PendingEventsDirectoryName);
