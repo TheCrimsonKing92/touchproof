@@ -121,14 +121,12 @@ public sealed class SoloRepairFindingRetirementTests
         Assert.Empty(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void FocusedPassRetiresWithReceiptAndSkipsTheNextMainMove(bool movedPair)
+    [Fact]
+    public void MovedPairFocusedPassRetiresWithReceiptAndSkipsTheNextMainMove()
     {
         using var scenario = new Scenario();
         scenario.Scope = UntouchedScope;
-        var finding = movedPair ? scenario.OlderFinding('1') : scenario.Finding(scenario.Candidate, "current");
+        var finding = scenario.OlderFinding('1');
         var key = scenario.Store.ResolveAttributionRequest(scenario.Goal.Id.Value, finding, scenario.Candidate, scenario.Main).Key;
         scenario.Retain(finding);
 
@@ -151,11 +149,39 @@ public sealed class SoloRepairFindingRetirementTests
     }
 
     [Fact]
+    public void UnmovedPairFocusedPassHoldsAndKeepsFindingActiveEvenWhenScopeExcludesIt()
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = UntouchedScope;
+        var finding = scenario.Finding(scenario.Candidate, "current");
+        Assert.False(new SoloRepairFindingRecheckEligibility(scenario.Scope).IsAffected(finding));
+        scenario.Retain(finding);
+        scenario.Advance(pass: Guid.NewGuid());
+        var request = Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+
+        var result = Assert.IsType<ConductorAdvanceResult>(scenario.Advance(pass: Guid.NewGuid()));
+        AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        Assert.Contains("FocusedPassedOnUnmovedPair", Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome).Reason);
+
+        var reopened = new SoloBaselineRepairStore(scenario.StorePath);
+        Assert.Equal("passed", reopened.ReadVerifiedCheck(request.Key, request.ProofIdentity)?.Outcome);
+        var pair = new SoloRepairAttributionPair(scenario.Goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding),
+            scenario.Candidate, scenario.Main);
+        Assert.Equal(SoloRepairAttributionState.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(reopened, pair).State);
+        Assert.True(scenario.AdmissionDeclined());
+        scenario.Advance(pass: Guid.NewGuid());
+        Assert.Equal(finding.Key, Assert.Single(reopened.ReadFindings(scenario.Goal.Id.Value)).Key);
+        Assert.Empty(reopened.ReadRetiredFindings(scenario.Goal.Id.Value));
+        Assert.Single(scenario.Launches);
+    }
+
+    [Fact]
     public void ScopeDiagnosticRecordsOneSnapshotPerPairAndAddsTheReasonToTheHold()
     {
         using var scenario = new Scenario();
         scenario.Scope = UntouchedScope;
-        var finding = scenario.Finding(scenario.Candidate, "passing");
+        var finding = scenario.OlderFinding('1');
         scenario.Retain(finding);
         scenario.Advance();
         scenario.CompletePassingChecks();
@@ -199,7 +225,7 @@ public sealed class SoloRepairFindingRetirementTests
         using var scenario = new Scenario();
         scenario.ReadLiveScope(knownScope);
         Assert.Equal(knownScope ? "resolved" : "scope-unknown:invalid-revision", scenario.Scope.Reason);
-        var finding = scenario.Finding(scenario.Candidate, "current");
+        var finding = scenario.OlderFinding('1');
         scenario.Retain(finding);
         scenario.Advance();
         var check = Assert.Single(scenario.Launches);
@@ -251,7 +277,7 @@ public sealed class SoloRepairFindingRetirementTests
     {
         using var scenario = new Scenario();
         scenario.Scope = UntouchedScope;
-        var finding = scenario.Finding(scenario.Candidate, "current");
+        var finding = scenario.OlderFinding('1');
         scenario.Retain(finding);
         scenario.Advance();
         var originalCheck = Assert.Single(scenario.Launches);
@@ -275,7 +301,7 @@ public sealed class SoloRepairFindingRetirementTests
     {
         using var scenario = new Scenario();
         scenario.Scope = UntouchedScope;
-        var inherited = scenario.Finding(scenario.Candidate, "inherited");
+        var inherited = scenario.OlderFinding('1');
         var introduced = inherited with { Identity = "Sample.Tests.SoloTests.Long", Attempt = "introduced" };
         scenario.Retain(inherited, introduced);
         scenario.Advance();
@@ -501,12 +527,12 @@ public sealed class SoloRepairFindingRetirementTests
                     Candidate, Main, "Gate failed on another check.", attemptStartedAt: startedAt);
         }
 
-        public ConductorAdvanceResult? Advance(Func<GateReadyCandidateRevisionPair?>? readPair = null)
+        public ConductorAdvanceResult? Advance(Func<GateReadyCandidateRevisionPair?>? readPair = null, Guid? pass = null)
         {
             _readPair = readPair;
             // Simulated owners stay live throughout the scenario, including after a result is recorded.
             return _coordinator.TryAdvance(Goal, Goal.Id.Value[..8],
-                ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = int.MaxValue });
+                ConductorAutonomyPolicy.Permissive with { MaxConcurrentSoloRepairChecks = int.MaxValue }, pass: pass);
         }
 
         private void Append(GoalOperationJournalEntry entry) =>

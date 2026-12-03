@@ -182,7 +182,7 @@ public sealed class SoloBaselineRepairRevisionWaitModelTests
         Assert.Contains(rows, row => row.StartsWith("| AwaitingCurrentRevisions |", StringComparison.Ordinal) &&
             row.Contains("| RevisionWaitEscalated |") &&
             row.Contains($"Bound of {SoloBaselineRepairTransitions.RevisionWaitTickLimit} owning ticks"));
-        Assert.Contains("Attribution disposition remains pending", section);
+        Assert.DoesNotContain("| Pending follow-up |", section);
         Assert.DoesNotContain("Revision wait, intake", section);
     }
 

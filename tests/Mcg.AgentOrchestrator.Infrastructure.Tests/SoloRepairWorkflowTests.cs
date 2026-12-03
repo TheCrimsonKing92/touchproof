@@ -1861,7 +1861,7 @@ public sealed class SoloRepairWorkflowTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task UnmovedPairFocusedPass_AdmitsFreshGateOnFirstTick(bool withCheckOnlyFinding)
+    public async Task UnmovedPairFocusedPass_EscalatesOnFirstTickWithoutRecharging(bool withCheckOnlyFinding)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var workspace = Workspace(fixture);
@@ -1878,18 +1878,21 @@ public sealed class SoloRepairWorkflowTests
         }
         var coordinator = UnmovedPairCoordinator(fixture, workspace, verifier, context);
 
-        var result = Assert.IsType<ConductorAdvanceResult>(coordinator.TryAdvance(goal, goal.Id.Value[..8], Policy));
+        var result = Assert.IsType<ConductorAdvanceResult>(
+            coordinator.TryAdvance(goal, goal.Id.Value[..8], Policy, pass: Guid.NewGuid()));
 
         Assert.Equal((finding.Request!, finding.Candidate), Assert.Single(verifier.FocusedRuns));
-        AssertFreshRepairGate(result, goal, finding.Main);
-        Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
-        Assert.False(coordinator.TryDeclineAdmission(goal, finding.Candidate, finding.Main, out _));
-        var decision = Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome).Decision!;
-        Assert.Contains("Unconfirmed (flaky)", decision.Reason);
-        Assert.Contains($"check {finding.Check}", decision.Reason);
-        Assert.Contains($"test {finding.Identity}", decision.Reason);
-        Assert.Contains(new PolicyDecisionFact("unconfirmedCheck", finding.Check), decision.Facts);
-        Assert.Contains(new PolicyDecisionFact("unconfirmedTest", finding.Identity), decision.Facts);
+        AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
+        Assert.False(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
+        Assert.True(coordinator.TryDeclineAdmission(goal, finding.Candidate, finding.Main, out var reason));
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, reason);
+        var detail = SoloBaselineRepairTransitions.ReadEscalatedAttribution(store, goal.Id.Value, finding.Candidate, finding.Main);
+        Assert.Contains("FocusedPassedOnUnmovedPair", detail);
+        AssertHold(Assert.IsType<ConductorAdvanceResult>(
+            coordinator.TryAdvance(goal, goal.Id.Value[..8], Policy, pass: Guid.NewGuid())),
+            SoloHoldReasons.RepairEvidenceRequired, "operator");
+        Assert.Single(verifier.FocusedRuns);
     }
 
     [Theory]
