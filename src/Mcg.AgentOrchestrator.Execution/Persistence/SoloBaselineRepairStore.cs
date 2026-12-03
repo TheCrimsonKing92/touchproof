@@ -12,6 +12,7 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
 {
     // Preserve legacy group and attribution keys when the executable selection is qualified by path.
     public string? LegacyRequest { get; init; }
+    public SoloRepairFailureSignature? FailureSignature { get; init; }
     public string? ProofBaselineCheck { get; init; }
     public bool LaneEnvironmentVerified { get; init; }
     internal string? RequestIdentity => LegacyRequest ?? Request;
@@ -461,6 +462,35 @@ internal sealed class SoloBaselineRepairStore
         var reserved = new List<SoloRepairGroup>();
         if (legacy is { RepairGoal: null }) reserved.Add(legacy);
         foreach (var key in siblingKeys)
+        {
+            if (ReadGroup(db, transaction, key) is not { } sibling) continue;
+            if (sibling.RepairGoal is not null) yield return sibling;
+            else reserved.Add(sibling);
+        }
+        foreach (var group in reserved) yield return group;
+
+        if (finding.FailureSignature is not { } signature) yield break;
+
+        // A different row can share a repair only when its assertion and main revision match.
+        var classSiblingKeys = new SortedSet<string>(StringComparer.Ordinal);
+        using (var command = Command(db, """
+            SELECT DISTINCT json_extract(finding, '$.Identity') FROM solo_repair_finding WHERE rank = 3
+                AND json_extract(finding, '$.Project') IS $project
+                AND json_extract(finding, '$.Identity') <> $identity
+                AND json_extract(finding, '$.Main') = $main
+                AND json_extract(finding, '$.FailureSignature.ClassName') = $class
+                AND json_extract(finding, '$.FailureSignature.Assertion') = $assertion
+            """, ("$project", (object?)finding.Project ?? DBNull.Value), ("$identity", finding.Identity),
+            ("$main", finding.Main), ("$class", signature.ClassName), ("$assertion", signature.Assertion)))
+        {
+            command.Transaction = transaction;
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+                classSiblingKeys.Add(Key(finding.Project, rows.GetString(0)));
+        }
+        keys?.UnionWith(classSiblingKeys);
+        reserved.Clear();
+        foreach (var key in classSiblingKeys)
         {
             if (ReadGroup(db, transaction, key) is not { } sibling) continue;
             if (sibling.RepairGoal is not null) yield return sibling;
