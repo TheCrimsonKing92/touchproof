@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 internal sealed class RetentionReclaimFixture : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "mcg-retention-reclaim", Guid.NewGuid().ToString("N"));
+    private readonly List<IReadOnlyList<string>> _storageHealthMeasurements = [];
     internal static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-09-20T12:00:00Z");
     internal const string CompletedId = "11111111111111111111111111111111";
     internal const string ActiveId = "22222222222222222222222222222222";
@@ -12,6 +13,7 @@ internal sealed class RetentionReclaimFixture : IDisposable
     internal string ExecutionDirectory => _root;
     internal string OrchestratorDirectory => Path.Combine(_root, ".orchestrator");
     internal string LogDirectory => Path.Combine(OrchestratorDirectory, "logs");
+    internal IReadOnlyList<IReadOnlyList<string>> StorageHealthMeasurements => _storageHealthMeasurements;
 
     internal RetentionReclaimFixture()
     {
@@ -71,7 +73,12 @@ internal sealed class RetentionReclaimFixture : IDisposable
 
     internal StorageRetentionResult Run(StorageRetentionReclaimOptions? options = null, params StorageRetentionGoal[] goals) =>
         StorageRetentionMaintenance.Run(LogDirectory, OrchestratorDirectory, ExecutionDirectory, goals, Now,
-            mtpResultsRoot: Path.Combine(_root, "empty-mtp"), reclaimOptions: options);
+            mtpResultsRoot: Path.Combine(_root, "empty-mtp"), reclaimOptions: options,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(
+                ExecutionDirectory, RecordStorageHealthMeasurement).Writer);
+
+    internal void RecordStorageHealthMeasurement(IReadOnlyList<string> roots, StorageHealthMeasurement.Report _) =>
+        _storageHealthMeasurements.Add(roots.ToArray());
 
     public void Dispose()
     {

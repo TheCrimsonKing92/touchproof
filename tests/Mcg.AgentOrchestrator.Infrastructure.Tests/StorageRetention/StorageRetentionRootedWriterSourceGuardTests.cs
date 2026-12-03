@@ -30,9 +30,6 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
             "Uses a writer with an empty entry list, so it measures no external roots."),
         new("StorageHealthSnapshotWriterTests.cs", "Run", MaintenanceRun,
             "The writer is under test. Callers supply fixture entries or inject a measurement fault."),
-        new("StorageHealthSnapshotHeldEvidenceTests.cs",
-            "Sweep_NonterminalGoal_PublishesItsUnchangedHeldDecision", FixtureRun,
-            "The shared fixture uses the default writer here. Migrate this class in the follow-up under f118662f."),
     ];
 
     [Fact]
@@ -48,7 +45,12 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
         foreach (var requiredClass in MigratedClasses.Append(nameof(StorageRetentionRootedWriterSourceGuardTests)))
             Assert.Contains(requiredClass + ".cs", sources);
 
-        var sweeps = sources.SelectMany(path => FindSweeps(File.ReadAllText(Path.Combine(sourceDirectory, path)), path))
+        var sharedFixturePath = Path.Combine(sourceDirectory, "..", nameof(RetentionReclaimFixture) + ".cs");
+        var sharedFixture = CSharpSyntaxTree.ParseText(File.ReadAllText(sharedFixturePath), path: sharedFixturePath)
+            .GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .Single(type => type.Identifier.ValueText == nameof(RetentionReclaimFixture));
+        var sweeps = sources.SelectMany(path =>
+                FindSweeps(File.ReadAllText(Path.Combine(sourceDirectory, path)), path, sharedFixture))
             .ToArray();
         var unrooted = sweeps.Where(sweep => !sweep.Rooted).ToArray();
         var violations = unrooted.Where(sweep => !Exemptions.Any(exemption => exemption.Matches(sweep)))
@@ -64,6 +66,8 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
         Assert.Contains(sweeps, sweep => sweep is
             { File: "FixtureRootedStorageHealthWriter.cs", Member: "RunRetentionSweep", Family: MaintenanceRun, Rooted: true });
+        Assert.Contains(sweeps, sweep => sweep is
+            { File: "StorageHealthSnapshotHeldEvidenceTests.cs", Family: FixtureRun, Rooted: true });
         var migrated = sweeps.Where(sweep => MigratedClasses.Contains(Path.GetFileNameWithoutExtension(sweep.File)))
             .ToArray();
         foreach (var migratedClass in MigratedClasses)
@@ -190,7 +194,7 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
     private static string StorageRetentionSourceDirectory() =>
         Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "StorageRetention");
 
-    private static IEnumerable<Sweep> FindSweeps(string source, string file)
+    private static IEnumerable<Sweep> FindSweeps(string source, string file, TypeDeclarationSyntax? sharedFixture = null)
     {
         var tree = CSharpSyntaxTree.ParseText(source, path: file);
         Assert.Empty(tree.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
@@ -202,7 +206,7 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
 
             var rooted = family switch
             {
-                FixtureRun => HasRootedFixtureRun(call),
+                FixtureRun => HasRootedFixtureRun(call, sharedFixture),
                 MaintenanceRun => HasRootedWriter(call),
                 RootedSweep => true,
                 _ => throw new InvalidOperationException(family),
@@ -226,9 +230,9 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
         _ => null,
     };
 
-    private static bool HasRootedFixtureRun(InvocationExpressionSyntax call)
+    private static bool HasRootedFixtureRun(InvocationExpressionSyntax call, TypeDeclarationSyntax? sharedFixture)
     {
-        var type = FixtureType(((MemberAccessExpressionSyntax)call.Expression).Expression);
+        var type = FixtureType(((MemberAccessExpressionSyntax)call.Expression).Expression, sharedFixture);
         var sweeps = type?.Members.OfType<MethodDeclarationSyntax>().Where(method => method.Identifier.ValueText == "Run")
             .SelectMany(method => method.DescendantNodes().OfType<InvocationExpressionSyntax>())
             .Where(candidate => InvocationFamily(candidate) == MaintenanceRun)
@@ -365,15 +369,19 @@ public sealed class StorageRetentionRootedWriterSourceGuardTests
         return declaration.Initializer?.Value;
     }
 
-    private static TypeDeclarationSyntax? FixtureType(ExpressionSyntax receiver)
+    private static TypeDeclarationSyntax? FixtureType(ExpressionSyntax receiver, TypeDeclarationSyntax? sharedFixture = null)
     {
         if (receiver is not IdentifierNameSyntax identifier)
             return null;
 
         var declaredType = (LocalInitializer(identifier) as ObjectCreationExpressionSyntax)?.Type ??
             FindParameter(identifier)?.Type;
-        return declaredType is null ? null : receiver.SyntaxTree.GetRoot().DescendantNodes()
-            .OfType<TypeDeclarationSyntax>().FirstOrDefault(type => type.Identifier.ValueText == NameOf(declaredType));
+        if (declaredType is null || NameOf(declaredType) is not { } typeName)
+            return null;
+
+        var localType = receiver.SyntaxTree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .FirstOrDefault(type => type.Identifier.ValueText == typeName);
+        return localType ?? (sharedFixture?.Identifier.ValueText == typeName ? sharedFixture : null);
     }
 
     private static ParameterSyntax? FindParameter(IdentifierNameSyntax identifier) =>
