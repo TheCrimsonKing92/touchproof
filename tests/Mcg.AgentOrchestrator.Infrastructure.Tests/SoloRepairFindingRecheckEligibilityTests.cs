@@ -25,7 +25,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
             {
                 [otherClass] = ["tests/Sample.Tests/OtherTests.cs"]
             }) { Reason = "resolved" };
-        var finding = scenario.Finding(scenario.Candidate, "first");
+        var finding = scenario.OlderFinding('1');
         var other = scenario.Finding(scenario.Candidate, "other") with { Identity = otherClass + ".Fails" };
         scenario.Retain(finding);
         scenario.Advance();
@@ -75,7 +75,7 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
         Assert.Contains(rulePath, scenario.Scope.ChangedPaths);
         Assert.DoesNotContain(TestPath, scenario.Scope.ChangedPaths);
 
-        var finding = scenario.Finding(scenario.Candidate, "first");
+        var finding = scenario.OlderFinding('1');
         scenario.Retain(finding);
         scenario.Advance();
         Assert.Single(scenario.Launches);

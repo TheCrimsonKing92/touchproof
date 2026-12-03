@@ -294,6 +294,9 @@ internal static class CliWorkspaceMerge
         var candidateRef = $"refs/heads/{context.Worktrees.BranchName(goal.Id)}";
         var mainRef = $"refs/heads/{workspace.IntegrationBranch}";
         var pair = preparedPair ?? ReadPair();
+        if (SoloBaselineRepairTransitions.ReadEscalatedAttribution(store, goal.Id.Value, pair.BranchRevision, pair.MainRevision)
+            is { } attributionHold)
+            return attributionHold;
         var findings = SoloBaselineRepairCoordinator.SoloRepairFindings(store, goal, pair.BranchRevision, pair.MainRevision,
             (subject, branch, integration) => SoloRepairRecheckScopeReader.Read(workspace, subject, branch, integration));
         if (findings.Count == 0) return null;

@@ -212,9 +212,9 @@ internal static partial class LandingExecutor
             if (repairStore is null) return null;
             var findings = SoloBaselineRepairCoordinator.SoloRepairFindings(repairStore, goal, evidenceCandidateSha, boundMainRevision,
                 (_, _, _) => recheckScope.Value);
-            if (findings.Count == 0) return null;
             if (!repairStore.IsEvidenceCurrent(goal.Id.Value, findings, evidenceCandidateSha, boundMainRevision))
                 return staleEvidenceReason;
+            if (findings.Count == 0) return null;
 
             var normalGate = SoloBaselineRepairCoordinator.ReadNormalGate(executionDirectory, repairStore, goal,
                 new(evidenceCandidateSha, boundMainRevision));

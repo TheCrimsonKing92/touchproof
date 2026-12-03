@@ -44,7 +44,7 @@ public sealed class SoloRepairFindingRecheckReplayTests
     public void UnchangedPairReusesNonSuppressingScopeAcrossAdvances()
     {
         using var scenario = new Scenario();
-        var finding = scenario.Finding(scenario.Candidate, "current");
+        var finding = scenario.OlderFinding('1');
         scenario.Scope = SoloRepairRecheckScope.Unknown with { DiffKnown = true };
         scenario.Retain(finding);
         scenario.Advance();
