@@ -75,12 +75,15 @@ public sealed class SweepLeaseGateAdmissionScenarioTests(ITestOutputHelper outpu
             // Include the active directory before enumeration, independent of when its attempt is launched.
             var activeDirectory = Path.Combine(attemptsRoot, goal.Id.Value);
             Directory.CreateDirectory(activeDirectory);
+            var sweepDirectories = new RetentionSweepDirectories(
+                Path.Combine(root, "logs"), orchestrator, Path.Combine(root, "execution"));
             using var sweep = new BlockedSweep(directory, hook => StorageRetentionMaintenance.Run(
-                Path.Combine(root, "logs"), orchestrator, Path.Combine(root, "execution"),
+                sweepDirectories.LogDirectory, sweepDirectories.OrchestratorDirectory, sweepDirectories.ExecutionDirectory,
                 [new StorageRetentionGoal(retiredGoal, GoalStatus.Completed, new Dictionary<string, WorkTaskStatus>()),
                  new StorageRetentionGoal(goal.Id.Value, GoalStatus.Active, new Dictionary<string, WorkTaskStatus>())],
                 now, mtpResultsRoot: null, beforeAttemptCandidateDeletionForTests: hook,
-                reclaimOptions: new(null, null, null, null, () => [])));
+                reclaimOptions: new(null, null, null, null, () => []),
+                storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(sweepDirectories.ExecutionDirectory).Writer));
             using (var second = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory))
                 Assert.Null(second);
 

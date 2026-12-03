@@ -11,6 +11,7 @@ internal sealed record ConductorRunClosureVerdict(
     bool Intact, string Folder, int? Expected, int? Actual, string FirstMissing, string Reason)
 {
     internal IReadOnlyCollection<string>? VerifiedInventory { get; init; }
+    internal string LastChange { get; init; } = "unavailable";
 }
 
 // A successful check establishes launch eligibility only for this observation. Inventories
@@ -27,7 +28,10 @@ internal static class ConductorRunClosureCheck
         string[]? files = null;
         var markerUsable = false;
         var phase = "folder-missing";
-        ConductorRunClosureVerdict Failed(string reason)
+        ConductorRunClosureVerdict Failed(string reason) =>
+            BuildFailure(reason) with { LastChange = ObserveLastChange(runDirectory, files) };
+
+        ConductorRunClosureVerdict BuildFailure(string reason)
         {
             if (!markerUsable)
                 return new(false, runDirectory, null, actual, "unavailable", reason);
@@ -89,6 +93,57 @@ internal static class ConductorRunClosureCheck
 
     internal static IReadOnlyList<string> EnumerateRelativePaths(string directory) =>
         EnumerateFiles(directory).Select(file => RelativePath(directory, file)).ToArray();
+
+    private static string ObserveLastChange(string runDirectory, string[]? files)
+    {
+        if (files is null) return "unavailable";
+
+        try
+        {
+            var folder = new DirectoryInfo(runDirectory);
+            if (!folder.Exists) return "unavailable";
+
+            var newestPath = ".";
+            var newestUtc = folder.LastWriteTimeUtc;
+            var markerPath = Path.Combine(folder.FullName, MarkerName);
+            var markerPresent = false;
+            try
+            {
+                markerPresent = (File.GetAttributes(markerPath) & FileAttributes.Directory) == 0;
+            }
+            catch (FileNotFoundException)
+            {
+                // An absent marker is allowed. Other metadata failures make the observation incomplete.
+            }
+
+            if (markerPresent && !ObserveFile(markerPath)) return "unavailable";
+            foreach (var file in files)
+            {
+                if (!ObserveFile(file)) return "unavailable";
+            }
+
+            return newestPath + "@" + newestUtc.ToString("O", CultureInfo.InvariantCulture);
+
+            bool ObserveFile(string path)
+            {
+                var file = new FileInfo(path);
+                if (!file.Exists) return false;
+
+                var utc = file.LastWriteTimeUtc;
+                var relative = RelativePath(runDirectory, file.FullName);
+                if (utc > newestUtc || (utc == newestUtc && StringComparer.Ordinal.Compare(relative, newestPath) < 0))
+                {
+                    newestUtc = utc;
+                    newestPath = relative;
+                }
+                return true;
+            }
+        }
+        catch (Exception)
+        {
+            return "unavailable";
+        }
+    }
 
     private static string[] EnumerateFiles(string directory) => Directory
         .EnumerateFiles(Path.GetFullPath(directory), "*", new EnumerationOptions
