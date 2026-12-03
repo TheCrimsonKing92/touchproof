@@ -377,7 +377,8 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             File.WriteAllBytes(retained, bytes);
             return new SoloAcceptanceArtifact(retained, digest);
         }).ToArray();
-        var rows = ReadRows(new(check, artifacts, new Dictionary<string, SoloAcceptanceArtifact>()), resultsRoot).ValidateRows();
+        var rows = ReadRows(new(check, artifacts, new Dictionary<string, SoloAcceptanceArtifact>()), resultsRoot,
+            partitionAmbiguousRows: arm == FindingEvidenceArm.Baseline && arms[0].Passed && check.Passed).ValidateRows();
         var exact = ReadExactRow(rows, finding.Identity);
         if (arms[0].Passed && check.Passed && exact?.Value.Outcome == "Passed" &&
             rows.All(row => row.Value.Outcome != "Failed"))

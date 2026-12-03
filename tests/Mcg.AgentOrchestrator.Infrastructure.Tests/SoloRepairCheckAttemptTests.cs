@@ -85,12 +85,16 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Equal(candidate.Sha256, Assert.Single(receipt.CandidateArtifacts!).Sha256);
     }
 
-    [Fact]
-    public void ReadRepairAttribution_CandidateOnlyTheoryRow_IsNotReproducedAtBaseline()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadRepairAttribution_CandidateOnlyTheoryRow_IsNotReproducedAtBaseline(bool unrelatedAmbiguity)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var finding = SoloRepairReplayTests.Finding();
         var result = CandidateOnlyTheoryRowAttribution(fixture.Root, finding, First + "(value: 2)", Long);
+        if (unrelatedAmbiguity)
+            AddAlternateBaselineTrxDefinition(result, Long);
         var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result,
             finding.Candidate, finding.Baseline, finding, fixture.Root);
 
@@ -112,6 +116,7 @@ public sealed class SoloRepairCheckAttemptTests
     [InlineData("zero-executed", "unresolved", "selection or its result artifacts are unavailable")]
     [InlineData("other-revision", "unresolved", "does not match the requested revision")]
     [InlineData("ambiguous-identity", "unresolved", "did not produce a unique executed row")]
+    [InlineData("alternate-definition-matches", "unresolved", "did not produce a unique executed row")]
     public void ReadRepairAttribution_CandidateOnlyTheoryRow_NegativeControlsKeepTodaysOutcome(
         string scenario, string expected, string? expectedDetail)
     {
@@ -119,8 +124,14 @@ public sealed class SoloRepairCheckAttemptTests
         var finding = SoloRepairReplayTests.Finding();
         var result = scenario == "identity-failed"
             ? AttributionArms(fixture.Root, finding, candidatePassed: true, baselinePassed: false).Result
-            : CandidateOnlyTheoryRowAttribution(fixture.Root, finding, scenario == "ambiguous-identity"
-                ? [finding.Identity, finding.Identity] : [First + "(value: 2)"]);
+            : CandidateOnlyTheoryRowAttribution(fixture.Root, finding, scenario switch
+            {
+                "ambiguous-identity" => [finding.Identity, finding.Identity],
+                "alternate-definition-matches" => [Long + "(value: 1)"],
+                _ => [First + "(value: 2)"]
+            });
+        if (scenario == "alternate-definition-matches")
+            AddAlternateBaselineTrxDefinition(result, First);
         var candidate = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
         var baseline = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
         var check = Assert.Single(baseline.Checks);
@@ -150,6 +161,8 @@ public sealed class SoloRepairCheckAttemptTests
         if (expectedDetail is not null) Assert.Contains(expectedDetail, receipt.Detail, StringComparison.Ordinal);
         else Assert.Equal(finding.BaselineCheck, receipt.Detail);
         Assert.NotEmpty(receipt.CandidateArtifacts!);
+        if (scenario == "alternate-definition-matches")
+            Assert.Single(receipt.Artifacts);
     }
 
     [Fact]
@@ -858,6 +871,19 @@ public sealed class SoloRepairCheckAttemptTests
         var baseline = SoloRepairEvidenceTests.WritePassingArm(root, finding, finding.Baseline,
             FindingEvidenceArm.Baseline, baselineRows);
         return new(finding.Request!, true, true, "focused test receipt", candidate.Checks, Arms: [candidate, baseline]);
+    }
+
+    private static void AddAlternateBaselineTrxDefinition(FocusedEvidenceRunResult result, string qualifiedMethod)
+    {
+        var baseline = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+        var path = Assert.Single(Assert.Single(baseline.Checks).TestResultPaths!);
+        var trx = XDocument.Load(path);
+        var primary = trx.Descendants("UnitTest").First();
+        var separator = qualifiedMethod.LastIndexOf('.');
+        primary.AddAfterSelf(new XElement("UnitTest", new XAttribute(primary.Attribute("id")!),
+            new XElement("TestMethod", new XAttribute("className", qualifiedMethod[..separator]),
+                new XAttribute("name", qualifiedMethod[(separator + 1)..]))));
+        trx.Save(path);
     }
 
     private static (FocusedEvidenceRunResult Result, SoloAcceptanceArtifact Candidate, SoloAcceptanceArtifact Baseline)
