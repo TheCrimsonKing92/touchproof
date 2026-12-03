@@ -18,6 +18,11 @@ internal static class OwnerConsoleFullScreenHost
         DateTimeOffset? last, CancellationToken token) =>
         OwnerConsoleFullScreenHostStartup.BuildInitialViewModelAsync(builder, conductLogPath, opened, last, token);
 
+    internal static Func<ConductorBoardFillMode> BoardFillModeReader(DirectoryInfo directory,
+        Func<DirectoryInfo, ConductorAutonomyPolicy>? load = null) =>
+        new OwnerConsoleStampedFileCache<ConductorBoardFillMode>(Path.Combine(directory.FullName, "conductor-policy.json"),
+            _ => (load ?? ConductorAutonomyPolicy.LoadFromOrchestratorDirectory)(directory).BoardFillMode).Get;
+
     internal static async Task<int> RunCoreAsync(OrchestratorWorkspace workspace, CancellationToken cancellationToken,
         OwnerConsoleInputDiagnostics? diagnostics, OwnerConsoleHostRowOwner? owners, OwnerConsoleBoardSource? boardSource)
     {
@@ -93,6 +98,7 @@ internal static class OwnerConsoleFullScreenHost
                 conductTail: conductTail, durationTail: durationTail, owners: owners);
             var changes = new ChangeStreamFileReader(Path.Combine(workspace.LogDirectory, Orchestration.ChangeStreamWriter.FileName));
             var journalAttempts = new OwnerConsoleJournalAttemptCache(workspace.ExecutionDirectory);
+            var readBoardFillMode = BoardFillModeReader(new DirectoryInfo(workspace.OrchestratorDirectory));
             var builder = new OwnerConsoleViewModelBuilder(state, questions,
                 new ConductorLeaseLiveness(workspace.OrchestratorDirectory), new PortfolioGoalEpicLookup(workspace.PortfolioStorePath), clock,
                 null, id => timings.Time("gate-motion", () => gateMotion.Describe(id)),
@@ -101,8 +107,7 @@ internal static class OwnerConsoleFullScreenHost
                 candidateGate: goal => (Candidate: OwnerConsoleCandidateRevision.Read(workspace.ExecutionDirectory, goal.Id),
                     Attempts: journalAttempts.Attempts(goal.Id)),
                 boardMarker: stateChanges.Observe, epicMarker: portfolioChanges.Observe,
-                boardFillMode: () => timings.Time("board-fill-mode", () => ConductorAutonomyPolicy
-                    .LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory)).BoardFillMode));
+                boardFillMode: () => timings.Time("board-fill-mode", readBoardFillMode));
             activityLoader = new(workspace.ConductEventsLogPath, workspace.GoalLifecycleEventsDirectory, clock);
             refresh = new(clock, token, builder, boardSource, snapshots, timings, refreshFilter, diagnostics,
                 activityLoader.ReadNew, new OwnerConsoleLandedTodayScan(workspace.GoalLifecycleEventsDirectory, clock).Current,

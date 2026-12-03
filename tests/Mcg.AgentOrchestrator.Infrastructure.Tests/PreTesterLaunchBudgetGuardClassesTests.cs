@@ -7,10 +7,16 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
 {
     private const string ProjectName = "Mcg.AgentOrchestrator.Infrastructure.Tests";
-    private const string BudgetClass = "MultiRepositoryLandingRepairLaunchBudgetTests";
-    private const string BudgetSource = $"tests/{ProjectName}/{BudgetClass}.cs";
+    private const string BudgetClass = nameof(MultiRepositoryLandingRepairLaunchBudgetTests);
     private const string AppSource = "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.cs";
     private static readonly FindingEvidenceSelection BudgetSelection = new(ProjectName, BudgetClass);
+    private static readonly string[] MandatoryClasses =
+    [
+        BudgetClass,
+        nameof(HeavyFixtureGitLaunchReductionTests),
+        nameof(MergeTrainWorkspaceGitLaunchBudgetTests),
+        nameof(GoalWorktreeEnsureLaunchBudgetTests)
+    ];
     private readonly string _root = ConductorDriverTests.CreateTempDirectory();
     private readonly List<string> _lines = [];
 
@@ -19,24 +25,26 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
         var project = Path.Combine(_root, "tests", ProjectName);
         Directory.CreateDirectory(project);
         File.WriteAllText(Path.Combine(project, ProjectName + ".csproj"), "<Project />");
-        File.WriteAllText(Path.Combine(_root, BudgetSource), $"public class {BudgetClass} {{ }}");
+        foreach (var entry in PreTesterLaunchBudgetGuardClasses.Entries)
+            File.WriteAllText(Path.Combine(_root, TestSource(entry.TestClass)), $"public class {entry.TestClass} {{ }}");
     }
 
-    [Fact]
-    public void ShippingSourceChangeSelectsLaunchBudgetClassAndLogsFirstPath()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShippingSourceChangeSelectsAllFourLaunchBudgetClassesAndLogsFirstPath(bool includesDocumentation)
     {
-        var guards = Select(["README.md", "src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", AppSource]);
+        string[] paths = ["src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", AppSource];
+        var guards = Select(includesDocumentation ? ["README.md", .. paths] : paths);
 
-        Assert.Contains(BudgetSelection, guards.Selections);
-        Assert.Equal($"PRE_TESTER_GUARD_SELECTED class={BudgetClass} kind=launch-budget path={AppSource}",
-            Assert.Single(LaunchBudgetLines()));
+        AssertRegisteredLaunchBudgetSelections(guards);
     }
 
     [Fact]
     public void ResumeKeepsLaunchBudgetClassWhenPriorAttemptOmittedIt()
     {
         // Also select the class as a changed-file guard, whose resume filter would otherwise drop it.
-        File.WriteAllText(Path.Combine(_root, BudgetSource), $$"""
+        File.WriteAllText(Path.Combine(_root, TestSource(BudgetClass)), $$"""
             public class {{BudgetClass}}
             {
                 [Fact] public void ReadsSource() => File.ReadAllText("{{AppSource}}");
@@ -46,14 +54,14 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
         var guards = Select([AppSource], prior);
 
         Assert.Contains($"PRE_TESTER_GUARD_SELECTED class={BudgetClass} kind=read path={AppSource}", _lines);
-        Assert.Single(LaunchBudgetLines());
+        AssertRegisteredLaunchBudgetSelections(guards);
         var retained = guards.RetainStartedSelections(guards.Selections, prior,
             ConductorDriver.FormatFindingEvidenceSelection);
         Assert.Contains(BudgetSelection, retained);
     }
 
     [Fact]
-    public void Goal52a3a67cChangedPathsSelectLaunchBudgetClass()
+    public void Goal52a3a67cChangedPathsSelectEveryRegisteredLaunchBudgetClass()
     {
         var guards = Select([
             AppSource,
@@ -62,26 +70,38 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalWorktrees.CandidateIdentity.cs"
         ]);
 
-        Assert.Contains(BudgetSelection, guards.Selections);
-        Assert.Single(LaunchBudgetLines());
+        AssertRegisteredLaunchBudgetSelections(guards);
     }
 
     [Fact]
-    public void DocumentationOnlyChangesDoNotSelectLaunchBudgetClass()
+    public void DocumentationOnlyChangesDoNotSelectLaunchBudgetClasses()
     {
         var guards = Select(["README.md", "docs/guide.md"]);
 
-        Assert.DoesNotContain(BudgetSelection, guards.Selections);
+        Assert.DoesNotContain(guards.Selections, selection =>
+            PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass));
         Assert.Empty(LaunchBudgetLines());
     }
 
     [Fact]
-    public void TestsOnlyChangesDoNotSelectLaunchBudgetClass()
+    public void TestsOnlyChangesDoNotSelectLaunchBudgetClasses()
     {
-        var guards = Select([BudgetSource]);
+        var guards = Select(MandatoryClasses.Select(TestSource).ToArray());
 
-        Assert.DoesNotContain(BudgetSelection, guards.Selections);
+        Assert.DoesNotContain(guards.Selections, selection =>
+            PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass));
         Assert.Empty(LaunchBudgetLines());
+    }
+
+    private static string TestSource(string name) => $"tests/{ProjectName}/{name}.cs";
+
+    private void AssertRegisteredLaunchBudgetSelections(PreTesterGuardSelections guards)
+    {
+        var names = PreTesterLaunchBudgetGuardClasses.Entries.Select(entry => entry.TestClass).ToArray();
+        Assert.All(MandatoryClasses, name => Assert.Contains(name, names));
+        Assert.All(names, name => Assert.Contains(new FindingEvidenceSelection(ProjectName, name), guards.Selections));
+        Assert.Equal(names.Select(name => $"PRE_TESTER_GUARD_SELECTED class={name} kind=launch-budget path={AppSource}")
+                .Order(StringComparer.Ordinal), LaunchBudgetLines().Order(StringComparer.Ordinal));
     }
 
     private PreTesterGuardSelections Select(IReadOnlyList<string> paths, IReadOnlyList<string>? prior = null) =>

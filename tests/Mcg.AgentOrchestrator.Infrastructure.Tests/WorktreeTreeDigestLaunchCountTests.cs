@@ -16,7 +16,7 @@ public sealed class WorktreeTreeDigestLaunchCountTests
         if (shape == "dirty") File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "dirty\n");
         if (shape == "discovery-decline")
         {
-            File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[gc]\nreflogExpire = never\n");
+            File.AppendAllText(Path.Combine(fixture.Repo, ".git", "config"), "\n[include]\npath = missing.gitconfig\n");
             Assert.False(GitRevisionReader.TryLocateRefStore(fixture.Repo, fixture.ReadEnvironment, out _, out _));
         }
         // Exercise the public-to-the-assembly convenience overload as well as the detailed overload.

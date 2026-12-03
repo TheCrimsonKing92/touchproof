@@ -126,13 +126,26 @@ public sealed class BranchAbsentInProcessConfirmationTests : IDisposable
     [Theory]
     [InlineData("[extensions]\n refStorage = files\n")]
     [InlineData("[extensions]\n unknownkey = true\n")]
-    [InlineData("[core]\n unknownkey = true\n")]
     public void UnsupportedConfig_Declines(string config)
     {
         var repo = CreateRepository();
         AssertProof(repo, "absent", true, false);
         File.AppendAllText(Metadata(repo, "config"), config);
         AssertProof(repo, "absent", false, false);
+    }
+
+    [Fact]
+    public void UnknownCoreKey_ConfirmsAbsenceLikeGit()
+    {
+        var repo = CreateRepository();
+        File.AppendAllText(Metadata(repo, "config"), "[core]\n unknownkey = true\n");
+        const string branch = "absent";
+        var oracle = RunGit(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch);
+        Assert.True(oracle.ProcessStarted);
+        Assert.Equal(1, oracle.ExitCode);
+        var launches = new LaunchRecording();
+        Assert.Equal(!oracle.Succeeded, GitRevisionReader.TryConfirmBranchAbsent(repo, branch));
+        launches.AssertNoLaunches();
     }
 
     [Fact]
