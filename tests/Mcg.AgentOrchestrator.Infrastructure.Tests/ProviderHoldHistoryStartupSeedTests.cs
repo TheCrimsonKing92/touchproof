@@ -17,7 +17,7 @@ public sealed class ProviderHoldHistoryStartupSeedTests
     public async Task Apply_PendingRepository_EmitsProgressAndMeasuredSummary(int stage)
     {
         var script = new Script();
-        var repository = new Repository();
+        var repository = new Repository { OmitSparseEvidence = true };
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task Block()
@@ -110,13 +110,14 @@ public sealed class ProviderHoldHistoryStartupSeedTests
     }
 
     [Fact]
-    public void Apply_ActiveArchiveHold_PreservesFullLoadRetainedSetAndSchedule()
+    public void Apply_ActiveArchiveHold_PreservesRetainedSetAndScheduleWithoutFullLoad()
     {
         var repository = new Repository();
         var oracle = new ProviderHoldHistory();
         oracle.Retain(repository.Stored.Goals, []);
         var kernel = new AgentOrchestratorKernel();
         ProviderHoldHistorySeed.Apply(kernel, repository, _ => { });
+        Assert.Empty(repository.RequestedIds);
         Assert.Equal(oracle.Retained.Select(goal => goal.Id), kernel.ProviderHoldHistory.Retained.Select(goal => goal.Id));
         Assert.True(ProviderLimitSignals.TryGetProviderBudgetExhaustionHold(oracle.Scope([]), "xAI", null, out var expected));
         Assert.True(ProviderLimitSignals.TryGetProviderBudgetExhaustionHold(kernel.ProviderHoldScope, "xAI", null, out var actual));
@@ -214,7 +215,7 @@ public sealed class ProviderHoldHistoryStartupSeedTests
         oracle.Retain(repository.Stored.Goals, []);
         var kernel = new AgentOrchestratorKernel();
         ProviderHoldHistorySeed.Apply(kernel, repository, _ => { });
-        Assert.Equal(new[] { Repository.SourceId }, repository.RequestedIds);
+        Assert.Empty(repository.RequestedIds);
         Assert.Equal(oracle.Retained.Select(goal => goal.Id), kernel.ProviderHoldHistory.Retained.Select(goal => goal.Id));
         Assert.Equal(ProviderUsageHoldView.Read(oracle.Scope([]), DateTimeOffset.UnixEpoch),
             ProviderUsageHoldView.Read(kernel.ProviderHoldScope, DateTimeOffset.UnixEpoch));
@@ -230,7 +231,7 @@ public sealed class ProviderHoldHistoryStartupSeedTests
         oracle.Retain(repository.Stored.Goals, []);
         var kernel = new AgentOrchestratorKernel();
         ProviderHoldHistorySeed.Apply(kernel, repository, _ => { });
-        Assert.Equal(new[] { "cccccccc000000000000000000000000" }, repository.RequestedIds);
+        Assert.Empty(repository.RequestedIds);
         Assert.Single(oracle.Retained);
         Assert.Equal(oracle.Retained.Select(goal => goal.Id), kernel.ProviderHoldHistory.Retained.Select(goal => goal.Id));
         Assert.Equal(ProviderUsageHoldView.Read(oracle.Scope([]), DateTimeOffset.UnixEpoch),
@@ -248,6 +249,7 @@ public sealed class ProviderHoldHistoryStartupSeedTests
         }
         var repository = new Repository
         {
+            OmitSparseEvidence = true,
             BeforeRows = () => Advance(100),
             BeforeEvidence = () => Advance(250),
             BeforeLoad = () => Advance(1000)
@@ -266,7 +268,7 @@ public sealed class ProviderHoldHistoryStartupSeedTests
     [Fact]
     public void PreLoopStartup_MissingRequiredHistory_LeavesPriorStateAndWithholdsReady()
     {
-        var repository = new Repository();
+        var repository = new Repository { OmitSparseEvidence = true };
         var kernel = new AgentOrchestratorKernel();
         kernel.ProviderHoldHistory.Retain(repository.Stored.Goals, []);
         var prior = Assert.Single(kernel.ProviderHoldHistory.Retained);
@@ -354,6 +356,7 @@ public sealed class ProviderHoldHistoryStartupSeedTests
         internal Func<Task>? BeforeLoad;
         internal IReadOnlyList<ModelFitHistoryRow> Rows;
         internal bool Compressed;
+        internal bool OmitSparseEvidence;
 
         internal Repository(bool empty = false)
         {
@@ -384,6 +387,7 @@ public sealed class ProviderHoldHistoryStartupSeedTests
         {
             EvidenceIds.AddRange(goalIds.Select(id => id.Value));
             if (BeforeEvidence is { } before) await before();
+            if (OmitSparseEvidence) return [];
             var options = new JsonSerializerOptions();
             options.Converters.Add(new JsonStringEnumConverter());
             var result = new List<ProviderUsageGoalEvidence>();
