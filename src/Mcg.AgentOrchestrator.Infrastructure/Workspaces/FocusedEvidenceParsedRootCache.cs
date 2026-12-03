@@ -8,9 +8,11 @@ internal static partial class FocusedEvidenceParsedRootCache
 {
     // The default focused project has more than 4096 sources; a smaller LRU thrashes on each scan.
     internal const int Capacity = 16384;
+    // Allow a focused scan's working set while bounding retention of large source files.
+    internal const long SourceByteBudget = 32L * 1024 * 1024;
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-    internal static Store Shared { get; } = new(Capacity);
+    internal static Store Shared { get; } = new(Capacity, SourceByteBudget);
     private static readonly object ObserverSync = new();
     private static ImmutableList<ParseObservation> _observers = [];
     private static long _parseCount;
