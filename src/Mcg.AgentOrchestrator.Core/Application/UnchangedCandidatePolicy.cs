@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.Core;
@@ -5,16 +6,23 @@ namespace Mcg.AgentOrchestrator.Core;
 public enum UnchangedCandidateAction
 {
     Proceed,
-    Hold
+    Hold,
+    Route
 }
 
 public sealed record UnchangedCandidateFacts(string GoalId)
 {
+    private const string RoutedFindingIdsFact = "routedFindingIds";
+
     public string Role { get; init; } = string.Empty;
     public string PriorVerdictTaskId { get; init; } = string.Empty;
     public string PriorVerdictAt { get; init; } = string.Empty;
     public string PriorVerdict { get; init; } = string.Empty;
     public string CandidateIdentity { get; init; } = string.Empty;
+    public string RoutedFindingIds { get; private init; } = string.Empty;
+
+    internal bool HasReviewerFindingRoute =>
+        Role == nameof(AgentRole.Reviewer) && PriorVerdict == "needs-work" && RoutedFindingIds.Length > 0;
 
     public static UnchangedCandidateFacts From(GoalId goalId, UnchangedCandidateHoldReason reason) =>
         new(goalId.Value)
@@ -26,21 +34,36 @@ public sealed record UnchangedCandidateFacts(string GoalId)
             CandidateIdentity = reason.CandidateIdentity.Canonical
         };
 
-    public IReadOnlyList<PolicyDecisionFact> ToRecordedFacts() => Array.AsReadOnly<PolicyDecisionFact>(
-    [
-        new("goalId", GoalId),
-        new("role", Role),
-        new("priorVerdictTaskId", PriorVerdictTaskId),
-        new("priorVerdictAt", PriorVerdictAt),
-        new("priorVerdict", PriorVerdict),
-        new("candidateIdentity", CandidateIdentity)
-    ]);
+    public UnchangedCandidateFacts WithRoutedFindingIds(IEnumerable<string> ids)
+    {
+        var ordered = ids.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (ordered.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("Routed finding ids must be non-empty.", nameof(ids));
+
+        return this with { RoutedFindingIds = ordered.Length == 0 ? string.Empty : JsonSerializer.Serialize(ordered) };
+    }
+
+    public IReadOnlyList<PolicyDecisionFact> ToRecordedFacts()
+    {
+        var facts = new List<PolicyDecisionFact>
+        {
+            new("goalId", GoalId),
+            new("role", Role),
+            new("priorVerdictTaskId", PriorVerdictTaskId),
+            new("priorVerdictAt", PriorVerdictAt),
+            new("priorVerdict", PriorVerdict),
+            new("candidateIdentity", CandidateIdentity)
+        };
+        if (HasReviewerFindingRoute)
+            facts.Add(new(RoutedFindingIdsFact, RoutedFindingIds));
+        return facts.AsReadOnly();
+    }
 
     public static UnchangedCandidateFacts FromRecordedFacts(IReadOnlyList<PolicyDecisionFact> facts)
     {
         ArgumentNullException.ThrowIfNull(facts);
-        if (facts.Count != 6)
-            throw new InvalidOperationException("Unchanged candidate replay requires exactly six named facts.");
+        if (facts.Count is not (6 or 7))
+            throw new InvalidOperationException("Unchanged candidate replay requires six named facts or seven with routed finding ids.");
 
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var fact in facts)
@@ -53,7 +76,7 @@ public sealed record UnchangedCandidateFacts(string GoalId)
             ? value
             : throw new InvalidOperationException($"Missing unchanged candidate fact '{name}'.");
 
-        return new UnchangedCandidateFacts(Read("goalId"))
+        var restored = new UnchangedCandidateFacts(Read("goalId"))
         {
             Role = Read("role"),
             PriorVerdictTaskId = Read("priorVerdictTaskId"),
@@ -61,6 +84,28 @@ public sealed record UnchangedCandidateFacts(string GoalId)
             PriorVerdict = Read("priorVerdict"),
             CandidateIdentity = Read("candidateIdentity")
         };
+        if (facts.Count == 6)
+            return restored;
+
+        var recordedIds = Read(RoutedFindingIdsFact);
+        string[]? ids;
+        try
+        {
+            ids = JsonSerializer.Deserialize<string[]>(recordedIds);
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException("Invalid routed finding ids in unchanged candidate replay.", exception);
+        }
+        if (ids is not { Length: > 0 } || ids.Any(string.IsNullOrWhiteSpace) ||
+            ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
+            throw new InvalidOperationException("Invalid routed finding ids in unchanged candidate replay.");
+
+        restored = restored with { RoutedFindingIds = recordedIds };
+        if (!restored.HasReviewerFindingRoute)
+            throw new InvalidOperationException("Routed finding ids require a Reviewer needs-work verdict.");
+
+        return restored;
     }
 }
 
@@ -88,6 +133,13 @@ public static class UnchangedCandidatePolicy
         if (facts.PriorVerdict.Length == 0)
             return new(UnchangedCandidateAction.Proceed, 0, "proceed",
                 "Unchanged candidate check may proceed.", facts);
+
+        if (facts.HasReviewerFindingRoute)
+            return new(UnchangedCandidateAction.Route, 2, "developer-retry-new-source-finding",
+                $"UNCHANGED_CANDIDATE_FINDING_ROUTE role={facts.Role} verdict={facts.PriorVerdict} " +
+                $"verdictTask={facts.PriorVerdictTaskId} verdictAt={facts.PriorVerdictAt} " +
+                $"identity={facts.CandidateIdentity} exit=developer-retry cause={RetryCause.NewSourceFinding} " +
+                $"routedFindingIds={facts.RoutedFindingIds}", facts);
 
         // Rung 1: attribute the unchanged-candidate hold using only the supplied facts.
         return new(UnchangedCandidateAction.Hold, 1, "unchanged-candidate",
