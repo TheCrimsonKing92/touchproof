@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -323,6 +324,8 @@ internal sealed record ConductorParallelAcceptanceAttempt(
     public DateTimeOffset? ReplayLandedAt { get; init; }
     public DateTimeOffset? OwnerProcessStartedAt { get; init; }
     public string? OwnerExecutablePath { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AcceptanceVerifierAssemblyIdentity? VerifierAssemblyIdentity { get; init; }
     public DateTimeOffset? InvalidatedAt { get; init; }
     public int HolderContractVersion { get; init; }
     // The candidate the durable holder lease and job were bound to at launch. Terminal persistence
@@ -567,6 +570,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     private readonly Action<string>? _attemptMetadataReadObserver;
     private readonly Func<GoalId, WorkerBuildCapacitySnapshot>? _readPreReviewEvidenceCapacity;
     private readonly GateBuildSlotWait? _gateBuildSlotWait;
+    private readonly (Assembly App, Assembly Infrastructure)? _verifierAssembliesForTests;
     private long _settledCensusSkipCount;
     internal long SettledCensusSkipCount => Interlocked.Read(ref _settledCensusSkipCount);
 
@@ -607,7 +611,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         Action<string>? attemptMetadataReadObserver = null,
         Func<GoalId, WorkerBuildCapacitySnapshot>? readPreReviewEvidenceCapacity = null,
         Func<IDictionary<string, string?>>? createGateToolEnvironmentForTests = null,
-        GateBuildSlotWait? gateBuildSlotWait = null)
+        GateBuildSlotWait? gateBuildSlotWait = null,
+        (Assembly App, Assembly Infrastructure)? verifierAssembliesForTests = null)
     {
         if (runInline && attemptCompletionGateForTests is not null)
         {
@@ -620,6 +625,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         _attemptMetadataReadObserver = attemptMetadataReadObserver;
         _readPreReviewEvidenceCapacity = readPreReviewEvidenceCapacity;
         _createGateToolEnvironmentForTests = createGateToolEnvironmentForTests;
+        _verifierAssembliesForTests = verifierAssembliesForTests;
         _executionDirectory = executionDirectory;
         _stateDirectory = stateDirectory;
         _projectName = projectName;
@@ -2687,6 +2693,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 ? AcceptanceAttemptManifestIdentity.Capture(
                     candidate, id, _executionDirectory, ProjectHomeDirectory) : null,
             FocusedExecutionBasisIdentity = requestContext?.ExecutionBasisIdentity,
+            VerifierAssemblyIdentity = _verifierAssembliesForTests is { } assemblies
+                ? AcceptanceVerifierAssemblyIdentity.Capture(assemblies.App, assemblies.Infrastructure)
+                : AcceptanceVerifierAssemblyIdentity.CaptureExecuting(),
             HolderContractVersion = _usesDurableHolderLease ? 1 : 0,
             HolderCandidateKey = _usesDurableHolderLease ? candidate.CandidateKey : null
         };

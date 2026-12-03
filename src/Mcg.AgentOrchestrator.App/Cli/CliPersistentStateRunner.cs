@@ -878,7 +878,7 @@ internal static partial class CliPersistentStateRunner
             loaded => $"{ConductorContinuitySupervisor.LoopReadyLinePrefix}lock=acquired state=loaded goals={loaded.Goals.Count}",
             line => EmitPreLoopReadiness(workspace, line),
             RunStartupSweep);
-
+        _ = ConductorStartupMemoryRelease.Release(Console.WriteLine);
         AgentOrchestratorKernel RunStartupSweep(AgentOrchestratorKernel startupKernel)
         {
             tickBaselines = OrchestratorSnapshot.Capture(startupKernel, includeDeferredRows: false).Goals.ToDictionary(goal => goal.Id, StringComparer.Ordinal);

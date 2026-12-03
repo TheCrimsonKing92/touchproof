@@ -424,8 +424,8 @@ internal sealed partial class ConductorDriver
             }
             if (attributed is null)
             {
-                MergeTrainInconclusiveCulpritIsolation.RecordInconclusive(_cohortWorkspace, _mergeTrainAcceptanceStore,
-                    outerAttemptId ?? attemptId, receipt, memberRecheck?.FallbackReason);
+                MergeTrainInconclusiveReachImplication.Record(_cohortWorkspace, _mergeTrainAcceptanceStore,
+                    outerAttemptId ?? attemptId, receipt, workspace.Path, members, memberRecheck?.FallbackReason);
                 return Fallback($"outcome={receipt.Outcome} attempts={attempt + 1} fallback=ordinary reason=inconclusive");
             }
             if (!messageSubjectFailure)
