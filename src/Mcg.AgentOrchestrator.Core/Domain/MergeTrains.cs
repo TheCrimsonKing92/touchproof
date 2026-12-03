@@ -14,7 +14,7 @@ public sealed record MergeTrainMemberBinding(
     ConductorTransitionDecision AutoPromotionDisposition,
     string MergeStatus,
     string MergeReason,
-    string? RebasedTrainHeadRevision = null, int? BriefVersion = null)
+    string? RebasedTrainHeadRevision = null, int? BriefVersion = null, string? OwnChangeIdentity = null)
 {
     public MergeTrainMemberBinding WithRebasedHead(string revision) =>
         this with { RebasedTrainHeadRevision = NormalizeRevision(revision, nameof(revision)) };

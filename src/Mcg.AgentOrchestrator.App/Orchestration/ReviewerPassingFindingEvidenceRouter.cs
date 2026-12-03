@@ -203,13 +203,13 @@ internal static class ReviewerPassingFindingEvidenceRouter
              item.Message.Contains("stable_id: " + episode.Finding.StableId + ";", StringComparison.Ordinal) &&
              episode.ReceiptIds.All(id => Field(item.Message, "receipt_ids").Split(',').Contains(id, StringComparer.Ordinal))));
 
-    // Repair requires a Developer target without operator escalation and a region in an owned area.
+    // Repair requires a Developer target without operator escalation, a region, and a Developer-owned anchor.
+    // The no-file-anchor sentinel also qualifies as a Developer-owned anchor.
     private static bool HasActionableChange(ReviewFinding finding) =>
         ReviewFindingRouting.Project([finding], finding.Description).Single() is
             { TargetRole: AgentRole.Developer, EscalateToOperator: false } &&
         !string.IsNullOrWhiteSpace(finding.Location.Region) &&
-        (RepositoryOwnershipMap.Classify(finding.Location.File).Area is
-            RepositoryOwnershipArea.Source or RepositoryOwnershipArea.Test or RepositoryOwnershipArea.SharedInfrastructure);
+        FindingEvidenceCandidateAttribution.IsDeveloperOwnedFindingAnchor(finding.Location.File);
 
     private static string Field(string message, string name) => message.Split(';')
         .Select(item => item.Trim()).FirstOrDefault(item => item.StartsWith(name + "=", StringComparison.Ordinal))?

@@ -81,7 +81,7 @@ internal static class GoalBranchTreeContentDetector
             : GoalBranchContentState.EquivalentToMain;
     }
 
-    private static List<Entry> DiffTrees(GoalBranchObjectReader reader, string from, string to)
+    internal static List<Entry> DiffTrees(GoalBranchObjectReader reader, string from, string to)
     {
         var entries = new List<Entry>();
         var pending = new Stack<(string Path, GoalBranchObjectReader.TreeEntry? Old, GoalBranchObjectReader.TreeEntry? New)>();
@@ -158,7 +158,7 @@ internal static class GoalBranchTreeContentDetector
 
     private static bool ValidMode(string mode) => mode is "000000" or "100644" or "100755" or "120000" or "160000";
 
-    private sealed record Entry(string Path, string OldMode, string NewMode, string OldId, string NewId)
+    internal sealed record Entry(string Path, string OldMode, string NewMode, string OldId, string NewId)
     {
         internal bool IsBlobComparison => OldMode != "160000" && NewMode != "160000";
     }

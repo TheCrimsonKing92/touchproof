@@ -118,7 +118,7 @@ public sealed partial class AgentOrchestratorKernel
             throw new InvalidOperationException("Dispatch execution evidence working directory does not match the recorded dispatch working directory.");
         }
 
-        if (PlannerEvidenceCompletion.IsStaleDispatch(goal, task, verification))
+        if (PlannerEvidenceCompletion.IsStaleDispatch(goal, task, verification, out var incomingPlannerBatch))
         {
             Append(goal, taskId, ProgressKind.TaskNote, "Ignored stale Planner evidence dispatch completion; current attempt is unchanged.");
             return;
@@ -150,10 +150,6 @@ public sealed partial class AgentOrchestratorKernel
             verification = verification with { ProviderFailureKind = providerFailureKind };
         }
 
-        var incomingPlannerBatch = task.RequiredRole == AgentRole.Planner
-            ? verification.PlannerEvidenceBatch ?? AgentOutputDirectives.ParseHumanInputRequest(
-                verification.AuthoritativeStandardOutput ?? verification.StandardOutput, task.RequiredRole)
-            : null;
         if (incomingPlannerBatch is not null)
             verification = verification with { PlannerEvidenceBatch = incomingPlannerBatch };
 
