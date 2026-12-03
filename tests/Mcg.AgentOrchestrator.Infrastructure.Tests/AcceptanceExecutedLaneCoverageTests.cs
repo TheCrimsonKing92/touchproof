@@ -23,7 +23,15 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.NotEmpty(beforePool);
         var tagged = classes.Where(item => item.Constraint is not null).Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
         Assert.All(tagged, name => Assert.Contains(name, beforePool));
-        Assert.Equal(beforePool.Except(tagged).Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
+
+        // The registry tests were added after the snapshot and share the verifier lane's job accounting resource.
+        var registryClass = typeof(Mcg.AgentOrchestrator.Infrastructure.Tests.ProcessOwnerRegistryTests).FullName!;
+        Assert.Contains(registryClass, beforePool);
+        var registryLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, registryClass));
+        Assert.Equal("Goal acceptance verifier", registryLane.Name);
+        Assert.Contains("xunit:" + TestCollections.JobAccounting, registryLane.ExclusiveResourceKeys);
+
+        Assert.Equal(beforePool.Except(tagged.Append(registryClass)).Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
         foreach (var item in classes.Where(item => !beforePool.Contains(item.FullName)))
             Assert.Equal(Assert.Single(AcceptanceLaneMembership.LanesIncluding(before.Lanes, item.FullName)).Name,
                 Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, item.FullName)).Name);
