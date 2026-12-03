@@ -997,7 +997,7 @@ internal sealed partial class ConductorContinuitySupervisor(
         static string Describe(ConductorRunClosureVerdict verdict) =>
             $"folder={Sanitize(verdict.Folder)} expected={verdict.Expected?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"} " +
             $"actual={verdict.Actual?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"} " +
-            $"firstMissing={Sanitize(verdict.FirstMissing)} reason={verdict.Reason}";
+            $"firstMissing={Sanitize(verdict.FirstMissing)} reason={verdict.Reason} lastChange={Sanitize(verdict.LastChange)}";
 
         fresh = null;
         failure = null;
