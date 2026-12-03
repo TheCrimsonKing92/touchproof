@@ -47,10 +47,7 @@ internal static class ReceiptTestFailureReader
                 return false;
             }
 
-            failures = result.Records
-                .Where(record => record.Status is TestResultStatus.Failed or TestResultStatus.Error)
-                .Select(record => new AcceptanceTrxFailure(record.Id, "Failed", record.Message, record.Trace))
-                .ToArray();
+            failures = ProjectFailures(result);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
@@ -60,6 +57,20 @@ internal static class ReceiptTestFailureReader
         }
     }
 
-    internal static IReadOnlyList<AcceptanceTrxFailure> Read(AcceptanceCheckResult check) =>
-        TryReadNormalized(check, out var failures) ? failures : ReadFromTrx(check);
+    internal static IReadOnlyList<AcceptanceTrxFailure> Read(AcceptanceCheckResult check)
+    {
+        if (TryReadNormalized(check, out var failures))
+            return failures;
+        if (check.TrxFailureProjectionValidated && check.NormalizedTestResultPaths is not { Count: > 0 } &&
+            check.TestResultPaths is [var trx] && !string.IsNullOrWhiteSpace(trx) &&
+            NormalizedGateResultStep.ReadProjection(trx) is { } projection &&
+            projection.Records.All(record => record.Status is TestResultStatus.Passed or TestResultStatus.Failed))
+            return ProjectFailures(projection);
+        return ReadFromTrx(check);
+    }
+
+    private static AcceptanceTrxFailure[] ProjectFailures(TestResultReadResult result) => result.Records
+        .Where(record => record.Status is TestResultStatus.Failed or TestResultStatus.Error)
+        .Select(record => new AcceptanceTrxFailure(record.Id, "Failed", record.Message, record.Trace))
+        .ToArray();
 }

@@ -4,6 +4,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class NormalizedTestResultRetentionPaths
 {
+    // Include historical peers in the attempt's ownership so they expire with its TRX.
     internal static IReadOnlyList<string?> WithNormalizedPeer(string? testResultPath)
     {
         if (!string.IsNullOrWhiteSpace(testResultPath) &&
