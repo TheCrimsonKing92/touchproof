@@ -174,6 +174,7 @@ public sealed class SoloRepairClassGroupingTests
     public async Task SameGoal_BatchedSignedRows_KeepsOneLinkAndRegatesAfterLanding()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
+        fixture.Git("checkout", "main");
         var workspace = Workspace(fixture);
         await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
         var goal = NewCandidate(fixture, fixture.Kernel);
@@ -205,6 +206,7 @@ public sealed class SoloRepairClassGroupingTests
 
         var repair = fixture.Kernel.GetGoal(new GoalId(Assert.IsType<string>(group.RepairGoal)));
         var main = LandRepair(fixture, workspace, repair);
+        Assert.Equal(main, fixture.Git("rev-parse", "main"));
         Assert.Equal(main, SoloBaselineRepairCoordinator.ResolveSoloRepairLanding(workspace, repair.Id, main));
         RunGit(Worktree(fixture, goal), "rebase", "main");
         foreach (var finding in findings)
