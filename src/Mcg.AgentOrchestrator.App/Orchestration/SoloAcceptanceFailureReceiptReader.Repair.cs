@@ -350,6 +350,27 @@ internal static partial class SoloAcceptanceFailureReceiptReader
     private static bool MatchesRepairIdentity(TrxRow row, string identity) => row.Key == identity ||
         row.AmbiguousIdentities?.Contains(identity, StringComparer.Ordinal) == true;
 
+    internal static SoloRepairFailureSignature? ReadFocusedFailureSignature(
+        SoloRepairCheckReceipt receipt, string identity, string resultsRoot)
+    {
+        TrxRow? ReadRow(IEnumerable<SoloAcceptanceArtifact> artifacts) =>
+            ReadExactRow(artifacts.SelectMany(artifact => ReadTrx(artifact, resultsRoot)), identity);
+
+        try
+        {
+            // Use the candidate failure as in normal acceptance. If only main failed, use its exact row.
+            var row = ReadRow(receipt.CandidateArtifacts ?? []);
+            if (row?.Value.Outcome == "Passed" && receipt.Outcome == "inherited")
+                row = ReadRow(receipt.Artifacts);
+            return row?.Value.Outcome == "Failed" ? SoloRepairFailureSignature.From(identity, row.Value.Message) : null;
+        }
+        catch (Exception ex) when (IsRepairEvidenceError(ex))
+        {
+            // A retained receipt without a readable assertion still supports per-test grouping.
+            return null;
+        }
+    }
+
     internal static SoloRepairCheckReceipt ReadRepairCheck(FocusedEvidenceRunResult result, FindingEvidenceArm arm,
         string revision, SoloRepairFinding finding, string resultsRoot) =>
         ReadRepairCheck(result, arm, revision, finding, resultsRoot, out _, detectBaselineRowAbsence: false);

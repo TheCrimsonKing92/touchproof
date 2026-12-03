@@ -378,6 +378,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                     BaselineCheck = finding.BaselineCheck ?? (result.Outcome == "inherited" ? result.Detail : null),
                     CandidateArtifacts = result.CandidateArtifacts!, BaselineArtifacts = result.Artifacts,
                     Reason = null, Feedback = result.Outcome == "introduced" ? result.Feedback : null,
+                    FailureSignature = SoloAcceptanceFailureReceiptReader.ReadFocusedFailureSignature(
+                        result, finding.Identity, _store.ResultDirectory(requestKey)),
                     Proof = result.Proof ?? finding.Proof,
                     LaneEnvironmentVerified = result.LaneEnvironmentVerified
                 };

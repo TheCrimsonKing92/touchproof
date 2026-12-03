@@ -77,6 +77,64 @@ public sealed class SoloRepairClassGroupingTests
     }
 
     [Fact]
+    public void SignedSibling_FindsBoundLegacyGroup()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var store = new SoloBaselineRepairStore(Path.Combine(fixture.Root, SoloBaselineRepairStore.FileName));
+        var first = SignedFinding(SoloRepairReplayTests.Finding(), First + "(value: 1)", "expected true");
+        var second = SignedFinding(first, First + "(value: 2)", "expected true");
+        store.Retain(fixture.Goal.Id.Value, [first]);
+        store.ReserveGroup(first.LegacyGroupKey, "{}");
+        store.AcknowledgeRepair(first.LegacyGroupKey, "legacy-repair");
+        Assert.Null(store.ReadGroup(first.GroupKey));
+
+        var group = Assert.Single(store.ReadTestGroups(second, out var keys));
+        Assert.Equal(first.LegacyGroupKey, group.Key);
+        Assert.Equal("legacy-repair", group.RepairGoal);
+        Assert.Equal(SoloRepairGroupState.Bound, group.State);
+        Assert.Contains(group.Key, keys);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FocusedReattribution_UsesCurrentAssertionForFindingAndGroup(bool candidatePassed)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (goal, original, context) = await RecordUnmovedPairFailure(fixture);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        var path = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
+        var store = new SoloBaselineRepairStore(path);
+        var stale = SignedFinding(original, original.Identity, "previous assertion");
+        store.Retain(goal.Id.Value, [stale]);
+
+        var sibling = SignedFinding(original, First + "(value: 2)", "exact first line") with
+        {
+            Inherited = true, Reason = null
+        };
+        store.Retain(fixture.Goal.Id.Value, [sibling]);
+        store.ReserveGroup(sibling.GroupKey, "{}");
+        store.AcknowledgeRepair(sibling.GroupKey, fixture.Goal.Id.Value);
+        var verifier = new ControlledVerifier(fixture.Root)
+        {
+            Finding = original, AttributionCandidatePass = candidatePassed, AttributionBaselinePass = false
+        };
+        var coordinator = UnmovedPairCoordinator(fixture, workspace, verifier, context);
+
+        AssertHold(Assert.IsType<ConductorAdvanceResult>(
+            coordinator.TryAdvance(goal, goal.Id.Value[..8], Policy, pass: Guid.NewGuid())), SoloHoldReasons.RepairPending);
+
+        Assert.Equal((original.Request!, original.Candidate), Assert.Single(verifier.FocusedRuns));
+        var inherited = Assert.Single(store.ReadFindings(goal.Id.Value));
+        Assert.True(inherited.Inherited, inherited.Reason);
+        Assert.Equal(new SoloRepairFailureSignature("Sample.Tests.SoloTests", "exact first line"),
+            inherited.FailureSignature);
+        Assert.Equal(sibling.GroupKey, ReadDependency(path, goal));
+        Assert.Null(store.ReadGroup(inherited.GroupKey));
+    }
+
+    [Fact]
     public async Task SharedGroup_OneLanding_ReleasesDependentsLinkedThroughEitherRow()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();

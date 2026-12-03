@@ -474,7 +474,7 @@ internal sealed class SoloBaselineRepairStore
         // A different row can share a repair only when its assertion and main revision match.
         var classSiblingKeys = new SortedSet<string>(StringComparer.Ordinal);
         using (var command = Command(db, """
-            SELECT DISTINCT json_extract(finding, '$.Identity') FROM solo_repair_finding WHERE rank = 3
+            SELECT DISTINCT finding FROM solo_repair_finding WHERE rank = 3
                 AND json_extract(finding, '$.Project') IS $project
                 AND json_extract(finding, '$.Identity') <> $identity
                 AND json_extract(finding, '$.Main') = $main
@@ -486,7 +486,11 @@ internal sealed class SoloBaselineRepairStore
             command.Transaction = transaction;
             using var rows = command.ExecuteReader();
             while (rows.Read())
-                classSiblingKeys.Add(Key(finding.Project, rows.GetString(0)));
+            {
+                var sibling = JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!;
+                classSiblingKeys.Add(sibling.GroupKey);
+                classSiblingKeys.Add(sibling.LegacyGroupKey);
+            }
         }
         keys?.UnionWith(classSiblingKeys);
         reserved.Clear();
