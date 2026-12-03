@@ -151,7 +151,7 @@ public sealed class StorageRetentionAttemptRecordReaderParityTests
         Assert.False(Assert.IsType<RetentionAttemptIdentity>(expected.Identity).Reconciled);
         AssertReadEqual(expected, actual);
 
-        var result = fixture.Run(goals: [fixture.Goal(GoalId, GoalStatus.Completed)]);
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, goals: [fixture.Goal(GoalId, GoalStatus.Completed)]);
         var decision = Assert.Single(result.Decisions, item =>
             item.Family == EvidenceArtifactFamily.AcceptanceGateAttempts && item.Path == directory);
         Assert.Equal(new EvidenceRetentionDecision(EvidenceArtifactFamily.AcceptanceGateAttempts,

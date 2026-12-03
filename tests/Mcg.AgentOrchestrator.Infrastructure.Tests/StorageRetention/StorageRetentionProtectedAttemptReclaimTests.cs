@@ -19,7 +19,7 @@ public sealed class StorageRetentionProtectedAttemptReclaimTests
         Directory.CreateDirectory(directory);
         var attempts = new[] { WriteAttempt("failed", 1, "failed"), WriteAttempt("final", 2, "passed") };
 
-        var result = fixture.Run(null,
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null,
             fixture.Goal(GoalId, GoalStatus.Completed) with { TerminalAt = Now.AddDays(-20) });
 
         foreach (var attempt in attempts)

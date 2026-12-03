@@ -12,7 +12,8 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
     private IReadOnlyDictionary<string, string>? commandEnvironment;
     private bool computingDigest;
 
-    internal WorktreeTreeDigestFixture(string? globalConfig = null, string objectFormat = "sha1")
+    internal WorktreeTreeDigestFixture(string? globalConfig = null, string objectFormat = "sha1",
+        string? systemConfig = null, string? repositoryConfig = null, string? worktreeConfig = null)
     {
         Repo = Directory.CreateDirectory(Path.Combine(Root, "repo")).FullName;
         foreach (var name in new[] { "PATH", "PATHEXT", "SystemRoot", "WINDIR", "TEMP", "TMP" })
@@ -27,7 +28,17 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
             File.WriteAllText(configPath, globalConfig);
             childEnvironment["GIT_CONFIG_GLOBAL"] = configPath;
         }
-        childEnvironment["GIT_CONFIG_NOSYSTEM"] = "1";
+        if (systemConfig is null)
+        {
+            childEnvironment["GIT_CONFIG_NOSYSTEM"] = "1";
+        }
+        else
+        {
+            var configPath = Path.Combine(Root, "system-config");
+            File.WriteAllText(configPath, systemConfig);
+            childEnvironment["GIT_CONFIG_SYSTEM"] = configPath;
+            childEnvironment["PROGRAMDATA"] = Directory.CreateDirectory(Path.Combine(Root, "program-data")).FullName;
+        }
         childEnvironment["GIT_ATTR_NOSYSTEM"] = "1";
         childEnvironment["GIT_AUTHOR_NAME"] = childEnvironment["GIT_COMMITTER_NAME"] = "Digest Fixture";
         childEnvironment["GIT_AUTHOR_EMAIL"] = childEnvironment["GIT_COMMITTER_EMAIL"] = "digest@example.test";
@@ -41,6 +52,13 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
             File.WriteAllText(Path.Combine(Repo, ".gitattributes"), "*.txt text eol=lf\n");
             Git("add", "-A");
             Git("commit", "-m", "seed");
+            if (repositoryConfig is not null)
+                File.AppendAllText(Path.Combine(Repo, ".git", "config"), "\n" + repositoryConfig + "\n");
+            if (worktreeConfig is not null)
+            {
+                Git("config", "--local", "extensions.worktreeConfig", "true");
+                File.WriteAllText(Path.Combine(Repo, ".git", "config.worktree"), worktreeConfig);
+            }
         }
         catch { Dispose(); throw; }
     }
