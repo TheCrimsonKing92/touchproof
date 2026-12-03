@@ -300,7 +300,7 @@ internal sealed partial class ConductorContinuitySupervisor(
             }
             // This is the common launch boundary for first, renewal, restore and
             // successor children. An inherited child is observed, never launched here.
-            if (activeChild is null && (successor is not null || currentBuild.CommandPrefix is not null))
+            while (activeChild is null && (successor is not null || currentBuild.CommandPrefix is not null))
             {
                 var folder = successor?.RunDirectory ?? currentBuild.StagedBuildId;
                 var appLeaf = Path.GetFileName(successor?.AppDllPath ?? currentBuild.CommandPrefix![1]);
@@ -310,6 +310,19 @@ internal sealed partial class ConductorContinuitySupervisor(
                     blockedActivationCommit, restoring ? currentBuild.CommitSha : null,
                     cancellationToken, out var fresh, out var closureFailure))
                 {
+                    if (successor is not null)
+                    {
+                        EmitHandoff("failed", attempt,
+                            $"LOOP_HANDOFF_FAILED attempt={attempt} phase=run-closure {closureFailure} activationSuppressed=true",
+                            0, stdoutPath, stderrPath);
+                        blockedActivationCommit = successor.RepositoryHead;
+                        successor.RunDirectoryLease?.Dispose();
+                        pendingSuccessor = successor = null;
+                        fallbackStoreObservation = null;
+                        if (appliedUpgrade is not null && !CanRestore(0, stdoutPath, stderrPath)) return 1;
+                        continue;
+                    }
+
                     var detail = $"SUPERVISOR_ESCALATED reason=run-closure-damaged {closureFailure}";
                     TryAppendConductEvent(detail);
                     Record("restart", "escalated", attempt, detail, 0, stdoutPath, stderrPath);
@@ -331,6 +344,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                         NoteAdoptedBuild(currentBuild);
                     }
                 }
+                break;
             }
             var childArgs = ComposeChildArguments(args, projectName, tenantName, artifactPath,
                 homeBuildFollower is not null ? blockedActivationCommit : null,

@@ -271,18 +271,95 @@ public sealed class ConductorRunClosureCheckTests
         using var successor = new PublishedFixture();
         successor.Delete(DeletedFile);
         var probe = new SupervisorProbe(fixture);
-        probe.Host.OnLaunch = request => WriteExit(request, restart: true);
+        probe.Host.OnLaunch = request => WriteExit(request, restart: probe.Host.Requests.Count == 1);
         var stageCalls = 0;
 
-        Assert.Equal(1, await probe.RunAsync(_ =>
+        Assert.Equal(0, await probe.RunAsync(_ =>
             ++stageCalls == 1 ? successor.Successor() : null!));
 
         Assert.Equal(2, stageCalls); // Planned successor, then one recovery attempt.
-        var launched = Assert.Single(probe.Host.Requests);
-        Assert.Equal(Path.Combine(fixture.RunDirectory, AppLeaf), launched.CommandPrefix![1]);
+        Assert.Equal(2, probe.Host.Requests.Count);
+        Assert.All(probe.Host.Requests, launched =>
+            Assert.Equal(Path.Combine(fixture.RunDirectory, AppLeaf), launched.CommandPrefix![1]));
         var failed = Assert.Single(probe.Events.Where(IsFailedCheck));
         Assert.Contains("launch=successor", failed, StringComparison.Ordinal);
         AssertDiagnostics(failed, successor, "unavailable");
+        Assert.DoesNotContain(probe.Events, IsClosureEscalation);
+    }
+
+    [Xunit.Fact]
+    public async Task Follower_successor_with_incomplete_closure_and_no_stager_launches_retained_build()
+    {
+        using var retained = new PublishedFixture();
+        using var successor = new PublishedFixture();
+        using var home = new HomeBuildAdoptionFixture();
+        var candidate = PublishDamagedFollowerSuccessor(home, successor);
+        var probe = new SupervisorProbe(retained, new HomeBuildFollowerSuccessorSource(home.Root));
+        probe.Host.OnLaunch = request =>
+        {
+            if (probe.Host.Requests.Count == 1)
+            {
+                ConductorContinuityExitArtifact.Write(request.ExitArtifactPath,
+                    new("self-relaunch-handoff", 1, 0, true, HomeBuildTarget: candidate));
+                return;
+            }
+
+            using var released = File.Open(candidate.AppDllPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            WriteExit(request, restart: false);
+        };
+
+        Assert.Equal(0, await probe.RunAsync());
+
+        Assert.Equal(2, probe.Host.Requests.Count);
+        var relaunched = probe.Host.Requests[1];
+        Assert.Equal(new[] { "dotnet-test", Path.Combine(retained.RunDirectory, AppLeaf) }, relaunched.CommandPrefix);
+        Assert.Contains($"--home-build-blocked-commit={candidate.AdoptedCommit}", relaunched.Arguments);
+        var failed = Assert.Single(probe.Events.Where(IsFailedCheck));
+        Assert.Contains("launch=successor", failed, StringComparison.Ordinal);
+        Assert.Contains($"folder={successor.RunDirectory}", failed, StringComparison.Ordinal);
+        var dropped = Assert.Single(probe.Events.Where(e =>
+            e.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal) &&
+            e.Contains("phase=run-closure", StringComparison.Ordinal)));
+        Assert.Contains($"folder={successor.RunDirectory}", dropped, StringComparison.Ordinal);
+        Assert.Contains("recovery=staging-unavailable", dropped, StringComparison.Ordinal);
+        Assert.DoesNotContain(probe.Events, IsClosureEscalation);
+        Assert.Empty(probe.Attention);
+    }
+
+    [Xunit.Fact]
+    public async Task Follower_successor_fallback_escalates_when_retained_closure_is_also_incomplete()
+    {
+        using var retained = new PublishedFixture();
+        using var successor = new PublishedFixture();
+        using var home = new HomeBuildAdoptionFixture();
+        var candidate = PublishDamagedFollowerSuccessor(home, successor);
+        var probe = new SupervisorProbe(retained, new HomeBuildFollowerSuccessorSource(home.Root));
+        probe.Host.OnLaunch = request =>
+        {
+            retained.Delete(DeletedFile);
+            ConductorContinuityExitArtifact.Write(request.ExitArtifactPath,
+                new("self-relaunch-handoff", 1, 0, true, HomeBuildTarget: candidate));
+        };
+
+        Assert.Equal(1, await probe.RunAsync());
+
+        Assert.Single(probe.Host.Requests);
+        Assert.Collection(probe.Events.Where(IsFailedCheck),
+            failed =>
+            {
+                Assert.Contains("launch=successor", failed, StringComparison.Ordinal);
+                Assert.Contains($"folder={successor.RunDirectory}", failed, StringComparison.Ordinal);
+            },
+            failed =>
+            {
+                Assert.Contains("launch=renewal-child", failed, StringComparison.Ordinal);
+                AssertDiagnostics(failed, retained, DeletedFile);
+            });
+        var escalation = Assert.Single(probe.Events.Where(IsClosureEscalation));
+        AssertDiagnostics(escalation, retained, DeletedFile);
+        Assert.Contains("recovery=staging-unavailable", escalation, StringComparison.Ordinal);
+        Assert.Single(probe.Attention);
+        using var released = File.Open(candidate.AppDllPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
     [Xunit.Fact]
@@ -355,6 +432,19 @@ public sealed class ConductorRunClosureCheckTests
         }
     }
 
+    private static HomeBuildAdoptionRecord PublishDamagedFollowerSuccessor(HomeBuildAdoptionFixture home, PublishedFixture successor)
+    {
+        var candidate = home.Candidate with
+        {
+            RunDirectory = successor.RunDirectory,
+            AppDllPath = Path.Combine(successor.RunDirectory, AppLeaf)
+        };
+        File.WriteAllText(candidate.AppDllPath + ".git-head", candidate.AdoptedCommit);
+        home.Publish(candidate);
+        successor.Delete(DeletedFile);
+        return candidate;
+    }
+
     private static bool IsFailedCheck(string text) => text.StartsWith("RUN_CLOSURE_CHECK_FAILED ", StringComparison.Ordinal);
     private static bool IsClosureEscalation(string text) => text.StartsWith("SUPERVISOR_ESCALATED reason=run-closure-damaged ", StringComparison.Ordinal);
 
@@ -383,7 +473,7 @@ public sealed class ConductorRunClosureCheckTests
         }
     }
 
-    private sealed class SupervisorProbe(PublishedFixture fixture)
+    private sealed class SupervisorProbe(PublishedFixture fixture, HomeBuildFollowerSuccessorSource? follower = null)
     {
         internal RecordingHost Host { get; } = new();
         internal SupervisorHandoffFixture.RecordingEvents RunEvents { get; } = new();
@@ -397,7 +487,7 @@ public sealed class ConductorRunClosureCheckTests
                 supervisorHandoff: new(new SupervisorHandoffFixture.FakeHandoffSeam(ownBuild), ownBuild,
                     TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(1)),
                 dotnetPath: "dotnet-test", inspectStores: () => [],
-                raiseEscalationAttention: (_, reason, _) => Attention.Add(reason));
+                raiseEscalationAttention: (_, reason, _) => Attention.Add(reason), homeBuildFollower: follower);
             return TestHangGuard.WaitAsync(supervisor.RunAsync(["conduct", "--loop"], fixture.Root,
                 Path.Combine(fixture.Root, "artifacts"), "closure-test", "closure-tenant"), "closure supervisor result");
         }

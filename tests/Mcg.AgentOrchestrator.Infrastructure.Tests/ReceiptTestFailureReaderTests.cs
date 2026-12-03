@@ -158,10 +158,12 @@ public sealed class ReceiptTestFailureReaderTests
         {
             var trxPath = Path.Combine(root, "dotnet.trx");
             File.WriteAllText(trxPath, NormalizedGateResultStepTests.Trx);
-            var receipt = NormalizedGateResultStep.Apply(
-                new AcceptanceCheckResult("dotnet test", false, 1, "raw dotnet failure",
-                    TestResultPaths: [trxPath], FailingTestIdentities: ["Sample.Tests.Fails"],
-                    ExecutedTestCount: 2), trxPath, NormalizedGateResultStep.TrxSourceLabel);
+            var legacyPeer = NormalizedTestResultWriter.PathFor(trxPath);
+            NormalizedTestResultWriter.Write(legacyPeer, NormalizedGateResultStep.TrxSourceLabel,
+                new TrxTestResultSource().Read(trxPath).Records);
+            var receipt = new AcceptanceCheckResult("dotnet test", false, 1, "raw dotnet failure",
+                TestResultPaths: [trxPath], FailingTestIdentities: ["Sample.Tests.Fails"],
+                ExecutedTestCount: 2) with { NormalizedTestResultPaths = [legacyPeer] };
 
             Assert.Equal(NormalizedTestResultWriter.PathFor(trxPath),
                 Assert.Single(receipt.NormalizedTestResultPaths!));
@@ -209,14 +211,20 @@ public sealed class ReceiptTestFailureReaderTests
         return (reading, gate.Classify(goal, reading));
     }
 
-    private static AcceptanceCheckResult Attach(string root, bool failed) =>
-        GoTestJsonGateReceipt.Attach(new AcceptanceManifestCheck
+    private static AcceptanceCheckResult Attach(string root, bool failed)
+    {
+        var receipt = GoTestJsonGateReceipt.Attach(new AcceptanceManifestCheck
             {
                 Name = "go test", Type = "command", Command = "go", Arguments = ["test", "-count=1", "./..."]
             }, ["go", "test", "-json", "-count=1", "./..."],
             new(failed ? 1 : 0, failed ? GoTestJsonGateReceiptTests.StreamB : GoTestJsonGateReceiptTests.StreamA),
             root, Path.Combine(root, "attempt"), value => value,
             new("go test", !failed, failed ? 1 : 0, failed ? "raw" : null));
+        var trx = Assert.Single(receipt.TestResultPaths!);
+        var peer = NormalizedTestResultWriter.PathFor(trx);
+        NormalizedTestResultWriter.Write(peer, "go-test-json", new TrxTestResultSource().Read(trx).Records);
+        return receipt with { NormalizedTestResultPaths = [peer] };
+    }
 
     private static void WithRoot(Action<string> assertion)
     {

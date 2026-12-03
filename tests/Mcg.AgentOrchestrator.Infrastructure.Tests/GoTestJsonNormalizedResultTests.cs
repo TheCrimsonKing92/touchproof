@@ -10,20 +10,18 @@ public sealed class GoTestJsonNormalizedResultTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Attach_TopLevelRows_WritesNormalizedPeerWithTrxOutcomes(bool failed)
+    public void Attach_TopLevelRows_RetainsTrxWithProjectedOutcomes(bool failed)
     {
         WithRoot(root =>
         {
             var receipt = Attach(root, failed);
 
-            var target = Assert.Single(receipt.NormalizedTestResultPaths!);
             var trxPath = Assert.Single(receipt.TestResultPaths!);
-            Assert.Equal(Path.Combine(root, "attempt.go-test.ctrf.json"), target);
             Assert.Equal(Path.Combine(root, "attempt.go-test.trx"), trxPath);
-            Assert.Equal(NormalizedTestResultWriter.PathFor(trxPath), target);
-            Assert.True(File.Exists(target));
+            Assert.False(File.Exists(NormalizedTestResultWriter.PathFor(trxPath)));
+            Assert.Null(receipt.NormalizedTestResultPaths);
             Assert.Null(receipt.NormalizedTestResultWriteFailure);
-            var normalized = new NormalizedTestResultSource().Read(target);
+            var normalized = Assert.IsType<TestResultReadResult>(NormalizedGateResultStep.ReadProjection(trxPath));
             var trx = new TrxTestResultSource().Read(trxPath);
             Assert.Equal(TestResultReadStatus.Readable, normalized.Status);
             Assert.Equal(TestResultReadStatus.Readable, trx.Status);
@@ -37,29 +35,25 @@ public sealed class GoTestJsonNormalizedResultTests
             Assert.Equal(failing, receipt.FailingTestIdentities);
             Assert.Equal(!failed, receipt.Passed);
             Assert.Equal(failed ? 1 : 0, receipt.ExitCode);
-            using var document = JsonDocument.Parse(File.ReadAllText(target));
-            Assert.Equal("go-test-json", document.RootElement.GetProperty("results")
-                .GetProperty("tool").GetProperty("name").GetString());
-            AssertSerializedOutcome(receipt, target, success: true);
+            AssertSerializedOutcome(receipt);
         });
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Attach_NormalizedWriteFails_PreservesVerdictAndEveryExistingField(bool failed)
+    public void Attach_ObstructedFormerPeer_PreservesVerdictAndEveryExistingField(bool failed)
     {
         WithRoot(root =>
         {
             var baseline = Attach(root, failed);
             var trxPath = Assert.Single(baseline.TestResultPaths!);
-            var target = Assert.Single(baseline.NormalizedTestResultPaths!);
+            var target = NormalizedTestResultWriter.PathFor(trxPath);
             var baselineRead = new TrxTestResultSource().Read(trxPath);
             Assert.Equal(TestResultReadStatus.Readable, baselineRead.Status);
             var baselinePairs = baselineRead.Records.Select(record => (record.Id, record.Status)).ToArray();
             Assert.Equal(4, baselinePairs.Length);
             File.Delete(trxPath);
-            File.Delete(target);
             Directory.CreateDirectory(target);
             Assert.False(File.Exists(trxPath));
             Assert.True(Directory.Exists(target));
@@ -83,16 +77,10 @@ public sealed class GoTestJsonNormalizedResultTests
             Assert.Equal(TestResultReadStatus.Readable, rewritten.Status);
             Assert.Equal(baselinePairs, rewritten.Records.Select(record => (record.Id, record.Status)));
             Assert.Null(receipt.NormalizedTestResultPaths);
-            var failure = Assert.IsType<NormalizedTestResultWriteFailure>(receipt.NormalizedTestResultWriteFailure);
-            Assert.Equal(target, failure.TargetPath);
-            Assert.Equal(NormalizedTestResultWriteFailure.WriteFailed, failure.Reason);
-            Assert.False(string.IsNullOrEmpty(failure.Detail));
-            Assert.Contains(failure.Detail.Split(':')[0], new[] { nameof(IOException), nameof(UnauthorizedAccessException) });
-            Assert.DoesNotContain('\r', failure.Detail);
-            Assert.DoesNotContain('\n', failure.Detail);
+            Assert.Null(receipt.NormalizedTestResultWriteFailure);
             Assert.True(Directory.Exists(target));
             Assert.Empty(Directory.EnumerateFiles(root, "*.tmp"));
-            AssertSerializedOutcome(receipt, target, success: false);
+            AssertSerializedOutcome(receipt);
         });
     }
 
@@ -108,7 +96,7 @@ public sealed class GoTestJsonNormalizedResultTests
             property.Name.Contains("normalizedTestResult", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static void AssertSerializedOutcome(AcceptanceCheckResult receipt, string target, bool success)
+    private static void AssertSerializedOutcome(AcceptanceCheckResult receipt)
     {
         foreach (var camelCase in new[] { false, true })
         {
@@ -116,20 +104,8 @@ public sealed class GoTestJsonNormalizedResultTests
             var root = document.RootElement;
             var paths = camelCase ? "normalizedTestResultPaths" : "NormalizedTestResultPaths";
             var failure = camelCase ? "normalizedTestResultWriteFailure" : "NormalizedTestResultWriteFailure";
-            if (success)
-            {
-                Assert.Equal(target, Assert.Single(root.GetProperty(paths).EnumerateArray()).GetString());
-                Assert.False(root.TryGetProperty(failure, out _));
-            }
-            else
-            {
-                Assert.False(root.TryGetProperty(paths, out _));
-                var detail = root.GetProperty(failure);
-                Assert.Equal(JsonValueKind.Object, detail.ValueKind);
-                Assert.Equal(NormalizedTestResultWriteFailure.WriteFailed,
-                    detail.GetProperty(camelCase ? "reason" : "Reason").GetString());
-                Assert.Equal(target, detail.GetProperty(camelCase ? "targetPath" : "TargetPath").GetString());
-            }
+            Assert.False(root.TryGetProperty(paths, out _));
+            Assert.False(root.TryGetProperty(failure, out _));
         }
     }
 

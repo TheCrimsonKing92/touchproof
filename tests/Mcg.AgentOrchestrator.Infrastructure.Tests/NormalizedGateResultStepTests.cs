@@ -1,14 +1,65 @@
-using System.Text.Json;
 using System.Xml.Linq;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 // Parallel-safe: each case owns its temporary reports and starts no processes.
 public sealed class NormalizedGateResultStepTests
 {
     [Theory]
+    [InlineData(false, FindingEvidenceArmDisposition.Green)]
+    [InlineData(true, FindingEvidenceArmDisposition.Inconclusive)]
+    public async Task FocusedArm_TrxProjection_MatchesStoredCtrf(bool includeMissing, FindingEvidenceArmDisposition expected)
+    {
+        var root = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            var trx = Path.Combine(root, "retained.trx");
+            File.Copy(Path.Combine(FixtureRoot, "retained.trx"), trx);
+            const string project = "Infrastructure.Tests";
+            const string missingClass = "UnexecutedFixtureTests";
+            var check = new AcceptanceManifestCheck { Name = "retained selection", Type = "dotnet-test", Project = project };
+            var targets = new List<FocusedEvidenceTargetCoverage>
+            {
+                new($"{project}:OwnerExperimentReadingQuestionTests", [check.Name])
+            };
+            if (includeMissing)
+                targets.Add(new($"{project}:{missingClass}", [check.Name]));
+            var coverage = new FocusedEvidenceCoverage(targets);
+            var receipt = new AcceptanceCheckResult(check.Name, true, 0, "", TestResultPaths: [trx], ExecutedTestCount: 2);
+            var peer = Path.Combine(FixtureRoot, "retained.ctrf.json");
+            var stored = new NormalizedTestResultSource().Read(peer);
+            Assert.Equal(TestResultReadStatus.Readable, stored.Status);
+            Assert.Equal(2, stored.Records.Count);
+            var fromFile = await RunArm(receipt with { TestResultPaths = null, NormalizedTestResultPaths = [peer] });
+
+            Assert.Equal(stored.Records.Select(record => record.Id), FocusedEvidenceNotRunPlan.ReadProjectedTrxIdentities(trx));
+            var fromTrx = await RunArm(receipt);
+
+            Assert.Equal(expected, fromFile.Disposition);
+            Assert.Equal(fromFile.Disposition, fromTrx.Disposition);
+            Assert.Equal(fromFile.NotRunSelections!.ToArray(), fromTrx.NotRunSelections!.ToArray());
+            if (includeMissing)
+                Assert.Equal(new FindingEvidenceSelection(project, missingClass), Assert.Single(fromTrx.NotRunSelections!));
+            else
+                Assert.Empty(fromTrx.NotRunSelections!);
+
+            Task<FocusedEvidenceArmRunResult> RunArm(AcceptanceCheckResult result) =>
+                FocusedEvidenceExecution.RunFocusedEvidenceArmAsync(
+                    _ => throw new InvalidOperationException("No scoped runner is needed."),
+                    (_, _, _, _, _, _, _, _, _) => Task.FromResult<IReadOnlyList<AcceptanceCheckResult>>([result]),
+                    _ => "", FindingEvidenceArm.Candidate, "candidate", root, null, [check], coverage,
+                    null, null, null, CancellationToken.None);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    private static string FixtureRoot => Path.Combine(AppContext.BaseDirectory, "TestData", "Fixtures", "FocusedTrxProjection");
+
+    [Theory]
     [InlineData("trx")]
     [InlineData("go-test-json")]
-    public void Apply_ReadableSource_WritesPeerWithSuppliedToolName(string label)
+    public void Apply_ReadableSource_RetainsOnlyTrx(string label)
     {
         WithReceipt((receipt, path) =>
         {
@@ -16,15 +67,10 @@ public sealed class NormalizedGateResultStepTests
 
             var updated = NormalizedGateResultStep.Apply(receipt, path, label);
 
-            var target = Assert.Single(updated.NormalizedTestResultPaths!);
-            Assert.Equal(NormalizedTestResultWriter.PathFor(path), target);
-            Assert.True(File.Exists(target));
+            Assert.False(File.Exists(NormalizedTestResultWriter.PathFor(path)));
             Assert.Null(updated.NormalizedTestResultWriteFailure);
-            Assert.Equal(receipt, updated with { NormalizedTestResultPaths = null });
-            using var document = JsonDocument.Parse(File.ReadAllText(target));
-            Assert.Equal(label, document.RootElement.GetProperty("results")
-                .GetProperty("tool").GetProperty("name").GetString());
-            var normalized = new NormalizedTestResultSource().Read(target);
+            Assert.Equal(receipt with { TrxFailureProjectionValidated = true }, updated);
+            var normalized = Assert.IsType<TestResultReadResult>(NormalizedGateResultStep.ReadProjection(path));
             Assert.Equal(TestResultReadStatus.Readable, normalized.Status);
             Assert.Equal(new TrxTestResultSource().Read(path).Records.Select(row => (row.Id, row.Status)),
                 normalized.Records.Select(row => (row.Id, row.Status)));
@@ -55,7 +101,7 @@ public sealed class NormalizedGateResultStepTests
     }
 
     [Fact]
-    public void Apply_ObstructedTarget_RecordsSingleLineFailureAndPreservesReceipt()
+    public void Apply_ObstructedFormerTarget_RetainsOnlyTrx()
     {
         WithReceipt((receipt, path) =>
         {
@@ -67,13 +113,7 @@ public sealed class NormalizedGateResultStepTests
             var updated = NormalizedGateResultStep.Apply(receipt, path, "trx");
 
             Assert.Null(updated.NormalizedTestResultPaths);
-            var failure = Assert.IsType<NormalizedTestResultWriteFailure>(updated.NormalizedTestResultWriteFailure);
-            Assert.Equal(NormalizedTestResultWriteFailure.WriteFailed, failure.Reason);
-            Assert.Equal(target, failure.TargetPath);
-            Assert.Contains(failure.Detail.Split(':')[0], new[] { nameof(IOException), nameof(UnauthorizedAccessException) });
-            Assert.DoesNotContain('\r', failure.Detail);
-            Assert.DoesNotContain('\n', failure.Detail);
-            Assert.Equal(receipt, updated with { NormalizedTestResultWriteFailure = null });
+            Assert.Equal(receipt with { TrxFailureProjectionValidated = true }, updated);
             Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.tmp"));
         });
     }
@@ -89,8 +129,10 @@ public sealed class NormalizedGateResultStepTests
             var failed = NormalizedGateResultStep.Apply(first, missing, "trx");
             var firstFailure = Assert.IsType<NormalizedTestResultWriteFailure>(failed.NormalizedTestResultWriteFailure);
             var blocked = Path.Combine(Path.GetDirectoryName(path)!, "blocked.trx");
-            File.WriteAllText(blocked, Trx);
-            Directory.CreateDirectory(NormalizedTestResultWriter.PathFor(blocked));
+            var duplicate = XDocument.Parse(Trx);
+            var row = duplicate.Descendants("UnitTestResult").Last();
+            row.AddAfterSelf(new XElement(row));
+            duplicate.Save(blocked);
             var secondFailure = NormalizedGateResultStep.Apply(receipt, blocked, "trx").NormalizedTestResultWriteFailure!;
             failed = NormalizedGateResultStep.Apply(failed, blocked, "trx");
             var last = Path.Combine(Path.GetDirectoryName(path)!, "last.trx");
@@ -98,20 +140,22 @@ public sealed class NormalizedGateResultStepTests
 
             var updated = NormalizedGateResultStep.Apply(failed, last, "trx");
 
-            Assert.Equal(new[] { NormalizedTestResultWriter.PathFor(path), NormalizedTestResultWriter.PathFor(last) },
-                updated.NormalizedTestResultPaths);
+            Assert.Null(updated.NormalizedTestResultPaths);
+            Assert.NotNull(NormalizedGateResultStep.ReadProjection(path));
+            Assert.NotNull(NormalizedGateResultStep.ReadProjection(last));
             var failure = Assert.IsType<NormalizedTestResultWriteFailure>(updated.NormalizedTestResultWriteFailure);
             Assert.Equal(firstFailure.TargetPath, failure.TargetPath);
             Assert.Equal(firstFailure.Reason, failure.Reason);
             Assert.StartsWith(firstFailure.Detail, failure.Detail);
             Assert.Contains($"TargetPath={secondFailure.TargetPath}; Reason={secondFailure.Reason}; Detail={secondFailure.Detail}",
                 failure.Detail);
-            Assert.Equal(receipt, updated with { NormalizedTestResultPaths = null, NormalizedTestResultWriteFailure = null });
+            Assert.Equal(receipt with { TrxFailureProjectionValidated = true },
+                updated with { NormalizedTestResultPaths = null, NormalizedTestResultWriteFailure = null });
         });
     }
 
     [Fact]
-    public void Apply_RetainedDisplayCollision_WritesBothCasesAndRereadsUnchangedData()
+    public void Apply_RetainedDisplayCollision_ProjectsBothCasesAndRereadsUnchangedData()
     {
         WithReceipt((receipt, path) =>
         {
@@ -123,7 +167,7 @@ public sealed class NormalizedGateResultStepTests
             // On the pre-fix adapter this assertion reports the retained repeated-ID write failure.
             Assert.True(updated.NormalizedTestResultWriteFailure is null,
                 updated.NormalizedTestResultWriteFailure?.Detail);
-            var normalized = new NormalizedTestResultSource().Read(Assert.Single(updated.NormalizedTestResultPaths!));
+            var normalized = Assert.IsType<TestResultReadResult>(NormalizedGateResultStep.ReadProjection(path));
             Assert.Equal(TestResultReadStatus.Readable, normalized.Status);
             Assert.Equal(2, normalized.Records.Count);
             Assert.Equal(2, normalized.Records.Select(row => row.Id).Distinct(StringComparer.Ordinal).Count());
@@ -141,7 +185,7 @@ public sealed class NormalizedGateResultStepTests
             });
             Assert.Equal(new long?[] { 213, 58 }, normalized.Records.Select(row => row.DurationMs));
             Assert.Equal(raw, File.ReadAllBytes(path));
-            Assert.Equal(receipt, updated with { NormalizedTestResultPaths = null });
+            Assert.Equal(receipt with { TrxFailureProjectionValidated = true }, updated with { NormalizedTestResultPaths = null });
         });
     }
 
@@ -168,7 +212,7 @@ public sealed class NormalizedGateResultStepTests
             var raw = File.ReadAllBytes(path);
             var updated = NormalizedGateResultStep.Apply(receipt, path, "trx");
             Assert.Null(updated.NormalizedTestResultWriteFailure);
-            var read = new NormalizedTestResultSource().Read(Assert.Single(updated.NormalizedTestResultPaths!));
+            var read = Assert.IsType<TestResultReadResult>(NormalizedGateResultStep.ReadProjection(path));
             Assert.Equal(TestResultReadStatus.Readable, read.Status);
             Assert.Equal(4, read.Records.Count);
             Assert.Equal(4, read.Records.Select(row => row.Id).Distinct(StringComparer.Ordinal).Count());
@@ -188,7 +232,7 @@ public sealed class NormalizedGateResultStepTests
                 Assert.Empty(row.Attempts);
             }
             Assert.Equal(raw, File.ReadAllBytes(path));
-            Assert.Equal(receipt, updated with { NormalizedTestResultPaths = null });
+            Assert.Equal(receipt with { TrxFailureProjectionValidated = true }, updated with { NormalizedTestResultPaths = null });
         });
     }
 
