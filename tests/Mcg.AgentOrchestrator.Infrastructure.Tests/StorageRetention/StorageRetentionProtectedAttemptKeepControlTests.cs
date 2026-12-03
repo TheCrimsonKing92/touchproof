@@ -57,7 +57,7 @@ public sealed class StorageRetentionProtectedAttemptKeepControlTests
         var before = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
             .ToDictionary(path => path, File.ReadAllText);
 
-        var result = fixture.Run(null, fixture.Goal(RetentionReclaimFixture.CompletedId, goalStatus)
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, fixture.Goal(RetentionReclaimFixture.CompletedId, goalStatus)
             with { TerminalAt = Now.AddDays(-terminalDays) });
 
         var after = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)

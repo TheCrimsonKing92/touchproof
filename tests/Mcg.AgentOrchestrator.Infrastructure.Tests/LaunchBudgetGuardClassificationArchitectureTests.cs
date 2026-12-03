@@ -91,6 +91,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(WorkerResultClassificationFixtureSetupBudgetTests), "Bounds construction and copying of classification fixtures across test cases."),
         new(typeof(WorkTreeInProcessConfirmationTests), "Pins fallback launch counts for individual worktree-location confirmations."),
         new(typeof(WorktreeChangeSetConfigKeyParityTests), "Checks probe routing for a change-set read under specific Git configuration overrides."),
+        new(typeof(WorktreeChangeSetConfigRelevanceTests), "Checks Git fallback routing for individual configuration cases in an isolated worktree digest fixture."),
         new(typeof(WorktreeChangeSetFallbackTests), "Checks the status fallback and permitted tree-list probes for a single change-set read."),
         new(typeof(WorktreeChangeSetLaunchCountTests), "Pins cold and warm lookup probes for a single worktree digest."),
         new(typeof(WorktreeChangeSetParityTests), "Checks that modeled change-set reads agree with Git and issue only permitted tree-list probes."),

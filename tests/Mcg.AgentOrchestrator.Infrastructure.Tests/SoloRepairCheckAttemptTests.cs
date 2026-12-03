@@ -120,7 +120,7 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Fact]
-    public async Task DisallowedCandidatePassRequest_FocusedPass_LeavesEvidenceHoldAndAdmitsFreshGateOnFirstTick()
+    public async Task DisallowedCandidatePassRequest_FocusedPass_EscalatesOnFirstTick()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var finding = await RecordUnresolvedFailure(fixture);
@@ -134,24 +134,25 @@ public sealed class SoloRepairCheckAttemptTests
         var (coordinator, verifier) = PassingAttributionCoordinator(fixture, workspace, finding);
         Assert.True(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
 
-        var result = Advance(coordinator, goal);
+        var result = coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
 
-        AssertFreshAttributionGate(result, goal, finding, key);
+        AssertAttributionEscalated(result, goal, finding, key);
         Assert.Equal((finding.Request!, candidate), Assert.Single(verifier.FocusedRuns));
         var identity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, candidate, main, true, false);
         var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(key, identity));
         Assert.Equal("passed", receipt.Outcome);
         Assert.NotNull(receipt.Proof);
         Assert.NotEmpty(receipt.CandidateArtifacts!);
-        Assert.False(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
+        Assert.True(coordinator.TryDeclineAdmission(goal, candidate, main, out var reason));
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, reason);
         var earlier = finding with { Candidate = main };
-        Assert.True(store.IsEvidenceCurrent(goal.Id.Value, [earlier], candidate, main));
+        Assert.False(store.IsEvidenceCurrent(goal.Id.Value, [earlier], candidate, main));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StoredUnresolvedCandidatePass_UnderDisallowedRequest_RerunsAttributionAndAdmitsFreshGate(bool staged)
+    public async Task StoredUnresolvedCandidatePass_UnderDisallowedRequest_RerunsAttributionAndEscalates(bool staged)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var finding = await RecordUnresolvedFailure(fixture);
@@ -181,16 +182,17 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Equal((currentKey, true), store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main));
         var (coordinator, verifier) = PassingAttributionCoordinator(fixture, workspace, finding);
 
-        var result = Advance(coordinator, goal);
+        var result = coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
 
-        AssertFreshAttributionGate(result, goal, finding, currentKey);
+        AssertAttributionEscalated(result, goal, finding, currentKey);
         Assert.Equal((finding.Request!, candidate), Assert.Single(verifier.FocusedRuns));
         Assert.Equal((currentKey, true), store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main));
         var currentIdentity = SoloBaselineRepairStore.FocusedProofIdentity(currentKey, finding, candidate, main, true, true);
         var receipt = Assert.IsType<SoloRepairCheckReceipt>(store.ReadVerifiedCheck(currentKey, currentIdentity));
         Assert.Equal("passed", receipt.Outcome);
         Assert.NotNull(receipt.Proof);
-        Assert.False(coordinator.TryDeclineAdmission(goal, candidate, main, out _));
+        Assert.True(coordinator.TryDeclineAdmission(goal, candidate, main, out var reason));
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, reason);
         var retained = Assert.IsType<SoloRepairCheckReceipt>(staged
             ? store.ReadCheckExecution(previousKey)
             : store.ReadCheck(previousKey));
@@ -766,18 +768,14 @@ public sealed class SoloRepairCheckAttemptTests
         return (coordinator, verifier);
     }
 
-    private static void AssertFreshAttributionGate(ConductorAdvanceResult? result, Goal goal, SoloRepairFinding finding, string key)
+    private static void AssertAttributionEscalated(ConductorAdvanceResult? result, Goal goal, SoloRepairFinding finding, string key)
     {
-        if (result?.Outcome is ConductorAdvanceOutcome.Held held)
-            Assert.Fail($"Expected a fresh gate for attribution {key}. Held ({held.Decision?.DiscriminatingEvidence}): {held.Reason}");
-        var outcome = Assert.IsType<ConductorAdvanceOutcome.Executed>(result?.Outcome);
-        Assert.Equal(GoalStatus.Verified, goal.Status);
-        Assert.True(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
-        var decision = Assert.IsType<PolicyDecisionRecord>(outcome.Decision);
-        Assert.Contains("Unconfirmed (flaky)", decision.Reason);
-        Assert.Contains($"check {finding.Check}, test {finding.Identity}, attribution {key}", decision.Reason);
-        Assert.Contains(new PolicyDecisionFact("unconfirmedCheck", finding.Check), decision.Facts);
-        Assert.Contains(new PolicyDecisionFact("unconfirmedTest", finding.Identity), decision.Facts);
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, held.Decision?.DiscriminatingEvidence);
+        Assert.Equal(GoalStatus.AcceptanceFailed, goal.Status);
+        Assert.False(SoloFreshGateAdmission.WasAdmitted(goal, SoloHoldReasons.RepairValidated, finding.Candidate, finding.Main));
+        Assert.Contains("FocusedPassedOnUnmovedPair", held.Reason);
+        Assert.Contains(key, held.Reason);
     }
 
     private static async Task WaitForEventAsync(Task completion, string eventDescription)

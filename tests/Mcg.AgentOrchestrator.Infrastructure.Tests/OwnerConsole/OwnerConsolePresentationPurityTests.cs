@@ -39,6 +39,8 @@ public sealed class OwnerConsolePresentationPurityTests
         // The sound command owns library access and atomic settings persistence, not presentation.
         ConsolePath + "OwnerConsoleSoundCommand.cs",
         ConsolePath + "OwnerConsoleStartupActivity.cs",
+        // Reads file metadata for configuration cache invalidation.
+        ConsolePath + "OwnerConsoleStampedFileCache.cs",
         // Reads state and collaboration store file metadata, including WAL files, for change detection.
         ConsolePath + "OwnerConsoleStoreFingerprint.cs",
         ConsolePath + "OwnerConsoleVerb.cs",

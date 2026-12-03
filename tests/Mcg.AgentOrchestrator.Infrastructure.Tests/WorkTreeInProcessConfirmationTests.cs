@@ -201,11 +201,8 @@ public sealed class WorkTreeInProcessConfirmationTests : IDisposable
     [InlineData("[color]\n ui = nonsense\n")]
     [InlineData("[user]\n useconfigonly = nonsense\n")]
     [InlineData("[index]\n version = nonsense\n")]
-    [InlineData("[pack]\n indexversion = nonsense\n")]
     [InlineData("[feature]\n manyfiles = nonsense\n")]
     [InlineData("[fetch]\n negotiationalgorithm = nonsense\n")]
-    [InlineData("[core]\n unknown = true\n")]
-    [InlineData("[other]\n unknown = true\n")]
     public void ConfigurationUncertainty_IsReadFreshAndUsesProbe(string config)
     {
         var repo = CreateRepository();
@@ -227,6 +224,9 @@ public sealed class WorkTreeInProcessConfirmationTests : IDisposable
     [InlineData("[core]\n filemode = true\n symlinks = false\n ignorecase = true\n logallrefupdates = always\n")]
     [InlineData("[core]\n filemode = YES\n symlinks = No\n ignorecase = ON\n logallrefupdates = OFF\n")]
     [InlineData("[core]\n filemode = 1\n symlinks = 0\n ignorecase =\n logallrefupdates = AlWaYs\n")]
+    [InlineData("[pack]\n indexversion = nonsense\n")]
+    [InlineData("[core]\n unknown = true\n")]
+    [InlineData("[other]\n unknown = true\n")]
     public void ConfigurationSupportedSyntax_ConfirmsWithoutProbe(string config)
     {
         var repo = CreateRepository();
