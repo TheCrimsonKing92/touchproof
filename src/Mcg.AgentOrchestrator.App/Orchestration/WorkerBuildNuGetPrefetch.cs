@@ -20,8 +20,9 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
     private readonly string[]? _hostSources = hostSources?.ToArray();
 
     internal sealed record Package(string Id, string Version, string Framework, bool Download);
+    internal sealed record ProjectPackages(string Path, IReadOnlyList<string> Frameworks, IReadOnlyList<Package> Packages);
     internal sealed record Declaration(IReadOnlyList<Package> Packages, IReadOnlyList<string> Frameworks,
-        IReadOnlyList<string> Diagnostics);
+        IReadOnlyList<string> Diagnostics, IReadOnlyList<ProjectPackages> Projects);
     internal sealed record Result(bool Restored, string? Failure = null);
 
     internal static Declaration Read(string root, IReadOnlyList<string> projects, CancellationToken token = default)
@@ -33,6 +34,7 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
         var packages = new HashSet<Package>();
         var frameworks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var diagnostics = new HashSet<string>(StringComparer.Ordinal);
+        var declarations = new List<ProjectPackages>();
         while (pending.TryDequeue(out var candidate))
         {
             token.ThrowIfCancellationRequested();
@@ -78,6 +80,7 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
             }
             frameworks.UnionWith(projectFrameworks);
 
+            var projectPackages = new HashSet<Package>();
             foreach (var (element, file) in elements)
             {
                 var kind = element.Name.LocalName;
@@ -90,7 +93,12 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
                 if (ResolveVersion(id!, version, download, file) is not { } literal) continue;
                 if (projectFrameworks.Count == 0) Skip(id!, "missing-framework", file);
                 foreach (var framework in projectFrameworks)
-                    packages.Add(new(id!, literal, framework, download));
+                    projectPackages.Add(new(id!, literal, framework, download));
+            }
+            if (projectPackages.Count > 0)
+            {
+                packages.UnionWith(projectPackages);
+                declarations.Add(new(project, projectFrameworks.ToArray(), projectPackages.ToArray()));
             }
 
             void Collect(string file)
@@ -127,7 +135,7 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
                 }
             }
         }
-        return new(packages.ToArray(), frameworks.ToArray(), diagnostics.ToArray());
+        return new(packages.ToArray(), frameworks.ToArray(), diagnostics.ToArray(), declarations);
 
         string? Nearest(string directory, string name)
         {
@@ -176,13 +184,19 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
         CancellationToken token, Action? checkCurrent = null)
     {
         var stage = "read";
+        string? currentProject = null;
         try
         {
             var declaration = Read(root, projects, token);
-            var project = CreateProject(declaration, out var conflicts);
-            var diagnostics = declaration.Diagnostics.Concat(conflicts).ToArray();
-            if (diagnostics.Length > 0) File.WriteAllLines(Path.Combine(logDirectory, ReaderLog), diagnostics);
-            if (declaration.Packages.Count == 0) return new(false);
+            var diagnostics = declaration.Diagnostics.ToList();
+            var generatedProjects = new List<(string RelativePath, XElement Project)>();
+            foreach (var project in declaration.Projects)
+            {
+                var relativePath = Path.GetRelativePath(root, project.Path);
+                generatedProjects.Add((relativePath, CreateProject(project, relativePath, diagnostics)));
+            }
+            if (diagnostics.Count > 0) File.WriteAllLines(Path.Combine(logDirectory, ReaderLog), diagnostics);
+            if (generatedProjects.Count == 0) return new(false);
 
             stage = "config";
             var userConfig = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -198,37 +212,39 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
             try
             {
                 var config = _hostSources is null ? userConfig : WriteHostConfig(scratch, _hostSources);
-                var projectPath = Path.Combine(scratch, "prefetch.csproj");
-                project.Save(projectPath);
-                var info = RestoreStartInfo(scratch, projectPath, config);
-                var output = Path.Combine(logDirectory, RestoreOutputLog);
-                var error = Path.Combine(logDirectory, RestoreErrorLog);
-                token.ThrowIfCancellationRequested();
-                checkCurrent?.Invoke();
-                stage = "launch";
-                using var child = OwnedProcessGroup.StartSuspendedContainedWithFileCapture(info, output, error);
-                int? exit;
-                try
+                using var outputLog = File.CreateText(Path.Combine(logDirectory, RestoreOutputLog));
+                using var errorLog = File.CreateText(Path.Combine(logDirectory, RestoreErrorLog));
+                for (var index = 0; index < generatedProjects.Count; index++)
                 {
-                    child.Resume();
-                    stage = "restore";
-                    while (!child.WaitForOwnedExit(TimeSpan.FromMilliseconds(100)))
+                    var (relativePath, project) = generatedProjects[index];
+                    currentProject = relativePath;
+                    stage = "write";
+                    var projectScratch = Directory.CreateDirectory(Path.Combine(scratch, $"project-{index}")).FullName;
+                    var projectPath = Path.Combine(projectScratch, "prefetch.csproj");
+                    project.Save(projectPath);
+                    var info = RestoreStartInfo(projectScratch, projectPath, config);
+                    var output = Path.Combine(projectScratch, RestoreOutputLog);
+                    var error = Path.Combine(projectScratch, RestoreErrorLog);
+                    int? exit;
+                    try
                     {
-                        token.ThrowIfCancellationRequested();
-                        checkCurrent?.Invoke();
+                        exit = Restore(info, output, error);
                     }
-                    exit = child.TryReadOwnedExitCode();
+                    finally
+                    {
+                        AppendCapture(outputLog, output, relativePath);
+                        AppendCapture(errorLog, error, relativePath);
+                    }
+                    token.ThrowIfCancellationRequested();
+                    if (exit != 0)
+                    {
+                        var detail = string.Join(" | ", new[] { output, error }.SelectMany(File.ReadLines)
+                            .Where(line => line.Contains("error", StringComparison.OrdinalIgnoreCase)).Take(4));
+                        return Failed($"exit={exit?.ToString() ?? "unobserved"}; {detail}");
+                    }
                 }
-                finally
-                {
-                    if (!child.Group.TerminateAndConfirmEmpty(TimeSpan.FromSeconds(10)))
-                        throw new InvalidOperationException("Owned NuGet prefetch descendants did not become terminal.");
-                }
-                token.ThrowIfCancellationRequested();
-                if (exit == 0) return new(true);
-                var detail = string.Join(" | ", new[] { output, error }.SelectMany(File.ReadLines)
-                    .Where(line => line.Contains("error", StringComparison.OrdinalIgnoreCase)).Take(4));
-                return Failed($"exit={exit?.ToString() ?? "unobserved"}; {detail}");
+                currentProject = null;
+                return new(true);
             }
             finally
             {
@@ -241,16 +257,51 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
             return Failed(error.Message);
         }
 
+        int? Restore(ProcessStartInfo info, string output, string error)
+        {
+            token.ThrowIfCancellationRequested();
+            checkCurrent?.Invoke();
+            stage = "launch";
+            using var child = OwnedProcessGroup.StartSuspendedContainedWithFileCapture(info, output, error);
+            try
+            {
+                child.Resume();
+                stage = "restore";
+                while (!child.WaitForOwnedExit(TimeSpan.FromMilliseconds(100)))
+                {
+                    token.ThrowIfCancellationRequested();
+                    checkCurrent?.Invoke();
+                }
+                return child.TryReadOwnedExitCode();
+            }
+            finally
+            {
+                if (!child.Group.TerminateAndConfirmEmpty(TimeSpan.FromSeconds(10)))
+                    throw new InvalidOperationException("Owned NuGet prefetch descendants did not become terminal.");
+            }
+        }
+
         bool InsideCandidate(string path) => IsWithin(root, path) || IsWithin(artifactsPath, path);
-        Result Failed(string detail) => new(false, $"worker_build_prefetch=failed; stage={stage}; {detail[..Math.Min(2048, detail.Length)]}");
+        Result Failed(string detail)
+        {
+            if (currentProject is not null) detail = $"project={currentProject}; {detail}";
+            return new(false, $"worker_build_prefetch=failed; stage={stage}; {detail[..Math.Min(2048, detail.Length)]}");
+        }
     }
 
-    private static XElement CreateProject(Declaration declaration, out IReadOnlyList<string> conflicts)
+    private static void AppendCapture(StreamWriter log, string capture, string relativePath)
     {
-        var skipped = new List<string>();
-        var groups = declaration.Packages.GroupBy(package => package.Framework, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (!File.Exists(capture)) return;
+        log.WriteLine($"project={relativePath}");
+        foreach (var line in File.ReadLines(capture)) log.WriteLine(line);
+        log.Flush();
+    }
+
+    private static XElement CreateProject(ProjectPackages declaration, string relativePath, List<string> diagnostics)
+    {
+        var groups = declaration.Packages.GroupBy(package => package.Framework, StringComparer.OrdinalIgnoreCase);
         var project = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
-            new XElement("PropertyGroup", new XElement("TargetFrameworks", string.Join(';', groups.Select(group => group.Key)))));
+            new XElement("PropertyGroup", new XElement("TargetFrameworks", string.Join(';', declaration.Frameworks))));
         foreach (var framework in groups)
         {
             var items = new XElement("ItemGroup", new XAttribute("Condition", $"'$(TargetFramework)' == '{framework.Key}'"));
@@ -265,14 +316,13 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
                     if (ExactVersion.IsMatch(version)) downloads.Add($"[{version}]");
                     else if (version.StartsWith('[') && version.EndsWith(']') && ExactVersion.IsMatch(version[1..^1].Trim()))
                         downloads.Add(version);
-                    else skipped.Add($"worker_build_prefetch_skipped={package.Key}; reason=conflicting-version; framework={framework.Key}; version={version}");
+                    else diagnostics.Add($"worker_build_prefetch_skipped={package.Key}; reason=conflicting-version; framework={framework.Key}; version={version}; project={relativePath}");
                 }
                 if (downloads.Count > 0)
                     items.Add(PackageItem("PackageDownload", package.Key, string.Join(';', downloads.Distinct())));
             }
             project.Add(items);
         }
-        conflicts = skipped;
         return project;
     }
 
