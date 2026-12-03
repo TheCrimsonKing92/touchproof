@@ -81,7 +81,7 @@ public sealed class MergeTrainRedAttributionReplayScenarioTests(CohortCandidateT
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
-    public void SharedReach_KeepsOrdinaryFallbackWithoutEjection(int count)
+    public void SharedReach_ExcludesBothMembersOnlyAfterInconclusiveFallback(int count)
     {
         WithTrain(count, shared: true, ownership: false, scenario =>
         {
@@ -90,17 +90,40 @@ public sealed class MergeTrainRedAttributionReplayScenarioTests(CohortCandidateT
                 Assert.Equal(GoalStatus.Verified, goal.Status);
                 Assert.Null(goal.LatestAcceptanceFailure);
             });
-            Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Empty(AttributionEvents(scenario.Repo));
             if (count == 3)
             {
                 Assert.Empty(scenario.Result.Ejections);
                 Assert.Null(scenario.Result.Receipt);
                 Assert.Contains("reason=inconclusive", scenario.Result.Detail);
                 Assert.Equal(1, scenario.Verifier.RunCount);
+
+                var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
+                var reachingMembers = scenario.Selection.Members.Take(2).ToArray();
+                Assert.Equal(reachingMembers.SelectMany(member => new[]
+                    {
+                        ConductorAcceptanceCohortAttributedMembers.OwnChangeKey(member.GoalId, Assert.IsType<string>(member.OwnChangeIdentity)),
+                        ConductorAcceptanceCohortAttributedMembers.Key(member.GoalId, member.CandidateRevision)
+                    }).Order(StringComparer.Ordinal), keys.Order(StringComparer.Ordinal));
+                var events = AttributionEvents(scenario.Repo);
+                Assert.Equal(scenario.Goals.Take(2).Select(goal => goal.Id.Value).Order(StringComparer.Ordinal),
+                    events.Select(record => record.GoalId).Order(StringComparer.Ordinal));
+                Assert.All(events, record =>
+                {
+                    Assert.StartsWith("TRAIN_INCONCLUSIVE_REACH_IMPLICATED ", record.Detail);
+                    Assert.DoesNotContain("attribution=reach", record.Detail);
+                });
+
+                var candidates = scenario.Selection.Members.Select(member => new ConductorSpeculativeAcceptanceCandidate(
+                    member.GoalId, new GateReadyCandidateProjectionResult.Ready(member))).ToArray();
+                var skipped = new List<(GoalId, ConductorMergeTrainSkipReason)>();
+                Assert.Null(ConductorMergeTrainSelector.Select(candidates, trainImplicatedMemberKeys: keys,
+                    onSkipped: (goal, reason) => skipped.Add((goal, reason))));
+                Assert.Equal(scenario.Goals.Take(2).Select(goal => (goal.Id, ConductorMergeTrainSkipReason.TrainImplicatedMember)), skipped);
             }
             else
             {
+                Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
+                Assert.Empty(AttributionEvents(scenario.Repo));
                 Assert.Empty(scenario.Result.Ejections);
                 Assert.Equal(1, scenario.Verifier.RunCount);
                 Assert.Contains("fallback=ordinary", scenario.Result.Detail);
