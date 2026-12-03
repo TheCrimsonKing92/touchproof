@@ -21,6 +21,8 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
     private readonly HashSet<OwnerConductEvent> _countedLandings = [];
     private List<OwnerConductEvent> _recent = [];
     private OwnerConsoleViewModel? _published;
+    private OwnerConsoleViewModel? _rendered;
+    private int _pendingRenders;
     internal IReadOnlyCollection<OwnerConductEvent> CountedLandings => _countedLandings.ToArray();
     internal IReadOnlyList<OwnerConductEvent> Recent => _recent.ToArray();
     internal IReadOnlyCollection<string> BoardIds { get; private set; } = [];
@@ -45,6 +47,7 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
     // its completed panes, and never overwrite a model owned by a newer refresh.
     internal void SeedPublished(OwnerConsoleViewModel model)
     {
+        Volatile.Write(ref _rendered, null);
         if (model.DecisionsState?.Loading != true && model.ActivityState?.Loading != true)
             Interlocked.CompareExchange(ref _published, model, null);
     }
@@ -167,11 +170,59 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
         stepToken.ThrowIfCancellationRequested();
         if (!_evidence.IsCurrent(ticket)) return;
         Interlocked.Exchange(ref _published, model);
-        post("refresh-render", () =>
+
+        if (Volatile.Read(ref _pendingRenders) == 0 && Volatile.Read(ref _rendered) is { } rendered &&
+            OwnerConsolePaneRenderer.DisplayedContentEquals(rendered, model))
         {
-            if (!token.IsCancellationRequested && !stepToken.IsCancellationRequested && _evidence.IsCurrent(ticket))
-                timings.Time("render", () => { view().Render(model, refreshPreview: complete); return true; });
-        });
+            invoke(() =>
+            {
+                if (!CanApply()) return;
+                // A queued startup render can replace the baseline before this runs.
+                if (ReferenceEquals(Volatile.Read(ref _rendered), rendered))
+                {
+                    var screen = view();
+                    screen.EvaluateNotifications();
+                    screen.MarkRefreshed();
+                }
+                else PostRender();
+            });
+        }
+        else PostRender();
+
+        bool CanApply() =>
+            !token.IsCancellationRequested && !stepToken.IsCancellationRequested && _evidence.IsCurrent(ticket);
+
+        void PostRender()
+        {
+            Interlocked.Increment(ref _pendingRenders);
+            var finished = 0;
+            try
+            {
+                post("refresh-render", () =>
+                {
+                    try
+                    {
+                        if (!CanApply()) return;
+                        Volatile.Write(ref _rendered, null);
+                        timings.Time("render", () => { view().Render(model, refreshPreview: complete); return true; });
+                        // A progressive paint leaves preview refresh to the final publish.
+                        if (complete) Volatile.Write(ref _rendered, model);
+                    }
+                    finally { FinishRender(); }
+                });
+            }
+            catch
+            {
+                FinishRender();
+                throw;
+            }
+
+            // A synchronous post may propagate an exception from its callback.
+            void FinishRender()
+            {
+                if (Interlocked.Exchange(ref finished, 1) == 0) Interlocked.Decrement(ref _pendingRenders);
+            }
+        }
     }
 
     private Task RunPanesAsync(OwnerConsoleViewInputs inputs, CancellationToken stepToken)

@@ -104,6 +104,22 @@ internal sealed class OwnerConsoleScreenController(IOwnerQuestionSource question
         }
         ModelApplied?.Invoke();
     }
+
+    internal void EvaluateNotifications()
+    {
+        IReadOnlyList<OwnerConsoleNotificationTier> tiers;
+        lock (_notificationGate)
+        {
+            if (Model is not { } model) return;
+            tiers = _notifications.Detect(model, model, clock.GetUtcNow(), EffectiveBellTiers);
+        }
+        foreach (var tier in tiers)
+        {
+            try { _notifier.Notify(tier); }
+            catch { /* Sound failure must not break rendering. */ }
+        }
+    }
+
     internal void SelectIndex(int index)
     {
         if (Model is { Decisions.Length: > 0 })
