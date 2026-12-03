@@ -64,6 +64,21 @@ public sealed class HandleListLaunchedProcessEarlyExitTests
         Assert.Null(Record.Exception(child.Dispose));
     }
 
+    [Xunit.Fact(Skip = "Requires Windows process handles.", SkipUnless = nameof(IsWindows))]
+    public void StartTime_AfterChildExited_ReturnsCreationTimeWithoutThrowing()
+    {
+        var beforeLaunch = DateTime.Now;
+        using var child = StartChild("exit /b 7");
+        Assert.True(child.WaitForExit(60_000), "The child did not exit before reading StartTime.");
+        var afterExit = DateTime.Now;
+
+        DateTime startTime = default;
+        Assert.Null(Record.Exception(() => { startTime = child.StartTime; }));
+        Assert.Equal(DateTimeKind.Local, startTime.Kind);
+        Assert.InRange(startTime, beforeLaunch.AddSeconds(-3), afterExit.AddSeconds(3));
+        Assert.Equal(7, child.ExitCode);
+    }
+
     private static HandleListLaunchedProcess StartChild(string command, bool redirectInput = false) =>
         HandleListProcessLauncher.Start(new ProcessStartInfo
         {

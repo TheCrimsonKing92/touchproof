@@ -113,7 +113,16 @@ internal sealed class HandleListLaunchedProcess : IDisposable
         SafeHandle.DangerousRelease();
     }
 
-    internal DateTime StartTime => Attached.StartTime;
+    internal DateTime StartTime
+    {
+        get
+        {
+            if (portable is not null) return portable.StartTime;
+            if (!GetProcessTimes(SafeHandle, out var creation, out _, out _, out _))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return DateTime.FromFileTime(creation);
+        }
+    }
     internal ProcessStartInfo StartInfo { get; set; } = new();
     private int id;
     internal int Id => portable?.Id ?? id;
