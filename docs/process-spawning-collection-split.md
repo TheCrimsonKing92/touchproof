@@ -14,5 +14,5 @@ Their recorded durations sum to 449.3 seconds, the estimate for the \`Process sp
 The managed project rebuild class runs in its dedicated lane, which also takes
 \`xunit:ProcessSpawning\`. It contributed zero seconds because it had no rows in the measured gates.
 
-The [guard tests](../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProcessSpawningExclusivityRecordGuardTests.cs)
-check collection coverage, lane membership, and the serial estimate against the record.
+The [exclusivity tests](../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProcessSpawningExclusivityRecordTests.cs)
+check the original collection membership, current lane assignments, and the serial estimate against the record.

@@ -3,12 +3,88 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Parallel-safe: reads collection metadata and the checked-in manifest.
-public sealed class ProcessSpawningExclusivityRecordGuardTests
+[LiveTreeStructural]
+public sealed class ProcessSpawningExclusivityRecordTests
 {
     private const string SerialCollection = TestCollections.ProcessSpawning;
     private const string ParallelCollection = "IsolatedProcessSpawning";
     private const string SerialLaneName = "Process spawning";
     private const string ParallelLaneName = "Process spawning parallel";
+
+    // ProcessSpawning collection membership at c60bb482f7ac930ee141613dd54b79d54e02f0e9.
+    private static readonly HashSet<string> OriginalClassNames = new(StringComparer.Ordinal)
+    {
+        "ConsoleIoPreservationTests",
+        "DispatchProcessHostTests",
+        "DispatchProcessHostTestsConductorSupervisorRealHandoff",
+        "DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuthority",
+        "DispatchProcessHostTestsDispatchJobQosOptOutTests",
+        "DispatchProcessHostTestsGoToolCache",
+        "DispatchProcessHostTestsHeartbeatPublishRetry",
+        "DispatchProcessHostTestsHeartbeatRace",
+        "DispatchProcessHostTestsHeartbeatWriteGuardFailure",
+        "DispatchProcessHostTestsLaunchedHeartbeat",
+        "GitCliThreadPoolSaturationTests",
+        "GoalWorktreeIsolatedDotnetTests",
+        "GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec",
+        "GoalWorktreeIsolatedDotnetTestsBranchObjectReaderParity",
+        "GoalWorktreeIsolatedDotnetTestsBranchObjectReaderShallowParity",
+        "GoalWorktreeIsolatedDotnetTestsBranchTreeContent",
+        "GoalWorktreeIsolatedDotnetTestsGitFactIndex",
+        "HermesAcpTrialTests",
+        "HermesAcpTrialTestsOwnedExit",
+        "HermesExecutableIdentityTests",
+        "IcaclsIntegrityLabelerTests",
+        "IcaclsIntegrityLabelerTestsAcceptanceGateIntegrityLevelTests",
+        "IcaclsIntegrityLabelerTestsAcceptanceGateMergeTrainIntegrityTests",
+        "IcaclsIntegrityLabelerTestsAcceptanceGateReparsePointTests",
+        "IcaclsIntegrityLabelerTestsAcceptanceGateWorkerRelabelTests",
+        "IcaclsIntegrityLabelerTestsCommand",
+        "IcaclsIntegrityLabelerTestsInProcessEquivalence",
+        "IcaclsIntegrityLabelerTestsRecursivePath",
+        "LauncherScriptTests",
+        "LauncherScriptTestsTempRootIsolationTests",
+        "MtpTestRunnerScriptTests",
+        "MtpTestRunnerScriptTestsAcceptanceAttributionReplay",
+        "MtpTestRunnerScriptTestsAttributionReplayExecutionPolicy",
+        "MtpTestRunnerScriptTestsCompilerBoundary",
+        "MtpTestRunnerScriptTestsEnvironmentState",
+        "MtpTestRunnerScriptTestsExactClassSelectors",
+        "MtpTestRunnerScriptTestsLowIntegrityLabel",
+        "MtpTestRunnerScriptTestsManagedProjectRebuild",
+        "MtpTestRunnerScriptTestsNestedClassFilters",
+        "MtpTestRunnerScriptTestsRepairHintWrapper",
+        "MtpTestRunnerScriptTestsSandboxCleanup",
+        "MtpTestRunnerScriptTestsSilenceGuard",
+        "MtpTestRunnerScriptTestsTestInputPassthrough",
+        "MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge",
+        "OwnedProcessExitObservationTests",
+        "OwnedProcessExitObservationTestsLongCapturePath",
+        "OwnedProcessExitObservationTestsShortCapturePath",
+        "PackageHelperHiddenLaunchTestsLauncherScriptTests",
+        "ProcessErrorModeEventObserverTests",
+        "ProcessTreeGuiSuppressionTests",
+        "ProcessTreeGuiSuppressionTestsBelowNormalInheritance",
+        "ProcessTreeGuiSuppressionTestsChildConsoleLaunchPolicy",
+        "ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion",
+        "ProcessTreeGuiSuppressionTestsGitCliDedicatedDrain",
+        "ProcessTreeGuiSuppressionTestsGitCliStreamContract",
+        "ProcessTreeGuiSuppressionTestsGitDirectLaunchProcessTreeTests",
+        "ProcessTreeGuiSuppressionTestsGitDirectLaunchShellChildrenTests",
+        "ProcessTreeGuiSuppressionTestsGitRevisionReaderConsolePolicy",
+        "ProcessTreeGuiSuppressionTestsHandleListExitCleanup",
+        "ProcessTreeGuiSuppressionTestsHandleListIsolation",
+        "ProcessTreeGuiSuppressionTestsHandleListParallelWindow",
+        "ProcessTreeGuiSuppressionTestsLaunchLockTiming",
+        "ProcessTreeGuiSuppressionTestsLaunchSiteCensus",
+        "ProcessTreeGuiSuppressionTestsLaunchTelemetryCoverage",
+        "ProcessTreeGuiSuppressionTestsOwnConsoleCodePage",
+        "ProcessTreeGuiSuppressionTestsProcessErrorMode",
+        "ProcessTreeGuiSuppressionTestsSdkOwnConsole",
+        "ProcessTreeGuiSuppressionTestsWindowlessConsoleGuard",
+        "ProcessTreeGuiSuppressionTestsWorkerJobConsolePolicy",
+        "RunGoalServiceProcessContractTests",
+    };
 
     [Fact]
     public void RecordCoversSerialCollectionAndEveryEntryMatchesItsDecision()
@@ -72,7 +148,8 @@ public sealed class ProcessSpawningExclusivityRecordGuardTests
 
     [Theory]
     [InlineData("missing-entry", "Missing record: ")]
-    [InlineData("unrelated-class", "Unexpected collection: ")]
+    [InlineData("missing-moved-entry", "Missing record: ")]
+    [InlineData("unrelated-isolated-class", "Outside original collection: ")]
     [InlineData("blank-reason", "Blank reason: ")]
     [InlineData("moved-back-without-flip", "Unexpected collection: ")]
     [InlineData("exclusive-outside-collection", "Unexpected collection: ")]
@@ -93,9 +170,13 @@ public sealed class ProcessSpawningExclusivityRecordGuardTests
                 affected = entries[serial].ClassName;
                 entries.RemoveAt(serial);
                 break;
-            case "unrelated-class":
-                affected = nameof(ProcessSpawningExclusivityRecordGuardTests);
-                entries.Add(new(affected, false, "none: manifest and reflection only", 0));
+            case "missing-moved-entry":
+                entries.RemoveAt(moved);
+                break;
+            case "unrelated-isolated-class":
+                affected = nameof(AcceptanceFailureCensusScriptTests);
+                Assert.Equal(ParallelCollection, Assert.Single(classes, item => ClassName(item) == affected).Collection);
+                entries.Add(new(affected, false, "none: synthetic entry for a previously isolated class", 0));
                 break;
             case "blank-reason":
                 entries[moved] = entries[moved] with { Reason = " " };
@@ -134,6 +215,9 @@ public sealed class ProcessSpawningExclusivityRecordGuardTests
             if (!names.Add(entry.ClassName))
                 errors.Add($"Duplicate record: {entry.ClassName}");
 
+            if (!OriginalClassNames.Contains(entry.ClassName))
+                errors.Add($"Outside original collection: {entry.ClassName}");
+
             if (string.IsNullOrWhiteSpace(entry.Reason))
                 errors.Add($"Blank reason: {entry.ClassName}");
             else if (entry.NeedsExclusivity == entry.Reason.StartsWith("none:", StringComparison.Ordinal))
@@ -146,10 +230,12 @@ public sealed class ProcessSpawningExclusivityRecordGuardTests
                 errors.Add($"Unexpected collection: {entry.ClassName}");
         }
 
-        foreach (var item in classes.Where(item => item.Collection == SerialCollection))
+        var expectedNames = OriginalClassNames
+            .Union(classes.Where(item => item.Collection == SerialCollection).Select(ClassName), StringComparer.Ordinal);
+        foreach (var name in expectedNames)
         {
-            if (!names.Contains(ClassName(item)))
-                errors.Add($"Missing record: {ClassName(item)}");
+            if (!names.Contains(name))
+                errors.Add($"Missing record: {name}");
         }
 
         return errors;
@@ -162,7 +248,7 @@ public sealed class ProcessSpawningExclusivityRecordGuardTests
         AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot());
 
     private static AcceptanceTestClassDescriptor[] RunnableClasses() =>
-        typeof(ProcessSpawningExclusivityRecordGuardTests).Assembly.GetTypes()
+        typeof(ProcessSpawningExclusivityRecordTests).Assembly.GetTypes()
             .Where(type => type is { IsClass: true, IsAbstract: false, ContainsGenericParameters: false } &&
                 type.GetMethods(BindingFlags.Instance | BindingFlags.Public)
                     .Any(method => method.GetCustomAttributes(inherit: true)
