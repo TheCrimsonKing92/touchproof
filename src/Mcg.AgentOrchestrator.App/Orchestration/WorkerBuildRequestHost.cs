@@ -21,6 +21,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
     private readonly BuildReceiptLedger? _buildLedger;
     private readonly Func<string, TreeBuildOutputStore?> _resolveOutputStore;
     private readonly Func<string[], CancellationToken, Task<string?>>? _runOutputIdentityProbe;
+    private readonly WorkerBuildNuGetPrefetch _nuGetPrefetch;
     private readonly List<object> _unresolved = [];
 
     internal WorkerBuildRequestHost(WorkerBuildHostReference reference, TimeProvider? time = null,
@@ -29,7 +30,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         Func<string, ProcessStartInfo, ProcessStartInfo>? launchOverride = null,
         Func<DeveloperCompletionStructuralFindings>? structuralEvaluator = null, BuildReceiptLedger? buildLedger = null,
         Func<string, TreeBuildOutputStore?>? resolveOutputStore = null,
-        Func<string[], CancellationToken, Task<string?>>? runOutputIdentityProbe = null)
+        Func<string[], CancellationToken, Task<string?>>? runOutputIdentityProbe = null,
+        WorkerBuildNuGetPrefetch? nuGetPrefetch = null)
     {
         _reference = reference;
         _operations = new(reference.StatePath, reference.ExecutionDirectory);
@@ -44,6 +46,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         _structural = new(reference, structuralEvaluator, _time);
         _buildLedger = buildLedger;
         _runOutputIdentityProbe = runOutputIdentityProbe;
+        _nuGetPrefetch = nuGetPrefetch ?? new();
         _storageRoot = storageRoot ?? (reference.StorageRoot is { } root
             ? new DotnetBuildStorageRoot(root) : DotnetBuildStorageLayout.CaptureStorageRoot());
         _resolveOutputStore = resolveOutputStore ??
@@ -192,11 +195,17 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                         slot.Environment.ArtifactsPath, "(OI)(CI)L", recursive: true);
                     if (!labeling.Succeeded)
                         throw new UnauthorizedAccessException($"Host compiler output LowIL preparation failed. {labeling.Diagnostic}");
+                    CheckCurrent();
+                    var prefetch = _nuGetPrefetch.Run(root, scope.Projects, slot.Environment.ArtifactsPath, logRoot, stop.Token,
+                        () => CheckCurrent(validateCandidate: false));
+                    if (prefetch.Failure is { } prefetchFailure)
+                        Complete(WorkerBuildOutcome.ApparatusFailure, null, prefetchFailure);
                 }
                 var gcEnvironment = BuildGcEnvironment.ForStatePath(_reference.StatePath);
                 ProcessStartInfo? compiler = null;
                 foreach (var project in targets)
                 {
+                    if (invocation.IsTerminal) break;
                     CheckCurrent();
                     Advance(WorkerBuildPhase.PreparingLaunch);
                     var info = BuildStartInfo(root, project, request.Configuration, compilerEnvironment.Arguments, tempRoot, gcEnvironment);
