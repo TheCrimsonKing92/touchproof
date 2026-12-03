@@ -111,7 +111,9 @@ internal static class TesterTestFileFindingRoute
         var openBlocking = ReviewFindings.GetOpenBlockingFindings(mergedFindings, goal.EffectiveAcceptanceCriteriaCorrections);
         if (TesterFindingOwnerRoute.Select(openBlocking).Any()) return [];
 
-        return openBlocking.Where(finding => IsTestFile(finding.Location?.File)).ToArray();
+        return openBlocking
+            .Where(finding => IsTestFile(finding.Location?.File) && !TesterFindingOwnerRoute.IsTypedEvidenceRequest(finding))
+            .ToArray();
     }
 
     private static bool IsTestFile(string? file) =>

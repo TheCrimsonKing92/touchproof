@@ -71,9 +71,10 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
             }
             else await _rebuild.WaitAsync(token);
         }
+        OwnerConsoleRefreshTrigger triggers = 0;
         try
         {
-            var triggers = OwnerConsoleRefreshTriggerCounts.Identify(items, skipIfBusy, scope);
+            triggers = OwnerConsoleRefreshTriggerCounts.Identify(items, skipIfBusy, scope);
             timings.Triggers.Record(triggers);
             OwnerConsoleViewInputs inputs;
             using (diagnostics?.Begin("refresh-fold")) inputs = Fold(items);
@@ -91,7 +92,8 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
         {
             _rebuild.Release();
             diagnostics?.Mark("refresh-loaders", detail: timings.Detail());
-            writeTimings(timings.Line(snapshots.StoreLoadedGoals));
+            if ((triggers & ~OwnerConsoleRefreshTrigger.Periodic) != 0)
+                writeTimings(timings.Line(snapshots.StoreLoadedGoals));
         }
     }
 
