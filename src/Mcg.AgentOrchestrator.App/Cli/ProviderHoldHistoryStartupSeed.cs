@@ -66,10 +66,12 @@ internal static class ProviderHoldHistoryStartupSeed
             var pruneStarted = time.GetTimestamp();
             var index = ProviderHoldSeedIndex.Evaluate(working, existing, inputs, selection.Sources);
             var pruneMs = Elapsed(pruneStarted);
-            // Hold evaluation, admission and standalone probes use the projected binding,
-            // verification, task state and marker fields. Retained-source writes reload durable state.
-            // A taskless projection is a metadata-only stand-in and used to require a canonical
-            // read if retained (only marker candidates can reach this point without tasks).
+            // Hold evaluation, dispatch admission and retry use projected goal IDs, task state,
+            // bindings, verification evidence and provider markers. Standalone probes also use the
+            // matching projected dispatch. Reset and probe-result writes reload the stored source.
+            // Pruning and runtime retention use the same evidence. CopyFrom copies the retained goals.
+            // Candidates without usable projections were loaded above. Among projected goals, only
+            // retained taskless markers need a full load because their projections are metadata-only.
             var hydrate = index.RequiredGoals
                 .Where(id => projected.TryGetValue(id, out var goal) && goal.IsMetadataOnly)
                 .Select(id => new GoalId(id))
