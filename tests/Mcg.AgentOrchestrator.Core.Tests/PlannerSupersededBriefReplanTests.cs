@@ -137,7 +137,6 @@ public sealed class PlannerSupersededBriefReplanTests
     }
 
     [Theory]
-    [InlineData(WorkTaskStatus.Completed)]
     [InlineData(WorkTaskStatus.Failed)]
     [InlineData(WorkTaskStatus.Cancelled)]
     public void StaleSpecificationAllowsDeveloperDispatchWhenDispatchedPlannerIsTerminal(WorkTaskStatus status)
@@ -150,6 +149,26 @@ public sealed class PlannerSupersededBriefReplanTests
         Assert.Equal(1, scenario.Planner.LastDispatch!.BriefVersion);
 
         AssertDispatchRecordedOnCurrentBrief(scenario);
+    }
+
+    [Fact]
+    public void CompletedPlannerOnSupersededBriefIsReopenedAndRefusesDeveloperDispatch()
+    {
+        var scenario = new Scenario();
+        scenario.Dispatch(scenario.Planner);
+        scenario.RecordPlannerResult(scenario.Planner);
+        Assert.Equal(WorkTaskStatus.Completed, scenario.Planner.Status);
+
+        var revision = scenario.ReviseBrief("Revised brief\n\n## Acceptance criteria\n\n1. The summary is at most 60 percent of the source.");
+
+        Assert.True(revision.RefinedCriteriaReDerived);
+        Assert.Equal(WorkTaskStatus.Assigned, scenario.Planner.Status);
+        Assert.Null(scenario.Planner.LastVerification);
+        Assert.Single(scenario.Planner.VerificationHistory);
+        AssertSupersededNote(scenario);
+        var exception = Assert.Throws<InvalidOperationException>(() => scenario.Dispatch(scenario.OtherTask));
+        Assert.Contains(scenario.Planner.Id.Value, exception.Message, StringComparison.Ordinal);
+        Assert.Empty(scenario.OtherTask.DispatchHistory);
     }
 
     [Theory]
@@ -271,11 +290,17 @@ public sealed class PlannerSupersededBriefReplanTests
 
         public GoalBriefRevisionResult ReviseBrief()
         {
-            _clock.Advance();
-            var revision = Kernel.ReviseGoalBrief(Goal.Id, "Revised brief");
-            Assert.Equal(2, Goal.AuthoritativeBrief.Version);
+            var revision = ReviseBrief("Revised brief");
             if (Goal.AuthoritativeRefinedSpecVersion is { } specification)
                 Assert.Equal(1, specification.BriefVersion);
+            return revision;
+        }
+
+        public GoalBriefRevisionResult ReviseBrief(string brief)
+        {
+            _clock.Advance();
+            var revision = Kernel.ReviseGoalBrief(Goal.Id, brief);
+            Assert.Equal(2, Goal.AuthoritativeBrief.Version);
             return revision;
         }
 
