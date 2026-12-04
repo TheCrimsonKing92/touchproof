@@ -28,6 +28,13 @@ internal static class OwnerConsoleVerb
                 registry is null ? null : OwnerConsoleBoardSource.FromRegistry(workspace, repositoryRoot ?? workspace.RootDirectory, registry, TimeProvider.System))), cancellationToken);
     }
 
+    internal static (OwnerQuestionResolutionReader Resolutions, Func<string, OwnerLandingsPage> LoadLandings)
+        CreateStandaloneMetadataReaders(IOrchestratorStateQueries state, string goalEventsDirectory,
+            string orchestratorDirectory, string logDirectory, TimeProvider clock) =>
+        (new OwnerQuestionResolutionReader(state, new GoalEventFileTail(goalEventsDirectory),
+            orchestratorDirectory, logDirectory, clock),
+            argument => OwnerLandingsPage.Load(state, orchestratorDirectory, clock, argument));
+
     private static async Task<int> RunPlainAsync(OrchestratorWorkspace workspace, CancellationToken cancellationToken,
         OwnerConsoleHostRowOwner? owners)
     {
@@ -54,7 +61,8 @@ internal static class OwnerConsoleVerb
                 fleet: () => OwnerFleetViewModelBuilder.Load(workspace, liveness, owners: owners),
                 terminalWidth: () => TerminalWidth(() => System.Console.WindowWidth),
                 projectLabel: OwnerConsoleProjectLabel.ForWorkspace(workspace),
-                orchestratorDirectory: workspace.OrchestratorDirectory);
+                orchestratorDirectory: workspace.OrchestratorDirectory,
+                createMetadataListing: () => new OwnerGoalMetadataListing(state));
             await new OwnerConsoleLoop(session, new SystemConsoleInput(), source, clock)
                 .RunAsync(cancellationToken);
             return 0;
