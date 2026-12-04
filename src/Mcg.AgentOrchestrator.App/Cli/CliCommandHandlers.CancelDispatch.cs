@@ -11,7 +11,8 @@ internal static partial class CliCommandHandlers
         IReadOnlyList<string> parts,
         CliExecutionContext context,
         IOperatorIntentStore? intentStore = null,
-        Action<TaskProcessRecord>? stopProcessTree = null)
+        Action<TaskProcessRecord>? stopProcessTree = null,
+        TextWriter? output = null)
     {
         parts = OperatorIntentSubmissionWait.Strip(parts, out var emitAgentReadEnvelope, out var waitSeconds);
         var task = ResolveDispatchCommandTask(parts, context,
@@ -58,11 +59,9 @@ internal static partial class CliCommandHandlers
         var persisted = intentStore.EnqueueAsync(intent).GetAwaiter().GetResult();
 
         if (operation is null && process is not null) (stopProcessTree ?? new BackgroundDispatchRunner().StopProcessTree)(process);
+        output ??= Console.Out;
         OperatorIntentSubmissionOutput.PrintCancelDispatch(persisted, context.Workspace.OrchestratorDirectory,
-            goal.Id.Value, task.Id.Value,
-            operation is not null ? "Conductor will reconcile the exact completion build operation and release proven custody." :
-            $"Next step once applied: {OperatorIntentCoordinator.BuildCancelDispatchRecoveryCommand(goal, task)} " +
-            "(close and reopen-regate do not apply to a cancelled task).", emitAgentReadEnvelope);
-        return OperatorIntentSubmissionWait.RunIfRequested(persisted, intentStore, waitSeconds);
+            goal, task, operation is not null, emitAgentReadEnvelope, output);
+        return OperatorIntentSubmissionWait.RunIfRequested(persisted, intentStore, output, waitSeconds);
     }
 }

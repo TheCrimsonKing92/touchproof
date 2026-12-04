@@ -1824,6 +1824,7 @@ public static void DropToLow() {
                 kind = string.IsNullOrWhiteSpace(parameters.Kind) ? WorkerDispatchKind : parameters.Kind,
                 pid = Environment.ProcessId,
                 childPid,
+                modelPids = ModelAccountingPids(worker?.Id, parameters.Provider, ownedProcessIdentities),
                 ownedPids,
                 ownedProcessIdentities,
                 startedAt = startedAt.ToString("o"),
@@ -2540,6 +2541,17 @@ public static void DropToLow() {
 
     private static WorkerProcessJobAccounting? ReadHeartbeatOwnedAccounting(OwnedProcessGroup? workerGroup) =>
         workerGroup?.TryReadAccounting(out var accounting) == true ? accounting : null;
+
+    private static int[] ModelAccountingPids(int? rootPid, WorkerSandboxProvider provider,
+        IReadOnlyList<SpawnProcessIdentity> members)
+    {
+        var agentName = provider.ToString();
+        return members.Where(member => member.ProcessId == rootPid ||
+                Path.GetFileNameWithoutExtension(member.ImagePath).Equals(agentName, StringComparison.OrdinalIgnoreCase))
+            .Select(member => member.ProcessId)
+            .Concat(rootPid is { } root ? [root] : Array.Empty<int>())
+            .Distinct().ToArray();
+    }
 
     internal static int? SelectHeartbeatChildPid(Process? worker, IReadOnlyList<int> ownedPids)
     {

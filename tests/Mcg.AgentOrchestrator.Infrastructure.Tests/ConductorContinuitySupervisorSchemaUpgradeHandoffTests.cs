@@ -10,6 +10,9 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
 {
     private const string DetachLog =
         "LOOP_RELAUNCH_DRAIN active=1 liveGates=0\nLOOP_RELAUNCH_DETACH active=1\nLOOP_RELAUNCH_REBUILD active=0";
+    private const string StateStore = "state-migrations";
+    private const string ExpandLine = "state-schema-compatibility=Expand";
+    private const string BreakingLine = "state-schema-compatibility=Breaking";
 
     [Xunit.Fact]
     public async Task ForwardPlan_BacksUpBeforeSetupThenChecksAndLaunches()
@@ -46,10 +49,11 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     [Xunit.InlineData(true)]
     public async Task HeldLockOrLiveChild_RefusesSetupAndRetainsBuild(bool childStillAlive)
     {
-        using var fixture = new Fixture
+        using var fixture = new Fixture(stateMigration: true)
         {
             PreviousChildExited = !childStillAlive,
-            PlanCompatibility = "2:expand",
+            PlanCompatibility = "17:expand",
+            Classification = ExpandLine,
             DrainLog = DetachLog
         };
         using var heldLock = childStillAlive ? null : ConductorLoopLease.Acquire(fixture.StateDirectory);
@@ -75,22 +79,59 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     }
 
     [Xunit.Fact]
-    public async Task DetachedWorkers_AdditivePlan_BacksUpAppliesAndReplans()
+    public async Task DetachedWorkers_State16To17_BacksUpAppliesAndReplans()
     {
-        using var fixture = new Fixture(twoStores: true) { DrainLog = DetachLog, PlanCompatibility = "2:expand" };
+        using var fixture = new Fixture(twoStores: true, stateMigration: true)
+        {
+            DrainLog = DetachLog,
+            PlanCompatibility = "17:expand",
+            Classification = ExpandLine
+        };
         fixture.SetVersion("b", fixture.RequiredVersion);
 
         Assert.Equal(0, await fixture.RunAsync());
 
         Assert.Equal(1, fixture.SetupCalls);
-        Assert.Equal(2, fixture.Version("a"));
-        using var backup = Fixture.OpenPath(fixture.BackupFile("a"));
-        Assert.Equal(1, StoreSchemaVersions.Read(backup, "a"));
+        Assert.Equal(17, fixture.Version(StateStore));
+        using var backup = Fixture.OpenPath(fixture.BackupFile(StateStore));
+        Assert.Equal(16, StoreSchemaVersions.Read(backup, StateStore));
         Assert.False(File.Exists(fixture.BackupFile("b")));
         Assert.Equal(new[] { "plan", "setup", "plan" }, fixture.Steps.Where(step => step is "plan" or "setup"));
+        Assert.Equal(new[] { "current", "current" }, fixture.PlanActions[^1]);
         var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
-        Assert.Contains("stores=a:1->2 compatibility=expand breaking_steps=none backup=", upgrade, StringComparison.Ordinal);
+        Assert.Contains("stores=state-migrations:16->17 compatibility=expand breaking_steps=none backup=", upgrade, StringComparison.Ordinal);
         Assert.EndsWith("result=applied", upgrade, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal) ||
+            line.Contains("reason=detached-workers", StringComparison.Ordinal));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(BreakingLine, "17:breaking", false)]
+    [Xunit.InlineData(null, "17:expand", false)]
+    [Xunit.InlineData("state-schema-compatibility=expand", "17:expand", false)]
+    [Xunit.InlineData("state-schema-compatibility= Expand", "17:expand", false)]
+    [Xunit.InlineData("state-schema-compatibility=Unknown", "17:expand", false)]
+    [Xunit.InlineData("state-schema-compatibility Expand", "17:expand", false)]
+    [Xunit.InlineData(" " + ExpandLine, "17:expand", false)]
+    [Xunit.InlineData(ExpandLine + "\n" + ExpandLine, "17:expand", false)]
+    [Xunit.InlineData(ExpandLine + "\n" + BreakingLine, "17:expand", false)]
+    [Xunit.InlineData(ExpandLine, "17:breaking", false)]
+    [Xunit.InlineData(ExpandLine, "17:expand", true)]
+    public async Task DetachedWorkers_WithoutProvenStateOnlyExpand_RefusesSetup(
+        string? classification, string stepCompatibility, bool mixedStores)
+    {
+        using var fixture = new Fixture(twoStores: mixedStores, stateMigration: true)
+        {
+            DrainLog = DetachLog,
+            PlanCompatibility = stepCompatibility,
+            Classification = classification
+        };
+        Assert.Equal(0, await fixture.RunAsync());
+
+        Assert.Equal(0, fixture.SetupCalls);
+        Assert.False(Directory.Exists(Path.Combine(fixture.StateDirectory, "backups")));
+        Assert.Contains(fixture.Events, e => e.Contains("phase=schema-upgrade reason=detached-workers", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Events, e => e.StartsWith("LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE ", StringComparison.Ordinal));
     }
 
     [Xunit.Theory]
@@ -181,13 +222,44 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     [Xunit.InlineData(true)]
     public async Task AppliedUpgrade_FailedActivationEscalatesWithoutRetainedLaunch(bool stall)
     {
-        using var fixture = new Fixture { Stall = stall, Crash = !stall };
+        using var fixture = new Fixture(stateMigration: true)
+        {
+            Stall = stall,
+            Crash = !stall,
+            PlanCompatibility = "16:breaking,17:expand",
+            Classification = BreakingLine
+        };
+        fixture.SetVersion(StateStore, 15);
         Assert.Equal(1, await fixture.RunAsync());
         Assert.Equal(2, fixture.Host.Requests.Count);
         Assert.Contains(fixture.Events, e => e.Contains("SUPERVISOR_ESCALATED reason=fallback-incompatible-after-upgrade", StringComparison.Ordinal) &&
-            e.Contains("stores=a:1->2", StringComparison.Ordinal) && e.Contains(fixture.BackupDirectory, StringComparison.Ordinal));
+            e.Contains("stores=state-migrations:15->17", StringComparison.Ordinal) && e.Contains(fixture.BackupDirectory, StringComparison.Ordinal));
         Assert.DoesNotContain(fixture.Events, e => e.StartsWith("ACTIVATION_REVERTED ", StringComparison.Ordinal));
         Assert.Equal(stall ? 1 : 0, fixture.Deadlines);
+    }
+
+    [Xunit.Fact]
+    public async Task OnlineExpand_FailedActivationRestoresRetainedRuntime()
+    {
+        using var fixture = new Fixture(stateMigration: true)
+        {
+            DrainLog = DetachLog,
+            PlanCompatibility = "17:expand",
+            Classification = ExpandLine,
+            Crash = true,
+            AllowRestore = true
+        };
+
+        Assert.Equal(0, await fixture.RunAsync());
+        Assert.Equal(17, fixture.Version(StateStore));
+        Assert.Contains(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE_ONLINE ", StringComparison.Ordinal) &&
+            line.EndsWith("fallback=retained", StringComparison.Ordinal));
+        Assert.Contains(fixture.Events, line => line.StartsWith("ACTIVATION_REVERTED ", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Events, line => line.Contains("fallback-incompatible-after-upgrade", StringComparison.Ordinal));
+        Assert.Equal(3, fixture.Host.Requests.Count);
+        Assert.Equal(new[] { "dotnet-fixture", fixture.SuccessorDll }, fixture.Host.Requests[1].CommandPrefix);
+        Assert.Null(fixture.Host.Requests[2].CommandPrefix);
+        Assert.Contains("restore-launch", fixture.Steps);
     }
 
     [Xunit.Fact]
@@ -241,8 +313,7 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         using var fixture = new Fixture(twoStores: true)
         {
             IncompleteSetup = true,
-            PlanCompatibility = "2:expand",
-            DrainLog = DetachLog
+            PlanCompatibility = "2:expand"
         };
         Assert.Equal(1, await fixture.RunAsync());
         Assert.Single(fixture.Host.Requests);
@@ -250,6 +321,26 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         Assert.Contains(fixture.Events, e => e.Contains("phase=schema-upgrade reason=re-plan", StringComparison.Ordinal) &&
             e.Contains("stores=a:1->2,b:1->2 compatibility=expand breaking_steps=none", StringComparison.Ordinal) &&
             e.Contains("completed=a pending=b", StringComparison.Ordinal));
+    }
+
+    [Xunit.Fact]
+    public async Task OnlineExpand_ReplanStillPending_RetainsRuntimeWithoutLaunchingSuccessor()
+    {
+        using var fixture = new Fixture(stateMigration: true)
+        {
+            IncompleteSetup = true,
+            PlanCompatibility = "17:expand",
+            Classification = ExpandLine,
+            DrainLog = DetachLog
+        };
+
+        Assert.Equal(0, await fixture.RunAsync());
+        Assert.Equal(1, fixture.SetupCalls);
+        Assert.Equal(new[] { "plan", "setup", "plan" }, fixture.Steps.Where(step => step is "plan" or "setup"));
+        Assert.Contains(fixture.Events, e => e.Contains("phase=schema-upgrade reason=re-plan", StringComparison.Ordinal) &&
+            e.Contains("completed= pending=state-migrations", StringComparison.Ordinal));
+        Assert.Equal(2, fixture.Host.Requests.Count);
+        Assert.Null(fixture.Host.Requests[1].CommandPrefix);
     }
 
     [Xunit.Theory]
@@ -304,10 +395,12 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     {
         private readonly string _root = Directory.CreateTempSubdirectory("schema-handoff-").FullName;
         private readonly string[] _stores;
+        private readonly int _retainedVersion;
         internal string StateDirectory { get; }
         internal string SuccessorDll => Path.Combine(_root, "successor", "Mcg.AgentOrchestrator.App.dll");
         internal List<string> Steps { get; } = [];
         internal List<string> Events { get; } = [];
+        internal List<string[]> PlanActions { get; } = [];
         internal Host Host { get; }
         internal int RequiredVersion { get; init; } = 2;
         internal int SetupCalls { get; private set; }
@@ -321,22 +414,28 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         internal bool RacingOwner { get; init; }
         internal bool Stall { get; init; }
         internal bool Crash { get; init; }
+        internal bool AllowRestore { get; init; }
         internal string? PlanOverride { get; init; }
         internal string? PlanCompatibility { get; init; }
+        internal string? Classification { get; init; }
         internal string DrainLog { get; init; } = "LOOP_RELAUNCH_DRAIN active=1 liveGates=1\nLOOP_RELAUNCH_REBUILD active=0 admitting=false";
         internal string BackupDirectory => Assert.Single(Directory.GetDirectories(Path.Combine(StateDirectory, "backups")));
         internal string BackupFile(string store) => Path.Combine(BackupDirectory, store + ".db");
 
-        internal Fixture(bool twoStores = false)
+        internal Fixture(bool twoStores = false, bool stateMigration = false)
         {
             StateDirectory = Directory.CreateDirectory(Path.Combine(_root, ".orchestrator")).FullName;
-            _stores = twoStores ? ["a", "b"] : ["a"];
+            var firstStore = stateMigration ? StateStore : "a";
+            _stores = twoStores ? [firstStore, "b"] : [firstStore];
+            _retainedVersion = stateMigration ? 16 : 1;
+            if (stateMigration) RequiredVersion = 17;
             foreach (var store in _stores)
             {
                 using var connection = Open(store);
                 using var command = connection.CreateCommand();
-                command.CommandText = "CREATE TABLE store_schema_versions(store_name TEXT PRIMARY KEY, version INTEGER, applied_at TEXT); INSERT INTO store_schema_versions VALUES ($name, 1, 'fixture')";
+                command.CommandText = "CREATE TABLE store_schema_versions(store_name TEXT PRIMARY KEY, version INTEGER, applied_at TEXT); INSERT INTO store_schema_versions VALUES ($name, $version, 'fixture')";
                 command.Parameters.AddWithValue("$name", store);
+                command.Parameters.AddWithValue("$version", _retainedVersion);
                 command.ExecuteNonQuery();
             }
             Host = new Host(this);
@@ -375,12 +474,16 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
             if (arguments.Contains("--plan"))
             {
                 Steps.Add("plan");
-                return new(_stores.Any(s => Version(s) > RequiredVersion) ? 1 : 0, PlanOverride ?? string.Join("\n", _stores.Select(store =>
+                var entries = _stores.Select(store => new StoreSetupPlanEntry(store,
+                    Path.Combine(StateDirectory, store + ".db"), Version(store), RequiredVersion)).ToArray();
+                PlanActions.Add(entries.Select(entry => entry.Action).ToArray());
+                var lines = entries.Select(entry =>
                 {
-                    var entry = new StoreSetupPlanEntry(store, Path.Combine(StateDirectory, store + ".db"), Version(store), RequiredVersion);
                     var suffix = entry.RequiresMigration && PlanCompatibility is not null ? $" compatibility {PlanCompatibility}" : "";
-                    return $"{store}: recorded {entry.RecordedVersion}; required {entry.RequiredVersion}; action {entry.Action} ({entry.DatabasePath}){suffix}";
-                })), "");
+                    return $"{entry.StoreName}: recorded {entry.RecordedVersion}; required {entry.RequiredVersion}; action {entry.Action} ({entry.DatabasePath}){suffix}";
+                });
+                if (Classification is not null) lines = lines.Append(entries.Any(entry => entry.RequiresMigration) ? Classification : BreakingLine);
+                return new(entries.Any(entry => entry.IsNewer) ? 1 : 0, PlanOverride ?? string.Join("\n", lines), "");
             }
             Steps.Add("setup");
             SetupCalls++;
@@ -396,7 +499,8 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
             }
             // The real setup takes this lease itself. Prove the supervisor released its probe.
             using var ownLease = ConductorLoopLease.Acquire(StateDirectory);
-            SetVersion("a", RequiredVersion);
+            if (IncompleteSetup && _stores.Length == 1) return new(0, "", "");
+            SetVersion(_stores[0], RequiredVersion);
             if (SetupThrows) throw new InvalidOperationException("Setup stopped; completed: a; pending: b. fixture setup failure");
             if (PartialFailure) return new(1, "", "Setup stopped; completed: a; pending: b. fixture setup failure");
             if (IncompleteSetup) return new(0, "", "");
@@ -416,7 +520,13 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
                         throw new ConductorSelfRelaunchPreparationException("self-check", "fixture existing newer-store refusal");
                     return new(Path.GetDirectoryName(SuccessorDll)!, SuccessorDll, "commit-b", "commit-b", "fixture self-check passed");
                 },
-                inspectStores: () => _stores.Select(s => new StoreSetupPlanEntry(s, Path.Combine(StateDirectory, s + ".db"), Version(s), 1)).ToArray(),
+                inspectStores: () => _stores.Select(store =>
+                {
+                    var version = Version(store);
+                    if (store == StateStore && version == 17 && PlanCompatibility == "17:expand")
+                        version = _retainedVersion;
+                    return new StoreSetupPlanEntry(store, Path.Combine(StateDirectory, store + ".db"), version, _retainedVersion);
+                }).ToArray(),
                 appendConductEvent: (_, _, detail) => { Events.Add(detail); Steps.Add(detail); },
                 dotnetPath: "dotnet-fixture", activationHealthyTicks: 3,
                 activationDelay: (_, _) =>
@@ -442,14 +552,19 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         {
             var index = Requests.Count;
             Requests.Add(request);
-            Assert.InRange(index, 0, 1);
+            Assert.InRange(index, 0, fixture.AllowRestore ? 2 : 1);
             if (index == 0)
             {
                 File.WriteAllText(request.StdoutPath, fixture.DrainLog);
                 ConductorContinuityExitArtifact.Write(request.ExitArtifactPath, new("self-relaunch", 1, 1, true));
                 return Task.FromResult(new ConductorSupervisorProcessResult(0, 100, TerminationConfirmed: fixture.PreviousChildExited));
             }
-            if (request.CommandPrefix is not null)
+            if (index == 2)
+            {
+                Assert.Null(request.CommandPrefix);
+                fixture.Steps.Add("restore-launch");
+            }
+            else if (request.CommandPrefix is not null)
             {
                 fixture.Steps.Add("successor-launch");
                 if (fixture.LaunchThrows) throw new IOException("fixture launch failed");

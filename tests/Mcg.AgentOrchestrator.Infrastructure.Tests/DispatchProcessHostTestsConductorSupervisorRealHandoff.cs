@@ -166,7 +166,7 @@ public sealed class DispatchProcessHostTestsConductorSupervisorRealHandoff(Xunit
         ConductorSupervisorProcessIdentity? predecessorIdentity = null;
         var completed = false;
         var handoffTimeout = TimeSpan.FromMinutes(1);
-        var adoptedRenewalSeconds = 60;
+        var adoptedRenewalSeconds = 40;
         var childExitTimeout = TimeSpan.FromSeconds(adoptedRenewalSeconds) + ObservationTimeout;
         var pipeDrainTimeout = TimeSpan.FromSeconds(15);
         // The custodian watchdog must outlive every phase before its expected exit.

@@ -769,7 +769,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             {
                 if (current.OwnerProcessStartedAt is { } started && current.OwnerExecutablePath is { } image)
                     HolderLease.ValidateRecordedHolder(binding, new(current.OwnerProcessId, started, image));
-                _ = HolderLease.Adopt(binding, _generationIdentity);
+                _ = HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(current.Kind));
             }
             catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
             {
@@ -1517,7 +1517,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         {
             Persist(attempt);
             if (attempt.HolderContractVersion == 1)
-                HolderLease.Reserve(AcceptanceHolderBinding.For(attempt), _generationIdentity);
+                HolderLease.Reserve(AcceptanceHolderBinding.For(attempt), _generationIdentity, AttributionOwner(attempt.Kind));
             if (attempt.Kind == GateDispatchKind)
                 ConductorBatchLoop.NoteActivationProbeAdmission(AcceptanceHolderBinding.For(attempt), attempt.ResultPath);
             if (attempt.Kind == PreReviewEvidenceDispatchKind && OwnsEvidencePermitTicket)
@@ -3053,6 +3053,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         }
     }
 
+    private static ProcessOwnerKind AttributionOwner(string kind) =>
+        kind == PreReviewEvidenceDispatchKind ? ProcessOwnerKind.Evidence : ProcessOwnerKind.Gate;
+
     /// <summary>
     /// Adopts an orphan gate attempt left running by another conductor generation, returning the adopted
     /// attempt, or null when the attempt is not an orphan of a dead generation. Adoption refreshes the
@@ -3068,7 +3071,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             {
                 if (attempt.OwnerProcessStartedAt is { } started && attempt.OwnerExecutablePath is { } image)
                     HolderLease.ValidateRecordedHolder(binding, new(attempt.OwnerProcessId, started, image));
-                if (!HolderLease.Adopt(binding, _generationIdentity)) return null;
+                if (!HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind))) return null;
             }
             catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
             {

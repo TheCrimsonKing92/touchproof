@@ -60,9 +60,9 @@ internal static class OperatorIntentSubmissionWait
         waitSeconds.HasValue ? RunIfRequested([intentId], store, output, waitSeconds) : 0;
 
     // The persisted-command handlers return whether the kernel state needs saving.
-    internal static bool RunIfRequested(OperatorIntentRecord intent, IOperatorIntentStore store, int? waitSeconds)
+    internal static bool RunIfRequested(OperatorIntentRecord intent, IOperatorIntentStore store, TextWriter output, int? waitSeconds)
     {
-        var exitCode = RunIfRequested(intent.Id, store, Console.Out, waitSeconds);
+        var exitCode = RunIfRequested(intent.Id, store, output, waitSeconds);
         if (exitCode != 0) throw new CliExitException(exitCode);
         return false;
     }

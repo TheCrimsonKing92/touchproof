@@ -24,6 +24,7 @@ public static class StateDbMigrations
         }
     }
 
+    internal const string StoreName = "state-migrations";
     private const int CurrentMigrationNumber = 17;
     private const int FirstSupportedReaderVersion = 1;
     private const string MinimumReaderKey = "min_compatible_reader_version";
@@ -38,12 +39,12 @@ public static class StateDbMigrations
         var version = ReadPlannedVersion(snapshot.Connection, dbPath, runtimeMigrationNumber, out _);
         if (version == runtimeMigrationNumber && !string.Equals(snapshot.ReadJournalMode(), "wal", StringComparison.OrdinalIgnoreCase))
             // The synthetic version gap requests journal repair and has no pending migration declaration.
-            return new("state-migrations", dbPath, runtimeMigrationNumber - 1, runtimeMigrationNumber);
+            return new(StoreName, dbPath, runtimeMigrationNumber - 1, runtimeMigrationNumber);
         return CreatePlan(dbPath, version, runtimeMigrationNumber);
     }
 
     private static StoreSetupPlanEntry CreatePlan(string dbPath, int? recorded, int required) =>
-        new("state-migrations", dbPath, recorded, required)
+        new(StoreName, dbPath, recorded, required)
         {
             PendingSteps = DeclaredSteps
                 .Where(step => step.Number > (recorded ?? 0) && step.Number <= required)
@@ -54,6 +55,13 @@ public static class StateDbMigrations
                     _ => StoreSetupPendingStep.Unknown
                 })).ToArray()
         };
+
+    internal static StateSchemaCompatibilityKind ClassifyPendingStateSteps(StoreSetupPlanEntry plan) =>
+        plan.StoreName == StoreName && plan.RequiresMigration && plan.IsAdditive &&
+        plan.PendingSteps!.All(pending => DeclaredSteps.Any(step =>
+            step.Number == pending.Number && step.Compatibility?.Kind == StateSchemaCompatibilityKind.Expand))
+            ? StateSchemaCompatibilityKind.Expand
+            : StateSchemaCompatibilityKind.Breaking;
 
     private static int? ReadPlannedVersion(
         SqliteConnection connection, string dbPath, int runtimeMigrationNumber, out int maximum)

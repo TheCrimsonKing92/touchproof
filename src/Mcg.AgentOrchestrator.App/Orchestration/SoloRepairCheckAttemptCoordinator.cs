@@ -151,7 +151,11 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         foreach (var directory in Directory.EnumerateDirectories(_root))
         {
             using var writer = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
-            var attempt = Read(Path.Combine(directory, MetadataFile));
+            var path = Path.Combine(directory, MetadataFile);
+            var attempt = Read(path);
+            if (attempt is { Outcome: "running", Owner: { } owner })
+                ProcessOwnerAccountingJob.ObserveExisting(ProcessOwnerKind.Repair,
+                    $"{path}:{attempt.LaunchId:D}", owner.ProcessId);
             yield return (attempt, writer is null || HasLiveOwner(attempt));
         }
     }
@@ -290,7 +294,7 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
         BuildGcEnvironment.Apply(info.Environment, BuildGcEnvironment.ForStatePath(workspace.SqliteStatePath));
         info.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] = buildStorageRoot.RootPath;
 
-        var process = HandleListProcessLauncher.StartSuppressed(info);
+        var process = ProcessOwnerAccountingJob.StartSuppressed(info, ProcessOwnerKind.Repair, $"{metadataPath}:{launchId:D}");
         var startedAt = _clock.GetUtcNow();
         var pid = process.Id;
         var identity = AcceptanceHolderIdentity.Capture(pid);

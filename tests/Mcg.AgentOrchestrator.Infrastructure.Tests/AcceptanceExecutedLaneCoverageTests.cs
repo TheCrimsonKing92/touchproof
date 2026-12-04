@@ -28,7 +28,16 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.NotEmpty(beforePool);
         var tagged = classes.Where(item => item.Constraint is not null).Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
         Assert.All(tagged, name => Assert.Contains(name, beforePool));
-        Assert.Equal(beforePool.Except(tagged).Union(moved).Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
+
+        // The registry tests were added after the snapshot and share the verifier lane's job accounting resource.
+        var registryClass = typeof(Mcg.AgentOrchestrator.Infrastructure.Tests.ProcessOwnerRegistryTests).FullName!;
+        Assert.Contains(registryClass, beforePool);
+        var registryLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, registryClass));
+        Assert.Equal("Goal acceptance verifier", registryLane.Name);
+        Assert.Contains("xunit:" + TestCollections.JobAccounting, registryLane.ExclusiveResourceKeys);
+
+        var expectedPool = beforePool.Except(tagged.Append(registryClass)).Union(moved);
+        Assert.Equal(expectedPool.Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
 
         // The parallel manifest lane contributes its members to the executed balanced pool.
         var currentLanes = AcceptanceLaneMembership.ResolveOwnedCollections(current.InfrastructureTestLanes, classes);

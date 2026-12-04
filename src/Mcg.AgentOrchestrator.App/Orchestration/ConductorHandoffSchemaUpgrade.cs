@@ -14,13 +14,15 @@ internal sealed class ConductorHandoffSchemaUpgrade(
     TimeProvider? timeProvider = null,
     TimeSpan? setupTimeout = null)
 {
+    internal const string StateCompatibilityKey = "state-schema-compatibility";
+
     internal sealed record ProcessOutput(int ExitCode, string Stdout, string Stderr,
         bool TerminationConfirmed = true);
 
     internal sealed record Outcome(bool Applied, bool Failed, bool SetupStarted,
         bool TerminationConfirmed, string Reason, string BackupDirectory,
         IReadOnlyList<StoreSetupPlanEntry>? Before, IReadOnlyList<StoreSetupPlanEntry>? After,
-        string Detail)
+        string Detail, bool Online = false)
     {
         internal string Stores => Before is null ? "" : string.Join(",", Before.Where(e => e.RequiresMigration)
             .Select(e => $"{e.StoreName}:{e.RecordedVersion ?? 0}->{e.RequiredVersion}"));
@@ -52,10 +54,13 @@ internal sealed class ConductorHandoffSchemaUpgrade(
     internal Outcome Execute(string successorDll, string commit, IReadOnlyList<string> bindingArguments,
         bool previousChildExited, string stdoutPath, CancellationToken cancellationToken)
     {
-        var before = TryPlan(successorDll, bindingArguments, cancellationToken);
+        var before = TryPlan(successorDll, bindingArguments, cancellationToken, out var stateSchemaExpand);
         if (before is not null && (before.Any(e => e.IsNewer) || !before.Any(e => e.RequiresMigration)))
             return new(false, false, false, true, "unchanged", "none", before, null, "");
 
+        var online = stateSchemaExpand && before is not null &&
+            before.Where(entry => entry.RequiresMigration).All(entry =>
+                entry.StoreName == StateDbMigrations.StoreName && entry.IsAdditive);
         var backup = "none";
         var reason = "quiescence";
         var setupStarted = false;
@@ -86,7 +91,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
                         ? probe.IsSameProcess(pid, started) : probe.IsRunning(pid);
                     if (active) throw new InvalidOperationException("Conductor lock names a live owner.");
                 }
-                if (StateSchemaCompatibility.RequiresQuiescence(PendingStepKinds(before)))
+                if (!online)
                 {
                     reason = DrainFailure(stdoutPath);
                     if (reason.Length > 0) throw new InvalidOperationException("Exited child's relaunch log does not prove quiescence.");
@@ -126,7 +131,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             if (terminationConfirmed)
             {
                 replanned = true;
-                after = TryPlan(successorDll, bindingArguments, cancellationToken);
+                after = TryPlan(successorDll, bindingArguments, cancellationToken, out _);
             }
             if (setup.ExitCode != 0 || !terminationConfirmed)
                 throw new InvalidOperationException($"exit={setup.ExitCode} terminationConfirmed={terminationConfirmed} {setup.Stderr} {setup.Stdout}");
@@ -134,25 +139,15 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             if (after is null || before.Any(e => !after.Any(a => a.StoreName == e.StoreName && a.RequiredVersion == e.RequiredVersion)) ||
                 after.Any(e => e.IsNewer || e.RequiresMigration))
                 throw new InvalidOperationException("Successor re-plan does not report every store current.");
-            return new(true, false, true, true, "applied", backup, before, after, "");
+            return new(true, false, true, true, "applied", backup, before, after, "", Online: online);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             if (setupStarted && terminationConfirmed && !replanned)
-                after = TryPlan(successorDll, bindingArguments, cancellationToken);
+                after = TryPlan(successorDll, bindingArguments, cancellationToken, out _);
             return new(false, true, setupStarted, terminationConfirmed, reason, backup, before, after, ex.Message);
         }
     }
-
-    // Feeds the shared predicate: an unavailable plan or an unclassified store yields null (unknown), which requires quiescence.
-    private static IEnumerable<StateSchemaCompatibilityKind?>? PendingStepKinds(IReadOnlyList<StoreSetupPlanEntry>? plan) =>
-        plan?.Where(entry => entry.RequiresMigration).SelectMany(entry =>
-            entry.Compatibility == StoreSetupPendingStep.Unknown
-                ? new StateSchemaCompatibilityKind?[] { null }
-                : entry.PendingSteps!.Select(step => (StateSchemaCompatibilityKind?)(
-                    step.Compatibility == StoreSetupPendingStep.Breaking
-                        ? StateSchemaCompatibilityKind.Breaking
-                        : StateSchemaCompatibilityKind.Expand)));
 
     internal static string DrainFailure(string path)
     {
@@ -166,12 +161,14 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             ? "" : "quiescence";
     }
 
-    private IReadOnlyList<StoreSetupPlanEntry>? TryPlan(string dll, IReadOnlyList<string> arguments, CancellationToken token)
+    private IReadOnlyList<StoreSetupPlanEntry>? TryPlan(string dll, IReadOnlyList<string> arguments,
+        CancellationToken token, out bool stateSchemaExpand)
     {
+        stateSchemaExpand = false;
         try
         {
             var output = RunChild(dll, ["conductor", "setup", "--plan", .. arguments], token);
-            return output.TerminationConfirmed ? ParsePlan(output.Stdout) : null;
+            return output.TerminationConfirmed ? ParsePlan(output.Stdout, out stateSchemaExpand) : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
         {
@@ -179,11 +176,22 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         }
     }
 
-    internal IReadOnlyList<StoreSetupPlanEntry>? ParsePlan(string text)
+    internal IReadOnlyList<StoreSetupPlanEntry>? ParsePlan(string text) => ParsePlan(text, out _);
+
+    private IReadOnlyList<StoreSetupPlanEntry>? ParsePlan(string text, out bool stateSchemaExpand)
     {
+        stateSchemaExpand = false;
+        var classificationLines = 0;
+        var hasCanonicalExpand = false;
         var entries = new List<StoreSetupPlanEntry>();
         foreach (var line in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
+            if (line.TrimStart().StartsWith(StateCompatibilityKey, StringComparison.OrdinalIgnoreCase))
+            {
+                classificationLines++;
+                hasCanonicalExpand |= line == StateCompatibilityKey + "=Expand";
+                continue;
+            }
             if (line.StartsWith("repository: ", StringComparison.Ordinal) ||
                 line.StartsWith("Forward migration requires exclusive conductor ownership: ", StringComparison.Ordinal)) continue;
             var match = Regex.Match(line,
@@ -218,6 +226,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             if (entry.Action != match.Groups["action"].Value || entries.Any(e => e.StoreName == entry.StoreName)) return null;
             entries.Add(entry);
         }
+        stateSchemaExpand = classificationLines == 1 && hasCanonicalExpand;
         return entries.Count > 0 ? entries : null;
     }
 

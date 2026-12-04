@@ -5,6 +5,12 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // Owns identity and cleanup while a dispatch host is still behind its start gate.
 internal static class DispatchHostLaunchOwnership
 {
+    internal static bool TryRegisterWorker(Process process, string ownerId, string heartbeatPath, out string failure)
+    {
+        using var owner = ProcessOwnerScope.Begin(ProcessOwnerKind.Worker, heartbeatPath, process.Id);
+        return WorkerProcessJobs.TryRegister(process, ownerId, out failure);
+    }
+
     internal static SpawnProcessIdentity? ReadIdentity(Process process, bool enrolled, Func<int, bool> tryKillOwnedProcess)
     {
         // A registry-free runner retains live job ownership; enrolled builds additionally require

@@ -82,12 +82,14 @@ internal sealed class AcceptanceHolderLease
         AcceptanceHolderIdentity.Capture(Environment.ProcessId) ??
         throw new InvalidOperationException("Acceptance conductor generation identity is unavailable.");
 
-    internal void Reserve(AcceptanceHolderBinding binding, SpawnProcessIdentity generation)
+    internal void Reserve(AcceptanceHolderBinding binding, SpawnProcessIdentity generation,
+        ProcessOwnerKind owner = ProcessOwnerKind.Gate)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(binding.LeasePath)!);
         using var gate = Lock(binding);
         if (File.Exists(binding.LeasePath)) { _ = Read(binding); return; }
         Save(new(binding, binding.JobName, generation, null, "Reserved", []));
+        ProcessOwnerRegistry.Current?.RegisterNamed(owner, binding.JobName, existing: false);
     }
 
     internal IDisposable Claim(AcceptanceHolderBinding binding, SpawnProcessIdentity holder,
@@ -145,7 +147,8 @@ internal sealed class AcceptanceHolderLease
         }
     }
 
-    internal bool Adopt(AcceptanceHolderBinding binding, SpawnProcessIdentity generation)
+    internal bool Adopt(AcceptanceHolderBinding binding, SpawnProcessIdentity generation,
+        ProcessOwnerKind owner = ProcessOwnerKind.Gate)
     {
         using var gate = Lock(binding);
         var record = Read(binding);
@@ -159,6 +162,7 @@ internal sealed class AcceptanceHolderLease
         // The owning generation gets no shortcut: a holder that exited is not adoptable by anyone, or
         // its finished attempt reads as running every tick until a successor generation reconciles it.
         if (status != SpawnTrackedProcessStatus.LiveMatch || !job.HolderMatches || job.Settled) return false;
+        ProcessOwnerRegistry.Current?.RegisterNamed(owner, binding.JobName, existing: true);
         if (record.Generation == generation && record.Phase != "Detached") return true;
         Save(Transition(record, "adopt", generation, "Adopted", job.Detail, started));
         return true;
@@ -329,6 +333,32 @@ internal sealed class AcceptanceHolderLease
         return record with { Generation = generation, Phase = phase, Receipts = [.. record.Receipts, receipt] };
     }
 
+    private static void CompleteOwner(AcceptanceHolderLeaseRecord record)
+    {
+        var registry = ProcessOwnerRegistry.Current;
+        if (registry is null)
+            return;
+
+        ProcessOwnerJobCounters? counters = null;
+        if (record.Holder is { } holder && DurableAcceptanceJob.HasSettlementReceipt(
+            record.Binding.SettlementPath, record.JobName, holder))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(record.Binding.SettlementPath));
+                if (document.RootElement.TryGetProperty("Attribution", out var attribution))
+                    counters = attribution.Deserialize<ProcessOwnerJobCounters?>();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+        }
+        if (counters is null && OperatingSystem.IsWindows())
+        {
+            using var job = ProcessOwnerJobReader.Open(record.JobName);
+            counters = ProcessOwnerJobReader.Read(job);
+        }
+        registry.CompleteNamed(record.JobName, counters);
+    }
+
     private void Save(AcceptanceHolderLeaseRecord record)
     {
         var path = record.Binding.LeasePath;
@@ -339,6 +369,8 @@ internal sealed class AcceptanceHolderLease
             File.Move(temporary, path, overwrite: true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        if (record.Phase is "Released" or "Cancelled")
+            CompleteOwner(record);
         if (record.Receipts.LastOrDefault() is { } receipt)
             _event?.Invoke($"ACCEPTANCE_HOLDER_{receipt.Transition.ToUpperInvariant()} " +
                 $"attempt={record.Binding.AttemptId} slot={record.Binding.Slot} " +

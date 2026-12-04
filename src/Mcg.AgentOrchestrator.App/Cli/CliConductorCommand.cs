@@ -59,6 +59,10 @@ internal static class CliConductorCommand
                             : "";
                         output.WriteLine($"{entry.StoreName}: recorded {entry.RecordedVersion?.ToString() ?? "missing"}; required {entry.RequiredVersion}; action {entry.Action} ({entry.DatabasePath}){compatibility}");
                     }
+                    var statePlan = plan.Single(entry => entry.StoreName == StateDbMigrations.StoreName);
+                    // Keep current-state plans readable by the incumbent supervisor during handoff.
+                    if (statePlan.RequiresMigration)
+                        output.WriteLine($"{ConductorHandoffSchemaUpgrade.StateCompatibilityKey}={StateDbMigrations.ClassifyPendingStateSteps(statePlan)}");
                     StoreSetupRunner.RequireCompatible(plan);
                     if (plan.Any(entry => entry.RequiresMigration))
                     {
