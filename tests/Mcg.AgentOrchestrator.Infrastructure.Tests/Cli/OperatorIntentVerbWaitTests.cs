@@ -13,10 +13,10 @@ public sealed class OperatorIntentVerbWaitTests : CliTaskQueryTestSupport
     private const string ClaimOwner = "wait-test";
     private const string Candidate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    private static readonly string[] SubmissionPaths =
+    internal static IReadOnlyList<string> SubmissionPaths { get; } =
     [
         "goal-priority", "goal-isolation", "cancel-dispatch",
-        "provider-reset-goal", "provider-reset-workspace", "gate-cancel",
+        "provider-reset-goal", "provider-reset-workspace", "gate-cancel", OperatorIntentVerbs.AttributionResolve,
         "obligation-rebind-class", "obligation-rebind-selector", "repair-multi-repository-landing",
         "integration-scope", "approve-policy-change", "progress", "retry", "verify-manual", "adjudicate",
         "criterion-evidence-map", "criterion-evidence-map-batch", "criterion-evidence-record",
@@ -160,7 +160,7 @@ public sealed class OperatorIntentVerbWaitTests : CliTaskQueryTestSupport
         return diagnostic[index..];
     }
 
-    private static string Command(string path) => path switch
+    internal static string Command(string path) => path switch
     {
         "provider-reset-goal" or "provider-reset-workspace" => "provider-reset",
         "obligation-rebind-class" or "obligation-rebind-selector" => "obligation-rebind",
@@ -174,16 +174,16 @@ public sealed class OperatorIntentVerbWaitTests : CliTaskQueryTestSupport
         _ => path
     };
 
-    private sealed class PollClock : TimeProvider
+    internal sealed class PollClock : TimeProvider
     {
         private DateTimeOffset _now = new(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
         public override DateTimeOffset GetUtcNow() => _now;
         internal void Advance(TimeSpan delay) => _now += delay;
     }
 
-    private sealed record Result(int ExitCode, string Output, string Error);
+    internal sealed record Result(int ExitCode, string Output, string Error);
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private readonly string _root = CreateTempDirectory();
         private readonly string _path;
@@ -331,6 +331,8 @@ public sealed class OperatorIntentVerbWaitTests : CliTaskQueryTestSupport
                 "provider-reset-goal" or "provider-reset-workspace" => ["provider-reset", "xAI",
                     "2030-12-03T12:00:00Z", "--text-file", text],
                 "gate-cancel" => [_path, goal, "--text-file", text],
+                OperatorIntentVerbs.AttributionResolve =>
+                    [_path, goal, AttributionResolutionOperatorIntentPayload.Inherited, "--text-file", text, "--evidence", evidence],
                 "obligation-rebind-class" => ["obligation-rebind", goal, "OldTests", "NewTests", "--text-file", text],
                 "obligation-rebind-selector" => ["obligation-rebind", goal, "--selector", "old selector", "--to", "new selector", "--text-file", text],
                 "repair-multi-repository-landing" => [_path, goal],
@@ -386,40 +388,55 @@ public sealed class OperatorIntentVerbWaitTests : CliTaskQueryTestSupport
         {
             string[] args = [.. Arguments(), .. flags];
             var exitCode = -1;
-            var error = "";
-            var output = CaptureConsole(() => error = AsyncLocalConsoleRouter.CaptureError(() =>
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            void RunCommand()
             {
                 try
                 {
                     var parts = CliArgumentParser.NormalizeArgs(args);
                     CliCommandHelp.ThrowIfInvalidFlags(parts);
-                    exitCode = Execute(parts);
+                    exitCode = Execute(parts, output, error);
                 }
                 catch (CliExitException ex) { exitCode = ex.ExitCode; }
                 catch (ArgumentException ex)
                 {
-                    Console.Error.WriteLine($"Error: {ex.Message}");
+                    error.WriteLine($"Error: {ex.Message}");
                     exitCode = 1;
                 }
-            }));
-            return new(exitCode, output, error);
+            }
+
+            if (_path is OperatorIntentVerbs.AttributionResolve or "cancel-dispatch")
+            {
+                // Capture ambient streams separately so ignoring an injected writer fails the test.
+                var ambientOutput = CaptureConsole(() => Assert.Empty(AsyncLocalConsoleRouter.CaptureError(RunCommand)));
+                Assert.Empty(ambientOutput);
+            }
+            else
+            {
+                AsyncLocalConsoleRouter.CaptureTo(
+                    () => AsyncLocalConsoleRouter.Error.CaptureLocal(RunCommand, error), output);
+            }
+
+            return new(exitCode, output.ToString(), error.ToString());
         }
 
-        private int Execute(IReadOnlyList<string> parts)
+        private int Execute(IReadOnlyList<string> parts, TextWriter output, TextWriter error)
         {
             switch (parts[0])
             {
                 case "gate-cancel": return CliGateCancelCommand.Run(parts, _workspace);
+                case OperatorIntentVerbs.AttributionResolve: return CliResolveAttributionCommand.Run(parts, _workspace, output, error);
                 case "obligation-rebind": return CliObligationRebindCommand.Run(parts, _workspace);
                 case "repair-multi-repository-landing": return CliMultiRepositoryLandingRepairCommand.Run(parts, _workspace);
-                case "lesson": return CliLessonCommands.Run(parts, _workspace, Console.Out, _root);
-                case "escape": return CliEscapeCommands.Run(parts, _workspace, Console.Out);
-                case "directive": return CliDirectiveCommands.Run(parts, _workspace, Console.Out);
+                case "lesson": return CliLessonCommands.Run(parts, _workspace, output, _root);
+                case "escape": return CliEscapeCommands.Run(parts, _workspace, output);
+                case "directive": return CliDirectiveCommands.Run(parts, _workspace, output);
                 case "executor-set-slots" or "executor-set-enabled" or "focused-evidence-set":
-                    return CliExecutorSettingCommands.Run(parts, _workspace, Console.Out);
+                    return CliExecutorSettingCommands.Run(parts, _workspace, output);
                 case "criterion-evidence-map": return CliOperatorIntentRoute.Run(parts, _workspace);
                 case "cancel-dispatch":
-                    Assert.False(CliCommandHandlers.ExecuteCancelDispatch(parts, ExecutionContext(), Store, _ => { }));
+                    Assert.False(CliCommandHandlers.ExecuteCancelDispatch(parts, ExecutionContext(), Store, _ => { }, output));
                     break;
                 case "provider-reset":
                     Assert.False(CliProviderResetCommand.Execute(parts, ExecutionContext(), Store));

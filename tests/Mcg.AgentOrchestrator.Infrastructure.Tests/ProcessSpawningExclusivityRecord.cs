@@ -8,7 +8,9 @@ internal sealed record ProcessSpawningExclusivityRecord(
     [
         new(nameof(ConsoleIoPreservationTests), false, "none: c1675dcbf6904ab8f16ab0b44481f2574af37b39 pinned native process probes serial; every probe uses a fresh launcher, private handles and child-local console state", 3.5),
         new(nameof(DispatchProcessHostTests), true, "shared configuration store: sets process-wide heartbeat and integrity-labeler overrides", 30.6),
-        new(nameof(DispatchProcessHostTestsConductorSupervisorRealHandoff), false, "none: launches the prebuilt supervisor probe with child-only environment and a private registry and build root", 87.2),
+        new(nameof(DispatchProcessHostTestsConductorSupervisorRealHandoff), false,
+            "none: launches the prebuilt supervisor probe with child-only environment and a private registry and build root. " +
+            "The 2026-12-04 focused batch recorded 70.4 s across this class's TRX rows (receipt finding-evidence-ff76da99a4ff8219121efdd9).", 70.4),
         new(nameof(DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuthority), false, "none: uses unique jobs and roots with the prebuilt supervisor probe", 1.6),
         new(nameof(DispatchProcessHostTestsDispatchJobQosOptOutTests), false, "none: passes job hooks per invocation and owns its child processes and state", 4.5),
         new(nameof(DispatchProcessHostTestsGoToolCache), false, "none: configures GOCACHE on child start information in a private sandbox", 0.3),
@@ -36,7 +38,10 @@ internal sealed record ProcessSpawningExclusivityRecord(
         new(nameof(IcaclsIntegrityLabelerTestsRecursivePath), false, "none: changes integrity labels only on private directory trees", 1.1),
         new(nameof(LauncherScriptTests), true, "shared configuration store: launcher cases use fixed command names and register logs against the real repository root", 67.4),
         new(nameof(LauncherScriptTestsTempRootIsolationTests), false, "none: launcher helpers write inside distinct sandbox roots and the source-root journal and logs are read only", 5.6),
-        new(nameof(MtpTestRunnerScriptTests), true, "nested build: runs real managed project build and test cases", 135.3),
+        new(nameof(MtpTestRunnerScriptTests), true,
+            "nested build: runs real managed project build and test cases. " +
+            "The 2026-12-04 focused batch recorded 155.7 s across this class's TRX rows (receipt finding-evidence-ff76da99a4ff8219121efdd9). " +
+            "SecondsPerGate stays at the 11-gate mean until lane estimates are refreshed.", 135.3),
         new(nameof(MtpTestRunnerScriptTestsAcceptanceAttributionReplay), false, "none: replays fixture data through a sandboxed script and fake runner", 11.8),
         new(nameof(MtpTestRunnerScriptTestsAttributionReplayExecutionPolicy), false, "none: executes replay-policy checks against private files and marker scripts", 0.8),
         new(nameof(MtpTestRunnerScriptTestsCompilerBoundary), false, "none: exercises compiler cleanup with stub compilation and child-specific temporary directories", 12.7),

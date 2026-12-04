@@ -51,7 +51,7 @@ internal static class CliScopeApprovalCommands
         ref Goal? currentGoal, OperatorIntentSubmissionSource submissionSource)
     {
         if (args[0].Equals(OperatorIntentVerbs.ApprovePolicyChange, StringComparison.OrdinalIgnoreCase))
-            return SubmitPolicyChangeApprovalIntent(args, stateRepository, workspace, ref currentGoal, submissionSource);
+            return SubmitPolicyChangeApprovalIntent(args, stateRepository, workspace, ref currentGoal, submissionSource, Console.Out);
         args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var json);
         args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
         if (json && waitSeconds.HasValue)

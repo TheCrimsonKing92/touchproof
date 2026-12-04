@@ -129,7 +129,7 @@ internal static class CliCommandHelp
     public const string DirectivesUsage = "Usage: directives [--json]";
     public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json]";
     public const string ContextUsageUsage = "Usage: context-usage [--since <ISO-8601-with-offset>] [--role <role>] [--json] [--sections | [--until <ISO-8601-with-offset>] [--rework [--top <positive-int>]]]";
-    public const string ClaudeUsageBackfillUsage = "Usage: claude-usage-backfill [--since <ISO-8601-with-offset>] [--goal <goal-prefix>] [--apply] [--json]";
+    public const string ClaudeUsageBackfillUsage = "Usage: claude-usage-backfill [--since <ISO-8601-with-offset>] [--goal <goal-prefix>] [--apply] [--wait[=<seconds>]] [--json]";
     public const string DriverUsageUsage = """
         Usage: driver-usage register --context <context> --driver-session <label> --surface <claude-code|codex-desktop|codex-cli> --source-session <id> --source-file <path> --from <timestamp> --to <timestamp> [--model <model>] [--parent-source-session <id>] [--mixed]
                driver-usage collect --association <registration-intent-id> [--apply]
@@ -803,10 +803,10 @@ internal static class CliCommandHelp
         ["--registration", "--run", "--seed", "--value-bound", "--spec", "--json", "--help", "-h"]);
     internal const string CancelDispatchUsage = "Usage: cancel-dispatch [options] [--wait[=<seconds>]] [--json]";
     public const string GateCancelUsage = "Usage: gate-cancel <goal-prefix> --text-file <path> [--attempt <attempt-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
-    public const string ResolveAttributionUsage = "Usage: resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <ref> [--evidence <ref>...] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]";
+    public const string ResolveAttributionUsage = "Usage: resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <ref> [--evidence <ref>...] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry ResolveAttribution = new(
         ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's escalated attribution on the next conductor tick.",
-        ["--evidence", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+        ["--evidence", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
     public const string ObligationRebindUsage = "Usage: obligation-rebind <goal-prefix> <OldClass> <NewClass> --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
         "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --to \"<new selector>\" --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
         "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --drop --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
@@ -878,7 +878,7 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry ClaudeUsageBackfill = new(
         ClaudeUsageBackfillUsage,
         "Report historical Claude transcript usage fills; --apply queues a workspace intent for the conductor tick.",
-        ["--since", "--goal", "--apply", "--json", "--help", "-h"]);
+        ["--since", "--goal", "--apply", OperatorIntentSubmissionWait.Flag, "--json", "--help", "-h"]);
 
     private static readonly CommandHelpEntry DriverUsage = new(
         DriverUsageUsage,

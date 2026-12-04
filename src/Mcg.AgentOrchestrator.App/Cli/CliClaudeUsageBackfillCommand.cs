@@ -22,7 +22,10 @@ internal static class CliClaudeUsageBackfillCommand
     {
         try
         {
+            args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
             var (since, prefix, apply, json) = Parse(args);
+            if (waitSeconds.HasValue && (!apply || json))
+                throw new ArgumentException(CliCommandHelp.ClaudeUsageBackfillUsage);
             IEnumerable<Goal> goals = loadGoals();
             if (prefix is not null)
             {
@@ -54,12 +57,14 @@ internal static class CliClaudeUsageBackfillCommand
                 }
             }
             OperatorIntentRecord? persisted = null;
+            IOperatorIntentStore? store = null;
             if (apply)
             {
                 var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(args,
                     CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
                 var id = Guid.NewGuid().ToString("N");
-                persisted = intentStore().EnqueueAsync(new OperatorIntentRecord(id, id,
+                store = intentStore();
+                persisted = store.EnqueueAsync(new OperatorIntentRecord(id, id,
                     OperatorIntentVerbs.ClaudeUsageBackfill, OperatorIntentScopes.Workspace, null,
                     JsonSerializer.Serialize(new ClaudeUsageBackfillOperatorIntentPayload(fills), OperatorIntentJson.Options), [],
                     attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance, DateTimeOffset.UtcNow,
@@ -76,9 +81,12 @@ internal static class CliClaudeUsageBackfillCommand
             {
                 output.WriteLine($"Claude usage backfill: filled={fills.Count} already-known={known} skipped={skipped.Values.Sum()} " +
                     $"skipped-reasons={(skipped.Count == 0 ? "none" : string.Join(",", skipped.Select(pair => $"{pair.Key}={pair.Value}")))}");
-                if (persisted is not null)
+                if (persisted is not null && store is not null)
+                {
                     output.WriteLine($"Operator intent queued: id={persisted.Id} verb={persisted.Verb} scope=workspace status={persisted.Status}; " +
                         $"poll with operator-intent-status {persisted.Id} (or add --wait).");
+                    return OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, output, waitSeconds);
+                }
             }
             return 0;
         }

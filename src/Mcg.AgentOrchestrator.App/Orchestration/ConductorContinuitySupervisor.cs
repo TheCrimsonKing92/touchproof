@@ -821,7 +821,10 @@ internal sealed partial class ConductorContinuitySupervisor(
                                     EmitHandoff(upgradeOutcome.Applied ? "applied" : "failed", attempt,
                                         $"LOOP_HANDOFF_SCHEMA_UPGRADE stores={upgradeOutcome.Stores} {upgradeOutcome.CompatibilityFields} backup={upgradeOutcome.BackupDirectory} " +
                                         $"result={(upgradeOutcome.Applied ? "applied" : "failed")}", result.ProcessId, stdoutPath, stderrPath);
-                                if (upgradeOutcome.Applied) appliedUpgrade = upgradeOutcome;
+                                if (upgradeOutcome is { Applied: true, Online: false })
+                                    appliedUpgrade = upgradeOutcome;
+                                if (upgradeOutcome is { Applied: true, Online: true })
+                                    TryAppendConductEvent($"LOOP_HANDOFF_SCHEMA_UPGRADE_ONLINE attempt={attempt} stores={upgradeOutcome.Stores} fallback=retained");
                                 if (upgradeOutcome.Failed)
                                     throw new ConductorSelfRelaunchPreparationException("schema-upgrade",
                                         $"reason={upgradeOutcome.Reason} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} {upgradeOutcome.Detail}");

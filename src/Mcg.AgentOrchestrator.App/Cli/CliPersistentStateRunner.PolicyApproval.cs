@@ -12,7 +12,8 @@ internal static partial class CliPersistentStateRunner
         ITransactionalOrchestratorStateRepository stateRepository,
         OrchestratorWorkspace workspace,
         ref Goal? currentGoal,
-        OperatorIntentSubmissionSource submissionSource)
+        OperatorIntentSubmissionSource submissionSource,
+        TextWriter output)
     {
         CliCommandHelp.ThrowIfInvalidFlags(args);
         args = OperatorIntentSubmissionWait.Strip(args, out var emitAgentReadEnvelope, out var waitSeconds);
@@ -38,7 +39,7 @@ internal static partial class CliPersistentStateRunner
         var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
         var persisted = store.EnqueueAsync(record).GetAwaiter().GetResult();
         OperatorIntentSubmissionOutput.PrintAnswer(persisted, workspace.OrchestratorDirectory,
-            goalId.Value, emitAgentReadEnvelope);
-        return OperatorIntentSubmissionWait.RunIfRequested(persisted, store, waitSeconds);
+            goalId.Value, emitAgentReadEnvelope, output);
+        return OperatorIntentSubmissionWait.RunIfRequested(persisted, store, output, waitSeconds);
     }
 }

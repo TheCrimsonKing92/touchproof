@@ -47,7 +47,7 @@ public sealed class MtpTestRunnerScriptTests
     internal static readonly TimeSpan NativeMtpRealProcessHangGuard = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan ProcessControlReadinessHangGuard = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan RealProcessControlShortHangGuard = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan RealProcessControlCompletionDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RealProcessControlCompletionDelay = TimeSpan.FromSeconds(3);
 
     [Xunit.Fact(DisplayName = "Repository_test_projects_opt_into_native_MTP_dotnet_test")]
     public void RepositoryTestProjectsOptIntoNativeMtpDotnetTest()
@@ -268,7 +268,7 @@ public sealed class MtpTestRunnerScriptTests
         {
             var readyPath = Path.Combine(root, "never.ready");
             var descendantPidPath = Path.Combine(root, "descendant.pid");
-            var guard = TimeSpan.FromSeconds(2);
+            var guard = TimeSpan.FromSeconds(1);
             var startInfo = RealProcessControlStartInfo(
                 root,
                 readyPath,
@@ -2712,7 +2712,7 @@ public sealed class MtpTestRunnerScriptTests
                     exit 0
                 }
                 if ('{{behavior}}' -eq 'late-output') {
-                    $lateCommand = "Start-Sleep -Seconds 6; Write-Output 'late descendant output'"
+                    $lateCommand = "Start-Sleep -Seconds 2; Write-Output 'late descendant output'"
                     $lateEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($lateCommand))
                     Start-Process powershell.exe -ArgumentList @('-NoProfile', '-EncodedCommand', $lateEncoded) -NoNewWindow | Out-Null
                 }
