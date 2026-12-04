@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Security;
 using System.Security.Cryptography;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -17,6 +18,11 @@ internal sealed record AcceptanceVerifierAssemblyIdentity(
 
     internal static AcceptanceVerifierAssemblyIdentity Capture(Assembly app, Assembly infrastructure) =>
         new(CaptureEntry(app), CaptureEntry(infrastructure));
+
+    internal FindingEvidenceVerifierIdentity ToReceiptIdentity() => new(CopyEntry(App), CopyEntry(Infrastructure));
+
+    private static FindingEvidenceVerifierAssembly CopyEntry(AcceptanceVerifierAssemblyEntry entry) =>
+        new(entry.InformationalVersion, entry.Sha256, entry.InformationalVersionReason, entry.Sha256Reason);
 
     private static AcceptanceVerifierAssemblyEntry CaptureEntry(Assembly assembly)
     {

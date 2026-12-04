@@ -9,6 +9,9 @@ internal sealed partial class ConductorDriver
     private readonly HashSet<(TaskId Task, string Guard)> _resolvedMissingBaselineRequests = [];
     internal Action<GoalId, TaskId, FindingEvidenceRequestReceipt, string>? FindingEvidenceRequestReceiptRecorder { get; set; }
     internal SelectedExecutionGateMissDetector? GateMissDetector { get; set; }
+    internal (System.Reflection.Assembly App, System.Reflection.Assembly Infrastructure)? ReceiptVerifierHostForTests { get; set; }
+    private FindingEvidenceVerifierIdentity CaptureReceiptVerifierIdentity() =>
+        FindingEvidenceRequestCompletion.CaptureVerifierIdentity(ReceiptVerifierHostForTests);
     internal bool TryResumeUnconfirmedCandidateRed(
         Goal goal,
         TaskSpec requestingTask,
@@ -201,7 +204,8 @@ internal sealed partial class ConductorDriver
             FindingRoundFingerprint: findingRoundFingerprint,
             ExecutionBasisIdentity: requestContext.ExecutionBasisIdentity,
             NegativeControlOutcome: candidateEvidence.NegativeControlOutcome,
-            RevertPathsRejection: candidateEvidence.RevertPathsRejection);
+            RevertPathsRejection: candidateEvidence.RevertPathsRejection,
+            VerifierIdentity: CaptureReceiptVerifierIdentity());
         foreach (var finding in batch.Findings)
         {
             _recordFindingEvidenceOutcome(
@@ -334,7 +338,8 @@ internal sealed partial class ConductorDriver
                 rerun.IsValidEvidence, rerun.Summary, rerunArms,
                 FindingRoundFingerprint: findingRoundFingerprint,
                 ExecutionBasisIdentity: requestContext.ExecutionBasisIdentity ??
-                    BuildFindingEvidenceExecutionBasisIdentity(_getFindingEvidenceEngineSettings(goal)));
+                    BuildFindingEvidenceExecutionBasisIdentity(_getFindingEvidenceEngineSettings(goal)),
+                VerifierIdentity: CaptureReceiptVerifierIdentity());
             var requestDispositions = FindingEvidenceRequestCompletion.BuildDispositions(
                 requestContext.RequestDispositions, batch, receipt, FormatFindingEvidenceSelection);
             if (!FindingEvidenceRequestCompletion.TryPersistDispositions(_focusedEvidenceAttemptCoordinator, rerunAttempt,
@@ -584,16 +589,9 @@ internal sealed partial class ConductorDriver
             routedReceiptId = CreateFindingEvidenceReceiptId(
                 candidateSha, findingRoundFingerprint, receiptIdentity, executionBasisIdentity);
             var resolvedReceipt = new FindingEvidenceReceipt(
-                routedReceiptId,
-                candidateSha,
-                request,
-                evidence.Accepted,
-                evidence.IsValidEvidence,
-                evidence.Summary,
-                resolvedArms,
-                requestDispositions,
-                findingRoundFingerprint,
-                executionBasisIdentity);
+                routedReceiptId, candidateSha, request, evidence.Accepted, evidence.IsValidEvidence,
+                evidence.Summary, resolvedArms, requestDispositions, findingRoundFingerprint,
+                executionBasisIdentity, VerifierIdentity: CaptureReceiptVerifierIdentity());
             _recordFindingEvidenceOutcome(
                 goal.Id,
                 requestingTask.Id,

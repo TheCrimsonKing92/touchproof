@@ -1,3 +1,4 @@
+using System.Reflection;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -8,11 +9,18 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Completed request decisions require candidate execution covering the member's remaining selections.
 internal static class FindingEvidenceRequestCompletion
 {
+    internal static FindingEvidenceVerifierIdentity CaptureVerifierIdentity(
+        (Assembly App, Assembly Infrastructure)? verifierHostForTests) =>
+        (verifierHostForTests is { } host
+            ? AcceptanceVerifierAssemblyIdentity.Capture(host.App, host.Infrastructure)
+            : AcceptanceVerifierAssemblyIdentity.CaptureExecuting()).ToReceiptIdentity();
+
     internal static (FindingEvidenceReceipt Receipt, bool UnverifiedReviewerResult) PrepareReceipt(
         Goal goal, TaskSpec task, FindingEvidenceBatch batch, FocusedEvidenceRunResult evidence,
         string receiptId, string candidateSha, string round, string basis, IReadOnlyList<FindingEvidenceArmReceipt> arms,
         IReadOnlyList<FindingEvidenceRequestDisposition> initialDispositions, bool homeRepository,
-        IEnumerable<FindingEvidenceBatch>? supersededByActionableRed)
+        IEnumerable<FindingEvidenceBatch>? supersededByActionableRed,
+        (Assembly App, Assembly Infrastructure)? verifierHostForTests = null)
     {
         // Legacy Reviewer delivery can carry a diagnostic summary from an untyped runner,
         // including results with no checks and checks that report no execution count.
@@ -25,7 +33,8 @@ internal static class FindingEvidenceRequestCompletion
         var receipt = new FindingEvidenceReceipt(
             receiptId, candidateSha, batch.TypedRequest, evidence.Accepted, evidence.IsValidEvidence && !unverifiedReviewerResult,
             evidence.Summary, arms, FindingRoundFingerprint: round, ExecutionBasisIdentity: basis,
-            NegativeControlOutcome: evidence.NegativeControlOutcome, RevertPathsRejection: evidence.RevertPathsRejection);
+            NegativeControlOutcome: evidence.NegativeControlOutcome, RevertPathsRejection: evidence.RevertPathsRejection,
+            VerifierIdentity: CaptureVerifierIdentity(verifierHostForTests));
         var dispositions = BuildDispositions(initialDispositions, batch, receipt, FormatFindingEvidenceSelection, supersededByActionableRed);
         if (unverifiedReviewerResult)
             dispositions = dispositions.Select(disposition => IsIncompleteExecution(receipt, disposition)
