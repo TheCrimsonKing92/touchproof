@@ -403,7 +403,16 @@ internal static class GoalAcceptanceEvidenceBundleBuilder
     private static string[] SplitLines(string value) =>
         value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    public static string[] GetChangedFiles(string workingDirectory, string integrationBranch) =>
+    public static string[] GetChangedFiles(string workingDirectory, string integrationBranch)
+    {
+        if (MergeBaseChangedPathsReader.TryRead(workingDirectory, integrationBranch) is { } paths)
+            return paths;
+
+        GitLaunchWindowCensus.NotifyTreeContentFallback();
+        return GetChangedFilesThroughGit(workingDirectory, integrationBranch);
+    }
+
+    internal static string[] GetChangedFilesThroughGit(string workingDirectory, string integrationBranch) =>
         ParseChangedFilesResult(
             GitCli.Run(workingDirectory, "diff", "--name-only", BuildDiffSpec(workingDirectory, integrationBranch)));
 
