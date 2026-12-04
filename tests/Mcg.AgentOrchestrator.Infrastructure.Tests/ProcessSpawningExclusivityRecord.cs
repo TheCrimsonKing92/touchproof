@@ -69,7 +69,7 @@ internal sealed record ProcessSpawningExclusivityRecord(
         new(nameof(ProcessTreeGuiSuppressionTestsHandleListParallelWindow), false, "none: uses event gates and capture handles owned by the test", 0.1),
         new(nameof(ProcessTreeGuiSuppressionTestsLaunchLockTiming), false, "none: uses event-gated owned children and scoped launch telemetry", 0.2),
         new(nameof(ProcessTreeGuiSuppressionTestsLaunchSiteCensus), false, "none: parses a read-only repository source snapshot with Roslyn", 48.6),
-        new(nameof(ProcessTreeGuiSuppressionTestsLaunchTelemetryCoverage), false, "none: captures telemetry in AsyncLocal scope around owned launches", 0.4),
+        new(nameof(ProcessTreeGuiSuppressionTestsLaunchTelemetryCoverage), true, "shared configuration store: replaces the process-wide GitCli.LaunchObserver and records notifications from all Git launches", 0.4),
         new(nameof(ProcessTreeGuiSuppressionTestsOwnConsoleCodePage), false, "none: checks the code page of a child-owned console", 0.6),
         new(nameof(ProcessTreeGuiSuppressionTestsProcessErrorMode), true, "shared configuration store: clears and repopulates ProcessErrorModeRepairLog and replaces its observer", 0.6),
         new(nameof(ProcessTreeGuiSuppressionTestsSdkOwnConsole), false, "none: checks console attachment inside owned child probes", 0.7),
