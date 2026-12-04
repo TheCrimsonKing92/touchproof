@@ -57,6 +57,159 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     }
 
     [Fact]
+    public void DiskQueue_FakeReaderDepthsProduceSummaryPeakAndP95()
+    {
+        var clock = new SampleClock();
+        ulong?[] cumulative = new ulong?[22];
+        cumulative[0] = 0;
+        for (var depth = 0; depth <= 20; depth++)
+            cumulative[depth + 1] = cumulative[depth] + (ulong)(depth * SampleClock.IntervalTicks);
+        var native = new FakeDiskNative(cumulative);
+        var sampler = new GateHostSampler(clock, native);
+        var ledger = new GateHostSampleLedger(StorePath, clock);
+        var gate = ledger.BeginGate("disk-gate");
+        using var capture = LaunchLockTelemetry.BeginCapture();
+        using var observation = sampler.BeginObservation(gate.AttemptKey, capture, clock.GetTimestamp());
+
+        for (var sample = 0; sample < 20; sample++)
+            gate.Rows.Add(TakeDiskSample(observation, clock, native));
+        var final = TakeDiskSample(observation, clock, native);
+        Assert.Equal<ulong?>(0, gate.Rows[0].DiskQueueDepthMilli);
+        Assert.Equal(GateHostSampleFlags.None, gate.Rows[0].Flags & GateHostSampleFlags.DiskQueueUnavailable);
+        ledger.Complete(gate, final, "completed", observation.InitialProcessCount,
+            clock.GetElapsedTime(observation.StartedAt, clock.GetTimestamp()));
+
+        var summary = Assert.Single(GateHostHeadroomReport.Parse(File.ReadLines(StorePath), 1, 10).Gates);
+        var disk = summary.Resources["diskQueueDepthMilli"];
+        Assert.Equal(20_000ul, disk.Peak.GetUInt64());
+        Assert.Equal(19_000ul, disk.P95.GetUInt64());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DiskQueue_UnavailableReaderFlagsSamplesAndKeepsCpuAndCommit(bool counterDecreases)
+    {
+        var clock = new SampleClock();
+        var native = new FakeDiskNative(counterDecreases ? [300, 200, 100] : [null, null, null]);
+        var sampler = new GateHostSampler(clock, native);
+        var ledger = new GateHostSampleLedger(StorePath, clock);
+        var gate = ledger.BeginGate("disk-gap");
+        using var capture = LaunchLockTelemetry.BeginCapture();
+        using var observation = sampler.BeginObservation(gate.AttemptKey, capture, clock.GetTimestamp());
+
+        gate.Rows.Add(TakeDiskSample(observation, clock, native));
+        var final = TakeDiskSample(observation, clock, native);
+        foreach (var row in new[] { Assert.Single(gate.Rows), final })
+        {
+            Assert.Equal(GateHostSampleFlags.DiskQueueUnavailable,
+                row.Flags & (GateHostSampleFlags.DiskQueueUnavailable | GateHostSampleFlags.CpuUnavailable |
+                    GateHostSampleFlags.CommitUnavailable));
+            Assert.Null(row.DiskQueueDepthMilli);
+        }
+        ledger.Complete(gate, final, "completed", observation.InitialProcessCount,
+            clock.GetElapsedTime(observation.StartedAt, clock.GetTimestamp()));
+
+        var summary = Assert.Single(GateHostHeadroomReport.Parse(File.ReadLines(StorePath), 1, 10).Gates);
+        Assert.DoesNotContain("diskQueueDepthMilli", summary.Resources.Keys);
+        Assert.Equal(2_000ul, summary.Resources["busyMillicores"].Peak.GetUInt64());
+        Assert.Equal(150ul, summary.Resources["committedBytes"].Peak.GetUInt64());
+        Assert.Equal(1_000ul, summary.Resources["commitLimitBytes"].Peak.GetUInt64());
+        Assert.Equal(1_000ul, summary.Resources["commitLimitBytes"].P95.GetUInt64());
+    }
+
+    [Fact]
+    public void DiskQueue_ResumesFromFreshBaselineAfterUnavailableRead()
+    {
+        var clock = new SampleClock();
+        var native = new FakeDiskNative([0, null, 100_000_000, 175_000_000]);
+        var sampler = new GateHostSampler(clock, native);
+        using var capture = LaunchLockTelemetry.BeginCapture();
+        using var observation = sampler.BeginObservation("disk-recovery", capture, clock.GetTimestamp());
+
+        Assert.Null(TakeDiskSample(observation, clock, native).DiskQueueDepthMilli);
+        Assert.Null(TakeDiskSample(observation, clock, native).DiskQueueDepthMilli);
+        var recovered = TakeDiskSample(observation, clock, native);
+        Assert.Equal<ulong?>(1500, recovered.DiskQueueDepthMilli);
+        Assert.Equal(GateHostSampleFlags.None, recovered.Flags & GateHostSampleFlags.DiskQueueUnavailable);
+    }
+
+    [Fact]
+    public void HostReport_PrintsLatencyMillisecondsAndDiskQueueInTextAndJson()
+    {
+        WriteStore(Summary("timings", """
+            "createP50Ticks":{"peak":25000,"p95":12345},
+            "createP95Ticks":{"peak":50000,"p95":37500},
+            "diskQueueDepthMilli":{"peak":2500,"p95":1250},
+            "waitP95Ticks":{"peak":7500,"p95":125}
+            """));
+
+        Assert.Equal(
+            "attemptId=timings\toutcome=completed\tsampleCount=12\tlaunchesPerSecond=-" +
+            "\tcreateP50Ticks.peak=25000\tcreateP50Ticks.p95=12345" +
+            "\tcreateP95Ticks.peak=50000\tcreateP95Ticks.p95=37500" +
+            "\tdiskQueueDepthMilli.peak=2500\tdiskQueueDepthMilli.p95=1250" +
+            "\twaitP95Ticks.peak=7500\twaitP95Ticks.p95=125" +
+            "\tcreateP50Ms.peak=2.5\tcreateP50Ms.p95=1.2345" +
+            "\tcreateP95Ms.peak=5\tcreateP95Ms.p95=3.75\twaitP95Ms.peak=0.75\twaitP95Ms.p95=0.0125",
+            Lines(Dispatch())[0]);
+
+        using var json = JsonDocument.Parse(Dispatch("--json"));
+        var gate = Assert.Single(json.RootElement.GetProperty("gates").EnumerateArray());
+        AssertGate(gate, "timings", "completed", 12, null, ("createP50Ticks", 25000, 12345),
+            ("createP95Ticks", 50000, 37500), ("diskQueueDepthMilli", 2500, 1250), ("waitP95Ticks", 7500, 125));
+        AssertMilliseconds("createP50Ms", 2.5, 1.2345);
+        AssertMilliseconds("createP95Ms", 5, 3.75);
+        AssertMilliseconds("waitP95Ms", 0.75, 0.0125);
+
+        void AssertMilliseconds(string name, double peak, double p95)
+        {
+            var stats = gate.GetProperty(name);
+            Assert.Equal(peak, stats.GetProperty("peak").GetDouble());
+            Assert.Equal(p95, stats.GetProperty("p95").GetDouble());
+        }
+    }
+
+    [Fact]
+    public void Ledger_DiskEntryAndFlagRoundTripThroughVersion1Reader()
+    {
+        var ledger = new GateHostSampleLedger(StorePath, new SampleClock());
+        var gate = ledger.BeginGate("version-one");
+        var sample = new GateHostSampleRow(gate.AttemptKey, DateTimeOffset.UnixEpoch, 1,
+            GateHostSampleFlags.None, 1000, 200, 300,
+            new(5, 2, 3, 4, true, 6, 7, 8, 9),
+            new(10, 11, 12, 13, 14, 15), DiskQueueDepthMilli: 1250);
+        gate.Rows.Add(sample);
+        var gap = sample with { Flags = GateHostSampleFlags.DiskQueueUnavailable, DiskQueueDepthMilli = null };
+        gate.Rows.Add(gap);
+        ledger.Complete(gate, gap, "completed", 0, TimeSpan.FromSeconds(10));
+
+        var lines = File.ReadAllLines(StorePath);
+        Assert.Equal(3, lines.Length);
+        using var sampleJson = JsonDocument.Parse(lines[0]);
+        using var gapJson = JsonDocument.Parse(lines[1]);
+        using var summaryJson = JsonDocument.Parse(lines[2]);
+        Assert.Equal("00000000000000001250", sampleJson.RootElement.GetProperty("diskQueueDepthMilli").GetString());
+        Assert.Equal("064", gapJson.RootElement.GetProperty("flags").GetString());
+        Assert.Equal(1, gapJson.RootElement.GetProperty("version").GetInt32());
+        Assert.Equal(1, summaryJson.RootElement.GetProperty("version").GetInt32());
+        Assert.Equal("summary", summaryJson.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(gate.AttemptKey, summaryJson.RootElement.GetProperty("attemptKey").GetString());
+
+        var result = GateHostHeadroomReport.Parse(lines, 1, 10);
+        Assert.Equal(0, result.Skipped);
+        var parsed = Assert.Single(result.Gates);
+        Assert.Equal(DateTimeOffset.UnixEpoch, parsed.ObservedAt);
+        AssertGate(JsonSerializer.SerializeToElement(parsed, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+            "version-one", "completed", 2, 0.5, ("activeProcesses", 2, 2), ("busyMillicores", 1000, 1000),
+            ("commitLimitBytes", 300, 300), ("committedBytes", 200, 200), ("createMaxTicks", 12, 12),
+            ("createP50Ticks", 10, 10), ("createP95Ticks", 11, 11), ("diskQueueDepthMilli", 1250, 1250),
+            ("kernelTimeTicks", 4, 4), ("peakJobBytes", 7, 7), ("peakProcessBytes", 6, 6),
+            ("processesCreated", 5, 5), ("readBytes", 8, 8), ("userTimeTicks", 3, 3),
+            ("waitMaxTicks", 15, 15), ("waitP50Ticks", 13, 13), ("waitP95Ticks", 14, 14), ("writeBytes", 9, 9));
+    }
+
+    [Fact]
     public void Headroom_UsesTheWorstCompleteGateForEachResource()
     {
         WriteStore(
@@ -95,6 +248,40 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         using var newest = JsonDocument.Parse(Report(10, "--last", "1", "--json"));
         AssertPrediction(newest.RootElement.GetProperty("headroom").GetProperty("busyCores"), 4, 1, 10, 8, 6, 2);
         Assert.Equal("committedBytes", newest.RootElement.GetProperty("binding").GetString());
+    }
+
+    [Fact]
+    public void Headroom_DiskAndLatencyEntriesLeavePredictionsAndBindingUnchanged()
+    {
+        const string predictionResources = """
+            "busyMillicores":{"peak":4500,"p95":3000},
+            "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+            "kernelTimeTicks":{"peak":600000000,"p95":500000000},
+            "committedBytes":{"peak":5000000000,"p95":4000000000},
+            "peakJobBytes":{"peak":1000000000,"p95":800000000},
+            "commitLimitBytes":{"peak":9000000000,"p95":8000000000}
+            """;
+        WriteStore(Summary("g1", predictionResources));
+        using var before = JsonDocument.Parse(Report(10, "--json"));
+
+        WriteStore(Summary("g1", predictionResources + """
+            ,"diskQueueDepthMilli":{"peak":1000000,"p95":900000},
+            "createP50Ticks":{"peak":5000000,"p95":4000000},
+            "createP95Ticks":{"peak":10000000,"p95":9000000},
+            "waitP95Ticks":{"peak":20000000,"p95":19000000}
+            """));
+        using var after = JsonDocument.Parse(Report(10, "--json"));
+        var gate = Assert.Single(after.RootElement.GetProperty("gates").EnumerateArray());
+        Assert.Equal(1000000ul, gate.GetProperty("resources").GetProperty("diskQueueDepthMilli").GetProperty("peak").GetUInt64());
+        Assert.Equal(500, gate.GetProperty("createP50Ms").GetProperty("peak").GetDouble());
+
+        var headroom = after.RootElement.GetProperty("headroom");
+        Assert.True(JsonElement.DeepEquals(before.RootElement.GetProperty("headroom"), headroom));
+        AssertPrediction(headroom.GetProperty("busyCores"), 1.5, 3, 10, 8, 7.5, 0.5);
+        AssertPrediction(headroom.GetProperty("committedBytes"), 4000000000, 1000000000, 9000000000,
+            7200000000, 6000000000, 1200000000);
+        Assert.Equal("busyCores", before.RootElement.GetProperty("binding").GetString());
+        Assert.Equal("busyCores", after.RootElement.GetProperty("binding").GetString());
     }
 
     [Fact]
@@ -250,7 +437,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         });
         var gate = ledger.BeginGate("g1");
         var sample = new GateHostSampleRow(gate.AttemptKey, DateTimeOffset.UnixEpoch, 0,
-            GateHostSampleFlags.JobUnavailable | GateHostSampleFlags.JobMemoryUnavailable | GateHostSampleFlags.LaunchTimingUnavailable,
+            GateHostSampleFlags.JobUnavailable | GateHostSampleFlags.JobMemoryUnavailable |
+                GateHostSampleFlags.LaunchTimingUnavailable | GateHostSampleFlags.DiskQueueUnavailable,
             1250, 150, 1000, default, default);
         gate.Rows.Add(sample);
         ledger.Complete(gate, sample, "completed", null, TimeSpan.FromSeconds(5));
@@ -258,6 +446,40 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             line => Assert.StartsWith("""{"kind":"sample",""", line, StringComparison.Ordinal),
             line => Assert.StartsWith("""{"kind":"summary",""", line, StringComparison.Ordinal));
         return lines.ToArray();
+    }
+
+    private static GateHostSampleRow TakeDiskSample(GateHostSampler.Observation observation, SampleClock clock,
+        FakeDiskNative native)
+    {
+        clock.Advance();
+        return observation.TakeSample(clock, native.ReadHost(), clock.GetTimestamp(), clock.GetUtcNow(), null, false);
+    }
+
+    private sealed class SampleClock : TimeProvider
+    {
+        internal const long IntervalTicks = 5 * TimeSpan.TicksPerSecond;
+        private long _timestamp;
+
+        internal void Advance() => _timestamp += IntervalTicks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _timestamp;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(_timestamp);
+    }
+
+    private sealed class FakeDiskNative(ulong?[] cumulative) : GateHostSampler.INativeReader
+    {
+        private int _read;
+
+        public GateHostSampler.HostReading ReadHost() =>
+            new((ulong)(_read * 2 * SampleClock.IntervalTicks), true, 150, 1000, cumulative[_read++]);
+
+        public GateHostSampler.IJobReader OpenJob(string? name) => new FakeJob();
+
+        private sealed class FakeJob : GateHostSampler.IJobReader
+        {
+            public GateHostSampler.JobReading Read() => default;
+            public void Dispose() { }
+        }
     }
 
     private string Dispatch(params string[] flags)

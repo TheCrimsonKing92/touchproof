@@ -6,6 +6,12 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 internal static class CliGateStatsHostCommand
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly (string Ticks, string Milliseconds)[] LatencyResources =
+    [
+        ("createP50Ticks", "createP50Ms"),
+        ("createP95Ticks", "createP95Ms"),
+        ("waitP95Ticks", "waitP95Ms")
+    ];
 
     internal static void Execute(IReadOnlyList<string> args, string storePath, TextWriter output) =>
         Execute(args, storePath, output, Environment.ProcessorCount);
@@ -35,7 +41,7 @@ internal static class CliGateStatsHostCommand
         {
             output.WriteLine(JsonSerializer.Serialize(new
             {
-                report.Gates,
+                gates = report.Gates.Select(JsonGate),
                 headroom = new Dictionary<string, object>
                 {
                     [GateHostHeadroomReport.BusyCores] = JsonCapacity(report.Cpu),
@@ -107,7 +113,38 @@ internal static class CliGateStatsHostCommand
             cells.Add($"{Cell(name)}.peak={Number(resource.Peak)}");
             cells.Add($"{Cell(name)}.p95={Number(resource.P95)}");
         }
+        foreach (var (name, peak, p95) in LatencyMilliseconds(gate))
+        {
+            cells.Add(FormattableString.Invariant($"{name}.peak={peak:R}"));
+            cells.Add(FormattableString.Invariant($"{name}.p95={p95:R}"));
+        }
         output.WriteLine(string.Join('\t', cells));
+    }
+
+    private static Dictionary<string, object?> JsonGate(GateHostHeadroomReport.Gate gate)
+    {
+        var result = new Dictionary<string, object?>
+        {
+            ["attemptId"] = gate.AttemptId,
+            ["outcome"] = gate.Outcome,
+            ["sampleCount"] = gate.SampleCount,
+            ["launchesPerSecond"] = gate.LaunchesPerSecond,
+            ["resources"] = gate.Resources
+        };
+        foreach (var (name, peak, p95) in LatencyMilliseconds(gate))
+            result.Add(name, new { peak, p95 });
+        return result;
+    }
+
+    private static IEnumerable<(string Name, double Peak, double P95)> LatencyMilliseconds(GateHostHeadroomReport.Gate gate)
+    {
+        foreach (var (ticks, milliseconds) in LatencyResources)
+        {
+            if (gate.Resources.TryGetValue(ticks, out var resource) &&
+                resource.Peak.TryGetDouble(out var peak) && double.IsFinite(peak) &&
+                resource.P95.TryGetDouble(out var p95) && double.IsFinite(p95))
+                yield return (milliseconds, peak / TimeSpan.TicksPerMillisecond, p95 / TimeSpan.TicksPerMillisecond);
+        }
     }
 
     private static void PrintCapacity(TextWriter output, string resource, GateHostHeadroomReport.Prediction? prediction)

@@ -205,7 +205,7 @@ internal sealed partial class ConductorDriver
             ExecutionBasisIdentity: requestContext.ExecutionBasisIdentity,
             NegativeControlOutcome: candidateEvidence.NegativeControlOutcome,
             RevertPathsRejection: candidateEvidence.RevertPathsRejection,
-            VerifierIdentity: CaptureReceiptVerifierIdentity());
+            VerifierIdentity: CaptureReceiptVerifierIdentity(), CandidateIdentity: baselineAttempt?.CandidateIdentity);
         foreach (var finding in batch.Findings)
         {
             _recordFindingEvidenceOutcome(
@@ -339,7 +339,7 @@ internal sealed partial class ConductorDriver
                 FindingRoundFingerprint: findingRoundFingerprint,
                 ExecutionBasisIdentity: requestContext.ExecutionBasisIdentity ??
                     BuildFindingEvidenceExecutionBasisIdentity(_getFindingEvidenceEngineSettings(goal)),
-                VerifierIdentity: CaptureReceiptVerifierIdentity());
+                VerifierIdentity: CaptureReceiptVerifierIdentity(), CandidateIdentity: rerunAttempt?.CandidateIdentity);
             var requestDispositions = FindingEvidenceRequestCompletion.BuildDispositions(
                 requestContext.RequestDispositions, batch, receipt, FormatFindingEvidenceSelection);
             if (!FindingEvidenceRequestCompletion.TryPersistDispositions(_focusedEvidenceAttemptCoordinator, rerunAttempt,
@@ -563,7 +563,7 @@ internal sealed partial class ConductorDriver
         var requestContext = new ConductorFocusedEvidenceRequestContext(
             findingRoundFingerprint,
             CreateFindingEvidenceBatchId(candidateSha, findingRoundFingerprint, policy.Name, batch.Identity),
-            requestDispositions, ExecutionBasisIdentity: executionBasisIdentity);
+            requestDispositions, ExecutionBasisIdentity: executionBasisIdentity, ProjectResolutionSettings: _getFindingEvidenceEngineSettings(goal));
         var retainedEvidence = new FocusedEvidenceRunResult(
             executorRequest,
             receipt.Accepted,
@@ -591,7 +591,7 @@ internal sealed partial class ConductorDriver
             var resolvedReceipt = new FindingEvidenceReceipt(
                 routedReceiptId, candidateSha, request, evidence.Accepted, evidence.IsValidEvidence,
                 evidence.Summary, resolvedArms, requestDispositions, findingRoundFingerprint,
-                executionBasisIdentity, VerifierIdentity: CaptureReceiptVerifierIdentity());
+                executionBasisIdentity, VerifierIdentity: CaptureReceiptVerifierIdentity(), CandidateIdentity: receipt.CandidateIdentity);
             _recordFindingEvidenceOutcome(
                 goal.Id,
                 requestingTask.Id,

@@ -326,6 +326,8 @@ internal sealed record ConductorParallelAcceptanceAttempt(
     public string? OwnerExecutablePath { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AcceptanceVerifierAssemblyIdentity? VerifierAssemblyIdentity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FindingEvidenceCandidateIdentity? CandidateIdentity { get; init; }
     public DateTimeOffset? InvalidatedAt { get; init; }
     public int HolderContractVersion { get; init; }
     // The candidate the durable holder lease and job were bound to at launch. Terminal persistence
@@ -344,7 +346,8 @@ internal sealed record ConductorFocusedEvidenceRequestContext(
     FindingEvidenceNegativeControl? NegativeControl = null,
     IReadOnlyList<string>? RevertPaths = null, FindingEvidenceMutation? Mutation = null,
     string? ExecutionBasisIdentity = null, string? ReceiptId = null,
-    KeyedRepositoryEvidenceTarget? RepositoryTarget = null);
+    KeyedRepositoryEvidenceTarget? RepositoryTarget = null,
+    AcceptanceGateEngineSettings? ProjectResolutionSettings = null);
 
 internal sealed record ConductorParallelAcceptanceAttemptDecision(
     ConductorParallelAcceptanceAttemptDecisionKind Kind,
@@ -571,6 +574,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     private readonly Func<GoalId, WorkerBuildCapacitySnapshot>? _readPreReviewEvidenceCapacity;
     private readonly GateBuildSlotWait? _gateBuildSlotWait;
     private readonly (Assembly App, Assembly Infrastructure)? _verifierAssembliesForTests;
+    private readonly Func<string, string[], GitCli.GitResult>? _candidateIdentityGitForTests;
     private long _settledCensusSkipCount;
     internal long SettledCensusSkipCount => Interlocked.Read(ref _settledCensusSkipCount);
 
@@ -612,7 +616,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         Func<GoalId, WorkerBuildCapacitySnapshot>? readPreReviewEvidenceCapacity = null,
         Func<IDictionary<string, string?>>? createGateToolEnvironmentForTests = null,
         GateBuildSlotWait? gateBuildSlotWait = null,
-        (Assembly App, Assembly Infrastructure)? verifierAssembliesForTests = null)
+        (Assembly App, Assembly Infrastructure)? verifierAssembliesForTests = null,
+        Func<string, string[], GitCli.GitResult>? candidateIdentityGitForTests = null)
     {
         if (runInline && attemptCompletionGateForTests is not null)
         {
@@ -626,6 +631,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         _readPreReviewEvidenceCapacity = readPreReviewEvidenceCapacity;
         _createGateToolEnvironmentForTests = createGateToolEnvironmentForTests;
         _verifierAssembliesForTests = verifierAssembliesForTests;
+        _candidateIdentityGitForTests = candidateIdentityGitForTests;
         _executionDirectory = executionDirectory;
         _stateDirectory = stateDirectory;
         _projectName = projectName;
@@ -2696,6 +2702,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             VerifierAssemblyIdentity = _verifierAssembliesForTests is { } assemblies
                 ? AcceptanceVerifierAssemblyIdentity.Capture(assemblies.App, assemblies.Infrastructure)
                 : AcceptanceVerifierAssemblyIdentity.CaptureExecuting(),
+            CandidateIdentity = AcceptanceAttemptCandidateIdentity.Capture(
+                candidate, _executionDirectory, focusedMembers, requestContext?.ProjectResolutionSettings, _candidateIdentityGitForTests),
             HolderContractVersion = _usesDurableHolderLease ? 1 : 0,
             HolderCandidateKey = _usesDurableHolderLease ? candidate.CandidateKey : null
         };
@@ -3605,13 +3613,13 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         $"{path}.{Guid.NewGuid():N}.tmp";
 
     internal ConductorParallelAcceptanceAttempt CreateAttemptForTests(
-        ConductorParallelAcceptanceCandidate candidate)
+        ConductorParallelAcceptanceCandidate candidate, string? focusedEvidenceRequest = null)
     {
         var attempt = CreateAttempt(
             candidate,
             ConductorAutonomyPolicy.Permissive,
-            GateDispatchKind,
-            focusedEvidenceRequest: null,
+            focusedEvidenceRequest is null ? GateDispatchKind : PreReviewEvidenceDispatchKind,
+            focusedEvidenceRequest,
             requestContext: null,
             AcceptanceStableSlotExhaustionPolicy.Fail);
         Persist(attempt);
