@@ -30,6 +30,10 @@ internal static class OwnerLandingsQuery
     }
 
     internal static Result Load(IOrchestratorStateQueries state, string orchestratorDirectory,
+        TimeProvider clock, string windowArgument, IOwnerGoalEpicLookup? epics = null) =>
+        Load(new OwnerGoalMetadataListing(state), orchestratorDirectory, clock, windowArgument, epics);
+
+    internal static Result Load(OwnerGoalMetadataListing listing, string orchestratorDirectory,
         TimeProvider clock, string windowArgument, IOwnerGoalEpicLookup? epics = null)
     {
         var days = windowArgument.Trim() switch { "" => 7, "today" => 1, "30" => 30, _ => 0 };
@@ -38,7 +42,7 @@ internal static class OwnerLandingsQuery
         var now = clock.GetUtcNow();
         var zone = clock.LocalTimeZone;
         var firstDate = TimeZoneInfo.ConvertTime(now, zone).Date.AddDays(1 - days);
-        var goals = state.ListGoalMetadataAsync().GetAwaiter().GetResult();
+        var goals = listing.ListAsync(CancellationToken.None).GetAwaiter().GetResult();
         var rows = new List<Row>();
         var undated = 0;
         foreach (var goal in goals)
@@ -87,9 +91,13 @@ internal static class OwnerLandingsQuery
     }
 
     internal static string Text(IOrchestratorStateQueries state, string orchestratorDirectory,
+        TimeProvider clock, string windowArgument, IOwnerGoalEpicLookup? epics = null) =>
+        Text(new OwnerGoalMetadataListing(state), orchestratorDirectory, clock, windowArgument, epics);
+
+    internal static string Text(OwnerGoalMetadataListing listing, string orchestratorDirectory,
         TimeProvider clock, string windowArgument, IOwnerGoalEpicLookup? epics = null)
     {
-        try { return string.Join("\n", Render(Load(state, orchestratorDirectory, clock, windowArgument, epics))); }
+        try { return string.Join("\n", Render(Load(listing, orchestratorDirectory, clock, windowArgument, epics))); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         { return "landings unavailable: " + ex.Message; }
     }

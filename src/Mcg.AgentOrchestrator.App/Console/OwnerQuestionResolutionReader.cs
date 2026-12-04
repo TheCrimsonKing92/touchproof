@@ -83,9 +83,10 @@ internal sealed class OwnerQuestionResolutionReader(IOrchestratorStateQueries st
         }).OrderByDescending(item => item.ResolvedAt).ToArray();
     }
 
-    internal async Task<OwnerQuestionResolution?> ReadAsync(OwnerConsoleActivityItem item, CancellationToken token)
+    internal async Task<OwnerQuestionResolution?> ReadAsync(OwnerConsoleActivityItem item, CancellationToken token,
+        OwnerGoalMetadataListing? metadataListing = null)
     {
-        var metadata = await state.ListGoalMetadataAsync(token);
+        var metadata = await OwnerGoalMetadataListing.ForStore(state, metadataListing).ListAsync(token);
         var matches = metadata.Where(goal => item.GoalId is not null ? goal.Id == item.GoalId :
             goal.Id.StartsWith(item.GoalPrefix, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (matches.Length != 1) return null;
