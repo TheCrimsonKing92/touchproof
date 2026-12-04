@@ -236,6 +236,22 @@ internal static class SoloBaselineRepairTransitions
         return row.Read() ? (row.GetString(0), row.IsDBNull(1) ? null : row.GetString(1)) : null;
     }
 
+    internal static string? ReadUnresolvedAttribution(
+        SqliteConnection db, SqliteTransaction transaction, string goal, string candidate, string main)
+    {
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT finding_key FROM solo_repair_attribution_wait
+            WHERE goal = $goal AND candidate = $candidate AND main = $main
+                AND state IN ($waiting, $unresolved, $escalated)
+            ORDER BY finding_key LIMIT 1
+            """, ("$goal", goal), ("$candidate", candidate), ("$main", main),
+            ("$waiting", nameof(SoloRepairAttributionState.AttributionWaiting)),
+            ("$unresolved", nameof(SoloRepairAttributionState.ProofUnresolved)),
+            ("$escalated", nameof(SoloRepairAttributionState.AttributionEscalated)));
+        command.Transaction = transaction;
+        return (string?)command.ExecuteScalar();
+    }
+
     internal static int ApplyOperatorResolution(SqliteTransaction transaction, SoloRepairAttributionPair pair,
         string resolution, string explanation, string evidence, string intentId, long now) =>
         Write(transaction, """
@@ -243,9 +259,11 @@ internal static class SoloBaselineRepairTransitions
             SET state = $accepted, resolution = $resolution, resolution_explanation = $explanation,
                 resolution_evidence = $evidence, resolution_intent = $intent, resolution_at_utc_ticks = $now
             WHERE goal = $key AND finding_key = $finding AND candidate = $candidate AND main = $main
-                AND state = $escalated
+                AND state IN ($waiting, $unresolved, $escalated)
             """, pair.Goal, ("$finding", pair.FindingKey), ("$candidate", pair.Candidate), ("$main", pair.Main),
             ("$accepted", nameof(SoloRepairAttributionState.AttributionAccepted)),
+            ("$waiting", nameof(SoloRepairAttributionState.AttributionWaiting)),
+            ("$unresolved", nameof(SoloRepairAttributionState.ProofUnresolved)),
             ("$escalated", nameof(SoloRepairAttributionState.AttributionEscalated)),
             ("$resolution", resolution), ("$explanation", explanation), ("$evidence", evidence),
             ("$intent", intentId), ("$now", now));
