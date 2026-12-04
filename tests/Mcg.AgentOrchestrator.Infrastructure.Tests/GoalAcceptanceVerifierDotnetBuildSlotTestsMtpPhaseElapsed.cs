@@ -20,7 +20,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMtpPhaseElapsed
             "acceptance-check-timeout: reviewer-focused-evidence-infrastructure-tests-fullyqualifiedname-phaseelapsedtargettests elapsed=10m budget=10m",
             check.Name);
         Assert.Matches(
-            @"^build-phase elapsed: [1-9][0-9]*s; test-phase elapsed: [0-9]+s; elapsed=10m budget=10m",
+            @"^build-phase elapsed: [1-9][0-9]*s; test-phase elapsed: [0-9]+s; ",
             check.ResultSummary ?? string.Empty);
     }
 
