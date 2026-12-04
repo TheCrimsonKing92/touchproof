@@ -81,7 +81,7 @@ public sealed class ConductorBreakingUpgradeEndToEndTests(ITestOutputHelper outp
         Assert.Equal(RetainedVersion, supervisor.Version());
         Assert.False(Directory.Exists(supervisor.BackupRoot));
         Assert.Equal(
-            $"{SchemaUpgradeEvent}stores={StoreName}:{RetainedVersion}->{BreakingStep} compatibility=breaking breaking_steps={StoreName}:{BreakingStep} backup=none result=failed",
+            $"{SchemaUpgradeEvent}stores={StoreName}:{RetainedVersion}->{BreakingStep} compatibility=breaking breaking_steps={StoreName}:{BreakingStep} backup=none attempt=1 path=failed-before-setup result=failed",
             Assert.Single(supervisor.Events, line => line.StartsWith(SchemaUpgradeEvent, StringComparison.Ordinal)));
         Assert.Contains(supervisor.Events, line => line.StartsWith(HandoffFailedEvent, StringComparison.Ordinal) &&
             line.Contains("phase=schema-upgrade reason=quiescence ", StringComparison.Ordinal));

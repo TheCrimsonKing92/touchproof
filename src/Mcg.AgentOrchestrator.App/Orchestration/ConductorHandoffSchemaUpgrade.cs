@@ -30,6 +30,20 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         IReadOnlyList<StoreSetupPlanEntry>? Before, IReadOnlyList<StoreSetupPlanEntry>? After,
         string Detail, bool Online = false)
     {
+        internal string Result => Applied ? "applied" : Failed ? "failed" : "unchanged";
+
+        internal string Route
+        {
+            get
+            {
+                if (!Applied && !Failed)
+                    return "unchanged";
+                if (Failed && !SetupStarted)
+                    return "failed-before-setup";
+                return Online ? "online" : "quiesced";
+            }
+        }
+
         internal string Stores => Before is null ? "" : string.Join(",", Before.Where(e => e.RequiresMigration)
             .Select(e => $"{e.StoreName}:{e.RecordedVersion ?? 0}->{e.RequiredVersion}"));
         internal string CompatibilityFields
@@ -155,7 +169,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         {
             if (setupStarted && terminationConfirmed && !replanned)
                 after = TryPlan(successorDll, bindingArguments, cancellationToken, out _);
-            return new(false, true, setupStarted, terminationConfirmed, reason, backup, before, after, ex.Message);
+            return new(false, true, setupStarted, terminationConfirmed, reason, backup, before, after, ex.Message, Online: online);
         }
     }
 

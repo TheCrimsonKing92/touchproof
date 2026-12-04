@@ -268,9 +268,87 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         Assert.False(Directory.Exists(Path.Combine(fixture.StateDirectory, "backups")));
         var fields = $"stores=a:1->{requiredVersion} compatibility={compatibility} breaking_steps={breakingSteps}";
         var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
-        Assert.Contains($"{fields} backup=none result=failed", upgrade, StringComparison.Ordinal);
+        Assert.Contains($"{fields} backup=none attempt=1 path=failed-before-setup result=failed", upgrade, StringComparison.Ordinal);
         var failure = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal));
         Assert.Contains($"phase=schema-upgrade reason=detached-workers {fields} completed=", failure, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public async Task UnchangedPlan_RecordsUnchangedSchemaEventWithAttemptAndPath()
+    {
+        using var fixture = new Fixture { RequiredVersion = 1 };
+
+        Assert.Equal(0, await fixture.RunAsync());
+
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.Equal("LOOP_HANDOFF_SCHEMA_UPGRADE stores= compatibility=unknown breaking_steps=unknown backup=none attempt=1 path=unchanged result=unchanged",
+            upgrade);
+    }
+
+    [Xunit.Fact]
+    public async Task AppliedOnline_RecordsOnlinePathWithAttempt()
+    {
+        using var fixture = new Fixture(stateMigration: true)
+        {
+            DrainLog = DetachLog,
+            PlanCompatibility = "17:expand",
+            Classification = ExpandLine
+        };
+
+        Assert.Equal(0, await fixture.RunAsync());
+
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.Equal($"LOOP_HANDOFF_SCHEMA_UPGRADE stores=state-migrations:16->17 compatibility=expand breaking_steps=none backup={fixture.BackupDirectory} attempt=1 path=online result=applied",
+            upgrade);
+        Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE_ONLINE ", StringComparison.Ordinal));
+    }
+
+    [Xunit.Fact]
+    public async Task AppliedQuiesced_RecordsQuiescedPathWithAttempt()
+    {
+        using var fixture = new Fixture();
+
+        Assert.Equal(0, await fixture.RunAsync());
+
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.Equal($"LOOP_HANDOFF_SCHEMA_UPGRADE stores=a:1->2 compatibility=unknown breaking_steps=unknown backup={fixture.BackupDirectory} attempt=1 path=quiesced result=applied",
+            upgrade);
+        Assert.DoesNotContain(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE_ONLINE ", StringComparison.Ordinal));
+    }
+
+    [Xunit.Fact]
+    public async Task FailedBeforeSetup_RecordsFailedBeforeSetupPathWithAttempt()
+    {
+        using var fixture = new Fixture { DrainLog = DetachLog, PlanCompatibility = "2:breaking" };
+
+        Assert.Equal(0, await fixture.RunAsync());
+
+        Assert.Equal(0, fixture.SetupCalls);
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.Equal("LOOP_HANDOFF_SCHEMA_UPGRADE stores=a:1->2 compatibility=breaking breaking_steps=a:2 backup=none attempt=1 path=failed-before-setup result=failed",
+            upgrade);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false, "quiesced")]
+    [Xunit.InlineData(true, "online")]
+    public async Task FailedAfterSetup_RecordsRouteTaken(bool online, string path)
+    {
+        using var fixture = new Fixture(stateMigration: online)
+        {
+            DrainLog = online ? DetachLog : "LOOP_RELAUNCH_DRAIN active=0 liveGates=0",
+            PlanCompatibility = online ? "17:expand" : "2:breaking",
+            Classification = online ? ExpandLine : null,
+            IncompleteSetup = online,
+            RacingOwner = !online
+        };
+
+        Assert.Equal(0, await fixture.RunAsync());
+
+        Assert.Equal(1, fixture.SetupCalls);
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.EndsWith($" attempt=1 path={path} result=failed", upgrade, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE_ONLINE ", StringComparison.Ordinal));
     }
 
     [Xunit.Fact]
@@ -281,7 +359,8 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         Assert.Equal(0, await fixture.RunAsync());
         Assert.Equal(0, fixture.SetupCalls);
         Assert.False(Directory.Exists(Path.Combine(fixture.StateDirectory, "backups")));
-        Assert.DoesNotContain(fixture.Events, e => e.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.EndsWith(" attempt=1 path=unchanged result=unchanged", upgrade, StringComparison.Ordinal);
         Assert.Contains(fixture.Events, e => e.Contains("phase=self-check", StringComparison.Ordinal) &&
             e.Contains("fixture existing newer-store refusal", StringComparison.Ordinal));
         Assert.Null(fixture.Host.Requests[1].CommandPrefix);
@@ -321,9 +400,11 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         Assert.Equal(0, await baseline.RunAsync(enableUpgrade: false));
         Assert.Equal(0, fixture.SetupCalls);
         Assert.False(Directory.Exists(Path.Combine(fixture.StateDirectory, "backups")));
-        Assert.DoesNotContain(fixture.Events, e => e.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.EndsWith(" attempt=1 path=unchanged result=unchanged", upgrade, StringComparison.Ordinal);
         // Event paths are fixture-owned; compare event kinds and launch command selection.
-        Assert.Equal(baseline.Events.Select(e => e.Split(' ')[0]), fixture.Events.Select(e => e.Split(' ')[0]));
+        Assert.Equal(baseline.Events.Select(e => e.Split(' ')[0]),
+            fixture.Events.Where(e => e != upgrade).Select(e => e.Split(' ')[0]));
         Assert.Equal(baseline.Host.Requests.Select(r => r.CommandPrefix is null), fixture.Host.Requests.Select(r => r.CommandPrefix is null));
     }
 
@@ -495,7 +576,7 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         Assert.Contains(fixture.Events, e => e.StartsWith("LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE ", StringComparison.Ordinal));
         const string fields = "stores= compatibility=unknown breaking_steps=unknown";
         var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
-        Assert.Contains($"{fields} backup=none result=failed", upgrade, StringComparison.Ordinal);
+        Assert.Contains($"{fields} backup=none attempt=1 path=failed-before-setup result=failed", upgrade, StringComparison.Ordinal);
         var failure = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal));
         Assert.Contains($"phase=schema-upgrade reason={expectedReason} {fields} completed= backup=none", failure, StringComparison.Ordinal);
         Assert.DoesNotContain(" pending=", failure, StringComparison.Ordinal);
