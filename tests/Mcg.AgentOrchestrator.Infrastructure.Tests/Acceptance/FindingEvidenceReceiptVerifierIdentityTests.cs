@@ -178,7 +178,16 @@ public sealed class FindingEvidenceReceiptVerifierIdentityTests : IDisposable
     private FindingEvidenceReceipt ResolveMissingBaseline(string writer, (Assembly App, Assembly Infrastructure)? host,
         FocusedEvidenceRunResult green, string runDirectory)
     {
-        var (goal, task) = CreateRequestingTask();
+        var clock = new FixtureClock();
+        var kernel = new AgentOrchestratorKernel(clock);
+        var task = NewRequestingTask();
+        var goal = kernel.CreateGoal("Verify focused evidence", [task]);
+        kernel.ActivateGoal(goal.Id, Agents);
+        kernel.RecordTaskDispatch(goal.Id, task.Id, new("fixture", "evidence", _root, clock.Next()));
+        kernel.RecordTaskVerification(goal.Id, task.Id,
+            new("evidence", _root, 1, "focused evidence requested", "", clock.Next()));
+        Assert.NotNull(task.LastVerification);
+
         var candidateOnly = RedEvidence();
         var recorded = new List<(FindingEvidenceOutcome Outcome, FindingEvidenceReceipt Receipt)>();
         var runs = 0;
