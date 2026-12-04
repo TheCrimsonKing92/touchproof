@@ -15,8 +15,9 @@ internal static class PreTesterLiveTreeStructuralSelections
         Action<string>? progress)
     {
         var changed = changedPaths.Select(PreTesterChangedFileGuardClasses.Normalize).ToArray();
-        var triggers = changed.Where(IsProjectInput).Concat(
-            structuralPaths is null ? changed.Where(IsTreePath) :
+        var triggers = changed.Where(IsProjectInput)
+            .Concat(changed.Where(IsGuidancePath))
+            .Concat(structuralPaths is null ? changed.Where(IsTreePath) :
                 structuralPaths.Select(PreTesterChangedFileGuardClasses.Normalize).Where(IsTreePath))
             .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         if (triggers.Length == 0) return ([], []);
@@ -33,10 +34,10 @@ internal static class PreTesterLiveTreeStructuralSelections
         AcceptanceGateEngineSettings? settings, string mainRevision, Action<string>? progress,
         Func<string, string, IReadOnlyList<string>, IReadOnlyDictionary<string, string>?>? diffReader)
     {
-        // The original selector already picks every marked class for these candidates.
+        // Select already picks every marked class for topology, project input, and guidance triggers.
         if (structuralPaths is null || structuralPaths.Any(IsTreePath)) return ([], []);
         var changed = changedPaths.Select(PreTesterChangedFileGuardClasses.Normalize).ToArray();
-        if (changed.Any(IsProjectInput)) return ([], []);
+        if (changed.Any(IsProjectInput) || changed.Any(IsGuidancePath)) return ([], []);
         var edited = changed.Except(structuralPaths.Select(PreTesterChangedFileGuardClasses.Normalize),
             StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         var triggers = PreTesterStructuralEditTriggers.Select(worktreePath, mainRevision, edited, progress, diffReader);
@@ -63,6 +64,13 @@ internal static class PreTesterLiveTreeStructuralSelections
         Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".sln" or ".slnx" ||
         Path.GetFileName(path).StartsWith("Directory.Build.", StringComparison.OrdinalIgnoreCase) ||
         path.Equals("config/acceptance-manifest.json", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsGuidancePath(string normalizedPath) =>
+        normalizedPath.Equals("AGENTS.md", StringComparison.OrdinalIgnoreCase) ||
+        normalizedPath.Equals("CLAUDE.md", StringComparison.OrdinalIgnoreCase) ||
+        normalizedPath.Equals("README.md", StringComparison.OrdinalIgnoreCase) ||
+        (normalizedPath.StartsWith("docs/", StringComparison.OrdinalIgnoreCase) &&
+            Path.GetExtension(normalizedPath).Equals(".md", StringComparison.OrdinalIgnoreCase));
 
     internal static IReadOnlyList<FindingEvidenceSelection> DiscoverMarkedClasses(string worktreePath)
     {

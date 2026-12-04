@@ -679,7 +679,7 @@ internal sealed partial class ConductorDriver
         (baselineFailingTestIdentities is null ? "" : $"; baseline_failures={CandidateRedBaselineInheritance.FormatIdentities(baselineFailingTestIdentities)}") +
         $". {additionalDetail} Repair the Developer-owned source/test anchor before any remaining focused evidence or downstream verification runs.";
 
-    private bool EveryFailingTestIsInsideCandidateChanges(
+    internal bool EveryFailingTestIsInsideCandidateChanges(
         Goal goal,
         FindingEvidenceBatch batch,
         IReadOnlyList<string> failingTestIdentities) => ConductorTickStepLedger.MeasureWithinWalk("walk-recovery-failure-source",
@@ -703,13 +703,13 @@ internal sealed partial class ConductorDriver
             ? Directory.GetCurrentDirectory()
             : _executionDirectory;
         var goalWorktree = GoalWorktrees.TryResolve(sourceRoot, goal.Id);
-        // One request per root: each fresh Request re-parses the whole test project on the tick thread.
+        // Resolve the repository first to skip Roslyn parsing of worktree files identical to their indexed repository copies.
         var goalSources = goalWorktree is null ? null : FindingFailureSources(goalWorktree);
         var rootSources = FindingFailureSources(sourceRoot);
         return failingTestIdentities.All(identity =>
             batch.TypedRequest.Selections.Any(selection =>
-                (goalSources?.ResolveSourcePaths(selection.TestProject, identity) ?? [])
-                    .Concat(rootSources.ResolveSourcePaths(selection.TestProject, identity))
+                rootSources.ResolveSourcePaths(selection.TestProject, identity)
+                    .Concat(goalSources?.ResolveSourcePaths(selection.TestProject, identity) ?? [])
                     .Select(NormalizeFindingEvidencePath)
                     .Any(changedPaths.Contains)));
     }

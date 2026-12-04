@@ -168,7 +168,7 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
     {
         using var fixture = CreateFixture();
         var candidate = Arrange(fixture, scenario);
-        Write(fixture.Repo, ".git/info/exclude", "[ab].tmp\n");
+        Write(fixture.Repo, ".git/info/exclude", "[[:alpha:]].tmp\n");
         var declines = WorktreeChangeSetScanner.ThreadFallbackCount;
 
         var (reusable, launches) = FixtureGitLaunchBudget.Measure(scenario,
@@ -247,7 +247,7 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
                 break;
             case "generated-ignored-source":
                 Write(root, "src/App/obj/Debug/Gen.g.cs");
-                Write(root, "src/App/obj/.gitignore", "[ab].tmp\n");
+                Write(root, "src/App/obj/.gitignore", "[[:alpha:]].tmp\n");
                 break;
             case "tracked-modified":
                 Write(root, "tracked.txt", "different tracked contents\n");

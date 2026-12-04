@@ -52,6 +52,7 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
         Func<AcceptanceEngineHealthSnapshot?> readHealth, Dictionary<string, ParallelLandingOutcome> results,
         HashSet<GoalId> changedGoalIds, int tick, List<string> progress, Action<string, List<string>> recordProgress)
     {
+        driver._soloBaselineRepair?.UseBypassSeniority(this);
         if (GoalId is { } senior && senior != goal.Id)
         {
             _deferredSoloReceiptReplays.Add(goal.Id);
