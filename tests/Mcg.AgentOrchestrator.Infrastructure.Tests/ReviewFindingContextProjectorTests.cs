@@ -728,6 +728,75 @@ public sealed class ReviewFindingContextProjectorTests
     }
 
     [Xunit.Fact]
+    public void SameCandidateReceiptsProjectDistinctVerifierIdentities()
+    {
+        var candidateSha = new string('a', 40);
+        var firstVerifier = new FindingEvidenceVerifierIdentity(
+            new("app-v1", new string('b', 64), null, null),
+            new("infra-v1", new string('c', 64), null, null));
+        var secondVerifier = firstVerifier with { App = new("app-v2", new string('d', 64), null, null) };
+        var candidate = new FindingEvidenceCandidateIdentity(
+            new string('e', 40),
+            null,
+            [new("Infrastructure.Tests", "tests/Infrastructure.Tests", new string('f', 40), null)]);
+
+        var firstSummary = ProjectReceiptEvidenceSummary(candidateSha, firstVerifier, candidate);
+        var secondSummary = ProjectReceiptEvidenceSummary(candidateSha, secondVerifier, candidate);
+
+        var firstVerifierJson = firstSummary.GetProperty("verifier_identity");
+        var secondVerifierJson = secondSummary.GetProperty("verifier_identity");
+        Assert.Equal(firstVerifier, firstVerifierJson.Deserialize<FindingEvidenceVerifierIdentity>());
+        Assert.Equal(secondVerifier, secondVerifierJson.Deserialize<FindingEvidenceVerifierIdentity>());
+        Assert.NotEqual(firstVerifierJson.GetRawText(), secondVerifierJson.GetRawText());
+        Assert.Equal(candidateSha, firstSummary.GetProperty("candidate_sha").GetString());
+        Assert.Equal(candidateSha, secondSummary.GetProperty("candidate_sha").GetString());
+        Assert.Equal(candidate, firstSummary.GetProperty("candidate_identity").Deserialize<FindingEvidenceCandidateIdentity>());
+        Assert.Equal(candidate, secondSummary.GetProperty("candidate_identity").Deserialize<FindingEvidenceCandidateIdentity>());
+    }
+
+    [Xunit.Fact]
+    public void ReceiptEvidenceSummaryPreservesUnavailableProvenance()
+    {
+        var verifier = new FindingEvidenceVerifierIdentity(
+            new("app-v1", string.Empty, null, "App assembly hash unavailable"),
+            new(string.Empty, new string('b', 64), "Infrastructure version unavailable", null));
+        var candidate = new FindingEvidenceCandidateIdentity(
+            null,
+            "Source tree unavailable",
+            [new("Infrastructure.Tests", "tests/Infrastructure.Tests", null, "Test project tree unavailable")]);
+
+        var summary = ProjectReceiptEvidenceSummary(new string('a', 40), verifier, candidate);
+
+        Assert.Equal(verifier, summary.GetProperty("verifier_identity").Deserialize<FindingEvidenceVerifierIdentity>());
+        var candidateJson = summary.GetProperty("candidate_identity");
+        Assert.Equal(candidate, candidateJson.Deserialize<FindingEvidenceCandidateIdentity>());
+        Assert.Equal(JsonValueKind.Null, candidateJson.GetProperty("SourceTreeId").ValueKind);
+        var testProjectJson = Assert.Single(candidateJson.GetProperty("TestProjects").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, testProjectJson.GetProperty("TreeId").ValueKind);
+    }
+
+    [Xunit.Fact]
+    public void ReceiptEvidenceSummaryOmitsNullIdentitiesIndependently()
+    {
+        var candidateSha = new string('a', 40);
+        var verifier = new FindingEvidenceVerifierIdentity(
+            new("app-v1", new string('b', 64), null, null),
+            new("infra-v1", new string('c', 64), null, null));
+        var candidate = new FindingEvidenceCandidateIdentity(new string('d', 40), null, []);
+
+        var neitherIdentity = ProjectReceiptEvidenceSummary(candidateSha, null, null);
+        var verifierOnly = ProjectReceiptEvidenceSummary(candidateSha, verifier, null);
+        var candidateOnly = ProjectReceiptEvidenceSummary(candidateSha, null, candidate);
+
+        Assert.False(neitherIdentity.TryGetProperty("verifier_identity", out _));
+        Assert.False(neitherIdentity.TryGetProperty("candidate_identity", out _));
+        Assert.False(verifierOnly.TryGetProperty("candidate_identity", out _));
+        Assert.Equal(verifier, verifierOnly.GetProperty("verifier_identity").Deserialize<FindingEvidenceVerifierIdentity>());
+        Assert.False(candidateOnly.TryGetProperty("verifier_identity", out _));
+        Assert.Equal(candidate, candidateOnly.GetProperty("candidate_identity").Deserialize<FindingEvidenceCandidateIdentity>());
+    }
+
+    [Xunit.Fact]
     public void RestoredDuplicateDurableRoundKeepsLatestEnrichmentWithoutDuplicatingRoundIndex()
     {
         var reviewer = new TaskSpec(TaskId.New(), "Review", AgentRole.Reviewer);
@@ -1002,6 +1071,69 @@ public sealed class ReviewFindingContextProjectorTests
             roleVisibility = new[] { "Reviewer" },
             hashVerified = true
         };
+    }
+
+    private static JsonElement ProjectReceiptEvidenceSummary(
+        string candidateSha,
+        FindingEvidenceVerifierIdentity? verifierIdentity,
+        FindingEvidenceCandidateIdentity? candidateIdentity)
+    {
+        const string stableId = "summary-finding";
+        const string requestedIdentity = "Infrastructure.Tests:EvidenceClassTests";
+        var reviewer = new TaskSpec(TaskId.New(), "Review", AgentRole.Reviewer);
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Project current focused evidence", [reviewer]);
+        var request = new FindingEvidenceRequest(
+            [new FindingEvidenceSelection("Infrastructure.Tests", "EvidenceClassTests")]);
+        var receipt = new FindingEvidenceReceipt(
+            "receipt-current-summary",
+            candidateSha,
+            request,
+            Accepted: true,
+            Passed: true,
+            "focused evidence passed",
+            Arms:
+            [
+                new FindingEvidenceArmReceipt(
+                    FindingEvidenceArm.Candidate,
+                    candidateSha,
+                    FindingEvidenceArmDisposition.Green,
+                    Accepted: true,
+                    Passed: true,
+                    "candidate passed",
+                    ReceiptPaths: [@"C:\retained\result.trx"],
+                    ExecutedTestCount: 1,
+                    TestResultPaths: [@"C:\retained\result.trx"])
+            ],
+            RequestDispositions: [new(stableId, requestedIdentity, "executed-standalone")],
+            ExecutionBasisIdentity: "focused-v1-sha256:basis",
+            VerifierIdentity: verifierIdentity,
+            CandidateIdentity: candidateIdentity);
+        var finding = new ReviewFinding(
+            stableId,
+            ReviewFindingState.Open,
+            new ReviewFindingLocation("src/Summary.cs", "Summary.Run"),
+            "Current focused evidence is available.",
+            FindingSeverity.Blocking,
+            FindingCategory.TestEvidence,
+            request,
+            new FindingEvidenceOutcome(
+                Honoured: true,
+                ReceiptId: receipt.ReceiptId,
+                ResultReason: FindingEvidenceOutcomeReason.ValidEvidence,
+                RequestedSelectionIdentity: requestedIdentity,
+                DecisionReason: "reused-covered-green:exact",
+                SourceReceiptIds: [receipt.ReceiptId]));
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id, Verification(
+            DateTimeOffset.Parse("2026-09-22T00:00:00Z"),
+            candidateSha,
+            [finding],
+            receipts: [receipt]));
+
+        var projection = ReviewFindingContextProjector.Project(goal, reviewer, candidateSha);
+        using var ledger = JsonDocument.Parse(projection.LedgerBytes);
+        var projectedFinding = Assert.Single(ledger.RootElement.GetProperty("findings").EnumerateArray());
+        return projectedFinding.GetProperty("evidence_summary").Clone();
     }
 
     private static ReviewFinding Finding(

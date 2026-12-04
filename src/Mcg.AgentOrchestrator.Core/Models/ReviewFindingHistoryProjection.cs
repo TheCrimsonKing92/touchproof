@@ -67,7 +67,13 @@ public sealed record ReviewFindingEvidenceSummary(
     [property: JsonPropertyName("requested_truncated")] int RequestedTruncated,
     [property: JsonPropertyName("covered_truncated")] int CoveredTruncated,
     [property: JsonPropertyName("executed_test_count")] int ExecutedTestCount,
-    [property: JsonPropertyName("retained_result_path_count")] int RetainedResultPathCount);
+    [property: JsonPropertyName("retained_result_path_count")] int RetainedResultPathCount,
+    [property: JsonPropertyName("verifier_identity")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    FindingEvidenceVerifierIdentity? VerifierIdentity = null,
+    [property: JsonPropertyName("candidate_identity")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    FindingEvidenceCandidateIdentity? CandidateIdentity = null);
 
 public sealed record CanonicalReviewFindingEntry(
     [property: JsonPropertyName("stable_id")] string StableId,
