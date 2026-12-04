@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Core;
+
 namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static partial class CliArgumentParser
@@ -81,6 +83,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "owner-digest",
     "lesson",
     "lessons",
+    "escape",
     "directive",
     "directives",
     "context-usage",
@@ -175,6 +178,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "note",
     "gate-satisfied",
     "gate-cancel",
+    OperatorIntentVerbs.AttributionResolve,
     "obligation-rebind",
     "repair-multi-repository-landing",
     "verification-plan",

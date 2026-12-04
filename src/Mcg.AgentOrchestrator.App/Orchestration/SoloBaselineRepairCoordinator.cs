@@ -138,13 +138,13 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (goal.LatestAcceptanceFailure?.AttemptId is not { } attempt) return null;
 
         var findings = _store.ReadFindings(goal.Id.Value, introduced: true)
-            .Where(finding => finding.Attempt == attempt && finding.Candidate == candidate)
+            .Where(finding => finding.Attempt == attempt && finding.Candidate == candidate && finding.OperatorAttributionPair is null)
             .Select(finding => CheckRetainedProof(_store, goal, finding));
         return SoloAcceptanceFailureReceiptReader.RestoreIntroduced(findings);
     }
 
     private static SoloRepairFinding[] CurrentIntroduced(SoloBaselineRepairStore store, Goal goal, IReadOnlyList<SoloRepairFinding> findings,
-        string? candidate, string? main) => findings.Where(finding => finding.Candidate == candidate && finding.Main == main)
+        string? candidate, string? main) => findings.Where(finding => finding.ClassifiedCandidate == candidate && finding.ClassifiedMain == main)
         .Select(finding => CheckRetainedProof(store, goal, finding)).ToArray();
 
     internal void RetainUnresolvedCompletion(Goal goal, AcceptanceVerificationSummary completion)
@@ -179,6 +179,18 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (finding.Reason is not null) return finding;
         try
         {
+            // Operator classifications carry their own evidence. The original verifier receipt remains provenance for its original pair.
+            if (finding.OperatorAttributionPair is { } pair)
+            {
+                var resolution = pair.Goal == goal.Id.Value && pair.FindingKey == SoloBaselineRepairStore.AttributionFindingKey(finding)
+                    ? SoloBaselineRepairTransitions.ReadOperatorResolution(store, pair) : null;
+                var expected = finding.Inherited ? AttributionResolutionOperatorIntentPayload.Inherited
+                    : AttributionResolutionOperatorIntentPayload.Introduced;
+                if (resolution?.Resolution != expected ||
+                    AttributionResolutionOperatorIntentPayload.RejectionReason(resolution.Resolution, resolution.Explanation, resolution.Evidence) is not null)
+                    throw new InvalidDataException("operator-attribution-resolution-missing");
+                return finding;
+            }
             if (!finding.LaneEnvironmentVerified)
                 throw new InvalidDataException(SoloAcceptanceFailureReceiptReader.LaneEvidenceUnavailable);
             var proof = finding.Proof ?? throw new InvalidDataException(SoloHoldReasons.ProofIdentityMismatch);
@@ -218,7 +230,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         var retained = active.Concat(AffectedFocusedRetirements(focusedRetired, eligibility).Select(item => item.Finding))
             .Select(finding => CheckRetainedProof(store, goal, finding)).ToArray();
         return retained.Concat(CurrentIntroduced(store, goal, store.ReadFindings(goalId, introduced: true), candidate, main)
-            .Where(finding => finding.Reason is not null)).ToArray();
+            .Where(finding => finding.Reason is not null || finding.OperatorAttributionPair is not null)).ToArray();
     }
 
     private ConductorAdvanceResult? ReconcileSoloRepairs(Goal goal, string prefix, ConductorAutonomyPolicy policy,
@@ -248,8 +260,9 @@ internal sealed class SoloBaselineRepairCoordinator(
         Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope, bool allowFreshGate,
         Dictionary<string, SoloRepairCheckRequest> pending, Guid? pass, out bool revisionWaitEscalated)
     {
-        ConductorAdvanceResult Hold(string reason, string detail) => SoloRepairHold(goal, prefix, policy, reason, detail,
-            scope.IsValueCreated ? scope.Value?.Reason : null);
+        ConductorAdvanceResult Hold(string reason, string detail, bool escalatedAttribution = false) =>
+            SoloRepairHold(goal, prefix, policy, reason, detail, scope.IsValueCreated ? scope.Value?.Reason : null,
+                escalatedAttribution);
 
         revisionWaitEscalated = false;
         if (pass is { } tick)
@@ -537,7 +550,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (bindingDisposition is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, bindingDisposition);
         if (attributionDisposition is not null)
-            return Hold(SoloHoldReasons.RepairEvidenceRequired, attributionDisposition);
+            return Hold(SoloHoldReasons.RepairEvidenceRequired, attributionDisposition,
+                escalatedAttribution: SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is not null);
         if (missing is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, missing);
         if (needsPreparation)
@@ -570,7 +584,7 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     private void ObserveClassifiedAttribution(Goal goal, SoloRepairFinding finding, Guid? pass)
     {
-        if (pass is not { } tick || finding.Reason is not null || finding.Proof is null) return;
+        if (pass is not { } tick || finding.Reason is not null || finding.Proof is null || finding.OperatorAttributionPair is not null) return;
         var evidence = new SoloRepairCheckReceipt(finding.Inherited ? "inherited" : "introduced", finding.Attempt,
             finding.BaselineArtifacts, finding.CandidateArtifacts, Proof: finding.Proof);
         ObserveAttribution(new SoloRepairAttributionEvent.Accepted(
@@ -581,7 +595,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     private ConductorAdvanceResult? HoldForEscalatedAttribution(Goal goal, string prefix, ConductorAutonomyPolicy policy,
         string? candidate, string? main) =>
         SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is { } detail
-            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairEvidenceRequired, detail)
+            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairEvidenceRequired, detail, escalatedAttribution: true)
             : null;
 
     private SoloRepairBindingTransitionOutcome ApplyBinding(SoloRepairBindingEvent bindingEvent) =>
@@ -1005,18 +1019,19 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private ConductorAdvanceResult SoloRepairHold(Goal goal, string prefix, ConductorAutonomyPolicy policy, string reason,
-        string detail, string? scopeReason = null)
+        string detail, string? scopeReason = null, bool escalatedAttribution = false)
     {
-        var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)), reason, detail, scopeReason);
+        var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)), reason, detail, scopeReason,
+            escalatedAttribution);
         if (hold.Owner == ConductorHoldOwner.Operator)
             PublishSoloRepairEscalation(goal, hold.State, hold.Reason, hold.StableIdentity!);
         return new(goal.Id.Value, prefix, policy.Name, hold);
     }
 
     internal static ConductorAdvanceOutcome.Held CreateSoloRepairHold(GoalLifecycleState state, string reason, string detail,
-        string? scopeReason = null)
+        string? scopeReason = null, bool escalatedAttribution = false)
     {
-        var next = SoloHoldNextAction.For(reason);
+        var next = SoloHoldNextAction.For(reason, escalatedAttribution);
         var message = $"{reason}. {detail} {next.NextAction}";
         var identity = SoloBaselineRepairStore.Key(reason, detail);
         var facts = new List<PolicyDecisionFact>

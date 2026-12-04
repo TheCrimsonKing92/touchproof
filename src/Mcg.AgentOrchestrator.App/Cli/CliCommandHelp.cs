@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -16,13 +17,13 @@ internal static class CliCommandHelp
     public const string OperatorIntentStatusUsage = "Usage: operator-intent-status <intent-id> [<intent-id> ...] [--json] [--wait [seconds]] (with --json: exactly one id, mcg.operator-intent envelope; default 300 seconds; with --wait: exit 0 all Applied, 2 any Rejected, 3 any Pending/Claimed at shared deadline; Rejected takes precedence; without --wait: one read per id, exit 0)";
     public const string GoalBoardUsage = GoalBoardOptions.Usage;
     public const string GoalReplaceUsage = "Usage: goal-replace <predecessor-goal-id> --brief-file <path> --reason-file <path> --request-id <guid> --disposition <zero-work-correction|abandon-failed-attempt|supersede-unlanded-attempt> --confirm-goal-replace [--epic <id-or-title>] [--pipeline <auto|scout|developer-reviewer|developer-only>] [--ideation <agent>|--researcher <agent>|--planner <agent>|--developer <agent>|--tester <agent>|--reviewer <agent>]";
-    public const string AddTaskUsage = "Usage: add-task [--goal <goal-prefix>] <role> <description> [--before-role <role>] | add-task [--goal <goal-prefix>] <role> --text-file <path> [--before-role <role>]";
-    public const string RetryUsage = "Usage: retry [--goal <goal-prefix>] <task-number> <message> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--json] | retry [--goal <goal-prefix>] <task-number> --text-file <path> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--json]";
+    public const string AddTaskUsage = "Usage: add-task [--goal <goal-prefix>] <role> <description> [--before-role <role>] [--wait[=<seconds>]] | add-task [--goal <goal-prefix>] <role> --text-file <path> [--before-role <role>] [--wait[=<seconds>]]";
+    public const string RetryUsage = "Usage: retry [--goal <goal-prefix>] <task-number> <message> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--json] | retry [--goal <goal-prefix>] <task-number> --text-file <path> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--wait[=<seconds>]] [--json]";
     public const string NoteUsage = "Usage: note <task-number> <message> [--gate-deliverable <id>...] | note <goal-prefix> <task-number> <message> [--gate-deliverable <id>...] | note --goal <goal-prefix> <task-number> <message> [--gate-deliverable <id>...] | note <task-number> --text-file <path> [--gate-deliverable <id>...]";
-    public const string ProgressUsage = "Usage: progress [--goal <goal-prefix>] <task-number> <status> <message> [--goal <goal-prefix>] [--json] | progress [--goal <goal-prefix>] <task-number> <status> --text-file <path> [--goal <goal-prefix>] [--json]";
-    public const string VerifyManualUsage = "Usage: verify-manual [--goal <goal-prefix>] <task-number> <passed|failed> <note> [--goal <goal-prefix>] [--json] | verify-manual [--goal <goal-prefix>] <task-number> <passed|failed> --text-file <path> [--goal <goal-prefix>] [--json]";
-    public const string AdjudicateUsage = "Usage: adjudicate [--goal <goal-prefix>] <task-number> <close|reopen-regate|route> --text-file <path> --evidence <ref>... [--cause <cause>] [--ruling-text-file <path> (route only)] [--reversibility <reversible|reversible-with-cost|irreversible>] [--precedent <decision-id|rule>] [--actor-kind <human|agent>] [--json]";
-    public const string ApprovePolicyChangeUsage = "Usage: approve-policy-change <goal-prefix> <full-candidate-sha> --text-file <reason-path> [--idempotency-key <key>] [--json]";
+    public const string ProgressUsage = "Usage: progress [--goal <goal-prefix>] <task-number> <status> <message> [--goal <goal-prefix>] [--json] | progress [--goal <goal-prefix>] <task-number> <status> --text-file <path> [--goal <goal-prefix>] [--wait[=<seconds>]] [--json]";
+    public const string VerifyManualUsage = "Usage: verify-manual [--goal <goal-prefix>] <task-number> <passed|failed> <note> [--goal <goal-prefix>] [--json] | verify-manual [--goal <goal-prefix>] <task-number> <passed|failed> --text-file <path> [--goal <goal-prefix>] [--wait[=<seconds>]] [--json]";
+    public const string AdjudicateUsage = "Usage: adjudicate [--goal <goal-prefix>] <task-number> <close|reopen-regate|route> --text-file <path> --evidence <ref>... [--cause <cause>] [--ruling-text-file <path> (route only)] [--reversibility <reversible|reversible-with-cost|irreversible>] [--precedent <decision-id|rule>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
+    public const string ApprovePolicyChangeUsage = "Usage: approve-policy-change <goal-prefix> <full-candidate-sha> --text-file <reason-path> [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string RecoverUsage = "Usage: recover <goal-prefix> <note> | recover <goal-prefix> --text-file <path>";
     public const string AcceptanceRetryUsage = "Usage: acceptance-retry <goal-prefix> <reason> --confirm-acceptance-retry";
     public const string GoalAmendUsage = "Usage: goal-amend <goal-prefix> --waive <criterion-number|exact-text> --reason <reason> [--disposition <criterion-reference>=<prose>] [--disposition-file <criterion-reference>=<path>] [--actor <name>] | goal-amend <goal-prefix> --waive <criterion-number|exact-text> --reason-file <path> [--disposition <criterion-reference>=<prose>] [--disposition-file <criterion-reference>=<path>] [--actor <name>]";
@@ -75,7 +76,7 @@ internal static class CliCommandHelp
     public const string ExperimentExtendUsage = "Usage: experiment-extend <experiment> --count <n> --reason <text>";
     public const string ExperimentAddPairUsage = "Usage: experiment-add-pair <experiment> --baseline <goal-prefix> --comparison <goal-prefix> --reason-file <path>";
     public const string ExperimentTrainBacktestUsage = "Usage: experiment-train-backtest --since <timestamp with offset> [--training-count <n>]";
-    public const string ExperimentApplyFlagUsage = "Usage: experiment-apply-flag <experiment> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--json]";
+    public const string ExperimentApplyFlagUsage = "Usage: experiment-apply-flag <experiment> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string EpicRenameUsage = "Usage: epic-rename <epic> <new-title>";
     public const string EpicDescribeUsage = "Usage: epic-describe <epic> <text> | epic-describe <epic> --text-file <path>";
     public const string EpicPlanUsage = "Usage: epic-plan <epic>";
@@ -118,15 +119,15 @@ internal static class CliCommandHelp
     public const string ExecutorScreenUsage = "Usage: executor-screen [--max-candidates <n>] [--executor <id>] [--wait <minutes>] [--whole-gate [--goal <prefix>] [--max-lanes <n>]]";
     public const string ImpactReplayStatusUsage = "Usage: impact-replay --status --checkpoint-file <path>";
     public const string ImpactReplayUsage = "Usage: impact-replay [--since <yyyy-mm-dd>] [--limit <n>] [--attempts-file <path>] --out <directory> [--floor <name> ...]";
-    public const string ExecutorSetSlotsUsage = "Usage: executor-set-slots <executor-id> <slots> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--json]";
-    public const string ExecutorSetEnabledUsage = "Usage: executor-set-enabled <executor-id> <true|false> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--json]";
-    public const string FocusedEvidenceSetUsage = "Usage: focused-evidence-set [--mode off|shadow|remote-first] [--sample-every <n>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--json]";
+    public const string ExecutorSetSlotsUsage = "Usage: executor-set-slots <executor-id> <slots> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
+    public const string ExecutorSetEnabledUsage = "Usage: executor-set-enabled <executor-id> <true|false> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
+    public const string FocusedEvidenceSetUsage = "Usage: focused-evidence-set [--mode off|shadow|remote-first] [--sample-every <n>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string RoundValueUsage = "Usage: round-value [--since <ISO-8601-with-offset>] [--until <ISO-8601-with-offset>] [--json] [--by-skill] [--by-check] [--by-goal [--goal <goal-id-prefix>]] [--baseline-since <ISO-8601-with-offset> --baseline-until <ISO-8601-with-offset>]";
-    public const string LessonUsage = "Usage: lesson record --situation <text> --rule <text> --evidence <ref>... [--applies-to <tag>...] [--goal <goal-prefix>] [--until-goal <goal-prefix>] [--actor-kind human|agent] [--json] | lesson retire <lesson-id> --reason <text> [--evidence <ref>...] [--json]";
+    public const string LessonUsage = "Usage: lesson record --situation <text> --rule <text> --evidence <ref>... [--applies-to <tag>...] [--goal <goal-prefix>] [--until-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json] | lesson retire <lesson-id> --reason <text> [--evidence <ref>...] [--wait[=<seconds>]] [--json]";
     public const string LessonsUsage = "Usage: lessons [--all] [--applies-to <tag>] [--json]";
-    public const string DirectiveUsage = "Usage: directive record --kind intake|pacing|scope --text-file <path> [--expires-at <utc> | --until-handoff] [--actor-kind human|agent] [--operator-actor <actor>] [--idempotency-key <key>] [--json] | directive retire <id> --reason <text> [--json] | directive handoff [--note <text>] [--json]";
+    public const string DirectiveUsage = "Usage: directive record --kind intake|pacing|scope --text-file <path> [--expires-at <utc> | --until-handoff] [--actor-kind human|agent] [--operator-actor <actor>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json] | directive retire <id> --reason <text> [--wait[=<seconds>]] [--json] | directive handoff [--note <text>] [--wait[=<seconds>]] [--json]";
     public const string DirectivesUsage = "Usage: directives [--json]";
-    public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--json]";
+    public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json]";
     public const string ContextUsageUsage = "Usage: context-usage [--since <ISO-8601-with-offset>] [--role <role>] [--json] [--sections | [--until <ISO-8601-with-offset>] [--rework [--top <positive-int>]]]";
     public const string ClaudeUsageBackfillUsage = "Usage: claude-usage-backfill [--since <ISO-8601-with-offset>] [--goal <goal-prefix>] [--apply] [--json]";
     public const string DriverUsageUsage = """
@@ -285,17 +286,17 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry AddTask = new(
         AddTaskUsage,
         "Enqueue a task insertion; poll the returned intent identity for application. Bare replay returns the same operation; a fresh --idempotency-key requests a distinct insertion.",
-        ["--goal", "--before-role", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+        ["--goal", "--before-role", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry TaskGraphRepair = new(
         CliTaskGraphRepairCommand.Usage,
         "Enqueue one atomic ordered plan. The conductor validates and applies it; expectedFinalRoleOrder is optional. Poll the intent id. Bare replay is stable across restart; use a fresh --idempotency-key for a distinct operation.",
-        ["--goal", "--plan-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+        ["--goal", "--plan-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry Retry = new(
         RetryUsage,
         "Retry a task with operator feedback.",
-        ["--goal", "--text-file", "--cause", "--mechanical", "--autonomy", "--autonomy-policy", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", "--help", "-h"]);
+        ["--goal", "--text-file", "--cause", "--mechanical", "--autonomy", "--autonomy-policy", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry Note = new(
         NoteUsage,
@@ -305,17 +306,17 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry Progress = new(
         ProgressUsage,
         "Record task progress.",
-        ["--goal", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", "--help", "-h"]);
+        ["--goal", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry VerifyManual = new(
         VerifyManualUsage,
         "Record manual verification evidence for a task.",
-        ["--goal", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", "--help", "-h"]);
+        ["--goal", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry Adjudicate = new(
         AdjudicateUsage,
         "Atomically close, reopen for a gate, or route a task with decision evidence. Evidence may be ref or id=hash.",
-        ["--goal", "--text-file", "--ruling-text-file", "--evidence", "--cause", "--reversibility", "--precedent", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", "--help", "-h"]);
+        ["--goal", "--text-file", "--ruling-text-file", "--evidence", "--cause", "--reversibility", "--precedent", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry RecordControlReceipt = new(
         RecordControlReceiptCommand.Usage,
@@ -323,47 +324,47 @@ internal static class CliCommandHelp
         new HashSet<string>(["--goal", "--obligation", "--kind", "--command", "--exit-status", "--passed", "--failed", "--candidate-sha", "--trx", "--json", "--help", "-h"], StringComparer.OrdinalIgnoreCase),
         [], ValidateFlags: false);
 
-    public const string IntegrationScopeUsage = "Usage: integration-scope <goal-prefix> <round-id> <full-original-sha> <full-main-sha> <approve|original-only|revoke> --text-file <reason-path> --idempotency-key <key> [--path <exact-file> ...] [--approval <intent-id>] [--json]";
+    public const string IntegrationScopeUsage = "Usage: integration-scope <goal-prefix> <round-id> <full-original-sha> <full-main-sha> <approve|original-only|revoke> --text-file <reason-path> --idempotency-key <key> [--path <exact-file> ...] [--approval <intent-id>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry IntegrationScope = new(IntegrationScopeUsage,
         "Confirm exact integration scope for one open round; revoke names an approval intent id.",
-        ["--text-file", "--idempotency-key", "--path", "--approval", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+        ["--text-file", "--idempotency-key", "--path", "--approval", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry ApprovePolicyChange = new(
         ApprovePolicyChangeUsage,
         "Record a human candidate-bound approval for acceptance policy changes.",
-        ["--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+        ["--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
-    public const string CriterionEvidenceMapUsage = "Usage: criterion-evidence-map --goal <goal-prefix> --criterion <brief-number>[,<brief-number>...] [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
-    public const string CriterionEvidenceRecordUsage = "Usage: criterion-evidence-record --goal <goal-prefix> <obligation-id> operator <candidate-sha> <receipt-id> <scope> <passed|failed> <detail> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
-    public const string CriterionEvidenceSupersedeUsage = "Usage: criterion-evidence-supersede --goal <goal-prefix> <obligation-id> --reason-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
-    public const string CriterionEvidenceRepairUsage = "Usage: criterion-evidence-repair --goal <goal-prefix> <malformed-obligation-id> --criterion <brief-number> [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
+    public const string CriterionEvidenceMapUsage = "Usage: criterion-evidence-map --goal <goal-prefix> --criterion <brief-number>[,<brief-number>...] [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
+    public const string CriterionEvidenceRecordUsage = "Usage: criterion-evidence-record --goal <goal-prefix> <obligation-id> operator <candidate-sha> <receipt-id> <scope> <passed|failed> <detail> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
+    public const string CriterionEvidenceSupersedeUsage = "Usage: criterion-evidence-supersede --goal <goal-prefix> <obligation-id> --reason-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
+    public const string CriterionEvidenceRepairUsage = "Usage: criterion-evidence-repair --goal <goal-prefix> <malformed-obligation-id> --criterion <brief-number> [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
 
     public const string CriterionEvidenceRephaseUsage = "Usage: criterion-evidence-rephase --goal <goal-prefix> <obligation-id> <repositorystate|runtime> <condition> <target> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
 
     private static readonly CommandHelpEntry CriterionEvidenceMap = new(
         CriterionEvidenceMapUsage,
         "Queue a candidate-bound criterion ownership mapping for the conductor.",
-        ["--goal", "--criterion", "--version", "--idempotency-key", "--operator-actor", "--driver-session", "--help", "-h", "--json"]);
+        ["--goal", "--criterion", "--version", "--idempotency-key", "--operator-actor", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
 
     private static readonly CommandHelpEntry CriterionEvidenceRecord = new(
         CriterionEvidenceRecordUsage,
         "Queue operator evidence for a mapped criterion. Acceptance evidence comes from the acceptance executor. For a post-landing duty add --observation-json with GoalId, ObligationId, PromotedMainRevision, Scope (Kind, Condition, Target), ActivationIdentity, ActivationEvidence, ActivatedAt, ObservedAt and ActivationAttested. Scope.Kind accepts Runtime (1) or RepositoryState (0), with names in any letter case. For Runtime activation, the recording actor (human or agent) attests verified activation with ActivationAttested=true. The observation records the actor kind and identity.",
-        ["--goal", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--observation-json", "--help", "-h", "--json"]);
+        ["--goal", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--observation-json", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
 
     private static readonly CommandHelpEntry CriterionEvidenceRepair = new(
         CriterionEvidenceRepairUsage,
         "Queue an attributed repair that rebinds one malformed Unknown claim; the replacement remains pending until valid evidence arrives.",
-        ["--goal", "--criterion", "--version", "--idempotency-key", "--operator-actor", "--driver-session", "--help", "-h", "--json"]);
+        ["--goal", "--criterion", "--version", "--idempotency-key", "--operator-actor", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
 
     private static readonly CommandHelpEntry CriterionEvidenceSupersede = new(
         CriterionEvidenceSupersedeUsage,
         "Queue an attributed retirement of a pending Operator-owned post-landing duty on a completed or cleaned-up goal.",
-        ["--goal", "--reason-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--help", "-h", "--json"]);
+        ["--goal", "--reason-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
 
     private static readonly CommandHelpEntry CriterionEvidenceRephase = new(
-        CriterionEvidenceRephaseUsage,
+        CriterionEvidenceRephaseUsage + " [--wait[=<seconds>]]",
         "Queue an attributed decision to move one pending Operator obligation to PostLanding with an explicit observation scope.",
-        ["--goal", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--help", "-h", "--json"]);
+        ["--goal", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
 
     private static readonly CommandHelpEntry Recover = new(
         RecoverUsage,
@@ -598,7 +599,7 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry ExperimentTrainBacktest = new(ExperimentTrainBacktestUsage, "Read stored merge train receipts and compare drop policies.", ["--since", "--training-count", "--help", "-h"]);
     private static readonly CommandHelpEntry ExperimentApplyFlag = new(
         ExperimentApplyFlagUsage, "Queue a workspace Mutate-tier intent to apply a boolean policy flag. The conductor captures its prior value; an eligible keep reading at the stop rule records confirmed and files a make-permanent backlog item.",
-        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", "--help", "-h"]);
+        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry EpicAdd = new(
         EpicAddUsage,
@@ -634,14 +635,16 @@ internal static class CliCommandHelp
         "Append a decision dated with the current UTC time and optional attribution.", ["--text-file", "--by", "--help", "-h"]);
     private static readonly CommandHelpEntry EpicBar = new(EpicBarUsage,
         "Set legacy bar text; changed text invalidates structured proof. An empty file clears it.", ["--text-file", "--operator-actor", "--actor-kind", "--help", "-h"]);
+    internal const string EpicOutcomeDefineUsage = "Usage: epic-outcome-define <epic> --text-file <definition.json> [--operator-actor <name>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry EpicOutcomeDefine = new(
-        "Usage: epic-outcome-define <epic> --text-file <definition.json> [--operator-actor <name>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--json]",
+        EpicOutcomeDefineUsage,
         "Queue a versioned outcome definition; application requires Mutate authorization. See docs/epic-outcome-migration.md for the strict JSON contract.",
-        ["--text-file", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", "--help", "-h"]);
+        ["--text-file", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+    internal const string EpicOutcomeRecordUsage = "Usage: epic-outcome-record <epic> --text-file <evidence.json> [--operator-actor <name>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry EpicOutcomeRecord = new(
-        "Usage: epic-outcome-record <epic> --text-file <evidence.json> [--operator-actor <name>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--json]",
+        EpicOutcomeRecordUsage,
         "Queue attributed evidence for an exact bar version and requirement; submission is pending until applied.",
-        ["--text-file", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", "--help", "-h"]);
+        ["--text-file", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
     private static readonly CommandHelpEntry EpicOutcomeProposals = new(
         "Usage: epic-outcome-proposals [--json]", "Read one migration proposal per actual epic; retain unknown until an explicit owner decision.",
         ["--json", "--help", "-h"]);
@@ -798,29 +801,34 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry ExperimentReplay = new(
         CliExperimentReplayCommand.Usage, "Operator-only fixed-sample paired replay of recorded Developer rounds.",
         ["--registration", "--run", "--seed", "--value-bound", "--spec", "--json", "--help", "-h"]);
-    public const string GateCancelUsage = "Usage: gate-cancel <goal-prefix> --text-file <path> [--attempt <attempt-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]";
-    public const string ObligationRebindUsage = "Usage: obligation-rebind <goal-prefix> <OldClass> <NewClass> --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]\n" +
-        "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --to \"<new selector>\" --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]\n" +
-        "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --drop --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]";
+    internal const string CancelDispatchUsage = "Usage: cancel-dispatch [options] [--wait[=<seconds>]] [--json]";
+    public const string GateCancelUsage = "Usage: gate-cancel <goal-prefix> --text-file <path> [--attempt <attempt-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
+    public const string ResolveAttributionUsage = "Usage: resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <ref> [--evidence <ref>...] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]";
+    private static readonly CommandHelpEntry ResolveAttribution = new(
+        ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's escalated attribution on the next conductor tick.",
+        ["--evidence", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+    public const string ObligationRebindUsage = "Usage: obligation-rebind <goal-prefix> <OldClass> <NewClass> --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
+        "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --to \"<new selector>\" --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
+        "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --drop --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry ObligationRebind = new(
         ObligationRebindUsage, "Queue an operator class rebind for a pending gate test obligation at the current brief on the next tick.",
-        ["--selector", "--to", "--drop", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
-    public const string MultiRepositoryLandingRepairUsage = "Usage: repair-multi-repository-landing <goal-prefix> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]";
+        ["--selector", "--to", "--drop", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+    public const string MultiRepositoryLandingRepairUsage = "Usage: repair-multi-repository-landing <goal-prefix> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry MultiRepositoryLandingRepair = new(
         MultiRepositoryLandingRepairUsage, "Queue repair of a compensated tuple landing on the next conductor tick; re-gating is required.",
-        ["--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+        ["--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
     private static readonly CommandHelpEntry GateCancel = new(
         GateCancelUsage, "Queue a typed request that stops the goal's live gate attempt without a verdict on the next tick.",
-        ["--text-file", "--attempt", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", "--help", "-h"]);
+        ["--text-file", "--attempt", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
     private static readonly CommandHelpEntry ExecutorSetSlots = new(
         ExecutorSetSlotsUsage, "Queue an audited host executor slot change for the next tick.",
-        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", "--help", "-h"]);
+        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
     private static readonly CommandHelpEntry ExecutorSetEnabled = new(
         ExecutorSetEnabledUsage, "Queue an audited executor admission change for future configuration snapshots.",
-        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", "--help", "-h"]);
+        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
     private static readonly CommandHelpEntry FocusedEvidenceSet = new(
         FocusedEvidenceSetUsage, "Queue an audited focused-evidence setting change for the next tick.",
-        ["--mode", "--sample-every", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", "--help", "-h"]);
+        ["--mode", "--sample-every", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     public const string BoardSimulateUsage = "Usage: board-simulate [--day <yyyy-MM-dd>] [--width <1-4>] [--train-size <0|3|4>] [--cohorts on|off] [--drop newest|lowest-pass-rate] [--seed <n>] [--json]";
 
@@ -838,13 +846,13 @@ internal static class CliCommandHelp
         LessonUsage,
         "Queue an evidence-backed lesson record or retirement for the conductor tick.",
         ["--situation", "--rule", "--evidence", "--applies-to", "--goal", "--until-goal", "--actor-kind",
-         "--operator-actor", "--idempotency-key", "--reason", "--json", "--help", "-h"]);
+         "--operator-actor", "--idempotency-key", "--reason", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry Escape = new(
         EscapeUsage,
         "Queue an evidence-backed post-landing escape record for the conductor tick.",
         ["--goal", "--reason", "--evidence", "--found-by-goal", "--actor-kind",
-         "--operator-actor", "--idempotency-key", "--json", "--help", "-h"]);
+         "--operator-actor", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry Lessons = new(
         LessonsUsage,
@@ -855,7 +863,7 @@ internal static class CliCommandHelp
         DirectiveUsage,
         "Queue an owner directive record, retirement or handoff as a workspace intent.",
         ["--kind", "--text-file", "--expires-at", "--until-handoff", "--reason", "--note",
-         "--actor-kind", "--operator-actor", "--idempotency-key", "--json", "--help", "-h"]);
+         "--actor-kind", "--operator-actor", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
 
     private static readonly CommandHelpEntry Directives = new(
         DirectivesUsage,
@@ -978,11 +986,11 @@ internal static class CliCommandHelp
             ["start-dispatches"] = BatchStartFlags(includeGoal: true),
             ["refresh-dispatches"] = Flags("--autonomy", "--autonomy-policy", "--goal"),
             ["logs"] = GoalScopedTaskFlags(),
-            ["cancel-dispatch"] = Flags("--goal", "--completion-build-operation", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json"),
-            ["goal-priority"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json"),
+            ["cancel-dispatch"] = Flags("--goal", "--completion-build-operation", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag),
+            ["goal-priority"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
             ["goal-branch-commit"] = Flags("--message", "--resume", "--wait", "--operator-actor", "--actor-kind"),
-            ["provider-reset"] = Flags("--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json"),
-            ["goal-isolation"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json"),
+            ["provider-reset"] = Flags("--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
+            ["goal-isolation"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
             ["accept"] = Flags(
                 "--autonomy", "--autonomy-policy", "--keep-workspace", "--no-record", "--skip-verify")
         };
@@ -1097,6 +1105,11 @@ internal static class CliCommandHelp
     {
         return TryResolveHelpCommand(args, out _, out _) || (HasHelpFlag(args) && TryResolveEntry(args, out _));
     }
+
+    internal static string GetUsage(IReadOnlyList<string> args) =>
+        TryResolveEntry(args, out var entry)
+            ? entry.Usage
+            : throw new InvalidOperationException($"No usage entry for '{args[0]}'.");
 
     internal static void ThrowIfInvalidFlags(IReadOnlyList<string> args)
     {
@@ -1552,6 +1565,11 @@ internal static class CliCommandHelp
         if (args[0].Equals("gate-cancel", StringComparison.OrdinalIgnoreCase))
         {
             entry = GateCancel;
+            return true;
+        }
+        if (args[0].Equals(OperatorIntentVerbs.AttributionResolve, StringComparison.OrdinalIgnoreCase))
+        {
+            entry = ResolveAttribution;
             return true;
         }
         if (args[0].Equals("obligation-rebind", StringComparison.OrdinalIgnoreCase))
@@ -2172,7 +2190,7 @@ internal static class CliCommandHelp
                 command.Equals("lifecycle-simple-goal", StringComparison.OrdinalIgnoreCase)
                     ? $"Usage: {command} <objective> --confirm-batch-start [--confirm-large-paid-subscription-start] [--confirm-readiness-risk] [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--epic <id-or-title>] [--autonomy <policy>]"
                     : command.Equals("cancel-dispatch", StringComparison.OrdinalIgnoreCase)
-                    ? $"Usage: {command} [options] [--json]"
+                    ? CancelDispatchUsage
                     : command.Equals("goal-isolation", StringComparison.OrdinalIgnoreCase)
                     ? CliGoalIsolationCommand.Usage
                     : command.Equals("goal-priority", StringComparison.OrdinalIgnoreCase)

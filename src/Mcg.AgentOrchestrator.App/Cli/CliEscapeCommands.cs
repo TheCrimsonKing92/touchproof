@@ -17,6 +17,9 @@ internal static class CliEscapeCommands
         {
             CliCommandHelp.ThrowIfInvalidFlags(args);
             args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var emitAgentReadEnvelope);
+            args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
+            if (emitAgentReadEnvelope && waitSeconds.HasValue)
+                throw new ArgumentException(CliCommandHelp.EscapeUsage);
             if (args.Count < 2 || !args[1].Equals("record", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException(CliCommandHelp.EscapeUsage);
             var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -48,11 +51,12 @@ internal static class CliEscapeCommands
                 JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [], attribution.Actor,
                 attribution.Channel, attribution.AuthenticationAssurance, DateTimeOffset.UtcNow,
                 ActorKind: attribution.ActorKind);
-            var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory,
-                workspace.LogDirectory).EnqueueAsync(intent).GetAwaiter().GetResult();
+            var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory,
+                workspace.LogDirectory);
+            var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
             OperatorIntentSubmissionOutput.PrintWorkspace(persisted, workspace.OrchestratorDirectory,
                 emitAgentReadEnvelope, output);
-            return 0;
+            return OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, output ?? Console.Out, waitSeconds);
         }
         catch (Exception ex)
         {

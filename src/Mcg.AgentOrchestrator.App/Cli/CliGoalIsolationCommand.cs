@@ -7,7 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class CliGoalIsolationCommand
 {
-    internal const string Usage = "Usage: goal-isolation <goal-prefix> <solo|none> [--reason <text>] [--idempotency-key <key>] [--json]";
+    internal const string Usage = "Usage: goal-isolation <goal-prefix> <solo|none> [--reason <text>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
 
     internal static bool IsCommand(IReadOnlyList<string> args) =>
         args.Count > 0 && args[0].Equals(OperatorIntentVerbs.GoalIsolation, StringComparison.OrdinalIgnoreCase);
@@ -16,6 +16,9 @@ internal static class CliGoalIsolationCommand
     {
         CliCommandHelp.ThrowIfInvalidFlags(parts);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitJson);
+        parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
+        if (emitJson && waitSeconds.HasValue)
+            throw new ArgumentException(Usage);
         if (parts.Count < 3 || parts[1].StartsWith("--"))
             throw new ArgumentException(Usage);
         if (!GoalIsolations.TryParse(parts[2], out var isolation))
@@ -32,9 +35,9 @@ internal static class CliGoalIsolationCommand
             JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
             attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance,
             DateTimeOffset.UtcNow, ActorKind: attribution.ActorKind);
-        var persisted = (intentStore ?? SqliteOperatorIntentStore.ForDirectories(
-            context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory))
-            .EnqueueAsync(intent).GetAwaiter().GetResult();
+        intentStore ??= SqliteOperatorIntentStore.ForDirectories(
+            context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory);
+        var persisted = intentStore.EnqueueAsync(intent).GetAwaiter().GetResult();
         if (emitJson)
         {
             // Preserve the submitted-intent envelope and add this command's payload.
@@ -47,6 +50,8 @@ internal static class CliGoalIsolationCommand
         }
         else
             OperatorIntentSubmissionOutput.PrintAnswer(persisted, context.Workspace.OrchestratorDirectory, goal.Id.Value, false);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, intentStore, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
         return false;
     }
 

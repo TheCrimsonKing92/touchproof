@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -9,6 +10,15 @@ internal static partial class ConductorGitRevisionReader
         new(
             ReadRequiredCommit(worktreePath, "HEAD"),
             ReadRequiredCommit(worktreePath, $"{integrationBranch}^{{commit}}"));
+
+    internal static GateReadyCandidateRevisionPair? TryReadGoalPair(
+        string? executionDirectory, string integrationBranch, GoalId goalId)
+    {
+        var path = executionDirectory is null ? null : GoalWorktrees.TryResolve(executionDirectory, goalId);
+        if (path is null) return null;
+        try { return ReadRequiredPair(path, integrationBranch); }
+        catch (InvalidOperationException) { return null; }
+    }
 
     internal static string ReadRequiredCommit(string worktreePath, string reference)
     {

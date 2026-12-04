@@ -9,7 +9,7 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class CliTaskGraphRepairCommand
 {
-    internal const string Usage = "Usage: repair-task-graph [--goal <prefix>] --plan-file <path> [--idempotency-key <key>] [--json]";
+    internal const string Usage = "Usage: repair-task-graph [--goal <prefix>] --plan-file <path> [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     internal static bool IsCommand(IReadOnlyList<string> args) => args.Count > 0 &&
         (args[0].Equals("add-task", StringComparison.OrdinalIgnoreCase) ||
          args[0].Equals(OperatorIntentVerbs.TaskGraphRepair, StringComparison.OrdinalIgnoreCase));
@@ -23,7 +23,9 @@ internal static class CliTaskGraphRepairCommand
         {
             if (!args[i].StartsWith("--")) { positional.Add(args[i]); continue; }
             flags.Add(args[i]);
-            if (!args[i].Equals("--json", StringComparison.OrdinalIgnoreCase) && !args[i].Contains('='))
+            if (!args[i].Equals("--json", StringComparison.OrdinalIgnoreCase) &&
+                !args[i].Equals(OperatorIntentSubmissionWait.Flag, StringComparison.OrdinalIgnoreCase) &&
+                !args[i].Contains('='))
             {
                 if (i + 1 >= args.Count || args[i + 1].StartsWith("--"))
                     throw new ArgumentException($"{args[i]} requires a value.");
@@ -61,8 +63,12 @@ internal static class CliTaskGraphRepairCommand
     {
         CliCommandHelp.ThrowIfInvalidFlags(args);
         args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var json);
+        args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
+        var isRepair = args[0].Equals(OperatorIntentVerbs.TaskGraphRepair, StringComparison.OrdinalIgnoreCase);
+        if (json && waitSeconds.HasValue)
+            throw new ArgumentException(isRepair ? Usage : CliCommandHelp.AddTaskUsage);
         TaskGraphRepairOperatorIntentPayload plan;
-        if (args[0].Equals(OperatorIntentVerbs.TaskGraphRepair, StringComparison.OrdinalIgnoreCase))
+        if (isRepair)
         {
             var path = Flag(args, "--plan-file") ?? throw new ArgumentException(Usage);
             try
@@ -98,9 +104,11 @@ internal static class CliTaskGraphRepairCommand
         var intent = new OperatorIntentRecord(Guid.NewGuid().ToString("N"), key, OperatorIntentVerbs.TaskGraphRepair,
             goal.Id.Value, null, payload, [], actor.Actor, actor.Channel, actor.AuthenticationAssurance,
             DateTimeOffset.UtcNow, ActorKind: actor.ActorKind);
-        var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-            .EnqueueAsync(intent).GetAwaiter().GetResult();
+        var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
         OperatorIntentSubmissionOutput.PrintGraphRepair(persisted, workspace.OrchestratorDirectory, json);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
         return false;
     }
 

@@ -19,12 +19,30 @@ internal sealed class ConductorHandoffSchemaUpgrade(
 
     internal sealed record Outcome(bool Applied, bool Failed, bool SetupStarted,
         bool TerminationConfirmed, string Reason, string BackupDirectory,
-        IReadOnlyList<StoreSetupPlanEntry> Before, IReadOnlyList<StoreSetupPlanEntry>? After,
+        IReadOnlyList<StoreSetupPlanEntry>? Before, IReadOnlyList<StoreSetupPlanEntry>? After,
         string Detail)
     {
-        internal string Stores => string.Join(",", Before.Where(e => e.RequiresMigration)
+        internal string Stores => Before is null ? "" : string.Join(",", Before.Where(e => e.RequiresMigration)
             .Select(e => $"{e.StoreName}:{e.RecordedVersion ?? 0}->{e.RequiredVersion}"));
-        internal string Progress => "completed=" + string.Join(",", Before.Where(e =>
+        internal string CompatibilityFields
+        {
+            get
+            {
+                var pending = Before?.Where(entry => entry.RequiresMigration).ToArray() ?? [];
+                var classes = pending.Select(entry => entry.Compatibility).ToArray();
+                if (classes.Length == 0 || classes.Contains(StoreSetupPendingStep.Unknown))
+                    return "compatibility=unknown breaking_steps=unknown";
+                if (classes.All(compatibility => compatibility == StoreSetupPendingStep.Expand))
+                    return "compatibility=expand breaking_steps=none";
+
+                var breakingSteps = pending.SelectMany(entry => entry.PendingSteps!
+                    .Where(step => step.Compatibility == StoreSetupPendingStep.Breaking)
+                    .Select(step => FormattableString.Invariant($"{entry.StoreName}:{step.Number}")));
+                return $"compatibility=breaking breaking_steps={string.Join(",", breakingSteps)}";
+            }
+        }
+
+        internal string Progress => Before is null ? "completed=" : "completed=" + string.Join(",", Before.Where(e =>
                 After?.Any(a => a.StoreName == e.StoreName && a.RecordedVersion == e.RequiredVersion) == true)
             .Select(e => e.StoreName)) + " pending=" + string.Join(",", Before.Where(e =>
                 After?.Any(a => a.StoreName == e.StoreName && a.RecordedVersion == e.RequiredVersion) != true)
@@ -35,9 +53,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         bool previousChildExited, string stdoutPath, CancellationToken cancellationToken)
     {
         var before = TryPlan(successorDll, bindingArguments, cancellationToken);
-        if (before is null)
-            return new(false, false, false, true, "plan-unavailable", "none", [], null, "");
-        if (before.Any(e => e.IsNewer) || !before.Any(e => e.RequiresMigration))
+        if (before is not null && (before.Any(e => e.IsNewer) || !before.Any(e => e.RequiresMigration)))
             return new(false, false, false, true, "unchanged", "none", before, null, "");
 
         var backup = "none";
@@ -70,8 +86,15 @@ internal sealed class ConductorHandoffSchemaUpgrade(
                         ? probe.IsSameProcess(pid, started) : probe.IsRunning(pid);
                     if (active) throw new InvalidOperationException("Conductor lock names a live owner.");
                 }
-                reason = DrainFailure(stdoutPath);
-                if (reason.Length > 0) throw new InvalidOperationException("Exited child's relaunch log does not prove quiescence.");
+                if (StateSchemaCompatibility.RequiresQuiescence(PendingStepKinds(before)))
+                {
+                    reason = DrainFailure(stdoutPath);
+                    if (reason.Length > 0) throw new InvalidOperationException("Exited child's relaunch log does not prove quiescence.");
+                }
+                if (before is null)
+                    return new(false, true, false, true, "plan-unavailable", "none", null, null,
+                        "Successor setup plan is unavailable. The stores requiring backup could not be determined.");
+
                 reason = "backup";
                 var safeCommit = string.Concat(commit.Where(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
                 if (safeCommit.Length == 0) safeCommit = "unknown";
@@ -121,6 +144,16 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         }
     }
 
+    // Feeds the shared predicate: an unavailable plan or an unclassified store yields null (unknown), which requires quiescence.
+    private static IEnumerable<StateSchemaCompatibilityKind?>? PendingStepKinds(IReadOnlyList<StoreSetupPlanEntry>? plan) =>
+        plan?.Where(entry => entry.RequiresMigration).SelectMany(entry =>
+            entry.Compatibility == StoreSetupPendingStep.Unknown
+                ? new StateSchemaCompatibilityKind?[] { null }
+                : entry.PendingSteps!.Select(step => (StateSchemaCompatibilityKind?)(
+                    step.Compatibility == StoreSetupPendingStep.Breaking
+                        ? StateSchemaCompatibilityKind.Breaking
+                        : StateSchemaCompatibilityKind.Expand)));
+
     internal static string DrainFailure(string path)
     {
         var lines = File.ReadAllLines(path);
@@ -154,7 +187,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             if (line.StartsWith("repository: ", StringComparison.Ordinal) ||
                 line.StartsWith("Forward migration requires exclusive conductor ownership: ", StringComparison.Ordinal)) continue;
             var match = Regex.Match(line,
-                @"^(?<name>[\w-]+): recorded (?<from>missing|[0-9]+); required (?<to>[0-9]+); action (?<action>refuse-newer|migrate|current) \((?<path>.+)\)$");
+                @"^(?<name>[\w-]+): recorded (?<from>missing|[0-9]+); required (?<to>[0-9]+); action (?<action>refuse-newer|migrate|current) \((?<path>.+)\)(?: compatibility (?<steps>[0-9]+:[\w-]+(?:,[0-9]+:[\w-]+)*))?$");
             if (!match.Success || !int.TryParse(match.Groups["to"].Value, out var required) || required < 1)
                 return null;
             int? recorded = null;
@@ -166,7 +199,22 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             var path = Path.GetFullPath(match.Groups["path"].Value);
             if (!string.Equals(Path.GetDirectoryName(path), Path.GetFullPath(orchestratorDirectory), StringComparison.OrdinalIgnoreCase))
                 return null;
-            var entry = new StoreSetupPlanEntry(match.Groups["name"].Value, path, recorded, required);
+            List<StoreSetupPendingStep>? pendingSteps = null;
+            if (match.Groups["steps"].Success)
+            {
+                pendingSteps = [];
+                foreach (var token in match.Groups["steps"].Value.Split(','))
+                {
+                    var separator = token.IndexOf(':');
+                    if (!int.TryParse(token.AsSpan(0, separator), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+                        return null;
+                    pendingSteps.Add(new(number, token[(separator + 1)..]));
+                }
+            }
+            var entry = new StoreSetupPlanEntry(match.Groups["name"].Value, path, recorded, required)
+            {
+                PendingSteps = pendingSteps
+            };
             if (entry.Action != match.Groups["action"].Value || entries.Any(e => e.StoreName == entry.StoreName)) return null;
             entries.Add(entry);
         }
