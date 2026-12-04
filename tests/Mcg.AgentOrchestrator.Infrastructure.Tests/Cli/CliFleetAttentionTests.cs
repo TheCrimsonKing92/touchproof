@@ -626,6 +626,157 @@ public sealed class CliFleetAttentionTests
         });
     }
 
+    [Fact]
+    public async Task HandoffFailure_ObservedShape_YieldsOneRowWithPhaseReasonAndStores()
+    {
+        using var fixture = new Fixture();
+        WriteObservedHandoffFailure(fixture.Home.ConductEventsLogPath);
+
+        var result = await ReadHandoffAttentionAsync(fixture);
+
+        var row = Assert.Single(result.Items);
+        Assert.True(result.Complete);
+        Assert.Equal(1, result.Total);
+        Assert.Equal(1, Assert.Single(result.Projects).ItemCount);
+        Assert.Equal("home", row.Project);
+        Assert.Equal("handoff-failure", row.Source);
+        Assert.Equal("handoff-attempt-117", row.ItemId);
+        Assert.Equal("schema-upgrade", row.Kind);
+        Assert.Equal(Now.UtcDateTime.ToString("O", CultureInfo.InvariantCulture), row.RaisedAt);
+        Assert.Contains("phase=schema-upgrade reason=detached-workers", row.Question);
+        Assert.Contains("Pending schema stores are state-migrations:16->17", row.Question);
+        Assert.Contains("older build than main", row.Question);
+        Assert.Collection(row.NextAction!.Split(". ", StringSplitOptions.RemoveEmptyEntries),
+            step => Assert.Contains("affected project's repository root in PowerShell, use a checkout with the compatible build and set $env:MCG_ORCHESTRATOR_LAUNCHER_INTREE = '1'", step),
+            step => Assert.Contains(@".\mcg-orchestrator.cmd conductor stop and confirm the old owner has exited", step),
+            step => Assert.Contains(@"In the same shell, run .\mcg-orchestrator.cmd conductor setup --plan and inspect the plan", step),
+            step => Assert.Contains(@".\mcg-orchestrator.cmd conductor setup followed by .\mcg-orchestrator.cmd conductor start --clear-stop", step));
+    }
+
+    [Theory]
+    [InlineData("no-handoff-lines")]
+    [InlineData("adopted-after")]
+    [InlineData("rotated-failure-active-adoption")]
+    [InlineData("handoff-after")]
+    public async Task HandoffFailure_ResolvedOrAbsent_YieldsNoRow(string scenario)
+    {
+        using var fixture = new Fixture();
+        var active = fixture.Home.ConductEventsLogPath;
+        if (scenario == "no-handoff-lines")
+        {
+            WriteConductLog(active, (Now, $"GOAL goal={GoalIdValue}"));
+        }
+        else
+        {
+            var rotated = scenario == "rotated-failure-active-adoption";
+            var path = rotated ? Path.Combine(fixture.Home.LogDirectory, "conduct-events-20261001120000.log") : active;
+            WriteObservedHandoffFailure(path);
+            Assert.Equal("handoff-failure", Assert.Single((await ReadHandoffAttentionAsync(fixture)).Items).Source);
+
+            var resolution = scenario == "handoff-after" ? "LOOP_HANDOFF attempt=118" : "ACTIVATION_ADOPTED adoptedCommit=successor";
+            // Active follows all rotations even when its event has the same timestamp.
+            var entry = ConductLogLine(rotated ? Now : Now.AddSeconds(1), resolution);
+            File.AppendAllLines(active, [entry]);
+        }
+
+        var result = await ReadHandoffAttentionAsync(fixture);
+        Assert.True(result.Complete);
+        Assert.Empty(result.Items);
+        Assert.Equal(0, Assert.Single(result.Projects).ItemCount);
+    }
+
+    [Fact]
+    public async Task HandoffFailure_NewestOutcome_DoesNotBorrowFromOtherAttempts()
+    {
+        using var fixture = new Fixture();
+        var active = fixture.Home.ConductEventsLogPath;
+        WriteConductLog(Path.Combine(fixture.Home.LogDirectory, "conduct-events-20261001120000-2.log"),
+            (Now, "LOOP_HANDOFF_FAILED attempt=116 phase=readiness reason=probe"));
+        WriteConductLog(Path.Combine(fixture.Home.LogDirectory, "conduct-events-20261001120000-10.log"),
+            (Now, "LOOP_HANDOFF_SCHEMA_UPGRADE attempt=117 stores=unrelated:4->5 result=failed"),
+            (Now, "LOOP_HANDOFF_FAILED attempt=118 reason=exit"));
+        WriteConductLog(active,
+            (Now.AddSeconds(-1), "LOOP_HANDOFF attempt=115"),
+            (Now.AddSeconds(1), "ACTIVATION_ADOPTED project=another-project"),
+            (Now.AddSeconds(2), "LOOP_HANDOFF_RETRY_SCHEDULED attempt=119"));
+        File.AppendAllText(active, """{"timestamp":"2026-10-01T12:00:03Z","eventKind":"loop-handoff","detail":"LOOP_HANDOFF attempt=119""");
+
+        var row = Assert.Single((await ReadHandoffAttentionAsync(fixture)).Items);
+        Assert.Equal("handoff-attempt-118", row.ItemId);
+        Assert.Contains("phase=unknown reason=exit", row.Question);
+        Assert.Contains("Pending schema stores are unknown", row.Question);
+        Assert.DoesNotContain("unrelated", row.Question);
+    }
+
+    [Fact]
+    public async Task HandoffFailure_FailureStoresTakePrecedenceAndOnlyPendingStoresAppear()
+    {
+        using var fixture = new Fixture();
+        WriteConductLog(fixture.Home.ConductEventsLogPath,
+            (Now.AddSeconds(-1), "LOOP_HANDOFF_SCHEMA_UPGRADE attempt=117 stores=pending-store:1->2 result=failed"),
+            (Now, "LOOP_HANDOFF_FAILED attempt=117 phase=schema-upgrade reason=setup exited " +
+                "stores=completed-store:2->3,pending-store:4->5 completed=completed-store pending=pending-store detail=setup error"));
+
+        var row = Assert.Single((await ReadHandoffAttentionAsync(fixture)).Items);
+        Assert.Contains("reason=setup exited.", row.Question);
+        Assert.Contains("Pending schema stores are pending-store:4->5", row.Question);
+        Assert.DoesNotContain("pending-store:1->2", row.Question);
+        Assert.DoesNotContain("completed-store", row.Question);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cli_HandoffFailure_AppearsInTextAndJson(bool json)
+    {
+        using var fixture = new Fixture();
+        await fixture.SeedAsync(fixture.Home);
+        WriteObservedHandoffFailure(fixture.Home.ConductEventsLogPath);
+        var before = fixture.Snapshot();
+
+        var child = json ? fixture.Run("attention", "fleet", "--json") : fixture.Run("attention", "fleet");
+
+        Assert.Equal(0, child.ExitCode);
+        if (json)
+        {
+            using var document = JsonDocument.Parse(child.StandardOutput);
+            AssertEnvelope(document.RootElement);
+            var payload = document.RootElement.GetProperty("payload");
+            Assert.Equal(1, payload.GetProperty("total").GetInt32());
+            var row = Assert.Single(payload.GetProperty("items").EnumerateArray());
+            Assert.Equal("handoff-failure", row.GetProperty("source").GetString());
+            Assert.Contains("phase=schema-upgrade reason=detached-workers", row.GetProperty("question").GetString());
+            Assert.Contains("state-migrations:16->17", row.GetProperty("question").GetString());
+            Assert.Contains("MCG_ORCHESTRATOR_LAUNCHER_INTREE", row.GetProperty("nextAction").GetString());
+        }
+        else
+        {
+            Assert.Contains("source=handoff-failure", child.StandardOutput);
+            Assert.Contains("phase=schema-upgrade reason=detached-workers", child.StandardOutput);
+            Assert.Contains("state-migrations:16->17", child.StandardOutput);
+            Assert.Contains("next: From the affected project's repository root in PowerShell", child.StandardOutput);
+            Assert.Contains("MCG_ORCHESTRATOR_LAUNCHER_INTREE", child.StandardOutput);
+        }
+        Assert.Equal(before, fixture.Snapshot());
+    }
+
+    private static Task<FleetAttentionResult> ReadHandoffAttentionAsync(Fixture fixture) =>
+        FleetAttentionReader.ReadAsync(fixture.Catalog(), 50, Now.AddDays(1), read: (_, _, _) => Task.FromResult(Context()));
+
+    private static void WriteObservedHandoffFailure(string path) => WriteConductLog(path,
+        (Now.AddSeconds(-2), "LOOP_HANDOFF_STAGING attempt=117 repositoryHead=resolve-pending"),
+        (Now.AddSeconds(-1), "LOOP_HANDOFF_SCHEMA_UPGRADE stores=state-migrations:16->17 backup= result=failed"),
+        (Now, "LOOP_HANDOFF_FAILED attempt=117 reason=detached-workers completed= pending=state-migrations backup= detail=drain detached"));
+
+    private static void WriteConductLog(string path, params (DateTimeOffset At, string Detail)[] events)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllLines(path, events.Select(item => ConductLogLine(item.At, item.Detail)));
+    }
+
+    private static string ConductLogLine(DateTimeOffset at, string detail) =>
+        JsonSerializer.Serialize(new { timestamp = at, eventKind = "loop-handoff", detail }, JsonOptions);
+
     private static AttentionJsonReadContext Context(params CollaborationItem[] items) => new([], items, [], [], []);
 
     private static void AssertEnvelope(JsonElement envelope)

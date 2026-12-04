@@ -48,8 +48,11 @@ public static TaskQuery ParseTaskQuery(IEnumerable<string> tokens)
     return new TaskQuery(status, role, idPrefix, evidence, eventKind);
 }
 
+internal static bool IsTaskQueryField(string token) =>
+    token.ToLowerInvariant() is "status" or "role" or "id" or "evidence" or "event";
+
 public static string TaskQueryUsage()
 {
-    return "Usage: tasks [status <status>] [role <role>] [id <task-id-prefix>] [evidence <kind>] [event <kind>]";
+    return "Usage: tasks [<goal-prefix>|--goal <goal-prefix>] [status <status>] [role <role>] [id <task-id-prefix>] [evidence <kind>] [event <kind>]";
 }
 }
