@@ -15,7 +15,8 @@ internal static class AttentionAgentReadView
         IReadOnlyList<AttentionPostLandingDuty>? postLandingDuties = null,
         IReadOnlyList<PlannerBriefAmendmentHoldAttentionView.Wait>? amendmentHolds = null,
         object[]? unlinkedGoals = null,
-        IReadOnlyList<CostGoalOutcomeAttentionView.Row>? costGoalOutcomes = null)
+        IReadOnlyList<CostGoalOutcomeAttentionView.Row>? costGoalOutcomes = null,
+        GlobalAttentionJsonCompaction? compaction = null)
     {
         var renderTime = PostLandingFollowUpAttention.CaptureRenderTime(time);
         var payload = UnlinkedGoalAttentionView.WithRows(PostLandingFollowUpAttention.WithRows(WithPostLandingDuties(PlannerBriefAmendmentHoldAttentionView.WithRows(new Dictionary<string, object?>
@@ -31,9 +32,10 @@ internal static class AttentionAgentReadView
                 ["providerHolds"] = (providerHolds ?? []).Select(ProviderUsageHoldJson.Row).ToArray(),
                 ["ownerQuestionHolds"] = OwnerQuestionRows(ownerQuestions, goals)
             }, amendmentHolds?.Select(wait => wait.Hold).ToArray()), DutyRows(postLandingDuties, goals)), waits, goals, renderTime.GetUtcNow()), unlinkedGoals);
-        return AgentReadEnvelope.Serialize(AgentReadEnvelope.AttentionSchema, AgentReadEnvelope.AttentionSchemaVersion,
-            CostGoalOutcomeAttentionView.WithRows(
-                AttentionOperatorPreLandingEvidenceView.WithRows(payload, goals), costGoalOutcomes, includeCounts: false),
+        payload = CostGoalOutcomeAttentionView.WithRows(
+            AttentionOperatorPreLandingEvidenceView.WithRows(payload, goals), costGoalOutcomes, includeCounts: false);
+        compaction?.AddOmissions(payload);
+        return AgentReadEnvelope.Serialize(AgentReadEnvelope.AttentionSchema, AgentReadEnvelope.AttentionSchemaVersion, payload,
             new JsonSerializerOptions(JsonSerializerDefaults.Web), renderTime);
     }
 
