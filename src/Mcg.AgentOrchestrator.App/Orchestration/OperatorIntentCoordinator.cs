@@ -23,6 +23,7 @@ internal sealed partial class OperatorIntentCoordinator
     private readonly IOperatorIntentStore _store;
     private readonly string? _orchestratorDirectory;
     internal OperatorGateCancellation? GateCancellation { get; init; }
+    internal OperatorIntentAttributionResolutionApplier? AttributionResolution { get; init; }
     internal MultiRepositoryLandingRepair? LandingRepair { get; init; }
     internal CohortMemberReopenedGateAbandonment? ReopenedMemberGateAbandonment { get; init; }
     internal Func<Goal, GoalLifecycleState>? ResolveLifecycleState { get; init; }
@@ -142,6 +143,8 @@ internal sealed partial class OperatorIntentCoordinator
                 workspace.IntegrationBranch, (g, t, n, k, c) => throw new InvalidOperationException("Intent application cannot retry integration."),
                 _ => throw new InvalidOperationException("Intent application cannot dispatch integration."), statePath: workspace.SqliteStatePath),
             GateCancellation = new(solo, grouped, events),
+            AttributionResolution = new(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName),
+                goal => ConductorGitRevisionReader.TryReadGoalPair(workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id)),
             LandingRepair = new(workspace, OrchestratorProjectRegistry.CreateDefault()),
             ReopenedMemberGateAbandonment = new(grouped, events),
             ResolveLifecycleState = goal => GoalLifecycle.ResolveState(goal,
@@ -559,6 +562,10 @@ internal sealed partial class OperatorIntentCoordinator
                 return;
             case OperatorIntentVerbs.GateCancel:
                 (GateCancellation ?? throw new InvalidOperationException("gate-cancel-unavailable")).Apply(kernel, goal, intent, _utcNow());
+                return;
+            case OperatorIntentVerbs.AttributionResolve:
+                (AttributionResolution ?? throw new InvalidOperationException("attribution-resolution-unavailable"))
+                    .Apply(kernel, goal, intent, _utcNow());
                 return;
             case OperatorIntentVerbs.ObligationRebind:
                 ObligationRebindIntentHandler.Apply(kernel, goal, intent,

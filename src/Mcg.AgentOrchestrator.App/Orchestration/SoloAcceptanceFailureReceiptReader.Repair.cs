@@ -195,7 +195,7 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         var rows = findings.Where(finding => finding.Feedback is not null)
             .DistinctBy(finding => finding.Identity, StringComparer.Ordinal)
             .OrderBy(finding => finding.Identity, StringComparer.Ordinal).ToArray();
-        return rows.Length == 0 ? null : new("solo", rows[0].Attempt, rows[0].Candidate,
+        return rows.Length == 0 ? null : new("solo", rows[0].Attempt, rows[0].ClassifiedCandidate,
             rows.Select(row => row.Identity).ToArray(),
             string.Join(Environment.NewLine, rows.Select(row => $"reproduced {row.Identity}: {row.Feedback}")));
     }

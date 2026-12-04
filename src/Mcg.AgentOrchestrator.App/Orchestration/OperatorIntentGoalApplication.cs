@@ -90,6 +90,14 @@ internal static class OperatorIntentGoalApplication
 
             var (batch, retryAnswerIds) = OperatorIntentBatchPolicy.SelectPreparationBatch(
                 intents.CaptureGoalBatch().Where(intent => intent.GoalId == goalId.Value));
+            if (batch.Any(intent => intent.Verb == OperatorIntentVerbs.AttributionResolve))
+            {
+                batch = batch.OrderBy(intent => intent.Status != OperatorIntentStatus.Claimed)
+                    .TakeWhile(intent => intent.Verb != OperatorIntentVerbs.AttributionResolve).ToArray();
+                if (batch.Count == 0)
+                    return new OperatorIntentOfflineOutcome.Refused("resolve-attribution is pending for the next conductor tick.");
+                retryAnswerIds = null;
+            }
             var supersessionOnly = batch.Count > 0 && OperatorIntentBatchPolicy.IsSupersession(batch[0]);
             var publicationBound = false;
             if (!supersessionOnly && goal.OutstandingPostLandingDuties.Any(item => item.Publication is null) &&
