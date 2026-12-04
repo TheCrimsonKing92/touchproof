@@ -54,7 +54,7 @@ internal sealed class OwnerQuestionReadModelState(
             foreach (var item in metadata)
             {
                 if (loadedIds.Contains(item.Id) || !facts.TryGetValue(item.Id, out var fact)) continue;
-                var status = Enum.Parse<GoalStatus>(item.Status, ignoreCase: true);
+                var status = fact.StatusAfterWaitRepair ?? Enum.Parse<GoalStatus>(item.Status, ignoreCase: true);
                 goals.Add(item.Id, status);
                 if (fact.AllTasksCompleted && status is GoalStatus.Active or GoalStatus.Parked)
                     awaitingVerificationGoals.Add(item.Id);
@@ -90,9 +90,7 @@ internal sealed class OwnerQuestionReadModelState(
     {
         var requestGoals = requests.Select(request => request.GoalId).ToHashSet(StringComparer.Ordinal);
         return metadata.Where(item => requestGoals.Contains(item.Id) || _terminalHolds.ContainsKey(item.Id) ||
-                facts.TryGetValue(item.Id, out var fact) && (fact.HasStewardOwnerQuestion ||
-                    // An orphan wait can have a decision in the task timeline but no request row yet.
-                    fact.HasWaitingForHumanTask && !item.Status.Equals(nameof(GoalStatus.Parked), StringComparison.OrdinalIgnoreCase)))
+                facts.TryGetValue(item.Id, out var fact) && (fact.HasStewardOwnerQuestion || fact.HasRepairableHumanWait))
             .Select(item => new GoalId(item.Id)).Distinct().ToArray();
     }
 

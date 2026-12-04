@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
 
 public sealed class OwnerQuestionDecisionLoadNarrowingTests
 {
@@ -30,13 +31,23 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         await AssertMatchesOracleAsync(scenario, new Probe(scenario, state), directory.Path);
     }
 
-    [Fact]
-    public async Task NoOpenDecisions_LoadsNoSnapshots_AndReturnsNoQuestions()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NoOpenDecisions_LoadsNoSnapshots_AndReturnsNoQuestions(bool sqlite)
     {
-        var state = new Probe(new(
+        var scenario = new OrchestratorSnapshot(
             [Goal("regular"), Goal("waiting-for-verification", taskStatus: WorkTaskStatus.Completed),
-             Goal("parked", status: GoalStatus.Parked, taskStatus: WorkTaskStatus.WaitingForHuman)], []));
+             Goal("parked", status: GoalStatus.Parked, taskStatus: WorkTaskStatus.WaitingForHuman),
+             Goal("stale-wait", GoalStatus.WaitingForHuman, WorkTaskStatus.WaitingForHuman)], []);
         using var directory = new TestDirectory();
+        var state = await CreateProbeAsync(scenario, directory.Path, sqlite);
+        var expected = FullHydrationOracle(scenario);
+        var actual = await ReadStateAsync(state);
+        Assert.Equal(GoalStatus.Active, expected.Goals["stale-wait"]);
+        Assert.Equal(expected.Goals.OrderBy(entry => entry.Key), actual.Goals.OrderBy(entry => entry.Key));
+        Assert.Equal(expected.AwaitingVerification.Order(), actual.AwaitingVerification.Order());
+
         var reported = new List<int>();
         var questions = await new OwnerQuestionReadModel(state, directory.Path, goalSnapshotsLoaded: reported.Add)
             .ReadAsync(Token);
@@ -70,8 +81,10 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         Assert.Equal("goal-completed", hidden.Reason);
     }
 
-    [Fact]
-    public async Task OrphanWaitingForHumanTask_IsRepairedThroughNarrowLoad()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrphanWaitingForHumanTask_IsRepairedThroughNarrowLoad(bool sqlite)
     {
         var goal = Goal("orphan-wait", GoalStatus.WaitingForHuman, WorkTaskStatus.WaitingForHuman);
         var scenario = new OrchestratorSnapshot(
@@ -80,14 +93,53 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
                 Timeline = [new(goal.Id, goal.Tasks.Single().Id, ProgressKind.HumanInputRequested, "Continue?", Now)]
             }], []);
         var expected = Assert.Single(FullHydrationOracle(scenario).Candidates);
-        var state = new Probe(scenario);
         using var directory = new TestDirectory();
+        var state = await CreateProbeAsync(scenario, directory.Path, sqlite);
 
         var questions = await new OwnerQuestionReadModel(state, directory.Path).ReadAsync(Token);
 
         Assert.Equal(expected.Question, Assert.Single(questions.Live));
         Assert.Equal("Continue?", expected.Question.Text);
         Assert.Equal(["orphan-wait"], state.Loaded);
+    }
+
+    private static async Task<Probe> CreateProbeAsync(OrchestratorSnapshot scenario, string directory, bool sqlite)
+    {
+        if (!sqlite) return new Probe(scenario);
+        var path = Path.Combine(directory, "state.db");
+        _ = StateDbMigrations.EnsureUpToDate(path);
+        var repository = new SqliteOrchestratorStateRepository(path);
+        // Seed valid rows, then reproduce the interrupted write. The kernel repairs the
+        // waits as soon as it hydrates them, which would otherwise hide the fixture.
+        var waiting = scenario.Goals.Where(goal => goal.Tasks.Single().Status == WorkTaskStatus.WaitingForHuman).ToArray();
+        var seed = scenario with
+        {
+            Goals = scenario.Goals.Select(goal => waiting.Contains(goal)
+                ? goal with { Tasks = [goal.Tasks.Single() with { Status = WorkTaskStatus.Assigned }] }
+                : goal).ToArray()
+        };
+        await repository.SaveAsync(AgentOrchestratorKernel.FromSnapshot(seed), Token);
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Pooling = false
+        }.ToString());
+        await connection.OpenAsync(Token);
+        foreach (var goal in waiting)
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE goals
+                SET status = $goalStatus,
+                    snapshot_json = json_set(snapshot_json, '$.Status', $goalStatus, '$.Tasks[0].Status', $taskStatus)
+                WHERE id = $id
+                """;
+            command.Parameters.AddWithValue("$goalStatus", goal.Status.ToString());
+            command.Parameters.AddWithValue("$taskStatus", WorkTaskStatus.WaitingForHuman.ToString());
+            command.Parameters.AddWithValue("$id", goal.Id);
+            Assert.Equal(1, await command.ExecuteNonQueryAsync(Token));
+        }
+        return new Probe(scenario, new EmptyOwnerConsoleStateQueries(path));
     }
 
     private static async Task AssertMatchesOracleAsync(OrchestratorSnapshot scenario, Probe state, string directory)
@@ -183,10 +235,24 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         public Task<IReadOnlyList<OwnerQuestionGoalFact>?> ListOwnerQuestionGoalFactsAsync(
             IReadOnlyCollection<GoalId> ids, CancellationToken cancellationToken = default) =>
             inner?.ListOwnerQuestionGoalFactsAsync(ids, cancellationToken) ?? Task.FromResult<IReadOnlyList<OwnerQuestionGoalFact>?>(
-                snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id)))
-                    .Select(goal => new OwnerQuestionGoalFact(goal.Id, goal.CurrentHold?.State == "steward-owner-question",
-                        goal.Tasks.Any(task => task.Status == WorkTaskStatus.WaitingForHuman),
-                        goal.Tasks.All(task => task.Status == WorkTaskStatus.Completed))).ToArray());
+                snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id))).Select(ProjectGoalFact).ToArray());
+
+        private OwnerQuestionGoalFact ProjectGoalFact(GoalSnapshot goal)
+        {
+            var hasHold = goal.CurrentHold?.State == "steward-owner-question";
+            var fact = new OwnerQuestionGoalFact(goal.Id, hasHold, false,
+                goal.Tasks.All(task => task.Status == WorkTaskStatus.Completed));
+            if (!goal.Tasks.Any(task => task.Status == WorkTaskStatus.WaitingForHuman)) return fact;
+            var requests = snapshot.HumanInputRequests.Where(request => request.GoalId == goal.Id).ToArray();
+            var repaired = AgentOrchestratorKernel.FromSnapshot(new([goal], requests));
+            var repairedGoal = Assert.Single(repaired.Goals);
+            return fact with
+            {
+                HasRepairableHumanWait = repaired.HumanInputRequests.Any(request => !request.IsCompleted),
+                AllTasksCompleted = repairedGoal.Tasks.All(task => task.Status == WorkTaskStatus.Completed),
+                StatusAfterWaitRepair = repairedGoal.Status
+            };
+        }
 
         public Task<AgentOrchestratorKernel> LoadGoalsAsync(IReadOnlyCollection<GoalId> ids,
             CancellationToken cancellationToken = default)
