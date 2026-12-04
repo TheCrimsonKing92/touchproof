@@ -19,7 +19,7 @@ internal sealed class TickTestImpactPlanMemo(
                 !GitRevisionReader.Shared.TryResolve(worktreePath, $"refs/heads/{integrationBranch}", out var mainRevision))
                 return null;
             if (mergeBase is null &&
-                !GoalWorktrees.TryResolveCandidateMergeBase(worktreePath, integrationBranch, out mergeBase))
+                !CandidateMergeBaseResolver.TryResolve(worktreePath, integrationBranch, out mergeBase))
                 return null;
             return new(worktreePath, head, mainRevision, mergeBase);
         }

@@ -96,7 +96,7 @@ internal sealed class PreTesterGuardSelections
     {
         // Delegate-only driver fixtures have no workspace or integration ref to resolve.
         if (workspace is null) return "fixture-main-revision";
-        return GoalWorktrees.TryResolveCandidateMergeBase(worktreePath, workspace.IntegrationBranch, out var revision)
+        return CandidateMergeBaseResolver.TryResolve(worktreePath, workspace.IntegrationBranch, out var revision)
             ? revision
             : throw new InvalidDataException("Pre-Tester changed-file guards could not resolve the candidate merge base.");
     }
