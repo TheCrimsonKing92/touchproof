@@ -159,9 +159,56 @@ public static class StoreSetupRunner
     }
 }
 
+public sealed record StoreSetupPendingStep(int Number, string Compatibility)
+{
+    internal const string Expand = "expand";
+    internal const string Breaking = "breaking";
+    internal const string Unknown = "unknown";
+}
+
 public sealed record StoreSetupPlanEntry(string StoreName, string DatabasePath, int? RecordedVersion, int RequiredVersion)
 {
+    public IReadOnlyList<StoreSetupPendingStep>? PendingSteps { get; init; }
     public bool IsNewer => RecordedVersion > RequiredVersion;
     public bool RequiresMigration => RecordedVersion is null || RecordedVersion < RequiredVersion;
     public string Action => IsNewer ? "refuse-newer" : RequiresMigration ? "migrate" : "current";
+    public bool IsAdditive => Compatibility == StoreSetupPendingStep.Expand;
+
+    public string Compatibility
+    {
+        get
+        {
+            var recorded = RecordedVersion ?? 0;
+            if (PendingSteps is not { Count: > 0 } steps || steps.Count != RequiredVersion - (long)recorded)
+                return StoreSetupPendingStep.Unknown;
+
+            var compatibility = StoreSetupPendingStep.Expand;
+            for (var index = 0; index < steps.Count; index++)
+            {
+                var step = steps[index];
+                if (step.Number != (long)recorded + index + 1 ||
+                    step.Compatibility is not (StoreSetupPendingStep.Expand or StoreSetupPendingStep.Breaking))
+                    return StoreSetupPendingStep.Unknown;
+                if (step.Compatibility == StoreSetupPendingStep.Breaking)
+                    compatibility = StoreSetupPendingStep.Breaking;
+            }
+            return compatibility;
+        }
+    }
+
+    public bool Equals(StoreSetupPlanEntry? other) =>
+        other is not null && StoreName == other.StoreName && DatabasePath == other.DatabasePath &&
+        RecordedVersion == other.RecordedVersion && RequiredVersion == other.RequiredVersion &&
+        (PendingSteps ?? []).SequenceEqual(other.PendingSteps ?? []);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(StoreName);
+        hash.Add(DatabasePath);
+        hash.Add(RecordedVersion);
+        hash.Add(RequiredVersion);
+        foreach (var step in PendingSteps ?? []) hash.Add(step);
+        return hash.ToHashCode();
+    }
 }
