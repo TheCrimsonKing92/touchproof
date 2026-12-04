@@ -9,6 +9,7 @@ internal static class GateHostHeadroomReport
 {
     internal const string BusyCores = "busyCores";
     internal const string CommittedBytes = "committedBytes";
+    internal const string SpawnLatency = "spawnLatency";
 
     internal sealed record Resource(JsonElement Peak, JsonElement P95);
     internal sealed record Gate(string AttemptId, string Outcome, int SampleCount, double? LaunchesPerSecond,
@@ -18,7 +19,8 @@ internal static class GateHostHeadroomReport
         public DateTimeOffset? ObservedAt { get; init; }
     }
     internal sealed record Prediction(double B, double D, double C, double Limit, double PredictedUsage, double Headroom);
-    internal sealed record Result(IReadOnlyList<Gate> Gates, Prediction? Cpu, Prediction? Memory, string Binding, int Skipped)
+    internal sealed record Result(IReadOnlyList<Gate> Gates, Prediction? Cpu, Prediction? Memory,
+        GateHostSpawnLatencyPrediction? SpawnLatency, string Binding, int Skipped)
     {
         internal IReadOnlyList<GateHostOwnerWindow> Owners { get; init; } = [];
     }
@@ -108,7 +110,13 @@ internal static class GateHostHeadroomReport
         var binding = cpu is null
             ? (memory is null ? "none" : CommittedBytes)
             : (memory is null || cpu.Headroom / cpu.Limit <= memory.Headroom / memory.Limit ? BusyCores : CommittedBytes);
-        return new(gates, cpu, memory, binding, skipped);
+        var capacityBinding = binding == BusyCores ? cpu : memory;
+        var spawnLatency = GateHostSpawnLatencyPrediction.From(gates);
+        if (spawnLatency is { LimitMs: > 0 } && (capacityBinding is null ||
+            spawnLatency.HeadroomMs / spawnLatency.LimitMs < capacityBinding.Headroom / capacityBinding.Limit))
+            binding = SpawnLatency;
+
+        return new(gates, cpu, memory, spawnLatency, binding, skipped);
     }
 
     private static bool TryReadLine(string line, out Gate? gate)
@@ -188,7 +196,7 @@ internal static class GateHostHeadroomReport
         return new(attempt.GetString()!, outcome.GetString()!, count, rate, values) { ObservedAt = observedAt };
     }
 
-    private static bool TryPeak(Gate gate, string name, out double peak)
+    internal static bool TryPeak(Gate gate, string name, out double peak)
     {
         peak = 0;
         return gate.Resources.TryGetValue(name, out var value) && value.Peak.TryGetDouble(out peak) &&
