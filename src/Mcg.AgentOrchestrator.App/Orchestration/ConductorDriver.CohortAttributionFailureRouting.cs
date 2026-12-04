@@ -106,15 +106,8 @@ internal sealed partial class ConductorDriver
             attribution.Evidence.StartsWith(ConductorAcceptanceCohortAttributionVerdicts.EvidencePrefix,
                 StringComparison.Ordinal)) == true;
 
-    private GateReadyCandidateRevisionPair? ReadCurrentCohortAttributionRevisions(Goal goal)
-    {
-        if (CohortAttributionRevisionReader is not null)
-        {
-            return CohortAttributionRevisionReader(goal);
-        }
-        var path = _executionDirectory is null ? null : GoalWorktrees.TryResolve(_executionDirectory, goal.Id);
-        if (path is null) return null;
-        try { return ConductorGitRevisionReader.ReadRequiredPair(path, _integrationBranch); }
-        catch (InvalidOperationException) { return null; }
-    }
+    private GateReadyCandidateRevisionPair? ReadCurrentCohortAttributionRevisions(Goal goal) =>
+        CohortAttributionRevisionReader is { } readPair
+            ? readPair(goal)
+            : ConductorGitRevisionReader.TryReadGoalPair(_executionDirectory, _integrationBranch, goal.Id);
 }

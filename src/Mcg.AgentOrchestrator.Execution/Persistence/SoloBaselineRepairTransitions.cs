@@ -219,13 +219,51 @@ internal static class SoloBaselineRepairTransitions
     {
         if (candidate is null || main is null) return null;
         using var db = store.Open();
+        return ReadEscalatedAttribution(db, null, goal, candidate, main)?.Detail;
+    }
+
+    internal static (string FindingKey, string? Detail)? ReadEscalatedAttribution(
+        SqliteConnection db, SqliteTransaction? transaction, string goal, string candidate, string main)
+    {
         using var command = SoloBaselineRepairStore.Command(db, """
-            SELECT disposition_detail FROM solo_repair_attribution_wait
+            SELECT finding_key, disposition_detail FROM solo_repair_attribution_wait
             WHERE goal = $goal AND candidate = $candidate AND main = $main AND state = $state
             ORDER BY finding_key LIMIT 1
             """, ("$goal", goal), ("$candidate", candidate), ("$main", main),
             ("$state", nameof(SoloRepairAttributionState.AttributionEscalated)));
-        return command.ExecuteScalar() as string;
+        command.Transaction = transaction;
+        using var row = command.ExecuteReader();
+        return row.Read() ? (row.GetString(0), row.IsDBNull(1) ? null : row.GetString(1)) : null;
+    }
+
+    internal static int ApplyOperatorResolution(SqliteTransaction transaction, SoloRepairAttributionPair pair,
+        string resolution, string explanation, string evidence, string intentId, long now) =>
+        Write(transaction, """
+            UPDATE solo_repair_attribution_wait
+            SET state = $accepted, resolution = $resolution, resolution_explanation = $explanation,
+                resolution_evidence = $evidence, resolution_intent = $intent, resolution_at_utc_ticks = $now
+            WHERE goal = $key AND finding_key = $finding AND candidate = $candidate AND main = $main
+                AND state = $escalated
+            """, pair.Goal, ("$finding", pair.FindingKey), ("$candidate", pair.Candidate), ("$main", pair.Main),
+            ("$accepted", nameof(SoloRepairAttributionState.AttributionAccepted)),
+            ("$escalated", nameof(SoloRepairAttributionState.AttributionEscalated)),
+            ("$resolution", resolution), ("$explanation", explanation), ("$evidence", evidence),
+            ("$intent", intentId), ("$now", now));
+
+    internal static SoloRepairOperatorResolution? ReadOperatorResolution(
+        SoloBaselineRepairStore store, SoloRepairAttributionPair pair)
+    {
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT resolution, resolution_explanation, resolution_evidence, resolution_intent, resolution_at_utc_ticks
+            FROM solo_repair_attribution_wait
+            WHERE goal = $goal AND finding_key = $finding AND candidate = $candidate AND main = $main
+                AND state = $accepted AND resolution IS NOT NULL
+            """, ("$goal", pair.Goal), ("$finding", pair.FindingKey), ("$candidate", pair.Candidate), ("$main", pair.Main),
+            ("$accepted", nameof(SoloRepairAttributionState.AttributionAccepted)));
+        using var row = command.ExecuteReader();
+        return row.Read() ? new(row.GetString(0), row.GetString(1),
+            JsonSerializer.Deserialize<string[]>(row.GetString(2))!, row.GetString(3), row.GetInt64(4)) : null;
     }
 
     internal static bool HasEscalatedAttribution(SoloBaselineRepairStore store, string goal)

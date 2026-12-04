@@ -24,6 +24,7 @@ public static class OperatorIntentVerbs
     public const string HumanInputDismiss = "human-input-dismiss";
     public const string VerifyManual = "verify-manual";
     public const string Adjudicate = "adjudicate";
+    public const string AttributionResolve = "resolve-attribution";
     public const string ApprovePolicyChange = "approve-policy-change";
     public const string CriterionEvidenceMap = "criterion-evidence-map";
     public const string CriterionEvidenceRecord = "criterion-evidence-record";

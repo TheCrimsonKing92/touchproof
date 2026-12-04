@@ -372,6 +372,10 @@ if (CliObligationRebindCommand.IsCommand(startupArgs))
 {
     return ExitCompletedStartupCommand(CliObligationRebindCommand.Run(startupArgs, workspace));
 }
+if (CliResolveAttributionCommand.IsCommand(startupArgs))
+{
+    return ExitCompletedStartupCommand(CliResolveAttributionCommand.Run(startupArgs, workspace));
+}
 
 if (CliMultiRepositoryLandingRepairCommand.IsCommand(startupArgs))
 {
