@@ -179,6 +179,80 @@ public sealed class TesterDeveloperOwnedFindingRouteTests
         }
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void SettledEvidenceBatchUsesDeveloperOwnershipForSeparateBlocker(bool repeat, bool ownsCandidate)
+    {
+        var replay = new Replay(ownsCandidate ? Candidate : OtherCandidate);
+        if (repeat)
+        {
+            replay.Raise(Finding);
+            replay.RetryTesterAsBefore();
+        }
+        var evidence = Finding with
+        {
+            StableId = "bridge-evidence-request",
+            Category = FindingCategory.TestEvidence,
+            Severity = FindingSeverity.Advisory,
+            EvidenceRequest = new FindingEvidenceRequest([new("Infrastructure.Tests", "AlphaTests")])
+        };
+        replay.Raise(Finding, companion: evidence);
+        Assert.Equal(ownsCandidate ? replay.Developer : null,
+            TesterFindingDeveloperTargetPolicy.Select(replay.Goal, replay.Tester));
+        var budgetBefore = replay.Budget;
+        var retriesBefore = replay.BudgetedRetries.ToArray();
+        var requests = new List<string>();
+        var artifactRoot = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            var outcome = replay.Advance(runFocusedEvidence: (_, request) =>
+            {
+                requests.Add(request);
+                var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(artifactRoot, request, Candidate);
+                return green with { Arms = green.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray() };
+            });
+
+            Assert.Equal("Infrastructure.Tests:AlphaTests", Assert.Single(requests));
+            Assert.Single(replay.Goal.Timeline.Where(item =>
+                item.Message.StartsWith("finding-evidence batch-closed;", StringComparison.Ordinal)));
+            if (ownsCandidate)
+            {
+                Assert.IsType<ConductorAdvanceOutcome.Executed>(outcome);
+                Assert.Equal(replay.Developer.Id, Assert.Single(replay.Dispatches));
+                var retry = Assert.Single(replay.RetryNotes);
+                Assert.Equal(replay.Developer.Id, retry.Task);
+                Assert.Contains(Finding.StableId, retry.Note);
+                Assert.Contains(Finding.Location.ToString(), retry.Note);
+                Assert.Contains(Finding.Description, retry.Note);
+            }
+            else
+            {
+                Assert.IsType<ConductorAdvanceOutcome.Escalated>(outcome);
+                Assert.Contains($"stable_id={Finding.StableId}", replay.Escalation);
+                Assert.Contains("Operator decision required", replay.Escalation);
+                Assert.Empty(replay.Dispatches);
+                Assert.Empty(replay.RetryNotes);
+            }
+
+            if (repeat)
+            {
+                Assert.Equal(retriesBefore, replay.BudgetedRetries);
+                Assert.Equal(budgetBefore, replay.Budget);
+            }
+            else
+            {
+                Assert.Equal(replay.Developer.Id, Assert.Single(replay.BudgetedRetries).TaskId);
+                Assert.Equal(budgetBefore.Round + 1, replay.Budget.Round);
+            }
+        }
+        finally
+        {
+            Directory.Delete(artifactRoot, recursive: true);
+        }
+    }
+
     [Fact]
     public void ClarificationOwnedFindingKeepsExistingRoute()
     {

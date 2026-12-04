@@ -24,7 +24,8 @@ internal sealed partial class ConductorDriver
         var openFindings = ReviewFindings.GetOpenBlockingFindings(
             receiptTask.LastVerification?.MergedReviewFindings ?? findings,
             goal.EffectiveAcceptanceCriteriaCorrections);
-        if (FindingRoundBatchCoordinator.TrySourceRepair(goal, receiptTask, candidateSha, receiptIds, openFindings, out var sourceRoute)) return sourceRoute;
+        if (TesterDeveloperOwnedFindingDecision.TryObserveSettledEvidence(this, goal, receiptTask, policy, openFindings, out var sourceRoute) ||
+            FindingRoundBatchCoordinator.TrySourceRepair(goal, receiptTask, candidateSha, receiptIds, openFindings, out sourceRoute)) return sourceRoute;
         if (task.RequiredRole == AgentRole.Tester && openFindings.Count > 0 &&
             FindingEvidenceReceiptSelector.SuppliedReceiptsPassAtCandidate(receiptTask, candidateSha, receiptIds))
         {
@@ -33,7 +34,6 @@ internal sealed partial class ConductorDriver
                 diagnosis ?? FindingReceiptClosureDiagnosis.Evaluate(goal, receiptTask, candidateSha),
                 BuildFailedGoalAttemptIdentity);
         }
-
         return BuildQualifiedFindingEvidenceDeliveryRetry(goal, task, candidateSha, findings, receiptIds, summary);
     }
 }

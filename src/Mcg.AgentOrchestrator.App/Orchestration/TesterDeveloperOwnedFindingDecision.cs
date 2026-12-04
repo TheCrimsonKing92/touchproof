@@ -11,6 +11,30 @@ internal static class TesterDeveloperOwnedFindingDecision
         return ReviewFindingRouting.Project(openBlocking).Any(IsDeveloperOwned);
     }
 
+    internal static bool TryObserveSettledEvidence(
+        ConductorDriver driver, Goal goal, TaskSpec task, ConductorAutonomyPolicy? policy,
+        IReadOnlyList<ReviewFinding> openBlocking, out FailedGoalFindingObservation observation)
+    {
+        observation = FailedGoalFindingObservation.None;
+        if (policy is null || task.RequiredRole != AgentRole.Tester) return false;
+
+        var findings = SelectDeveloperOwned(openBlocking);
+        if (findings.Length == 0 || driver.BuildTesterDeveloperOwnedFindingTrigger(goal, task) is not { } trigger)
+            return false;
+
+        if (TryObserveRepeat(driver, goal, trigger, out observation)) return true;
+        if (trigger.TargetTask is null)
+        {
+            observation = FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingRouteUnavailable,
+                "Tester blocker could not be routed to an upstream Developer task; operator action required. " +
+                $"Findings: {trigger.Finding}");
+            return true;
+        }
+
+        return driver.TryRouteTesterSourceFindingToDeveloper(goal, policy, trigger with { DeveloperOwnedFindings = findings },
+            out observation, hasDeveloperOwnedFinding: true);
+    }
+
     internal static bool TryObserveRepeat(
         ConductorDriver driver, Goal goal, VerifyingFindingTrigger trigger, out FailedGoalFindingObservation observation)
     {
@@ -47,11 +71,13 @@ internal static class TesterDeveloperOwnedFindingDecision
         projection.Finding.Category != FindingCategory.Unspecified &&
         projection.Finding.EvidenceRequest is null;
 
+    private static ReviewFinding[] SelectDeveloperOwned(IReadOnlyList<ReviewFinding> openBlocking) =>
+        ReviewFindingRouting.Project(openBlocking).Where(IsDeveloperOwned).Select(projection => projection.Finding).ToArray();
+
     private static ReviewFinding? FindRepeat(
         Goal goal, TaskVerificationRecord current, string reviewedCommit, IReadOnlyList<ReviewFinding> openBlocking)
     {
-        var developerOwned = ReviewFindingRouting.Project(openBlocking)
-            .Where(IsDeveloperOwned).Select(projection => projection.Finding).ToArray();
+        var developerOwned = SelectDeveloperOwned(openBlocking);
         if (developerOwned.Length == 0) return null;
 
         var developers = goal.Tasks.Where(task => task.RequiredRole == AgentRole.Developer).ToArray();
