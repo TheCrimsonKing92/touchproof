@@ -21,6 +21,7 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         var scenario = ManyGoals();
         using var directory = new TestDirectory();
         var path = Path.Combine(directory.Path, "state.db");
+        _ = StateDbMigrations.EnsureUpToDate(path);
         var repository = new SqliteOrchestratorStateRepository(path);
         await repository.SaveAsync(AgentOrchestratorKernel.FromSnapshot(scenario), Token);
 
