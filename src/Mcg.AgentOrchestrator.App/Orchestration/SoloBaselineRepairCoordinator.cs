@@ -25,7 +25,8 @@ internal sealed class SoloBaselineRepairCoordinator(
     Func<Goal, string, ConductorAutonomyPolicy, ConductorAdvanceResult?>? prepareAttribution = null,
     ISoloBaselineRepairIntake? repairIntake = null,
     SoloRepairCheckAttemptCoordinator? checkAttempts = null,
-    Func<Goal, string, string, SoloRepairRecheckScope>? readRecheckScope = null)
+    Func<Goal, string, string, SoloRepairRecheckScope>? readRecheckScope = null,
+    Func<Goal, string, SoloRepairTestSourceScan>? readTestSources = null)
 {
     internal const string RecheckScopeLogFileName = "solo-repair-recheck-scope.jsonl";
     private const string CurrentRevisionsRequired = "Current candidate and integration revisions are required.";
@@ -282,6 +283,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         var needsPreparation = false;
         var mainIsMergeBase = new Lazy<bool>(() => GitCli.Run(workspace.ExecutionDirectory, "merge-base", candidate, main) is
             { Succeeded: true, DrainTimedOut: false } mergeBase && mergeBase.Output.Trim() == main);
+        var testAbsence = new SoloRepairTestIdentityAbsence(candidate, main,
+            revision => readTestSources?.Invoke(goal, revision) ?? SoloRepairTestIdentityAbsence.ReadScan(workspace, revision));
         foreach (var original in findings)
         {
             var finding = original;
@@ -303,6 +306,12 @@ internal sealed class SoloBaselineRepairCoordinator(
                         SoloRepairAttributionAcceptance.ExactReplacement)));
                     continue;
                 }
+                if (pass is { } owningTick && owningTick != Guid.Empty &&
+                    testAbsence.Decide(finding.Identity, finding.Project) == SoloRepairTestIdentityPresence.Absent &&
+                    readCurrentRevisions(goal) == current &&
+                    _store.Retire(goal.Id.Value, original, $"test-absent:{finding.Identity}@{candidate}/{main}"))
+                    continue;
+
                 var movedPair = finding.Candidate != candidate || finding.Main != main;
                 if (finding.HasConflictingProofs && !movedPair)
                 {
