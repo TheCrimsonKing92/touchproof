@@ -63,11 +63,16 @@ internal sealed class PlannerEvidenceRecorder(
                     : null;
                 if (identity is not null)
                 {
-                    var storedPayloads = kernel.HumanInputRequests.Where(item => item.PlannerIdentity == identity)
-                        .Select(item => item.PlannerEvidence)
-                        .Concat(goal.GateTestObligations.Where(item => item.PlannerIdentity == identity).Select(item => item.PlannerEvidence));
-                    if (storedPayloads.Any(stored => !payload.SemanticallyEquals(stored)))
-                        return $"Conflicting stored Planner evidence criterion={payload.CriterionIndex} key={payload.EvidenceKey}; re-emit the original payload or request a new brief.";
+                    var conflictingLocations = kernel.HumanInputRequests
+                        .Where(item => item.PlannerIdentity == identity && !payload.SemanticallyEquals(item.PlannerEvidence))
+                        .Select(item => $"stored in human input request id={item.Id}")
+                        .Concat(goal.GateTestObligations
+                            .Where(item => item.PlannerIdentity == identity && !payload.SemanticallyEquals(item.PlannerEvidence))
+                            .Select(item => $"stored in gate test obligation id={item.Id} on the goal record"))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
+                    if (conflictingLocations.Length > 0)
+                        return $"Conflicting stored Planner evidence criterion={payload.CriterionIndex} key={payload.EvidenceKey}; {string.Join("; ", conflictingLocations)}; re-emit the original payload or request a new brief.";
                 }
                 items.Add((directive, identity));
             }
