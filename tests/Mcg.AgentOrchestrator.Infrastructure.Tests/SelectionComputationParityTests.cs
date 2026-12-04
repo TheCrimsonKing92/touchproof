@@ -6,11 +6,10 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 public sealed class SelectionComputationParityTests
 {
     [Theory]
-    [InlineData("e86739bfa5875e54218538fa76821144266662a8", "35a3c3162521806e581ce3e5e6ad0c09c75dd1e2", "Abandoned", true)]
-    [InlineData("9ead607f5a9b4d35ba2d92db3e3ba4df01111655", "97bae3993440576e54534b59c8d8fc50651425df", "Resolved", false)]
-    [InlineData("21fa63ec5252791eca33e4ff874d721f55bb53e4", "483af37a232ad2e366a43bbd176395c379e31abc", "Resolved", false)]
-    public void RecordedGate_PreservesSelectionAndFallback(string candidate, string mainParent, string outcome,
-        bool expectsHeavyFixtureGuards)
+    [InlineData("e86739bfa5875e54218538fa76821144266662a8", "35a3c3162521806e581ce3e5e6ad0c09c75dd1e2", "Abandoned")]
+    [InlineData("9ead607f5a9b4d35ba2d92db3e3ba4df01111655", "97bae3993440576e54534b59c8d8fc50651425df", "Resolved")]
+    [InlineData("21fa63ec5252791eca33e4ff874d721f55bb53e4", "483af37a232ad2e366a43bbd176395c379e31abc", "Resolved")]
+    public void RecordedGate_PreservesSelectionAndFallback(string candidate, string mainParent, string outcome)
     {
         var source = VerifiedRepositoryRoot.Find();
         var temporary = Directory.CreateTempSubdirectory("mcg-selection-");
@@ -30,18 +29,11 @@ public sealed class SelectionComputationParityTests
             ];
             var observation = new AcceptanceGateLanePlan("1", "replay", [], []);
             AcceptanceSelectedExecutionRecord expected;
-            string[] heavyFixtureGuards = [];
             using (SourceReaderAnalysisCache.Use(new(null)))
             using (AcceptanceTestClassSourceCache.Use(new AcceptanceTestClassSourceCache(null)))
             {
                 var reference = new PreChangeSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce,
-                    checkout, changed, engineSettings: settings, integrationBranch: mainParent,
-                    read: (root, paths) =>
-                    {
-                        var input = PreChangeImpactSelectionReader.ReadLive(root, paths, settings, mainParent, new());
-                        heavyFixtureGuards = HeavyFixtureBaselineGuardClasses.Select(paths, input.Classes).ToArray();
-                        return input;
-                    });
+                    checkout, changed, engineSettings: settings, integrationBranch: mainParent);
                 reference.Transform(settings.InfrastructureTestLanes, checks);
                 expected = Assert.IsType<AcceptanceSelectedExecutionRecord>(reference.Observe(observation).SelectedExecution);
             }
@@ -53,15 +45,7 @@ public sealed class SelectionComputationParityTests
                 current.Transform(settings.InfrastructureTestLanes, checks);
                 var actual = Assert.IsType<AcceptanceSelectedExecutionRecord>(current.Observe(observation).SelectedExecution);
                 Assert.Equal(outcome, expected.Outcome);
-                Assert.Equal(expectsHeavyFixtureGuards, heavyFixtureGuards.Length > 0);
-                Assert.All(heavyFixtureGuards, name => Assert.Contains(name, actual.GuardClasses));
-
-                var addedGuards = heavyFixtureGuards.Except(expected.GuardClasses, StringComparer.Ordinal)
-                    .ToHashSet(StringComparer.Ordinal);
-                Assert.Equal(StableSelection(expected), StableSelection(actual with
-                {
-                    GuardClasses = actual.GuardClasses.Where(name => !addedGuards.Contains(name)).ToArray()
-                }));
+                Assert.Equal(StableSelection(expected), StableSelection(actual));
             }
         }
         finally
