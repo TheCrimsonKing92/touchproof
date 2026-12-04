@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -26,12 +27,14 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
     Func<string, Guid, SoloRepairCheckLaunch>? launch = null,
     Func<SpawnProcessIdentity, SpawnTrackedProcessStatus>? classifyHolder = null,
     Func<int, bool>? isProcessAbsent = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    Action<string>? progress = null)
 {
     internal const string OwnedProcessSubcommandName = "__solo-repair-check-attempt";
     private const string MetadataFile = "attempt.json";
     private readonly string _root = Path.Combine(workspace.OrchestratorDirectory, "solo-repair-check-attempts");
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly Action<string> _progress = progress ?? (line => ConductorBatchLoop.EmitProgress(line));
 
     internal SoloRepairCheckAttemptCoordinator(OrchestratorWorkspace workspace, DotnetBuildStorageRoot buildStorageRoot,
         Func<string, Guid, SpawnProcessIdentity> launch, Func<SpawnProcessIdentity, SpawnTrackedProcessStatus> classifyHolder)
@@ -43,14 +46,17 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
     {
     }
 
-    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request, int maxConcurrentChecks) =>
-        StartOrObserve(store, [request], batch: null, maxConcurrentChecks);
+    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckRequest request, int maxConcurrentChecks,
+        GoalId? goalId = null, SoloRepairBypassSeniority? bypassSeniority = null) =>
+        StartOrObserve(store, [request], batch: null, maxConcurrentChecks, goalId, bypassSeniority);
 
-    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckBatch batch, int maxConcurrentChecks) =>
-        StartOrObserve(store, batch.Members.Select(member => member.Request).ToArray(), batch, maxConcurrentChecks);
+    internal void StartOrObserve(SoloBaselineRepairStore store, SoloRepairCheckBatch batch, int maxConcurrentChecks,
+        SoloRepairBypassSeniority? bypassSeniority = null) =>
+        StartOrObserve(store, batch.Members.Select(member => member.Request).ToArray(), batch, maxConcurrentChecks,
+            new GoalId(batch.GoalId), bypassSeniority);
 
     private void StartOrObserve(SoloBaselineRepairStore store, IReadOnlyList<SoloRepairCheckRequest> requests,
-        SoloRepairCheckBatch? batch, int maxConcurrentChecks)
+        SoloRepairCheckBatch? batch, int maxConcurrentChecks, GoalId? goalId, SoloRepairBypassSeniority? bypassSeniority)
     {
         // Serialize member admission and process publication, including across conductors.
         using var admission = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(
@@ -75,7 +81,11 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
                 throw new InvalidOperationException($"Solo repair check {failed.Key} failed to execute. {item.Attempt!.Detail}");
         }
 
-        if (attempts.Count(item => item.Live) >= maxConcurrentChecks) return;
+        var live = attempts.Count(item => item.Live);
+        var reservedSlotGoal = live == maxConcurrentChecks && goalId is not null && bypassSeniority?.GoalId == goalId
+            ? goalId
+            : null;
+        if (live >= maxConcurrentChecks && reservedSlotGoal is null) return;
         eligible = eligible.Where(request => CanAdmit(store, request)).ToArray();
         if (eligible is []) return;
 
@@ -130,6 +140,8 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
             // Start observing exit after publishing the PID so even an already exited child can clear it.
             started.BeginDrain?.Invoke(started.Identity is null ? () => ClearExitedStartingProcess(path, attempt.LaunchId) : null);
         }
+        if (reservedSlotGoal is { } senior)
+            _progress($"REPAIR_CHECK result=launched reason=solo-repair-seniority-reserved-slot goal={senior.Value[..8]} live={live + 1} limit={maxConcurrentChecks}");
     }
 
     private bool CanAdmit(SoloBaselineRepairStore store, SoloRepairCheckRequest request)

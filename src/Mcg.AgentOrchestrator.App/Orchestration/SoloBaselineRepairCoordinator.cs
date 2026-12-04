@@ -34,9 +34,12 @@ internal sealed class SoloBaselineRepairCoordinator(
     private readonly SoloBaselineRepairStore _store = new(
         Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
     private readonly SoloRepairRecheckScopeMemo _recheckScopes = new();
+    private SoloRepairBypassSeniority? _bypassSeniority;
 
     private ISoloBaselineRepairIntake RepairIntake => repairIntake
         ?? throw new InvalidOperationException("This conductor host cannot create a baseline repair goal.");
+
+    internal void UseBypassSeniority(SoloRepairBypassSeniority seniority) => _bypassSeniority = seniority;
 
     internal ConductorAdvanceResult? TryAdvanceOnPass(
         Goal goal, string prefix, ConductorAutonomyPolicy policy, Guid? pass,
@@ -247,11 +250,11 @@ internal sealed class SoloBaselineRepairCoordinator(
             checkout => SoloRepairCheckBatch.ReadSettings(workspace, checkout)).ToArray();
         foreach (var batch in batches)
         {
-            checkAttempts.StartOrObserve(_store, batch, policy.MaxConcurrentSoloRepairChecks);
+            checkAttempts.StartOrObserve(_store, batch, policy.MaxConcurrentSoloRepairChecks, _bypassSeniority);
             foreach (var member in batch.Members) pending.Remove(member.Request.Key);
         }
         foreach (var request in pending.Values)
-            checkAttempts.StartOrObserve(_store, request, policy.MaxConcurrentSoloRepairChecks);
+            checkAttempts.StartOrObserve(_store, request, policy.MaxConcurrentSoloRepairChecks, goal.Id, _bypassSeniority);
         return result;
     }
 

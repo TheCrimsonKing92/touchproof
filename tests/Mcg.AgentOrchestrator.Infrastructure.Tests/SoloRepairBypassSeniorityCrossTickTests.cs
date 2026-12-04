@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -14,6 +15,25 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
     private const string Held = "result=held reason=solo-baseline-repair-seniority-held";
     private const string Expired = "result=expired reason=solo-baseline-repair-seniority-expired";
     private const string Released = "result=released reason=solo-baseline-repair-seniority-released";
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    public async Task SeniorRecheckLaunchesThroughReservedSlotByNextTick()
+    {
+        await using var scenario = new Scenario();
+        var limit = ConductorAutonomyPolicy.Conservative.MaxConcurrentSoloRepairChecks;
+        var (attempts, launches) = scenario.HoldSharedRepairChecks(limit);
+        Assert.Equal(limit, attempts.CountLiveAttempts());
+        Assert.Equal(limit, launches.Count);
+
+        scenario.StartProtection();
+
+        var launch = Assert.Single(launches.Skip(limit));
+        Assert.Equal(Scenario.Branch(scenario.Oldest.Id), launch.Request.Finding.Candidate);
+        Assert.Equal(SoloBaselineRepairStore.ValidationKey(launch.Request.Finding, launch.Request.CheckoutSha), launch.Request.Key);
+        Assert.InRange(launch.Tick, scenario.SeniorityRecordedTick,
+            scenario.SeniorityRecordedTick + Math.Min(1, ConductorBatchLoop.SoloRepairBypassSeniorityMaxTicks));
+        Assert.Equal(limit + 1, attempts.CountLiveAttempts());
+    }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task SuppressesAnotherBypassAcrossThreeMainMoves()
@@ -357,6 +377,64 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
         internal DateTimeOffset UtcNow => _time.GetUtcNow();
         internal List<GoalId[]> Trains { get; } = [];
         internal string Main { get; private set; } = new('a', 40);
+        internal int SeniorityRecordedTick { get; private set; }
+        private int TickNumber { get; set; }
+
+        internal (SoloRepairCheckAttemptCoordinator Attempts, List<(int Tick, SoloRepairCheckRequest Request)> Launches)
+            HoldSharedRepairChecks(int limit)
+        {
+            var workspace = OrchestratorWorkspace.ForProject("seniority-recheck-test", Path.Combine(Root, "repo"),
+                dataRootDirectory: Path.Combine(Root, "data"));
+            Directory.CreateDirectory(workspace.OrchestratorDirectory);
+            var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+            var launches = new List<(int Tick, SoloRepairCheckRequest Request)>();
+            var attempts = new SoloRepairCheckAttemptCoordinator(workspace,
+                new(Path.Combine(workspace.OrchestratorDirectory, "build")),
+                launch: (path, _) =>
+                {
+                    var attempt = Assert.IsType<SoloRepairCheckAttempt>(
+                        JsonSerializer.Deserialize<SoloRepairCheckAttempt>(File.ReadAllBytes(path)));
+                    launches.Add((TickNumber, attempt.Request));
+                    var owner = new SpawnProcessIdentity(launches.Count, UtcNow, "fixture-repair-check");
+                    return new(owner.ProcessId, owner);
+                },
+                classifyHolder: _ => SpawnTrackedProcessStatus.LiveMatch,
+                clock: _time);
+
+            var previousMain = new string('b', 40);
+            var finding = SoloRepairReplayTests.Finding() with
+            {
+                Candidate = Branch(Oldest.Id), Main = previousMain, Baseline = previousMain
+            };
+            var attributionKey = SoloBaselineRepairStore.AttributionKey(Oldest.Id.Value, finding, finding.Candidate, previousMain);
+            var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(attributionKey, finding, finding.Candidate, previousMain,
+                runBaseline: true, allowCandidatePass: true);
+            var proof = SoloBaselineRepairAttributionModelTests.WriteProof(store,
+                new(attributionKey, proofIdentity, MovedPair: false), "inherited");
+            store.Retain(Oldest.Id.Value, [finding with
+            {
+                Proof = proof.Proof, BaselineArtifacts = proof.Artifacts, CandidateArtifacts = proof.CandidateArtifacts!
+            }]);
+
+            for (var index = 0; index < limit; index++)
+            {
+                var other = new GoalId(Guid.NewGuid().ToString("N"));
+                var request = new SoloRepairCheckRequest(other.Value, finding with { Candidate = Branch(other) },
+                    Main, Main, false, false, other.Value);
+                attempts.StartOrObserve(store, request, limit, other);
+            }
+
+            var repair = new SoloBaselineRepairCoordinator(workspace, Kernel, new ConductorDriverTests.FakeAcceptanceVerifier(),
+                goal => new(Branch(goal.Id), Main), _ => null, () => throw new InvalidOperationException("Unexpected repair routing."),
+                _ => new(WorkspaceExists: true), (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+                (_, _) => throw new InvalidOperationException("The re-check must launch in the background."),
+                checkAttempts: attempts, readRecheckScope: (_, _, _) => SoloRepairRecheckScope.Unknown);
+            var field = typeof(ConductorDriver).GetField(nameof(ConductorDriver._soloBaselineRepair),
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            field.SetValue(_driver, repair);
+            return (attempts, launches);
+        }
 
         internal Goal StartProtection()
         {
@@ -371,6 +449,8 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
             Assert.Equal([Prefix(_bypass)], StartedGoals(bypassed));
             Assert.Contains(bypassed, line => IsAdmission(line,
                 $"{Bypass} goal={Prefix(_bypass)} bypassedOldest={Prefix(Oldest)} stalledTicks=3 threshold=3"));
+            Assert.Equal(Oldest.Id, _loop.BypassSeniority.GoalId);
+            SeniorityRecordedTick = TickNumber;
             Attempts.RequiredHandleForTests(_bypass).CompleteForTests();
 
             var newer = NewWaiter();
@@ -401,6 +481,7 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
 
         internal string[] Tick()
         {
+            TickNumber++;
             Attempts.AdvanceTimeForTests(TimeSpan.FromSeconds(1));
             BatchTickSummary? summary = null;
             _loop.Run(Kernel, _driver, ConductorAutonomyPolicy.Conservative,
@@ -502,7 +583,7 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
 
         private bool RepairPending(Goal goal) => goal.Id == Oldest.Id && _evidenceMain != Main;
 
-        private static string Branch(GoalId id) => id.Value.PadRight(40, 'f');
+        internal static string Branch(GoalId id) => id.Value.PadRight(40, 'f');
 
         private void MoveMain() => Main = $"{++_mainVersion:x40}";
 
