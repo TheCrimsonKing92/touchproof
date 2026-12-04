@@ -18,7 +18,7 @@ public sealed partial class SqliteOrchestratorStateRepository
             SELECT id,
                 COALESCE(json_extract(snapshot_json, '$.CurrentHold.State') COLLATE NOCASE = 'steward-owner-question', 0),
                 CASE
-                    WHEN status COLLATE NOCASE NOT IN ('{GoalStatus.Parked}', '{GoalStatus.Failed}')
+                    WHEN status COLLATE NOCASE <> '{GoalStatus.Failed}'
                         AND EXISTS (
                             SELECT 1 FROM json_each(snapshot_json, '$.Tasks') AS task
                             WHERE json_extract(task.value, '$.Status') COLLATE NOCASE
@@ -82,6 +82,7 @@ public sealed partial class SqliteOrchestratorStateRepository
     {
         // A task wait alone does not establish a question. Project the inputs for the
         // kernel's repair, including verification and brief evidence that can affect status.
+        // The parked-wait sweep can complete a task even when there is no request row.
         // The projection skips archive hydration, engineering practices and unrelated goal fields.
         using var command = connection.CreateCommand();
         command.CommandText = """

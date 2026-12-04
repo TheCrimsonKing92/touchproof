@@ -36,15 +36,29 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
     [InlineData(true)]
     public async Task NoOpenDecisions_LoadsNoSnapshots_AndReturnsNoQuestions(bool sqlite)
     {
+        var parkedWithPassingVerification = Goal("parked-with-passing-verification", GoalStatus.Parked,
+            WorkTaskStatus.WaitingForHuman);
+        var verification = new TaskVerificationSnapshot("check", ".", 0, "", "", Now);
+        parkedWithPassingVerification = parkedWithPassingVerification with
+        {
+            Tasks = [parkedWithPassingVerification.Tasks.Single() with
+            {
+                LastVerification = verification,
+                VerificationHistory = [verification]
+            }]
+        };
         var scenario = new OrchestratorSnapshot(
             [Goal("regular"), Goal("waiting-for-verification", taskStatus: WorkTaskStatus.Completed),
              Goal("parked", status: GoalStatus.Parked, taskStatus: WorkTaskStatus.WaitingForHuman),
+             parkedWithPassingVerification,
              Goal("stale-wait", GoalStatus.WaitingForHuman, WorkTaskStatus.WaitingForHuman)], []);
         using var directory = new TestDirectory();
         var state = await CreateProbeAsync(scenario, directory.Path, sqlite);
         var expected = FullHydrationOracle(scenario);
         var actual = await ReadStateAsync(state);
         Assert.Equal(GoalStatus.Active, expected.Goals["stale-wait"]);
+        Assert.Contains(parkedWithPassingVerification.Id, expected.AwaitingVerification);
+        Assert.DoesNotContain("parked", expected.AwaitingVerification);
         Assert.Equal(expected.Goals.OrderBy(entry => entry.Key), actual.Goals.OrderBy(entry => entry.Key));
         Assert.Equal(expected.AwaitingVerification.Order(), actual.AwaitingVerification.Order());
 
