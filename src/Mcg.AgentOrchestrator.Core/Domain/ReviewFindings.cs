@@ -444,8 +444,22 @@ public sealed record FindingEvidenceReceipt(
     FindingEvidenceNegativeControlOutcome? NegativeControlOutcome = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [property: JsonConverter(typeof(FindingEvidenceRevertPathsRejectionJsonConverter))]
-    FindingEvidenceRevertPathsRejection? RevertPathsRejection = null)
+    FindingEvidenceRevertPathsRejection? RevertPathsRejection = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    FindingEvidenceVerifierIdentity? VerifierIdentity = null)
 {
+    // Receipt equality is also used by evidence reuse. Keep provenance out of it.
+    public bool Equals(FindingEvidenceReceipt? other) =>
+        ReferenceEquals(this, other) || other is not null && ComparableFields().Equals(other.ComparableFields());
+
+    public override int GetHashCode() => ComparableFields().GetHashCode();
+
+    private ((string, string, FindingEvidenceRequest, bool, bool, string),
+        (IReadOnlyList<FindingEvidenceArmReceipt>?, IReadOnlyList<FindingEvidenceRequestDisposition>?, string?, string?,
+            FindingEvidenceNegativeControlOutcome?, FindingEvidenceRevertPathsRejection?)) ComparableFields() =>
+        ((ReceiptId, CandidateSha, Request, Accepted, Passed, Summary),
+            (Arms, RequestDispositions, FindingRoundFingerprint, ExecutionBasisIdentity, NegativeControlOutcome, RevertPathsRejection));
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? MutationPath => Request?.Mutation is { } mutation ? FindingEvidenceRevertPaths.Normalize(mutation.Path) : null;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
