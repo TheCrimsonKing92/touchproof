@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class MtpTestRunnerScriptTestsAcceptanceAttributionReplay
 {
     private const string Method = "ApparatusRedGateSourceIndexTests.ActualCopiedCompletionRecordsOneFailedDecisionAndNextGoalCanAdvance";

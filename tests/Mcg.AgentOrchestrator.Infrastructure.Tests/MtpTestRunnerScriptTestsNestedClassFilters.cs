@@ -2,7 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static MtpTestRunnerScriptTests;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class MtpTestRunnerScriptTestsNestedClassFilters
 {
     [Fact]

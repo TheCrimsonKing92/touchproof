@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection(TestCollections.ProcessSpawning)]
+[Collection("IsolatedProcessSpawning")]
 public sealed class IcaclsIntegrityLabelerTestsAcceptanceGateWorkerRelabelTests
 {
     [Theory]

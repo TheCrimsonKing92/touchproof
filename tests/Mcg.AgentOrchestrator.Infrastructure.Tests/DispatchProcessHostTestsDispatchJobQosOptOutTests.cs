@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns real worker/job members, held until the observation or launch event releases them.
-[Xunit.Collection("ProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class DispatchProcessHostTestsDispatchJobQosOptOutTests : WorkerDispatchTestSupport
 {
     [Fact]

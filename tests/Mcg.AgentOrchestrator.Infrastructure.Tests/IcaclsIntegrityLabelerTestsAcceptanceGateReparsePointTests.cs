@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Each case owns its filesystem tree and labeler; the collection covers junction creation.
-[Collection(TestCollections.ProcessSpawning)]
+[Collection("IsolatedProcessSpawning")]
 public sealed class IcaclsIntegrityLabelerTestsAcceptanceGateReparsePointTests
 {
     [Theory]
