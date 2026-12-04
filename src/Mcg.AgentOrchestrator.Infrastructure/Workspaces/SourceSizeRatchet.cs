@@ -72,7 +72,7 @@ internal static class SourceSizeRatchet
             // Goal ebfd52d3 integration retains the extracted manifest identity and binds pool settings; measured, no headroom.
             // Goal 0bc1199a: one line binds build receipt recording; logic lives in BuildReceiptSite.
             // Goal e7e044fe: four net lines bind the attempt session and lane transform; selection logic is extracted.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs", 3907),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs", 3905),
             // Goal c0cfa8ae test telemetry collaborator measured at 423 lines.
             // Goal 402c1005 moved TRX completion inspection and shard decisions into AcceptanceShardCompletionAdjudicator.
             // Goal ad3fafc0 extracted run ownership publication and stale-receipt clearing into AcceptanceTestRunPreparation.
@@ -664,7 +664,7 @@ internal static class SourceSizeRatchet
             // Goal 6a75c73d captures host settings at the single configuration read and reports invalid local overrides.
             // Goal 0bc1199a: one added receipt-site binding line across the existing partials.
             // Goal e7e044fe: four net integration lines, no additional partial type.
-            new SourceClassCeiling("GoalAcceptanceVerifier", 6591, 17),
+            new SourceClassCeiling("GoalAcceptanceVerifier", 6589, 17),
             // Goal d647b5f3 extracts premise-invalid clarification construction to PremiseInvalidClarification.
             // Goal 439c80ae extracts Reviewer evidence brief projection to ReviewerEvidenceBriefSection;
             // measured 9319 total lines across the existing 27 partial files, with no extra headroom.
@@ -743,7 +743,7 @@ internal static class SourceSizeRatchet
             // Goal 7ca0990d: sixteen lines reserve backstop capacity and wire its lifecycle; no new partial or headroom.
             // Goals e986e021 (observation-only conduct ticks) and f53529b7 (scheduled main verification in acceptance capacity).
             // Goal cdc5322a: the relaunch drain samples the loop's active work and records the upgrade outcome.
-            new SourceClassCeiling("ConductorBatchLoop", 7588, 49),
+            new SourceClassCeiling("ConductorBatchLoop", 7580, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.
