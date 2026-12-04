@@ -330,14 +330,28 @@ internal static class GitCli
             var history = idleGapHistory ?? Volatile.Read(ref idleGaps);
             var subcommand = SubcommandKey(args);
             var stallWindow = timeoutMilliseconds is not null ? null : history.Window(subcommand);
-            using var job = timeoutMilliseconds is null ? CreateAccountingJob() : null;
+            var ownerRegistry = ProcessOwnerRegistry.Current;
+            using var job = timeoutMilliseconds is null || ownerRegistry is not null ? CreateAccountingJob() : null;
+            var ownerRegistration = ownerRegistry is not null && job is not null
+                ? ProcessOwnerAccountingJob.Register(ownerRegistry, job,
+                    ProcessOwnerScope.Current?.Owner ?? ProcessOwnerKind.Conductor)
+                : 0;
             var completion = ProcessCompletion.Begin(completionObserver, args.Length > 0 ? args[0] : string.Empty, clock);
             HandleListLaunchedProcess? launchedProcess;
-            using (LaunchLockTelemetry.Attribution.IsActive ? LaunchLockSiteCapture.BeginGit(args) : null)
-                launchedProcess = useConsolePolicy
-                    ? HandleListProcessLauncher.StartSuppressed(startInfo,
-                        entry: LaunchLockEntryPoint.GitCli, errorModeAccess: errorModeAccess, job: job)
-                    : HandleListProcessLauncher.Start(startInfo, LaunchLockEntryPoint.GitCli, errorModeAccess, job);
+            try
+            {
+                using (LaunchLockTelemetry.Attribution.IsActive ? LaunchLockSiteCapture.BeginGit(args) : null)
+                    launchedProcess = useConsolePolicy
+                        ? HandleListProcessLauncher.StartSuppressed(startInfo,
+                            entry: LaunchLockEntryPoint.GitCli, errorModeAccess: errorModeAccess, job: job)
+                        : HandleListProcessLauncher.Start(startInfo, LaunchLockEntryPoint.GitCli, errorModeAccess, job);
+                ownerRegistry?.KeepUntilEmpty(ownerRegistration);
+            }
+            catch
+            {
+                ownerRegistry?.Drop(ownerRegistration);
+                throw;
+            }
             using var process = launchedProcess;
             if (process is null)
                 return new GitResult(1, string.Empty, "failed to start git process", ProcessStarted: false);

@@ -1,5 +1,7 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -10,11 +12,32 @@ internal static class GateHostHeadroomReport
 
     internal sealed record Resource(JsonElement Peak, JsonElement P95);
     internal sealed record Gate(string AttemptId, string Outcome, int SampleCount, double? LaunchesPerSecond,
-        IReadOnlyDictionary<string, Resource> Resources);
+        IReadOnlyDictionary<string, Resource> Resources)
+    {
+        [JsonIgnore]
+        public DateTimeOffset? ObservedAt { get; init; }
+    }
     internal sealed record Prediction(double B, double D, double C, double Limit, double PredictedUsage, double Headroom);
-    internal sealed record Result(IReadOnlyList<Gate> Gates, Prediction? Cpu, Prediction? Memory, string Binding, int Skipped);
+    internal sealed record Result(IReadOnlyList<Gate> Gates, Prediction? Cpu, Prediction? Memory, string Binding, int Skipped)
+    {
+        internal IReadOnlyList<GateHostOwnerWindow> Owners { get; init; } = [];
+    }
 
     internal static Result Read(string storePath, int last, int processorCount)
+    {
+        var report = ReadHeadroom(storePath, last, processorCount);
+        try
+        {
+            var samples = HostAttributionStore.Read(HostAttributionStore.Beside(storePath));
+            return report with { Owners = GateHostOwnerSplit.Build(report.Gates, samples) };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return report with { Owners = GateHostOwnerSplit.Build(report.Gates, []) };
+        }
+    }
+
+    private static Result ReadHeadroom(string storePath, int last, int processorCount)
     {
         FileStream stream;
         try
@@ -159,7 +182,10 @@ internal static class GateHostHeadroomReport
             values[resource.Name] = new(peak, p95);
         }
 
-        return new(attempt.GetString()!, outcome.GetString()!, count, rate, values);
+        var observedAt = summary.TryGetProperty("observedAt", out var observed) &&
+            observed.ValueKind == JsonValueKind.String && observed.TryGetDateTimeOffset(out var time)
+            ? time : (DateTimeOffset?)null;
+        return new(attempt.GetString()!, outcome.GetString()!, count, rate, values) { ObservedAt = observedAt };
     }
 
     private static bool TryPeak(Gate gate, string name, out double peak)

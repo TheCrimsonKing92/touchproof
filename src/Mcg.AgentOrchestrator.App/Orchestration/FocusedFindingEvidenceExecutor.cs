@@ -23,6 +23,7 @@ internal sealed class FocusedFindingEvidenceExecutor(OrchestratorWorkspace works
                 ConductorGitRevisionReader.ReadRequiredCommit(worktreePath, "HEAD"), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Repository candidate changed before focused evidence execution.");
         GoalOperationJournal.Begin(directory, goal, "conductor:finding-evidence", $"Running focused finding evidence: {request}");
+        using var attribution = ProcessOwnerScope.Begin(ProcessOwnerKind.Evidence);
         var result = AcceptanceExecutionRunner.RunFocusedVerification(
             verifier, worktreePath, goal.Id, request,
             stableSlotLease?.Environment.BuildPermitIndex, stableSlotLease,

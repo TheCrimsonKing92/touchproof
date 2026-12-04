@@ -2009,7 +2009,7 @@ public static partial class WorkerProcessJobs
             }
 
             failureStage = "os-process-group-detach";
-            if (!TryDetachAndDispose(job))
+            if (!TryDetachAndDispose(job, processId))
             {
                 failure = $"{failurePrefix}: pid={processId}; stage={failureStage}";
                 return false;
@@ -2324,11 +2324,11 @@ public static partial class WorkerProcessJobs
         }
     }
 
-    private static bool TryDetachAndDispose(RegisteredJob job)
+    private static bool TryDetachAndDispose(RegisteredJob job, int processId)
     {
         try
         {
-            if (!job.Group.TryDetachWithoutKill())
+            if (!job.Group.TryDetachWithoutKill(processId))
             {
                 return false;
             }

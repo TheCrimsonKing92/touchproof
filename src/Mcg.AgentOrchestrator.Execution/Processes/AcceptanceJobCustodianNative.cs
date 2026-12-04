@@ -66,7 +66,11 @@ internal static class AcceptanceJobCustodianNative
                     using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                         4096, FileOptions.WriteThrough))
                     {
-                        JsonSerializer.Serialize(stream, new AcceptanceJobSettlement(request.JobName, holder, true));
+                        JsonSerializer.Serialize(stream, new
+                        {
+                            request.JobName, Holder = holder, Settled = true,
+                            Attribution = ProcessOwnerJobReader.Read(job)
+                        });
                         stream.Flush(flushToDisk: true);
                     }
                     File.Move(temporary, path);

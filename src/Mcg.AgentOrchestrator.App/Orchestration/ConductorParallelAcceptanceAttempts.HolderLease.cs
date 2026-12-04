@@ -48,7 +48,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 _ = HolderLease.ReconcileUnclaimed(binding, new(attempt.OwnerProcessId, started, image));
             }
             observation = HolderLease.Observe(binding);
-            if (observation.CanAdopt) _ = HolderLease.Adopt(binding, _generationIdentity);
+            if (observation.CanAdopt) _ = HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind));
         }
         catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
         {
@@ -224,7 +224,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 if (HolderLease.Read(binding).Generation != _generationIdentity)
                 {
                     // Another live conductor still owns this holder. Its durable lease already fences admission.
-                    if (!HolderLease.Adopt(binding, _generationIdentity)) continue;
+                    if (!HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind))) continue;
                 }
                 if (HolderLease.Detach(binding, _generationIdentity)) continue;
                 var unclaimedIdentity = attempt.OwnerProcessStartedAt is { } holderStarted && attempt.OwnerExecutablePath is { } holderImage
