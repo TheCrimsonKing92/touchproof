@@ -446,7 +446,9 @@ public sealed record FindingEvidenceReceipt(
     [property: JsonConverter(typeof(FindingEvidenceRevertPathsRejectionJsonConverter))]
     FindingEvidenceRevertPathsRejection? RevertPathsRejection = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    FindingEvidenceVerifierIdentity? VerifierIdentity = null)
+    FindingEvidenceVerifierIdentity? VerifierIdentity = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    FindingEvidenceCandidateIdentity? CandidateIdentity = null)
 {
     // Receipt equality is also used by evidence reuse. Keep provenance out of it.
     public bool Equals(FindingEvidenceReceipt? other) =>

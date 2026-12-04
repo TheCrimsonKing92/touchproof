@@ -387,7 +387,7 @@ internal sealed partial class ConductorDriver
             findingRoundFingerprint,
             CreateFindingEvidenceBatchId(candidateSha!, findingRoundFingerprint, policy.Name, runnable.Identity),
             initialRequestDispositions, NegativeControl: runnable.TypedRequest.NegativeControl, RevertPaths: runnable.TypedRequest.RevertPaths,
-            Mutation: runnable.TypedRequest.Mutation, RepositoryTarget: repositoryTarget, ExecutionBasisIdentity: executionBasisIdentity);
+            Mutation: runnable.TypedRequest.Mutation, RepositoryTarget: repositoryTarget, ExecutionBasisIdentity: executionBasisIdentity, ProjectResolutionSettings: findingEvidenceEngineSettings);
         void StageRerunSuppressions(FindingRoundRedCoverage.Delivery delivery) =>
             stagePendingSuppressions(delivery, reusedRedDecision);
         if (TryResumeUnconfirmedCandidateRed(
@@ -459,7 +459,7 @@ internal sealed partial class ConductorDriver
             ? null : AttributeRoundCandidateRed(receiptId, armReceipts, runnable);
         var (receipt, unverifiedReviewerResult) = FindingEvidenceRequestCompletion.PrepareReceipt(goal, requestingTask,
             runnable, evidence, receiptId, candidateSha!, findingRoundFingerprint, executionBasisIdentity, armReceipts,
-            initialRequestDispositions, repositoryTarget is null, actionableCandidateRed is null ? null : batches.Skip(1));
+            initialRequestDispositions, repositoryTarget is null, actionableCandidateRed is null ? null : batches.Skip(1), candidateIdentity: evidenceAttempt?.CandidateIdentity);
         var retryableFailure = evidence.OutcomeReason switch
         {
             FindingEvidenceOutcomeReason.ApparatusFailure when !armReceipts.Any(arm =>
