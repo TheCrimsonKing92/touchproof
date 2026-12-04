@@ -21,6 +21,7 @@ public sealed class ProcessOwnerCensusTests
             ["App/Orchestration/NonHomeCompletionBuild.cs"] = (1, "Nested in the completion build's Evidence job."),
             ["App/Orchestration/PreTesterTestImpactPlanAttemptCoordinator.cs"] = (1, "Registers the planning child as Evidence."),
             ["App/Orchestration/SoloRepairCheckAttemptCoordinator.cs"] = (1, "Registers the repair child as Repair."),
+            ["App/Orchestration/WorkerBuildNuGetPrefetch.cs"] = (1, "Restore runs inside the dispatch host's outer Worker job."),
             ["App/Orchestration/WorkerBuildRequestHost.cs"] = (2, "Nested inside the dispatch host's Worker job."),
             ["Execution/Processes/DispatchProcessHost.cs"] = (4, "Nested inside the outer Worker job."),
             ["Execution/Processes/DurableAcceptanceJob.cs"] = (1, "The conductor registers the same named holder job."),
