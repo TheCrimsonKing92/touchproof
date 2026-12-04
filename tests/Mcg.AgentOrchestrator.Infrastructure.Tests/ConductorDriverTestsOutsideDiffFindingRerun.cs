@@ -17,7 +17,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
     private const string Reason = "outside-diff-red-rerun-green";
 
     [Fact]
-    public void GreenRerunResolvesWithoutDeveloper()
+    public void LegacyFindingGreenRerunResolvesWithoutDeveloper()
     {
         using var fixture = new Fixture();
         fixture.ReportAndSeed();
@@ -56,6 +56,25 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
         Assert.Equal(WorkTaskStatus.Completed, fixture.Tester.Status);
         Assert.Empty(ReviewFindings.GetOpenBlockingFindings(fixture.Tester.LastVerification.MergedReviewFindings!, []));
         Assert.Single(fixture.Notices);
+    }
+
+    [Fact]
+    public void DeveloperOwnedFindingRoutesToDeveloperEvenWithOutsideDiffRerunEvidence()
+    {
+        using var fixture = new Fixture();
+        fixture.ReportAndSeed(category: FindingCategory.Correctness);
+        fixture.AdvanceToDecision();
+
+        Assert.Equal(fixture.Developer.Id, Assert.Single(fixture.Retried));
+        var note = Assert.Single(fixture.RetryMessages);
+        Assert.Contains(fixture.Finding.StableId, note);
+        Assert.Contains(fixture.Finding.Location.ToString(), note);
+        Assert.Contains(fixture.Finding.Description, note);
+        Assert.Empty(fixture.Requests);
+        Assert.Empty(fixture.RequestMarkers);
+        Assert.Empty(fixture.Notices);
+        Assert.Equal(ReviewFindingState.Open, fixture.Finding.State);
+        Assert.Equal(2, ReviewRetryBudgetLedger.Evaluate(fixture.Goal).Round);
     }
 
     [Theory]
@@ -427,10 +446,13 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
             recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
                 Kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt));
 
-        public void ReportAndSeed(string? receiptSha = null, string[]? receiptIdentities = null)
+        public void ReportAndSeed(string? receiptSha = null, string[]? receiptIdentities = null,
+            FindingCategory category = FindingCategory.Unspecified)
         {
+            // Legacy source findings reach the existing route, whose diff check resolves the named test identities.
+            var anchor = category == FindingCategory.Unspecified ? "src/Product.cs" : TestPath;
             var finding = new ReviewFinding("outside-finding", ReviewFindingState.Open,
-                new ReviewFindingLocation(TestPath, "Case"), "Failed: " + string.Join("; ", _names), Category: FindingCategory.Correctness);
+                new ReviewFindingLocation(anchor, "Case"), "Failed: " + string.Join("; ", _names), Category: category);
             Report([finding], "fail - " + string.Join(", ", _names), "needs-work");
             Assert.Null(Tester.LastVerification!.ReviewFindingContractViolation);
             if (!_seedReceipt) return;

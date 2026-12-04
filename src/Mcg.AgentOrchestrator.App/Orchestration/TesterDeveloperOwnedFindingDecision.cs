@@ -54,15 +54,20 @@ internal static class TesterDeveloperOwnedFindingDecision
             .Where(IsDeveloperOwned).Select(projection => projection.Finding).ToArray();
         if (developerOwned.Length == 0) return null;
 
-        var latestDeveloperRound = goal.Tasks.Where(task => task.RequiredRole == AgentRole.Developer)
+        var developers = goal.Tasks.Where(task => task.RequiredRole == AgentRole.Developer).ToArray();
+        var developerIds = developers.Select(task => task.Id).ToHashSet();
+        var latestDeveloperRound = developers
             .SelectMany(task => task.VerificationHistory)
-            .Where(round => round.CompletedAt <= current.CompletedAt)
             .Select(round => round.CompletedAt)
+            .Concat(goal.Timeline.Where(entry => entry.Kind == ProgressKind.TaskProcessStarted &&
+                entry.TaskId is { } taskId && developerIds.Contains(taskId)).Select(entry => entry.OccurredAt))
+            .Where(executedAt => executedAt <= current.CompletedAt)
             .DefaultIfEmpty(DateTimeOffset.MinValue)
             .Max();
         var earlierOpenIds = goal.Tasks.Where(task => task.RequiredRole == AgentRole.Tester)
             .SelectMany(task => task.VerificationHistory)
-            .Where(round => round.CompletedAt >= latestDeveloperRound &&
+            .Where(round => round.ReviewFindingContractViolation is null &&
+                round.CompletedAt > latestDeveloperRound &&
                 round.CompletedAt < current.CompletedAt &&
                 string.Equals(round.ReviewedCommit?.Trim(), reviewedCommit, StringComparison.OrdinalIgnoreCase))
             .SelectMany(round => ReviewFindings.GetOpenBlockingFindings(

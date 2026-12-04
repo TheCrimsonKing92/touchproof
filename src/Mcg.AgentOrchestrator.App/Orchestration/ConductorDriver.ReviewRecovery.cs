@@ -124,11 +124,13 @@ internal sealed partial class ConductorDriver
         if (trigger is not null && FindingStagnationRecovery.TryObserve(goal, trigger.TriggeringTask,
                 _findingStagnationKernel ?? _conductorTickKernel, out observation))
             return true;
+        var hasDeveloperOwnedFinding = TesterDeveloperOwnedFindingDecision.HasDeveloperOwnedFinding(goal, trigger?.DeveloperOwnedFindings ?? []);
         if (trigger is not null && (FindingRoundBatchCoordinator.TryResume(this, goal, trigger.TriggeringTask, policy, out observation) ||
             TryRunPendingTesterFindingEvidence(goal, policy, trigger, out observation) ||
             TesterDeveloperOwnedFindingDecision.TryObserveRepeat(this, goal, trigger, out observation) ||
-            OutsideDiffFindingRerun.TryRoute(this, goal, policy, trigger.TriggeringTask, trigger.TargetTask, trigger.DeveloperOwnedFindings, out observation) ||
-            TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation)))
+            (!hasDeveloperOwnedFinding &&
+                (OutsideDiffFindingRerun.TryRoute(this, goal, policy, trigger.TriggeringTask, trigger.TargetTask, trigger.DeveloperOwnedFindings, out observation) ||
+                 TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation)))))
             return true;
         if (trigger is null)
         {
@@ -136,9 +138,7 @@ internal sealed partial class ConductorDriver
                 WorkerResultBlockers.AssessSubscriptionVerification(task, task.LastVerification).AllowsCompletion))
             {
                 if (TryBuildFindingEvidenceRequest(goal, requestingTask, policy, out observation))
-                {
                     return true;
-                }
             }
             trigger = goal.Tasks
                 .Select(task => VerifyingFindingTrigger.TryCreate(goal, task))
@@ -146,7 +146,7 @@ internal sealed partial class ConductorDriver
         }
         if (TesterTestFileFindingRoute.TryObserve(this, goal, policy, trigger, landingFileScopes, FormatVerifyingRoleOutputArtifact,
                 BuildTesterReviewCapDecisionMessage, InsertReviewBudgetResetMarker, out observation) ||
-            ((trigger?.DeveloperOwnedFindings is not { } ownedFindings || !TesterDeveloperOwnedFindingDecision.HasDeveloperOwnedFinding(goal, ownedFindings)) &&
+            (!hasDeveloperOwnedFinding &&
              TesterFindingClarificationRoute.TryObserve(_findingStagnationKernel ?? _conductorTickKernel, goal, trigger, out observation)))
             return true;
         if (trigger is null) return false;
@@ -175,10 +175,9 @@ internal sealed partial class ConductorDriver
         var receipt = ReviewRetryCapReceipt.Create(goal, policy.ReviewAutoRetryStopRound, policy.ReviewAutoRetryLifetimeMultiplier);
         var round = receipt.Round;
         var repeated = SummarizeRepeatedFailingSet(goal);
-        var retryCause = trigger.DeveloperOwnedFindings is { } developerFindings &&
-            (TesterFindingOwnerRoute.Select(developerFindings).Any() || TesterDeveloperOwnedFindingDecision.HasDeveloperOwnedFinding(goal, developerFindings))
-                ? RetryCause.NewSourceFinding
-                : AutomaticWorkerRetryCause.Resolve(triggeringTask);
+        var retryCause = hasDeveloperOwnedFinding || TesterFindingOwnerRoute.Select(trigger.DeveloperOwnedFindings ?? []).Any()
+            ? RetryCause.NewSourceFinding
+            : AutomaticWorkerRetryCause.Resolve(triggeringTask);
         var route = FailedGoalRecoveryPolicy.SelectVerifyingFindingRoute(
             new FailedGoalVerifyingFindingRouteFacts(
                 triggeringTask.Id,

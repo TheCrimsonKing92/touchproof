@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Application;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -80,15 +81,45 @@ public sealed class TesterDeveloperOwnedFindingRouteTests
                 RetryCause.NewSourceFinding, invalidateDownstream: false);
             replay.CompleteDeveloper(currentCandidate, baseCommit: currentCandidate);
         }
-        replay.Raise(Finding, currentCandidate);
+        // Keep the stable id and test the candidate/round keys without triggering the separate
+        // stagnation rule for identically worded findings with an untouched-file proof.
+        replay.Raise(Finding with { Description = "Cite the measured Bridge duration from the receipt." }, currentCandidate);
         Assert.Same(replay.Developer, TesterFindingDeveloperTargetPolicy.Select(replay.Goal, replay.Tester));
         var before = replay.Budget.Round;
 
-        Assert.IsType<ConductorAdvanceOutcome.Executed>(replay.Advance(currentCandidate));
+        var outcome = replay.Advance(currentCandidate);
+        Assert.True(outcome is ConductorAdvanceOutcome.Executed,
+            outcome is ConductorAdvanceOutcome.Held held ? held.Reason : outcome.ToString());
 
         Assert.Equal(replay.Developer.Id, Assert.Single(replay.Dispatches));
         Assert.Equal(replay.Developer.Id, replay.BudgetedRetries.Last().TaskId);
         Assert.Equal(before + 1, replay.Budget.Round);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyStartedDeveloperProcessBreaksRepeatWhenThereIsNoVerification(bool processStarted)
+    {
+        var replay = new Replay();
+        replay.Raise(Finding);
+        replay.RetryTesterAsBefore();
+        var previous = Assert.Single(replay.Developer.VerificationHistory);
+        replay.PrepareDeveloperRound(processStarted);
+        replay.Raise(Finding);
+
+        Assert.Equal(previous, Assert.Single(replay.Developer.VerificationHistory));
+        var trigger = TesterFindingOwnerRoute.BuildTrigger(
+            replay.Goal, replay.Tester, replay.Tester.LastVerification!.MergedReviewFindings!, executionDirectory: null)!;
+        var repeated = TesterDeveloperOwnedFindingDecision.TryObserveRepeat(
+            MakeDriver(), replay.Goal, trigger, out var observation);
+
+        Assert.Equal(!processStarted, repeated);
+        if (!processStarted)
+        {
+            Assert.Equal(FailedGoalFindingObservationKind.FindingRouteUnavailable, observation.Kind);
+            Assert.Contains($"stable_id={Finding.StableId}", observation.Evidence);
+        }
     }
 
     [Fact]
@@ -193,7 +224,32 @@ public sealed class TesterDeveloperOwnedFindingRouteTests
             Goal = GoalLifecycleCommands.CreateAndActivateGoal(Kernel, DefaultAgents(), "Review retry goal");
             Tester = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
             Developer = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+            foreach (var prerequisite in Goal.Tasks.TakeWhile(task => task.Id != Developer.Id))
+            {
+                RecordDispatch(prerequisite, "prepare", baseCommit: null);
+                _clock.Step();
+                Kernel.RecordTaskVerification(Goal.Id, prerequisite.Id, new TaskVerificationRecord(
+                    "prepare", WorkingDirectory, 0, "ok", "", _clock.UtcNow));
+                Assert.Equal(WorkTaskStatus.Completed, prerequisite.Status);
+            }
             CompleteDeveloper(developerCommit);
+        }
+
+        internal void PrepareDeveloperRound(bool processStarted)
+        {
+            Kernel.RetryTask(Goal.Id, Developer.Id, "Prepare an intervening Developer round.",
+                RetryCause.NewSourceFinding, invalidateDownstream: false);
+            RecordDispatch(Developer, "develop", Candidate);
+            if (!processStarted) return;
+
+            _clock.Step();
+            var process = new TaskProcessRecord(
+                12345, "develop", WorkingDirectory, "stdout", "stderr", "exit",
+                _clock.UtcNow, CompletedAt: null, ExitCode: null);
+            Kernel.RecordTaskProcessStarted(Goal.Id, Developer.Id, process);
+            _clock.Step();
+            Kernel.RecordTaskProcessCancelled(Goal.Id, Developer.Id,
+                process with { CompletedAt = _clock.UtcNow, WasCancelled = true });
         }
 
         internal void CompleteDeveloper(string commit, string? baseCommit = null)
@@ -248,10 +304,11 @@ public sealed class TesterDeveloperOwnedFindingRouteTests
                 },
                 dispatchAndStart: goal =>
                 {
-                    var target = goal.Tasks.First(task => task.Status == WorkTaskStatus.Assigned);
+                    var firstBatch = DispatchReadinessRules.BuildReadyTaskParallelPlan(goal, DefaultAgents()).Batches.First();
+                    var target = goal.Tasks.Single(task => firstBatch.IntentIds.Contains(task.Id.Value));
                     Dispatches.Add(target.Id);
                     RecordDispatch(target, "routed", candidate);
-                    return DispatchStartOutcome.Started();
+                    return DispatchStartOutcome.Started([target]);
                 },
                 writeEscalation: (_, _, message) => Escalation = message,
                 recordFindingEvidenceRequest: (gid, tid, message) => Kernel.RecordFindingEvidenceRequest(gid, tid, message),
