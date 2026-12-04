@@ -15,13 +15,14 @@ internal enum GateHostSampleFlags
     JobUnavailable = 4,
     JobMemoryUnavailable = 8,
     LaunchTimingUnavailable = 16,
-    Cancelled = 32
+    Cancelled = 32,
+    DiskQueueUnavailable = 64
 }
 
 internal readonly record struct GateHostSampleRow(
     string AttemptKey, DateTimeOffset ObservedAt, int Phase, GateHostSampleFlags Flags,
     ulong BusyMillicores, ulong CommittedBytes, ulong CommitLimitBytes,
-    GateHostSampler.JobReading Job, GateHostSampler.LaunchReading Launch)
+    GateHostSampler.JobReading Job, GateHostSampler.LaunchReading Launch, ulong? DiskQueueDepthMilli = null)
 {
     // Quoted decimals preserve the fixed width while remaining valid JSON.
     internal string Serialize() => new StringBuilder(800)
@@ -30,7 +31,8 @@ internal readonly record struct GateHostSampleRow(
         .Append(CultureInfo.InvariantCulture, $",\"processesCreated\":\"{Job.ProcessesCreated.GetValueOrDefault():D20}\",\"activeProcesses\":\"{Job.ActiveProcesses:D20}\",\"userTimeTicks\":\"{Job.UserTimeTicks:D20}\",\"kernelTimeTicks\":\"{Job.KernelTimeTicks:D20}\"")
         .Append(CultureInfo.InvariantCulture, $",\"peakProcessBytes\":\"{Job.PeakProcessBytes:D20}\",\"peakJobBytes\":\"{Job.PeakJobBytes:D20}\",\"readBytes\":\"{Job.ReadBytes:D20}\",\"writeBytes\":\"{Job.WriteBytes:D20}\"")
         .Append(CultureInfo.InvariantCulture, $",\"createP50Ticks\":\"{Launch.CreateP50Ticks:D20}\",\"createP95Ticks\":\"{Launch.CreateP95Ticks:D20}\",\"createMaxTicks\":\"{Launch.CreateMaxTicks:D20}\"")
-        .Append(CultureInfo.InvariantCulture, $",\"waitP50Ticks\":\"{Launch.WaitP50Ticks:D20}\",\"waitP95Ticks\":\"{Launch.WaitP95Ticks:D20}\",\"waitMaxTicks\":\"{Launch.WaitMaxTicks:D20}\"}}")
+        .Append(CultureInfo.InvariantCulture, $",\"waitP50Ticks\":\"{Launch.WaitP50Ticks:D20}\",\"waitP95Ticks\":\"{Launch.WaitP95Ticks:D20}\",\"waitMaxTicks\":\"{Launch.WaitMaxTicks:D20}\"")
+        .Append(CultureInfo.InvariantCulture, $",\"diskQueueDepthMilli\":\"{DiskQueueDepthMilli.GetValueOrDefault():D20}\"}}")
         .ToString();
 }
 
@@ -109,6 +111,7 @@ internal sealed class GateHostSampleLedger(
         Add("busyMillicores", GateHostSampleFlags.CpuUnavailable, static r => r.BusyMillicores);
         Add("committedBytes", GateHostSampleFlags.CommitUnavailable, static r => r.CommittedBytes);
         Add("commitLimitBytes", GateHostSampleFlags.CommitUnavailable, static r => r.CommitLimitBytes);
+        Add("diskQueueDepthMilli", GateHostSampleFlags.DiskQueueUnavailable, static r => r.DiskQueueDepthMilli);
         Add("processesCreated", GateHostSampleFlags.JobUnavailable, static r => r.Job.ProcessesCreated.GetValueOrDefault());
         Add("activeProcesses", GateHostSampleFlags.JobUnavailable, static r => r.Job.ActiveProcesses);
         Add("userTimeTicks", GateHostSampleFlags.JobUnavailable, static r => r.Job.UserTimeTicks);
@@ -125,16 +128,16 @@ internal sealed class GateHostSampleLedger(
         Add("waitMaxTicks", GateHostSampleFlags.LaunchTimingUnavailable, static r => r.Launch.WaitMaxTicks);
         return resources;
 
-        void Add(string name, GateHostSampleFlags unavailable, Func<GateHostSampleRow, ulong> select)
+        void Add(string name, GateHostSampleFlags unavailable, Func<GateHostSampleRow, ulong?> select)
         {
             var count = 0;
             foreach (var row in rows)
             {
-                if ((row.Flags & unavailable) == 0)
-                    values[count++] = select(row);
+                if ((row.Flags & unavailable) == 0 && select(row) is { } value)
+                    values[count++] = value;
             }
-            if ((final.Flags & unavailable) == 0)
-                values[count++] = select(final);
+            if ((final.Flags & unavailable) == 0 && select(final) is { } finalValue)
+                values[count++] = finalValue;
             if (count == 0)
                 return;
 

@@ -218,6 +218,8 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         private readonly long[] _create = new long[LaunchCapacity];
         private readonly long[] _wait = new long[LaunchCapacity];
         private ulong? _busyTicks;
+        private ulong? _diskQueueTicks;
+        private long _diskQueueGeneration;
         private long _previousTimestamp;
 
         internal Observation(string attemptKey, LaunchLockTelemetry.Capture capture, IJobReader job,
@@ -227,6 +229,8 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
             _capture = capture;
             _job = job;
             _busyTicks = baseline.BusyTicks;
+            _diskQueueTicks = baseline.DiskQueueTicks;
+            _diskQueueGeneration = baseline.DiskQueueGeneration;
             _previousTimestamp = timestamp;
             StartedAt = timestamp;
             InitialProcessCount = ReadJobSafely().ProcessesCreated;
@@ -247,6 +251,19 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
             else
                 flags |= GateHostSampleFlags.CpuUnavailable;
             _busyTicks = host.BusyTicks;
+
+            ulong? diskQueueDepthMilli = null;
+            if (_diskQueueGeneration == host.DiskQueueGeneration && elapsedTicks > 0 &&
+                _diskQueueTicks is { } diskBefore && host.DiskQueueTicks is { } diskAfter && diskAfter >= diskBefore)
+            {
+                var depth = (UInt128)(diskAfter - diskBefore) * 1000 / (ulong)elapsedTicks;
+                if (depth <= ulong.MaxValue)
+                    diskQueueDepthMilli = (ulong)depth;
+            }
+            if (diskQueueDepthMilli is null)
+                flags |= GateHostSampleFlags.DiskQueueUnavailable;
+            _diskQueueTicks = host.DiskQueueTicks;
+            _diskQueueGeneration = host.DiskQueueGeneration;
             _previousTimestamp = now;
 
             if (!host.CommitAvailable)
@@ -260,7 +277,7 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
             if (launch is null)
                 flags |= GateHostSampleFlags.LaunchTimingUnavailable;
             return new(_attemptKey, observedAt, PhaseCode(phase), flags, busyMillicores, host.CommittedBytes,
-                host.CommitLimitBytes, job, launch.GetValueOrDefault());
+                host.CommitLimitBytes, job, launch.GetValueOrDefault(), diskQueueDepthMilli);
         }
 
         private JobReading ReadJobSafely()
@@ -320,7 +337,7 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
     };
 
     internal readonly record struct HostReading(ulong? BusyTicks, bool CommitAvailable,
-        ulong CommittedBytes, ulong CommitLimitBytes);
+        ulong CommittedBytes, ulong CommitLimitBytes, ulong? DiskQueueTicks = null, long DiskQueueGeneration = 0);
 
     internal readonly record struct JobReading(uint? ProcessesCreated, uint ActiveProcesses,
         ulong UserTimeTicks, ulong KernelTimeTicks, bool MemoryAvailable,
@@ -348,14 +365,17 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         private static readonly uint PerformanceSize = (uint)Marshal.SizeOf<PerformanceInformation>();
         private static readonly uint AccountingSize = (uint)Marshal.SizeOf<BasicAndIoAccounting>();
         private static readonly uint ExtendedLimitSize = (uint)Marshal.SizeOf<ExtendedLimitInformation>();
+        private static readonly GateHostDiskQueueReader DiskQueue = new();
 
         public HostReading ReadHost()
         {
             var cpuAvailable = GetSystemTimes(out var idle, out var kernel, out var user);
             var memory = new PerformanceInformation { Size = PerformanceSize };
             var commitAvailable = GetPerformanceInfo(ref memory, PerformanceSize);
+            var (diskQueueTicks, diskQueueGeneration) = DiskQueue.ReadCumulativeQueueTicks();
             return new(cpuAvailable ? kernel.Ticks - idle.Ticks + user.Ticks : null, commitAvailable,
-                (ulong)memory.CommitTotal * memory.PageSize, (ulong)memory.CommitLimit * memory.PageSize);
+                (ulong)memory.CommitTotal * memory.PageSize, (ulong)memory.CommitLimit * memory.PageSize,
+                diskQueueTicks, diskQueueGeneration);
         }
 
         // A holder is already in its acceptance job. A null handle queries its immediate job.
