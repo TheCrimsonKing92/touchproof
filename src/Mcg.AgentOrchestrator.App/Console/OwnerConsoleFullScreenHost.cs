@@ -150,6 +150,8 @@ internal static class OwnerConsoleFullScreenHost
                 var sound = new OwnerConsoleSoundCommand(settingsPath, settings, notifier, soundOutput,
                     defaultLibraryRoot,
                     Directory.Exists, path => Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly));
+                var (resolutions, loadLandings) = OwnerConsoleVerb.CreateStandaloneMetadataReaders(state, workspace.GoalLifecycleEventsDirectory,
+                    workspace.OrchestratorDirectory, workspace.LogDirectory, clock);
                 var controller = new OwnerConsoleScreenController(questions, new AttentionAnswerHandlerAdapter(workspace),
                     new TerminalGuiOwnerConsoleDialogs(app, token), new OwnerGoalDetailQuery(state,
                         new GoalEventFileTail(workspace.GoalLifecycleEventsDirectory), summary: OwnerGoalChangeSummaryQuery.ForWorkspace(workspace),
@@ -157,12 +159,10 @@ internal static class OwnerConsoleFullScreenHost
                         orchestratorDirectory: workspace.OrchestratorDirectory),
                     new CliConductorConsoleAdapter(workspace), new CliOwnerDigestConsoleAdapter(workspace),
                     new OwnerDigestSummaryAdapter(workspace), clock, new WorkspaceEpicProgressSource(workspace),
-                    resolutions: new OwnerQuestionResolutionReader(state, new GoalEventFileTail(workspace.GoalLifecycleEventsDirectory),
-                        workspace.OrchestratorDirectory, workspace.LogDirectory, clock),
-                    notifier: notifier,
+                    resolutions: resolutions, notifier: notifier,
                     notifications: settings.Current,
                     fleet: () => OwnerFleetViewModelBuilder.Load(workspace, new ConductorLeaseLiveness(workspace.OrchestratorDirectory), owners: owners),
-                    landings: argument => OwnerLandingsPage.Load(state, workspace.OrchestratorDirectory, clock, argument), sound: sound,
+                    landings: loadLandings, sound: sound,
                     conductorPolicyPath: Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), workspace: workspace,
                     agentsSettings: new(workspace.AgentCatalogPath, workspace.ModelFunctionCatalogPath, workspace.WorkerProfilePath),
                     providerConnections: ProviderConnectionsConsoleGateway.ForWorkspace(workspace, state, clock),
