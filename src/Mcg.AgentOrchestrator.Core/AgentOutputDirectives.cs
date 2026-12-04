@@ -110,8 +110,8 @@ public static class AgentOutputDirectives
         "or use `" + NewFileCitationMarkerRule.DescriptiveMarkerStart + "` followed by up to three descriptive words and an artifact-kind noun (`store`, `class`, `record`, `interface`, `test`, `fixture`, `script`, `document`, or `receipt`) that ends the clause. " +
         "The descriptive form must end at a period, semicolon, or the end of the line. Alternatively, use the words '" + NewFileCitationMarkerRule.NewFileWords + "', '" +
         NewFileCitationMarkerRule.CreateVerb + "', or '" + NewFileCitationMarkerRule.AddVerb + "' within 24 characters before the path containing no other backtick. " +
-        "One marker per path covers every later mention of that same resolved path anywhere in the plan. Mark each distinct new path at its first mention.\n\n" +
-        "Example new-file citation\n" + NewFileCitationMarkerRule.ExemplarLine + "\n\n" +
+        "One marker per path covers every later mention of that same resolved path anywhere in the plan. Mark each distinct new path at its first mention. " +
+        "For example, write " + NewFileCitationMarkerRule.ExemplarLine + ". " +
         "Append `(fixture path)` (directory required) or `(string value)` right after a wildcard-free backticked span. " +
         "To cite a symbol, use a double colon such as `Path/File.cs::SymbolName`, or `Path/File.cs:123`, or `Path/File.cs#L12`; " +
         "a single colon before a symbol name is not recognised and the whole string is then treated as a file path that does not exist. ";
