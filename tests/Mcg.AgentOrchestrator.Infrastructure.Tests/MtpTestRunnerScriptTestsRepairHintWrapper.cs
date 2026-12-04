@@ -1,4 +1,4 @@
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class MtpTestRunnerScriptTestsRepairHintWrapper
 {
     [Xunit.Fact]

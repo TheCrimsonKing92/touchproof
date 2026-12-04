@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class MtpTestRunnerScriptTestsCompilerBoundary
 {
     [Xunit.Theory]

@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static MtpTestRunnerScriptTests;
 
 // Child PowerShell invocations use the existing process fixture; files belong to this test.
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class MtpTestRunnerScriptTestsExactClassSelectors : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "exact-class-filter-" + Guid.NewGuid().ToString("N"));

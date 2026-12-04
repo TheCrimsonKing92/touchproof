@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("ProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class DispatchProcessHostTestsHeartbeatRace
 {
     [Xunit.Fact]
