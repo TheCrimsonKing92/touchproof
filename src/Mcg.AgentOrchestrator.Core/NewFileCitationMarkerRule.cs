@@ -1,0 +1,24 @@
+namespace Mcg.AgentOrchestrator.Core;
+
+public static class NewFileCitationMarkerRule
+{
+    private const string NewWord = "new";
+    private const string FileWord = "file";
+    private const string Dash = "—";
+    private const string NewFilePattern = NewWord + @"[ \t]+" + FileWord;
+
+    internal const string CreateVerb = "create";
+    internal const string AddVerb = "add";
+    internal const string NewFileWords = NewWord + " " + FileWord;
+    internal const string ParenthesizedMarker = "(" + NewFileWords + ")";
+    internal const string DescriptiveMarkerStart = Dash + " " + NewWord;
+    internal const string DashMarker = DescriptiveMarkerStart + " " + FileWord;
+
+    public const string PrefixPattern = @"(?i)(?:\b" + NewFilePattern + @"\b|\b(?:" + CreateVerb + "|" + AddVerb +
+        @")\b(?:[ \t]+(?:a|an|the|new))?)[^`\r\n]{0,24}$";
+    public const string SuffixPattern = @"(?i)^[ \t]*(?:" + Dash + @"[ \t]*" + NewWord + @"[ \t]+(?:" + FileWord +
+        @"\b|(?:[A-Za-z][A-Za-z/-]*[ \t]+){0,3}(?:store|class|record|interface|enum|struct|test|fixture|script|document|receipt|file)\b(?=[ \t]*(?:[.,;:]|$)))|\([ \t]*" +
+        NewFilePattern + @"[ \t]*\)|\([ \t]*" + NewFilePattern + @"[ \t]*[,;:][ \t]*[^)\s][^)]*\))";
+
+    public const string ExemplarLine = "- " + CreateVerb + " `src/PlannerMarkerExample.cs` " + ParenthesizedMarker;
+}
