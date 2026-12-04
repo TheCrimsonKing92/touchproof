@@ -14,12 +14,7 @@ internal static partial class StateSchemaStatementClassifier
         if (NestedTableInfoTrace().IsMatch(statement))
             return true;
 
-        var tokens = SqlToken().Matches(statement).Select(match => match.Value)
-            .Where(token => !token.StartsWith("--", StringComparison.Ordinal) &&
-                            !token.StartsWith("/*", StringComparison.Ordinal))
-            .ToArray();
-        if (tokens.Length > 0 && tokens[^1] == ";")
-            tokens = tokens[..^1];
+        var tokens = Tokenize(statement);
         if (tokens.Length == 0 || tokens.Contains(";"))
             return false;
 
@@ -47,16 +42,58 @@ internal static partial class StateSchemaStatementClassifier
                 (index && Take(tokens, ref position, "WHERE") && position < tokens.Length);
         }
 
-        if (!Take(tokens, ref position, "ALTER") || !Take(tokens, ref position, "TABLE") ||
-            !TakeQualifiedIdentifier(tokens, ref position) || !Take(tokens, ref position, "ADD"))
-            return false;
-
-        Take(tokens, ref position, "COLUMN");
-        return TakeIdentifier(tokens, ref position) && IsCompatibleColumn(tokens, ref position);
+        return TryReadAddedColumn(tokens, out _, out _, out _);
     }
 
-    private static bool IsCompatibleColumn(string[] tokens, ref int position)
+    internal static bool TryReadAddedColumn(string statement, out string table, out string column, out string? defaultLiteral) =>
+        TryReadAddedColumn(Tokenize(statement), out table, out column, out defaultLiteral);
+
+    private static bool TryReadAddedColumn(string[] tokens, out string table, out string column, out string? defaultLiteral)
     {
+        table = column = "";
+        defaultLiteral = null;
+        var position = 0;
+        if (!Take(tokens, ref position, "ALTER") || !Take(tokens, ref position, "TABLE") ||
+            !TakeQualifiedIdentifier(tokens, ref position))
+        {
+            return false;
+        }
+
+        var tableToken = tokens[position - 1];
+        if (!Take(tokens, ref position, "ADD"))
+            return false;
+        Take(tokens, ref position, "COLUMN");
+        if (!TakeIdentifier(tokens, ref position))
+            return false;
+        var columnToken = tokens[position - 1];
+        if (!IsCompatibleColumn(tokens, ref position, out defaultLiteral))
+            return false;
+
+        table = UnquoteIdentifier(tableToken);
+        column = UnquoteIdentifier(columnToken);
+        return true;
+    }
+
+    private static string[] Tokenize(string statement)
+    {
+        var tokens = SqlToken().Matches(statement).Select(match => match.Value)
+            .Where(token => !token.StartsWith("--", StringComparison.Ordinal) &&
+                            !token.StartsWith("/*", StringComparison.Ordinal))
+            .ToArray();
+        return tokens.Length > 0 && tokens[^1] == ";" ? tokens[..^1] : tokens;
+    }
+
+    private static string UnquoteIdentifier(string token) => token[0] switch
+    {
+        '"' => token[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal),
+        '`' => token[1..^1].Replace("``", "`", StringComparison.Ordinal),
+        '[' => token[1..^1],
+        _ => token
+    };
+
+    private static bool IsCompatibleColumn(string[] tokens, ref int position, out string? defaultLiteral)
+    {
+        defaultLiteral = null;
         var startOfType = position;
         while (position < tokens.Length && !ColumnConstraints.Contains(tokens[position]) &&
                TakeIdentifier(tokens, ref position))
@@ -73,7 +110,6 @@ internal static partial class StateSchemaStatementClassifier
 
         var notNull = false;
         var hasDefault = false;
-        var nonNullDefault = false;
         while (position < tokens.Length)
         {
             if (Take(tokens, ref position, "NOT"))
@@ -93,7 +129,7 @@ internal static partial class StateSchemaStatementClassifier
             }
             else if (Take(tokens, ref position, "DEFAULT"))
             {
-                if (hasDefault || !TakeConstant(tokens, ref position, out nonNullDefault))
+                if (hasDefault || !TakeConstant(tokens, ref position, out defaultLiteral))
                     return false;
                 hasDefault = true;
             }
@@ -102,19 +138,24 @@ internal static partial class StateSchemaStatementClassifier
                 return false;
             }
         }
-        return !notNull || nonNullDefault;
+        return !notNull || defaultLiteral is not null;
     }
 
-    private static bool TakeConstant(string[] tokens, ref int position, out bool nonNull)
+    private static bool TakeConstant(string[] tokens, ref int position, out string? literal)
     {
+        literal = null;
         var opening = position;
         while (Take(tokens, ref position, "("))
         {
         }
         var parentheses = position - opening;
-        nonNull = !Take(tokens, ref position, "NULL");
-        if (nonNull && !TakeMatching(tokens, ref position, StringLiteral()) && !TakeNumber(tokens, ref position))
-            return false;
+        var start = position;
+        if (!Take(tokens, ref position, "NULL"))
+        {
+            if (!TakeMatching(tokens, ref position, StringLiteral()) && !TakeNumber(tokens, ref position))
+                return false;
+            literal = string.Concat(tokens[start..position]);
+        }
         for (var i = 0; i < parentheses; i++)
         {
             if (!Take(tokens, ref position, ")"))

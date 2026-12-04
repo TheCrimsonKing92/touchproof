@@ -27,6 +27,13 @@ internal static class FindingRoundBatchCoordinator
                 receipt.ExecutionBasisIdentity == TargetBasis(target) &&
                 receipt.CandidateSha.Equals(target.CandidateHead, StringComparison.OrdinalIgnoreCase);
         }
+
+        internal bool TryNormalizeRequest(ConductorDriver driver, Goal goal, FindingEvidenceRequest request,
+            out FindingEvidenceRequest normalized, out string executorRequest, out KeyedRepositoryEvidenceTarget? target,
+            out FindingEvidenceNotHonouredReason refusal, out string detail) =>
+            FindingEvidenceRequestNormalization.TryNormalizeForGoal(request, goal, HomeSettings, (_, key) => Targets[key],
+                (project, requestedClass) => driver._resolveFindingEvidenceSiblingClasses(goal, project, requestedClass),
+                out normalized, out executorRequest, out target, out refusal, out detail);
     }
 
     private static ExecutionContext ResolveExecution(ConductorDriver driver, Goal goal, ReviewFindingRound round)
@@ -54,9 +61,7 @@ internal static class FindingRoundBatchCoordinator
         IReadOnlyList<string> receiptIds, IReadOnlyList<ReviewFinding> findings, out FailedGoalFindingObservation route)
     {
         route = FailedGoalFindingObservation.None;
-        if (task.RequiredRole != AgentRole.Tester || !findings.Any(finding =>
-                finding.Category is FindingCategory.Correctness or FindingCategory.TestCoverage or
-                    FindingCategory.SpecCompliance or FindingCategory.CodeQuality) ||
+        if (task.RequiredRole != AgentRole.Tester || !findings.Any(DeveloperSourceRepairEligibility.IsSourceFinding) ||
             (!findings.Any(finding => finding.EvidenceRequest is null) &&
              FindingEvidenceReceiptSelector.SuppliedReceiptsPassAtCandidate(task, candidate, receiptIds)) ||
             ConductorDriver.FindUpstreamDeveloperTask(goal, task) is not { } developer) return false;
@@ -85,6 +90,21 @@ internal static class FindingRoundBatchCoordinator
             .WithVerifyingFindingObservation(selection);
         var decision = FailedGoalRecoveryPolicy.Evaluate(facts);
         return decision.Action == FailedGoalRecoveryAction.FindingRetry && decision.Identity.TaskId == selection.TargetTaskId;
+    }
+
+    private static void RecordSourceRepairWitness(ConductorDriver driver, Goal goal, TaskSpec task,
+        FindingEvidenceBatchIdentity identity, ConductorAutonomyPolicy policy, string receiptId,
+        FailedGoalFindingObservation route)
+    {
+        if (route.TargetTaskId is { } target &&
+            !FindingRoundBatchAccounting.Summarize(goal, task, identity, "suppression-check").IsSettled &&
+            PolicySelects(driver, goal, policy, route))
+        {
+            FindingRoundBatchAccounting.Record(goal, identity,
+                new(identity.Key, "suppressed-selection", receiptId + ":" + target.Value + ":Developer",
+                    [], receiptId, AgentRole.Developer, DeveloperSourceRepairEligibility.Witness),
+                driver._recordFindingEvidenceRequest);
+        }
     }
     internal static (bool Applied, string? Conflict) ApplyRetry(ConductorDriver driver, Goal goal,
         FindingEvidenceBatchClosure? closure, Func<bool> isCurrent, Func<string?> retry)
@@ -124,6 +144,35 @@ internal static class FindingRoundBatchCoordinator
                 => reusedActionableRed ?? observation,
             _ => observation
         };
+
+    internal static bool TryRestorePendingBaselineCandidate(
+        ConductorParallelAcceptanceAttemptCoordinator coordinator,
+        Goal goal,
+        string request,
+        string candidateSha,
+        ConductorFocusedEvidenceRequestContext requestContext,
+        out FocusedEvidenceRunResult evidence,
+        out ConductorParallelAcceptanceAttempt? evidenceAttempt)
+    {
+        evidence = null!;
+        evidenceAttempt = coordinator.GetUnreconciledAttempts([goal.Id.Value])
+            .LastOrDefault(attempt =>
+                attempt.FocusedEvidenceRunsBaselineArm &&
+                string.Equals(attempt.FocusedExecutionBasisIdentity, requestContext.ExecutionBasisIdentity, StringComparison.Ordinal) &&
+                string.Equals(attempt.BranchHeadSha, candidateSha, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(attempt.FindingRoundFingerprint, requestContext.FindingRoundFingerprint, StringComparison.Ordinal) &&
+                string.Equals(attempt.FocusedEvidenceBatchId, requestContext.BatchId + "-baseline-arm", StringComparison.Ordinal) &&
+                string.Equals(attempt.FocusedEvidenceRequest, request, StringComparison.Ordinal));
+        if (evidenceAttempt is null)
+        {
+            return false;
+        }
+
+        evidence = evidenceAttempt.CandidateEvidenceBeforeBaseline ??
+            throw new InvalidDataException(
+                $"Baseline attempt {evidenceAttempt.AttemptId} has no saved candidate evidence.");
+        return true;
+    }
 
     internal static FailedGoalFindingObservation SettleUnavailable(ConductorDriver driver, Goal goal, TaskSpec task,
         FindingEvidenceBatch batch, bool morePending, string candidate, string round, string basis, string reason,
@@ -332,6 +381,46 @@ internal static class FindingRoundBatchCoordinator
         }
     }
 
+    internal static FailedGoalFindingObservation? ReplayCandidateRed(ConductorDriver driver, Goal goal, TaskSpec task,
+        FindingEvidenceBatchIdentity identity, string executionCandidate, FindingRoundBatchPlan plan,
+        ConductorAutonomyPolicy policy,
+        Func<string, IReadOnlyList<FindingEvidenceArmReceipt>, FindingEvidenceBatch,
+            (ConductorDriver.ActionableCandidateRedAttribution Attribution, bool IsSourceRepair)?> attribute,
+        Action<IEnumerable<FindingEvidenceBatch>, FindingEvidenceReceipt> supersede, out bool sourceRepairSelected)
+    {
+        sourceRepairSelected = false;
+        FailedGoalFindingObservation? route = null;
+        FindingEvidenceReceipt? actionableReceipt = null;
+        var (candidate, round, basis) = (identity.CandidateSha, identity.RoundFingerprint, identity.ExecutionBasisIdentity);
+        foreach (var (batch, receipt) in plan.RedCovered)
+        {
+            if (attribute(receipt.ReceiptId, receipt.Arms!, batch) is { } red)
+            {
+                if (actionableReceipt is null)
+                {
+                    actionableReceipt = receipt;
+                    route = ConductorDriver.BuildActionableCandidateRedDecision(goal, task, executionCandidate,
+                        receipt.ReceiptId, red.Attribution, $"request_identity={batch.Identity};");
+                    sourceRepairSelected = red.IsSourceRepair;
+                }
+                RecordActionableRedOutcomes(driver, goal, task, candidate, round, basis, batch, receipt, validatedReplayCoverage: true);
+            }
+            else if (CandidateRedBaselineInheritance.TryBuildUnattributableRedEscalation(
+                         executionCandidate, receipt.Arms!, batch, receipt.ReceiptId, out var unavailable))
+            {
+                RecordOutcome(driver, goal, task, candidate, round, basis, batch, "unavailable",
+                    receipt.ReceiptId, unavailable.Evidence + $" request_identity={batch.Identity};");
+            }
+            else
+                RecordOutcome(driver, goal, task, candidate, round, basis, batch, "executed", receipt.ReceiptId);
+        }
+
+        if (actionableReceipt is null) return null;
+        if (sourceRepairSelected) RecordSourceRepairWitness(driver, goal, task, identity, policy, actionableReceipt.ReceiptId, route!);
+        supersede(plan.Executable, actionableReceipt);
+        return route;
+    }
+
     internal static void RecordOutcome(ConductorDriver driver, Goal goal, TaskSpec task, string candidate, string round, string basis,
         FindingEvidenceBatch batch, string kind, string? receiptId, string? reason = null)
     {
@@ -472,7 +561,7 @@ internal static class FindingRoundBatchCoordinator
     {
         diagnosis = null;
         observation = FailedGoalFindingObservation.None;
-        var identity = Identity(driver, goal, task);
+        var identity = Identity(driver, goal, task, out var execution);
         bool AlreadyClosed() => identity is not null && FindingRoundBatchAccounting.IsClosed(goal, identity);
         var summary = identity is not null && FindingRoundBatchAccounting.HasOpenBatch(goal, identity)
             ? FindingRoundBatchAccounting.Summarize(goal, task, identity, "deterministic-receipt-closure: Tester completed; no worker dispatched")
@@ -491,7 +580,7 @@ internal static class FindingRoundBatchCoordinator
                     "Distinct requests in the finding batch remain unsettled; downstream routing is deferred.");
                 return true;
             }
-            if (TryObserveRequiredUnavailable(goal, task, identity!, out observation))
+            if (TryObserveRequiredUnavailable(driver, goal, task, identity!, execution!, out observation))
             {
                 return true;
             }
@@ -540,7 +629,8 @@ internal static class FindingRoundBatchCoordinator
 
         FindingRoundRedCoverage.Delivery? completedDelivery = null;
         var handled = driver.TryBuildFindingEvidenceRequestCore(goal, task, policy, execution,
-            delivery => completedDelivery = delivery, RecordPendingSuppressions, out var reusedRedDecision, out decision);
+            delivery => completedDelivery = delivery, RecordPendingSuppressions, out var reusedRedDecision,
+            out var sourceRepairSelected, out decision);
         if (identity is null) return handled;
         // Deterministic receipt closure records its summary atomically with the kernel action.
         if (FindingRoundBatchAccounting.IsClosed(goal, identity))
@@ -566,7 +656,7 @@ internal static class FindingRoundBatchCoordinator
                 var receiptIds = task.VerificationHistory.SelectMany(item => item.FindingEvidenceReceipts ?? [])
                     .Where(receipt => execution.Matches(receipt, identity))
                     .Select(receipt => receipt.ReceiptId).Distinct().ToArray();
-                if (!TryObserveRequiredUnavailable(goal, task, identity, out decision))
+                if (!TryObserveRequiredUnavailable(driver, goal, task, identity, execution, out decision))
                     decision = driver.BuildReceiptClosureOrDeliveryRetry(goal, task, identity.CandidateSha, findings, receiptIds,
                         "All distinct requests in the finding batch have settled.", policy);
                 handled = true;
@@ -588,7 +678,7 @@ internal static class FindingRoundBatchCoordinator
         }
         if (!handled) return false;
 
-        if (!settlement.IsSettled)
+        if (!settlement.IsSettled && !sourceRepairSelected)
         {
             if (decision.TargetTaskId is not null || decision.Kind == FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired)
                 decision = FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
@@ -603,13 +693,14 @@ internal static class FindingRoundBatchCoordinator
         else if (decision.Kind != FailedGoalFindingObservationKind.FindingEvidencePending)
         {
             var settled = FindingRoundBatchAccounting.Summarize(goal, task, identity, "settlement-check");
-            if (settled.IsSettled && TryObserveRequiredUnavailable(goal, task, identity, out var unavailable))
+            if (settled.IsSettled && !sourceRepairSelected &&
+                TryObserveRequiredUnavailable(driver, goal, task, identity, execution, out var unavailable))
                 decision = unavailable;
             var route = decision.TargetTaskId is { } target
                 ? goal.Tasks.Single(candidate => candidate.Id == target).RequiredRole.ToString()
                 : decision.Kind.ToString();
             var summary = FindingRoundBatchAccounting.Summarize(goal, task, identity, route + ": " + decision.Evidence);
-            if (summary.BatchSize > 0)
+            if (summary is { IsSettled: true, BatchSize: > 0 })
                 decision = decision with { BatchClosure = new(identity, JsonSerializer.Serialize(summary)) };
         }
         decision = ReviewerSelectorCorrectionRoute.ApplyToSettlement(driver, goal, task, execution, decision);
@@ -631,6 +722,9 @@ internal static class FindingRoundBatchCoordinator
         var receipts = task.VerificationHistory.SelectMany(item => item.FindingEvidenceReceipts ?? [])
             .Where(receipt => !witnessed.Contains(receipt.ReceiptId) && execution.Matches(receipt, identity))
             .DistinctBy(receipt => receipt.ReceiptId);
+        var redCoverage = DeveloperSourceRepairEligibility.AppliesTo(goal, task)
+            ? CurrentRedCoverage(driver, goal, task, identity, execution).ToLookup(pair => pair.Receipt.ReceiptId)
+            : null;
         foreach (var receipt in receipts)
         {
             // These conditions prove ineligibility; they are zero, not unknown savings.
@@ -663,17 +757,11 @@ internal static class FindingRoundBatchCoordinator
             var canInterpret = !sourceRepair && task.RequiredRole == AgentRole.Tester && open.Count > 0 && !diagnosis.IsClosable &&
                 FindingEvidenceReceiptSelector.SuppliedReceiptsPassAtCandidate(task, identity.CandidateSha, [receipt.ReceiptId]) &&
                 interpretation.TargetTaskId == task.Id && PolicySelects(driver, goal, policy, interpretation);
-            var developer = ConductorDriver.FindUpstreamDeveloperTask(goal, task);
-            var canRepair = task.RequiredRole == AgentRole.Tester && task.Status == WorkTaskStatus.Failed &&
-                developer?.Status == WorkTaskStatus.Completed && !goal.Tasks.Any(candidate => candidate.LastProcess is { IsRunning: true }) &&
-                (sourceRepair || (receipt is { Accepted: true, Passed: false } && receipt.Arms?.Any(arm =>
-                    arm is { Arm: FindingEvidenceArm.Candidate, Accepted: true, Disposition: FindingEvidenceArmDisposition.Red, ExecutedTestCount: > 0 }) == true)) &&
-                open.Any(finding => finding.Category is FindingCategory.Correctness or FindingCategory.TestCoverage or
-                    FindingCategory.SpecCompliance or FindingCategory.CodeQuality) &&
-                PolicySelects(driver, goal, policy, sourceRepair ? sourceRoute : FailedGoalFindingObservation.Routed(
-                    FailedGoalFindingObservationKind.FindingRouteObserved, developer!.Id,
-                    ConductorDriver.BuildFailedGoalAttemptIdentity(developer), "Open source finding after evidence receipt.", null,
-                    observedCause: RetryCause.NewSourceFinding));
+            var repairRoute = receipt is { Accepted: true, Passed: false }
+                ? ObserveRecordedSourceRepair(goal, task, redCoverage?[receipt.ReceiptId] ?? [])
+                : sourceRepair && DeveloperSourceRepairEligibility.FindAvailableDeveloper(goal, task, open) is not null
+                    ? sourceRoute : null;
+            var canRepair = repairRoute is not null && PolicySelects(driver, goal, policy, repairRoute);
             AgentRole? reviewerRouteRole = null;
             if (task.RequiredRole == AgentRole.Reviewer &&
                 !ConductorDriver.UsesQualifiedReviewerContinuation(goal, task) &&
@@ -698,12 +786,12 @@ internal static class FindingRoundBatchCoordinator
             var role = canInterpret ? AgentRole.Tester : canRepair ? AgentRole.Developer :
                 reviewerRouteRole;
             var target = reviewerRouteRole is not null && completedDelivery?.ReviewerRoute?.TargetTaskId is { } reviewerTarget
-                ? reviewerTarget : canRepair ? developer!.Id : task.Id;
+                ? reviewerTarget : canRepair ? repairRoute!.TargetTaskId! : task.Id;
             FindingRoundBatchAccounting.Record(goal, identity,
                 new(identity.Key, "suppressed-selection", receipt.ReceiptId + ":" + target.Value + ":" + (role?.ToString() ?? "unknown"),
                     [], receipt.ReceiptId, role,
                     canInterpret ? "passing-receipt; failed Tester; dependencies complete; interpretation route selects requesting Tester"
-                        : canRepair ? "source-repair route; open Developer-owned source finding; completed upstream Developer; no running processes"
+                        : canRepair ? DeveloperSourceRepairEligibility.Witness
                         : reviewerRouteRole is not null ? $"passing-receipt; recovery policy selects {reviewerRouteRole} through the Reviewer evidence route"
                         : "unknown: no demonstrated eligible paid verification selection"), driver._recordFindingEvidenceRequest);
         }
@@ -737,12 +825,61 @@ internal static class FindingRoundBatchCoordinator
 
     internal const string UnverifiedReviewerResult = "legacy-result-execution-unverified";
 
-    private static bool TryObserveRequiredUnavailable(Goal goal, TaskSpec task, FindingEvidenceBatchIdentity identity,
-        out FailedGoalFindingObservation observation)
+    private static IEnumerable<(FindingEvidenceBatch Batch, FindingEvidenceReceipt Receipt)> CurrentRedCoverage(
+        ConductorDriver driver, Goal goal, TaskSpec task, FindingEvidenceBatchIdentity identity, ExecutionContext execution)
+    {
+        var receipts = task.VerificationHistory.SelectMany(record => record.FindingEvidenceReceipts ?? [])
+            .Where(receipt => execution.Matches(receipt, identity)).ToArray();
+        if (receipts.Length == 0) yield break;
+
+        var requests = new List<(FindingEvidenceBatch Batch, string Candidate, string Basis)>();
+        foreach (var finding in execution.Round.Findings.Where(finding =>
+                     finding is { State: ReviewFindingState.Open, EvidenceRequest: not null }))
+        {
+            if (!execution.TryNormalizeRequest(driver, goal, finding.EvidenceRequest!, out var request,
+                    out var executorRequest, out var target, out _, out _)) continue;
+            var requestIdentity = ConductorDriver.BuildFindingEvidenceIdentity(request);
+            var basis = target is null ? execution.HomeBasis : ExecutionContext.TargetBasis(target);
+            var member = new FindingEvidenceRequestGroup(requestIdentity, executorRequest, request, [finding]);
+            var batchIdentity = target is null ? requestIdentity : requestIdentity + ":" + basis;
+            requests.Add((new(batchIdentity, executorRequest, request, [finding], [member]),
+                target?.CandidateHead ?? identity.CandidateSha, basis));
+        }
+
+        foreach (var partition in requests.GroupBy(item => (item.Candidate, item.Basis)))
+        {
+            var batches = partition.Select(item => item.Batch).ToArray();
+            var plan = FindingRoundBatchSchedule.Plan(batches, task.Id, receipts,
+                partition.Key.Candidate, identity.RoundFingerprint, partition.Key.Basis, []);
+            foreach (var pair in plan.RedCovered) yield return pair;
+        }
+    }
+
+    private static FailedGoalFindingObservation? ObserveRecordedSourceRepair(Goal goal, TaskSpec task,
+        IEnumerable<(FindingEvidenceBatch Batch, FindingEvidenceReceipt Receipt)> coverage)
+    {
+        foreach (var (batch, receipt) in coverage)
+        {
+            if (DeveloperSourceRepairEligibility.Attribute(goal, task, receipt.CandidateSha, receipt.Arms!, batch) is { } attribution)
+                return ConductorDriver.BuildActionableCandidateRedDecision(goal, task, receipt.CandidateSha,
+                    receipt.ReceiptId, attribution, $"request_identity={batch.Identity};");
+        }
+        return null;
+    }
+
+    private static bool TryObserveRequiredUnavailable(ConductorDriver driver, Goal goal, TaskSpec task,
+        FindingEvidenceBatchIdentity identity, ExecutionContext execution, out FailedGoalFindingObservation observation)
     {
         var unavailable = FindingRoundBatchAccounting.RequiredUnavailable(goal, task, identity);
         observation = FailedGoalFindingObservation.None;
         if (unavailable.Length == 0) return false;
+
+        if (DeveloperSourceRepairEligibility.AppliesTo(goal, task) &&
+            ObserveRecordedSourceRepair(goal, task, CurrentRedCoverage(driver, goal, task, identity, execution)) is { } route)
+        {
+            observation = route;
+            return true;
+        }
 
         var required = FindingRoundBatchAccounting.RequiredFindingIds(goal, task);
         required.IntersectWith(unavailable.SelectMany(item => item.FindingIds));

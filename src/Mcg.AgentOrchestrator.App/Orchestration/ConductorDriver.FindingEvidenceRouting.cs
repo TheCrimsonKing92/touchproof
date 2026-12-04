@@ -82,34 +82,6 @@ internal sealed partial class ConductorDriver
             ConductorParallelAcceptanceAttemptOutcome.Faulted or
             ConductorParallelAcceptanceAttemptOutcome.GateEngineFault;
 
-    private bool TryRestorePendingBaselineCandidate(
-        Goal goal,
-        string request,
-        string candidateSha,
-        ConductorFocusedEvidenceRequestContext requestContext,
-        out FocusedEvidenceRunResult evidence,
-        out ConductorParallelAcceptanceAttempt? evidenceAttempt)
-    {
-        evidence = null!;
-        evidenceAttempt = _focusedEvidenceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value])
-            .LastOrDefault(attempt =>
-                attempt.FocusedEvidenceRunsBaselineArm &&
-                string.Equals(attempt.FocusedExecutionBasisIdentity, requestContext.ExecutionBasisIdentity, StringComparison.Ordinal) &&
-                string.Equals(attempt.BranchHeadSha, candidateSha, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(attempt.FindingRoundFingerprint, requestContext.FindingRoundFingerprint, StringComparison.Ordinal) &&
-                string.Equals(attempt.FocusedEvidenceBatchId, requestContext.BatchId + "-baseline-arm", StringComparison.Ordinal) &&
-                string.Equals(attempt.FocusedEvidenceRequest, request, StringComparison.Ordinal));
-        if (evidenceAttempt is null)
-        {
-            return false;
-        }
-
-        evidence = evidenceAttempt.CandidateEvidenceBeforeBaseline ??
-            throw new InvalidDataException(
-                $"Baseline attempt {evidenceAttempt.AttemptId} has no saved candidate evidence.");
-        return true;
-    }
-
     internal bool TryResolveMissingBaseline(
         Goal goal,
         TaskSpec requestingTask,
@@ -125,13 +97,16 @@ internal sealed partial class ConductorDriver
         out string receiptIdentity,
         out FailedGoalFindingObservation decision,
         string? existingCandidateReceiptId = null,
-        Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions = null)
+        Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions = null,
+        bool allowDeveloperSourceRepair = false)
     {
         evidence = initialEvidence;
         arms = initialArms;
         receiptIdentity = batch.Identity;
         decision = FailedGoalFindingObservation.None;
         if (!FindingEvidenceCandidateAttribution.IsCandidateOnlyRed(candidateSha, initialArms, out var candidateOnlyRed) ||
+            (allowDeveloperSourceRepair && !initialEvidence.IsValidEvidence &&
+             DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, candidateSha, initialArms, batch) is not null) ||
             EveryFailingTestIsInsideCandidateChanges(
                 goal, batch, candidateOnlyRed.FailingTestIdentities ?? []))
         {
