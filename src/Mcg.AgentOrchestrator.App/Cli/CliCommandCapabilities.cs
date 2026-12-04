@@ -11,6 +11,7 @@ internal static class CliCommandCapabilities
     private static readonly HashSet<string> QueryCommands = new(StringComparer.OrdinalIgnoreCase)
     {
         "tasks", "task", "verifications", "agents", "finding", "status", "goals", "monitor-goal", "monitor",
+        "brief-export", "planner-evidence",
         "failure-clusters",
         "storage-health",
         "gate-stats",

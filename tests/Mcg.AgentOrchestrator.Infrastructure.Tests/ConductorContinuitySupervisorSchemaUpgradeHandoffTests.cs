@@ -67,6 +67,19 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     }
 
     [Xunit.Fact]
+    public async Task DetachedWorkers_FailureLine_CarriesStoreVersionsAndReason()
+    {
+        using var fixture = new Fixture
+        {
+            DrainLog = "LOOP_RELAUNCH_DRAIN active=1 liveGates=0\nLOOP_RELAUNCH_DETACH active=1\nLOOP_RELAUNCH_REBUILD active=0"
+        };
+        Assert.Equal(0, await fixture.RunAsync());
+
+        var failure = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal));
+        Assert.Contains("phase=schema-upgrade reason=detached-workers stores=a:1->2", failure, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
     public async Task NewerStore_PreservesSelfCheckRefusalWithoutBackup()
     {
         using var fixture = new Fixture(twoStores: true);

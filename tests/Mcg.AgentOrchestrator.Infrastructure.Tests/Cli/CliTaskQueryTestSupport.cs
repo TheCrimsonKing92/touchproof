@@ -1,5 +1,8 @@
+using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Xunit;
 
 public abstract class CliTaskQueryTestSupport
 {
@@ -11,6 +14,21 @@ public abstract class CliTaskQueryTestSupport
     }
 
     protected static string CaptureConsole(Action action) => AsyncLocalConsoleRouter.Capture(action);
+
+    protected static string ExecuteReadOnly(
+        IOrchestratorStateQueries queries, OrchestratorWorkspace workspace, params string[] args)
+    {
+        IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+        var profiles = WorkerProfileCatalog.Default();
+        Goal? currentGoal = null;
+        return CaptureConsole(() =>
+        {
+            Assert.True(CliReadOnlyCommandRunner.TryExecute(
+                args, queries, workspace, new InMemoryModelProviderRegistry([]),
+                ref agents, ref profiles, ref currentGoal, out var changed));
+            Assert.False(changed);
+        });
+    }
 
     protected sealed class QueryOnlyStateRepository(AgentOrchestratorKernel kernel) : IOrchestratorStateQueries
     {

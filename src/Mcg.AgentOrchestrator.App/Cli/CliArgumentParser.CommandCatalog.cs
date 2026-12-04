@@ -129,6 +129,8 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "lifecycle-goal",
     "goal-depends",
     "revise",
+    "brief-export",
+    "planner-evidence",
     "goal-amend",
     "goal-plan",
     "plan",
