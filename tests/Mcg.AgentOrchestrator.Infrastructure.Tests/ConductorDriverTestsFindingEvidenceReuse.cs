@@ -242,8 +242,14 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
         driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
 
         Assert.Equal(1, focusedRuns);
-        Assert.NotNull(ReusedFindingEvidenceRequestReceiptTests.FindReuseRecord(
-            goal.Timeline, tester.Id, FindingEvidenceRequestReceiptDecision.ReusedRed));
+        var reuse = ReusedFindingEvidenceRequestReceiptTests.FindReuseRecord(
+            goal.Timeline, tester.Id, FindingEvidenceRequestReceiptDecision.ReusedRed)?.FindingEvidenceRequest;
+        Assert.NotNull(reuse);
+        Assert.Equal(secondRound.RoundFingerprint, reuse.FindingRoundFingerprint);
+        Assert.Contains(tester.VerificationHistory.SelectMany(verification => verification.FindingEvidenceReceipts ?? []),
+            receipt => receipt.ReceiptId == reuse.ReceiptId &&
+                receipt.FindingRoundFingerprint == firstRound.RoundFingerprint &&
+                receipt.ExecutionBasisIdentity == firstRound.ExecutionBasisIdentity);
     }
 
     [Xunit.Fact]

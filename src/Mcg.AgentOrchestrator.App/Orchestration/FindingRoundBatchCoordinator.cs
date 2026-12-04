@@ -127,8 +127,17 @@ internal static class FindingRoundBatchCoordinator
         out FailedGoalFindingObservation observation)
     {
         observation = FailedGoalFindingObservation.None;
-        return Identity(driver, goal, task) is { } identity &&
-            (FindingRoundBatchAccounting.HasOpenBatch(goal, identity) || FindingRoundBatchAccounting.IsClosed(goal, identity)) &&
+        if (Identity(driver, goal, task, out var execution) is not { } identity) return false;
+        if (FindingRoundBatchAccounting.HasOpenBatch(goal, identity) || FindingRoundBatchAccounting.IsClosed(goal, identity))
+            return Observe(driver, goal, task, policy, out observation);
+
+        // Candidate-level completion can hide a reopened request from the pending-execution
+        // gate. Let the planner record reuse when the earlier RED still covers the request.
+        return DeveloperSourceRepairEligibility.AppliesTo(goal, task) &&
+            !(ConductorDriver.FindUpstreamDeveloperTask(goal, task) is { } developer &&
+                ConductorDriver.HasUnconsumedRetry(developer)) &&
+            PendingFindings(task, identity.CandidateSha).Length == 0 &&
+            driver.HasReusableRedFromEarlierRound(goal, task, identity, execution!) &&
             Observe(driver, goal, task, policy, out observation);
     }
 
@@ -144,6 +153,35 @@ internal static class FindingRoundBatchCoordinator
                 => reusedActionableRed ?? observation,
             _ => observation
         };
+
+    internal static bool TryRestorePendingBaselineCandidate(
+        ConductorParallelAcceptanceAttemptCoordinator coordinator,
+        Goal goal,
+        string request,
+        string candidateSha,
+        ConductorFocusedEvidenceRequestContext requestContext,
+        out FocusedEvidenceRunResult evidence,
+        out ConductorParallelAcceptanceAttempt? evidenceAttempt)
+    {
+        evidence = null!;
+        evidenceAttempt = coordinator.GetUnreconciledAttempts([goal.Id.Value])
+            .LastOrDefault(attempt =>
+                attempt.FocusedEvidenceRunsBaselineArm &&
+                string.Equals(attempt.FocusedExecutionBasisIdentity, requestContext.ExecutionBasisIdentity, StringComparison.Ordinal) &&
+                string.Equals(attempt.BranchHeadSha, candidateSha, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(attempt.FindingRoundFingerprint, requestContext.FindingRoundFingerprint, StringComparison.Ordinal) &&
+                string.Equals(attempt.FocusedEvidenceBatchId, requestContext.BatchId + "-baseline-arm", StringComparison.Ordinal) &&
+                string.Equals(attempt.FocusedEvidenceRequest, request, StringComparison.Ordinal));
+        if (evidenceAttempt is null)
+        {
+            return false;
+        }
+
+        evidence = evidenceAttempt.CandidateEvidenceBeforeBaseline ??
+            throw new InvalidDataException(
+                $"Baseline attempt {evidenceAttempt.AttemptId} has no saved candidate evidence.");
+        return true;
+    }
 
     internal static FailedGoalFindingObservation SettleUnavailable(ConductorDriver driver, Goal goal, TaskSpec task,
         FindingEvidenceBatch batch, bool morePending, string candidate, string round, string basis, string reason,

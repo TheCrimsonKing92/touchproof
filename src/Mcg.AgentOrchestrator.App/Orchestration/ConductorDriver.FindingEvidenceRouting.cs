@@ -82,34 +82,6 @@ internal sealed partial class ConductorDriver
             ConductorParallelAcceptanceAttemptOutcome.Faulted or
             ConductorParallelAcceptanceAttemptOutcome.GateEngineFault;
 
-    private bool TryRestorePendingBaselineCandidate(
-        Goal goal,
-        string request,
-        string candidateSha,
-        ConductorFocusedEvidenceRequestContext requestContext,
-        out FocusedEvidenceRunResult evidence,
-        out ConductorParallelAcceptanceAttempt? evidenceAttempt)
-    {
-        evidence = null!;
-        evidenceAttempt = _focusedEvidenceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value])
-            .LastOrDefault(attempt =>
-                attempt.FocusedEvidenceRunsBaselineArm &&
-                string.Equals(attempt.FocusedExecutionBasisIdentity, requestContext.ExecutionBasisIdentity, StringComparison.Ordinal) &&
-                string.Equals(attempt.BranchHeadSha, candidateSha, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(attempt.FindingRoundFingerprint, requestContext.FindingRoundFingerprint, StringComparison.Ordinal) &&
-                string.Equals(attempt.FocusedEvidenceBatchId, requestContext.BatchId + "-baseline-arm", StringComparison.Ordinal) &&
-                string.Equals(attempt.FocusedEvidenceRequest, request, StringComparison.Ordinal));
-        if (evidenceAttempt is null)
-        {
-            return false;
-        }
-
-        evidence = evidenceAttempt.CandidateEvidenceBeforeBaseline ??
-            throw new InvalidDataException(
-                $"Baseline attempt {evidenceAttempt.AttemptId} has no saved candidate evidence.");
-        return true;
-    }
-
     internal bool TryResolveMissingBaseline(
         Goal goal,
         TaskSpec requestingTask,
@@ -523,6 +495,23 @@ internal sealed partial class ConductorDriver
         FindingEvidenceBatch batch) =>
         FindingEvidenceCandidateAttribution.TryAttribute(candidateSha, arms, batch,
             failures => EveryFailingTestIsInsideCandidateChanges(goal, batch, failures));
+
+    internal bool HasReusableRedFromEarlierRound(Goal goal, TaskSpec task, FindingEvidenceBatchIdentity identity,
+        FindingRoundBatchCoordinator.ExecutionContext execution)
+    {
+        var mergedFindings = task.LastVerification?.MergedReviewFindings ?? [];
+        return execution.Round.Findings.Any(finding =>
+            finding is { State: ReviewFindingState.Open, EvidenceRequest: { NegativeControl: null } request } &&
+            DeveloperSourceRepairEligibility.IsSourceFinding(finding) &&
+            ReviewFindingConvergence.ResolveMergedFinding(mergedFindings, execution.Round, finding.StableId) is
+                { State: ReviewFindingState.Open } merged &&
+            FindingEvidenceExecutionClassifier.Classify(task, merged, identity.CandidateSha) ==
+                FindingEvidenceExecutionState.ExecutedOnCandidate &&
+            execution.TryNormalizeRequest(this, goal, request, out var normalized, out _, out var target, out _, out _) &&
+            target is null &&
+            TryResolveReusableRedFindingEvidenceReceipt(task, normalized, identity.CandidateSha, execution.HomeBasis, out var receipt) &&
+            receipt.FindingRoundFingerprint is { Length: > 0 } previousRound && previousRound != identity.RoundFingerprint);
+    }
 
     private bool TryRouteReusableRedFindingEvidence(
         Goal goal,

@@ -398,7 +398,8 @@ internal sealed partial class ConductorDriver
                 batches.Count > 1, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity, decision, reusedRedDecision);
             return true;
         }
-        var restoredBaselineCandidate = TryRestorePendingBaselineCandidate(goal, runnable.Request, candidateSha!, requestContext,
+        var restoredBaselineCandidate = FindingRoundBatchCoordinator.TryRestorePendingBaselineCandidate(
+            _focusedEvidenceAttemptCoordinator, goal, runnable.Request, candidateSha!, requestContext,
             out var evidence, out var evidenceAttempt);
         if (!restoredBaselineCandidate && !TryReconcileFocusedEvidenceAttempt(
                 goal,
