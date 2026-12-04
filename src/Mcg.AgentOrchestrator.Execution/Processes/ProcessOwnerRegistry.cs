@@ -8,21 +8,29 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // the outer job, so registering their nested jobs would count those processes twice.
 internal sealed class ProcessOwnerRegistry : IDisposable
 {
-    private static ProcessOwnerRegistry? _current;
+    private static readonly AsyncLocal<ProcessOwnerRegistry?> CurrentRegistry = new();
     private readonly object _gate = new();
     private readonly Dictionary<long, ProcessOwnerRegistration> _groups = [];
     private readonly Dictionary<string, long> _names = new(StringComparer.Ordinal);
     private readonly List<ProcessOwnerRegistration> _completed = [];
     private long _nextId;
-    private bool _disposed;
+    private volatile bool _disposed;
 
-    internal static ProcessOwnerRegistry? Current => Volatile.Read(ref _current);
+    internal static ProcessOwnerRegistry? Current =>
+        CurrentRegistry.Value is { _disposed: false } registry ? registry : null;
 
     internal static string WorkerJobName(string heartbeatPath) =>
         "Local\\mcg-worker-owner-" + Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes(Path.GetFullPath(heartbeatPath).ToUpperInvariant())));
 
-    internal bool TryInstall() => Interlocked.CompareExchange(ref _current, this, null) is null;
+    internal bool TryInstall()
+    {
+        if (Current is not null)
+            return false;
+
+        CurrentRegistry.Value = this;
+        return true;
+    }
 
     internal long Register(ProcessOwnerKind owner, SafeFileHandle duplicate, int dispatchPid = 0,
         string? heartbeatPath = null, string? name = null, bool existing = false)
@@ -132,7 +140,9 @@ internal sealed class ProcessOwnerRegistry : IDisposable
 
     public void Dispose()
     {
-        Interlocked.CompareExchange(ref _current, null, this);
+        if (ReferenceEquals(CurrentRegistry.Value, this))
+            CurrentRegistry.Value = null;
+
         lock (_gate)
         {
             _disposed = true;
