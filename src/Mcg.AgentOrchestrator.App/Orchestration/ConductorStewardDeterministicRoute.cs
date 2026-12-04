@@ -107,23 +107,33 @@ internal sealed class ConductorStewardDeterministicRoute(
         var tracked = citation.Groups["tracked"];
         if (resolved is not null || tracked.Success)
         {
-            corrections.Add($"Offending target citation: '{resolved?.Citation ?? citation.Groups["path"].Value}'. " +
+            var path = resolved?.Citation ?? citation.Groups["path"].Value;
+            corrections.Add(WithPlanLine($"Offending target citation: '{path}'. " +
                 $"The tracked path '{resolved?.CanonicalPath ?? tracked.Value}' is unavailable as an existing target in this checkout. " +
-                $"Verify that path before citing it. {ConcreteFileRule} {SameLineRule}");
+                $"Verify that path before citing it. {ConcreteFileRule} {SameLineRule}",
+                PlannerRejectionPlanLine.ForCitation(evidence, path)));
         }
         else if (citation.Success)
         {
             if (files is null) return null;
             var path = citation.Groups["path"].Value;
             var stem = CitationStem(path);
-            if (stem.Length == 0) return null;
-            IReadOnlyList<string> matches;
-            try { matches = files.MatchingFiles(worktree, stem); }
-            catch (Exception) { return null; }
-            corrections.Add($"Offending target citation: '{path}'. {ConcreteFileRule} {SameLineRule} " +
-                (matches.Count == 0
+            var planLine = PlannerRejectionPlanLine.ForCitation(evidence, path);
+            var correction = $"Offending target citation: '{path}'. {ConcreteFileRule} {SameLineRule}";
+            if (stem.Length == 0)
+            {
+                if (planLine is null) return null;
+            }
+            else
+            {
+                IReadOnlyList<string> matches;
+                try { matches = files.MatchingFiles(worktree, stem); }
+                catch (Exception) { return null; }
+                correction += " " + (matches.Count == 0
                     ? $"No tracked file matches the cited stem '{stem}'. That means the cited text is not a repository file: remove the backticks and describe it in prose, or mark it as a new file if the plan creates it."
-                    : $"Tracked files matching the cited stem '{stem}': {string.Join(", ", matches)}."));
+                    : $"Tracked files matching the cited stem '{stem}': {string.Join(", ", matches)}.");
+            }
+            corrections.Add(WithPlanLine(correction, planLine));
         }
         foreach (var ambiguous in ReadAmbiguousCitations(evidence))
         {
@@ -135,10 +145,17 @@ internal sealed class ConductorStewardDeterministicRoute(
             var instruction = usable.Length > 0
                 ? $"Cite exactly one of these full repository-relative paths on the same mapping line: {listedPaths}."
                 : $"Check the tracked matches {listedPaths}. None can be cited as an existing target in this checkout.";
-            corrections.Add($"Offending ambiguous target citation: '{ambiguous.Citation}'. {instruction} {ConcreteFileRule} {SameLineRule}");
+            corrections.Add(WithPlanLine(
+                $"Offending ambiguous target citation: '{ambiguous.Citation}'. {instruction} {ConcreteFileRule} {SameLineRule}",
+                PlannerRejectionPlanLine.ForCitation(evidence, ambiguous.Citation)));
         }
         return corrections.Count == 0 ? null : string.Join(" ", corrections);
     }
+
+    private static string WithPlanLine(string correction, PlannerRejectionPlanLine? planLine) =>
+        planLine is null ? correction :
+            $"{correction} Offending plan line {planLine.Number}: '{planLine.Text}'. " +
+            "Rewrite any backticked pattern containing a wildcard, or a root-relative string value, in words or label it as a string value beside its full repository path.";
 
     private static PlannerOutputContract.ResolvedCitationEvidence? ReadResolvedCitation(string evidence)
     {
