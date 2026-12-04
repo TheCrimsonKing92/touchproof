@@ -13,7 +13,7 @@ internal static partial class CliCommandHandlers
         IOperatorIntentStore? intentStore = null,
         Action<TaskProcessRecord>? stopProcessTree = null)
     {
-        parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
+        parts = OperatorIntentSubmissionWait.Strip(parts, out var emitAgentReadEnvelope, out var waitSeconds);
         var task = ResolveDispatchCommandTask(parts, context,
             "cancel-dispatch <task-number>|<goal-prefix> <task-number>|--goal <goal-prefix> <task-number> [--completion-build-operation <operation-id>]");
         var goal = context.CurrentGoal!;
@@ -63,6 +63,6 @@ internal static partial class CliCommandHandlers
             operation is not null ? "Conductor will reconcile the exact completion build operation and release proven custody." :
             $"Next step once applied: {OperatorIntentCoordinator.BuildCancelDispatchRecoveryCommand(goal, task)} " +
             "(close and reopen-regate do not apply to a cancelled task).", emitAgentReadEnvelope);
-        return false;
+        return OperatorIntentSubmissionWait.RunIfRequested(persisted, intentStore, waitSeconds);
     }
 }

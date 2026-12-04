@@ -15,6 +15,11 @@ internal static class CliEpicOutcomeCommands
         CliPersistentStateRunner.OperatorIntentSubmissionSource submissionSource = CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli)
     {
         CliCommandHelp.ThrowIfInvalidFlags(parts);
+        parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
+        var verb = parts[0].ToLowerInvariant();
+        if (waitSeconds.HasValue && parts.Contains("--json", StringComparer.Ordinal))
+            throw new ArgumentException(verb == OperatorIntentVerbs.EpicOutcomeDefine
+                ? CliCommandHelp.EpicOutcomeDefineUsage : CliCommandHelp.EpicOutcomeRecordUsage);
         var (reference, options, json) = Parse(parts, allowJson: true, allowIdempotency: true);
         var path = options.GetValueOrDefault("--text-file") ?? throw new ArgumentException("--text-file is required.");
         var text = File.ReadAllText(path);
@@ -22,7 +27,6 @@ internal static class CliEpicOutcomeCommands
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(parts, submissionSource);
         EpicOutcomeContract.RequireMutation(new(attribution.Actor, attribution.ActorKind, attribution.Channel,
             OperatorIntentAdjudication.ResolveAuthorizationTier(attribution.AuthenticationAssurance)));
-        var verb = parts[0].ToLowerInvariant();
         string payload;
         EpicOutcomeEvidence? pendingEvidence = null;
         try
@@ -58,6 +62,8 @@ internal static class CliEpicOutcomeCommands
                 verb, OperatorIntentScopes.Workspace, null, payload, [], attribution.Actor, attribution.Channel,
                 attribution.AuthenticationAssurance, DateTimeOffset.UtcNow, ActorKind: attribution.ActorKind)).GetAwaiter().GetResult();
         OperatorIntentSubmissionOutput.PrintWorkspace(persisted, workspace.OrchestratorDirectory, json);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, intents, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
         return false;
     }
 

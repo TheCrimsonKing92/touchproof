@@ -86,7 +86,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
                         ? probe.IsSameProcess(pid, started) : probe.IsRunning(pid);
                     if (active) throw new InvalidOperationException("Conductor lock names a live owner.");
                 }
-                if (before is null || before.Any(entry => entry.RequiresMigration && !entry.IsAdditive))
+                if (StateSchemaCompatibility.RequiresQuiescence(PendingStepKinds(before)))
                 {
                     reason = DrainFailure(stdoutPath);
                     if (reason.Length > 0) throw new InvalidOperationException("Exited child's relaunch log does not prove quiescence.");
@@ -143,6 +143,16 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             return new(false, true, setupStarted, terminationConfirmed, reason, backup, before, after, ex.Message);
         }
     }
+
+    // Feeds the shared predicate: an unavailable plan or an unclassified store yields null (unknown), which requires quiescence.
+    private static IEnumerable<StateSchemaCompatibilityKind?>? PendingStepKinds(IReadOnlyList<StoreSetupPlanEntry>? plan) =>
+        plan?.Where(entry => entry.RequiresMigration).SelectMany(entry =>
+            entry.Compatibility == StoreSetupPendingStep.Unknown
+                ? new StateSchemaCompatibilityKind?[] { null }
+                : entry.PendingSteps!.Select(step => (StateSchemaCompatibilityKind?)(
+                    step.Compatibility == StoreSetupPendingStep.Breaking
+                        ? StateSchemaCompatibilityKind.Breaking
+                        : StateSchemaCompatibilityKind.Expand)));
 
     internal static string DrainFailure(string path)
     {

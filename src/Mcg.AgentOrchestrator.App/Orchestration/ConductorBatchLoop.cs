@@ -147,7 +147,8 @@ internal sealed partial class ConductorBatchLoop
         TimeSpan? canaryTerminationGrace = null,
         TimeProvider? canaryDrainClock = null,
         TimeProvider? drainClock = null,
-        Func<IReadOnlyList<string>>? reconcileDrainedSweepRemedies = null)
+        Func<IReadOnlyList<string>>? reconcileDrainedSweepRemedies = null,
+        Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null)
     {
         _sweep = measuredSweepWithCheckpointHolds is not null
             ? measuredSweepWithCheckpointHolds
@@ -189,6 +190,7 @@ internal sealed partial class ConductorBatchLoop
         _processCpuTime = processCpuTime ?? (() => Environment.CpuUsage.TotalTime);
         _readRelaunchDrainCap = readRelaunchDrainCap ?? (() => Environment.GetEnvironmentVariable(RelaunchDrainCapEnvironmentVariable));
         _countLiveGroupedGates = countLiveGroupedGates ?? (() => 0);
+        _readPendingSchemaStepKinds = readPendingSchemaStepKinds;
         _writeJitter = writeJitter ?? Random.Shared.NextDouble;
         _goalReloadObservation = goalReloadObservation ?? (_ => new ConductorGoalReloadObservation.Missing());
         _blockedRecheckHeartbeatInterval = blockedRecheckHeartbeatInterval ?? DefaultBlockedRecheckHeartbeatInterval;
@@ -348,11 +350,14 @@ internal sealed partial class ConductorBatchLoop
         DateTimeOffset? maxDurationDeferralStartedAt = null;
         HashSet<string>? maxDurationDeferredAttemptIds = null;
         ConductorSelfRelaunchRequest? pendingSelfRelaunch = null;
-        ConductorSelfRelaunchRequest? deferredSelfRelaunch = null;
+        (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainMachine? UpgradeDrain)? deferredSelfRelaunch = null;
         int? selfRelaunchRetryAfterTick = null;
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
             ResolveRelaunchDrainCap(_readRelaunchDrainCap()));
+        ConductorUpgradeDrainMachine? upgradeDrain = null;
+        bool HoldsRelaunchAdmission() => pendingSelfRelaunch is not null &&
+            upgradeDrain?.Current != ConductorUpgradeDrainMachine.State.UpgradePending;
         ConductorLoopHandoffResult? selfRelaunchHandoff = null;
         HomeBuildAdoptionRecord? handedOffHomeBuild = null;
         var started = _utcNow();
@@ -409,10 +414,14 @@ internal sealed partial class ConductorBatchLoop
             _landingRelaunchDecisions.Handle(tick, receipt, () =>
             {
                 selfRelaunchDrainCap.NoteLanding(receipt.ChangedFiles);
+                if (upgradeDrain is not null) return;
                 pendingSelfRelaunch = new ConductorSelfRelaunchRequest(receipt.GoalId, tick);
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
-                selfRelaunchDrainStartedAt ??= _utcNow();
+                var now = _utcNow();
+                selfRelaunchDrainStartedAt ??= now;
+                upgradeDrain = StartUpgradeDrain(pendingSelfRelaunch, selfRelaunchDrainCap.Cap, tick,
+                    now - selfRelaunchDrainStartedAt.Value);
             }, canaryDrain.Track, line => EmitProgress(line), changedFilesAvailable);
         }
         var initiallyCompletedGoalIds = GetCompletedGoalIds(kernel);
@@ -476,11 +485,23 @@ internal sealed partial class ConductorBatchLoop
             {
                 return new(SelfRelaunchDrainDisposition.ContinueTick);
             }
-            var liveGates = RunJanitorialPhase<int?>(
-                "count-live-grouped-gates", tick, () => _countLiveGroupedGates()) ?? 0;
+            var gateCoordinator = upgradeDrain is null ? null : driver._groupedGateAttempts;
+            var gates = gateCoordinator is not null
+                ? RunJanitorialPhase<ConductorGroupedGateAttempt[]?>("count-live-grouped-gates", tick,
+                    () => gateCoordinator.ReadOpen().Where(gateCoordinator.ReservesCapacity).ToArray())
+                : null;
+            if (gateCoordinator is not null && gates is null)
+                return new(SelfRelaunchDrainDisposition.ContinueTick);
+            var gateCount = gates?.Length ?? RunJanitorialPhase<int?>(
+                "count-live-grouped-gates", tick, () => _countLiveGroupedGates());
+            if (upgradeDrain is not null && gateCount is null)
+                return new(SelfRelaunchDrainDisposition.ContinueTick);
+            var liveGates = gateCount ?? 0;
             var drainElapsed = _utcNow() - (selfRelaunchDrainStartedAt ?? _utcNow());
             var capDecision = new SelfRelaunchCapDecision(false, false, string.Empty);
-            if (activeDispatches.Value > 0)
+            if (upgradeDrain is not null)
+                ObserveUpgradeDrain(upgradeDrain, kernel, onlyGoalId, tick, activeDispatches.Value, liveGates, drainElapsed, gates ?? []);
+            else if (activeDispatches.Value > 0)
             {
                 capDecision = selfRelaunchDrainCap.Evaluate(
                     kernel, onlyGoalId, excludedGoals, reapedGoals, drainElapsed);
@@ -502,17 +523,19 @@ internal sealed partial class ConductorBatchLoop
                 activeDispatches.Value > 0 && !capDecision.Detach && !capDecision.AlreadyDetached, liveGates, drainElapsed);
             if (drainHold.ShouldWait)
             {
-                if (drainHold.TimedOut)
+                if (drainHold.TimedOut && upgradeDrain?.Current is not
+                    (ConductorUpgradeDrainMachine.State.UpgradePending or ConductorUpgradeDrainMachine.State.Draining))
                 {
                     EmitSelfRelaunchRollback(totalTicks, pendingSelfRelaunch!.GoalId, "drain", drainHold.TimeoutReason);
-                    deferredSelfRelaunch = pendingSelfRelaunch;
+                    deferredSelfRelaunch = (pendingSelfRelaunch!, upgradeDrain);
                     selfRelaunchRetryAfterTick = totalTicks + 1;
-                    pendingSelfRelaunch = null;
+                    (pendingSelfRelaunch, upgradeDrain) = (null, null);
                     selfRelaunchDrainStartedAt = null;
                 }
                 if (pendingSelfRelaunch is not null)
                 {
-                    EmitProgress(drainHold.DescribeProgress(totalTicks, pendingSelfRelaunch.GoalId, activeDispatches.Value, capDecision.DrainSuffix));
+                    EmitProgress(drainHold.DescribeProgress(upgradeDrain is null ? totalTicks : tick,
+                        pendingSelfRelaunch.GoalId, activeDispatches.Value, capDecision.DrainSuffix));
                     TryPersistCheckpoint(
                         persistTick,
                         persistGoalTick,
@@ -597,7 +620,7 @@ internal sealed partial class ConductorBatchLoop
                     relaunchResult.Reason ?? "unknown");
             }
 
-            pendingSelfRelaunch = null;
+            (pendingSelfRelaunch, upgradeDrain) = (null, null);
             selfRelaunchDrainStartedAt = null;
             selfRelaunchDrainCap.Reset();
             canaryDrain.ResetAfterDeclinedHandoff();
@@ -703,10 +726,10 @@ internal sealed partial class ConductorBatchLoop
             if (_mainFullVerification is { } mainVerification)
                 RunJanitorialPhase("main-full-verification-poll", totalTicks + 1, () => { mainVerification.Poll(); return true; });
             if (pendingSelfRelaunch is null &&
-                deferredSelfRelaunch is not null &&
+                deferredSelfRelaunch is { } retry &&
                 totalTicks >= selfRelaunchRetryAfterTick)
             {
-                pendingSelfRelaunch = deferredSelfRelaunch;
+                (pendingSelfRelaunch, upgradeDrain) = retry;
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
                 selfRelaunchDrainStartedAt = _utcNow();
@@ -1029,7 +1052,7 @@ internal sealed partial class ConductorBatchLoop
                     return true;
                 });
                 if (_mainFullVerification is { } idleVerification &&
-                    !admissionHold.Suppress(isDeferringMaxDurationStop, pendingSelfRelaunch is not null))
+                    !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
                 if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0)
@@ -1302,7 +1325,7 @@ internal sealed partial class ConductorBatchLoop
                 totalTicks,
                 changedGoalLines,
                 changedGoalIds,
-                suppressNewAcceptanceAdmission: () => admissionHold.Suppress(isDeferringMaxDurationStop, pendingSelfRelaunch is not null));
+                suppressNewAcceptanceAdmission: () => admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()));
             admissionHold.Acknowledge();
             var previousPhaseTimingSink = driver.PhaseTimingSink;
             var perGoalPhaseTimingLines = new List<string>();
@@ -1338,7 +1361,7 @@ internal sealed partial class ConductorBatchLoop
                     _refreshGoalDispatchesBeforeAdvance(kernel, goal);
                     continue;
                 }
-                if (pendingSelfRelaunch is not null &&
+                if (HoldsRelaunchAdmission() &&
                     !parallelLandingResults.ContainsKey(goal.Id.Value))
                 {
                     break;

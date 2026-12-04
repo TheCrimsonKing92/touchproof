@@ -17,6 +17,9 @@ internal static class CliGateCancelCommand
         {
             CliCommandHelp.ThrowIfInvalidFlags(args);
             args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var json);
+            args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
+            if (json && waitSeconds.HasValue)
+                throw new ArgumentException(CliCommandHelp.GateCancelUsage);
             if (args.Count < 2 || args[1].StartsWith("--", StringComparison.Ordinal))
                 throw new ArgumentException(CliCommandHelp.GateCancelUsage);
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -54,10 +57,10 @@ internal static class CliGateCancelCommand
                 JsonSerializer.Serialize(new GateCancelOperatorIntentPayload(reason, attemptId), OperatorIntentJson.Options), [],
                 attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance, time.GetUtcNow(),
                 ActorKind: attribution.ActorKind);
-            var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-                .EnqueueAsync(intent).GetAwaiter().GetResult();
+            var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+            var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
             OperatorIntentSubmissionOutput.PrintAnswer(persisted, workspace.OrchestratorDirectory, matches[0], json);
-            return 0;
+            return OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, Console.Out, waitSeconds);
         }
         catch (Exception error)
         {
