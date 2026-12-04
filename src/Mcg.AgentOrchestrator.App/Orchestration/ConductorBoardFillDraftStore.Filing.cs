@@ -49,6 +49,9 @@ internal sealed partial class ConductorBoardFillDraftStore
         return current with { Filings = rows.Select(row => row.Id == attemptId ? row with { Reported = true } : row).ToArray() };
     });
 
-    internal int FiledOnUtcDay(DateTimeOffset now) => ReadAll().SelectMany(round => round.Filings ?? [])
-        .Count(attempt => attempt.Result == "filed" && attempt.FinishedAt?.UtcDateTime.Date == now.UtcDateTime.Date);
+    internal int FiledOnUtcDay(DateTimeOffset now) => FiledOnUtcDay(ReadAll(), now);
+
+    internal static int FiledOnUtcDay(IReadOnlyList<BoardFillDraftRound> rounds, DateTimeOffset now) =>
+        rounds.SelectMany(round => round.Filings ?? [])
+            .Count(attempt => attempt.Result == "filed" && attempt.FinishedAt?.UtcDateTime.Date == now.UtcDateTime.Date);
 }

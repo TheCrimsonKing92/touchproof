@@ -13,7 +13,8 @@ internal static class TickStepLedgerReader
         ["prewalk_steps"] = ConductorTickStepLedger.PrewalkNames,
         ["sweep_steps"] = ConductorTickStepLedger.SweepNames,
         ["kernel_reload_steps"] = ConductorTickStepLedger.KernelReloadNames,
-        ["admission_steps"] = ConductorTickStepLedger.AdmissionNames
+        ["admission_steps"] = ConductorTickStepLedger.AdmissionNames,
+        ["board_fill_steps"] = ConductorTickStepLedger.BoardFillNames
     };
 
     internal static IReadOnlyList<string> StepNames { get; } =

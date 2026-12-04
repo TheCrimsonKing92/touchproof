@@ -10,6 +10,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed class ConductorTickStepLedger
 {
     private const string KernelReloadStepName = "kernel-reload";
+    private const string BoardFillStepName = "board-fill";
 
     internal static readonly IReadOnlyList<string> WalkNames = Array.AsReadOnly(new[]
     {
@@ -52,7 +53,7 @@ internal sealed class ConductorTickStepLedger
     internal static readonly IReadOnlyList<string> PrewalkNames = Array.AsReadOnly(new[]
     {
         "retire-until-goal-lessons", "workspace-intents", "steward", "author", "store-evidence",
-        "judge-panel", "board-fill", "eligibility"
+        "judge-panel", BoardFillStepName, "eligibility"
     });
     internal static readonly IReadOnlyList<string> SweepNames = Array.AsReadOnly(new[]
     {
@@ -74,6 +75,16 @@ internal sealed class ConductorTickStepLedger
         SqliteOrchestratorStateRepository.HumanInputRequestLoad, SqliteOrchestratorStateRepository.KernelBuild,
         SqliteOrchestratorStateRepository.EngineeringPracticeLoad, KernelMerge, TickBaselineCapture
     });
+    internal const string BoardFillRoundRead = "board-fill-round-read";
+    internal const string BoardFillBacklogAcquisition = "board-fill-backlog-acquisition";
+    internal const string BoardFillEpicMembership = "board-fill-epic-membership";
+    internal const string BoardFillReadiness = "board-fill-readiness";
+    internal const string BoardFillSelectionFiling = "board-fill-selection-filing";
+    internal static readonly IReadOnlyList<string> BoardFillNames = Array.AsReadOnly(new[]
+    {
+        BoardFillRoundRead, BoardFillBacklogAcquisition, BoardFillEpicMembership,
+        BoardFillReadiness, BoardFillSelectionFiling
+    });
     internal static readonly IReadOnlyList<string> AdmissionNames = Array.AsReadOnly(new[]
     {
         "attempt-census", "attempt-reconcile", "grouped-admission-prep", "candidate-supersession", "merge-train", "pair-cohort", "solo-admission",
@@ -94,6 +105,8 @@ internal sealed class ConductorTickStepLedger
     private readonly object _gate = new();
     private readonly Dictionary<string, (long Ticks, long WallTicks, long Calls, long InclusiveTicks, long InclusiveWallTicks)> _steps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (long WallTicks, long Calls)> _kernelReloadSteps = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long WallTicks, long Calls)> _boardFillSteps = new(StringComparer.Ordinal);
+    private BoardFillFrame? _boardFillFrame;
     private readonly Stack<Frame> _frames = new();
     private bool _active;
     private long _goalsHydrated, _metadataRows, _terminalJournalStats, _backlogRows, _readinessEvaluations;
@@ -197,6 +210,31 @@ internal sealed class ConductorTickStepLedger
 
     internal static void MeasureKernelReload(string name, Action action) =>
         MeasureKernelReload(name, () => { action(); return true; });
+
+    internal static IDisposable? OpenBoardFillStep(string name)
+    {
+        var ledger = Current.Value;
+        if (ledger is null || Environment.CurrentManagedThreadId != ledger._ownerThread) return null;
+        lock (ledger._gate)
+        {
+            if (!ledger._active || !ledger._frames.Any(frame => frame.Name == BoardFillStepName)) return null;
+
+            // Wall-only attribution leaves the parent board-fill CPU frame intact.
+            return ledger._boardFillFrame = new BoardFillFrame(ledger, name, ledger._boardFillFrame);
+        }
+    }
+
+    internal static T MeasureBoardFill<T>(string name, Func<T> action)
+    {
+        using var step = OpenBoardFillStep(name);
+        return action();
+    }
+
+    internal static void MeasureBoardFill(string name, Action action)
+    {
+        using var step = OpenBoardFillStep(name);
+        action();
+    }
 
     internal static Action<string, TimeSpan>? KernelReloadTimingSink()
     {
@@ -410,6 +448,16 @@ internal sealed class ConductorTickStepLedger
         }
     }
 
+    internal string FormatBoardFill()
+    {
+        lock (_gate)
+            return string.Join(',', BoardFillNames.Select(name =>
+            {
+                var step = _boardFillSteps.GetValueOrDefault(name);
+                return FormattableString.Invariant($"{name}:{step.WallTicks / TimeSpan.TicksPerMillisecond}:{step.Calls}");
+            }));
+    }
+
     internal string FormatWalk(TimeSpan elapsed, TimeSpan windowCpu)
     {
         lock (_gate)
@@ -483,6 +531,26 @@ internal sealed class ConductorTickStepLedger
         static string Format(long? bytes) => bytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
         return $"goal_snapshot_deserialized_utf8_bytes={Format(deserialized)} " +
             $"goal_snapshot_serialized_utf8_bytes={Format(serialized)}";
+    }
+
+    private sealed class BoardFillFrame(ConductorTickStepLedger ledger, string name, BoardFillFrame? parent) : IDisposable
+    {
+        private readonly ConductorBatchLoop.DiagnosticTimer _wall = ConductorBatchLoop.StartDiagnosticTimer();
+        private long _childTicks;
+
+        public void Dispose()
+        {
+            var elapsed = _wall.Elapsed.Ticks;
+            lock (ledger._gate)
+            {
+                if (ledger._boardFillFrame != this)
+                    throw new InvalidOperationException("Board-fill steps must close in reverse order.");
+                ledger._boardFillFrame = parent;
+                if (parent is not null) parent._childTicks += elapsed;
+                var step = ledger._boardFillSteps.GetValueOrDefault(name);
+                ledger._boardFillSteps[name] = (step.WallTicks + Math.Max(0, elapsed - _childTicks), step.Calls + 1);
+            }
+        }
     }
 
     private sealed class Frame(string name, TimeSpan start)

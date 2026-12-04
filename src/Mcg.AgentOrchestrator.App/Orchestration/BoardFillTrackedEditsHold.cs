@@ -1,8 +1,10 @@
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class BoardFillTrackedEditsHold(ConductorBoardFillDraftStore store, ConductEventLogWriter events,
-    Func<(bool Clean, AuthorDraftTrackedEdits? Edits)> probe)
+    Func<(bool Clean, AuthorDraftTrackedEdits? Edits)> probe, Func<IReadOnlyList<BoardFillDraftRound>>? readRounds = null)
 {
+    private IReadOnlyList<BoardFillDraftRound> ReadRounds() => readRounds?.Invoke() ?? store.ReadAll();
+
     internal void Enter(BoardFillDraftRound round)
     {
         if (round.HoldReason != AuthorDraftTrackedEdits.Reason || round.HoldStartReported) return;
@@ -11,12 +13,12 @@ internal sealed class BoardFillTrackedEditsHold(ConductorBoardFillDraftStore sto
 
     internal bool Blocks(DateTimeOffset now)
     {
-        foreach (var hold in store.ReadAll().Where(round => round.Outcome == "held" &&
+        foreach (var hold in ReadRounds().Where(round => round.Outcome == "held" &&
                      round.HoldReason == AuthorDraftTrackedEdits.Reason && !round.HoldReleaseReported)
                      .OrderBy(round => round.StartedAt))
         {
             Enter(hold);
-            if (!store.ReadAll().Single(round => round.Id == hold.Id).HoldStartReported) return true;
+            if (!ReadRounds().Single(round => round.Id == hold.Id).HoldStartReported) return true;
             var releasedAt = hold.HoldReleasedAt;
             if (releasedAt is null)
             {
