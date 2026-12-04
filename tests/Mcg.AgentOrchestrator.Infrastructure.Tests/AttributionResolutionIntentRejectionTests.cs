@@ -6,9 +6,9 @@ using Fixture = AttributionResolutionIntentTests.Fixture;
 public sealed class AttributionResolutionIntentRejectionTests
 {
     [Theory]
-    [InlineData("stale-pair", "no-escalated-attribution-at-current-pair")]
-    [InlineData("no-escalation", "no-escalated-attribution-at-current-pair")]
-    [InlineData("no-live-pair", "no-escalated-attribution-at-current-pair")]
+    [InlineData("stale-pair", "no-unresolved-attribution-at-current-pair")]
+    [InlineData("no-escalation", "no-unresolved-attribution-at-current-pair")]
+    [InlineData("no-live-pair", "no-unresolved-attribution-at-current-pair")]
     [InlineData("empty-explanation", "explanation-empty")]
     [InlineData("missing-evidence", "evidence-missing")]
     [InlineData("blank-reference", "evidence-reference-blank")]
@@ -56,7 +56,7 @@ public sealed class AttributionResolutionIntentRejectionTests
 
         var rejected = await fixture.ApplyTick(duplicate, OperatorIntentStatus.Rejected);
 
-        Assert.Equal("Rejected resolve-attribution: no-escalated-attribution-at-current-pair", rejected.Outcome);
+        Assert.Equal("Rejected resolve-attribution: no-unresolved-attribution-at-current-pair", rejected.Outcome);
         Assert.Equal(firstRow, fixture.ReadAttribution());
         var recorded = Assert.IsType<SoloRepairOperatorResolution>(fixture.ReadResolution());
         Assert.Equal(first.Id, recorded.IntentId);
