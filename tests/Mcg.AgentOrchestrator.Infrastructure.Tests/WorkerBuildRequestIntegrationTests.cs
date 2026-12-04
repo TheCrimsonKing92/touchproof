@@ -1,10 +1,60 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Microsoft.Data.Sqlite;
 
 // Parallel-safe: fixture owns its stores, slot locks and processes.
 public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task HostJournalsEveryPhaseWithoutGoalStateWrite()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = fixture.StatePath,
+            Pooling = false // Release the database file before the fixture removes its directory.
+        }.ToString());
+        connection.Open();
+        using var observer = connection.CreateCommand();
+        observer.CommandText = "CREATE TABLE observed_goal_writes (kind TEXT NOT NULL)";
+        observer.ExecuteNonQuery();
+        foreach (var operation in new[] { "INSERT", "UPDATE", "DELETE" })
+        {
+            observer.CommandText = $"CREATE TRIGGER observe_goal_{operation} AFTER {operation} ON goals " +
+                $"BEGIN INSERT INTO observed_goal_writes VALUES ('{operation}'); END";
+            observer.ExecuteNonQuery();
+        }
+        observer.CommandText = "SELECT COUNT(*) FROM observed_goal_writes";
+
+        var completed = await fixture.RunHelper(applyJournals: false);
+
+        Assert.Equal(0L, Assert.IsType<long>(observer.ExecuteScalar()));
+        Assert.Empty(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
+        Assert.Equal(WorkerBuildOutcome.Success, completed.Outcome);
+        var records = fixture.Journal.Read(Assert.Single(fixture.Journal.Files())).ToArray();
+        Assert.Equal(new[]
+        {
+            WorkerBuildPhase.Requested, WorkerBuildPhase.Authorized, WorkerBuildPhase.WaitingForCustody,
+            WorkerBuildPhase.CustodyAcquired, WorkerBuildPhase.WaitingForBuildSlot, WorkerBuildPhase.BuildSlotAcquired,
+            WorkerBuildPhase.PreparingLaunch, WorkerBuildPhase.ChildRegistered, WorkerBuildPhase.CompilerStarted,
+            WorkerBuildPhase.Completed
+        }, completed.Observations.Select(o => o.Phase));
+        Assert.Equal(Enumerable.Range(1, records.Length), records.Select(r => r.Invocation.Version));
+        Assert.Equal(completed.Observations, records.SelectMany((record, index) => record.Invocation.Observations
+            .Skip(index == 0 ? 0 : records[index - 1].Invocation.Observations.Count)).ToArray());
+        Assert.All(records, record => Assert.Equal(completed.Id, record.Invocation.Id));
+        Assert.True(completed.CustodyReleased);
+
+        fixture.ApplyJournals();
+        Assert.Equal((long)records.Length, Assert.IsType<long>(observer.ExecuteScalar()));
+        var stored = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
+        Assert.True(WorkerBuildInvocationJournal.SameValue(completed, stored));
+        fixture.ApplyJournals();
+        Assert.Equal((long)records.Length, Assert.IsType<long>(observer.ExecuteScalar()));
+    }
+
     [Fact]
     public async Task OrdinaryHelperLowIntegrityPeerAndCompilerRetainSandbox()
     {
@@ -36,12 +86,12 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
         {
             if (i.Phase != WorkerBuildPhase.Requested) return;
             Assert.Null(i.Outcome);
-            AssertStatus(i);
             var pending = fixture.Consume();
             Assert.True(pending.MissingEvidence);
             Assert.False(pending.CompilerFailed);
             Assert.Equal(Mcg.AgentOrchestrator.Infrastructure.WorkerBuildEvidenceGap.Unclassified, pending.Gap);
             Assert.Contains("reconciliation=pending", pending.Diagnostic);
+            AssertStatus(i);
             pendingObserved = true;
         });
         Assert.True(pendingObserved);

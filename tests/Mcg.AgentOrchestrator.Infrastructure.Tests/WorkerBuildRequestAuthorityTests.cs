@@ -133,7 +133,7 @@ public sealed class WorkerBuildRequestAuthorityTests
             "start" => process with { ProcessIdentityStartedAt = process.ProcessIdentityStartedAt!.Value.AddSeconds(-1) },
             _ => process with { ProcessIdentityImagePath = Path.Combine(fixture.Root, "unrelated.exe") }
         };
-        // The host saved this invocation independently of the fixture's pre-build kernel.
+        // The tick applied the journal independently of the fixture's pre-build kernel.
         // Mutate the canonical snapshot, rather than overwriting it with that stale kernel.
         await new SqliteOrchestratorStateRepository(fixture.StatePath).TransactGoalStateAsync(fixture.GoalId, (state, _) =>
         {

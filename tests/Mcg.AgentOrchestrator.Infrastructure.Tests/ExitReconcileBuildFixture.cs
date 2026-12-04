@@ -108,6 +108,7 @@ internal sealed class ExitReconcileBuildFixture : IDisposable
         finally { release.Set(); }
         // Hang-only failsafe. Completion is the host exit event, never an elapsed-time verdict.
         await _host.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(5));
+        Build.ApplyJournals();
         Kernel = Build.Operations.Load(Build.GoalId.Value);
         var invocation = StoredInvocation();
         Assert.True(WorktreeTreeDigest.TryCompute(Build.RepositoryRoot, out var completedDigest, out digestReason), digestReason);

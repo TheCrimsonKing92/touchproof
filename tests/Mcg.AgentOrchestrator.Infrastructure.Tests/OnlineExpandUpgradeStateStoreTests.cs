@@ -260,6 +260,9 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     private static readonly Regex BuildInvocationOperationsReferences = new(
         @"\bWorkerBuildInvocationOperations\b", RegexOptions.CultureInvariant);
 
+    private static readonly Regex TickReplayReferences = new(
+        @"\b(?:ApplyWorkerBuildJournals|WorkerBuildInvocationJournalApplier)\b", RegexOptions.CultureInvariant);
+
     [Fact]
     public void WorkerEntryPoints_OnlyEnrolledBuildHostHasStateWriters()
     {
@@ -284,13 +287,9 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         }
 
         var host = Read(App + "Orchestration/WorkerBuildRequestHost.cs");
-        Assert.Equal(new[] { ".Store", ".Store", "ReconcileSweepRemediationStore" },
-            FindWriterSites(host));
+        Assert.True(HasOnlyBuildHostLeaseCustody(host));
         Assert.Contains("_operations = new(reference.StatePath, reference.ExecutionDirectory);", host, StringComparison.Ordinal);
-        Assert.Contains("_operations.Store(invocation, null)", host, StringComparison.Ordinal);
-        Assert.Contains("_operations.Store(next with { Version = invocation.Version + 1 }, invocation.Version)", host, StringComparison.Ordinal);
-        // The enrolled host also owns the existing custody lease on the same state database.
-        Assert.Contains("new ReconcileSweepRemediationStore(_reference.StatePath)", host, StringComparison.Ordinal);
+        Assert.Empty(FindUnenrolledWriterSites(Read(App + "Orchestration/WorkerBuildInvocationJournal.cs")));
 
         var operations = Read(App + "Orchestration/WorkerBuildInvocationOperations.cs");
         Assert.Equal(new[]
@@ -318,8 +317,23 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         Assert.Equal(expected, string.Join(", ", FindUnenrolledWriterSites(source)));
     }
 
+    [Fact]
+    public void BuildHostEnrollment_AllowsLeaseCustodyButRejectsGoalStateWrite()
+    {
+        const string custody = "new ReconcileSweepRemediationStore(_reference.StatePath)";
+        Assert.True(HasOnlyBuildHostLeaseCustody(custody));
+        Assert.False(HasOnlyBuildHostLeaseCustody(custody + "\n_operations.Store(invocation, null);"));
+        Assert.False(HasOnlyBuildHostLeaseCustody(custody + "\n_operations.ApplyWorkerBuildJournals(goalId, taskId);"));
+    }
+
+    private static bool HasOnlyBuildHostLeaseCustody(string source) =>
+        FindWriterSites(source).SequenceEqual(["ReconcileSweepRemediationStore"]) &&
+        source.Contains("new ReconcileSweepRemediationStore(_reference.StatePath)", StringComparison.Ordinal) &&
+        !TickReplayReferences.IsMatch(source);
+
     private static string[] FindUnenrolledWriterSites(string source) =>
         FindWriterSites(source).Concat(BuildInvocationOperationsReferences.Matches(source).Select(match => match.Value))
+            .Concat(TickReplayReferences.Matches(source).Select(match => match.Value))
             .ToArray();
 
     private static string[] FindWriterSites(string source) =>

@@ -224,6 +224,7 @@ public sealed class WorkerBuildOutputPublishHostTests
         using var current = Process.GetCurrentProcess();
         var response = await host.ExecuteAsync(new WorkerBuildRequest(1, "publish-test", projects, "Debug"),
             WorkerBuildRequestChannel.ReadIdentity(current), fixture.Lifetime.Token);
+        fixture.ApplyJournals();
         Assert.True(BuildReceipt.TryParse(Assert.Single(rows), out var receipt));
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
             .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);

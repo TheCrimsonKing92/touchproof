@@ -25,6 +25,7 @@ public sealed class WorkerBuildChannelQosOptOutTests
             WorkerBuildRequestChannel.ReadIdentity(current), CancellationToken.None);
 
         Assert.Equal(WorkerBuildOutcome.Success, response.Outcome);
+        fixture.ApplyJournals();
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
             .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.Equal(WorkerBuildOutcome.Success, invocation.Outcome);
@@ -58,6 +59,7 @@ public sealed class WorkerBuildChannelQosOptOutTests
         Assert.Equal(WorkerBuildOutcome.Success, response.Outcome);
         Assert.Equal(0, setters);
         Assert.False(File.Exists(LogPath(fixture)));
+        fixture.ApplyJournals();
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
             .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.Single(invocation.Children!);

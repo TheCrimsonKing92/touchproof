@@ -28,7 +28,7 @@ public sealed class WorkerBuildRequestStructuralIntegrationTests
             {
                 Interlocked.Increment(ref scans);
                 fixture.AssertSlotsFree();
-                var pending = fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations[^1];
+                var pending = fixture.ReadJournaledInvocations()[^1];
                 Assert.Equal(WorkerBuildOutcome.Success, pending.Outcome);
                 Assert.False(pending.CustodyReleased);
                 return DeveloperCompletionStructuralPreflight.Evaluate(fixture.RepositoryRoot);
@@ -77,7 +77,7 @@ public sealed class WorkerBuildRequestStructuralIntegrationTests
         {
             await entered.Task.WaitAsync(TimeSpan.FromMinutes(3));
             fixture.AssertSlotsFree();
-            var pending = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
+            var pending = Assert.Single(fixture.ReadJournaledInvocations());
             Assert.False(pending.CustodyReleased);
             File.AppendAllText(Path.Combine(fixture.RepositoryRoot, WorkerBuildRequestFixture.Source), "\n// source drift");
         }

@@ -68,6 +68,7 @@ public sealed class BuildRequestLauncherContractTests
 
         Assert.Equal(WorkerBuildOutcome.Success, response.Outcome);
         Assert.Single(launches);
+        fixture.ApplyJournals();
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
             .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.Equal(0, invocation.CompilerExitCode);
