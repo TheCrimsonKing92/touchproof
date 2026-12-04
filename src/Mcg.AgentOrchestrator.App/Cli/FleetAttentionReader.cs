@@ -24,6 +24,10 @@ internal sealed class FleetAttentionStoreException(string code, string message, 
 // One invocation, independent project reads, no cross-project state or writer lifetime.
 internal static class FleetAttentionReader
 {
+    private const string HandoffRecoveryAction = """
+        From the affected project's repository root in PowerShell, use a checkout with the compatible build and set $env:MCG_ORCHESTRATOR_LAUNCHER_INTREE = '1'. Run .\mcg-orchestrator.cmd conductor stop and confirm the old owner has exited. In the same shell, run .\mcg-orchestrator.cmd conductor setup --plan and inspect the plan. Then run .\mcg-orchestrator.cmd conductor setup followed by .\mcg-orchestrator.cmd conductor start --clear-stop.
+        """;
+
     internal static async Task<FleetAttentionResult> ReadAsync(AttentionWorkspaceCatalog catalog, int limit,
         DateTimeOffset now, CancellationToken cancellationToken = default,
         Func<OrchestratorWorkspace, DateTimeOffset, CancellationToken, Task<AttentionJsonReadContext>>? read = null)
@@ -47,7 +51,7 @@ internal static class FleetAttentionReader
                 var workspace = canonical.Workspace ?? throw new InvalidOperationException("Workspace did not resolve.");
                 var context = await read(workspace, now, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                var rows = Project(canonical.Name, workspace, context)
+                var rows = Project(canonical.Name, workspace, aliases, context, cancellationToken)
                     .DistinctBy(item => (item.Project, item.Source, item.GoalId, item.ItemId)).ToArray();
                 items.AddRange(rows);
                 projects.Add(new(canonical.Name, aliases, "available", rows.Length, null));
@@ -69,8 +73,19 @@ internal static class FleetAttentionReader
     }
 
     private static IEnumerable<FleetAttentionItem> Project(string project, OrchestratorWorkspace workspace,
-        AttentionJsonReadContext context)
+        string[] aliases, AttentionJsonReadContext context, CancellationToken cancellationToken)
     {
+        var projectNames = new HashSet<string>(aliases, StringComparer.OrdinalIgnoreCase) { project, workspace.ProjectName };
+        if (FleetHandoffAttention.ReadUnresolved(workspace.ConductEventsLogPath, projectNames, cancellationToken) is { } failure)
+        {
+            var itemId = failure.Attempt is { } attempt
+                ? $"handoff-attempt-{attempt}"
+                : $"handoff-failed-{failure.At.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)}";
+            yield return new(project, "handoff-failure", failure.GoalId, itemId, failure.Phase, Timestamp(failure.At),
+                $"Handoff failed at phase={failure.Phase} reason={failure.Reason}. {failure.StoreSummary}. " +
+                "This project runs an older build than main.", HandoffRecoveryAction);
+        }
+
         foreach (var wait in context.Waits.Where(wait => !wait.IsCompleted && HumanWaitPolicyDefaults.BlocksActiveWork(wait.Kind)))
             yield return new(project, "human-wait", wait.GoalId.Value, wait.Id.Value, wait.Kind.ToString(),
                 Timestamp(wait.RequestedAt), wait.Question,
