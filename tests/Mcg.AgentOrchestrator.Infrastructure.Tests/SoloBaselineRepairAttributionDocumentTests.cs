@@ -18,6 +18,25 @@ public sealed class SoloBaselineRepairAttributionDocumentTests
             row.Contains(writer) && row.Contains("1 tick") && row.Contains("AttributionEscalated"));
         Assert.Contains(rows, row => row.StartsWith("| AttributionWaiting or ProofUnresolved |", StringComparison.Ordinal) &&
             row.Contains(writer) && row.Contains("60 minutes from first wait") && row.Contains("AttributionEscalated"));
+
+        var attributionRows = rows.SkipWhile(row => !row.StartsWith("| Absent attribution |", StringComparison.Ordinal))
+            .TakeWhile(row => !row.StartsWith("| Reserved, Bound, Linked,", StringComparison.Ordinal)).ToArray();
+        Assert.Contains(attributionRows, row => row.StartsWith("| AttributionEscalated | Pair changes |", StringComparison.Ordinal) &&
+            row.Contains("fresh classification") && row.Contains("readable for audit"));
+        Assert.Contains(attributionRows, row => row.Contains("test identity absent at both candidate and main through complete scans") &&
+            row.Contains("Finding retired before focused attribution") && row.Contains("`SoloBaselineRepairStore.Retire`") &&
+            row.Contains("Retirement writes no attribution row"));
+        Assert.Contains(attributionRows, row => row.StartsWith("| AttributionEscalated | Operator resolution", StringComparison.Ordinal) &&
+            row.Contains("(follow-up slice)") && row.Contains("| Unassigned |"));
+        var fromStates = attributionRows.SelectMany(row => row.Split('|')[1]
+            .Replace(" or ", ",", StringComparison.Ordinal).Split(',', StringSplitOptions.TrimEntries)).ToArray();
+        foreach (var state in new[]
+                 {
+                     "Absent attribution", "AttributionWaiting", "FocusedPassedOnUnmovedPair", "ProofUnresolved",
+                     "Superseded", "AttributionAccepted", "AttributionEscalated"
+                 })
+            Assert.Contains(state, fromStates);
+
         Assert.DoesNotContain("Attribution disposition remains pending", section);
         Assert.DoesNotContain("| Pending follow-up |", section);
 
