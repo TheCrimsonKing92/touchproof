@@ -424,8 +424,9 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
                 attempts.StartOrObserve(store, request, limit, other);
             }
 
+            GateReadyCandidateRevisionPair ReadScenarioRevisions(Goal goal) => new(Branch(goal.Id), Main);
             var repair = new SoloBaselineRepairCoordinator(workspace, Kernel, new ConductorDriverTests.FakeAcceptanceVerifier(),
-                goal => new(Branch(goal.Id), Main), _ => null, () => throw new InvalidOperationException("Unexpected repair routing."),
+                ReadScenarioRevisions, _ => null, () => throw new InvalidOperationException("Unexpected repair routing."),
                 _ => new(WorkspaceExists: true), (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
                 (_, _) => throw new InvalidOperationException("The re-check must launch in the background."),
                 checkAttempts: attempts, readRecheckScope: (_, _, _) => SoloRepairRecheckScope.Unknown);
@@ -433,6 +434,7 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
                 BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.NotNull(field);
             field.SetValue(_driver, repair);
+            _driver.CohortAttributionRevisionReader = ReadScenarioRevisions;
             return (attempts, launches);
         }
 
