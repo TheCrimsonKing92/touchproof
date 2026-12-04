@@ -9,33 +9,41 @@ internal sealed partial class ConductorBatchLoop
     internal const string RelaunchDrainCapEnvironmentVariable = "MCG_ORCHESTRATOR_RELAUNCH_DRAIN_CAP_MINUTES";
     internal static readonly TimeSpan DefaultRelaunchDrainCap = TimeSpan.FromMinutes(3);
     private readonly Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? _readPendingSchemaStepKinds;
+    internal Func<string?, IReadOnlyList<TimeSpan>> ReadUpgradeDrainGateDurations { get; init; } = ConductorUpgradeDrainBound.ReadGateDurations;
 
     internal static TimeSpan ResolveRelaunchDrainCap(string? raw) =>
+        ParseRelaunchDrainCapOverride(raw) ?? DefaultRelaunchDrainCap;
+
+    private static TimeSpan? ParseRelaunchDrainCapOverride(string? raw) =>
         int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) && minutes > 0
             ? TimeSpan.FromMinutes(minutes)
-            : DefaultRelaunchDrainCap;
+            : null;
 
-    private ConductorUpgradeDrainMachine? StartUpgradeDrain(
-        ConductorSelfRelaunchRequest request, TimeSpan bound, int tick, TimeSpan elapsed)
+    private ConductorUpgradeDrainEpisode? StartUpgradeDrain(
+        ConductorSelfRelaunchRequest request, AgentOrchestratorKernel kernel, int tick, TimeSpan elapsed)
     {
         if (_readPendingSchemaStepKinds is null ||
             !StateSchemaCompatibility.RequiresQuiescence(_readPendingSchemaStepKinds(request)))
             return null;
 
-        var machine = new ConductorUpgradeDrainMachine(request.GoalId, bound, tick, elapsed);
-        EmitUpgradeDrainTransition(machine, machine.Entry);
-        return machine;
+        var selection = ConductorUpgradeDrainBound.Resolve(ParseRelaunchDrainCapOverride(_readRelaunchDrainCap()), kernel,
+            () => ReadUpgradeDrainGateDurations(_workspace?.ExecutionDirectory));
+        var machine = new ConductorUpgradeDrainMachine(request.GoalId, selection.Bound, tick, elapsed);
+        var episode = new ConductorUpgradeDrainEpisode(machine, selection.Source);
+        EmitUpgradeDrainTransition(episode, machine.Entry);
+        return episode;
     }
 
-    private static void ObserveUpgradeDrain(ConductorUpgradeDrainMachine machine, AgentOrchestratorKernel kernel,
+    private static void ObserveUpgradeDrain(ConductorUpgradeDrainEpisode episode, AgentOrchestratorKernel kernel,
         string? onlyGoalId, int tick, int activeDispatches, int liveGates, TimeSpan elapsed,
         IReadOnlyList<ConductorGroupedGateAttempt> gates)
     {
+        var machine = episode.Machine;
         var expiring = machine.Current is ConductorUpgradeDrainMachine.State.UpgradePending or ConductorUpgradeDrainMachine.State.Draining
             && elapsed >= machine.Bound && (activeDispatches > 0 || liveGates > 0);
         foreach (var transition in machine.Observe(tick, activeDispatches, liveGates, elapsed,
                      expiring ? SnapshotUpgradeDrainWork(kernel, onlyGoalId, gates) : []))
-            EmitUpgradeDrainTransition(machine, transition, gates.Count);
+            EmitUpgradeDrainTransition(episode, transition, gates.Count);
     }
 
     private static IReadOnlyList<ConductorUpgradeDrainMachine.RunningWork> SnapshotUpgradeDrainWork(
@@ -68,25 +76,9 @@ internal sealed partial class ConductorBatchLoop
         return work;
     }
 
-    private static void EmitUpgradeDrainTransition(ConductorUpgradeDrainMachine machine,
-        ConductorUpgradeDrainMachine.Transition transition, int namedGates = 0)
-    {
-        var admitting = transition.To == ConductorUpgradeDrainMachine.State.UpgradePending ? "true" : "false";
-        var line = FormattableString.Invariant(
-            $"{ConductProgressEventClassifier.UpgradeDrainEvent} state={transition.To} from={transition.From?.ToString() ?? "none"} goal={machine.GoalId} tick={transition.Tick} elapsedSeconds={transition.Elapsed.TotalSeconds:0.###} boundSeconds={machine.Bound.TotalSeconds:0.###} admitting={admitting}");
-        if (transition.From is not null)
-            line += $" active={transition.ActiveDispatches} liveGates={transition.LiveGates}";
-        if (transition.To == ConductorUpgradeDrainMachine.State.Escalated)
-        {
-            var work = transition.Outstanding.Select(item =>
-                FormattableString.Invariant($"{item.Kind}:{item.GoalId}:{item.TaskNumber?.ToString(CultureInfo.InvariantCulture) ?? "none"}") +
-                (item.GateAttemptId is { } attempt ? $":{attempt}" : ""));
-            var unnamedDispatches = Math.Max(0, transition.ActiveDispatches - transition.Outstanding.Count(item => item.Kind == "dispatch"));
-            var unnamedGates = Math.Max(0, transition.LiveGates - namedGates);
-            line += $" running={string.Join(',', work)} unnamedDispatches={unnamedDispatches} unnamedGates={unnamedGates}";
-        }
-        EmitProgress(line);
-    }
+    private static void EmitUpgradeDrainTransition(ConductorUpgradeDrainEpisode episode,
+        ConductorUpgradeDrainMachine.Transition transition, int namedGates = 0) =>
+        EmitProgress(episode.DescribeTransition(transition, namedGates));
 
     private sealed class SelfRelaunchDrainCapState(TimeSpan cap)
     {
