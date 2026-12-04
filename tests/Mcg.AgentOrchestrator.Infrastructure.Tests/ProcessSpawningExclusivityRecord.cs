@@ -49,7 +49,10 @@ internal sealed record ProcessSpawningExclusivityRecord(
         new(nameof(MtpTestRunnerScriptTestsSandboxCleanup), false, "none: uses private scratch roots and fake runner or compiler launches", 3.0),
         new(nameof(MtpTestRunnerScriptTestsSilenceGuard), false, "none: observes output and exit of fake runners in private script sandboxes", 3.8),
         new(nameof(MtpTestRunnerScriptTestsTestInputPassthrough), false, "none: changes environment only in child PowerShell and runs against a private script sandbox", 20.6),
-        new(nameof(MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge), true, "nested build: runs the worker build check on a real xUnit fixture project", 76.7),
+        new(nameof(MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge), true,
+            "nested build: runs the worker build check on a real xUnit fixture project. " +
+            "The 2026-12-04 focused run measured 88.4 s for the four Bridge rows (receipt finding-evidence-041852cbdc87624b4376696c). " +
+            "SecondsPerGate stays at the 11-gate mean until lane estimates are refreshed.", 76.7),
         new(nameof(MtpTestRunnerScriptTestsWorkerBuildNoBuildRejection), false, "none: fake-runner rejections use a private script sandbox root with no real build or process-wide state changes", 73.6),
         new(nameof(OwnedProcessExitObservationTests), true, "process-wide thread pool: deliberately occupies workers while asserting owned exit observation", 3.5),
         new(nameof(OwnedProcessExitObservationTestsLongCapturePath), false, "none: observes owned child handles and captures under a private long path", 0.0),
