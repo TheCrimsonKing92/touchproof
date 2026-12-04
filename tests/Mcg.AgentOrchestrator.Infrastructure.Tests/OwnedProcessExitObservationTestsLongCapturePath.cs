@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class OwnedProcessExitObservationTestsLongCapturePath
 {
     [Xunit.Fact]

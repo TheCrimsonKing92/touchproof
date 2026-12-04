@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class IcaclsIntegrityLabelerTests
 {
     [Xunit.Fact]

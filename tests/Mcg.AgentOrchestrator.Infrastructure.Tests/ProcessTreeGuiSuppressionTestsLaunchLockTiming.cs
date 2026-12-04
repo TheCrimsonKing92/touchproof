@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ProcessTreeGuiSuppressionTestsLaunchLockTiming
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

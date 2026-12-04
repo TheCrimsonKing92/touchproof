@@ -20,6 +20,11 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.Empty(CoverageErrors(after.Lanes, classes));
         var beforePool = before.Layout!.Lanes.SelectMany(lane => lane.Members).ToHashSet(StringComparer.Ordinal);
         var afterPool = after.Layout!.Lanes.SelectMany(lane => lane.Members).ToHashSet(StringComparer.Ordinal);
+        var movedClassNames = ProcessSpawningExclusivityRecord.Entries.Where(entry => !entry.NeedsExclusivity)
+            .Select(entry => entry.ClassName).ToHashSet(StringComparer.Ordinal);
+        var moved = classes.Select(item => item.FullName)
+            .Where(name => movedClassNames.Contains(name[(name.LastIndexOfAny(['.', '+']) + 1)..]))
+            .ToHashSet(StringComparer.Ordinal);
         Assert.NotEmpty(beforePool);
         var tagged = classes.Where(item => item.Constraint is not null).Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
         Assert.All(tagged, name => Assert.Contains(name, beforePool));
@@ -31,8 +36,18 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.Equal("Goal acceptance verifier", registryLane.Name);
         Assert.Contains("xunit:" + TestCollections.JobAccounting, registryLane.ExclusiveResourceKeys);
 
-        Assert.Equal(beforePool.Except(tagged.Append(registryClass)).Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
-        foreach (var item in classes.Where(item => !beforePool.Contains(item.FullName)))
+        var expectedPool = beforePool.Except(tagged.Append(registryClass)).Union(moved);
+        Assert.Equal(expectedPool.Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
+
+        // The parallel manifest lane contributes its members to the executed balanced pool.
+        var currentLanes = AcceptanceLaneMembership.ResolveOwnedCollections(current.InfrastructureTestLanes, classes);
+        foreach (var name in moved)
+        {
+            Assert.Equal("Process spawning", Assert.Single(AcceptanceLaneMembership.LanesIncluding(before.Lanes, name)).Name);
+            Assert.Equal("Process spawning parallel", Assert.Single(AcceptanceLaneMembership.LanesIncluding(currentLanes, name)).Name);
+        }
+
+        foreach (var item in classes.Where(item => !beforePool.Contains(item.FullName) && !moved.Contains(item.FullName)))
             Assert.Equal(Assert.Single(AcceptanceLaneMembership.LanesIncluding(before.Lanes, item.FullName)).Name,
                 Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, item.FullName)).Name);
 

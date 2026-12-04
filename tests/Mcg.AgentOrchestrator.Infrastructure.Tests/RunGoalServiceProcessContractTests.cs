@@ -10,7 +10,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // The run is bounded by a cancellation failsafe rather than an xunit Timeout: a hang then reports the
 // named failsafe instead of an opaque framework abort, and the worker exit files remain the only
 // synchronisation signal (no wall-clock pacing).
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class RunGoalServiceProcessContractTests
 {
     private static readonly TimeSpan RunFailsafe = TimeSpan.FromMinutes(5);

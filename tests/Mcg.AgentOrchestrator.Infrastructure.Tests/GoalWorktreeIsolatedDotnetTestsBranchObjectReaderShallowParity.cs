@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 
-[Collection(TestCollections.ProcessSpawning)]
+[Collection("IsolatedProcessSpawning")]
 public sealed class GoalWorktreeIsolatedDotnetTestsBranchObjectReaderShallowParity
 {
     [Theory]

@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class HermesExecutableIdentityTests
 {
     [Xunit.Fact]
