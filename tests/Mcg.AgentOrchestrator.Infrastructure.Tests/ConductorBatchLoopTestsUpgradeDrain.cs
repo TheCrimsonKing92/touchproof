@@ -13,8 +13,11 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
     [Xunit.Fact]
     public void QuietLandingLogsPendingAndApplied()
     {
-        var result = RunScenario([StateSchemaCompatibilityKind.Breaking], dispatches: 0, finishAfterSleeps: 0);
+        var result = RunScenario([StateSchemaCompatibilityKind.Breaking], dispatches: 0, finishAfterSleeps: 0,
+            roundDurations: Samples(5), gateDurations: Samples(4));
         AssertTransitions(result, "UpgradePending", "Applied");
+        AssertBound(result, "300", "measured");
+        Assert.Equal("0", ReadFields(result.Transitions[1])["elapsedSeconds"]);
         Assert.DoesNotContain("LOOP_RELAUNCH_DRAIN ", result.Output, StringComparison.Ordinal);
         Assert.True(result.HandoffStarted);
     }
@@ -36,6 +39,7 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
     {
         var result = RunScenario([StateSchemaCompatibilityKind.Breaking], dispatches: 2, finishAfterSleeps: 8);
         AssertTransitions(result, "UpgradePending", "Draining", "Escalated");
+        AssertBound(result, "180", "default");
         var escalation = result.Transitions[2];
         Assert.Contains("elapsedSeconds=180 ", escalation, StringComparison.Ordinal);
         Assert.Contains("active=2 liveGates=0", escalation, StringComparison.Ordinal);
@@ -49,6 +53,42 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
         Assert.Equal(8, result.HandoffAtSleep);
         Assert.True(result.Output.IndexOf(escalation, StringComparison.Ordinal) <
                     result.Output.IndexOf("LOOP_RELAUNCH_REBUILD ", StringComparison.Ordinal));
+    }
+
+    [Xunit.Fact]
+    public void BreakingDrainStaysDrainingPastDefaultAndEscalatesAtMeasuredBound()
+    {
+        var checkpoints = new List<TimeSpan>();
+        var result = RunScenario([StateSchemaCompatibilityKind.Breaking], dispatches: 1, finishAfterSleeps: 10,
+            roundDurations: Samples(5), gateDurations: Samples(4), overrideMinutes: "0",
+            observeSleep: (elapsed, eventPath) =>
+            {
+                if (elapsed != TimeSpan.FromMinutes(3) && elapsed != TimeSpan.FromMinutes(4)) return;
+                Assert.Equal(new[] { "UpgradePending", "Draining" },
+                    ReadTransitions(eventPath).Select(line => ReadFields(line)["state"]));
+                checkpoints.Add(elapsed);
+            });
+
+        Assert.Equal(new[] { TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(4) }, checkpoints);
+        AssertTransitions(result, "UpgradePending", "Draining", "Escalated");
+        AssertBound(result, "300", "measured");
+        var escalation = ReadFields(result.Transitions[2]);
+        Assert.Equal("300", escalation["elapsedSeconds"]);
+        Assert.Equal($"dispatch:{Assert.Single(result.WorkerGoalIds)}:1", escalation["running"]);
+        Assert.Equal(1, result.GateDurationReads);
+        Assert.True(result.HandoffStarted);
+    }
+
+    [Xunit.Fact]
+    public void BreakingDrainHonorsOverrideWithoutConsultingGateHistory()
+    {
+        var result = RunScenario([StateSchemaCompatibilityKind.Breaking], dispatches: 1, finishAfterSleeps: 8,
+            roundDurations: Samples(5), gateDurations: Samples(4), overrideMinutes: "1");
+
+        AssertTransitions(result, "UpgradePending", "Draining", "Escalated");
+        AssertBound(result, "60", "override");
+        Assert.Equal("60", ReadFields(result.Transitions[2])["elapsedSeconds"]);
+        Assert.Equal(0, result.GateDurationReads);
     }
 
     [Xunit.Theory]
@@ -73,6 +113,7 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
         var result = RunScenario([StateSchemaCompatibilityKind.Breaking], dispatches: 1,
             finishAfterSleeps: 8, landAfterDrainRollback: true);
         Assert.NotNull(result.ReplacementGoalId);
+        AssertBound(result, "180", "default");
         Assert.Collection(result.Transitions.Select(ReadFields),
             entry => AssertState(entry, result.LandingGoalId, "UpgradePending"),
             entry => AssertState(entry, result.LandingGoalId, "Draining"),
@@ -102,8 +143,10 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
     [Xunit.Fact]
     public void ExpandPlanStillDetachesAtTheCapAndPersistsBeforeHandoff()
     {
-        var result = RunScenario([StateSchemaCompatibilityKind.Expand], dispatches: 1, finishAfterSleeps: 8);
+        var result = RunScenario([StateSchemaCompatibilityKind.Expand], dispatches: 1, finishAfterSleeps: 8,
+            roundDurations: Samples(5), gateDurations: Samples(4));
         Assert.Empty(result.Transitions);
+        Assert.Equal(0, result.GateDurationReads);
         Assert.Equal(1, result.Detached);
         Assert.Equal(TimeSpan.FromMinutes(3), result.DetachAfterLanding);
         var detach = Assert.Single(result.Output.Split('\n').Where(line =>
@@ -114,6 +157,15 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
         Assert.True(result.HandoffStarted);
         Assert.True(result.DetachPersistedBeforeHandoff);
     }
+
+    private static TimeSpan[] Samples(int minutes) => Enumerable.Repeat(TimeSpan.FromMinutes(minutes), 20).ToArray();
+
+    private static void AssertBound(ScenarioResult result, string seconds, string source) =>
+        Assert.All(result.Transitions.Select(ReadFields), fields =>
+        {
+            Assert.Equal(seconds, fields["boundSeconds"]);
+            Assert.Equal(source, fields["boundSource"]);
+        });
 
     private static void AssertTransitions(ScenarioResult result, params string[] expectedStates)
     {
@@ -148,7 +200,9 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
 
     private static ScenarioResult RunScenario(
         IReadOnlyList<StateSchemaCompatibilityKind?>? plan, int dispatches, int finishAfterSleeps,
-        bool admitAfterLanding = false, int gateDeveloperTasks = 0, bool landAfterDrainRollback = false)
+        bool admitAfterLanding = false, int gateDeveloperTasks = 0, bool landAfterDrainRollback = false,
+        IReadOnlyList<TimeSpan>? roundDurations = null, IReadOnlyList<TimeSpan>? gateDurations = null,
+        string? overrideMinutes = null, Action<TimeSpan, string>? observeSleep = null)
     {
         var root = CreateTempDirectory("upgrade-drain");
         try
@@ -163,19 +217,33 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
             kernel.SetGoalPriority(landing.Id, GoalPriority.Critical, "test", "land before queued work");
             var now = new DateTimeOffset(2026, 9, 28, 0, 0, 0, TimeSpan.Zero);
             var workers = new List<Goal>();
-            void StartWorker(Goal goal)
+            void RecordWorkerProcess(Goal goal, int pid, DateTimeOffset startedAt)
             {
                 var task = goal.Tasks.Single();
-                var pid = 100 + workers.Count;
                 const string command = "worker Developer";
                 var dispatchRoot = Path.Combine(root, goal.Id.Value);
                 kernel.RecordTaskDispatch(goal.Id, task.Id,
-                    new TaskDispatchRecord("test-worker", command, dispatchRoot, now, BaseCommit: "abc123"));
+                    new TaskDispatchRecord("test-worker", command, dispatchRoot, startedAt, BaseCommit: "abc123"));
                 kernel.RecordTaskProcessStarted(goal.Id, task.Id, new TaskProcessRecord(
                     pid, command, dispatchRoot, Path.Combine(dispatchRoot, "out"), Path.Combine(dispatchRoot, "err"),
-                    Path.Combine(dispatchRoot, "exit"), now, null, null,
-                    OwnedProcessIds: [pid], ProcessIdentityStartedAt: now));
+                    Path.Combine(dispatchRoot, "exit"), startedAt, null, null,
+                    OwnedProcessIds: [pid], ProcessIdentityStartedAt: startedAt));
+            }
+
+            void StartWorker(Goal goal)
+            {
+                RecordWorkerProcess(goal, 100 + workers.Count, now);
                 workers.Add(goal);
+            }
+
+            var landedGoals = new HashSet<GoalId>();
+            foreach (var duration in roundDurations ?? [])
+            {
+                var historical = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Historical worker round");
+                RecordWorkerProcess(historical, 1000 + landedGoals.Count, now - duration);
+                CompleteDispatchedTask(kernel, historical, historical.Tasks.Single(), now, "def456");
+                kernel.CompleteGoal(historical.Id, "Historical round already landed");
+                landedGoals.Add(historical.Id);
             }
 
             for (var index = 0; index < dispatches; index++)
@@ -195,7 +263,6 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
 
             DateTimeOffset? landedAt = null;
             Goal? replacement = null;
-            var landedGoals = new HashSet<GoalId>();
             DateTimeOffset? detachedAt = null;
             var sleeps = 0;
             var detached = 0;
@@ -203,6 +270,7 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
             var detachPersistedBeforeHandoff = false;
             var handoffAtSleep = -1;
             var admittedAfterLanding = false;
+            var gateDurationReads = 0;
             var eventPath = Path.Combine(root, "events.jsonl");
             var stopPath = Path.Combine(root, "stop");
             var driver = MakeDriver(
@@ -230,7 +298,7 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
             {
                 var summary = new ConductorBatchLoop(
                     utcNow: () => now,
-                    readRelaunchDrainCap: () => null,
+                    readRelaunchDrainCap: () => overrideMinutes,
                     readPendingSchemaStepKinds: _ =>
                     {
                         driver._groupedGateAttempts = coordinator;
@@ -254,11 +322,20 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
                         handoffAtSleep = sleeps;
                         detachPersistedBeforeHandoff = detachPersisted;
                         return ConductorLiveGroupedGateCountTests.Handoff();
-                    }).Run(kernel, driver, ConductorAutonomyPolicy.Conservative, stopPath,
+                    })
+                {
+                    ReadUpgradeDrainGateDurations = _ =>
+                    {
+                        gateDurationReads++;
+                        return gateDurations ?? [];
+                    }
+                }.Run(kernel, driver, ConductorAutonomyPolicy.Conservative, stopPath,
                     maxIterations: 20, watchInterval: TimeSpan.FromMilliseconds(1),
                     persistTick: _ => detachPersisted |= detached > 0,
                     sleepFunc: _ =>
                     {
+                        if (landedAt is { } landingTime)
+                            observeSleep?.Invoke(now - landingTime, eventPath);
                         now += TimeSpan.FromMinutes(1);
                         sleeps++;
                         if (landAfterDrainRollback && sleeps == 4)
@@ -283,17 +360,12 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
                 handoffStarted = summary.Handoff?.Started == true;
             });
 
-            var transitions = File.ReadLines(eventPath).Select(line =>
-            {
-                using var document = JsonDocument.Parse(line);
-                var detail = document.RootElement.GetProperty("detail").GetString()!;
-                if (detail.StartsWith("LOOP_UPGRADE_DRAIN state=Escalated ", StringComparison.Ordinal))
-                    Assert.Equal("decision", document.RootElement.GetProperty("operator").GetString());
-                return detail;
-            }).Where(line => line.StartsWith("LOOP_UPGRADE_DRAIN ", StringComparison.Ordinal)).ToArray();
+            var transitions = ReadTransitions(eventPath);
+            Assert.All(transitions, line => Assert.Contains(ReadFields(line)["boundSource"],
+                new[] { "measured", "default", "override" }));
             return new(output, transitions, landing.Id.Value, workers.Select(goal => goal.Id.Value).ToArray(),
                 gate?.AttemptId, handoffStarted, handoffAtSleep, detached, detachedAt - landedAt,
-                detachPersistedBeforeHandoff, admittedAfterLanding, replacement?.Id.Value);
+                detachPersistedBeforeHandoff, admittedAfterLanding, replacement?.Id.Value, gateDurationReads);
         }
         finally
         {
@@ -301,8 +373,17 @@ public sealed class ConductorBatchLoopTestsUpgradeDrain : ConductorBatchLoopTest
         }
     }
 
+    private static string[] ReadTransitions(string eventPath) => File.ReadLines(eventPath).Select(line =>
+    {
+        using var document = JsonDocument.Parse(line);
+        var detail = document.RootElement.GetProperty("detail").GetString()!;
+        if (detail.StartsWith("LOOP_UPGRADE_DRAIN state=Escalated ", StringComparison.Ordinal))
+            Assert.Equal("decision", document.RootElement.GetProperty("operator").GetString());
+        return detail;
+    }).Where(line => line.StartsWith("LOOP_UPGRADE_DRAIN ", StringComparison.Ordinal)).ToArray();
+
     private sealed record ScenarioResult(string Output, string[] Transitions, string LandingGoalId,
         IReadOnlyList<string> WorkerGoalIds, string? GateAttemptId, bool HandoffStarted, int HandoffAtSleep,
         int Detached, TimeSpan? DetachAfterLanding, bool DetachPersistedBeforeHandoff, bool AdmittedAfterLanding,
-        string? ReplacementGoalId);
+        string? ReplacementGoalId, int GateDurationReads);
 }
