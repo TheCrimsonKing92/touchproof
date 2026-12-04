@@ -15,6 +15,9 @@ internal static class CliMultiRepositoryLandingRepairCommand
         {
             CliCommandHelp.ThrowIfInvalidFlags(args);
             args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var json);
+            args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
+            if (json && waitSeconds.HasValue)
+                throw new ArgumentException(CliCommandHelp.MultiRepositoryLandingRepairUsage);
             if (args.Count < 2 || string.IsNullOrWhiteSpace(args[1]) || args[1].StartsWith("--", StringComparison.Ordinal))
                 throw new ArgumentException(CliCommandHelp.MultiRepositoryLandingRepairUsage);
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -41,10 +44,10 @@ internal static class CliMultiRepositoryLandingRepairCommand
                 OperatorIntentVerbs.MultiRepositoryLandingRepair, matches[0], null, "{}", [],
                 attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance,
                 (time ?? TimeProvider.System).GetUtcNow(), ActorKind: attribution.ActorKind);
-            var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-                .EnqueueAsync(intent).GetAwaiter().GetResult();
+            var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+            var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
             OperatorIntentSubmissionOutput.PrintAnswer(persisted, workspace.OrchestratorDirectory, matches[0], json);
-            return 0;
+            return OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, Console.Out, waitSeconds);
         }
         catch (Exception error)
         {

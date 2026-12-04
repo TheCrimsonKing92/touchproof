@@ -1570,6 +1570,7 @@ internal static partial class CliPersistentStateRunner
         OperatorIntentSubmissionSource submissionSource,
         bool emitAgentReadEnvelope)
     {
+        args = OperatorIntentSubmissionWait.Strip(args, emitAgentReadEnvelope, out var waitSeconds);
         var target = CliArgumentParser.ParseGoalScopedTaskTargetArgs(args);
         var hasInlineGoalPrefix = HasInlineGoalPrefixForGoalScopedTaskMutation(stateRepository, target.Parts);
         var preparedCommand = CliCommandHandlers.PrepareGoalScopedTaskMutationCommand(target, hasInlineGoalPrefix, workspace);
@@ -1624,16 +1625,13 @@ internal static partial class CliPersistentStateRunner
             CreatedAt: DateTimeOffset.UtcNow,
             ActorKind: attribution.ActorKind,
             DriverSessionId: attribution.DriverSessionId);
-        var persisted = SqliteOperatorIntentStore
-            .ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-            .EnqueueAsync(intent)
-            .GetAwaiter()
-            .GetResult();
+        var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
         currentGoal = goal;
         OperatorIntentSubmissionOutput.PrintTask(persisted, workspace.OrchestratorDirectory,
             preparedCommand.SuppliedGoalSelector, goal.Id.Value, task.Id.Value, emitAgentReadEnvelope);
 
-        return false;
+        return OperatorIntentSubmissionWait.RunIfRequested(persisted, store, waitSeconds);
     }
 
     private static bool SubmitCriterionEvidenceOperatorIntent(

@@ -21,8 +21,18 @@ internal static partial class CliCriterionEvidenceIntents
     {
         var capturedReason = (args as CliArgumentParser.CriterionEvidenceSupersedeArgs)?.Reason;
         args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var emitAgentReadEnvelope);
-        if (CliCriterionNumberList.TrySubmit(args, workspace, goal, attribution, emitAgentReadEnvelope)) return;
+        args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
         var verb = args[0].ToLowerInvariant();
+        if (emitAgentReadEnvelope && waitSeconds.HasValue)
+            throw new ArgumentException(verb switch
+            {
+                OperatorIntentVerbs.CriterionEvidenceMap => CliCommandHelp.CriterionEvidenceMapUsage,
+                OperatorIntentVerbs.CriterionEvidenceRecord => CliCommandHelp.CriterionEvidenceRecordUsage,
+                OperatorIntentVerbs.CriterionEvidenceRepair => CliCommandHelp.CriterionEvidenceRepairUsage,
+                OperatorIntentVerbs.CriterionEvidenceRephase => CliCommandHelp.CriterionEvidenceRephaseUsage,
+                _ => CliCommandHelp.CriterionEvidenceSupersedeUsage
+            });
+        if (CliCriterionNumberList.TrySubmit(args, workspace, goal, attribution, emitAgentReadEnvelope, waitSeconds)) return;
         var target = verb is OperatorIntentVerbs.CriterionEvidenceMap or OperatorIntentVerbs.CriterionEvidenceRepair
             ? ResolveCriterionTarget(args, goal)
             : ((int Index, int Version, string Text)?)null;
@@ -56,9 +66,9 @@ internal static partial class CliCriterionEvidenceIntents
             CreatedAt: DateTimeOffset.UtcNow,
             ActorKind: attribution.ActorKind,
             DriverSessionId: attribution.DriverSessionId);
-        var persisted = SqliteOperatorIntentStore
-            .ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-            .EnqueueAsync(intent)
+        var store = SqliteOperatorIntentStore
+            .ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var persisted = store.EnqueueAsync(intent)
             .GetAwaiter()
             .GetResult();
         string? targetLine = null;
@@ -69,6 +79,8 @@ internal static partial class CliCriterionEvidenceIntents
         }
         OperatorIntentSubmissionOutput.PrintCriterionEvidence(persisted, workspace.OrchestratorDirectory,
             goal.Id.Value, targetLine, emitAgentReadEnvelope);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
     }
 
     internal static (int Index, int Version, string Text) ResolveCriterionTarget(IReadOnlyList<string> args, Goal goal)
