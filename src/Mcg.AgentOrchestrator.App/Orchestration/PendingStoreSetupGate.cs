@@ -12,8 +12,8 @@ internal static class PendingStoreSetupGate
             $"{entry.StoreName} ({entry.DatabasePath}): recorded {entry.RecordedVersion?.ToString() ?? "missing"}, required {entry.RequiredVersion}");
         return $"Store schema upgrade pending while the conductor{owner} holds conduct-loop.lock; this command was not run." +
             Environment.NewLine + string.Join(Environment.NewLine, stores) + Environment.NewLine +
-            "The conductor's self-relaunch applies a landed forward upgrade; otherwise inspect with `conductor setup --plan`, " +
-            "stop the conductor with `conductor stop`, run `conductor setup`, then `conductor start --clear-stop`.";
+            "The conductor's self-relaunch applies a landed forward upgrade. Otherwise, follow these steps." +
+            Environment.NewLine + HandoffRecoverySequence.Text;
     }
 
     internal static bool AllowsWhilePending(IReadOnlyList<string> args) =>
