@@ -20,7 +20,8 @@ internal static class FindingEvidenceRequestCompletion
         string receiptId, string candidateSha, string round, string basis, IReadOnlyList<FindingEvidenceArmReceipt> arms,
         IReadOnlyList<FindingEvidenceRequestDisposition> initialDispositions, bool homeRepository,
         IEnumerable<FindingEvidenceBatch>? supersededByActionableRed,
-        (Assembly App, Assembly Infrastructure)? verifierHostForTests = null)
+        (Assembly App, Assembly Infrastructure)? verifierHostForTests = null,
+        FindingEvidenceCandidateIdentity? candidateIdentity = null)
     {
         // Legacy Reviewer delivery can carry a diagnostic summary from an untyped runner,
         // including results with no checks and checks that report no execution count.
@@ -34,7 +35,7 @@ internal static class FindingEvidenceRequestCompletion
             receiptId, candidateSha, batch.TypedRequest, evidence.Accepted, evidence.IsValidEvidence && !unverifiedReviewerResult,
             evidence.Summary, arms, FindingRoundFingerprint: round, ExecutionBasisIdentity: basis,
             NegativeControlOutcome: evidence.NegativeControlOutcome, RevertPathsRejection: evidence.RevertPathsRejection,
-            VerifierIdentity: CaptureVerifierIdentity(verifierHostForTests));
+            VerifierIdentity: CaptureVerifierIdentity(verifierHostForTests), CandidateIdentity: candidateIdentity);
         var dispositions = BuildDispositions(initialDispositions, batch, receipt, FormatFindingEvidenceSelection, supersededByActionableRed);
         if (unverifiedReviewerResult)
             dispositions = dispositions.Select(disposition => IsIncompleteExecution(receipt, disposition)
