@@ -6,7 +6,7 @@ internal sealed record ProcessSpawningExclusivityRecord(
     // Mean per-gate seconds from 11 Process spawning lane TRX results on 2026-12-03.
     internal static IReadOnlyList<ProcessSpawningExclusivityRecord> Entries { get; } =
     [
-        new(nameof(ConsoleIoPreservationTests), false, "none: 125fb57112cca706d0402eee43eb5152ebc95273 pinned native process probes serial; every probe uses a fresh launcher, private handles and child-local console state", 3.5),
+        new(nameof(ConsoleIoPreservationTests), false, "none: c1675dcbf6904ab8f16ab0b44481f2574af37b39 pinned native process probes serial; every probe uses a fresh launcher, private handles and child-local console state", 3.5),
         new(nameof(DispatchProcessHostTests), true, "shared configuration store: sets process-wide heartbeat and integrity-labeler overrides", 30.6),
         new(nameof(DispatchProcessHostTestsConductorSupervisorRealHandoff), false, "none: launches the prebuilt supervisor probe with child-only environment and a private registry and build root", 87.2),
         new(nameof(DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuthority), false, "none: uses unique jobs and roots with the prebuilt supervisor probe", 1.6),
@@ -22,7 +22,7 @@ internal sealed record ProcessSpawningExclusivityRecord(
         new(nameof(GoalWorktreeIsolatedDotnetTestsBranchObjectReaderParity), true, "shared configuration store: replaces the process-wide GitCli.LaunchObserver", 14.7),
         new(nameof(GoalWorktreeIsolatedDotnetTestsBranchObjectReaderShallowParity), false, "none: uses private Git repositories and shallow-boundary files", 12.3),
         new(nameof(GoalWorktreeIsolatedDotnetTestsBranchTreeContent), false, "none: uses private repositories and thread-local Git observations", 3.7),
-        new(nameof(GoalWorktreeIsolatedDotnetTestsGitFactIndex), false, "none: uses a thread-local Git observer and configures Git only in private child processes and repositories", 2.9),
+        new(nameof(GoalWorktreeIsolatedDotnetTestsGitFactIndex), true, "shared configuration store: replaces the process-wide GitCli.LaunchObserver", 2.9),
         new(nameof(HermesAcpTrialTests), false, "none: uses private trial roots, fake collaborators and owned subprocesses", 8.5),
         new(nameof(HermesAcpTrialTestsOwnedExit), false, "none: observes exit of children it owns in private trial roots", 1.8),
         new(nameof(HermesExecutableIdentityTests), false, "none: inspects executable identity using private Git roots and injected or owned launches", 7.6),
