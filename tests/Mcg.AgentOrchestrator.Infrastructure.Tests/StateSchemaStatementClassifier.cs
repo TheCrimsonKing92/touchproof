@@ -10,6 +10,10 @@ internal static partial class StateSchemaStatementClassifier
 
     internal static bool IsExpand(string statement)
     {
+        // SQLite's legacy trace prefixes nested SQL from pragma_table_info(...) with "-- ".
+        if (NestedTableInfoTrace().IsMatch(statement))
+            return true;
+
         var tokens = SqlToken().Matches(statement).Select(match => match.Value)
             .Where(token => !token.StartsWith("--", StringComparison.Ordinal) &&
                             !token.StartsWith("/*", StringComparison.Ordinal))
@@ -172,6 +176,9 @@ internal static partial class StateSchemaStatementClassifier
     private const string IdentifierPattern = """(?:[\p{L}_][\p{L}\p{N}_$]*|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])""";
     private const string NumberPattern = """(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)""";
     private const string StringPattern = """(?:[xX]'(?:[0-9a-fA-F]{2})*'|'(?:''|[^'])*')""";
+
+    [GeneratedRegex("""\A-- PRAGMA table_info='(?:''|[^'\r\n])*'\z""")]
+    private static partial Regex NestedTableInfoTrace();
 
     [GeneratedRegex("""--[^\r\n]*|/\*[\s\S]*?\*/|""" + StringPattern + "|" + NumberPattern + "|" + IdentifierPattern + """|\S""")]
     private static partial Regex SqlToken();

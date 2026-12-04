@@ -80,6 +80,8 @@ public sealed class StateSchemaStepClassificationTests
     [Theory]
     [InlineData("ALTER TABLE goals DROP COLUMN objective")]
     [InlineData("ALTER TABLE goals ADD COLUMN x TEXT NOT NULL")]
+    [InlineData("-- PRAGMA table_info='goals'\nALTER TABLE goals DROP COLUMN objective")]
+    [InlineData("-- PRAGMA user_version=17")]
     [InlineData("ALTER TABLE goals ADD COLUMN x TEXT NOT NULL DEFAULT NULL")]
     [InlineData("ALTER TABLE goals ADD COLUMN x TEXT DEFAULT CURRENT_TIMESTAMP")]
     [InlineData("ALTER TABLE goals ADD COLUMN x INTEGER DEFAULT (1 + 2)")]
@@ -95,6 +97,7 @@ public sealed class StateSchemaStepClassificationTests
         Assert.False(StateSchemaStatementClassifier.IsExpand(statement));
 
     [Theory]
+    [InlineData("-- PRAGMA table_info='state_outbox'")]
     [InlineData("ALTER TABLE goals ADD COLUMN x INTEGER NOT NULL DEFAULT -1")]
     [InlineData("ALTER TABLE goals ADD COLUMN x TEXT NOT NULL DEFAULT ('x')")]
     [InlineData("alter /* checked */ table [goals] add column \"not null\" TEXT DEFAULT ('x; -- ''why''');")]
