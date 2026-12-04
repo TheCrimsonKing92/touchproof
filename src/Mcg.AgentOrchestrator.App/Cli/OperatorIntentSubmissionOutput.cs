@@ -30,24 +30,32 @@ internal static class OperatorIntentSubmissionOutput
     }
 
     internal static void PrintTask(OperatorIntentRecord persisted, string orchestratorDirectory,
-        string? suppliedGoalSelector, string goalId, string taskId, bool emitAgentReadEnvelope) =>
+        string? suppliedGoalSelector, string goalId, string taskId, bool emitAgentReadEnvelope, TextWriter? output = null) =>
         Print(persisted, orchestratorDirectory, emitAgentReadEnvelope,
             $"Operator intent queued: id={persisted.Id} verb={persisted.Verb} " +
             $"selector={suppliedGoalSelector ?? "current"} goal={goalId} " +
-            $"task={taskId} status={persisted.Status}; poll with operator-intent-status {persisted.Id} (or add --wait).");
+            $"task={taskId} status={persisted.Status}; poll with operator-intent-status {persisted.Id} (or add --wait).",
+            output: output);
 
     internal static void PrintAnswer(OperatorIntentRecord persisted, string orchestratorDirectory,
-        string goalId, bool emitAgentReadEnvelope) =>
+        string goalId, bool emitAgentReadEnvelope, TextWriter? output = null, TextWriter? error = null) =>
         Print(persisted, orchestratorDirectory, emitAgentReadEnvelope,
             $"Operator intent queued: id={persisted.Id} verb={persisted.Verb} " +
-            $"goal={goalId} status={persisted.Status}; poll with operator-intent-status {persisted.Id} (or add --wait).");
+            $"goal={goalId} status={persisted.Status}; poll with operator-intent-status {persisted.Id} (or add --wait).",
+            output: output, error: error);
 
     internal static void PrintCancelDispatch(OperatorIntentRecord persisted, string orchestratorDirectory,
-        string goalId, string taskId, string nextStepLine, bool emitAgentReadEnvelope) =>
+        Goal goal, TaskSpec task, bool hasCompletionBuildOperation, bool emitAgentReadEnvelope, TextWriter? output = null)
+    {
+        var nextStepLine = hasCompletionBuildOperation
+            ? "Conductor will reconcile the exact completion build operation and release proven custody."
+            : $"Next step once applied: {OperatorIntentCoordinator.BuildCancelDispatchRecoveryCommand(goal, task)} " +
+              "(close and reopen-regate do not apply to a cancelled task).";
         Print(persisted, orchestratorDirectory, emitAgentReadEnvelope,
             $"Operator intent queued: id={persisted.Id} verb={persisted.Verb} " +
-            $"goal={goalId} task={taskId} status={persisted.Status}; " +
-            $"poll with operator-intent-status {persisted.Id} (or add --wait).", nextStepLine);
+            $"goal={goal.Id.Value} task={task.Id.Value} status={persisted.Status}; " +
+            $"poll with operator-intent-status {persisted.Id} (or add --wait).", nextStepLine, output);
+    }
 
     internal static void PrintWorkspace(OperatorIntentRecord persisted, string orchestratorDirectory,
         bool emitAgentReadEnvelope, TextWriter? output = null) =>
@@ -72,14 +80,14 @@ internal static class OperatorIntentSubmissionOutput
 
     private static void Print(OperatorIntentRecord persisted, string orchestratorDirectory,
         bool emitAgentReadEnvelope, string queuedLine, string? followUpLine = null, TextWriter? output = null,
-        IConductLockPidProbe? pidProbe = null) =>
+        IConductLockPidProbe? pidProbe = null, TextWriter? error = null) =>
         Print(orchestratorDirectory, emitAgentReadEnvelope,
             emitAgentReadEnvelope ? OperatorIntentAgentReadView.Render(persisted) : null,
-            [queuedLine], followUpLine is null ? [] : [followUpLine], output, pidProbe);
+            [queuedLine], followUpLine is null ? [] : [followUpLine], output, pidProbe, error);
 
     private static void Print(string orchestratorDirectory, bool emitAgentReadEnvelope,
         string? renderedDocument, IReadOnlyList<string> queuedLines, IReadOnlyList<string> followUpLines,
-        TextWriter? output = null, IConductLockPidProbe? pidProbe = null)
+        TextWriter? output = null, IConductLockPidProbe? pidProbe = null, TextWriter? error = null)
     {
         var writer = output ?? Console.Out;
         if (emitAgentReadEnvelope)
@@ -87,9 +95,10 @@ internal static class OperatorIntentSubmissionOutput
         else
             foreach (var queuedLine in queuedLines)
                 writer.WriteLine(queuedLine);
+        var followUpWriter = emitAgentReadEnvelope ? error ?? Console.Error : writer;
         foreach (var followUpLine in followUpLines)
-            (emitAgentReadEnvelope ? Console.Error : writer).WriteLine(followUpLine);
-        PrintLivenessWarning(orchestratorDirectory, emitAgentReadEnvelope ? Console.Error : writer, pidProbe);
+            followUpWriter.WriteLine(followUpLine);
+        PrintLivenessWarning(orchestratorDirectory, followUpWriter, pidProbe);
     }
 
     internal static void PrintLivenessWarning(string orchestratorDirectory, TextWriter writer,

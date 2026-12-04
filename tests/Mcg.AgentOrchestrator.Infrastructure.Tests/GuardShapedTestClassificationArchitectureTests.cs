@@ -118,6 +118,7 @@ public sealed class GuardShapedTestClassificationArchitectureTests
         new("GoalTaskHistoryGoldenDocumentTests", "Compares the checked-in golden goal document with the history rendering."),
         new("GoalTextViewCharacterizationTests", "Pins the goal and task console view extraction to its named owners."),
         new("HeadlessRuntimeDependencyGraphTests", "Checks the headless runtime dependency direction in project files and source."),
+        new("HintPrintingVerbWaitTests", "The Pre-Tester CLI surface selector runs this CLI-project test whenever CLI source changes."),
         new("ImpactReplayAttemptsFileTests", "Validates the committed replay attempts fixture and its fixture-only IDs."),
         new("IncompleteScopeRetryEvidenceBoundaryTests", "Checks the driver retry-context evidence boundary and rendering owner."),
         new("InfrastructureProductionProjectGraphTests", "Checks project references and dependency direction in the production project graph."),

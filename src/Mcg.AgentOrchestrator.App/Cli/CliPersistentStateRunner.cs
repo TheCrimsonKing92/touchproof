@@ -252,7 +252,8 @@ internal static partial class CliPersistentStateRunner
                     workerProfiles,
                     ref currentGoal,
                     operatorIntentSubmissionSource,
-                    emitAgentReadEnvelope);
+                    emitAgentReadEnvelope,
+                    Console.Out);
             }
 
             return ExecuteGoalScopedTaskMutationCommand(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);
@@ -1568,7 +1569,8 @@ internal static partial class CliPersistentStateRunner
         WorkerProfileCatalog workerProfiles,
         ref Goal? currentGoal,
         OperatorIntentSubmissionSource submissionSource,
-        bool emitAgentReadEnvelope)
+        bool emitAgentReadEnvelope,
+        TextWriter output)
     {
         args = OperatorIntentSubmissionWait.Strip(args, emitAgentReadEnvelope, out var waitSeconds);
         var target = CliArgumentParser.ParseGoalScopedTaskTargetArgs(args);
@@ -1590,21 +1592,7 @@ internal static partial class CliPersistentStateRunner
         EnsureGoalScopedTaskMutationTargetMatchesSelector(preparedCommand, goal, task);
 
         var attribution = ResolveOperatorIntentAttribution(args, submissionSource);
-        object payload = preparedCommand.Command switch
-        {
-            OperatorIntentVerbs.Progress => CliProgressOperatorIntentPayloadFactory.Create(
-                preparedCommand, attribution.ActorKind, workspace.RootDirectory),
-            OperatorIntentVerbs.Retry => BuildRetryPayload(preparedCommand),
-            OperatorIntentVerbs.VerifyManual => preparedCommand.ManualVerification is { } manual
-                ? new ManualVerificationOperatorIntentPayload(Request: new ManualVerificationRequest(
-                    manual.ExitCode == 0,
-                    manual.ExitCode == 0 ? manual.AuthoritativeStandardOutput : manual.AuthoritativeStandardError,
-                    manual.WorkingDirectory))
-                : throw new InvalidOperationException("Prepared verify-manual command is missing verification evidence."),
-            OperatorIntentVerbs.Adjudicate => CliCommandHandlers.BuildAdjudicationPayload(preparedCommand, workspace, goal, task),
-            _ => throw new InvalidOperationException(
-                $"Goal-scoped mutation '{preparedCommand.Command}' is not backed by the operator intent inbox.")
-        };
+        var payload = CliGoalScopedTaskIntentPayloadFactory.Create(preparedCommand, attribution.ActorKind, workspace, goal, task);
 
         var intentId = Guid.NewGuid().ToString("N");
         var idempotencyKey = ResolveFlagValue(args, "--idempotency-key") ?? intentId;
@@ -1629,9 +1617,9 @@ internal static partial class CliPersistentStateRunner
         var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
         currentGoal = goal;
         OperatorIntentSubmissionOutput.PrintTask(persisted, workspace.OrchestratorDirectory,
-            preparedCommand.SuppliedGoalSelector, goal.Id.Value, task.Id.Value, emitAgentReadEnvelope);
+            preparedCommand.SuppliedGoalSelector, goal.Id.Value, task.Id.Value, emitAgentReadEnvelope, output);
 
-        return OperatorIntentSubmissionWait.RunIfRequested(persisted, store, waitSeconds);
+        return OperatorIntentSubmissionWait.RunIfRequested(persisted, store, output, waitSeconds);
     }
 
     private static bool SubmitCriterionEvidenceOperatorIntent(
@@ -1659,17 +1647,6 @@ internal static partial class CliPersistentStateRunner
         CliOperatorIntentAttributionResolver.Resolve(submissionSource, ResolveFlagValue(args, "--operator-actor"),
             CliCommandHandlers.ParseOperatorActorKind(ResolveFlagValue(args, "--actor-kind")),
             ResolveFlagValue(args, "--driver-session"));
-
-    private static RetryOperatorIntentPayload BuildRetryPayload(
-        CliCommandHandlers.GoalScopedTaskMutationCommand command)
-    {
-        command.RetryPolicy.ThrowIfDisallowed(AutonomyAction.Retry, OperatorIntentVerbs.Retry);
-        return new RetryOperatorIntentPayload(
-            command.Text ?? throw new InvalidOperationException("Prepared retry command is missing text."),
-            command.RetryRoundKind,
-            command.RetryPolicy.Name,
-            command.RetryCause);
-    }
 
     internal static string? ResolveFlagValue(IReadOnlyList<string> args, string flag) =>
         CliCriterionEvidenceIntents.ResolveFlagValue(args, flag);

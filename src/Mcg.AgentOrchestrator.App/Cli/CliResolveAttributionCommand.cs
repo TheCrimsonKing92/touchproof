@@ -10,12 +10,16 @@ internal static class CliResolveAttributionCommand
     internal static bool IsCommand(IReadOnlyList<string> args) => args.Count > 0 &&
         args[0].Equals(OperatorIntentVerbs.AttributionResolve, StringComparison.OrdinalIgnoreCase);
 
-    internal static int Run(IReadOnlyList<string> args, OrchestratorWorkspace workspace, TimeProvider? time = null)
+    internal static int Run(IReadOnlyList<string> args, OrchestratorWorkspace workspace, TimeProvider? time = null) =>
+        Run(args, workspace, Console.Out, Console.Error, time);
+
+    internal static int Run(IReadOnlyList<string> args, OrchestratorWorkspace workspace,
+        TextWriter output, TextWriter error, TimeProvider? time = null)
     {
         try
         {
             CliCommandHelp.ThrowIfInvalidFlags(args);
-            args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var json);
+            args = OperatorIntentSubmissionWait.Strip(args, out var json, out var waitSeconds);
             if (args.Count < 3 || args[1].StartsWith("--", StringComparison.Ordinal) ||
                 args[2].StartsWith("--", StringComparison.Ordinal))
                 throw new ArgumentException(CliCommandHelp.ResolveAttributionUsage);
@@ -55,14 +59,14 @@ internal static class CliResolveAttributionCommand
                 JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
                 attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance, (time ?? TimeProvider.System).GetUtcNow(),
                 ActorKind: attribution.ActorKind);
-            var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-                .EnqueueAsync(intent).GetAwaiter().GetResult();
-            OperatorIntentSubmissionOutput.PrintAnswer(persisted, workspace.OrchestratorDirectory, matches[0], json);
-            return 0;
+            var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+            var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
+            OperatorIntentSubmissionOutput.PrintAnswer(persisted, workspace.OrchestratorDirectory, matches[0], json, output, error);
+            return OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, output, waitSeconds);
         }
-        catch (Exception error)
+        catch (Exception exception)
         {
-            Console.Error.WriteLine($"Error: {error.Message}");
+            error.WriteLine($"Error: {exception.Message}");
             return 1;
         }
     }
