@@ -9,6 +9,7 @@ public sealed class ConductorStatusLoopBuildTests
     private const string A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private const string C = "cccccccccccccccccccccccccccccccccccccccc";
+    private const string StagedHandoff = "LOOP_HANDOFF attempt=22 stagedSourceCommit=" + B + " repositoryHead=" + B + " runDir=x";
     private static readonly DateTimeOffset At = new(2026, 11, 5, 8, 0, 0, TimeSpan.Zero);
 
     [Theory]
@@ -55,8 +56,16 @@ public sealed class ConductorStatusLoopBuildTests
         var snapshot = Read(fixture.Workspace, A);
 
         Assert.Equal(A, snapshot.SupervisorBuild);
-        Assert.Equal(new(A, "supervisor"), snapshot.LoopBuild);
-        Assert.Contains($"Loop build: {A} (supervisor build; no activation since supervisor start)", Human(snapshot));
+        if (unadoptedHandoff)
+        {
+            Assert.Equal(new(B, "LOOP_HANDOFF"), snapshot.LoopBuild);
+            Assert.Contains($"Loop build: {B} (staged successor; no activation recorded)", Human(snapshot));
+        }
+        else
+        {
+            Assert.Equal(new(A, "supervisor"), snapshot.LoopBuild);
+            Assert.Contains($"Loop build: {A} (supervisor build; no activation since supervisor start)", Human(snapshot));
+        }
     }
 
     [Theory]
@@ -154,6 +163,89 @@ public sealed class ConductorStatusLoopBuildTests
         Assert.Equal(A, Assert.Single(fields.Fields.Where(field => field.Key == "build")).Value);
         Assert.Equal(B, Assert.Single(fields.Fields.Where(field => field.Key == "loop-build")).Value);
         Assert.Equal("ACTIVATION_ADOPTED", Assert.Single(fields.Fields.Where(field => field.Key == "loop-build/source")).Value);
+    }
+
+    [Fact]
+    public void StagedHandoffWithoutActivationReportsSuccessorBuild()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        Write(fixture.Workspace, Build(A), Activation(StagedHandoff));
+
+        var snapshot = Read(fixture.Workspace, B);
+
+        Assert.Equal(A, snapshot.SupervisorBuild);
+        Assert.Equal(new(B, "LOOP_HANDOFF"), snapshot.LoopBuild);
+        Assert.Equal(new("current", B, B), snapshot.Generation);
+
+        var human = Human(snapshot).Split(Environment.NewLine);
+        Assert.Contains($"Supervisor build: {A}", human);
+        Assert.Contains($"Loop build: {B} (staged successor; no activation recorded)", human);
+        Assert.DoesNotContain(human, line => line.Contains("supervisor build; no activation since supervisor start", StringComparison.Ordinal));
+        Assert.Contains($"Generation: current with main (running {B}, main {B})", human);
+    }
+
+    [Fact]
+    public void JsonAndConsoleExposeStagedSuccessor()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        Write(fixture.Workspace, Build(A), Activation(StagedHandoff));
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        ConductorStatusSnapshot? observed = null;
+
+        Assert.Equal(0, CliConductorCommand.Run(["conductor", "status", "--json"], fixture.Workspace,
+            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At,
+            mainCommit: () => B, output: output, error: error, observeStatus: snapshot => observed = snapshot));
+
+        Assert.Equal("", error.ToString());
+        using var json = JsonDocument.Parse(output.ToString());
+        var payload = json.RootElement.GetProperty("payload");
+        var loopBuild = payload.GetProperty("loopBuild");
+        Assert.Equal(A, payload.GetProperty("supervisorBuild").GetString());
+        Assert.Equal(B, loopBuild.GetProperty("commit").GetString());
+        Assert.Equal("LOOP_HANDOFF", loopBuild.GetProperty("source").GetString());
+
+        Assert.NotNull(observed);
+        var fields = CliConductorConsoleAdapter.StatusFields(observed);
+        Assert.Equal(A, Assert.Single(fields.Fields.Where(field => field.Key == "build")).Value);
+        Assert.Equal(B, Assert.Single(fields.Fields.Where(field => field.Key == "loop-build")).Value);
+        Assert.Equal("LOOP_HANDOFF", Assert.Single(fields.Fields.Where(field => field.Key == "loop-build/source")).Value);
+    }
+
+    [Theory]
+    [InlineData("ACTIVATION_ADOPTED adoptedCommit=" + C, C, "ACTIVATION_ADOPTED")]
+    [InlineData("ACTIVATION_REVERTED failedCommit=" + B + " restoredCommit=" + A, A, "ACTIVATION_REVERTED")]
+    [InlineData("ACTIVATION_SUPPRESSED suppressedCommit=" + B + " currentCommit=" + A, A, "ACTIVATION_SUPPRESSED")]
+    public void LaterDecisionOverridesStagedHandoff(string decision, string commit, string source)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        Write(fixture.Workspace, Build(A), Activation(StagedHandoff));
+        Assert.Equal(new(B, "LOOP_HANDOFF"), Read(fixture.Workspace, B).LoopBuild);
+
+        File.AppendAllLines(fixture.Workspace.ConductEventsLogPath, [Activation(decision)]);
+
+        Assert.Equal(new(commit, source), Read(fixture.Workspace, commit).LoopBuild);
+    }
+
+    [Theory]
+    [InlineData("LOOP_HANDOFF attempt=22")]
+    [InlineData("LOOP_HANDOFF attempt=22 stagedSourceCommit=")]
+    [InlineData("LOOP_HANDOFF attempt=22 stagedSourceCommit= \t repositoryHead=" + B)]
+    [InlineData("LOOP_HANDOFF attempt=22 stagedSourceCommit=none")]
+    [InlineData("LOOP_HANDOFF attempt=22 stagedSourceCommit=NONE")]
+    [InlineData("LOOP_HANDOFF tick=3 pid=1 verification=ok")]
+    [InlineData("LOOP_HANDOFF_FAILED attempt=22 phase=readiness stagedSourceCommit=" + B)]
+    [InlineData("LOOP_HANDOFF_STAGING attempt=22 stagedSourceCommit=" + B)]
+    [InlineData("LOOP_HANDOFF_SKIPPED attempt=22 stagedSourceCommit=" + B)]
+    public void UnusableHandoffLeavesSupervisorBuild(string handoff)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        Write(fixture.Workspace, Build(A), Activation(handoff));
+
+        var snapshot = Read(fixture.Workspace, A);
+
+        Assert.Equal(new(A, "supervisor"), snapshot.LoopBuild);
+        Assert.Contains($"Loop build: {A} (supervisor build; no activation since supervisor start)", Human(snapshot));
     }
 
     private static ConductorStatusSnapshot Read(OrchestratorWorkspace workspace, string main) =>

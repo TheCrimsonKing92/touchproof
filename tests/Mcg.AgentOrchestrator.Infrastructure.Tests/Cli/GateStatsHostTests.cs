@@ -28,6 +28,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "attemptId=g1\toutcome=completed\tsampleCount=1\tlaunchesPerSecond=-\tbusyMillicores.peak=1250\tbusyMillicores.p95=1250\tcommitLimitBytes.peak=1000\tcommitLimitBytes.p95=1000\tcommittedBytes.peak=150\tcommittedBytes.p95=150",
             "resource=busyCores\tstatus=unavailable",
             "resource=committedBytes\tstatus=available\tB=160\tD=40\tC=1000\tlimit=800\tpredictedUsage=240\theadroom=560",
+            "resource=spawnLatency\tstatus=unavailable",
             "binding=committedBytes",
             "skipped=1"
         }, lines);
@@ -43,6 +44,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         var headroom = report.GetProperty("headroom");
         AssertUnavailable(headroom.GetProperty("busyCores"));
         AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
+        AssertUnavailable(headroom.GetProperty("spawnLatency"));
         Assert.Equal("committedBytes", report.GetProperty("binding").GetString());
         Assert.Equal(1, report.GetProperty("skipped").GetInt32());
         Assert.Collection(report.GetProperty("owners").EnumerateArray(),
@@ -234,6 +236,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         {
             "resource=busyCores\tstatus=available\tB=1.5\tD=3\tC=10\tlimit=8\tpredictedUsage=7.5\theadroom=0.5",
             "resource=committedBytes\tstatus=available\tB=5500000000\tD=500000000\tC=10000000000\tlimit=8000000000\tpredictedUsage=6500000000\theadroom=1500000000",
+            "resource=spawnLatency\tstatus=unavailable",
             "binding=busyCores",
             "skipped=0"
         }, Lines(Report(10))[2..]);
@@ -248,6 +251,104 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         using var newest = JsonDocument.Parse(Report(10, "--last", "1", "--json"));
         AssertPrediction(newest.RootElement.GetProperty("headroom").GetProperty("busyCores"), 4, 1, 10, 8, 6, 2);
         Assert.Equal("committedBytes", newest.RootElement.GetProperty("binding").GetString());
+    }
+
+    [Fact]
+    public void SpawnLatency_UsesPeakExtremesAndHighestRateWithinTheReportWindow()
+    {
+        var report = GateHostHeadroomReport.Parse([
+            Summary("outside-window", """ "createP95Ticks":{"peak":10000,"p95":5000} """, launchRate: "10"),
+            Summary("solo", """ "createP95Ticks":{"peak":20000,"p95":5000} """, launchRate: "2"),
+            Summary("worst", """ "createP95Ticks":{"peak":25000,"p95":5000} """, launchRate: "3.5"),
+            Summary("rate-only", "", launchRate: "4")
+        ], 3, 10);
+
+        var prediction = Assert.IsType<GateHostSpawnLatencyPrediction>(report.SpawnLatency);
+        Assert.Equal(2, prediction.SoloMs);
+        Assert.Equal(2.5, prediction.WorstMs);
+        Assert.Equal(3, prediction.LimitMs);
+        Assert.Equal(0.5, prediction.HeadroomMs);
+        Assert.Equal(4d, prediction.SoloLaunchesPerSecond);
+        Assert.Equal(8d, prediction.PairedLaunchesPerSecond);
+        Assert.Equal("spawnLatency", report.Binding);
+    }
+
+    [Fact]
+    public void SpawnLatency_OneGateWithCreateTimingIsUnavailable()
+    {
+        var report = GateHostHeadroomReport.Parse([
+            Summary("timed", """ "createP95Ticks":{"peak":20000,"p95":15000} """, launchRate: "2"),
+            Summary("wait-only", """ "waitP95Ticks":{"peak":30000,"p95":10000} """, launchRate: "3.5")
+        ], 2, 10);
+
+        Assert.Null(report.SpawnLatency);
+        Assert.Equal("none", report.Binding);
+    }
+
+    [Theory]
+    [InlineData(29000, 500, "spawnLatency")]
+    [InlineData(20000, 500, "busyCores")]
+    [InlineData(29000, 1990, "committedBytes")]
+    [InlineData(28125, 500, "busyCores")]
+    public void Binding_WithSpawnLatencyUsesSmallestHeadroomFraction(int worstTicks, int jobBytes, string expected)
+    {
+        var report = GateHostHeadroomReport.Parse([
+            Summary("solo", """
+                "createP95Ticks":{"peak":20000,"p95":5000},
+                "busyMillicores":{"peak":4500,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """),
+            Summary("worst", FormattableString.Invariant($$"""
+                "createP95Ticks":{"peak":{{worstTicks}},"p95":5000},
+                "committedBytes":{"peak":6000,"p95":5500},
+                "commitLimitBytes":{"peak":10000,"p95":10000},
+                "peakJobBytes":{"peak":{{jobBytes}},"p95":400}
+                """))
+        ], 2, 10);
+
+        Assert.NotNull(report.Cpu);
+        Assert.NotNull(report.Memory);
+        Assert.NotNull(report.SpawnLatency);
+        Assert.Equal(expected, report.Binding);
+    }
+
+    [Fact]
+    public void SpawnLatency_ZeroLimitIsReportedAndDoesNotBind()
+    {
+        var report = GateHostHeadroomReport.Parse([
+            Summary("zero", """ "createP95Ticks":{"peak":0,"p95":0} """),
+            Summary("timed", """ "createP95Ticks":{"peak":25000,"p95":5000} """)
+        ], 2, 10);
+
+        var prediction = Assert.IsType<GateHostSpawnLatencyPrediction>(report.SpawnLatency);
+        Assert.Equal(0, prediction.LimitMs);
+        Assert.Equal(-2.5, prediction.HeadroomMs);
+        Assert.Equal("none", report.Binding);
+    }
+
+    [Theory]
+    [InlineData("3.5", "3.5", "7")]
+    [InlineData("null", "-", "-")]
+    public void HostReport_PrintsSpawnLatencyInTextAndJson(string launchRate, string soloRate, string pairedRate)
+    {
+        WriteStore(
+            Summary("solo", """ "createP95Ticks":{"peak":20000,"p95":5000} """),
+            Summary("worst", """ "createP95Ticks":{"peak":25000,"p95":5000} """, launchRate: launchRate));
+
+        Assert.Contains("resource=spawnLatency\tstatus=available\tsoloMs=2\tworstMs=2.5\tlimitMs=3\theadroomMs=0.5" +
+            $"\tsoloLaunchesPerSecond={soloRate}\tpairedLaunchesPerSecond={pairedRate}", Lines(Report(10)));
+
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var spawn = json.RootElement.GetProperty("headroom").GetProperty("spawnLatency");
+        Assert.Equal(7, spawn.EnumerateObject().Count());
+        Assert.Equal("available", spawn.GetProperty("status").GetString());
+        Assert.Equal(2, spawn.GetProperty("soloMs").GetDouble());
+        Assert.Equal(2.5, spawn.GetProperty("worstMs").GetDouble());
+        Assert.Equal(3, spawn.GetProperty("limitMs").GetDouble());
+        Assert.Equal(0.5, spawn.GetProperty("headroomMs").GetDouble());
+        Assert.Equal(soloRate == "-" ? "null" : soloRate, spawn.GetProperty("soloLaunchesPerSecond").GetRawText());
+        Assert.Equal(pairedRate == "-" ? "null" : pairedRate, spawn.GetProperty("pairedLaunchesPerSecond").GetRawText());
     }
 
     [Fact]
@@ -312,6 +413,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         {
             "resource=busyCores\tstatus=available\tB=0\tD=2\tC=5\tlimit=4\tpredictedUsage=4\theadroom=0",
             "resource=committedBytes\tstatus=available\tB=0\tD=200\tC=500\tlimit=400\tpredictedUsage=400\theadroom=0",
+            "resource=spawnLatency\tstatus=unavailable",
             "binding=busyCores",
             "skipped=0"
         }, lines[3..]);
@@ -354,6 +456,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         {
             "resource=busyCores\tstatus=unavailable",
             "resource=committedBytes\tstatus=available\tB=500\tD=0\tC=500\tlimit=400\tpredictedUsage=500\theadroom=-100",
+            "resource=spawnLatency\tstatus=unavailable",
             "binding=committedBytes",
             "skipped=0"
         }, Lines(Report(10))[1..]);
@@ -566,6 +669,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     [
         "resource=busyCores\tstatus=unavailable",
         "resource=committedBytes\tstatus=unavailable",
+        "resource=spawnLatency\tstatus=unavailable",
         "binding=none",
         "skipped=0"
     ];

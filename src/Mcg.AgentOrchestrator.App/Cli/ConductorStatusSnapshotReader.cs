@@ -207,7 +207,7 @@ internal static class ConductorStatusSnapshotReader
     }
 
     // Preserve the supervisor reader's source precedence and MaxBy baseline, then use append order
-    // for activation decisions. A readiness event never establishes the loop's build.
+    // for activation decisions and handoffs that record a staged successor commit.
     private static ConductorStatusSnapshot.LoopBuildObservation ReadLoopBuild(
         IReadOnlyList<Event> live, string path, string? supervisorCommit)
     {
@@ -221,6 +221,9 @@ internal static class ConductorStatusSnapshotReader
                     return new(supervisorCommit, "supervisor");
                 if (item.Kind != "loop-handoff") continue;
                 var head = EventHead(item.Detail);
+                if (head == "LOOP_HANDOFF" && ReadToken(item.Detail, "stagedSourceCommit") is { } stagedCommit)
+                    return new(stagedCommit, head);
+
                 var key = head switch
                 {
                     "ACTIVATION_ADOPTED" => "adoptedCommit",

@@ -26,7 +26,7 @@ internal sealed class OperatorIntentAttributionResolutionApplier(
 
         var current = readCurrentRevisions(goal);
         var store = new SoloBaselineRepairStore(storePath);
-        var outcome = store.ResolveEscalatedAttribution(goal.Id.Value, current?.BranchRevision, current?.MainRevision,
+        var outcome = store.ResolveUnresolvedAttribution(goal.Id.Value, current?.BranchRevision, current?.MainRevision,
             payload, intent.Id, now);
         switch (outcome)
         {
@@ -34,8 +34,8 @@ internal sealed class OperatorIntentAttributionResolutionApplier(
             case SoloRepairOperatorResolutionOutcome.Replayed:
                 kernel.RecordGoalPolicyDecision(goal.Id, $"Operator attribution resolution: {payload.Resolution} ({intent.Id}).");
                 return;
-            case SoloRepairOperatorResolutionOutcome.NoEscalation:
-                throw new InvalidOperationException("no-escalated-attribution-at-current-pair");
+            case SoloRepairOperatorResolutionOutcome.NoUnresolvedAttribution:
+                throw new InvalidOperationException("no-unresolved-attribution-at-current-pair");
             case SoloRepairOperatorResolutionOutcome.FindingNotRetained:
                 throw new InvalidOperationException("finding-not-retained");
             default:

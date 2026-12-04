@@ -25,9 +25,20 @@ internal static class CliConductorStatusReader
         output.WriteLine($"Supervisor build: {snapshot.SupervisorBuild ?? "unavailable"}");
         if (snapshot.SupervisorJob is { } job && ProcessJobTrapProbe.Traps(job))
             output.WriteLine($"Supervisor job: jobFlags={ProcessJobTrapProbe.FormatFlags(job.LimitFlags!.Value)} ends the conductor when the launching app closes; restart it from a terminal outside that job.");
-        output.WriteLine(snapshot.LoopBuild is { Commit: { } commit } loop && !string.IsNullOrWhiteSpace(commit)
-            ? $"Loop build: {commit} ({(loop.Source == "supervisor" ? "supervisor build; no activation since supervisor start" : loop.Source)})"
-            : "Loop build: unavailable");
+        if (snapshot.LoopBuild is { Commit: { } commit } loop && !string.IsNullOrWhiteSpace(commit))
+        {
+            var source = loop.Source switch
+            {
+                "supervisor" => "supervisor build; no activation since supervisor start",
+                "LOOP_HANDOFF" => "staged successor; no activation recorded",
+                _ => loop.Source
+            };
+            output.WriteLine($"Loop build: {commit} ({source})");
+        }
+        else
+        {
+            output.WriteLine("Loop build: unavailable");
+        }
         output.WriteLine(snapshot.Generation.State switch
         {
             "no-build" => "Generation: unavailable (no supervisor build recorded)",

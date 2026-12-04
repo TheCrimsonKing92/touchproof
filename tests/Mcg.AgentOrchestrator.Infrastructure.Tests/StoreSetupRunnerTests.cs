@@ -7,6 +7,48 @@ using Microsoft.Data.Sqlite;
 public sealed class StoreSetupRunnerTests
 {
     [Fact]
+    public void RehearsalBinding_ResolvesScratchRootToBackupStateDirectory()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var backupParent = Path.Combine(fixture.Workspace.OrchestratorDirectory, "backups");
+        var backup = Directory.CreateDirectory(Path.Combine(backupParent, "pre-upgrade-fixture")).FullName;
+
+        var rehearsal = ConductorHandoffRehearsal.Bind(backup);
+        var binding = WorkspaceInvocationBinding.Parse(["conductor", "setup", .. rehearsal.SetupArguments]);
+        string? ReadEnvironment(string name) => rehearsal.Environment.TryGetValue(name, out var value) ? value : null;
+        var project = OrchestratorProjectSelection.FromArgs(binding.CommandArgs,
+            ReadEnvironment(OrchestratorProjectSelection.ProjectEnvironmentVariable));
+        var tenant = OrchestratorTenantSelection.FromArgs(project.CommandArgs,
+            ReadEnvironment(OrchestratorTenantSelection.TenantEnvironmentVariable));
+        binding.ValidateInheritedSelectors(ReadEnvironment(OrchestratorWorkspace.RepoRootEnvironmentVariable),
+            ReadEnvironment(OrchestratorProjectSelection.ProjectEnvironmentVariable),
+            ReadEnvironment(OrchestratorTenantSelection.TenantEnvironmentVariable), project, tenant);
+        var registry = OrchestratorProjectRegistry.CreateDefault(ReadEnvironment);
+        var workspace = SelectedProjectWorkspaceResolver.Resolve(registry.ResolveActiveProject(rehearsal.ScratchRoot,
+            project.ProjectName), binding.RepositoryRoot, tenant.TenantName, registry);
+
+        Assert.True(binding.DisposableFixture);
+        Assert.Equal(backup, workspace.OrchestratorDirectory);
+        Assert.Equal(Path.Combine(backup, "state.db"), workspace.SqliteStatePath);
+        Assert.Equal(workspace.SqliteStatePath, rehearsal.StateStorePath);
+        Assert.True(OrchestratorWorkspace.IsWithinDirectory(workspace.RootDirectory, backup));
+        Assert.True(OrchestratorWorkspace.IsWithinDirectory(registry.RegistryDirectory, backup));
+        binding.Verify(workspace);
+        var startupContract = GoalAcceptanceVerifier.ValidateStartupContract(workspace.RootDirectory);
+        Assert.Equal(1, startupContract.ManifestCheckCount);
+        Assert.Equal("handoff-rehearsal", Assert.Single(startupContract.InfrastructureLaneNames));
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var exitCode = CliConductorCommand.Run(tenant.CommandArgs, workspace, output: output, error: error,
+            verifyBinding: () => binding.Verify(workspace), invocationBinding: binding);
+        Assert.True(exitCode == 0, error.ToString());
+        Assert.Equal("wal", SqliteOrchestratorStateRepository.VerifyJournalMode(rehearsal.StateStorePath));
+        Assert.Equal(backup, Assert.Single(Directory.GetFileSystemEntries(backupParent)));
+        Assert.False(File.Exists(fixture.Workspace.SqliteStatePath));
+    }
+
+    [Fact]
     public void Registrations_VersionedInventory_CoversExactlyEligibleStores()
     {
         var versioned = StoreSchemaRegistry.Inventory.Where(entry => entry.CurrentVersion.HasValue)
