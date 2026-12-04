@@ -6,7 +6,7 @@ public sealed class IsolatedProcessSpawningShardCollectionTests
 {
     private const string OriginalCollection = "IsolatedProcessSpawning";
     private const string LaneName = "Process spawning parallel";
-    private const string BaselineFilter = "FullyQualifiedName~AcceptanceFailureCensusScriptTests|FullyQualifiedName~AcceptanceLaneClosureHasherTests|FullyQualifiedName~AcceptancePartitionVerdictCacheContentReuseTests|FullyQualifiedName~AssemblyTempRedirectTests|FullyQualifiedName~AssemblyTempRedirectChildSmokeTests|FullyQualifiedName~CitedPriorEvidenceResolverTests|FullyQualifiedName~CliHelpTests|FullyQualifiedName~ConductorDriverTests|FullyQualifiedName~ConductorDriverTestsUnchangedCandidateFindingRoute|FullyQualifiedName~ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy|FullyQualifiedName~ConductorDriverTestsPreReviewTesterInsertion|FullyQualifiedName~ExcessWorkerRoundAnalysisScriptTests|FullyQualifiedName~GitCliTests|FullyQualifiedName~LaneTimingMeasurementScriptTests|FullyQualifiedName~SemanticAcceptanceTests|FullyQualifiedName~WorkerContextArtifactsCharacterizationTests|(FullyQualifiedName~WorkerDispatchTestsModelSelection&FullyQualifiedName!~WorkerDispatchTestsModelSelectionEnvMutation)|FullyQualifiedName~MtpNoBuildReceiptIdentityTests|FullyQualifiedName~OrchestratorSnapshotStatusTimeoutTests|FullyQualifiedName~MtpManagedFilterDiscoveryTests|FullyQualifiedName~TestCostRankingScriptTests|FullyQualifiedName~ConsoleIoPreservationTests|FullyQualifiedName~DispatchProcessHostTestsConductorSupervisorRealHandoff|FullyQualifiedName~DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuthority|FullyQualifiedName~DispatchProcessHostTestsDispatchJobQosOptOutTests|FullyQualifiedName~DispatchProcessHostTestsGoToolCache|FullyQualifiedName~DispatchProcessHostTestsHeartbeatRace|FullyQualifiedName~GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec|FullyQualifiedName~GoalWorktreeIsolatedDotnetTestsBranchObjectReaderShallowParity|FullyQualifiedName~GoalWorktreeIsolatedDotnetTestsBranchTreeContent|FullyQualifiedName~HermesAcpTrialTests|FullyQualifiedName~HermesExecutableIdentityTests|FullyQualifiedName~IcaclsIntegrityLabelerTests|FullyQualifiedName~LauncherScriptTestsTempRootIsolationTests|FullyQualifiedName~MtpTestRunnerScriptTestsAcceptanceAttributionReplay|FullyQualifiedName~MtpTestRunnerScriptTestsAttributionReplayExecutionPolicy|FullyQualifiedName~MtpTestRunnerScriptTestsCompilerBoundary|FullyQualifiedName~MtpTestRunnerScriptTestsEnvironmentState|FullyQualifiedName~MtpTestRunnerScriptTestsExactClassSelectors|FullyQualifiedName~MtpTestRunnerScriptTestsLowIntegrityLabel|FullyQualifiedName~MtpTestRunnerScriptTestsNestedClassFilters|FullyQualifiedName~MtpTestRunnerScriptTestsRepairHintWrapper|FullyQualifiedName~MtpTestRunnerScriptTestsSandboxCleanup|FullyQualifiedName~MtpTestRunnerScriptTestsSilenceGuard|FullyQualifiedName~MtpTestRunnerScriptTestsTestInputPassthrough|FullyQualifiedName~MtpTestRunnerScriptTestsWorkerBuildNoBuildRejection|FullyQualifiedName~OwnedProcessExitObservationTestsLongCapturePath|FullyQualifiedName~OwnedProcessExitObservationTestsShortCapturePath|FullyQualifiedName~PackageHelperHiddenLaunchTestsLauncherScriptTests|FullyQualifiedName~ProcessTreeGuiSuppressionTestsBelowNormalInheritance|FullyQualifiedName~ProcessTreeGuiSuppressionTestsChildConsoleLaunchPolicy|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitCliDedicatedDrain|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitCliStreamContract|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitDirectLaunchProcessTreeTests|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitDirectLaunchShellChildrenTests|FullyQualifiedName~ProcessTreeGuiSuppressionTestsHandleListExitCleanup|FullyQualifiedName~ProcessTreeGuiSuppressionTestsHandleListIsolation|FullyQualifiedName~ProcessTreeGuiSuppressionTestsHandleListParallelWindow|FullyQualifiedName~ProcessTreeGuiSuppressionTestsLaunchLockTiming|FullyQualifiedName~ProcessTreeGuiSuppressionTestsLaunchSiteCensus|FullyQualifiedName~ProcessTreeGuiSuppressionTestsOwnConsoleCodePage|FullyQualifiedName~ProcessTreeGuiSuppressionTestsSdkOwnConsole|FullyQualifiedName~ProcessTreeGuiSuppressionTestsWindowlessConsoleGuard|FullyQualifiedName~RunGoalServiceProcessContractTests";
+    private const string SerialLaneName = "Process spawning";
 
     private static readonly IReadOnlyDictionary<string, Type[]> Shards = new Dictionary<string, Type[]>(StringComparer.Ordinal)
     {
@@ -51,11 +51,7 @@ public sealed class IsolatedProcessSpawningShardCollectionTests
     {
         var lanes = LoadLanes();
         var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, Descriptors(RunnableTypes()));
-        foreach (var type in Shards.Values.SelectMany(types => types))
-        {
-            Xunit.Assert.Equal(LaneName,
-                Xunit.Assert.Single(AcceptanceLaneMembership.LanesIncluding(resolved, type.FullName!)).Name);
-        }
+        AssertShardMembership(resolved);
     }
 
     [Xunit.Fact]
@@ -69,15 +65,35 @@ public sealed class IsolatedProcessSpawningShardCollectionTests
     }
 
     [Xunit.Fact]
-    public void ShardMovePreservesBaselineFilterAndEveryClassLaneMembership()
+    public void ShardMovePreservesEveryClassLaneMembership() =>
+        AssertProcessSpawningLaneInvariants(LoadLanes(), RunnableTypes());
+
+    [Xunit.Fact]
+    public void LaneInvariantsAcceptSingleClassMoveAndRejectDuplicateMembership()
     {
         var lanes = LoadLanes();
+        var types = RunnableTypes();
+        var descriptors = Descriptors(types);
+        var (type, destination, moved, duplicate) = FindSingleClassMove(lanes, types, descriptors)
+            ?? throw new Xunit.Sdk.XunitException("Neither Process spawning lane has an independently movable class selector.");
+
+        var resolvedMove = AcceptanceLaneMembership.ResolveOwnedCollections(moved, descriptors);
+        Xunit.Assert.Equal(destination, Xunit.Assert.Single(LaneNames(resolvedMove, type)));
+        AssertProcessSpawningLaneInvariants(moved, types);
+
+        var resolvedDuplicate = AcceptanceLaneMembership.ResolveOwnedCollections(duplicate, descriptors);
+        Xunit.Assert.Equal(new[] { SerialLaneName, LaneName }, LaneNames(resolvedDuplicate, type));
+        var failure = Xunit.Assert.ThrowsAny<Xunit.Sdk.XunitException>(
+            () => AssertProcessSpawningLaneInvariants(duplicate, types));
+        Xunit.Assert.Contains($"'{type.FullName}' belongs to both '{SerialLaneName}' and '{LaneName}'", failure.Message);
+    }
+
+    private static void AssertProcessSpawningLaneInvariants(IReadOnlyList<AcceptanceTestLane> lanes, Type[] types)
+    {
         var lane = Xunit.Assert.Single(lanes, item => item.Name == LaneName);
-        Xunit.Assert.Equal(BaselineFilter, lane.Filter, StringComparer.Ordinal);
         Xunit.Assert.Empty(lane.ExclusiveResourceKeys);
         Xunit.Assert.Empty(lane.OwnedCollections);
 
-        var types = RunnableTypes();
         Xunit.Assert.NotEmpty(types);
         var actual = Descriptors(types);
         var baseline = actual.Select(item => Shards.ContainsKey(item.Collection ?? "")
@@ -85,13 +101,73 @@ public sealed class IsolatedProcessSpawningShardCollectionTests
             : item).ToArray();
         var resolvedActual = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, actual);
         var resolvedBaseline = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, baseline);
-        foreach (var type in types)
+        AssertShardMembership(resolvedActual);
+
+        var memberships = types.Select(type => (Type: type, Names: LaneNames(resolvedActual, type))).ToArray();
+        foreach (var (type, actualNames) in memberships)
         {
-            var actualNames = LaneNames(resolvedActual, type);
             var baselineNames = LaneNames(resolvedBaseline, type);
             Xunit.Assert.True(actualNames.SequenceEqual(baselineNames, StringComparer.Ordinal),
                 $"{type.FullName}: actual={{{string.Join(", ", actualNames)}}}, baseline={{{string.Join(", ", baselineNames)}}}");
         }
+
+        foreach (var (type, names) in memberships)
+        {
+            Xunit.Assert.False(names.Contains(SerialLaneName) && names.Contains(LaneName),
+                $"'{type.FullName}' belongs to both '{SerialLaneName}' and '{LaneName}'.");
+        }
+    }
+
+    private static void AssertShardMembership(IReadOnlyList<AcceptanceTestLane> resolved)
+    {
+        foreach (var type in Shards.Values.SelectMany(types => types))
+        {
+            Xunit.Assert.Equal(LaneName,
+                Xunit.Assert.Single(AcceptanceLaneMembership.LanesIncluding(resolved, type.FullName!)).Name);
+        }
+    }
+
+    private static (Type Type, string Destination, AcceptanceTestLane[] Moved, AcceptanceTestLane[] Duplicate)?
+        FindSingleClassMove(IReadOnlyList<AcceptanceTestLane> lanes, Type[] types, AcceptanceTestClassDescriptor[] descriptors)
+    {
+        var parallel = Xunit.Assert.Single(lanes, lane => lane.Name == LaneName);
+        var serial = Xunit.Assert.Single(lanes, lane => lane.Name == SerialLaneName);
+        var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, descriptors);
+
+        foreach (var (source, destination) in new[] { (parallel, serial), (serial, parallel) })
+        {
+            var selectors = source.Filter.Split('|');
+            foreach (var selector in selectors.Order(StringComparer.Ordinal))
+            {
+                if (selector.IndexOfAny(['(', ')', '&']) >= 0)
+                    continue;
+
+                var selectorLane = source with { Filter = selector };
+                var matches = AcceptanceLaneMembership.CreateClassMatcher(selectorLane);
+                var matchedTypes = types.Where(type => matches(type.FullName!)).Take(2).ToArray();
+                if (matchedTypes.Length != 1)
+                    continue;
+
+                var type = matchedTypes[0];
+                if (AcceptanceLaneMembership.MatchingIncludePatterns(selectorLane, type.FullName!).Count == 0 ||
+                    Shards.ContainsKey(DeclaredCollection(type) ?? "") ||
+                    type == typeof(ConductorDriverTestsUnchangedCandidateFindingRoute) ||
+                    !LaneNames(resolved, type).SequenceEqual([source.Name]))
+                    continue;
+
+                var remainingSelectors = selectors.ToList();
+                remainingSelectors.Remove(selector);
+                var reducedSource = source with { Filter = string.Join('|', remainingSelectors) };
+                var extendedDestination = destination with { Filter = string.Join('|', destination.Filter, selector) };
+                var duplicate = lanes.Select(lane => lane.Name == destination.Name ? extendedDestination : lane).ToArray();
+                var moved = duplicate.Select(lane => lane.Name == source.Name ? reducedSource : lane).ToArray();
+                var resolvedMove = AcceptanceLaneMembership.ResolveOwnedCollections(moved, descriptors);
+                if (LaneNames(resolvedMove, type).SequenceEqual([destination.Name]))
+                    return (type, destination.Name, moved, duplicate);
+            }
+        }
+
+        return null;
     }
 
     private static IReadOnlyList<AcceptanceTestLane> LoadLanes() =>
