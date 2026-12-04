@@ -141,7 +141,7 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
         if (boardSource is not null)
         {
             using var composition = diagnostics?.Begin("refresh-projects");
-            board = await boardSource.ComposeAsync(board, stepToken, forceDecisions);
+            board = await boardSource.ComposeAsync(board, stepToken, forceDecisions, view()?.CollapsedProjects);
         }
         board = builder.WithDecisions(board, decisions, hidden);
         // Activity evidence is independent of the usable board/decision rows.
