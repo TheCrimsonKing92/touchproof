@@ -5,45 +5,68 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public static class StateDbMigrations
 {
-    private sealed record Migration(int Number, string Name, Action<SqliteConnection> Apply);
-    private const int CurrentMigrationNumber = 17;
+    internal sealed record Migration(
+        int Number,
+        string Name,
+        StateSchemaCompatibility Compatibility,
+        Action<SqliteConnection> Apply);
 
-    public static StoreSetupPlanEntry Plan(string dbPath)
+    private const int CurrentMigrationNumber = 17;
+    private const int FirstSupportedReaderVersion = 1;
+    private const string MinimumReaderKey = "min_compatible_reader_version";
+
+    public static StoreSetupPlanEntry Plan(string dbPath) => Plan(dbPath, CurrentMigrationNumber);
+
+    internal static StoreSetupPlanEntry Plan(string dbPath, int runtimeMigrationNumber)
     {
         StoreSetupRunner.WorkspacePathGuard(dbPath);
-        if (!StoreSetupRunner.TargetExists(dbPath)) return new("state-migrations", dbPath, null, CurrentMigrationNumber);
+        if (!StoreSetupRunner.TargetExists(dbPath)) return new("state-migrations", dbPath, null, runtimeMigrationNumber);
         using var snapshot = new StoreInspectionSnapshot(dbPath);
-        using var command = snapshot.Connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'";
-        if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0)
+        var version = ReadPlannedVersion(snapshot.Connection, dbPath, runtimeMigrationNumber, out _);
+        if (version == runtimeMigrationNumber && !string.Equals(snapshot.ReadJournalMode(), "wal", StringComparison.OrdinalIgnoreCase))
+            version = runtimeMigrationNumber - 1;
+        return new("state-migrations", dbPath, version, runtimeMigrationNumber);
+    }
+
+    private static int? ReadPlannedVersion(
+        SqliteConnection connection, string dbPath, int runtimeMigrationNumber, out int maximum)
+    {
+        var hasMeta = TableExists(connection, "meta");
+        if (hasMeta)
         {
+            using var command = connection.CreateCommand();
             command.CommandText = "SELECT value FROM meta WHERE key = 'schema_version'";
             var stored = command.ExecuteScalar()?.ToString();
             if (stored is not null && (!int.TryParse(stored, NumberStyles.None, CultureInfo.InvariantCulture, out var coreVersion) ||
                 coreVersion > int.Parse(SqliteOrchestratorStateRepository.CurrentSchemaVersion, CultureInfo.InvariantCulture)))
                 throw new InvalidOperationException($"State store '{dbPath}' records incompatible core schema version {stored}; runtime supports {SqliteOrchestratorStateRepository.CurrentSchemaVersion}. Use a compatible runtime or independently verified recovery; older setup cannot repair this schema.");
         }
-        command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'";
-        if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
-            return new("state-migrations", dbPath, null, CurrentMigrationNumber);
-        command.CommandText = "SELECT COALESCE(MAX(migration_number), 0) FROM schema_migrations";
-        var maximum = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-        command.CommandText = "SELECT COUNT(*) FROM schema_migrations WHERE migration_number BETWEEN 1 AND $current";
-        command.Parameters.AddWithValue("$current", CurrentMigrationNumber);
-        var count = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-        if (maximum <= CurrentMigrationNumber && count != maximum)
+
+        maximum = 0;
+        if (!TableExists(connection, "schema_migrations"))
+            return null;
+
+        var history = ReadHistory(connection, runtimeMigrationNumber);
+        maximum = history.Maximum;
+        if (history.HasGaps)
             throw new InvalidOperationException($"State migration history has gaps: {dbPath}.");
-        if (maximum == CurrentMigrationNumber && !string.Equals(snapshot.ReadJournalMode(), "wal", StringComparison.OrdinalIgnoreCase))
-            return new("state-migrations", dbPath, CurrentMigrationNumber - 1, CurrentMigrationNumber);
-        return new("state-migrations", dbPath, maximum, CurrentMigrationNumber);
+        if (maximum <= runtimeMigrationNumber || !hasMeta)
+            return maximum;
+        if (!TryReadMinimumReaderVersion(connection, maximum, out var minimum))
+            throw new InvalidOperationException($"State store '{dbPath}' records an invalid {MinimumReaderKey}.");
+
+        // Existing setup consumers use equality to represent an already usable store.
+        return minimum <= runtimeMigrationNumber ? runtimeMigrationNumber : maximum;
     }
 
     /// <summary>
-    /// Reports whether the published state store already has every numbered migration.
+    /// Reports whether the published state store is current for this reader.
     /// This probe is read-only; callers that observe <see langword="false"/> must acquire
     /// explicit migration authority before calling <see cref="EnsureUpToDate(string)"/>.
     /// </summary>
-    public static bool IsUpToDate(string dbPath)
+    public static bool IsUpToDate(string dbPath) => IsUpToDate(dbPath, CurrentMigrationNumber);
+
+    internal static bool IsUpToDate(string dbPath, int runtimeMigrationNumber)
     {
         StoreSetupRunner.WorkspacePathGuard(dbPath);
         if (!StoreSetupRunner.TargetExists(dbPath))
@@ -58,32 +81,64 @@ public static class StateDbMigrations
             return false;
         }
 
-        using var table = connection.CreateCommand();
-        table.CommandText = """
-            SELECT COUNT(*)
-            FROM sqlite_schema
-            WHERE type = 'table'
-              AND name = 'schema_migrations'
-            """;
-        if (Convert.ToInt32(table.ExecuteScalar(), CultureInfo.InvariantCulture) != 1)
+        // Read the history and its compatibility metadata from the same SQLite snapshot.
+        ExecuteNonQuery(connection, "BEGIN", statementObserver: null);
+        if (!TableExists(connection, "schema_migrations"))
             return false;
 
-        using var migrations = connection.CreateCommand();
-        migrations.CommandText = """
-            SELECT COUNT(*)
+        var history = ReadHistory(connection, runtimeMigrationNumber);
+        if (history.HasGaps || history.Maximum < runtimeMigrationNumber || !TableExists(connection, "meta"))
+            return false;
+        if (history.Maximum > runtimeMigrationNumber &&
+            (!TryReadMinimumReaderVersion(connection, history.Maximum, out var minimum) || minimum > runtimeMigrationNumber))
+            return false;
+
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM meta WHERE key = 'schema_version'";
+        return string.Equals(command.ExecuteScalar()?.ToString(), SqliteOrchestratorStateRepository.CurrentSchemaVersion, StringComparison.Ordinal);
+    }
+
+    private static bool TableExists(SqliteConnection connection, string tableName)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = $table";
+        command.Parameters.AddWithValue("$table", tableName);
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    private static (int Maximum, bool HasGaps) ReadHistory(SqliteConnection connection, int runtimeMigrationNumber)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT COALESCE(MAX(migration_number), 0), COUNT(*), COALESCE(MIN(migration_number), 0),
+                   COUNT(*) FILTER (WHERE migration_number BETWEEN 1 AND $current)
             FROM schema_migrations
-            WHERE migration_number BETWEEN 1 AND $current
             """;
-        migrations.Parameters.AddWithValue("$current", CurrentMigrationNumber);
-        if (Convert.ToInt32(migrations.ExecuteScalar(), CultureInfo.InvariantCulture) != CurrentMigrationNumber)
+        command.Parameters.AddWithValue("$current", runtimeMigrationNumber);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException("Could not read state migration history.");
+
+        var maximum = checked((int)reader.GetInt64(0));
+        var hasGaps = reader.GetInt64(3) != Math.Min(maximum, runtimeMigrationNumber) ||
+            (maximum > runtimeMigrationNumber && (reader.GetInt64(1) != maximum || reader.GetInt64(2) != 1));
+        return (maximum, hasGaps);
+    }
+
+    private static bool TryReadMinimumReaderVersion(SqliteConnection connection, int maximum, out int minimum)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM meta WHERE key = $key";
+        command.Parameters.AddWithValue("$key", MinimumReaderKey);
+        using var rows = command.ExecuteReader();
+        minimum = maximum;
+        if (!rows.Read())
+            return true;
+        if (rows.GetValue(0) is not string value ||
+            !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out minimum) ||
+            minimum < FirstSupportedReaderVersion || minimum > maximum)
             return false;
-        migrations.CommandText = "SELECT MAX(migration_number) FROM schema_migrations";
-        if (Convert.ToInt32(migrations.ExecuteScalar(), CultureInfo.InvariantCulture) != CurrentMigrationNumber)
-            return false;
-        migrations.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'";
-        if (Convert.ToInt32(migrations.ExecuteScalar(), CultureInfo.InvariantCulture) == 0) return false;
-        migrations.CommandText = "SELECT value FROM meta WHERE key = 'schema_version'";
-        return string.Equals(migrations.ExecuteScalar()?.ToString(), SqliteOrchestratorStateRepository.CurrentSchemaVersion, StringComparison.Ordinal);
+        return !rows.Read();
     }
 
     /// <summary>
@@ -125,13 +180,23 @@ public static class StateDbMigrations
     internal static string EnsureUpToDate(
         string dbPath,
         Action<string>? statementObserver,
-        SqliteWriteTelemetryOptions? telemetryOptions)
+        SqliteWriteTelemetryOptions? telemetryOptions) =>
+        EnsureUpToDate(dbPath, statementObserver, telemetryOptions, []);
+
+    internal static string EnsureUpToDate(
+        string dbPath,
+        Action<string>? statementObserver,
+        SqliteWriteTelemetryOptions? telemetryOptions,
+        IReadOnlyList<Migration> additionalSteps)
     {
-        StoreSetupRunner.RequireCompatible([Plan(dbPath)]);
+        var runtimeMigrationNumber = CurrentMigrationNumber + additionalSteps.Count;
+        StoreSetupRunner.RequireCompatible([Plan(dbPath, runtimeMigrationNumber)]);
         var repository = new SqliteOrchestratorStateRepository(
             dbPath,
             statementObserver,
             telemetryOptions);
+        Migration[] migrations = [.. Steps(repository), .. additionalSteps];
+        ValidateMigrationSequence(migrations, runtimeMigrationNumber);
         using var connection = StateDbConnectionFactory.Open(
             dbPath,
             StateDbConnectionProfile.ReadWrite,
@@ -142,6 +207,8 @@ public static class StateDbMigrations
         ExecuteNonQuery(connection, "BEGIN IMMEDIATE", statementObserver);
         try
         {
+            var version = ReadPlannedVersion(connection, dbPath, runtimeMigrationNumber, out var maximum);
+            StoreSetupRunner.RequireCompatible([new("state-migrations", dbPath, version, runtimeMigrationNumber)]);
             ExecuteNonQuery(connection, """
                 CREATE TABLE IF NOT EXISTS schema_migrations (
                     migration_number INTEGER PRIMARY KEY,
@@ -150,27 +217,9 @@ public static class StateDbMigrations
                 )
                 """, statementObserver);
 
-            var migrations = new Migration[]
-            {
-                new(1, "core-state-schema", repository.ApplyCoreSchemaMigration),
-                new(2, "worktree-cleanup-state", ApplyCleanupStateSchema),
-                new(3, "spawn-registry", ApplySpawnRegistrySchema),
-                new(4, "backlog-intake-records", ApplyBacklogIntakeSchema),
-                new(5, "model-fit-outcome-backfill", repository.ApplyModelFitHistoryBackfillMigration),
-                new(6, "spawn-registry-owner-identity", ApplySpawnRegistryOwnerIdentitySchema),
-                new(7, "spawn-registry-lifecycle", ApplySpawnRegistryLifecycleSchema),
-                new(8, "state-outbox-lease-columns", repository.ApplyStateOutboxLeaseSchemaMigration),
-                new(9, "source-backlog-authoritative-claims", ApplySourceBacklogClaimSchema),
-                new(10, "goal-replacement-fingerprint-inputs", ApplyGoalReplacementFingerprintInputSchema),
-                new(11, "goal-replacement-assigned-agent-fingerprint-inputs", ApplyGoalReplacementAssignedAgentFingerprintInputSchema),
-                new(12, "goal-intake-request-ledger", ApplyGoalIntakeRequestSchema),
-                new(13, "owned-build-run-roots", ApplyOwnedRunRootsSchema),
-                new(14, "original-successful-promotion-facts", SqliteOrchestratorStateRepository.ApplyPromotionFactsSchema),
-                new(15, "reconcile-sweep-remediation", ReconcileSweepRemediationStore.ApplyStateSchemaStep),
-                new(16, "provider-connection-observations", SqliteOrchestratorStateRepository.ApplyProviderConnectionsSchema),
-                new(17, "goals-updated-at-index", ApplyGoalsUpdatedAtIndexSchema)
-            };
-            ValidateMigrationSequence(migrations);
+            // A legacy store's existing history sets its initial compatibility floor.
+            if (maximum > 0)
+                RecordMinimumReaderVersion(connection, maximum, raise: false, statementObserver);
 
             foreach (var migration in migrations)
             {
@@ -178,6 +227,10 @@ public static class StateDbMigrations
                     continue;
 
                 migration.Apply(connection);
+                // The first step creates meta on a fresh store.
+                if (migration.Number == 1)
+                    RecordMinimumReaderVersion(connection, FirstSupportedReaderVersion, raise: false, statementObserver);
+
                 using var record = connection.CreateCommand();
                 record.CommandText = """
                     INSERT INTO schema_migrations (migration_number, name, applied_at)
@@ -190,6 +243,9 @@ public static class StateDbMigrations
                     DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
                 statementObserver?.Invoke(record.CommandText);
                 record.ExecuteNonQuery();
+
+                if (migration.Compatibility.Kind == StateSchemaCompatibilityKind.Breaking)
+                    RecordMinimumReaderVersion(connection, migration.Number, raise: true, statementObserver);
             }
 
             ExecuteNonQuery(connection, "COMMIT", statementObserver);
@@ -209,6 +265,46 @@ public static class StateDbMigrations
         }
     }
 
+    internal static Migration[] Steps(SqliteOrchestratorStateRepository repository) =>
+    [
+        new(1, "core-state-schema", StateSchemaCompatibility.Breaking("Seeds metadata and engineering practices."),
+            repository.ApplyCoreSchemaMigration),
+        new(2, "worktree-cleanup-state", StateSchemaCompatibility.Expand, ApplyCleanupStateSchema),
+        new(3, "spawn-registry", StateSchemaCompatibility.Expand, ApplySpawnRegistrySchema),
+        new(4, "backlog-intake-records", StateSchemaCompatibility.Expand, ApplyBacklogIntakeSchema),
+        new(5, "model-fit-outcome-backfill", StateSchemaCompatibility.Breaking("Backfills existing model fit history with UPDATE."),
+            repository.ApplyModelFitHistoryBackfillMigration),
+        new(6, "spawn-registry-owner-identity", StateSchemaCompatibility.Expand, ApplySpawnRegistryOwnerIdentitySchema),
+        new(7, "spawn-registry-lifecycle", StateSchemaCompatibility.Expand, ApplySpawnRegistryLifecycleSchema),
+        new(8, "state-outbox-lease-columns", StateSchemaCompatibility.Expand, repository.ApplyStateOutboxLeaseSchemaMigration),
+        new(9, "source-backlog-authoritative-claims", StateSchemaCompatibility.Expand, ApplySourceBacklogClaimSchema),
+        new(10, "goal-replacement-fingerprint-inputs", StateSchemaCompatibility.Expand, ApplyGoalReplacementFingerprintInputSchema),
+        new(11, "goal-replacement-assigned-agent-fingerprint-inputs", StateSchemaCompatibility.Expand, ApplyGoalReplacementAssignedAgentFingerprintInputSchema),
+        new(12, "goal-intake-request-ledger", StateSchemaCompatibility.Expand, ApplyGoalIntakeRequestSchema),
+        new(13, "owned-build-run-roots", StateSchemaCompatibility.Expand, ApplyOwnedRunRootsSchema),
+        new(14, "original-successful-promotion-facts", StateSchemaCompatibility.Expand, SqliteOrchestratorStateRepository.ApplyPromotionFactsSchema),
+        new(15, "reconcile-sweep-remediation", StateSchemaCompatibility.Expand, ReconcileSweepRemediationStore.ApplyStateSchemaStep),
+        new(16, "provider-connection-observations", StateSchemaCompatibility.Breaking("Adds a unique index on provider connection observations."),
+            SqliteOrchestratorStateRepository.ApplyProviderConnectionsSchema),
+        new(17, "goals-updated-at-index", StateSchemaCompatibility.Expand, ApplyGoalsUpdatedAtIndexSchema)
+    ];
+
+    private static void RecordMinimumReaderVersion(
+        SqliteConnection connection, int number, bool raise, Action<string>? statementObserver)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = raise
+            ? """
+              INSERT INTO meta (key, value) VALUES ($key, $number)
+              ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(meta.value AS INTEGER), CAST(excluded.value AS INTEGER))
+              """
+            : "INSERT OR IGNORE INTO meta (key, value) VALUES ($key, $number)";
+        command.Parameters.AddWithValue("$key", MinimumReaderKey);
+        command.Parameters.AddWithValue("$number", number.ToString(CultureInfo.InvariantCulture));
+        statementObserver?.Invoke(command.CommandText);
+        command.ExecuteNonQuery();
+    }
+
     private static bool IsApplied(SqliteConnection connection, int migrationNumber)
     {
         using var command = connection.CreateCommand();
@@ -221,22 +317,26 @@ public static class StateDbMigrations
         return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
     }
 
-    private static void ValidateMigrationSequence(IReadOnlyList<Migration> migrations)
+    internal static void ValidateMigrationSequence(IReadOnlyList<Migration> migrations, int runtimeMigrationNumber)
     {
-        if (migrations.Count != CurrentMigrationNumber)
+        if (migrations.Count != runtimeMigrationNumber)
         {
             throw new InvalidOperationException(
-                $"State database migrations must define exactly {CurrentMigrationNumber} numbered entries.");
+                $"State database migrations must define exactly {runtimeMigrationNumber} numbered entries.");
         }
 
         for (var index = 0; index < migrations.Count; index++)
         {
             var expected = index + 1;
-            if (migrations[index].Number != expected)
+            var migration = migrations[index];
+            if (migration.Number != expected)
             {
                 throw new InvalidOperationException(
-                    $"State database migration sequence must be contiguous; expected {expected}, found {migrations[index].Number}.");
+                    $"State database migration sequence must be contiguous; expected {expected}, found {migration.Number}.");
             }
+
+            if (migration.Compatibility is not { Kind: StateSchemaCompatibilityKind.Expand or StateSchemaCompatibilityKind.Breaking })
+                throw new InvalidOperationException($"State database migration {expected} must declare a compatibility class.");
         }
     }
 
