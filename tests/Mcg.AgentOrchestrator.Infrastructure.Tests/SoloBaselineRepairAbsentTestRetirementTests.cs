@@ -24,11 +24,91 @@ public sealed class SoloBaselineRepairAbsentTestRetirementTests
     }
 
     [Theory]
+    [InlineData("IDisposable", false)]
+    [InlineData("IAsyncDisposable", false)]
+    [InlineData("System.IDisposable", false)]
+    [InlineData("System.IAsyncDisposable", false)]
+    [InlineData("IAsyncLifetime", false)]
+    [InlineData("Xunit.IAsyncLifetime", false)]
+    [InlineData("IDisposable, Xunit.IAsyncLifetime", false)]
+    [InlineData("IDisposable", true)]
+    public void Allowed_framework_interfaces_require_absence_on_both_revisions(string baseTypes, bool methodOnMain)
+    {
+        List<string> scans = [];
+        var decider = new SoloRepairTestIdentityAbsence("candidate", "main", revision =>
+        {
+            scans.Add(revision);
+            var method = methodOnMain && revision == "main" ? "public void Fails() { }" : "";
+            var source = $"namespace Sample.Tests; public sealed class SoloTests : {baseTypes} {{ public void Dispose() {{ }} {method} }}";
+            return new(true, [new("Sample.Tests.SoloTests", [SampleSourceRoot + "/SoloTests.cs"], source)],
+                [SampleSourceRoot]);
+        });
+
+        var presence = decider.Decide(SoloAttributedFailureRouteFixture.First, SoloAttributedFailureRouteFixture.Project);
+
+        Assert.Equal(methodOnMain ? SoloRepairTestIdentityPresence.Present : SoloRepairTestIdentityPresence.Absent, presence);
+        Assert.Equal(new[] { "candidate", "main" }, scans);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Owning_tick_retires_removed_framework_interface_test_with_stored_attribution(bool proofUnresolved)
+    {
+        const string sourceRoot = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
+        const string className = "Mcg.AgentOrchestrator.Infrastructure.Tests.GateHostSamplerWallTimeComparisonTests";
+        const string identity = className + ".GateWallTimeWithSamplerOnMatchesSamplerOffWithinNoise";
+        const string source = """
+            namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
+            public sealed class GateHostSamplerWallTimeComparisonTests : IDisposable
+            {
+                [Xunit.Fact]
+                public void RemainingFact() { }
+
+                public void Dispose() { }
+            }
+            """;
+        using var scenario = new Scenario(identity, sourceRoot + "/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj");
+        var pair = scenario.Current;
+        var tick = Guid.NewGuid();
+        Attribution evidence = proofUnresolved
+            ? new Attribution.Unresolved(pair, tick, "Fixture verifier proof unresolved")
+            : new Attribution.WaitObserved(pair, tick, "Fixture waiting for verifier attribution");
+        SoloBaselineRepairTransitions.Apply(scenario.Store, evidence, new SoloRepairCheckTestDatabase.ManualClock());
+        var expectedState = proofUnresolved ? State.ProofUnresolved : State.AttributionWaiting;
+        Assert.Equal(expectedState, SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, pair).State);
+
+        var scan = new SoloRepairTestSourceScan(true,
+            [new(className, [sourceRoot + "/GateHostSamplerWallTimeComparisonTests.cs"], source)], [sourceRoot]);
+        List<string> scans = [];
+        var coordinator = scenario.Coordinator(revision =>
+        {
+            scans.Add(revision);
+            return scan;
+        });
+
+        var result = scenario.Advance(coordinator);
+
+        AssertRetiredOnOwningTick(scenario, result);
+        Assert.Equal(new[] { pair.Candidate, pair.Main }, scans);
+        var declined = coordinator.TryDeclineAdmission(scenario.Goal, pair.Candidate, pair.Main, out var reason);
+        Assert.False(declined && reason == SoloHoldReasons.RepairEvidenceRequired);
+        Assert.Equal(expectedState, SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, pair).State);
+    }
+
+    [Theory]
     [InlineData(false, "public class SoloTests { public void Fails() { } }", true, "")]
     [InlineData(true, "public class SoloTests { public void Fails() { } }", true, "")]
     [InlineData(false, "public class SoloTests { public void Fails(int value) { } }", true, "[data.case]")]
     [InlineData(true, "public class SoloTests { public void Fails<T>() { } }", true, "<System.Int32>")]
     [InlineData(false, "public class SoloTests : BaseTests { }", true, "")]
+    [InlineData(false, "public sealed class SoloTests : ICloneable { }", true, "")]
+    [InlineData(false, "public sealed class SoloTests : IClassFixture<Fixture> { }", true, "")]
+    [InlineData(false, "public sealed class SoloTests : IDisposable, ICloneable { }", true, "")]
+    [InlineData(false, "public sealed class SoloTests : global::System.IDisposable { }", true, "")]
+    [InlineData(false, "public sealed class SoloTests : idisposable { }", true, "")]
+    [InlineData(false, "public sealed partial class SoloTests : IDisposable { }", true, "")]
+    [InlineData(true, "public sealed class SoloTests : IDisposable { public void Fails() { } public void Dispose() { } }", true, "")]
     [InlineData(true, "public partial class SoloTests { }", true, "")]
     [InlineData(false, "public class SoloTests { }", false, "")]
     [InlineData(true, null, false, "")]
@@ -175,17 +255,23 @@ public sealed class SoloBaselineRepairAbsentTestRetirementTests
     private static void AssertRetiredWithoutAttribution(
         Scenario scenario, SoloBaselineRepairCoordinator coordinator, ConductorAdvanceResult? result)
     {
+        AssertRetiredOnOwningTick(scenario, result);
+        var pair = scenario.Current;
+        var row = SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, pair);
+        Assert.Equal(State.Absent, row.State);
+        Assert.Null(row.FirstWaitAt);
+        Assert.Null(SoloBaselineRepairTransitions.ReadEscalatedAttribution(scenario.Store, scenario.GoalId, pair.Candidate, pair.Main));
+        Assert.False(coordinator.TryDeclineAdmission(scenario.Goal, pair.Candidate, pair.Main, out var reason), reason);
+    }
+
+    private static void AssertRetiredOnOwningTick(Scenario scenario, ConductorAdvanceResult? result)
+    {
         var retired = Assert.Single(scenario.Store.ReadRetiredFindings(scenario.GoalId));
         Assert.Equal(scenario.Finding.Identity, retired.Finding.Identity);
         var pair = scenario.Current;
         Assert.Equal($"test-absent:{scenario.Finding.Identity}@{pair.Candidate}/{pair.Main}", retired.SupersedingAttempt);
         Assert.False(scenario.Store.ReactivateFocusedRetirement(scenario.GoalId, retired));
         Assert.Empty(scenario.Store.ReadFindings(scenario.GoalId));
-        var row = SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, pair);
-        Assert.Equal(State.Absent, row.State);
-        Assert.Null(row.FirstWaitAt);
-        Assert.Null(SoloBaselineRepairTransitions.ReadEscalatedAttribution(scenario.Store, scenario.GoalId, pair.Candidate, pair.Main));
-        Assert.False(coordinator.TryDeclineAdmission(scenario.Goal, pair.Candidate, pair.Main, out var reason), reason);
         Assert.False(result?.Outcome is ConductorAdvanceOutcome.Held { Decision.DiscriminatingEvidence: SoloHoldReasons.RepairEvidenceRequired });
         Assert.Equal(0, scenario.FocusedSlotRequests);
     }
