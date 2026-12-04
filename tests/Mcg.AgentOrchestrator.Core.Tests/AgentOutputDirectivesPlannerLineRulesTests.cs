@@ -35,13 +35,12 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
                 Xunit.Assert.Contains("Repeat `PLANNER_EVIDENCE_REQUEST:` JSON-object lines", directive, StringComparison.Ordinal);
             }
 
-            Xunit.Assert.Contains("every backticked target is a full repository-relative path that `git ls-files <path>` lists, or carries a new-file marker.", directive, StringComparison.Ordinal);
             Xunit.Assert.Contains(
                 "Example `src/Mcg.AgentOrchestrator.Execution/Persistence/SqliteOrchestratorStateRepository.AttentionReads.cs:43`.",
                 directive, StringComparison.Ordinal);
             Xunit.Assert.Contains("Describe a runtime output, a file name pattern, or a conventional path this repository lacks in prose, not in backticks.", directive, StringComparison.Ordinal);
             Xunit.Assert.Contains(citationRule, directive, StringComparison.Ordinal);
-            Xunit.Assert.Contains("Cite every path as a concrete repository-relative file, never a wildcard pattern, and before finishing confirm each cited path exists, for example with `git ls-files <path>`, unless it is marked as a new file.", directive, StringComparison.Ordinal);
+            Xunit.Assert.Contains("Cite each path as a backticked concrete repository-relative file, never a wildcard pattern. Verify each cited path with `git ls-files <path>` before finishing, unless it is marked as a new file.", directive, StringComparison.Ordinal);
             Xunit.Assert.Contains(NewFileCitationMarkerRule.ExemplarLine, directive, StringComparison.Ordinal);
             Xunit.Assert.Contains("One marker per path covers every later mention of that same resolved path anywhere in the plan.", directive, StringComparison.Ordinal);
             Xunit.Assert.DoesNotContain("A marker applies only to the single citation it is adjacent to", directive, StringComparison.Ordinal);

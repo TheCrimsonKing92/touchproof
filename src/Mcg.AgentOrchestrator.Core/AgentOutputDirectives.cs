@@ -103,8 +103,7 @@ public static class AgentOutputDirectives
         "Evidence conflict: PLANNER_BRIEF_AMENDMENT: JSON line per criterion that needs amending (at most one per criterion): criterion_index (1-based), defect, evidence (path:line), proposed_text, optional fallback_text; report the amendment in blockers; re-emit evidence lines after the ruling (only the owner questions). " +
         "backticked verification commands with TEST-VERIFIABLE or REAL-WORLD-DEPENDENT, and explicit stop conditions. " +
         "Cited repository paths must exist unless explicitly marked as a new file to create. " +
-        "Cite every path as a concrete repository-relative file, never a wildcard pattern, and before finishing confirm each cited path exists, for example with `git ls-files <path>`, unless it is marked as a new file. " +
-        "Check: every backticked target is a full repository-relative path that `git ls-files <path>` lists, or carries a new-file marker. " +
+        "Cite each path as a backticked concrete repository-relative file, never a wildcard pattern. Verify each cited path with `git ls-files <path>` before finishing, unless it is marked as a new file. " +
         "Example `src/Mcg.AgentOrchestrator.Execution/Persistence/SqliteOrchestratorStateRepository.AttentionReads.cs:43`. " +
         "Describe a runtime output, a file name pattern, or a conventional path this repository lacks in prose, not in backticks. " +
         "Mark a new file with the exact token `" + NewFileCitationMarkerRule.ParenthesizedMarker + "` or `" + NewFileCitationMarkerRule.DashMarker + "` immediately after its backticked path, " +
