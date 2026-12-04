@@ -34,6 +34,12 @@ public sealed class SoloBaselineRepairAttributionCoordinatorTests
         SoloRepairWorkflowTests.AssertHold(result,
             unresolved ? SoloHoldReasons.RepairEvidenceRequired : SoloHoldReasons.RepairPending,
             unresolved ? "operator" : "conductor");
+        if (unresolved)
+        {
+            var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+            Assert.Equal("Resolve the evidence or ownership item named in the hold.",
+                Assert.Single(hold.Decision!.Facts, fact => fact.Name == "nextAction").Value);
+        }
         var row = SoloBaselineRepairTransitions.ReadAttribution(store, pair);
         Assert.Equal(unresolved ? State.ProofUnresolved : State.AttributionWaiting, row.State);
         Assert.NotNull(row.FirstWaitAt);
@@ -60,6 +66,9 @@ public sealed class SoloBaselineRepairAttributionCoordinatorTests
         SoloRepairWorkflowTests.AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
         Assert.Contains("60-minute deadline", hold.Reason);
+        var nextAction = Assert.Single(hold.Decision!.Facts, fact => fact.Name == "nextAction").Value;
+        Assert.Contains("resolve-attribution <goal-prefix> <inherited|introduced|retired>", nextAction);
+        Assert.Contains("--text-file <path> --evidence <reference>", nextAction);
         Assert.Equal(State.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(store, pair).State);
         Assert.True(coordinator.HasObligations(goal));
         Assert.True(coordinator.TryDeclineAdmission(goal, pair.Candidate, pair.Main, out var reason));
