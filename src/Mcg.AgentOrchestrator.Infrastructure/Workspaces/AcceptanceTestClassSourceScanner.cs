@@ -107,9 +107,16 @@ internal static class AcceptanceTestClassSourceScanner
         return projects;
     }
 
-    // Reuse validated extracts across selections and use the selection's source snapshot on misses.
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanProject(string worktreePath, string project,
-        SelectionSourceTexts sourceTexts)
+        SelectionSourceTexts sourceTexts) =>
+        ScanValidatedProject(worktreePath, project, sourceTexts, retainValidatedExtracts: false);
+
+    internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanProjectForClassNameResolution(
+        string worktreePath, string project, SelectionSourceTexts sourceTexts) =>
+        ScanValidatedProject(worktreePath, project, sourceTexts, retainValidatedExtracts: true);
+
+    private static IReadOnlyList<AcceptanceTestClassDescriptor> ScanValidatedProject(string worktreePath, string project,
+        SelectionSourceTexts sourceTexts, bool retainValidatedExtracts)
     {
         var projectPath = Path.Combine(worktreePath, project.Replace('/', Path.DirectorySeparatorChar));
         var document = XDocument.Parse(SelectionFileReadProbe.ReadAllText(projectPath));
@@ -117,7 +124,9 @@ internal static class AcceptanceTestClassSourceScanner
             throw new InvalidDataException($"Invalid test project '{project}'.");
         var files = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(worktreePath, project).ToArray();
         if (files.Length == 0) throw new InvalidDataException($"No test sources in '{project}'.");
-        var classes = ScanExtracts(AcceptanceTestClassSourceCache.Current.ExtractValidated(worktreePath, files, sourceTexts));
+        var extracts = AcceptanceTestClassSourceCache.Current.ExtractValidated(worktreePath, files, sourceTexts,
+            retainValidatedExtracts);
+        var classes = ScanExtracts(extracts);
         return classes.Count > 0 ? classes : throw new InvalidDataException($"No runnable test classes in '{project}'.");
     }
 

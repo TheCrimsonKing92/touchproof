@@ -53,6 +53,6 @@ internal sealed partial class ConductorBatchLoop
                 $" sweep_steps={ledger.FormatSteps(ConductorTickStepLedger.SweepNames)} load_counters={ledger.FormatCounters()} kernel_reload_steps={ledger.FormatKernelReload()}");
         }
         lines.Add(FormatPhaseTiming(tick, phase, elapsed,
-            $"{detail} prewalk_steps={ledger.FormatSteps(ConductorTickStepLedger.PrewalkNames)}", cpuMs));
+            $"{detail} prewalk_steps={ledger.FormatSteps(ConductorTickStepLedger.PrewalkNames)} board_fill_steps={ledger.FormatBoardFill()}", cpuMs));
     }
 }

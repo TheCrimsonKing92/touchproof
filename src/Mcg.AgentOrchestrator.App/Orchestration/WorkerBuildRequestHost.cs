@@ -9,6 +9,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
 {
     private readonly WorkerBuildHostReference _reference;
     private readonly WorkerBuildInvocationOperations _operations;
+    private readonly WorkerBuildInvocationJournal _journal;
     private readonly WorkerBuildProcess _host;
     private readonly TimeProvider _time;
     private readonly TimeSpan _budget;
@@ -35,6 +36,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
     {
         _reference = reference;
         _operations = new(reference.StatePath, reference.ExecutionDirectory);
+        _journal = new(reference.StatePath, reference.ExecutionDirectory, new GoalId(reference.GoalId), new TaskId(reference.TaskId));
         using var host = Process.GetCurrentProcess();
         _host = WorkerBuildRequestChannel.ReadIdentity(host);
         _time = time ?? TimeProvider.System;
@@ -78,10 +80,29 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         var targets = selection?.WithRequiredProjects(scope.Projects) ?? scope.Projects;
         if (selection?.AbsenceProof is { } proof && targets.Count == 0)
             return new("", WorkerBuildOutcome.Success, "worker_build_target_selection=NotApplicable; " + proof);
-        var previous = task.WorkerBuildInvocations.SingleOrDefault(i =>
-            i.DispatchId == _reference.DispatchId && i.RequestKey == request.RequestKey);
-        if (previous is not null)
+        var (invocation, journalPath) = _journal.WithTaskLock<(WorkerBuildInvocation, string?)>(() =>
         {
+            var canonical = _operations.Load(_reference.GoalId);
+            var currentTask = WorkerBuildInvocationOperations.RequireOrigin(canonical, _reference, _host, true);
+            var goalId = new GoalId(_reference.GoalId);
+            canonical.ReconcileWorkerBuildInvocations(goalId, currentTask.Id, _journal.ReadLatest());
+            var replay = currentTask.WorkerBuildInvocations.SingleOrDefault(i =>
+                i.DispatchId == _reference.DispatchId && i.RequestKey == request.RequestKey);
+            if (replay is not null) return (replay, null);
+
+            var requestedInvocation = new WorkerBuildInvocation(Guid.NewGuid().ToString("N"), request.RequestKey,
+                _reference.GoalId, _reference.TaskId, _reference.DispatchAt, _reference.DispatchId, root, digest,
+                scope.Identity, scope.Projects, request.Configuration, _time.GetUtcNow() + _budget, _host, worker,
+                Path.GetFullPath(_reference.Admission!.StorePath), _reference.Admission.Version, 1,
+                [new(WorkerBuildPhase.Requested, _time.GetUtcNow())], StructuralPolicy: _reference.StructuralPolicy,
+                BuildTargets: selection is null ? null : targets);
+            // Apply the existing first-record admission rules to the in-memory view.
+            canonical.RecordWorkerBuildInvocation(goalId, currentTask.Id, requestedInvocation);
+            return (requestedInvocation, _journal.Start(requestedInvocation));
+        });
+        if (journalPath is null)
+        {
+            var previous = invocation;
             if (previous.Worker != worker || previous.TreeDigest != digest || previous.ScopeIdentity != scope.Identity ||
                 previous.Configuration != request.Configuration || !previous.Projects.SequenceEqual(scope.Projects) ||
                 (selection is not null && (previous.BuildTargets is null || !previous.BuildTargets.SequenceEqual(targets))))
@@ -103,14 +124,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             }
             return new(previous.Id, previous.Outcome, previous.Diagnostic, previous.CompilerExitCode, evidence);
         }
-        var invocation = new WorkerBuildInvocation(Guid.NewGuid().ToString("N"), request.RequestKey,
-            _reference.GoalId, _reference.TaskId, _reference.DispatchAt, _reference.DispatchId, root, digest,
-            scope.Identity, scope.Projects, request.Configuration, _time.GetUtcNow() + _budget, _host, worker,
-            Path.GetFullPath(_reference.Admission!.StorePath), _reference.Admission.Version, 1,
-            [new(WorkerBuildPhase.Requested, _time.GetUtcNow())], StructuralPolicy: _reference.StructuralPolicy,
-            BuildTargets: selection is null ? null : targets);
-        invocation = _operations.Store(invocation, null);
         _observe?.Invoke(invocation);
+        var journalFailed = false;
         GoalEvidenceOperationScope? custody = null;
         DotnetBuildEnvironmentLease? slot = null;
         OwnedProcessGroup.SuspendedProcessStart? child = null;
@@ -285,6 +300,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             StopChild();
+            if (journalFailed) throw;
             Complete(WorkerBuildOutcome.ApparatusFailure, null, ex.GetType().Name + ": " + ex.Message);
         }
         finally
@@ -304,18 +320,21 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 {
                     try
                     {
-                        var structural = invocation.Outcome != WorkerBuildOutcome.Success
-                            ? _structural.Skipped(invocation, policyDigest, "Structural evaluation skipped after unsuccessful compilation.")
-                            : policyError is not null ? _structural.Unavailable(invocation, policyDigest, policyError)
-                            : _structural.Run(invocation, policyDigest, () => CheckCurrent(), lifetime);
-                        Save(invocation with { StructuralCheck = structural });
+                        if (!journalFailed)
+                        {
+                            var structural = invocation.Outcome != WorkerBuildOutcome.Success
+                                ? _structural.Skipped(invocation, policyDigest, "Structural evaluation skipped after unsuccessful compilation.")
+                                : policyError is not null ? _structural.Unavailable(invocation, policyDigest, policyError)
+                                : _structural.Run(invocation, policyDigest, () => CheckCurrent(), lifetime);
+                            Save(invocation with { StructuralCheck = structural });
+                        }
                     }
                     finally
                     {
                         if (invocation.Outcome == WorkerBuildOutcome.Success) custody?.Complete(invocation.Id);
                         else custody?.Abort(invocation.Id);
                         custody?.Dispose();
-                        Save(invocation with { CustodyReleased = true });
+                        if (!journalFailed) Save(invocation with { CustodyReleased = true });
                     }
                 }
             }
@@ -499,7 +518,21 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
 
         void Save(WorkerBuildInvocation next)
         {
-            invocation = _operations.Store(next with { Version = invocation.Version + 1 }, invocation.Version);
+            next = next with { Version = invocation.Version + 1 };
+            invocation.RequireSuccessor(next);
+            try
+            {
+                invocation = _journal.WithTaskLock(() =>
+                {
+                    WorkerBuildInvocationJournal.Append(journalPath, next, invocation.Version);
+                    return next;
+                });
+            }
+            catch
+            {
+                journalFailed = true;
+                throw;
+            }
             _observe?.Invoke(invocation);
         }
         void Advance(WorkerBuildPhase phase) => Save(invocation with

@@ -1,7 +1,11 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Security;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 
 // Parallel-safe: fixture-owned native groups and canonical stores, with event/phase-gated stimuli.
@@ -140,7 +144,10 @@ public sealed class WorkerBuildRequestRecoveryTests(ITestOutputHelper output)
             var compilerReady = await Task.Run(() => ready.WaitOne(TimeSpan.FromMinutes(3)));
             if (!compilerReady) output.WriteLine(fixture.DescribeHostBuildDiagnostics(hostDiagnosticPath));
             Assert.True(compilerReady, "Owned compiler did not signal the named readiness event.");
-            var before = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
+            // The compiler signals after resume. Taking the admission mutex waits for
+            // the host's resume callback to finish appending CompilerStarted.
+            var before = TaskIntentAdmission.Serialize(fixture.Reference.Admission!.StorePath,
+                fixture.GoalId.Value, fixture.TaskId.Value, () => Assert.Single(fixture.ReadJournaledInvocations()));
             Assert.Equal(WorkerBuildPhase.CompilerStarted, before.Phase);
             var child = Assert.Single(before.Children!);
             compiler = Process.GetProcessById(child.Pid);
@@ -178,8 +185,7 @@ public sealed class WorkerBuildRequestRecoveryTests(ITestOutputHelper output)
                 // gate, including assertion/setup failures before the observer was opened.
                 if (compiler is not null)
                     await compiler.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                foreach (var invocation in fixture.Operations.Load(fixture.GoalId.Value)
-                    .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations)
+                foreach (var invocation in fixture.ReadJournaledInvocations())
                     Assert.All(invocation.Children ?? [], child => Assert.False(
                         Mcg.AgentOrchestrator.App.Orchestration.WorkerBuildInvocationOperations.IsExactProcessAlive(child),
                         "Host death did not reap its owned compiler; the release event remains closed."));
@@ -288,6 +294,136 @@ public sealed class WorkerBuildRequestRecoveryTests(ITestOutputHelper output)
             invocation.Worker, CancellationToken.None));
         Assert.Single(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
     }
+
+    [Fact]
+    public async Task RepeatedKeyBeforeTickApplyReturnsJournaledInvocationAndRejectsChangedPayload()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        var invocation = await fixture.RunHelper(applyJournals: false);
+        Assert.Equal(WorkerBuildOutcome.Success, invocation.Outcome);
+        Assert.Empty(Stored(fixture));
+        var journalPath = Assert.Single(fixture.Journal.Files());
+        var journalBeforeReplay = File.ReadAllBytes(journalPath);
+        var host = fixture.Host();
+        var request = new WorkerBuildRequest(1, invocation.RequestKey, invocation.Projects.ToArray(), invocation.Configuration);
+
+        var replay = await host.ExecuteAsync(request, invocation.Worker, CancellationToken.None);
+        Assert.Equal(invocation.Id, replay.InvocationId);
+        Assert.Equal(invocation.Outcome, replay.Outcome);
+        Assert.Equal(invocation.CompilerExitCode, replay.CompilerExitCode);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => host.ExecuteAsync(
+            request with { Configuration = "Release" }, invocation.Worker, CancellationToken.None));
+
+        Assert.Equal(journalPath, Assert.Single(fixture.Journal.Files()));
+        Assert.Equal(journalBeforeReplay, File.ReadAllBytes(journalPath));
+        Assert.Single(Assert.Single(fixture.ReadJournaledInvocations()).Children!);
+        Assert.Empty(Stored(fixture));
+    }
+
+    [Fact]
+    public async Task JournalApplierAppliesOnceInOrderAndRejectsStaleOrForeignRecords()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        var completed = await fixture.RunHelper(applyJournals: false);
+        var journal = fixture.Journal;
+        var path = Assert.Single(journal.Files());
+        var lines = File.ReadAllBytes(path);
+        var requested = journal.Read(path).First().Invocation;
+        Assert.Empty(Stored(fixture));
+
+        fixture.ApplyJournals();
+        var stored = Assert.Single(Stored(fixture));
+        Assert.Equal(completed.Observations.ToArray(), stored.Observations.ToArray());
+        Assert.True(WorkerBuildInvocationJournal.SameValue(completed, stored));
+        fixture.ApplyJournals();
+        Assert.True(WorkerBuildInvocationJournal.SameValue(stored, Assert.Single(Stored(fixture))));
+
+        journal.WithTaskLock(() =>
+        {
+            WorkerBuildInvocationJournal.Append(path, completed with { Version = completed.Version + 1 }, completed.Version - 1);
+            return true;
+        });
+        Assert.Contains("expected-version", Assert.Throws<InvalidOperationException>(fixture.ApplyJournals).Message);
+        Assert.True(WorkerBuildInvocationJournal.SameValue(stored, Assert.Single(Stored(fixture))));
+        File.WriteAllBytes(path, lines);
+
+        journal.WithTaskLock(() => journal.Start(requested with
+        {
+            Id = Guid.NewGuid().ToString("N"), RequestKey = "foreign", DispatchId = "foreign"
+        }));
+        Assert.Contains("dispatch binding", Assert.Throws<UnauthorizedAccessException>(fixture.ApplyJournals).Message);
+        Assert.True(WorkerBuildInvocationJournal.SameValue(stored, Assert.Single(Stored(fixture))));
+    }
+
+    [Fact]
+    public async Task JournalApplierAppliesValidPrefixAndIgnoresIncompleteTail()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        var completed = await fixture.RunHelper(applyJournals: false);
+        var journal = fixture.Journal;
+        var path = Assert.Single(journal.Files());
+        var lines = File.ReadAllLines(path);
+        File.WriteAllLines(path, lines[..^1]);
+        File.AppendAllText(path, lines[^1][..(lines[^1].Length / 2)]);
+
+        fixture.ApplyJournals();
+        var prefix = Assert.Single(Stored(fixture));
+        Assert.Equal(completed.Version - 1, prefix.Version);
+        Assert.False(prefix.CustodyReleased);
+        Assert.Equal(lines[^1][..(lines[^1].Length / 2)], File.ReadLines(path).Last());
+
+        journal.WithTaskLock(() =>
+        {
+            WorkerBuildInvocationJournal.Append(path, completed, prefix.Version);
+            return true;
+        });
+        fixture.ApplyJournals();
+        Assert.True(WorkerBuildInvocationJournal.SameValue(completed, Assert.Single(Stored(fixture))));
+        Assert.Equal(lines.Length, File.ReadAllLines(path).Length);
+    }
+
+    [Fact]
+    public async Task JournalApplierStopsAtCorruptRecord()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        var completed = await fixture.RunHelper(applyJournals: false);
+        var path = Assert.Single(fixture.Journal.Files());
+        var lines = File.ReadAllLines(path);
+        var corrupt = (string[])lines.Clone();
+        corrupt[1] = corrupt[1].Replace("\"checksum\":\"", "\"checksum\":\"0", StringComparison.Ordinal);
+        Assert.NotEqual(lines[1], corrupt[1]);
+        File.WriteAllLines(path, corrupt);
+
+        Assert.Contains("checksum", Assert.Throws<InvalidDataException>(fixture.ApplyJournals).Message);
+        Assert.Equal(WorkerBuildPhase.Requested, Assert.Single(Stored(fixture)).Phase);
+        Assert.Equal(1, Assert.Single(Stored(fixture)).Version);
+
+        File.WriteAllLines(path, lines);
+        fixture.ApplyJournals();
+        Assert.True(WorkerBuildInvocationJournal.SameValue(completed, Assert.Single(Stored(fixture))));
+    }
+
+    [Fact]
+    public async Task JournalApplierRejectsUnsupportedFormatVersion()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        await fixture.RunHelper(applyJournals: false);
+        var path = Assert.Single(fixture.Journal.Files());
+        var lines = File.ReadAllLines(path);
+        using var first = JsonDocument.Parse(lines[0]);
+        var original = first.RootElement.GetProperty("body").GetRawText();
+        var body = original.Replace("\"format\":1", "\"format\":2", StringComparison.Ordinal);
+        Assert.NotEqual(original, body);
+        var checksum = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
+        lines[0] = "{\"body\":" + body + ",\"checksum\":\"" + checksum + "\"}";
+        File.WriteAllLines(path, lines);
+
+        Assert.Contains("Unsupported worker build journal format", Assert.Throws<InvalidDataException>(fixture.ApplyJournals).Message);
+        Assert.Empty(Stored(fixture));
+    }
+
+    private static IReadOnlyList<WorkerBuildInvocation> Stored(WorkerBuildRequestFixture fixture) =>
+        fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations;
 
     [Fact]
     public async Task StaleSnapshotCannotDropTerminalOutcomeOrConsumedState()

@@ -19,6 +19,8 @@ internal sealed record BoardFillDraftRound(string Id, string BacklogItemId, Date
 // Only this service's rounds live here. Reads do not create a file or change a schema.
 internal sealed partial class ConductorBoardFillDraftStore(string path)
 {
+    internal string DatabasePath => path;
+
     internal static string DefaultPath(OrchestratorWorkspace workspace) => Path.Combine(workspace.OrchestratorDirectory, "board-fill.db");
 
     internal void Assess(string id, BoardFillDraftAssessment assessment, bool? revisionAttempted = null,
@@ -32,18 +34,28 @@ internal sealed partial class ConductorBoardFillDraftStore(string path)
     internal IReadOnlyList<BoardFillDraftRound> ReadAll(bool newestFirst = false)
     {
         if (!File.Exists(path)) return [];
-        using var connection = Open(readOnly: true);
-        using var command = connection.CreateCommand();
-        command.CommandText = newestFirst
-            ? "SELECT payload FROM board_fill_rounds ORDER BY rowid DESC"
-            : "SELECT payload FROM board_fill_rounds ORDER BY round_id";
+        using var connection = OpenRead();
+        using var command = CreateRoundRead(connection, newestFirst);
         using var reader = command.ExecuteReader();
         var rounds = new List<BoardFillDraftRound>();
-        while (reader.Read())
-            rounds.Add(JsonSerializer.Deserialize<BoardFillDraftRound>(reader.GetString(0))
-                ?? throw new InvalidDataException("Invalid board-fill round."));
+        while (reader.Read()) rounds.Add(DecodeRound(reader.GetString(1)));
         return rounds;
     }
+
+    internal SqliteConnection OpenRead() => Open(readOnly: true);
+
+    internal static SqliteCommand CreateRoundRead(SqliteConnection connection, bool newestFirst = false)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = newestFirst
+            ? "SELECT rowid, payload FROM board_fill_rounds ORDER BY rowid DESC"
+            : "SELECT rowid, payload FROM board_fill_rounds ORDER BY round_id";
+        return command;
+    }
+
+    internal static BoardFillDraftRound DecodeRound(string payload) =>
+        JsonSerializer.Deserialize<BoardFillDraftRound>(payload)
+        ?? throw new InvalidDataException("Invalid board-fill round.");
 
     internal BoardFillDraftRound Begin(BacklogItem item, DateTimeOffset now)
     {
@@ -110,9 +122,8 @@ internal sealed partial class ConductorBoardFillDraftStore(string path)
         command.Transaction = transaction;
         command.CommandText = "SELECT payload FROM board_fill_rounds WHERE round_id=$id";
         command.Parameters.AddWithValue("$id", id);
-        var current = JsonSerializer.Deserialize<BoardFillDraftRound>((string?)command.ExecuteScalar()
-            ?? throw new InvalidOperationException("Board-fill round does not exist."))
-            ?? throw new InvalidDataException("Invalid board-fill round.");
+        var current = DecodeRound((string?)command.ExecuteScalar()
+            ?? throw new InvalidOperationException("Board-fill round does not exist."));
         command.CommandText = "UPDATE board_fill_rounds SET payload=$payload WHERE round_id=$id";
         command.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(change(current)));
         command.ExecuteNonQuery();

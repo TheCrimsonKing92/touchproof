@@ -69,6 +69,7 @@ public sealed class WorkerBuildRestoreRefusedHostTests
         using var current = Process.GetCurrentProcess();
         var response = await host.ExecuteAsync(new WorkerBuildRequest(1, "restore-test",
             [WorkerBuildRequestFixture.Project], "Debug"), WorkerBuildRequestChannel.ReadIdentity(current), CancellationToken.None);
+        fixture.ApplyJournals();
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
             .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.Equal(invocation.Outcome, response.Outcome);

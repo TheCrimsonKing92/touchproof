@@ -31,9 +31,17 @@ internal static class CliAttentionJsonQueryCommand
             ? AttentionAgentReadView.RenderSummary(context.Waits, context.Items, time,
                 context.ProviderHolds, context.OwnerQuestions, context.PostLandingDuties, context.Goals, context.AmendmentHolds,
                 unlinkedGoals, costGoalOutcomes)
-            : AttentionAgentReadView.Render(context.Waits, context.Items, time,
-                context.ProviderHolds, goals: context.Goals, gateEvidence: context.GateEvidence, ownerQuestions: context.OwnerQuestions,
-                postLandingDuties: context.PostLandingDuties, amendmentHolds: context.AmendmentHolds,
-                unlinkedGoals: unlinkedGoals, costGoalOutcomes: costGoalOutcomes));
+            : RenderList(context, time, unlinkedGoals, costGoalOutcomes, compact: true));
+    }
+
+    internal static string RenderList(AttentionJsonReadContext context, TimeProvider? time,
+        object[] unlinkedGoals, IReadOnlyList<CostGoalOutcomeAttentionView.Row> costGoalOutcomes, bool compact)
+    {
+        var compaction = compact ? GlobalAttentionJsonCompaction.Compute(context) : null;
+        return AttentionAgentReadView.Render(compaction?.Waits ?? context.Waits, context.Items, time,
+            context.ProviderHolds, goals: context.Goals, gateEvidence: compaction?.GateEvidence ?? context.GateEvidence,
+            ownerQuestions: context.OwnerQuestions, postLandingDuties: context.PostLandingDuties,
+            amendmentHolds: context.AmendmentHolds, unlinkedGoals: unlinkedGoals, costGoalOutcomes: costGoalOutcomes,
+            compaction: compaction);
     }
 }

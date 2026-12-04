@@ -14,6 +14,11 @@ internal static class ExitReconcileBuildControlSupport
             File.AppendAllText(Path.Combine(fixture.Build.RepositoryRoot, WorkerBuildRequestFixture.Source),
                 "\npublic class AfterBuild { }");
         else
+        {
+            // These controls exercise consumption of legacy, database-only history.
+            // The journal was already applied before the fixture rewrites that history.
+            if (control != "scope")
+                File.Delete(Assert.Single(fixture.Build.Journal.Files()));
             fixture.RewriteTask(task => control switch
             {
                 "missing" => task with { WorkerBuildInvocations = [] },
@@ -39,6 +44,7 @@ internal static class ExitReconcileBuildControlSupport
                     _ => invocation with { Projects = [] }
                 }] }
             });
+        }
 
         fixture.Reload();
         switch (control)

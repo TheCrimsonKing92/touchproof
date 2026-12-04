@@ -10,8 +10,12 @@ internal static class ExitedDispatchReconciliationExecutor
     {
         var task = kernel.GetTask(goalId, taskId);
         if ((task.LastDispatch?.WorkerBuildProtocolVersion == 1 || task.WorkerBuildInvocations.Count != 0) &&
-            dispatchRunner.WorkerBuildInvocations is { } builds &&
-            !builds.ReconcileOutstanding(kernel, goalId, taskId)) return false;
+            dispatchRunner.WorkerBuildInvocations is { } builds)
+        {
+            if (!builds.ReconcileOutstanding(kernel, goalId, taskId)) return false;
+        }
+        else if (dispatchRunner.WorkerBuildInvocations is WorkerBuildInvocationOperations operations)
+            operations.ApplyWorkerBuildJournals(goalId, taskId);
         task = kernel.GetTask(goalId, taskId);
         if (task.CompletionBuildEvidence is { } operation &&
             (!BackgroundDispatchRunner.HasCurrentCompletionBuildWorker(task) || !operation.IsPending && !operation.CustodyReleased))

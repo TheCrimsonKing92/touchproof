@@ -205,7 +205,7 @@ internal sealed class WorkerBuildRequestFixture : IDisposable
 
     internal async Task<WorkerBuildInvocation> RunHelper(Action<WorkerBuildInvocation>? observe = null, bool assertAdapterExit = true,
         string? command = null, Func<DeveloperCompletionStructuralFindings>? structuralEvaluator = null,
-        IWorkerBuildRequestService? service = null)
+        IWorkerBuildRequestService? service = null, bool applyJournals = true)
     {
         Channel = new WorkerBuildRequestChannel(RepositoryRoot, new RecordingService(service ?? Host(observe, structuralEvaluator), Responses));
         var helper = Path.Combine(FindRepository(), "scripts", "Invoke-WorkerBuildCheck.ps1");
@@ -229,13 +229,26 @@ internal sealed class WorkerBuildRequestFixture : IDisposable
         await Worker.WaitForOwnedExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromMinutes(4));
         Channel.Dispose();
         Channel = null;
-        var invocations = Operations.Load(GoalId.Value).GetTask(GoalId, TaskId).WorkerBuildInvocations;
+        if (applyJournals) ApplyJournals();
+        var invocations = applyJournals
+            ? Operations.Load(GoalId.Value).GetTask(GoalId, TaskId).WorkerBuildInvocations
+            : ReadJournaledInvocations();
         Assert.True(invocations.Count > 0, DescribeHostBuildDiagnostics());
         var invocation = command is null ? Assert.Single(invocations) : invocations[^1];
         if (assertAdapterExit) Assert.Equal(Responses[^1].ExitCode, Worker.TryReadOwnedExitCode());
         AssertCompilerImages(invocation);
         return invocation;
     }
+
+    internal WorkerBuildInvocationJournal Journal => new(StatePath, Reference.ExecutionDirectory, GoalId, TaskId);
+
+    internal IReadOnlyList<WorkerBuildInvocation> ReadJournaledInvocations()
+    {
+        var journal = Journal;
+        return journal.WithTaskLock(journal.ReadLatest);
+    }
+
+    internal void ApplyJournals() => Operations.ApplyWorkerBuildJournals(GoalId, TaskId);
 
     private sealed record RecordingService(IWorkerBuildRequestService Inner, List<WorkerBuildResponse> Responses) : IWorkerBuildRequestService
     {

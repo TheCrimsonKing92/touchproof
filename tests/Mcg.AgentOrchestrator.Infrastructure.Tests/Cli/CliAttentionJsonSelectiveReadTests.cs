@@ -207,7 +207,7 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
         var queries = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath, observations.Add);
         var probe = new QueryProbe(queries);
         var evidenceFreeIds = goals.Skip(10).Select(goal => goal.Id).ToHashSet();
-        var expected = await fixture.BaselineAsync();
+        var expected = OmitCompletedGateRow(await fixture.BaselineAsync(), goals[5].Id);
         foreach (var args in new[] { new[] { "attention", "--json" }, new[] { "attention", "list", "--json" } })
         {
             probe.Loads.Clear();
@@ -228,7 +228,10 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
         Assert.Equal(2, payload.GetProperty("items").GetArrayLength());
         Assert.Equal(3, payload.GetProperty("ownerQuestionHolds").GetArrayLength());
         Assert.Equal(2, payload.GetProperty("ownerQuestionHolds")[1].GetProperty("taskNumber").GetInt32());
-        Assert.Equal(4, payload.GetProperty("gateEvidence").GetArrayLength());
+        Assert.Equal(new[] { current.Id, goals[6].Id, goals[7].Id },
+            payload.GetProperty("gateEvidence").EnumerateArray().Select(row => row.GetProperty("goalId").GetString()));
+        Assert.Equal(1, payload.GetProperty("omitted").GetProperty("gateEvidence").GetInt32());
+        Assert.Equal(0, payload.GetProperty("omitted").GetProperty("postLandingFollowUps").GetInt32());
         Assert.Single(payload.GetProperty("providerHolds").EnumerateArray());
         Assert.Equal(0, probe.BoardLoads);
         foreach (var args in SummaryForms())
@@ -262,8 +265,12 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
             var smallOutput = RunAttention(args, small, smallProbe);
             var largeOutput = RunAttention(args, large, largeProbe);
             Assert.Equal(smallOutput, largeOutput);
-            Assert.Equal(await small.BaselineAsync(summary) + Environment.NewLine, smallOutput);
-            Assert.Equal(await large.BaselineAsync(summary) + Environment.NewLine, largeOutput);
+            var smallBaseline = await small.BaselineAsync(summary);
+            var largeBaseline = await large.BaselineAsync(summary);
+            Assert.Equal((summary ? smallBaseline : OmitCompletedGateRow(smallBaseline, small.Goals[1].Id)) +
+                Environment.NewLine, smallOutput);
+            Assert.Equal((summary ? largeBaseline : OmitCompletedGateRow(largeBaseline, large.Goals[1].Id)) +
+                Environment.NewLine, largeOutput);
 
             var smallCounts = smallProbe.LastProjection!.Reads;
             var largeCounts = largeProbe.LastProjection!.Reads;
@@ -298,7 +305,23 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
         Assert.Equal(goal.Id, Assert.Single(reads.Where(read => read.Operation == "attention-archive-decode")).GoalId);
         Assert.Equal(1, probe.LastProjection!.Reads.ArchivePayloadsDecoded);
         using var document = JsonDocument.Parse(output);
-        var row = Assert.Single(document.RootElement.GetProperty("payload").GetProperty(section).EnumerateArray());
+        var payload = document.RootElement.GetProperty("payload");
+        if (section == "gateEvidence")
+        {
+            Assert.Empty(payload.GetProperty(section).EnumerateArray());
+            Assert.Equal(1, payload.GetProperty("omitted").GetProperty("gateEvidence").GetInt32());
+            Assert.Equal(0, payload.GetProperty("omitted").GetProperty("postLandingFollowUps").GetInt32());
+
+            var show = CaptureConsole(() => CliAttentionShowJsonQueryCommand.Execute(
+                ["attention", "show", goal.Id, "--json"], probe, fixture.Workspace, new FixedTime()));
+            using var showDocument = JsonDocument.Parse(show);
+            var gateRow = Assert.Single(showDocument.RootElement.GetProperty("payload").GetProperty(section).EnumerateArray());
+            Assert.Equal(goal.Id, gateRow.GetProperty(goalIdProperty).GetString());
+            Assert.Equal("Selector", Assert.Single(gateRow.GetProperty("selectors").EnumerateArray()).GetString());
+            return;
+        }
+
+        var row = Assert.Single(payload.GetProperty(section).EnumerateArray());
         Assert.Equal(goal.Id, row.GetProperty(goalIdProperty).GetString());
         if (section == "postLandingDuties")
             Assert.Equal("Pending", row.GetProperty("state").GetString());
@@ -346,7 +369,10 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
             }, archive: index > 1, compress: index == 3);
         var full = Read(["attention", "list", "--json"]);
         using var document = JsonDocument.Parse(full);
-        Assert.Equal(450, document.RootElement.GetProperty("payload").GetProperty("gateEvidence").GetArrayLength());
+        var payload = document.RootElement.GetProperty("payload");
+        Assert.Empty(payload.GetProperty("gateEvidence").EnumerateArray());
+        Assert.Equal(450, payload.GetProperty("omitted").GetProperty("gateEvidence").GetInt32());
+        Assert.Equal(0, payload.GetProperty("omitted").GetProperty("postLandingFollowUps").GetInt32());
         foreach (var args in SummaryForms())
         {
             var after = Read(args);
@@ -528,6 +554,51 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
 
     private static string RunAttention(string[] args, Fixture fixture, QueryProbe probe) =>
         CaptureConsole(() => CliAttentionJsonQueryCommand.Execute(args, probe, fixture.Workspace, new FixedTime()));
+
+    private static string OmitCompletedGateRow(string baseline, string completedGoalId)
+    {
+        using var document = JsonDocument.Parse(baseline);
+        var envelope = document.RootElement;
+        var payload = envelope.GetProperty("payload");
+        var gateEvidence = payload.GetProperty("gateEvidence");
+        var retainedRows = gateEvidence.EnumerateArray()
+            .Where(row => row.GetProperty("goalId").GetString() != completedGoalId).ToArray();
+        Assert.Equal(1, gateEvidence.GetArrayLength() - retainedRows.Length);
+
+        // Preserve the baseline's encoding for values compared byte for byte.
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            foreach (var field in envelope.EnumerateObject().Where(field => field.Name != "payload"))
+            {
+                writer.WritePropertyName(field.Name);
+                writer.WriteRawValue(field.Value.GetRawText());
+            }
+
+            writer.WriteStartObject("payload");
+            foreach (var field in payload.EnumerateObject())
+            {
+                writer.WritePropertyName(field.Name);
+                if (field.Name == "gateEvidence")
+                {
+                    writer.WriteStartArray();
+                    foreach (var row in retainedRows)
+                        writer.WriteRawValue(row.GetRawText());
+                    writer.WriteEndArray();
+                }
+                else
+                    writer.WriteRawValue(field.Value.GetRawText());
+            }
+            writer.WriteStartObject("omitted");
+            writer.WriteNumber("gateEvidence", 1);
+            writer.WriteNumber("postLandingFollowUps", 0);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
 
     private static void AssertSummaryMatches(string full, string summary)
     {

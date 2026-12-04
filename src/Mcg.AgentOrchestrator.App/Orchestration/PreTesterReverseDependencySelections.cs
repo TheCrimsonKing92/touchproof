@@ -54,15 +54,7 @@ internal static class PreTesterReverseDependencySelections
         IReadOnlyList<AcceptanceTestClassDescriptor>? observedInventory = null;
         var unresolvedName = Measure("resolve-class-names", () =>
         {
-            IReadOnlyList<AcceptanceTestClassDescriptor> inventory;
-            try
-            {
-                inventory = AcceptanceTestClassSourceScanner.ScanProject(worktreePath, Project, sourceTexts);
-            }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                inventory = [];
-            }
+            var inventory = ReadClassNameInventory(worktreePath, sourceTexts);
             if (ordinal.HasValue) observedInventory = inventory;
             return FirstUnresolvedClass(result.TestClasses, inventory);
         });
@@ -90,6 +82,19 @@ internal static class PreTesterReverseDependencySelections
             return inputs.UnavailableReason is { } reason
                 ? evaluated with { Line = $"{evaluated.Line} input_unavailable={reason.Replace('\r', ' ').Replace('\n', ' ')}" }
                 : evaluated;
+        }
+    }
+
+    internal static IReadOnlyList<AcceptanceTestClassDescriptor> ReadClassNameInventory(
+        string worktreePath, SelectionSourceTexts sourceTexts)
+    {
+        try
+        {
+            return AcceptanceTestClassSourceScanner.ScanProjectForClassNameResolution(worktreePath, Project, sourceTexts);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return [];
         }
     }
 

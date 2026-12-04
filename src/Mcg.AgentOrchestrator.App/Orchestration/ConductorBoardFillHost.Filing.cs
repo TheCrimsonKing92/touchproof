@@ -23,9 +23,9 @@ internal sealed partial class ConductorBoardFillHost
         if (!allowStart || _filingSeams is null || _filing is not null || policy.BoardFillMode != ConductorBoardFillMode.File) return;
         var now = _utcNow();
         var admissionOpen = _kernel!.Goals.Count(goal => !goal.IsTerminal) < policy.BoardFillTargetActiveGoals &&
-            (policy.BoardFillMaxDraftsPerDay is not { } cap || _store.FiledOnUtcDay(now) < cap);
+            (policy.BoardFillMaxDraftsPerDay is not { } cap || ConductorBoardFillDraftStore.FiledOnUtcDay(ReadRounds(), now) < cap);
         var items = backlog.ToDictionary(item => item.Id, StringComparer.Ordinal);
-        var candidate = _store.ReadAll().Where(round => round.Assessment?.Fileable == true && !round.StaleHead &&
+        var candidate = ReadRounds().Where(round => round.Assessment?.Fileable == true && !round.StaleHead &&
             !(round.Filings ?? []).Any(attempt => attempt.Terminal) &&
             ((round.Filings ?? []).Any(attempt => attempt.Result is null) ||
                 (admissionOpen || (round.Filings ?? []).Count > 0) && RetryReady(round, now)) &&
@@ -122,7 +122,7 @@ internal sealed partial class ConductorBoardFillHost
 
     private void ReportFilings()
     {
-        foreach (var draft in _store.ReadAll())
+        foreach (var draft in ReadRounds())
         foreach (var attempt in (draft.Filings ?? []).Where(row => row.Result is not null && !row.Reported))
             if (_events.AppendRequired("board-fill-filed", attempt.GoalId, BoardFillFiledEvent.Format(draft, attempt),
                     attempt.FinishedAt, "board-fill-filed-" + attempt.Id))

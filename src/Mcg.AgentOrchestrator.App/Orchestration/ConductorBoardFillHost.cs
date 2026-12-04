@@ -41,6 +41,7 @@ internal sealed partial class ConductorBoardFillHost
     private string? _lastReadinessDetail;
     private readonly LinkedList<(string Detail, string EventId, DateTimeOffset ObservedAt)> _pendingReadiness = new();
     internal Task? CurrentRound => _round;
+    internal BoardFillDraftRoundCache Rounds { get; }
 
     // Drafting is read-only; optional filing delegates all goal mutations to the CLI intake seam.
     internal ConductorBoardFillHost(ConductorBoardFillDraftStore store,
@@ -60,6 +61,7 @@ internal sealed partial class ConductorBoardFillHost
         Func<IReadOnlyList<BoardFillDraftRound>, DateTimeOffset, IReadOnlyList<string>, IReadOnlyList<BacklogItem>>? schedulingBacklog = null)
     {
         _store = store;
+        Rounds = new(store);
         _draft = draft;
         _backlog = backlog;
         _schedulingBacklog = schedulingBacklog;
@@ -77,7 +79,7 @@ internal sealed partial class ConductorBoardFillHost
         _staleMainHead = staleMainHead ?? _mainHead;
         _preferredOrder = preferredOrder;
         _stalledEpics = stalledEpics;
-        _trackedEditsHold = new(store, events, trackedEdits ?? (() => (false, null)));
+        _trackedEditsHold = new(store, events, trackedEdits ?? (() => (false, null)), () => ReadRounds());
     }
 
     internal void ServiceTick(AgentOrchestratorKernel kernel, string? onlyGoalId = null)
@@ -110,22 +112,30 @@ internal sealed partial class ConductorBoardFillHost
         _kernel = kernel;
         if (!_recovered)
         {
-            foreach (var interrupted in _store.ReadAll().Where(round => round.Outcome is null))
+            foreach (var interrupted in ReadRounds().Where(round => round.Outcome is null))
                 _store.Finish(interrupted, Failed("interrupted"), now);
-            foreach (var unfinished in _store.ReadAll().Where(round => round.Outcome is not null && round.Assessment is null))
+            foreach (var unfinished in ReadRounds().Where(round => round.Outcome is not null && round.Assessment is null))
                 Assess(unfinished, null, new("unavailable", 0, [], "assessment-interrupted"), kernel);
             _recovered = true;
         }
         var held = Harvest(now);
         ReportFinished();
         var schedulingBacklog = policy.BoardFillMode == ConductorBoardFillMode.Shadow ? _schedulingBacklog : null;
-        var newestFirst = schedulingBacklog is null ? null : _store.ReadAll(newestFirst: true);
-        IReadOnlyList<BacklogItem> AcquireItems() => ConductorTickStepLedger.CountBacklogRows(
-            schedulingBacklog?.Invoke(newestFirst!, now, _epicMembership.QuestionIds()) ?? _backlog());
+        var newestFirst = schedulingBacklog is null ? null : ReadRounds(newestFirst: true);
+        IReadOnlyList<BacklogItem> AcquireItems() => ConductorTickStepLedger.MeasureBoardFill(
+            ConductorTickStepLedger.BoardFillBacklogAcquisition, () => ConductorTickStepLedger.CountBacklogRows(
+                schedulingBacklog?.Invoke(newestFirst!, now, _epicMembership.QuestionIds()) ?? _backlog()));
+        IReadOnlySet<string>? ReadEpicMembership(IReadOnlyList<BacklogItem> backlog) =>
+            ConductorTickStepLedger.MeasureBoardFill(ConductorTickStepLedger.BoardFillEpicMembership,
+                () => _epicMembership.Read(backlog, now));
         var items = AcquireItems();
-        var epicMembers = _epicMembership.Read(items, now);
-        if (epicMembers is not null) ServiceFiling(items, epicMembers, allowStart: schedulingBacklog is null);
-        newestFirst ??= _store.ReadAll(newestFirst: true);
+        var epicMembers = ReadEpicMembership(items);
+        if (epicMembers is not null)
+            ConductorTickStepLedger.MeasureBoardFill(ConductorTickStepLedger.BoardFillSelectionFiling,
+                () => ServiceFiling(items, epicMembers, allowStart: schedulingBacklog is null));
+
+        using var selection = ConductorTickStepLedger.OpenBoardFillStep(ConductorTickStepLedger.BoardFillSelectionFiling);
+        newestFirst ??= ReadRounds(newestFirst: true);
         var rounds = newestFirst.Reverse().ToArray();
         var goals = kernel.Goals.ToArray();
         var admission = epicMembers is null ? (Allowed: false, Reason: (string?)null)
@@ -137,14 +147,15 @@ internal sealed partial class ConductorBoardFillHost
         if (admission.Allowed && ReleaseContradictionHolds(items, observedMain))
         {
             items = AcquireItems();
-            epicMembers = _epicMembership.Read(items, now);
+            epicMembers = ReadEpicMembership(items);
             if (epicMembers is null) admission = (false, null);
         }
         var stopped = BoardFillConsecutiveNonDraftRounds.StoppedItems(rounds, now);
         var excluded = ConductorBoardFillDraftStore.AlreadyDrafted(items, observedMain, newestFirst);
         excluded.UnionWith(stopped.Keys);
         Func<BacklogItem, BacklogReadiness>? readiness = null;
-        var evaluate = ConductorTickStepLedger.CountReadinessEvaluations(item => (readiness ??= _readiness(kernel, items))(item));
+        var evaluate = ConductorTickStepLedger.CountReadinessEvaluations(item => ConductorTickStepLedger.MeasureBoardFill(
+            ConductorTickStepLedger.BoardFillReadiness, () => (readiness ??= _readiness(kernel, items))(item)));
         var candidates = BoardFillReadyItemSelector.EvaluateCandidates(items, goals, excluded, evaluate, rounds, observedMain).ToArray();
         ReportReadiness(candidates, now);
         if (!admission.Allowed) return admission.Reason;
@@ -173,6 +184,9 @@ internal sealed partial class ConductorBoardFillHost
         _round = Task.Run(() => RunRoundAsync(item.Id));
         return null;
     }
+
+    private IReadOnlyList<BoardFillDraftRound> ReadRounds(bool newestFirst = false) =>
+        ConductorTickStepLedger.MeasureBoardFill(ConductorTickStepLedger.BoardFillRoundRead, () => Rounds.Read(newestFirst));
 
     private (bool Allowed, string? Reason) DraftAdmission(IReadOnlyList<Goal> goals,
         IReadOnlyList<BoardFillDraftRound> rounds, ConductorAutonomyPolicy policy, bool held, DateTimeOffset now)
@@ -286,7 +300,7 @@ internal sealed partial class ConductorBoardFillHost
         catch (Exception exception) { result = new(Failed($"{exception.GetType().Name}: {exception.Message}"), null,
             new("failed", 0, [], exception.GetType().Name)); }
         _store.Finish(_running, result.Outcome, now);
-        var finished = _store.ReadAll().Single(round => round.Id == _running.Id);
+        var finished = ReadRounds().Single(round => round.Id == _running.Id);
         _trackedEditsHold.Enter(finished);
         Assess(finished, result.Markdown, result.Verification, _kernel!, result.RevisionAttempted, result.FirstPass);
         _running = null;
@@ -298,7 +312,7 @@ internal sealed partial class ConductorBoardFillHost
 
     private void ReportFinished()
     {
-        foreach (var round in _store.ReadAll().Where(round => round.Assessment is not null && !round.Reported))
+        foreach (var round in ReadRounds().Where(round => round.Assessment is not null && !round.Reported))
         {
             var detail = $"BOARD_FILL_DRAFT backlog={round.BacklogItemId[..Math.Min(8, round.BacklogItemId.Length)]} " +
                 $"outcome={round.Outcome} checks={round.Checks.Count(check => check.Passed)}/{round.Checks.Count} " +

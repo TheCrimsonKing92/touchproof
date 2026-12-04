@@ -53,12 +53,26 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
 
     // Provider sessions are learned from live heartbeats after enrollment. They are
     // metadata, not worker-build authority; keep the shared dispatch hash unchanged.
-    private static string BuildWorkerDispatchId(GoalId goalId, TaskId taskId, TaskDispatchRecord dispatch) =>
+    internal static string BuildWorkerDispatchId(GoalId goalId, TaskId taskId, TaskDispatchRecord dispatch) =>
         BackgroundDispatchRunner.BuildDispatchId(goalId, taskId, dispatch with { ProviderSessionId = null });
 
     internal AgentOrchestratorKernel Load(string goalId) => _repository.LoadGoalsAsync([new GoalId(goalId)]).GetAwaiter().GetResult();
 
+    internal void ApplyWorkerBuildJournals(GoalId goalId, TaskId taskId) =>
+        WithAppliedJournals(goalId, taskId, () => true);
+
+    private T WithAppliedJournals<T>(GoalId goalId, TaskId taskId, Func<T> action)
+    {
+        var journal = new WorkerBuildInvocationJournal(statePath, executionDirectory, goalId, taskId);
+        return journal.WithTaskLock(() =>
+        {
+            new WorkerBuildInvocationJournalApplier(this).Apply(journal, goalId, taskId);
+            return action();
+        });
+    }
+
     public bool ReconcileOutstanding(AgentOrchestratorKernel kernel, GoalId goalId, TaskId taskId, bool cancelled = false)
+        => WithAppliedJournals(goalId, taskId, () =>
     {
         var canonical = Load(goalId.Value).GetTask(goalId, taskId);
         foreach (var invocation in canonical.WorkerBuildInvocations.Where(i => !i.IsTerminal || !i.CustodyReleased))
@@ -66,7 +80,7 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
         canonical = Load(goalId.Value).GetTask(goalId, taskId);
         Synchronize(kernel, goalId, taskId, canonical.WorkerBuildInvocations);
         return canonical.WorkerBuildInvocations.All(i => i.IsTerminal && i.CustodyReleased);
-    }
+    });
 
     private static void Synchronize(AgentOrchestratorKernel kernel, GoalId goalId, TaskId taskId,
         IReadOnlyList<WorkerBuildInvocation> invocations)
@@ -114,21 +128,27 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
     public WorkerBuildConsumption Consume(AgentOrchestratorKernel kernel, GoalId goalId, TaskId taskId,
         IReadOnlyList<string> changedPaths, IReadOnlyList<string> dirtyPaths)
     {
-        var current = Load(goalId.Value);
+        var (current, rejection) = WithAppliedJournals(goalId, taskId, () =>
+        {
+            var loaded = Load(goalId.Value);
+            var canonical = loaded.GetTask(goalId, taskId);
+            var currentDispatchId = BuildWorkerDispatchId(goalId, taskId, canonical.LastDispatch
+                ?? throw new InvalidOperationException("Worker build consumer has no dispatch."));
+            // Invalid records are evidence refusals, not missing outcomes authorizing a completion build.
+            var invalid = ValidateHistory(kernel, goalId, taskId, canonical);
+            if (invalid is not null) return (loaded, invalid);
+            foreach (var pending in canonical.WorkerBuildInvocations.Where(i => i.DispatchId == currentDispatchId &&
+                         (!i.IsTerminal || !i.CustodyReleased)))
+                Reconcile(pending);
+            loaded = Load(goalId.Value);
+            return (loaded, ValidateHistory(kernel, goalId, taskId, loaded.GetTask(goalId, taskId)));
+        });
+        if (rejection is not null) return rejection;
         var task = current.GetTask(goalId, taskId);
         var dispatch = task.LastDispatch ?? throw new InvalidOperationException("Worker build consumer has no dispatch.");
         var reference = new WorkerBuildHostReference(statePath, executionDirectory, goalId.Value, taskId.Value,
             dispatch.DispatchedAt, BuildWorkerDispatchId(goalId, taskId, dispatch));
-        // Validate before reconciling custody or importing history. Invalid records are
-        // evidence refusals, not missing outcomes that authorize a completion build.
-        var rejection = ValidateHistory(kernel, goalId, taskId, task);
-        if (rejection is not null) return rejection;
         var invocations = task.WorkerBuildInvocations.Where(i => i.DispatchId == reference.DispatchId).ToArray();
-        foreach (var pending in invocations.Where(i => !i.IsTerminal || !i.CustodyReleased)) Reconcile(pending);
-        current = Load(goalId.Value);
-        task = current.GetTask(goalId, taskId);
-        rejection = ValidateHistory(kernel, goalId, taskId, task);
-        if (rejection is not null) return rejection;
         var required = WorkerBuildEvidenceRequirement.FindRequiredProjects(dispatch.WorkingDirectory, task.RequiredRole, changedPaths, dirtyPaths);
         var selection = SelectBuildTargets(dispatch.WorkingDirectory);
         if (selection?.Error is { } selectionError)

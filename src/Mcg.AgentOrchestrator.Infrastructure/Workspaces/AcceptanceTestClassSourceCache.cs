@@ -7,12 +7,15 @@ internal sealed class AcceptanceTestClassSourceCache
 {
     // Retain enough active goal trees to avoid evicting each goal before the next conductor tick.
     internal const int MaxWorktrees = 16;
+    private const int MaxRetainedValidatedWorktrees = 4 * MaxWorktrees;
     private static readonly AcceptanceTestClassSourceCache Shared = new();
     private static readonly AsyncLocal<AcceptanceTestClassSourceCache?> Scoped = new();
     private readonly object _sync = new();
     private readonly Dictionary<string, WorktreeEntry> _worktrees = new(StringComparer.Ordinal);
     private readonly Dictionary<string, object> _gates = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _recency = new();
+    private readonly Dictionary<string, WorktreeEntry> _retainedValidatedWorktrees = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> _validatedRecency = new();
     private readonly Func<string, AcceptanceTestClassSourceExtractStore?> _resolveStore;
     private long _parsedFileCount;
 
@@ -43,15 +46,16 @@ internal sealed class AcceptanceTestClassSourceCache
         Extract(worktreePath, paths, extractFile, sourceTexts, parsedSources, extractText, requireSyntaxStatus: false);
 
     internal IReadOnlyList<AcceptanceTestClassSourceScanner.FileExtract> ExtractValidated(
-        string worktreePath, IReadOnlyList<string> paths, SelectionSourceTexts sourceTexts) =>
+        string worktreePath, IReadOnlyList<string> paths, SelectionSourceTexts sourceTexts, bool retainValidatedExtracts) =>
         Extract(worktreePath, paths, extractFile: null, sourceTexts, parsedSources: null, extractText: null,
-            requireSyntaxStatus: true);
+            requireSyntaxStatus: true, retainValidatedExtracts);
 
     private IReadOnlyList<AcceptanceTestClassSourceScanner.FileExtract> Extract(
         string worktreePath, IReadOnlyList<string> paths,
         Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractFile,
         SelectionSourceTexts? sourceTexts, ImpactReplayTestSourceIndex.ParsedSources? parsedSources,
-        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText, bool requireSyntaxStatus)
+        Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractText, bool requireSyntaxStatus,
+        bool retainValidatedExtracts = false)
     {
         var root = Path.GetFullPath(worktreePath);
         object gate;
@@ -64,7 +68,12 @@ internal sealed class AcceptanceTestClassSourceCache
             // The store and the path callback do not carry syntax status.
             var store = requireSyntaxStatus || extractFile is not null ? null : _resolveStore(root);
             WorktreeEntry? previous;
-            lock (_sync) _worktrees.TryGetValue(root, out previous);
+            WorktreeEntry? retainedValidated = null;
+            lock (_sync)
+            {
+                _worktrees.TryGetValue(root, out previous);
+                if (retainValidatedExtracts) _retainedValidatedWorktrees.TryGetValue(root, out retainedValidated);
+            }
             var parsed = new CachedFile[paths.Count];
             var errors = new System.Runtime.ExceptionServices.ExceptionDispatchInfo?[paths.Count];
             // Cold scans dominate Developer preflight. Parse independent files concurrently,
@@ -73,7 +82,7 @@ internal sealed class AcceptanceTestClassSourceCache
             {
                 try
                 {
-                    parsed[index] = ReadFile(paths[index], previous, store, extractFile, sourceTexts,
+                    parsed[index] = ReadFile(paths[index], previous, retainedValidated, store, extractFile, sourceTexts,
                         parsedSources, extractText, requireSyntaxStatus);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
@@ -104,6 +113,7 @@ internal sealed class AcceptanceTestClassSourceCache
                     _worktrees.Remove(_recency.First!.Value);
                     _recency.RemoveFirst();
                 }
+                if (retainValidatedExtracts) RetainValidatedFiles(root, files);
             }
 
             // Publish the error status before refusing so an unchanged bad source stays a cache hit.
@@ -117,7 +127,20 @@ internal sealed class AcceptanceTestClassSourceCache
         }
     }
 
-    private CachedFile ReadFile(string inputPath, WorktreeEntry? previous,
+    // Called under _sync. The ordinary worktree entry may be forgotten, evicted or replaced independently.
+    private void RetainValidatedFiles(string root, Dictionary<string, CachedFile> files)
+    {
+        if (_retainedValidatedWorktrees.TryGetValue(root, out var published))
+            _validatedRecency.Remove(published.Recency);
+        _retainedValidatedWorktrees[root] = new WorktreeEntry(files, _validatedRecency.AddLast(root));
+        if (_retainedValidatedWorktrees.Count > MaxRetainedValidatedWorktrees)
+        {
+            _retainedValidatedWorktrees.Remove(_validatedRecency.First!.Value);
+            _validatedRecency.RemoveFirst();
+        }
+    }
+
+    private CachedFile ReadFile(string inputPath, WorktreeEntry? previous, WorktreeEntry? retainedValidated,
         AcceptanceTestClassSourceExtractStore? store,
         Func<string, AcceptanceTestClassSourceScanner.FileExtract>? extractFile,
         SelectionSourceTexts? sourceTexts, ImpactReplayTestSourceIndex.ParsedSources? parsedSources,
@@ -133,6 +156,14 @@ internal sealed class AcceptanceTestClassSourceCache
         if (cached is not null && cached.Length == length && cached.LastWriteUtc == lastWriteUtc &&
             (!requireSyntaxStatus || cached.HasSyntaxErrors.HasValue))
             return cached;
+
+        // A 200-source fixture trace found that Roslyn parsing and file-local extraction on validated
+        // misses dominated after Forget or a sibling scan, with 200 or 199 parses respectively.
+        if (retainedValidated is not null && retainedValidated.Files.TryGetValue(path, out var retained) &&
+            retained.Length == length && retained.LastWriteUtc == lastWriteUtc && retained.HasSyntaxErrors.HasValue &&
+            sourceTexts!.CanUseFileStamp(path, length, lastWriteUtc))
+            return retained;
+
         var parses = cached?.Parses ?? 0;
         bool? hasSyntaxErrors = null;
         AcceptanceTestClassSourceScanner.FileExtract extract;
