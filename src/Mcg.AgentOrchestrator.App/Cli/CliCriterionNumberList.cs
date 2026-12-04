@@ -25,7 +25,7 @@ internal static class CliCriterionNumberList
     }
 
     internal static bool TrySubmit(IReadOnlyList<string> args, OrchestratorWorkspace workspace,
-        Goal goal, CliPersistentStateRunner.OperatorIntentAttribution attribution, bool emitAgentReadEnvelope = false)
+        Goal goal, CliPersistentStateRunner.OperatorIntentAttribution attribution, bool emitAgentReadEnvelope, int? waitSeconds)
     {
         args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var hasJsonFlag);
         emitAgentReadEnvelope |= hasJsonFlag;
@@ -70,6 +70,9 @@ internal static class CliCriterionNumberList
         }).ToArray();
         OperatorIntentSubmissionOutput.PrintCriterionEvidenceBatch(persisted, workspace.OrchestratorDirectory,
             goal.Id.Value, targetLines, emitAgentReadEnvelope);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(
+            persisted.Select(intent => intent.Id).ToArray(), store, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
         return true;
     }
 }

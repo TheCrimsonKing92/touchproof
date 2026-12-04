@@ -30,6 +30,7 @@ internal static class ConductProgressEventClassifier
             "LOOP_RELAUNCH_NOT_REQUIRED" => "loop-relaunch",
             "LOOP_RELAUNCH_DRAIN" or "LOOP_RELAUNCH_DETACH" => "loop-relaunch",
             "LOOP_RELAUNCH_REBUILD" => "loop-relaunch",
+            UpgradeDrainEvent => UpgradeDrainKind,
             "LOOP_RELAUNCH_ROLLBACK" => "loop-relaunch-rollback",
             "LOOP_JANITORIAL_FAILED" => "loop-janitorial-failure",
             "LOOP_JANITORIAL_DEGRADED" => "loop-janitorial-degraded",
@@ -77,6 +78,9 @@ internal static class ConductProgressEventClassifier
 
         return kind.Length > 0;
     }
+
+    internal const string UpgradeDrainEvent = "LOOP_UPGRADE_DRAIN";
+    internal const string UpgradeDrainKind = "loop-upgrade-drain";
 
     private static string ClassifyGoalEvent(string line)
     {

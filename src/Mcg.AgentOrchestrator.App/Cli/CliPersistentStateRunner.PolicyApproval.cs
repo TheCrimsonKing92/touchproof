@@ -15,7 +15,7 @@ internal static partial class CliPersistentStateRunner
         OperatorIntentSubmissionSource submissionSource)
     {
         CliCommandHelp.ThrowIfInvalidFlags(args);
-        args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var emitAgentReadEnvelope);
+        args = OperatorIntentSubmissionWait.Strip(args, out var emitAgentReadEnvelope, out var waitSeconds);
         if (args.Count < 4 || args[1].StartsWith("--", StringComparison.Ordinal) ||
             !AcceptancePolicyChangeDecision.IsFullSha(args[2]))
             throw new ArgumentException(CliCommandHelp.ApprovePolicyChangeUsage);
@@ -35,10 +35,10 @@ internal static partial class CliPersistentStateRunner
             JsonSerializer.Serialize(new ApprovePolicyChangeOperatorIntentPayload(args[2].ToLowerInvariant(), reason), OperatorIntentJson.Options),
             [Path.GetFullPath(textFile)], attribution.Actor, attribution.Channel,
             attribution.AuthenticationAssurance, DateTimeOffset.UtcNow, ActorKind: attribution.ActorKind);
-        var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-            .EnqueueAsync(record).GetAwaiter().GetResult();
+        var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var persisted = store.EnqueueAsync(record).GetAwaiter().GetResult();
         OperatorIntentSubmissionOutput.PrintAnswer(persisted, workspace.OrchestratorDirectory,
             goalId.Value, emitAgentReadEnvelope);
-        return false;
+        return OperatorIntentSubmissionWait.RunIfRequested(persisted, store, waitSeconds);
     }
 }
