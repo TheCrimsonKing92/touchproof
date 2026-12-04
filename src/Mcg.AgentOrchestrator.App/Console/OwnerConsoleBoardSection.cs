@@ -30,7 +30,7 @@ internal sealed record OwnerConsoleBoardSection(string Project, OwnerConsoleBoar
     }
 
     internal static ImmutableArray<OwnerConsoleBoardRow> Flatten(IEnumerable<OwnerConsoleBoardSection> sections) =>
-        sections.OrderBy(section => section.Goals.IsEmpty && section.Header.State != "onboarding")
+        sections.OrderBy(section => section.Goals.IsEmpty && !section.Header.Collapsed && section.Header.State != "onboarding")
             .SelectMany(section => section.Goals.Prepend(section.Header)).ToImmutableArray();
 
     // WithDecisions updates goal ranks after source composition. Restore section boundaries at the view seam.
@@ -41,7 +41,7 @@ internal sealed record OwnerConsoleBoardSection(string Project, OwnerConsoleBoar
         var order = projects.Concat(model.Board.Select(row => row.Project)).Distinct(StringComparer.OrdinalIgnoreCase);
         var attention = new OwnerConsoleBoardSectionOrder(model.Decisions);
         var sectioned = model.BoardScope.ProjectCount > 1;
-        return model with { Board = order.OrderBy(project => !groups[project].Any(row => !row.IsDiagnostic || row.State == "onboarding"))
+        return model with { Board = order.OrderBy(project => !groups[project].Any(row => !row.IsDiagnostic || row.Collapsed || row.State == "onboarding"))
             .ThenBy(project => sectioned ? attention.Tier(groups[project]) : 0)
             .SelectMany(project => groups[project]
             .OrderBy(row => row.IsDiagnostic ? 0 : 1)

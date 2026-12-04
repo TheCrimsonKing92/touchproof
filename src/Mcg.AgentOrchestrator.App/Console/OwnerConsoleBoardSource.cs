@@ -13,13 +13,17 @@ internal sealed record OwnerConsoleScopeCommandResult(string Message, bool Succe
 // Owns BOARD reads and observers for the current project scope, for one console instance.
 internal sealed class OwnerConsoleBoardSource(string launchProject, OwnerConsoleProjectScope initialScope,
     Func<IReadOnlyList<OwnerConsoleBoardProject>> catalog, TimeProvider clock,
-    OwnerConsoleBoardProject? launchWorkspace = null) : IDisposable
+    OwnerConsoleBoardProject? launchWorkspace = null, Func<string, IOrchestratorStateQueries>? stateQueries = null) : IDisposable
 {
     private readonly object _sync = new();
     private OwnerConsoleProjectScope _scope = initialScope;
     private readonly SemaphoreSlim _reads = new(1, 1);
     private readonly Dictionary<string, ProjectReads> _projects = new(StringComparer.OrdinalIgnoreCase);
+    private readonly OwnerConsoleCollapsedSectionCache _sectionCache = new();
+    private readonly Func<string, IOrchestratorStateQueries> _stateQueries = stateQueries ??
+        (path => new EmptyOwnerConsoleStateQueries(path));
     private HashSet<string> _activeProjects = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlySet<string>? _collapsedProjects;
     private bool _disposed;
     internal int RetainedProjects => _projects.Count;
     internal OrchestratorProjectRegistry? Registry { get; private init; }
@@ -68,7 +72,7 @@ internal sealed class OwnerConsoleBoardSource(string launchProject, OwnerConsole
     }
 
     internal async Task<OwnerConsoleViewModel> ComposeAsync(OwnerConsoleViewModel own,
-        CancellationToken token = default, bool force = false)
+        CancellationToken token = default, bool force = false, IReadOnlySet<string>? collapsed = null)
     {
         await _reads.WaitAsync(token);
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -77,12 +81,16 @@ internal sealed class OwnerConsoleBoardSource(string launchProject, OwnerConsole
             ObjectDisposedException.ThrowIf(_disposed, this);
             OwnerConsoleProjectScope scope;
             lock (_sync) scope = _scope;
-            return await OwnerConsoleBoardComposer.ComposeAsync(launchProject, scope, catalog, clock,
+            var collapseSnapshot = collapsed?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            collapseSnapshot?.Remove(launchProject);
+            var (model, effectiveCollapsed) = await OwnerConsoleBoardComposer.ComposeAsync(launchProject, scope, catalog, clock,
                 launchWorkspace, own, token, project =>
                 {
                     used.Add(Key(project));
                     return Project(project);
-                }, force);
+                }, force, collapseSnapshot, _sectionCache);
+            _collapsedProjects = effectiveCollapsed;
+            return model;
         }
         finally { _activeProjects = used; Prune(used); _reads.Release(); }
     }
@@ -93,6 +101,9 @@ internal sealed class OwnerConsoleBoardSource(string launchProject, OwnerConsole
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            token.ThrowIfCancellationRequested();
+            if (_collapsedProjects?.Contains(project.Name) == true)
+                return _sectionCache.Get(project.Name).Landed is not null;
             return (await Project(project).MetadataAsync(token)).Any(goal => goal.PromotionFact is not null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not ObjectDisposedException) { return false; }
@@ -105,7 +116,7 @@ internal sealed class OwnerConsoleBoardSource(string launchProject, OwnerConsole
     private ProjectReads Project(OwnerConsoleBoardProject project)
     {
         var key = Key(project);
-        if (!_projects.TryGetValue(key, out var reads)) _projects.Add(key, reads = new(project, clock));
+        if (!_projects.TryGetValue(key, out var reads)) _projects.Add(key, reads = new(project, clock, _stateQueries));
         return reads;
     }
 
@@ -119,7 +130,7 @@ internal sealed class OwnerConsoleBoardSource(string launchProject, OwnerConsole
     {
         // Do not dispose a connection under an active read (including a late canceled read).
         _reads.Wait();
-        try { if (_disposed) return; _disposed = true; Prune([]); }
+        try { if (_disposed) return; _disposed = true; Prune([]); _sectionCache.Clear(); }
         finally { _reads.Release(); }
     }
 
@@ -132,11 +143,11 @@ internal sealed class OwnerConsoleBoardSource(string launchProject, OwnerConsole
         private IReadOnlyList<GoalSummary>? _metadata;
         internal OwnerConsoleViewModelBuilder Builder { get; }
 
-        internal ProjectReads(OwnerConsoleBoardProject project, TimeProvider clock)
+        internal ProjectReads(OwnerConsoleBoardProject project, TimeProvider clock, Func<string, IOrchestratorStateQueries> stateQueries)
         {
+            _state = stateQueries(project.StatePath);
             _stateChanges = new(project.StatePath);
             _portfolioChanges = new(project.PortfolioPath);
-            _state = new EmptyOwnerConsoleStateQueries(project.StatePath);
             Builder = new(_state, new NoQuestions(), new NoLiveness(), new PortfolioGoalEpicLookup(project.PortfolioPath),
                 clock, boardMarker: _stateChanges.Observe, epicMarker: _portfolioChanges.Observe);
         }
