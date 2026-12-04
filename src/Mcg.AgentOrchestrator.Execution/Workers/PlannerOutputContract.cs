@@ -839,6 +839,7 @@ internal static partial class PlannerOutputContract
         var precedingCitations = CollectExplicitCitations(
             plan[..targetHeading.Index],
             workingDirectory);
+        var markedTargetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rewrittenTargets = revalidateDurablePlan ? ReadRewrittenTargetCitations(plan) : [];
         var targetCitations = BacktickedCitation().Matches(targetSection);
         for (var citationIndex = 0; citationIndex < targetCitations.Count; citationIndex++)
@@ -913,6 +914,7 @@ internal static partial class PlannerOutputContract
             }
 
             inheritedNewFileMarker = inheritedNewFileMarker ||
+                markedTargetPaths.Contains(candidate) ||
                 precedingCitations.TryGetValue(Path.GetFileName(candidate), out var priorMatches) &&
                 priorMatches.Any(item =>
                     item.IsNewFile &&
@@ -933,6 +935,7 @@ internal static partial class PlannerOutputContract
                     return false;
                 }
 
+                markedTargetPaths.Add(candidate);
                 continue;
             }
 
@@ -1829,10 +1832,10 @@ internal static partial class PlannerOutputContract
     [GeneratedRegex(@"\p{L}[\p{L}\p{Nd}]*")]
     private static partial Regex SubstantiveWord();
 
-    [GeneratedRegex(@"(?i)(?:\bnew[ \t]+file\b|\b(?:create|add)\b(?:[ \t]+(?:a|an|the|new))?)[^`\r\n]{0,24}$")]
+    [GeneratedRegex(NewFileCitationMarkerRule.PrefixPattern)]
     private static partial Regex NewFileCitationPrefix();
 
-    [GeneratedRegex(@"(?i)^[ \t]*(?:—[ \t]*new[ \t]+(?:file\b|(?:[A-Za-z][A-Za-z/-]*[ \t]+){0,3}(?:store|class|record|interface|enum|struct|test|fixture|script|document|receipt|file)\b(?=[ \t]*(?:[.,;:]|$)))|\([ \t]*new[ \t]+file[ \t]*\)|\([ \t]*new[ \t]+file[ \t]*[,;:][ \t]*[^)\s][^)]*\))")]
+    [GeneratedRegex(NewFileCitationMarkerRule.SuffixPattern)]
     private static partial Regex NewFileCitationSuffix();
 
     [GeneratedRegex(@"\s[/\\]\s")]

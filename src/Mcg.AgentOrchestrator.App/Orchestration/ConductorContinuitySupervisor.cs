@@ -815,11 +815,11 @@ internal sealed partial class ConductorContinuitySupervisor(
                                 }
                                 upgradeOutcome = schemaUpgrade.Execute(dll, commit, binding,
                                     result.TerminationConfirmed, stdoutPath, token);
-                                if (upgradeOutcome.Reason == "plan-unavailable")
+                                if (upgradeOutcome.Before is null)
                                     TryAppendConductEvent($"LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE attempt={attempt} successor={commit}");
                                 if (upgradeOutcome.Applied || upgradeOutcome.Failed)
                                     EmitHandoff(upgradeOutcome.Applied ? "applied" : "failed", attempt,
-                                        $"LOOP_HANDOFF_SCHEMA_UPGRADE stores={upgradeOutcome.Stores} backup={upgradeOutcome.BackupDirectory} " +
+                                        $"LOOP_HANDOFF_SCHEMA_UPGRADE stores={upgradeOutcome.Stores} {upgradeOutcome.CompatibilityFields} backup={upgradeOutcome.BackupDirectory} " +
                                         $"result={(upgradeOutcome.Applied ? "applied" : "failed")}", result.ProcessId, stdoutPath, stderrPath);
                                 if (upgradeOutcome.Applied) appliedUpgrade = upgradeOutcome;
                                 if (upgradeOutcome.Failed)
@@ -861,7 +861,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                             attempt,
                             $"LOOP_HANDOFF_FAILED attempt={attempt} phase={phase} " +
                             (upgradeOutcome is { Failed: true }
-                                ? $"reason={upgradeOutcome.Reason} stores={upgradeOutcome.Stores} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} detail={Sanitize(upgradeOutcome.Detail)}"
+                                ? $"reason={upgradeOutcome.Reason} stores={upgradeOutcome.Stores} {upgradeOutcome.CompatibilityFields} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} detail={Sanitize(upgradeOutcome.Detail)}"
                                 : $"reason={Sanitize($"{ex.GetType().Name}:{ex.Message}")}") +
                             (stagingDisabled ? " stagingDisabled=true" : string.Empty),
                             result.ProcessId,

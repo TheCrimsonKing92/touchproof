@@ -48,9 +48,9 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
     private bool _acting;
     private OwnerConsolePane _focusedPane = OwnerConsolePane.Decisions;
     private readonly OwnerConsoleBoardCollapse _collapse = new();
+    internal IReadOnlySet<string> CollapsedProjects => _collapse.Snapshot();
     internal bool ActivityFollowing => _activityPane.Following;
     internal string? ActivityFilter => _activityPane.Filter;
-    private View? _commandReturnFocus;
     public bool ActionRunning => _acting || _operation.IsRunning;
     internal Task Completion => _operation.Completion;
 
@@ -75,7 +75,7 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
 
     public bool EditingCommand { get; set; }
     string? IOwnerConsoleKeySurface.CompletionHint { set => _completionHint = value; }
-    public View? CommandReturnFocus { get => _commandReturnFocus; set => _commandReturnFocus = value; }
+    public View? CommandReturnFocus { get; set; }
     int IOwnerConsoleKeySurface.HintWidth => _hints.Viewport.Width;
     int IOwnerConsoleKeySurface.SelectedBoardIndex => _selection.Index;
     string? IOwnerConsoleKeySurface.SelectedFieldKey { get => _state.SelectedFieldKey; set => _state.SelectedFieldKey = value; }

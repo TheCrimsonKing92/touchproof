@@ -11,6 +11,19 @@ public static class StateDbMigrations
         StateSchemaCompatibility Compatibility,
         Action<SqliteConnection> Apply);
 
+    private sealed record MigrationDefinition(
+        int Number,
+        string Name,
+        StateSchemaCompatibility Compatibility,
+        Action<SqliteOrchestratorStateRepository, SqliteConnection> Apply)
+    {
+        internal MigrationDefinition(int number, string name, StateSchemaCompatibility compatibility,
+            Action<SqliteConnection> apply)
+            : this(number, name, compatibility, (_, connection) => apply(connection))
+        {
+        }
+    }
+
     private const int CurrentMigrationNumber = 17;
     private const int FirstSupportedReaderVersion = 1;
     private const string MinimumReaderKey = "min_compatible_reader_version";
@@ -20,13 +33,27 @@ public static class StateDbMigrations
     internal static StoreSetupPlanEntry Plan(string dbPath, int runtimeMigrationNumber)
     {
         StoreSetupRunner.WorkspacePathGuard(dbPath);
-        if (!StoreSetupRunner.TargetExists(dbPath)) return new("state-migrations", dbPath, null, runtimeMigrationNumber);
+        if (!StoreSetupRunner.TargetExists(dbPath)) return CreatePlan(dbPath, null, runtimeMigrationNumber);
         using var snapshot = new StoreInspectionSnapshot(dbPath);
         var version = ReadPlannedVersion(snapshot.Connection, dbPath, runtimeMigrationNumber, out _);
         if (version == runtimeMigrationNumber && !string.Equals(snapshot.ReadJournalMode(), "wal", StringComparison.OrdinalIgnoreCase))
-            version = runtimeMigrationNumber - 1;
-        return new("state-migrations", dbPath, version, runtimeMigrationNumber);
+            // The synthetic version gap requests journal repair and has no pending migration declaration.
+            return new("state-migrations", dbPath, runtimeMigrationNumber - 1, runtimeMigrationNumber);
+        return CreatePlan(dbPath, version, runtimeMigrationNumber);
     }
+
+    private static StoreSetupPlanEntry CreatePlan(string dbPath, int? recorded, int required) =>
+        new("state-migrations", dbPath, recorded, required)
+        {
+            PendingSteps = DeclaredSteps
+                .Where(step => step.Number > (recorded ?? 0) && step.Number <= required)
+                .Select(step => new StoreSetupPendingStep(step.Number, step.Compatibility?.Kind switch
+                {
+                    StateSchemaCompatibilityKind.Expand => StoreSetupPendingStep.Expand,
+                    StateSchemaCompatibilityKind.Breaking => StoreSetupPendingStep.Breaking,
+                    _ => StoreSetupPendingStep.Unknown
+                })).ToArray()
+        };
 
     private static int? ReadPlannedVersion(
         SqliteConnection connection, string dbPath, int runtimeMigrationNumber, out int maximum)
@@ -273,14 +300,18 @@ public static class StateDbMigrations
     }
 
     internal static Migration[] Steps(SqliteOrchestratorStateRepository repository) =>
+        DeclaredSteps.Select(step => new Migration(step.Number, step.Name, step.Compatibility,
+            connection => step.Apply(repository, connection))).ToArray();
+
+    private static readonly MigrationDefinition[] DeclaredSteps =
     [
         new(1, "core-state-schema", StateSchemaCompatibility.Breaking("Seeds metadata and engineering practices."),
-            repository.ApplyCoreSchemaMigration),
+            (repository, connection) => repository.ApplyCoreSchemaMigration(connection)),
         new(2, "worktree-cleanup-state", StateSchemaCompatibility.Expand, ApplyCleanupStateSchema),
         new(3, "spawn-registry", StateSchemaCompatibility.Expand, ApplySpawnRegistrySchema),
         new(4, "backlog-intake-records", StateSchemaCompatibility.Expand, ApplyBacklogIntakeSchema),
         new(5, "model-fit-outcome-backfill", StateSchemaCompatibility.Breaking("Backfills existing model fit history with UPDATE."),
-            repository.ApplyModelFitHistoryBackfillMigration),
+            (repository, connection) => repository.ApplyModelFitHistoryBackfillMigration(connection)),
         new(6, "spawn-registry-owner-identity", StateSchemaCompatibility.ExpandAddingColumns(
             StateSchemaColumnSeed.Unknowable("spawn_registry", "owner_process_id", "Legacy registrations stored the child PID and a logical owner ID only."),
             StateSchemaColumnSeed.Unknowable("spawn_registry", "owner_process_started_at", "Legacy registrations stored only the child process start time."),
@@ -294,7 +325,7 @@ public static class StateDbMigrations
             StateSchemaColumnSeed.Unknowable("state_outbox", "quarantine_reason", "Legacy outbox rows stored no quarantine reason."),
             StateSchemaColumnSeed.Unknowable("state_outbox", "processing_token", "Legacy outbox rows stored no processing lease token."),
             StateSchemaColumnSeed.Unknowable("state_outbox", "processing_started_at", "Legacy outbox rows stored no processing lease start time.")),
-            repository.ApplyStateOutboxLeaseSchemaMigration),
+            (repository, connection) => repository.ApplyStateOutboxLeaseSchemaMigration(connection)),
         new(9, "source-backlog-authoritative-claims", StateSchemaCompatibility.Expand, ApplySourceBacklogClaimSchema),
         new(10, "goal-replacement-fingerprint-inputs", StateSchemaCompatibility.ExpandAddingColumns(
             StateSchemaColumnSeed.ConstantDefault("goal_replacement_audit", "objective_hash", "''", "Replay treats a blank objective hash as an uncaptured legacy input."),
