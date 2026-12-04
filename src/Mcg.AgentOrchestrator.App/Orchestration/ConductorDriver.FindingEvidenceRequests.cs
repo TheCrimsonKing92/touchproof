@@ -390,8 +390,9 @@ internal sealed partial class ConductorDriver
                 batches.Count > 1, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity, decision, reusedRedDecision);
             return true;
         }
-        if (!TryRestorePendingBaselineCandidate(goal, runnable.Request, candidateSha!, requestContext,
-                out var evidence, out var evidenceAttempt) && !TryReconcileFocusedEvidenceAttempt(
+        var restoredBaselineCandidate = TryRestorePendingBaselineCandidate(goal, runnable.Request, candidateSha!, requestContext,
+            out var evidence, out var evidenceAttempt);
+        if (!restoredBaselineCandidate && !TryReconcileFocusedEvidenceAttempt(
                 goal,
                 policy,
                 runnable.Request,
@@ -436,7 +437,8 @@ internal sealed partial class ConductorDriver
                 goal, requestingTask, policy, runnable, candidateSha!, findingRoundFingerprint, requestContext,
                 evidence, initialArmReceipts,
                 out evidence, out var armReceipts, out var receiptIdentity, out decision,
-                stageRerunSuppressions: StageRerunSuppressions))
+                stageRerunSuppressions: StageRerunSuppressions,
+                allowDeveloperSourceRepair: sourceRepair && !restoredBaselineCandidate))
         {
             decision = FindingRoundBatchCoordinator.CompleteMissingBaseline(this, goal, requestingTask, runnable,
                 batches.Count > 1, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity, decision, reusedRedDecision);

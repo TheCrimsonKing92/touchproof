@@ -125,13 +125,16 @@ internal sealed partial class ConductorDriver
         out string receiptIdentity,
         out FailedGoalFindingObservation decision,
         string? existingCandidateReceiptId = null,
-        Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions = null)
+        Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions = null,
+        bool allowDeveloperSourceRepair = false)
     {
         evidence = initialEvidence;
         arms = initialArms;
         receiptIdentity = batch.Identity;
         decision = FailedGoalFindingObservation.None;
         if (!FindingEvidenceCandidateAttribution.IsCandidateOnlyRed(candidateSha, initialArms, out var candidateOnlyRed) ||
+            (allowDeveloperSourceRepair && !initialEvidence.IsValidEvidence &&
+             DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, candidateSha, initialArms, batch) is not null) ||
             EveryFailingTestIsInsideCandidateChanges(
                 goal, batch, candidateOnlyRed.FailingTestIdentities ?? []))
         {

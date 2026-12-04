@@ -53,6 +53,28 @@ public sealed class CandidateRedSourceRepairRouteTests
     }
 
     [Fact]
+    public void FreshCandidateOnlyRed_RoutesWithoutAcquiringBaseline()
+    {
+        using var scenario = new Scenario(storedBaseline: null, runEvidence: (request, trx) =>
+        {
+            var red = CandidateRedFindingEvidence(request, Candidate, FailingTest);
+            var candidate = Assert.Single(red.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
+            var check = Assert.Single(candidate.Checks) with { TestResultPaths = [trx] };
+            return red with { Checks = [check], Arms = [candidate with { Checks = [check] }] };
+        });
+
+        scenario.AssertDeveloperRoute(scenario.Observe());
+        Assert.Equal(scenario.PlainRequest.Request, Assert.Single(scenario.Runs));
+        var superseded = Assert.Single(scenario.Accounting, item => item.Kind == "superseded");
+        Assert.Equal(scenario.ControlRequest.Identity, superseded.Identity);
+        Assert.Equal(scenario.Receipt.ReceiptId, superseded.ReceiptId);
+        var covered = Assert.Single(scenario.Plan().RedCovered);
+        Assert.Equal(scenario.PlainRequest.Identity, covered.Batch.Identity);
+        Assert.Single(covered.Receipt.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
+        Assert.DoesNotContain(covered.Receipt.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+    }
+
+    [Fact]
     public void SettledUnavailableNegativeControl_RoutesDeveloperWhenRuleAccepts()
     {
         using var scenario = new Scenario();
@@ -87,10 +109,17 @@ public sealed class CandidateRedSourceRepairRouteTests
         Assert.Equal(accepted.Receipt.ReceiptId, witness.ReceiptId);
         Assert.Equal(AgentRole.Developer, witness.Role);
 
-        using var rejected = new Scenario();
-        rejected.SettleTimedOutControl();
-        rejected.RejectRepair(runningProcess: true);
-        Assert.Equal(FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired, rejected.Observe().Kind);
+        using var rejected = new Scenario(storedBaseline: FindingEvidenceArmDisposition.Red,
+            runEvidence: (_, _) => throw new DotnetBuildSlotsBusyException(new DotnetBuildLeaseAcquisition.SlotsBusy("focused", [])));
+        Assert.Equal(rejected.PlainRequest.Identity, Assert.Single(rejected.Plan().RedCovered).Batch.Identity);
+        var pending = rejected.Observe();
+        Assert.Equal(FailedGoalFindingObservationKind.FindingEvidencePending, pending.Kind);
+        Assert.Null(pending.TargetTaskId);
+        Assert.Equal(rejected.ControlRequest.Request, Assert.Single(rejected.Runs));
+        Assert.False(rejected.IsSettled);
+        var rejectedWitness = Assert.Single(rejected.Accounting,
+            item => item.Kind == "suppressed-selection" && item.ReceiptId == rejected.Receipt.ReceiptId);
+        Assert.Null(rejectedWitness.Role);
         Assert.DoesNotContain(rejected.Accounting, IsSourceRepairWitness);
     }
 
@@ -116,9 +145,11 @@ public sealed class CandidateRedSourceRepairRouteTests
         internal FindingEvidenceRequestGroup ControlRequest => _groups[1];
         internal FindingEvidenceReceipt Receipt { get; }
         internal FindingRoundBatchAccounting.Observation[] Accounting => FindingRoundBatchAccounting.Read(_goal, _identity);
+        internal bool IsSettled => FindingRoundBatchAccounting.Summarize(_goal, _tester, _identity, "fixture").IsSettled;
         internal IEnumerable<ProgressEvent> RunEvents => _goal.Timeline.Where(item => item.Kind == ProgressKind.FindingEvidenceRunRecorded);
 
-        internal Scenario()
+        internal Scenario(FindingEvidenceArmDisposition? storedBaseline = FindingEvidenceArmDisposition.Green,
+            Func<string, string, FocusedEvidenceRunResult>? runEvidence = null)
         {
             _goal = _kernel.CreateGoal("Route an existing candidate RED for source repair", [_developer, _tester, _reviewer]);
             _kernel.ActivateGoal(_goal.Id, DefaultAgents());
@@ -151,15 +182,19 @@ public sealed class CandidateRedSourceRepairRouteTests
             _round = round;
             Assert.Equal(new[] { plain.StableId, control.StableId }, _round.Findings.Select(finding => finding.StableId));
 
+            var trx = Path.Combine(_root, "candidate.trx");
+            ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trx, FailingTest);
             _driver = MakeDriver(
                 getPreReviewEvidenceContext: _ => NoPreReviewContext(Candidate),
+                getLandingFileScopes: _ => [],
                 resolveFindingEvidenceSiblingClasses: (_, _, _) => [],
                 focusedEvidenceAttemptCoordinator: new ConductorParallelAcceptanceAttemptCoordinator(
                     _root, TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null),
                 runFocusedEvidence: (_, request) =>
                 {
                     Runs.Add(request);
-                    return new FocusedEvidenceRunResult(request, false, false, "Unexpected focused evidence run", []);
+                    return runEvidence?.Invoke(request, trx) ??
+                        new FocusedEvidenceRunResult(request, false, false, "Unexpected focused evidence run", []);
                 },
                 recordFindingEvidenceRequest: (goalId, taskId, message) => _kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
                 recordFindingEvidenceRun: (goalId, taskId, message) => _kernel.RecordFindingEvidenceRun(goalId, taskId, message),
@@ -180,17 +215,21 @@ public sealed class CandidateRedSourceRepairRouteTests
             Assert.NotEqual(PlainRequest.Identity, ControlRequest.Identity);
 
             var receiptId = ReceiptId(PlainRequest.Identity);
-            var trx = Path.Combine(_root, "candidate.trx");
-            ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trx, FailingTest);
+            var arms = new List<FindingEvidenceArmReceipt>
+            {
+                new(FindingEvidenceArm.Candidate, Candidate, FindingEvidenceArmDisposition.Red, true, false,
+                    "Candidate failed", FailingTestIdentities: [FailingTest], ExecutedTestCount: 1, TestResultPaths: [trx])
+            };
+            if (storedBaseline is { } disposition)
+            {
+                var baselineIsGreen = disposition == FindingEvidenceArmDisposition.Green;
+                arms.Add(new(FindingEvidenceArm.Baseline, Baseline, disposition, true, baselineIsGreen,
+                    baselineIsGreen ? "Baseline passed" : "Baseline failed",
+                    FailingTestIdentities: baselineIsGreen ? [] : [FailingTest], ExecutedTestCount: 1));
+            }
             Receipt = new FindingEvidenceReceipt(receiptId, Candidate, PlainRequest.TypedRequest, true, false,
-                "Candidate RED with a green baseline",
-                Arms:
-                [
-                    new(FindingEvidenceArm.Candidate, Candidate, FindingEvidenceArmDisposition.Red, true, false,
-                        "Candidate failed", FailingTestIdentities: [FailingTest], ExecutedTestCount: 1, TestResultPaths: [trx]),
-                    new(FindingEvidenceArm.Baseline, Baseline, FindingEvidenceArmDisposition.Green, true, true,
-                        "Baseline passed", ExecutedTestCount: 1)
-                ],
+                "Candidate RED",
+                Arms: arms,
                 RequestDispositions:
                 [
                     new(plain.StableId, PlainRequest.Identity, "covered-by-receipt", Decision: FindingEvidenceRequestDecision.CoveredByReceipt,
@@ -198,6 +237,7 @@ public sealed class CandidateRedSourceRepairRouteTests
                         SourceReceiptIds: [receiptId], ExecutionBasisIdentity: _identity.ExecutionBasisIdentity)
                 ],
                 FindingRoundFingerprint: _identity.RoundFingerprint, ExecutionBasisIdentity: _identity.ExecutionBasisIdentity);
+            if (storedBaseline is null) return;
             _kernel.RecordFindingEvidenceOutcome(_goal.Id, _tester.Id, plain.StableId,
                 new(true, receiptId, ResultReason: FindingEvidenceOutcomeReason.CandidateRed,
                     RequestedSelectionIdentity: PlainRequest.Identity), Receipt);
@@ -234,7 +274,7 @@ public sealed class CandidateRedSourceRepairRouteTests
                 PlainRequest.Findings[0].StableId, Receipt);
             FindingRoundBatchCoordinator.RecordSettledPlan(_driver, _goal, _tester, Candidate, _identity.RoundFingerprint,
                 _identity.ExecutionBasisIdentity, plan, Candidate, _driver._getFindingEvidenceEngineSettings(_goal));
-            Assert.True(FindingRoundBatchAccounting.Summarize(_goal, _tester, _identity, "fixture").IsSettled);
+            Assert.True(IsSettled);
         }
 
         internal void RejectRepair(bool runningProcess)
