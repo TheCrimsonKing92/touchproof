@@ -53,6 +53,9 @@ internal static class CliScopeApprovalCommands
         if (args[0].Equals(OperatorIntentVerbs.ApprovePolicyChange, StringComparison.OrdinalIgnoreCase))
             return SubmitPolicyChangeApprovalIntent(args, stateRepository, workspace, ref currentGoal, submissionSource);
         args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var json);
+        args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
+        if (json && waitSeconds.HasValue)
+            throw new ArgumentException(CliCommandHelp.IntegrationScopeUsage);
         if (args.Count < 2) throw new ArgumentException(CliCommandHelp.IntegrationScopeUsage);
         var goalId = ResolveSingleGoalCommandGoalId(stateRepository, currentGoal?.Id.Value, args[1]);
         var payload = ParseIntegrationScope(args, goalId.Value);
@@ -63,9 +66,11 @@ internal static class CliScopeApprovalCommands
             OperatorIntentVerbs.IntegrationScope, goalId.Value, null, JsonSerializer.Serialize(payload, OperatorIntentJson.Options),
             [Path.GetFullPath(ResolveFlagValue(args, "--text-file")!)], attribution.Actor, attribution.Channel,
             attribution.AuthenticationAssurance, DateTimeOffset.UtcNow, ActorKind: attribution.ActorKind);
-        var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-            .EnqueueAsync(intent).GetAwaiter().GetResult();
+        var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
         OperatorIntentSubmissionOutput.PrintAnswer(persisted, workspace.OrchestratorDirectory, goalId.Value, json);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
         return false;
     }
 }

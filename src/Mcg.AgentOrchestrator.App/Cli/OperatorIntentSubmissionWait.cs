@@ -45,21 +45,39 @@ internal static class OperatorIntentSubmissionWait
         return remaining is null ? args : remaining;
     }
 
-    internal static int RunIfRequested(string intentId, IOperatorIntentStore store, TextWriter output, int? waitSeconds)
+    internal static IReadOnlyList<string> Strip(IReadOnlyList<string> args, out bool json, out int? waitSeconds) =>
+        Strip(OperatorIntentSubmissionOutput.StripJsonFlag(args, out json), json, out waitSeconds);
+
+    internal static IReadOnlyList<string> Strip(IReadOnlyList<string> args, bool json, out int? waitSeconds)
+    {
+        var remaining = Strip(args, out waitSeconds);
+        if (json && waitSeconds.HasValue)
+            throw new ArgumentException(CliCommandHelp.GetUsage(args));
+        return remaining;
+    }
+
+    internal static int RunIfRequested(string intentId, IOperatorIntentStore store, TextWriter output, int? waitSeconds) =>
+        waitSeconds.HasValue ? RunIfRequested([intentId], store, output, waitSeconds) : 0;
+
+    // The persisted-command handlers return whether the kernel state needs saving.
+    internal static bool RunIfRequested(OperatorIntentRecord intent, IOperatorIntentStore store, int? waitSeconds)
+    {
+        var exitCode = RunIfRequested(intent.Id, store, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
+        return false;
+    }
+
+    internal static int RunIfRequested(IReadOnlyList<string> intentIds, IOperatorIntentStore store, TextWriter output, int? waitSeconds)
     {
         if (waitSeconds is not { } seconds)
             return 0;
 
         var (clock, pollInterval, delay) = PollingOverride.Value
             ?? (TimeProvider.System, TimeSpan.FromSeconds(1), Thread.Sleep);
-        return Run(intentId, store, output, clock, pollInterval, delay, seconds);
-    }
-
-    internal static int Run(string intentId, IOperatorIntentStore store, TextWriter output,
-        TimeProvider clock, TimeSpan pollInterval, Action<TimeSpan> delay, int waitSeconds) =>
-        CliCriterionEvidenceIntents.PrintStatus(
-            ["operator-intent-status", intentId, ValuePrefix + waitSeconds.ToString(CultureInfo.InvariantCulture)],
+        return CliCriterionEvidenceIntents.PrintStatus(
+            ["operator-intent-status", .. intentIds, ValuePrefix + seconds.ToString(CultureInfo.InvariantCulture)],
             store, output, clock, pollInterval, delay);
+    }
 
     internal static IDisposable Push(TimeProvider clock, TimeSpan pollInterval, Action<TimeSpan> delay)
     {
