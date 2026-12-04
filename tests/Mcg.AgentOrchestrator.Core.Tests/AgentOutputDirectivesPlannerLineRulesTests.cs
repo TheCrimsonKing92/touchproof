@@ -42,6 +42,9 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
             Xunit.Assert.Contains("Describe a runtime output, a file name pattern, or a conventional path this repository lacks in prose, not in backticks.", directive, StringComparison.Ordinal);
             Xunit.Assert.Contains(citationRule, directive, StringComparison.Ordinal);
             Xunit.Assert.Contains("Cite every path as a concrete repository-relative file, never a wildcard pattern, and before finishing confirm each cited path exists, for example with `git ls-files <path>`, unless it is marked as a new file.", directive, StringComparison.Ordinal);
+            Xunit.Assert.Contains(NewFileCitationMarkerRule.ExemplarLine, directive, StringComparison.Ordinal);
+            Xunit.Assert.Contains("One marker per path covers every later mention of that same resolved path anywhere in the plan.", directive, StringComparison.Ordinal);
+            Xunit.Assert.DoesNotContain("A marker applies only to the single citation it is adjacent to", directive, StringComparison.Ordinal);
         }
         finally
         {
@@ -74,7 +77,6 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
             "Mark a new file with the exact token `(new file)` or `— new file` immediately after its backticked path, ",
             "or use `— new` followed by up to three descriptive words and an artifact-kind noun (`store`, `class`, `record`, `interface`, `test`, `fixture`, `script`, `document`, or `receipt`) that ends the clause. ",
             "The descriptive form must end at a period, semicolon, or the end of the line. Alternatively, use the words 'new file', 'create', or 'add' within 24 characters before the path containing no other backtick. ",
-            "A marker applies only to the single citation it is adjacent to, not to the whole line, so mark every new path individually. ",
             "To cite a symbol, use a double colon such as `Path/File.cs::SymbolName`, or `Path/File.cs:123`, or `Path/File.cs#L12`; ",
             "a single colon before a symbol name is not recognised and the whole string is then treated as a file path that does not exist.",
         ];
