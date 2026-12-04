@@ -5,7 +5,7 @@ namespace GoalAcceptanceVerifierTestsMtpScenarios;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMtpPhaseElapsed
-    : GoalAcceptanceVerifierDotnetBuildSlotTests
+    : GoalAcceptanceVerifierTestBase
 {
     private const string TargetClass = "PhaseElapsedTargetTests";
     private const string TestSummary = "Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1.";
@@ -56,7 +56,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMtpPhaseElapsed
                     return new GoalAcceptanceVerifier.CommandResult(0, "Build succeeded.");
                 }
 
-                if (IsMtpExecutableCall(args, "Mcg.AgentOrchestrator.Infrastructure.Tests"))
+                if (PreReviewFocusedEvidenceVerifierTests.IsMtpExecutableCall(args, "Mcg.AgentOrchestrator.Infrastructure.Tests"))
                 {
                     phases.Add("test");
                     Assert.Equal(TimeSpan.FromMinutes(10), timeout);
@@ -66,7 +66,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMtpPhaseElapsed
                             -1, "test interrupted", TimedOut: true, Timeout: timeout, Elapsed: timeout);
                     }
 
-                    WriteMtpTrx(args, executedTestCount: 1, [$"{TargetClass}.ExecutedMember"]);
+                    PreReviewFocusedEvidenceVerifierTests.WriteMtpTrx(args, $"{TargetClass}.ExecutedMember");
                     return new GoalAcceptanceVerifier.CommandResult(0, TestSummary);
                 }
 
