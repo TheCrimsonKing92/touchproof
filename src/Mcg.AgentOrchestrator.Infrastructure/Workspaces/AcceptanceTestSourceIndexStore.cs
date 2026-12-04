@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -12,7 +11,7 @@ internal static class AcceptanceTestSourceIndexStore
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     internal static FrozenDictionary<string, ImmutableArray<string>>? GetIndex(
-        string searchRoot, Func<string, long, DateTime, CompilationUnitSyntax?> readSource)
+        string searchRoot, Func<string, long, DateTime, SourceFile?, SourceFile?> readSource)
     {
         try
         {
@@ -21,6 +20,7 @@ internal static class AcceptanceTestSourceIndexStore
             lock (entry.Sync)
             {
                 var previous = entry.Snapshot;
+                var mirror = FindMirror(root);
                 // Exact spelling matters for file paths, including a case-only rename on Windows.
                 var files = new Dictionary<string, SourceFile>(StringComparer.Ordinal);
                 var changed = previous is null;
@@ -40,13 +40,17 @@ internal static class AcceptanceTestSourceIndexStore
                     }
 
                     changed = true;
-                    // Bind the parse to these observations: an earlier cached parse may be stale.
-                    // The Request owns parsing and read accounting. Unreadable files are retried
-                    // by later requests rather than remembered as successfully processed files.
-                    var syntax = readSource(path, size, lastWrite);
-                    if (syntax is null) continue;
-                    files.Add(path, new SourceFile(size, lastWrite,
-                        AcceptanceTestSourceResolver.ExtractTypeNames(syntax).ToImmutableArray()));
+                    // A published mirror can skip first-time Roslyn parsing in this worktree.
+                    // Pass only the corresponding file. The request checks its actual bytes.
+                    SourceFile? mirroredFile = null;
+                    if (mirror is { } indexedMirror)
+                    {
+                        var mirrorPath = Path.Combine(indexedMirror.Root, Path.GetRelativePath(root, path));
+                        indexedMirror.Snapshot.Files.TryGetValue(mirrorPath, out mirroredFile);
+                    }
+                    // Later requests retry unreadable sources.
+                    var source = readSource(path, size, lastWrite, mirroredFile);
+                    if (source is not null) files.Add(path, source);
                 }
 
                 if (!changed && files.Count == previous!.Files.Count) return previous.Index;
@@ -73,13 +77,32 @@ internal static class AcceptanceTestSourceIndexStore
         }
     }
 
+    private static (string Root, Snapshot Snapshot)? FindMirror(string root)
+    {
+        for (var checkout = new DirectoryInfo(root);
+             checkout.Parent is { Parent: { } repository } worktrees;
+             checkout = worktrees)
+        {
+            if (!Roots.Comparer.Equals(worktrees.Name, GoalWorktreeLayout.DirectoryName) ||
+                !File.Exists(Path.Combine(checkout.FullName, ".git"))) continue;
+
+            var mirrorRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+                Path.Combine(repository.FullName, Path.GetRelativePath(checkout.FullName, root))));
+            // Read the atomically published snapshot without acquiring a second root lock.
+            return Roots.TryGetValue(mirrorRoot, out var entry) && entry.Snapshot is { } snapshot
+                ? (mirrorRoot, snapshot)
+                : null;
+        }
+        return null;
+    }
+
     private sealed class RootEntry
     {
         internal object Sync { get; } = new();
-        internal Snapshot? Snapshot { get; set; }
+        internal volatile Snapshot? Snapshot;
     }
 
-    private sealed record SourceFile(long Size, DateTime LastWriteTimeUtc, ImmutableArray<string> Names);
+    internal sealed record SourceFile(long Size, DateTime LastWriteTimeUtc, string ContentHash, ImmutableArray<string> Names);
     private sealed record Snapshot(FrozenDictionary<string, SourceFile> Files,
         FrozenDictionary<string, ImmutableArray<string>> Index);
 }

@@ -1,5 +1,8 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using SourceFile = Mcg.AgentOrchestrator.Infrastructure.AcceptanceTestSourceIndexStore.SourceFile;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -50,7 +53,7 @@ internal static class AcceptanceTestSourceResolver
         private readonly bool _useSharedIndex;
         private readonly Dictionary<string, Dictionary<string, string[]>?> _indexes = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, CompilationUnitSyntax?> _sources = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, (long Size, DateTime LastWriteTimeUtc, CompilationUnitSyntax? Syntax)> _indexedSources = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (long Size, DateTime LastWriteTimeUtc, SourceFile? File)> _indexedSources = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IReadOnlySet<string>> _identifiers = new(StringComparer.OrdinalIgnoreCase);
 
         internal Request(string? rootPath,
@@ -73,6 +76,8 @@ internal static class AcceptanceTestSourceResolver
         }
 
         internal int EnumerationCount { get; private set; }
+        // Counts loads requiring a parse, including failed loads. A mirrored file can require a
+        // byte read for hashing alone. Unchanged metadata avoids both the byte read and the parse.
         internal int ReadCount { get; private set; }
 
         internal IReadOnlyList<string> ResolveIdentity(string? testIdentity) => ResolveSourcePaths(null, testIdentity);
@@ -123,28 +128,56 @@ internal static class AcceptanceTestSourceResolver
 
         private CompilationUnitSyntax? ReadFreshSource(string path)
         {
-            CompilationUnitSyntax? syntax = null;
             try
             {
                 ReadCount++;
-                var source = _read(path);
-                syntax = CSharpSyntaxTree.ParseText(source, path: path).GetCompilationUnitRoot();
+                return ParseSource(path, _read(path));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return _sources[path] = null;
+        }
+
+        private CompilationUnitSyntax ParseSource(string path, string source)
+        {
+            var syntax = CSharpSyntaxTree.ParseText(source, path: path).GetCompilationUnitRoot();
             _sources[path] = syntax;
             return syntax;
         }
 
-        private CompilationUnitSyntax? ReadIndexSource(string path, long size, DateTime lastWriteTimeUtc)
+        internal SourceFile? ReadIndexSource(string path, long size, DateTime lastWriteTimeUtc, SourceFile? mirror)
         {
-            // Only parses read for an index have metadata provenance. Reuse them across overlapping
-            // roots, but never publish a prior ReadSyntax result under newly observed metadata.
+            // Reuse indexed names across overlapping roots. A prior ReadSyntax result has no
+            // metadata provenance and cannot be stored under a newly observed file version.
             if (_indexedSources.TryGetValue(path, out var cached) &&
                 cached.Size == size && cached.LastWriteTimeUtc == lastWriteTimeUtc)
-                return cached.Syntax;
-            var syntax = ReadFreshSource(path);
-            _indexedSources[path] = (size, lastWriteTimeUtc, syntax);
-            return syntax;
+                return cached.File;
+            var file = BuildIndexSource(path, size, lastWriteTimeUtc, mirror);
+            _indexedSources[path] = (size, lastWriteTimeUtc, file);
+            return file;
+        }
+
+        private SourceFile? BuildIndexSource(string path, long size, DateTime lastWriteTimeUtc, SourceFile? mirror)
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(path);
+                var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                // Skip the worktree's Roslyn parse only when its bytes match the indexed mirror.
+                // Parse any miss from the same buffer used for the hash, with File.ReadAllText's BOM handling.
+                if (mirror is not null && mirror.ContentHash == hash)
+                    return mirror with { Size = size, LastWriteTimeUtc = lastWriteTimeUtc };
+
+                using var reader = new StreamReader(new MemoryStream(bytes, writable: false));
+                var syntax = ParseSource(path, reader.ReadToEnd());
+                ReadCount++;
+                return new SourceFile(size, lastWriteTimeUtc, hash, ExtractTypeNames(syntax).ToImmutableArray());
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ReadCount++;
+                _sources[path] = null;
+                return null;
+            }
         }
 
         private Dictionary<string, string[]>? GetIndex(string searchRoot)

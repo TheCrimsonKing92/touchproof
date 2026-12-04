@@ -35,7 +35,7 @@ public sealed class PreTesterStructuralEditTriggerReplayTests
     [
         new("ConductorBatchLoopTestsStepLedger", "64429a31",
             [new("64429a31-0-20261130205955790-4118ca4b807d4fa79e71cb02ce8429d6", "867b97ebda7169270094f92bc13e24a90a1eae1a")],
-            RecordedSetSelectedBeforeChange: true, EditOnlySelectedBeforeChange: false,
+            RecordedSetSelectedBeforeChange: true, EditOnlySelectedBeforeChange: true,
             [
                 new('M', "docs/gate-admission-state-machines.md"),
                 new('M', LedgerAdmission),
@@ -91,7 +91,7 @@ public sealed class PreTesterStructuralEditTriggerReplayTests
         new("GuidanceTextBudgetTests", "f0e7c2e4",
             [new("f0e7c2e4-0-20261201052647968-9be747380c6a48eabe2169c03e4a88ee", "7d64471b5cca3effeaadb33e86ebcd95db3aefb3"),
              new("f0e7c2e4-0-20261201055050443-41091e80adf54db286f7978f0c945b85", "658d8fb6987c7542a83bee1fa70e8d9747d3f120")],
-            RecordedSetSelectedBeforeChange: true, EditOnlySelectedBeforeChange: false,
+            RecordedSetSelectedBeforeChange: true, EditOnlySelectedBeforeChange: true,
             [
                 new('M', "AGENTS.md"),
                 new('M', UnrelatedDocumentation),
@@ -136,11 +136,14 @@ public sealed class PreTesterStructuralEditTriggerReplayTests
             var kind = selectedBefore ? "live-tree-structural" : "live-tree-structural-edit";
             Assert.Contains(progress, line => line.StartsWith(
                 $"PRE_TESTER_GUARD_SELECTED class={candidate.Guard} kind={kind} path=", StringComparison.Ordinal));
+            if (selectedBefore)
+                Assert.DoesNotContain(progress,
+                    line => line.Contains(" kind=live-tree-structural-edit ", StringComparison.Ordinal));
         }
     }
 
     [Theory]
-    [InlineData(UnrelatedDocumentation)]
+    [InlineData("docs/diagram.png")]
     [InlineData(UnrelatedSource)]
     [InlineData(CoreApplication + "UnrelatedCoreSource.cs")]
     public void UnrelatedEditSelectsNoStructuralClass(string path)

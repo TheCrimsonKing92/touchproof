@@ -591,6 +591,89 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Fact]
+    public void ReservedSlot_SeniorRequestLaunchesWhenSharedSlotsAreFull()
+    {
+        const int bound = 2;
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var progress = new List<string>();
+        var launches = 0;
+        var coordinator = new SoloRepairCheckAttemptCoordinator(workspace,
+            new(Path.Combine(workspace.OrchestratorDirectory, "build")),
+            launch: (_, _) =>
+            {
+                launches++;
+                return new(Owner.ProcessId, Owner);
+            },
+            classifyHolder: _ => SpawnTrackedProcessStatus.LiveMatch,
+            progress: progress.Add);
+        var senior = fixture.Goal.Id;
+        var seniority = new SoloRepairBypassSeniority();
+        for (var index = 0; index < bound; index++)
+        {
+            var other = new GoalId(Guid.NewGuid().ToString("N"));
+            coordinator.StartOrObserve(store, CheckRequest(fixture, other.Value), bound, other, seniority);
+        }
+        Assert.Equal(bound, coordinator.CountLiveAttempts());
+        Assert.Empty(progress);
+
+        seniority.RecordRepairPendingOldest(senior);
+        seniority.RecordAdmission(new GoalId(Guid.NewGuid().ToString("N")), senior, 1, []);
+        var request = CheckRequest(fixture, $"{senior.Value}-first");
+        coordinator.StartOrObserve(store, request, bound, senior, seniority);
+        Assert.Equal(bound + 1, launches);
+        Assert.Equal(bound + 1, coordinator.CountLiveAttempts());
+        Assert.Equal($"REPAIR_CHECK result=launched reason=solo-repair-seniority-reserved-slot goal={senior.Value[..8]} live={bound + 1} limit={bound}",
+            Assert.Single(progress));
+
+        coordinator.StartOrObserve(store, request, bound, senior, seniority);
+        coordinator.StartOrObserve(store, CheckRequest(fixture, $"{senior.Value}-second"), bound, senior, seniority);
+        Assert.Equal(bound + 1, launches);
+        Assert.Equal(bound + 1, coordinator.CountLiveAttempts());
+        Assert.Single(progress);
+    }
+
+    [Fact]
+    public void ReservedSlot_RefusesNonSeniorAndFormerSeniorRequests()
+    {
+        const int bound = 1;
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var launches = 0;
+        var coordinator = AttemptCoordinator(workspace, (_, _) =>
+        {
+            launches++;
+            return Owner;
+        });
+        var senior = new GoalId("01234567aaaaaaaaaaaaaaaaaaaaaaaa");
+        var other = new GoalId("01234567bbbbbbbbbbbbbbbbbbbbbbbb");
+        var seniority = new SoloRepairBypassSeniority();
+        seniority.RecordRepairPendingOldest(senior);
+        seniority.RecordAdmission(other, senior, 1, []);
+        coordinator.StartOrObserve(store, CheckRequest(fixture, other.Value), bound, other, seniority);
+        Assert.Equal(bound, coordinator.CountLiveAttempts());
+
+        coordinator.StartOrObserve(store, CheckRequest(fixture, $"{other.Value}-waiting"), bound, other, seniority);
+        Assert.Equal(bound, launches);
+        Assert.Equal(bound, coordinator.CountLiveAttempts());
+
+        seniority.BeginTick([], 2, []);
+        Assert.Null(seniority.GoalId);
+        var request = CheckRequest(fixture, senior.Value);
+        coordinator.StartOrObserve(store, request, bound, senior, seniority);
+        Assert.Equal(bound, launches);
+        Assert.Equal(bound, coordinator.CountLiveAttempts());
+
+        seniority.RecordRepairPendingOldest(senior);
+        seniority.RecordAdmission(other, senior, 2, []);
+        coordinator.StartOrObserve(store, request, bound, senior, seniority);
+        Assert.Equal(bound + 1, launches);
+        Assert.Equal(bound + 1, coordinator.CountLiveAttempts());
+    }
+
+    [Fact]
     public async Task Admission_SerializesLastSlotAcrossCoordinatorInstances()
     {
         const int bound = 2;
