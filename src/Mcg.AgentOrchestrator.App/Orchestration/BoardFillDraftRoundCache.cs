@@ -7,15 +7,25 @@ internal sealed class BoardFillDraftRoundCache(ConductorBoardFillDraftStore stor
     private long _decodedPayloads;
 
     internal long DecodedPayloads => Interlocked.Read(ref _decodedPayloads);
+    internal BoardFillItemRoundHistory History { get; } = new();
 
-    internal IReadOnlyList<BoardFillDraftRound> Read(bool newestFirst = false)
+    internal IReadOnlyList<BoardFillDraftRound> Read() => ReadEntry()?.OldestFirst ?? [];
+
+    internal (IReadOnlyList<BoardFillDraftRound> Rounds, BoardFillItemRoundHistory.Snapshot History)
+        ReadNewestWithHistory()
+    {
+        var entry = ReadEntry();
+        return entry is null ? ([], BoardFillItemRoundHistory.Snapshot.Empty) : (entry.NewestFirst, entry.History);
+    }
+
+    private Entry? ReadEntry()
     {
         lock (_gate)
         {
             if (!File.Exists(store.DatabasePath))
             {
                 _entry = null;
-                return [];
+                return null;
             }
 
             var (version, rows) = ReadSnapshot();
@@ -26,8 +36,7 @@ internal sealed class BoardFillDraftRoundCache(ConductorBoardFillDraftStore stor
                 else
                     _entry = Decode(version, rows);
             }
-            var entry = _entry ?? throw new InvalidOperationException("A board-fill cache hit requires a decoded snapshot.");
-            return newestFirst ? entry.NewestFirst : entry.OldestFirst;
+            return _entry ?? throw new InvalidOperationException("A board-fill cache hit requires a decoded snapshot.");
         }
     }
 
@@ -91,9 +100,25 @@ internal sealed class BoardFillDraftRoundCache(ConductorBoardFillDraftStore stor
             Interlocked.Increment(ref _decodedPayloads);
             oldestFirst[i] = Freeze(ConductorBoardFillDraftStore.DecodeRound(rows[i].Payload));
         }
-        var newestFirst = Enumerable.Range(0, rows.Length).OrderByDescending(i => rows[i].RowId)
-            .Select(i => oldestFirst[i]).ToArray();
-        return new(version, rows, Array.AsReadOnly(oldestFirst), Array.AsReadOnly(newestFirst));
+        // The legacy oldest-first list is sorted by round_id. Only rowid tracks insertion order.
+        var rowsByInsertion = new StoredRound[rows.Length];
+        var insertionOrder = new BoardFillDraftRound[rows.Length];
+        var index = 0;
+        foreach (var i in Enumerable.Range(0, rows.Length).OrderBy(i => rows[i].RowId))
+        {
+            rowsByInsertion[index] = rows[i];
+            insertionOrder[index] = oldestFirst[i];
+            index++;
+        }
+
+        var history = _entry is { } previous &&
+            previous.RowsByInsertion.Length < rowsByInsertion.Length &&
+            rowsByInsertion.AsSpan(0, previous.RowsByInsertion.Length).SequenceEqual(previous.RowsByInsertion)
+            ? History.Extend(previous.History, insertionOrder.AsSpan(previous.RowsByInsertion.Length))
+            : History.Build(insertionOrder);
+
+        Array.Reverse(insertionOrder);
+        return new(version, rows, rowsByInsertion, Array.AsReadOnly(oldestFirst), Array.AsReadOnly(insertionOrder), history);
     }
 
     private static BoardFillDraftRound Freeze(BoardFillDraftRound round) => round with
@@ -124,6 +149,7 @@ internal sealed class BoardFillDraftRoundCache(ConductorBoardFillDraftStore stor
 
     private readonly record struct StoreVersion(PanelProducerWindowsIdentity Identity, DateTime CreatedAt, string Header);
     private readonly record struct StoredRound(long RowId, string Payload);
-    private sealed record Entry(StoreVersion? Version, StoredRound[] Rows,
-        IReadOnlyList<BoardFillDraftRound> OldestFirst, IReadOnlyList<BoardFillDraftRound> NewestFirst);
+    private sealed record Entry(StoreVersion? Version, StoredRound[] Rows, StoredRound[] RowsByInsertion,
+        IReadOnlyList<BoardFillDraftRound> OldestFirst, IReadOnlyList<BoardFillDraftRound> NewestFirst,
+        BoardFillItemRoundHistory.Snapshot History);
 }
