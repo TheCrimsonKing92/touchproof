@@ -19,16 +19,16 @@ internal sealed class ConductorHandoffSchemaUpgrade(
 
     internal sealed record Outcome(bool Applied, bool Failed, bool SetupStarted,
         bool TerminationConfirmed, string Reason, string BackupDirectory,
-        IReadOnlyList<StoreSetupPlanEntry> Before, IReadOnlyList<StoreSetupPlanEntry>? After,
+        IReadOnlyList<StoreSetupPlanEntry>? Before, IReadOnlyList<StoreSetupPlanEntry>? After,
         string Detail)
     {
-        internal string Stores => string.Join(",", Before.Where(e => e.RequiresMigration)
+        internal string Stores => Before is null ? "" : string.Join(",", Before.Where(e => e.RequiresMigration)
             .Select(e => $"{e.StoreName}:{e.RecordedVersion ?? 0}->{e.RequiredVersion}"));
         internal string CompatibilityFields
         {
             get
             {
-                var pending = Before.Where(entry => entry.RequiresMigration).ToArray();
+                var pending = Before?.Where(entry => entry.RequiresMigration).ToArray() ?? [];
                 var classes = pending.Select(entry => entry.Compatibility).ToArray();
                 if (classes.Length == 0 || classes.Contains(StoreSetupPendingStep.Unknown))
                     return "compatibility=unknown breaking_steps=unknown";
@@ -42,7 +42,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             }
         }
 
-        internal string Progress => "completed=" + string.Join(",", Before.Where(e =>
+        internal string Progress => Before is null ? "completed=" : "completed=" + string.Join(",", Before.Where(e =>
                 After?.Any(a => a.StoreName == e.StoreName && a.RecordedVersion == e.RequiredVersion) == true)
             .Select(e => e.StoreName)) + " pending=" + string.Join(",", Before.Where(e =>
                 After?.Any(a => a.StoreName == e.StoreName && a.RecordedVersion == e.RequiredVersion) != true)
@@ -53,9 +53,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         bool previousChildExited, string stdoutPath, CancellationToken cancellationToken)
     {
         var before = TryPlan(successorDll, bindingArguments, cancellationToken);
-        if (before is null)
-            return new(false, false, false, true, "plan-unavailable", "none", [], null, "");
-        if (before.Any(e => e.IsNewer) || !before.Any(e => e.RequiresMigration))
+        if (before is not null && (before.Any(e => e.IsNewer) || !before.Any(e => e.RequiresMigration)))
             return new(false, false, false, true, "unchanged", "none", before, null, "");
 
         var backup = "none";
@@ -88,11 +86,15 @@ internal sealed class ConductorHandoffSchemaUpgrade(
                         ? probe.IsSameProcess(pid, started) : probe.IsRunning(pid);
                     if (active) throw new InvalidOperationException("Conductor lock names a live owner.");
                 }
-                if (before.Any(entry => entry.RequiresMigration && !entry.IsAdditive))
+                if (before is null || before.Any(entry => entry.RequiresMigration && !entry.IsAdditive))
                 {
                     reason = DrainFailure(stdoutPath);
                     if (reason.Length > 0) throw new InvalidOperationException("Exited child's relaunch log does not prove quiescence.");
                 }
+                if (before is null)
+                    return new(false, true, false, true, "plan-unavailable", "none", null, null,
+                        "Successor setup plan is unavailable. The stores requiring backup could not be determined.");
+
                 reason = "backup";
                 var safeCommit = string.Concat(commit.Where(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
                 if (safeCommit.Length == 0) safeCommit = "unknown";

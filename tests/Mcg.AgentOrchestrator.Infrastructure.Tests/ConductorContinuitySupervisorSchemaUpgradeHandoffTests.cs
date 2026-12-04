@@ -275,15 +275,29 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("unparseable")]
-    [Xunit.InlineData("a: recorded 1; required broken; action migrate (a.db)")]
-    public async Task UnavailablePlan_LeavesSelfCheckInCharge(string output)
+    [Xunit.InlineData("unparseable", DetachLog, "detached-workers")]
+    [Xunit.InlineData("a: recorded 1; required broken; action migrate (a.db)", "", "quiescence")]
+    [Xunit.InlineData("", "LOOP_RELAUNCH_DRAIN active=0 liveGates=0", "plan-unavailable")]
+    public async Task UnavailablePlan_RequiresQuiescenceAndRecordsUnknownCompatibility(
+        string output, string drainLog, string expectedReason)
     {
-        using var fixture = new Fixture { PlanOverride = output };
+        using var fixture = new Fixture { PlanOverride = output, DrainLog = drainLog };
         Assert.Equal(0, await fixture.RunAsync());
+
+        Assert.Single(fixture.Steps, step => step == "plan");
         Assert.Equal(0, fixture.SetupCalls);
+        Assert.Equal(1, fixture.Version("a"));
+        Assert.False(Directory.Exists(Path.Combine(fixture.StateDirectory, "backups")));
+        Assert.DoesNotContain("self-check", fixture.Steps);
+        Assert.Equal(2, fixture.Host.Requests.Count);
+        Assert.Null(fixture.Host.Requests[1].CommandPrefix);
         Assert.Contains(fixture.Events, e => e.StartsWith("LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE ", StringComparison.Ordinal));
-        Assert.Contains(fixture.Events, e => e.Contains("phase=self-check", StringComparison.Ordinal));
+        const string fields = "stores= compatibility=unknown breaking_steps=unknown";
+        var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
+        Assert.Contains($"{fields} backup=none result=failed", upgrade, StringComparison.Ordinal);
+        var failure = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal));
+        Assert.Contains($"phase=schema-upgrade reason={expectedReason} {fields} completed= backup=none", failure, StringComparison.Ordinal);
+        Assert.DoesNotContain(" pending=", failure, StringComparison.Ordinal);
     }
 
     private sealed class Fixture : IDisposable

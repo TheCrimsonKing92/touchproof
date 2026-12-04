@@ -731,6 +731,21 @@ public sealed class CliFleetAttentionTests
         Assert.DoesNotContain("completed-store", row.Question);
     }
 
+    [Fact]
+    public async Task HandoffFailure_UnavailablePlan_ReportsUnknownPendingStoresAndCompatibility()
+    {
+        using var fixture = new Fixture();
+        const string fields = "stores= compatibility=unknown breaking_steps=unknown";
+        WriteConductLog(fixture.Home.ConductEventsLogPath,
+            (Now.AddSeconds(-1), $"LOOP_HANDOFF_SCHEMA_UPGRADE {fields} backup=none result=failed"),
+            (Now, $"LOOP_HANDOFF_FAILED attempt=117 phase=schema-upgrade reason=plan-unavailable {fields} completed= backup=none"));
+
+        var row = Assert.Single((await ReadHandoffAttentionAsync(fixture)).Items);
+        Assert.Contains("phase=schema-upgrade reason=plan-unavailable", row.Question);
+        Assert.Contains("Pending schema stores are unknown, compatibility unknown (the successor plan did not report it); treated as breaking",
+            row.Question);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

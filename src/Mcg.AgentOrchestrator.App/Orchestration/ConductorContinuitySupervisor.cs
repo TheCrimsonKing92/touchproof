@@ -815,7 +815,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                                 }
                                 upgradeOutcome = schemaUpgrade.Execute(dll, commit, binding,
                                     result.TerminationConfirmed, stdoutPath, token);
-                                if (upgradeOutcome.Reason == "plan-unavailable")
+                                if (upgradeOutcome.Before is null)
                                     TryAppendConductEvent($"LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE attempt={attempt} successor={commit}");
                                 if (upgradeOutcome.Applied || upgradeOutcome.Failed)
                                     EmitHandoff(upgradeOutcome.Applied ? "applied" : "failed", attempt,
