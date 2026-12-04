@@ -12,9 +12,15 @@ internal sealed class ConductorHandoffSchemaUpgrade(
     Func<string, IReadOnlyList<string>, CancellationToken, ConductorHandoffSchemaUpgrade.ProcessOutput>? run = null,
     string? dotnetPath = null,
     TimeProvider? timeProvider = null,
-    TimeSpan? setupTimeout = null)
+    TimeSpan? setupTimeout = null,
+    ConductorHandoffRehearsal? rehearsal = null)
 {
     internal const string StateCompatibilityKey = "state-schema-compatibility";
+
+    // An injected live runner owns only the live plan and setup calls.
+    private readonly ConductorHandoffRehearsal? _rehearsal = rehearsal ?? (run is null
+        ? new ConductorHandoffRehearsal(dotnetPath: dotnetPath, timeout: setupTimeout, timeProvider: timeProvider)
+        : null);
 
     internal sealed record ProcessOutput(int ExitCode, string Stdout, string Stderr,
         bool TerminationConfirmed = true);
@@ -122,6 +128,10 @@ internal sealed class ConductorHandoffSchemaUpgrade(
                     target.Open();
                     source.BackupDatabase(target);
                 }
+
+                // A rehearsal failure leaves the live setup and termination fields untouched.
+                reason = "rehearsal";
+                _rehearsal?.Run(successorDll, commit, backup, cancellationToken);
             }
 
             reason = "setup";
