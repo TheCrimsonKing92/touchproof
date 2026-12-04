@@ -1,5 +1,4 @@
 using Mcg.AgentOrchestrator.Infrastructure;
-using Microsoft.CodeAnalysis.CSharp;
 
 // Parallel-safe: each test owns a unique temporary root and never resets the process-wide store.
 public sealed class AcceptanceTestSourceIndexStoreTests
@@ -163,7 +162,7 @@ public sealed class AcceptanceTestSourceIndexStoreTests
     {
         using var tree = new SourceTree();
         var root = tree.PathFor("tests");
-        Assert.Null(AcceptanceTestSourceIndexStore.GetIndex(root, (_, _, _) =>
+        Assert.Null(AcceptanceTestSourceIndexStore.GetIndex(root, (_, _, _, _) =>
             throw new InvalidOperationException("Missing root must fail before reading")));
 
         tree.Write("tests/Test.cs", "class Shared {}");
@@ -178,17 +177,18 @@ public sealed class AcceptanceTestSourceIndexStoreTests
         using var tree = new SourceTree();
         tree.Write("tests/Original.cs", "class Original {}");
         var root = tree.PathFor("tests");
-        var previous = AcceptanceTestSourceIndexStore.GetIndex(root,
-            (path, _, _) => CSharpSyntaxTree.ParseText(File.ReadAllText(path)).GetCompilationUnitRoot());
+        var initial = new AcceptanceTestSourceResolver.Request(tree.Root);
+        var previous = AcceptanceTestSourceIndexStore.GetIndex(root, initial.ReadIndexSource);
         Assert.NotNull(previous);
         Assert.Single(previous);
         tree.Write("tests/First.cs", "class First {}");
         tree.Write("tests/Second.cs", "class Second {}");
         var reads = 0;
-        Assert.Null(AcceptanceTestSourceIndexStore.GetIndex(root, (path, _, _) =>
+        var interrupted = new AcceptanceTestSourceResolver.Request(tree.Root);
+        Assert.Null(AcceptanceTestSourceIndexStore.GetIndex(root, (path, size, lastWrite, mirror) =>
         {
             if (++reads == 2) throw new IOException("Refresh interrupted after one new file");
-            return CSharpSyntaxTree.ParseText(File.ReadAllText(path)).GetCompilationUnitRoot();
+            return interrupted.ReadIndexSource(path, size, lastWrite, mirror);
         }));
         Assert.Equal(2, reads);
         Assert.Single(previous);
@@ -207,7 +207,7 @@ public sealed class AcceptanceTestSourceIndexStoreTests
         using var tree = new SourceTree();
         tree.Write("tests/Test.cs", "class Shared {}");
         var skipped = 0;
-        var index = AcceptanceTestSourceIndexStore.GetIndex(tree.PathFor("tests"), (_, _, _) =>
+        var index = AcceptanceTestSourceIndexStore.GetIndex(tree.PathFor("tests"), (_, _, _, _) =>
         {
             skipped++;
             return null;
