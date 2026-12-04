@@ -194,6 +194,8 @@ public sealed class TesterDeveloperOwnedFindingRouteTests
         var evidence = Finding with
         {
             StableId = "bridge-evidence-request",
+            Location = new(TestFile, "Bridge coverage"),
+            Description = "The focused evidence should cover the Bridge cases.",
             Category = FindingCategory.TestEvidence,
             Severity = FindingSeverity.Advisory,
             EvidenceRequest = new FindingEvidenceRequest([new("Infrastructure.Tests", "AlphaTests")])
