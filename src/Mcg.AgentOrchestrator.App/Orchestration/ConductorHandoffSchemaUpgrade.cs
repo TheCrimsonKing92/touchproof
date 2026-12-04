@@ -70,8 +70,13 @@ internal sealed class ConductorHandoffSchemaUpgrade(
                         ? probe.IsSameProcess(pid, started) : probe.IsRunning(pid);
                     if (active) throw new InvalidOperationException("Conductor lock names a live owner.");
                 }
-                reason = DrainFailure(stdoutPath);
-                if (reason.Length > 0) throw new InvalidOperationException("Exited child's relaunch log does not prove quiescence.");
+                // This plan format reports pending stores without classifying their steps.
+                if (StateSchemaCompatibility.RequiresQuiescence(before.Where(entry => entry.RequiresMigration)
+                        .Select(_ => (StateSchemaCompatibilityKind?)null)))
+                {
+                    reason = DrainFailure(stdoutPath);
+                    if (reason.Length > 0) throw new InvalidOperationException("Exited child's relaunch log does not prove quiescence.");
+                }
                 reason = "backup";
                 var safeCommit = string.Concat(commit.Where(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
                 if (safeCommit.Length == 0) safeCommit = "unknown";

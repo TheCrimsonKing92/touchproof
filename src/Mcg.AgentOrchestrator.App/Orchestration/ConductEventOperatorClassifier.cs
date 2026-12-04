@@ -59,6 +59,7 @@ internal static class ConductEventOperatorClassifier
                 && HasToken("outcome=failed") => Decision,
             "loop-handoff" when StartsWithToken("ACTIVATION_ADOPTED") => Outcome,
             "loop-relaunch" when StartsWithToken("LOOP_RELAUNCH_SCHEDULED") => Outcome,
+            ConductProgressEventClassifier.UpgradeDrainKind when HasToken("state=Escalated") => Decision,
             "judge-panel" when StartsWithToken("PANEL_CASE") => Outcome,
             "failure-clusters" when StartsWithToken("FAILURE_CLUSTERS_DAILY") => Outcome,
             "acceptance" when HasToken("result=passed") => Outcome,

@@ -23,6 +23,9 @@ internal sealed class StateSchemaCompatibility
 
     internal static StateSchemaCompatibility Expand { get; } = new(StateSchemaCompatibilityKind.Expand, null, []);
 
+    internal static bool RequiresQuiescence(IEnumerable<StateSchemaCompatibilityKind?>? pendingStepKinds) =>
+        pendingStepKinds is null || pendingStepKinds.Any(kind => kind != StateSchemaCompatibilityKind.Expand);
+
     internal static StateSchemaCompatibility ExpandAddingColumns(params StateSchemaColumnSeed[] seeds)
     {
         ArgumentNullException.ThrowIfNull(seeds);
