@@ -8,6 +8,28 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class PreReviewEvidenceContextBuilder
 {
     internal static PreReviewEvidenceContext WithFailedGateClasses(
+        PreReviewEvidenceContext context,
+        IReadOnlyList<(string Alias, string ClassName)> failingIdentities,
+        IReadOnlyList<(string Alias, string ClassName)> laneClasses,
+        Func<IReadOnlyList<(string Alias, string ClassName)>, FailedGateLaneSerialCostGuard.Decision> decide)
+    {
+        if (context.MappingNeedsInput || context.RequiresSourceCleanup) return context;
+
+        var laneAdditions = laneClasses.Except(failingIdentities).ToArray();
+        if (laneAdditions.Length == 0) return WithFailedGateClasses(context, failingIdentities);
+
+        var decision = decide(laneAdditions);
+        if (decision.Run)
+            return WithFailedGateClasses(context, [.. failingIdentities, .. laneAdditions]);
+
+        var withFailingIdentities = WithFailedGateClasses(context, failingIdentities);
+        return withFailingIdentities with
+        {
+            MappingReason = withFailingIdentities.MappingReason + Environment.NewLine + decision.Line
+        };
+    }
+
+    internal static PreReviewEvidenceContext WithFailedGateClasses(
         PreReviewEvidenceContext context, IReadOnlyList<(string Alias, string ClassName)> classes)
     {
         if (classes.Count == 0 || context.MappingNeedsInput || context.RequiresSourceCleanup) return context;
