@@ -75,10 +75,10 @@ internal static class OwnerConsoleFullScreenHost
             }
             var refreshFilter = new OwnerConsoleEventRefreshFilter();
             var snapshots = new OwnerConsoleRefreshGoalSnapshots(state);
-            // The inner SQLite snapshot is reusable; onboarding files/registry remain conservatively read.
-            // Do not join a board generation whose state token may predate a question read.
+            // Reuse SQLite snapshots only when their state token covers the question read.
             IOwnerQuestionSource questions = new SerializedOwnerQuestionSource(OwnerQuestionReadModelFactory.Create(
-                state, workspace.OrchestratorDirectory, changeMarker: QuestionVersion, stateMarker: stateChanges.Observe));
+                state, workspace.OrchestratorDirectory, changeMarker: QuestionVersion, stateMarker: stateChanges.Observe,
+                goalSnapshotsLoaded: timings.AddGoalSnapshotsLoaded));
             if (boardSource is not null)
                 questions = new OnboardingQuestionSource(questions, boardSource.InScopeProjects, clock,
                     () => coalescer?.Request(null, OwnerConsoleRefreshScope.All), boardSource.HasLandedAsync);

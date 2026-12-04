@@ -6,8 +6,8 @@ internal static class OwnerQuestionReadModelFactory
 {
     internal static OwnerQuestionReadModel Create(IOrchestratorStateQueries state, string orchestratorDirectory,
         OwnerConsoleRefreshGoalSnapshots? snapshots = null, Func<string?>? changeMarker = null,
-        Func<string?>? stateMarker = null) =>
-        new OwnerQuestionReadModel(state, orchestratorDirectory, snapshots, changeMarker, stateMarker);
+        Func<string?>? stateMarker = null, Action<int>? goalSnapshotsLoaded = null) =>
+        new OwnerQuestionReadModel(state, orchestratorDirectory, snapshots, changeMarker, stateMarker, goalSnapshotsLoaded);
 
     internal static OwnerQuestionReadModel ForWorkspace(OrchestratorWorkspace workspace) =>
         Create(File.Exists(workspace.SqliteStatePath)
