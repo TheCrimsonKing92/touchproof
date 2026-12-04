@@ -23,6 +23,11 @@ internal sealed class EmptyOwnerConsoleStateQueries(string? path = null) : IOrch
         IReadOnlyCollection<GoalId> goalIds, CancellationToken cancellationToken = default) =>
         Current?.ListTerminalOwnerQuestionHoldsAsync(goalIds, cancellationToken) ?? Task.FromResult<IReadOnlyList<TerminalOwnerQuestionHold>>([]);
 
+    public Task<IReadOnlyList<OwnerQuestionGoalFact>?> ListOwnerQuestionGoalFactsAsync(
+        IReadOnlyCollection<GoalId> goalIds, CancellationToken cancellationToken = default) =>
+        Current?.ListOwnerQuestionGoalFactsAsync(goalIds, cancellationToken) ??
+        Task.FromResult<IReadOnlyList<OwnerQuestionGoalFact>?>([]);
+
     public Task<IReadOnlyList<GoalSummary>> ListGoalMetadataAsync(CancellationToken cancellationToken = default) =>
         Current?.ListGoalMetadataAsync(cancellationToken) ?? Task.FromResult<IReadOnlyList<GoalSummary>>([]);
 
