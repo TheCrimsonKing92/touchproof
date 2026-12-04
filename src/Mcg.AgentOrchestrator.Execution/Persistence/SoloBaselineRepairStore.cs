@@ -54,7 +54,7 @@ internal readonly record struct SoloRepairDependency(SoloRepairLinkState State, 
 internal sealed record SoloRepairFindingRetirement(SoloRepairFinding Finding, string SupersedingAttempt);
 internal sealed record SoloRepairOperatorResolution(
     string Resolution, string Explanation, IReadOnlyList<string> Evidence, string IntentId, long AtUtcTicks);
-internal enum SoloRepairOperatorResolutionOutcome { Applied, Replayed, NoEscalation, FindingNotRetained }
+internal enum SoloRepairOperatorResolutionOutcome { Applied, Replayed, NoUnresolvedAttribution, FindingNotRetained }
 
 internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IReadOnlyList<SoloAcceptanceArtifact> Artifacts,
     IReadOnlyList<SoloAcceptanceArtifact>? CandidateArtifacts = null, string? Feedback = null,
@@ -263,7 +263,7 @@ internal sealed class SoloBaselineRepairStore
                 SoloBaselineRepairTransitions.ReadLinkGeneration(transaction, groupKey, goal)), now);
     }
 
-    internal SoloRepairOperatorResolutionOutcome ResolveEscalatedAttribution(string goal, string? candidate, string? main,
+    internal SoloRepairOperatorResolutionOutcome ResolveUnresolvedAttribution(string goal, string? candidate, string? main,
         AttributionResolutionOperatorIntentPayload payload, string intentId, DateTimeOffset appliedAt)
     {
         using var db = Open();
@@ -276,10 +276,10 @@ internal sealed class SoloBaselineRepairStore
             if (replay.ExecuteScalar() is not null) return SoloRepairOperatorResolutionOutcome.Replayed;
         }
         if (candidate is null || main is null ||
-            SoloBaselineRepairTransitions.ReadEscalatedAttribution(db, transaction, goal, candidate, main) is not { } escalated)
-            return SoloRepairOperatorResolutionOutcome.NoEscalation;
-        var pair = new SoloRepairAttributionPair(goal, escalated.FindingKey, candidate, main);
-        var (storageKey, finding) = ReadEscalatedFinding(db, transaction, pair);
+            SoloBaselineRepairTransitions.ReadUnresolvedAttribution(db, transaction, goal, candidate, main) is not { } findingKey)
+            return SoloRepairOperatorResolutionOutcome.NoUnresolvedAttribution;
+        var pair = new SoloRepairAttributionPair(goal, findingKey, candidate, main);
+        var (storageKey, finding) = ReadResolvableFinding(db, transaction, pair);
         if (finding is null || finding.Inherited) return SoloRepairOperatorResolutionOutcome.FindingNotRetained;
 
         var retired = payload.Resolution == AttributionResolutionOperatorIntentPayload.Retired;
@@ -311,7 +311,7 @@ internal sealed class SoloBaselineRepairStore
         return SoloRepairOperatorResolutionOutcome.Applied;
     }
 
-    private static (string Key, SoloRepairFinding? Finding) ReadEscalatedFinding(SqliteConnection db,
+    private static (string Key, SoloRepairFinding? Finding) ReadResolvableFinding(SqliteConnection db,
         SqliteTransaction transaction, SoloRepairAttributionPair pair)
     {
         using var command = Command(db, """
