@@ -53,7 +53,12 @@ internal static class CliConductorCommand
                     output.WriteLine($"repository: {workspace.RootDirectory}; execution: {workspace.ExecutionDirectory}; project: {workspace.ProjectName}; tenant: {workspace.TenantName}; state: {workspace.OrchestratorDirectory}");
                     var plan = StoreSetupRunner.Plan(workspace.OrchestratorDirectory, includeState: true);
                     foreach (var entry in plan)
-                        output.WriteLine($"{entry.StoreName}: recorded {entry.RecordedVersion?.ToString() ?? "missing"}; required {entry.RequiredVersion}; action {entry.Action} ({entry.DatabasePath})");
+                    {
+                        var compatibility = entry.PendingSteps is { Count: > 0 } steps
+                            ? " compatibility " + string.Join(",", steps.Select(step => FormattableString.Invariant($"{step.Number}:{step.Compatibility}")))
+                            : "";
+                        output.WriteLine($"{entry.StoreName}: recorded {entry.RecordedVersion?.ToString() ?? "missing"}; required {entry.RequiredVersion}; action {entry.Action} ({entry.DatabasePath}){compatibility}");
+                    }
                     StoreSetupRunner.RequireCompatible(plan);
                     if (plan.Any(entry => entry.RequiresMigration))
                     {

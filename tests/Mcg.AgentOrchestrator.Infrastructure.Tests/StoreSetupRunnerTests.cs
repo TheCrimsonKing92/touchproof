@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
@@ -11,6 +13,59 @@ public sealed class StoreSetupRunnerTests
             .Select(entry => entry.StoreName).Order(StringComparer.Ordinal).ToArray();
         Assert.NotEmpty(versioned);
         Assert.Equal(versioned, StoreSetupRunner.RegisteredStoreNames.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Theory]
+    [InlineData(16, true, "expand")]
+    [InlineData(15, true, "breaking")]
+    [InlineData(17, false, "unknown")]
+    public void Plan_ClassifiesOnlyPendingDeclaredStateSteps(int recorded, bool wal, string compatibility)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        var directory = workspace.OrchestratorDirectory;
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "state.db");
+        using (var connection = Open(path, SqliteOpenMode.ReadWriteCreate))
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = wal ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE";
+            Assert.Equal(wal ? "wal" : "delete", command.ExecuteScalar());
+            command.CommandText = """
+                CREATE TABLE schema_migrations (migration_number INTEGER PRIMARY KEY);
+                WITH RECURSIVE numbers(number) AS (
+                    VALUES (1) UNION ALL SELECT number + 1 FROM numbers WHERE number < $recorded
+                )
+                INSERT INTO schema_migrations SELECT number FROM numbers;
+                """;
+            command.Parameters.AddWithValue("$recorded", recorded);
+            command.ExecuteNonQuery();
+        }
+
+        var state = StateDbMigrations.Plan(path, runtimeMigrationNumber: 17);
+        Assert.True(state.RequiresMigration);
+        Assert.Equal(compatibility, state.Compatibility);
+        Assert.Equal(compatibility == "expand", state.IsAdditive);
+        Assert.Equal(wal ? Enumerable.Range(recorded + 1, 17 - recorded).ToArray() : [],
+            state.PendingSteps?.Select(step => step.Number).ToArray() ?? []);
+        Assert.Equal(state, StateDbMigrations.Plan(path, runtimeMigrationNumber: 17));
+
+        var livePlan = StoreSetupRunner.Plan(directory, includeState: true);
+        var undeclared = Assert.Single(livePlan, entry => entry.StoreName == StoreSchemaRegistry.Portfolio.StoreName);
+        Assert.True(undeclared.RequiresMigration);
+        Assert.False(undeclared.IsAdditive);
+        Assert.Equal("unknown", undeclared.Compatibility);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var exitCode = CliConductorCommand.Run(["conductor", "setup", "--plan"], workspace, output: output, error: error);
+        Assert.True(exitCode == 0, error.ToString());
+        var parsed = new ConductorHandoffSchemaUpgrade(directory, workspace.RootDirectory).ParsePlan(output.ToString());
+        Assert.NotNull(parsed);
+        var reportedState = Assert.Single(parsed, entry => entry.StoreName == state.StoreName);
+        var expectedState = Assert.Single(livePlan, entry => entry.StoreName == state.StoreName);
+        Assert.Equal(expectedState.Compatibility, reportedState.Compatibility);
+        Assert.Equal(expectedState.PendingSteps?.ToArray() ?? [], reportedState.PendingSteps?.ToArray() ?? []);
     }
 
     [Fact]

@@ -78,14 +78,20 @@ internal static class FleetHandoffAttention
         var stores = failure.Field("stores");
         if (string.IsNullOrEmpty(stores)) stores = schema?.Field("stores");
         var pending = failure.Field("pending") ?? schema?.Field("pending");
+        var compatibility = (failure.Field("compatibility") ?? schema?.Field("compatibility")) switch
+        {
+            "expand" => " (compatibility expand)",
+            "breaking" => " (compatibility breaking)",
+            _ => ", compatibility unknown (the successor plan did not report it); treated as breaking"
+        };
         if (pending is null)
-            return string.IsNullOrEmpty(stores) ? "Pending schema stores are unknown" : $"Stores requiring the schema step are {stores}";
+            return (string.IsNullOrEmpty(stores) ? "Pending schema stores are unknown" : $"Stores requiring the schema step are {stores}") + compatibility;
         if (pending.Length == 0) return "No pending schema stores";
 
         var versioned = stores?.Split(',') ?? [];
         var entries = pending.Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(name => versioned.FirstOrDefault(store => store.StartsWith(name + ":", StringComparison.Ordinal)) ?? name);
-        return $"Pending schema stores are {string.Join(", ", entries)}";
+        return $"Pending schema stores are {string.Join(", ", entries)}{compatibility}";
     }
 
     private static string[] RotatedGenerations(string path)
