@@ -101,6 +101,72 @@ public sealed class GateHostSamplerAttributionTests : IDisposable
     }
 
     [Fact]
+    public void ThreeOverlappingGatesStayWithinSharedHostReadBudgetOverSixtySimulatedSeconds()
+    {
+        const int samplePeriodSeconds = 5;
+        const int durationSeconds = 60;
+        const int tickCount = durationSeconds / samplePeriodSeconds;
+        const int baselineHostReadsPerGate = 1;
+        const int finalHostReadsPerGate = 1;
+        const int baselineJobReadsPerGate = 1;
+        const int finalJobReadsPerGate = 1;
+        const int lifecycleSampleRowsPerGate = 0;
+        const string first = "33333333333333333333333333333333";
+        const string second = "44444444444444444444444444444444";
+        const string third = "55555555555555555555555555555555";
+        string[] attemptKeys = [first, second, third];
+        var gateCount = attemptKeys.Length;
+        var (clock, native, lines, sampler) = CreateSampler();
+        using var probe = QuietHostHealthProbe();
+        using var scope = GateHostSampler.PushSampler(sampler);
+
+        {
+            using var firstGate = AcceptanceGatePhaseAccountant.Start(clock, null, _ => { });
+            firstGate.BindHostHealthLedger(_root.FullName, first);
+            using var secondGate = AcceptanceGatePhaseAccountant.Start(clock, null, _ => { });
+            secondGate.BindHostHealthLedger(_root.FullName, second);
+            using var thirdGate = AcceptanceGatePhaseAccountant.Start(clock, null, _ => { });
+            thirdGate.BindHostHealthLedger(_root.FullName, third);
+
+            for (var tick = 0; tick < tickCount; tick++)
+                clock.Advance(samplePeriodSeconds);
+
+            firstGate.MarkCompleted(passed: true);
+            secondGate.MarkCompleted(passed: true);
+            thirdGate.MarkCompleted(passed: true);
+        }
+
+        Assert.Equal(tickCount + gateCount * (baselineHostReadsPerGate + finalHostReadsPerGate), native.HostReads);
+        Assert.Equal(gateCount * (tickCount + baselineJobReadsPerGate + finalJobReadsPerGate), native.JobReads);
+        Assert.Equal(gateCount, native.JobsOpened);
+        Assert.Equal(gateCount, native.JobsDisposed);
+        Assert.Equal(1, clock.TimersCreated);
+        Assert.Null(clock.ActiveTimer);
+
+        const int sampleRowsPerGate = tickCount + lifecycleSampleRowsPerGate;
+        var samples = Samples(lines);
+        Assert.Equal(gateCount * sampleRowsPerGate, samples.Length);
+        var expectedSeconds = Enumerable.Range(1, tickCount).Select(tick => tick * samplePeriodSeconds).ToArray();
+        var summaries = new List<(string Attempt, int SampleCount)>();
+        foreach (var (_, line) in lines)
+        {
+            using var parsed = JsonDocument.Parse(line);
+            var row = parsed.RootElement;
+            if (row.GetProperty("kind").GetString() == "summary")
+                summaries.Add((row.GetProperty("attemptKey").GetString()!, row.GetProperty("sampleCount").GetInt32()));
+        }
+
+        Assert.Equal(gateCount, summaries.Count);
+        foreach (var attemptKey in attemptKeys)
+        {
+            var gateSamples = samples.Where(row => row.Attempt == attemptKey).ToArray();
+            Assert.Equal(sampleRowsPerGate, gateSamples.Length);
+            Assert.Equal(expectedSeconds, gateSamples.Select(row => row.Second));
+            Assert.Equal(sampleRowsPerGate, Assert.Single(summaries, row => row.Attempt == attemptKey).SampleCount);
+        }
+    }
+
+    [Fact]
     public void FailedLedgerAppendStillPublishesGateOutcomeAndDisposesTimer()
     {
         var clock = new ManualClock();
@@ -167,6 +233,7 @@ public sealed class GateHostSamplerAttributionTests : IDisposable
         public int JobsOpened { get; private set; }
         public int JobsDisposed { get; private set; }
         public int HostReads { get; private set; }
+        public int JobReads { get; private set; }
 
         public GateHostSampler.HostReading ReadHost() => new((ulong)++HostReads, true, 10, 20);
 
@@ -179,7 +246,12 @@ public sealed class GateHostSamplerAttributionTests : IDisposable
 
         private sealed class Job(FakeNative owner) : GateHostSampler.IJobReader
         {
-            public GateHostSampler.JobReading Read() => new(1, 1, 2, 3, true, 4, 5, 6, 7);
+            public GateHostSampler.JobReading Read()
+            {
+                owner.JobReads++;
+                return new(1, 1, 2, 3, true, 4, 5, 6, 7);
+            }
+
             public void Dispose() => owner.JobsDisposed++;
         }
     }

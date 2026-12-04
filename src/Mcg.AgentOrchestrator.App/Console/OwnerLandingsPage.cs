@@ -28,9 +28,13 @@ internal sealed record OwnerLandingsPage(string Text, IReadOnlyList<int> ChoiceL
     }
 
     internal static OwnerLandingsPage Load(IOrchestratorStateQueries state, string orchestratorDirectory,
-        TimeProvider clock, string windowArgument)
+        TimeProvider clock, string windowArgument, OwnerGoalMetadataListing? metadataListing = null)
     {
-        try { return From(OwnerLandingsQuery.Load(state, orchestratorDirectory, clock, windowArgument)); }
+        try
+        {
+            return From(OwnerLandingsQuery.Load(OwnerGoalMetadataListing.ForStore(state, metadataListing),
+                orchestratorDirectory, clock, windowArgument));
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         { return Plain("landings unavailable: " + ex.Message); }
     }
