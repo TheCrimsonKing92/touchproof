@@ -187,6 +187,78 @@ public sealed class PreTesterCoupledClassSelectionsTests
         Assert.DoesNotContain(structural, item => item.Class == "UnmarkedTests");
     }
 
+    [Theory]
+    [InlineData("AGENTS.md", "AGENTS.md")]
+    [InlineData("CLAUDE.md", "CLAUDE.md")]
+    [InlineData("README.md", "README.md")]
+    [InlineData("docs/guides/notes.md", "docs/guides/notes.md")]
+    [InlineData("DOCS\\Guides\\Notes.MD", "DOCS/Guides/Notes.MD")]
+    [InlineData("docs/diagram.png", null)]
+    [InlineData("config/settings.json", null)]
+    [InlineData("samples/README.md", null)]
+    [InlineData("docsx/guide.md", null)]
+    public void GuidanceChangesSelectEveryMarkedClass(string changed, string? triggerPath)
+    {
+        using var fixture = new Fixture();
+        fixture.Test("TreeReaderTests", prefix: "[LiveTreeStructural]");
+        fixture.Test("OtherTreeReaderTests", prefix: "[LiveTreeStructural]");
+        fixture.Test("UnmarkedTests");
+        fixture.Write("tests/Mcg.AgentOrchestrator.Core.Tests/CoreTreeReaderTests.cs",
+            "[LiveTreeStructuralAttribute] public class CoreTreeReaderTests {}");
+
+        var result = PreTesterCoupledClassSelections.Select(fixture.Root, [changed], fixture.Settings, _ => { }, []);
+
+        var structural = result.Provenance.Where(item => item.Kind == "live-tree-structural").ToArray();
+        if (triggerPath is null)
+        {
+            Assert.Empty(structural);
+            Assert.Empty(result.Selections);
+            return;
+        }
+
+        string[] markedClasses = ["CoreTreeReaderTests", "OtherTreeReaderTests", "TreeReaderTests"];
+        Assert.Equal(markedClasses, result.Selections.Select(item => item.TestClass).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(markedClasses, structural.Select(item => item.Class).Order(StringComparer.Ordinal).ToArray());
+        Assert.All(structural, item => Assert.Equal(triggerPath, item.Path));
+    }
+
+    [Fact]
+    public void GuidanceOnlyCandidateSelectsEachMarkedClassOnceThroughCreate()
+    {
+        using var fixture = new Fixture();
+        fixture.Test("TreeReaderTests", prefix: "[LiveTreeStructural]");
+        fixture.Write("tests/Mcg.AgentOrchestrator.Core.Tests/GuidanceTextBudgetTests.cs",
+            """
+            [LiveTreeStructural]
+            public class GuidanceTextBudgetTests
+            {
+                [Fact] public void Works() { ReadRepositoryFile("AGENTS.md"); }
+                private static string ReadRepositoryFile(string path) => path;
+            }
+            """);
+        const string rootGuidance = "AGENTS.md";
+        const string docsGuidance = "docs/guides/notes.md";
+        var lines = new List<string>();
+
+        var result = PreTesterGuardSelections.Create(new(), fixture.Root, [rootGuidance, docsGuidance, "./agents.md"],
+            "fixture-base", lines.Add, fixture.Settings,
+            structuralPathReader: (_, _) => throw new InvalidOperationException("Guidance should not read tree topology."),
+            structuralEditDiffReader: (_, _, _) => new Dictionary<string, string>());
+
+        Assert.Equal(["GuidanceTextBudgetTests", "TreeReaderTests"],
+            result.Selections.Select(item => item.TestClass).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(
+            [
+                $"PRE_TESTER_GUARD_SELECTED class=GuidanceTextBudgetTests kind=live-tree-structural path={rootGuidance}",
+                $"PRE_TESTER_GUARD_SELECTED class=GuidanceTextBudgetTests kind=live-tree-structural path={docsGuidance}",
+                $"PRE_TESTER_GUARD_SELECTED class=TreeReaderTests kind=live-tree-structural path={rootGuidance}",
+                $"PRE_TESTER_GUARD_SELECTED class=TreeReaderTests kind=live-tree-structural path={docsGuidance}",
+            ],
+            lines.Where(line => line.Contains(" kind=live-tree-structural ", StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal).ToArray());
+        Assert.DoesNotContain(lines, line => line.Contains(" kind=live-tree-structural-edit ", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void MissingTopologySelectsStructuralClassesAndReportsUnavailable()
     {

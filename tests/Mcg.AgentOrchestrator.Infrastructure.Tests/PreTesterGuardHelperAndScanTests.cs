@@ -215,16 +215,20 @@ public sealed class PreTesterGuardHelperAndScanTests
         var result = PreTesterGuardSelections.Create(new(), VerifiedRepositoryRoot.Find(),
             ["README.md", "README.md"], "live-source", lines.Add);
 
+        var changedFileLines = lines.Where(line =>
+            line.Contains(" kind=read ", StringComparison.Ordinal) ||
+            line.Contains(" kind=helper-read ", StringComparison.Ordinal) ||
+            line.Contains(" kind=scan ", StringComparison.Ordinal)).ToArray();
         Assert.Contains(result.Selections, selection => selection.TestClass == "ReadmeFrontPageContractTests");
         Assert.Equal("PRE_TESTER_GUARD_SELECTED class=ReadmeFrontPageContractTests kind=helper-read path=README.md",
-            Assert.Single(lines.Where(line => line.StartsWith(
+            Assert.Single(changedFileLines.Where(line => line.StartsWith(
                 "PRE_TESTER_GUARD_SELECTED class=ReadmeFrontPageContractTests ", StringComparison.Ordinal))));
         Assert.Equal(lines.Count, lines.Distinct(StringComparer.Ordinal).Count());
         var expected = new PreTesterChangedFileGuardClasses().SelectWithProvenance(
             VerifiedRepositoryRoot.Find(), ["README.md"], "live-source");
-        Assert.Equal(expected.Selection.Selections.Count, lines.Count);
+        Assert.Equal(expected.Selection.Selections.Count, changedFileLines.Length);
         foreach (var selection in expected.Selection.Selections)
-            Assert.Single(lines.Where(line => line.StartsWith(
+            Assert.Single(changedFileLines.Where(line => line.StartsWith(
                 $"PRE_TESTER_GUARD_SELECTED class={selection.TestClass} ", StringComparison.Ordinal)));
     }
 
