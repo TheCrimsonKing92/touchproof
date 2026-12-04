@@ -10,6 +10,15 @@ internal sealed class SelectionSourceTexts
 
     internal string Read(string path) => Read(path, out _, out _);
 
+    internal bool CanUseFileStamp(string fullPath, long length, DateTime lastWriteUtc)
+    {
+        if (!_sources.TryGetValue(fullPath, out var source)) return true;
+        // Let Read handle in-flight snapshots and replay any cached read failure.
+        if (!source.IsValueCreated) return false;
+        var snapshot = source.Value;
+        return snapshot.Length == length && snapshot.LastWriteUtc == lastWriteUtc;
+    }
+
     // Keep the pre-read metadata with the text so an existing extract cache cannot
     // publish an earlier selection snapshot under a later file version's stamp.
     internal string Read(string path, out long length, out DateTime lastWriteUtc)
