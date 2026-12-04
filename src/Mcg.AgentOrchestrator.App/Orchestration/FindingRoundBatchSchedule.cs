@@ -210,11 +210,21 @@ internal static class FindingRoundBatchSchedule
                 disposition.SourceReceiptIds?.Contains(receipt.ReceiptId, StringComparer.Ordinal) == true))))
             return true;
 
-        if (!batch.Members.All(member => member.Findings.All(finding => dispositions.Any(disposition =>
-                disposition.FindingStableId == finding.StableId && disposition.RequestIdentity == member.Identity &&
-                (disposition.Decision == FindingEvidenceRequestDecision.Executed ||
-                    disposition.Decision == FindingEvidenceRequestDecision.CoveredByReceipt &&
-                    disposition.SourceReceiptIds?.Contains(receipt.ReceiptId, StringComparer.Ordinal) == true))))) return false;
+        foreach (var member in batch.Members)
+        {
+            // A narrowed remainder can have its own execution receipt while the member retains the original request identity.
+            var executionIdentity = ConductorDriver.BuildFindingEvidenceIdentity(member.TypedRequest);
+            if (!member.Findings.All(finding => dispositions.Any(disposition =>
+                    disposition.FindingStableId == finding.StableId && (disposition.Decision switch
+                    {
+                        FindingEvidenceRequestDecision.Executed =>
+                            disposition.RequestIdentity == member.Identity || disposition.RequestIdentity == executionIdentity,
+                        FindingEvidenceRequestDecision.CoveredByReceipt =>
+                            disposition.RequestIdentity == member.Identity &&
+                            disposition.SourceReceiptIds?.Contains(receipt.ReceiptId, StringComparer.Ordinal) == true,
+                        _ => false
+                    })))) return false;
+        }
 
         if (!FindingEvidenceRoundPlanner.HasClassSet(batch.TypedRequest))
             return receipt.ReceiptId == receiptId || receipt.ReceiptId == legacyReceiptId;
