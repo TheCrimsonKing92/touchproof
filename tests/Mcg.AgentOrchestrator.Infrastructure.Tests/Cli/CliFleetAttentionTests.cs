@@ -645,6 +645,7 @@ public sealed class CliFleetAttentionTests
         Assert.Equal(Now.UtcDateTime.ToString("O", CultureInfo.InvariantCulture), row.RaisedAt);
         Assert.Contains("phase=schema-upgrade reason=detached-workers", row.Question);
         Assert.Contains("Pending schema stores are state-migrations:16->17", row.Question);
+        Assert.Contains("compatibility unknown (the successor plan did not report it); treated as breaking", row.Question);
         Assert.Contains("older build than main", row.Question);
         Assert.Collection(row.NextAction!.Split(". ", StringSplitOptions.RemoveEmptyEntries),
             step => Assert.Contains("affected project's repository root in PowerShell, use a checkout with the compatible build and set $env:MCG_ORCHESTRATOR_LAUNCHER_INTREE = '1'", step),
@@ -708,20 +709,41 @@ public sealed class CliFleetAttentionTests
         Assert.DoesNotContain("unrelated", row.Question);
     }
 
-    [Fact]
-    public async Task HandoffFailure_FailureStoresTakePrecedenceAndOnlyPendingStoresAppear()
+    [Theory]
+    [InlineData("expand", "none", "(compatibility expand)")]
+    [InlineData("breaking", "pending-store:5", "(compatibility breaking)")]
+    [InlineData("unknown", "unknown", "compatibility unknown (the successor plan did not report it); treated as breaking")]
+    public async Task HandoffFailure_UsesFailureCompatibilityAndPendingStores(
+        string compatibility, string breakingSteps, string expectedWording)
     {
         using var fixture = new Fixture();
         WriteConductLog(fixture.Home.ConductEventsLogPath,
-            (Now.AddSeconds(-1), "LOOP_HANDOFF_SCHEMA_UPGRADE attempt=117 stores=pending-store:1->2 result=failed"),
+            (Now.AddSeconds(-1), "LOOP_HANDOFF_SCHEMA_UPGRADE attempt=117 stores=pending-store:1->2 compatibility=breaking breaking_steps=pending-store:2 result=failed"),
             (Now, "LOOP_HANDOFF_FAILED attempt=117 phase=schema-upgrade reason=setup exited " +
-                "stores=completed-store:2->3,pending-store:4->5 completed=completed-store pending=pending-store detail=setup error"));
+                $"stores=completed-store:2->3,pending-store:4->5 compatibility={compatibility} breaking_steps={breakingSteps} " +
+                "completed=completed-store pending=pending-store detail=setup error"));
 
         var row = Assert.Single((await ReadHandoffAttentionAsync(fixture)).Items);
         Assert.Contains("reason=setup exited.", row.Question);
         Assert.Contains("Pending schema stores are pending-store:4->5", row.Question);
+        Assert.Contains(expectedWording, row.Question);
         Assert.DoesNotContain("pending-store:1->2", row.Question);
         Assert.DoesNotContain("completed-store", row.Question);
+    }
+
+    [Fact]
+    public async Task HandoffFailure_UnavailablePlan_ReportsUnknownPendingStoresAndCompatibility()
+    {
+        using var fixture = new Fixture();
+        const string fields = "stores= compatibility=unknown breaking_steps=unknown";
+        WriteConductLog(fixture.Home.ConductEventsLogPath,
+            (Now.AddSeconds(-1), $"LOOP_HANDOFF_SCHEMA_UPGRADE {fields} backup=none result=failed"),
+            (Now, $"LOOP_HANDOFF_FAILED attempt=117 phase=schema-upgrade reason=plan-unavailable {fields} completed= backup=none"));
+
+        var row = Assert.Single((await ReadHandoffAttentionAsync(fixture)).Items);
+        Assert.Contains("phase=schema-upgrade reason=plan-unavailable", row.Question);
+        Assert.Contains("Pending schema stores are unknown, compatibility unknown (the successor plan did not report it); treated as breaking",
+            row.Question);
     }
 
     [Theory]
