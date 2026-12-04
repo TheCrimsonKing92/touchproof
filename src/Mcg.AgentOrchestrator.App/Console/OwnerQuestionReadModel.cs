@@ -7,9 +7,9 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 internal sealed class OwnerQuestionReadModel(
     IOrchestratorStateQueries state, string orchestratorDirectory,
     OwnerConsoleRefreshGoalSnapshots? snapshots = null, Func<string?>? changeMarker = null,
-    Func<string?>? stateMarker = null) : IOwnerQuestionSource
+    Func<string?>? stateMarker = null, Action<int>? goalSnapshotsLoaded = null) : IOwnerQuestionSource
 {
-    private readonly OwnerQuestionReadModelState _stateReader = new(state, snapshots);
+    private readonly OwnerQuestionReadModelState _stateReader = new(state, snapshots, goalSnapshotsLoaded);
     private OwnerQuestionSnapshot? _snapshot;
     private string? _version;
     private long _revision;
