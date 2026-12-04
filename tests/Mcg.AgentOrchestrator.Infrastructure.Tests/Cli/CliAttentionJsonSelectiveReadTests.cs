@@ -557,13 +557,47 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
 
     private static string OmitCompletedGateRow(string baseline, string completedGoalId)
     {
-        var envelope = JsonNode.Parse(baseline)!;
-        var payload = envelope["payload"]!.AsObject();
-        var gateEvidence = payload["gateEvidence"]!.AsArray();
-        var completedRow = Assert.Single(gateEvidence, row => row!["goalId"]!.GetValue<string>() == completedGoalId);
-        gateEvidence.Remove(completedRow);
-        payload.Add("omitted", new JsonObject { ["gateEvidence"] = 1, ["postLandingFollowUps"] = 0 });
-        return envelope.ToJsonString();
+        using var document = JsonDocument.Parse(baseline);
+        var envelope = document.RootElement;
+        var payload = envelope.GetProperty("payload");
+        var gateEvidence = payload.GetProperty("gateEvidence");
+        var retainedRows = gateEvidence.EnumerateArray()
+            .Where(row => row.GetProperty("goalId").GetString() != completedGoalId).ToArray();
+        Assert.Equal(1, gateEvidence.GetArrayLength() - retainedRows.Length);
+
+        // Preserve the baseline's encoding for values compared byte for byte.
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            foreach (var field in envelope.EnumerateObject().Where(field => field.Name != "payload"))
+            {
+                writer.WritePropertyName(field.Name);
+                writer.WriteRawValue(field.Value.GetRawText());
+            }
+
+            writer.WriteStartObject("payload");
+            foreach (var field in payload.EnumerateObject())
+            {
+                writer.WritePropertyName(field.Name);
+                if (field.Name == "gateEvidence")
+                {
+                    writer.WriteStartArray();
+                    foreach (var row in retainedRows)
+                        writer.WriteRawValue(row.GetRawText());
+                    writer.WriteEndArray();
+                }
+                else
+                    writer.WriteRawValue(field.Value.GetRawText());
+            }
+            writer.WriteStartObject("omitted");
+            writer.WriteNumber("gateEvidence", 1);
+            writer.WriteNumber("postLandingFollowUps", 0);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
     }
 
     private static void AssertSummaryMatches(string full, string summary)
