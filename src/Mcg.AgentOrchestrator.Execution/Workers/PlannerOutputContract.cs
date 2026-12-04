@@ -953,6 +953,18 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
+            if (PlannerStringValueMarker.IsMarkedStringValue(
+                targetSection, match.Index + match.Length, citation, candidate))
+            {
+                continue;
+            }
+
+            if (PlannerTestProjectPathResolver.ExistsUnderTestProject(
+                workingDirectory, citedPath, candidate, hasExplicitDirectory, PathExistsWithExactCasing))
+            {
+                continue;
+            }
+
             if (IsShortFileCitation(citation, citedPath))
             {
                 var paths = trackedFiles.Value;
