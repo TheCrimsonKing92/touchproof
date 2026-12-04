@@ -64,8 +64,7 @@ public sealed class JobAccountingCollection : Xunit.ICollectionFixture<IsolatedD
 [Xunit.CollectionDefinition(TestCollections.PostLandingCanary, DisableParallelization = true)]
 public sealed class PostLandingCanaryCollection;
 
-// Process-spawning/worker-dispatch tests mutate process-wide env vars and shared config stores;
-// keep nested build activity off the host gate slots as well.
+// ProcessSpawningExclusivityRecord documents the shared resources that require serialization.
 [Xunit.CollectionDefinition(TestCollections.ProcessSpawning, DisableParallelization = true)]
 public sealed class ProcessSpawningCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
 

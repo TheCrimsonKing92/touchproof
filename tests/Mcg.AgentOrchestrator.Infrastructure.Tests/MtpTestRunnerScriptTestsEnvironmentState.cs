@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 
 // All environment mutations live in an owned child, never in the test host.
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class MtpTestRunnerScriptTestsEnvironmentState(ITestOutputHelper output)
 {
     internal static string OuterShell => TestPowerShell.Executable;

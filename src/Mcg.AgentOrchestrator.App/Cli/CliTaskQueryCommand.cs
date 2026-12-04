@@ -21,12 +21,18 @@ internal static class CliTaskQueryCommand
     internal static bool IsTaskQueryCommand(IReadOnlyList<string> args) =>
         args.Count >= 1 &&
         (UsesTaskTargetGrammar(args[0]) ||
-         args[0].Equals("tasks", StringComparison.OrdinalIgnoreCase) ||
          CliProcessLogsQueryCommand.IsCommand(args));
 
     private static bool UsesTaskTargetGrammar(string verb) =>
         verb.Equals("task", StringComparison.OrdinalIgnoreCase) ||
+        verb.Equals("tasks", StringComparison.OrdinalIgnoreCase) ||
         verb.Equals("verifications", StringComparison.OrdinalIgnoreCase);
+
+    internal static Goal ResolveGoalByPrefix(IOrchestratorStateQueries stateQueries, string prefix)
+    {
+        var metadata = stateQueries.ListGoalMetadataAsync().GetAwaiter().GetResult();
+        return ResolveExplicitGoal(LoadGoalMatches(stateQueries, metadata, prefix), prefix);
+    }
 
     internal static void Execute(
         IReadOnlyList<string> args,
@@ -80,6 +86,9 @@ internal static class CliTaskQueryCommand
         IReadOnlyList<GoalSummary> metadata,
         Goal? currentGoal)
     {
+        if (args[0].Equals("tasks", StringComparison.OrdinalIgnoreCase))
+            return ResolveTasksTarget(args, stateQueries, metadata, currentGoal);
+
         if (!UsesTaskTargetGrammar(args[0]))
             return ResolveImplicitTarget(args, stateQueries, metadata, currentGoal);
 
@@ -111,6 +120,32 @@ internal static class CliTaskQueryCommand
             ? args
             : [args[0], "--goal", implicitTarget.Goal.Id.Value, args[1], .. args.Skip(2)];
         return implicitTarget with { DispatchArgs = dispatchArgs };
+    }
+
+    private static TaskQueryTarget ResolveTasksTarget(
+        IReadOnlyList<string> args,
+        IOrchestratorStateQueries stateQueries,
+        IReadOnlyList<GoalSummary> metadata,
+        Goal? currentGoal)
+    {
+        var named = args.Count > 1 && args[1].Equals("--goal", StringComparison.OrdinalIgnoreCase);
+        if (named && (args.Count < 3 || string.IsNullOrWhiteSpace(args[2]) || args[2].StartsWith('-')))
+            throw new ArgumentException(CliArgumentParser.TaskQueryUsage());
+
+        var positional = args.Count >= 2 && (args.Count - 2) % 2 == 0 &&
+            !string.IsNullOrWhiteSpace(args[1]) && !args[1].StartsWith('-') &&
+            !CliArgumentParser.IsTaskQueryField(args[1]);
+        var filterStart = named ? 3 : positional ? 2 : 1;
+        var filters = args.Skip(filterStart).ToArray();
+        if (filters.Contains("--goal", StringComparer.OrdinalIgnoreCase) || (named && filters.Length % 2 != 0))
+            throw new ArgumentException(CliArgumentParser.TaskQueryUsage());
+
+        if (!named && !positional)
+            return ResolveImplicitTarget(args, stateQueries, metadata, currentGoal);
+
+        var prefix = args[filterStart - 1];
+        var kernel = LoadGoalMatches(stateQueries, metadata, prefix);
+        return new TaskQueryTarget(kernel, ResolveExplicitGoal(kernel, prefix), [args[0], .. filters]);
     }
 
     private static TaskQueryTarget ResolveImplicitTarget(

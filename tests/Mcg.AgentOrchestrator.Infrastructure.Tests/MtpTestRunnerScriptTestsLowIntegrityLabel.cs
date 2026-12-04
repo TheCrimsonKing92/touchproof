@@ -1,7 +1,7 @@
 using System.Text.Json;
 
 // Uses the ProcessSpawning collection for the real PowerShell child. Label operations are fixture-owned.
-[Collection(TestCollections.ProcessSpawning)]
+[Collection("IsolatedProcessSpawning")]
 public sealed class MtpTestRunnerScriptTestsLowIntegrityLabel : IDisposable
 {
     private readonly string _root = InfrastructureTestSupport.CreateTempDirectory();

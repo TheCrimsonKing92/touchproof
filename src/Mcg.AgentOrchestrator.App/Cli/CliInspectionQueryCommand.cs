@@ -18,7 +18,9 @@ internal static class CliInspectionQueryCommand
             "goals" => args.Count == 1 || (args.Count == 2 && args[1] == "--json") ||
                 (!args[1].Equals("subscribe", StringComparison.OrdinalIgnoreCase) &&
                  !args[1].Equals("--board", StringComparison.OrdinalIgnoreCase) &&
-                 args.Skip(1).Any(arg => arg.Equals("--no-epic", StringComparison.OrdinalIgnoreCase))),
+                 args.Skip(1).Any(arg => arg.Equals("--no-epic", StringComparison.OrdinalIgnoreCase) ||
+                                        arg.Equals("--active", StringComparison.OrdinalIgnoreCase))),
+            "brief-export" or "planner-evidence" => true,
             "model-outcomes" or "architecture" or "backlog-view" => args.Count == 1,
             "config" => args.Count == 2 && args[1].ToLowerInvariant() is "agents" or "profiles" or "policy" or "doctor",
             _ => false
@@ -39,6 +41,8 @@ internal static class CliInspectionQueryCommand
                 ValidateGoalsArguments(args);
                 var epics = EpicMembershipIndex.Load(workspace.PortfolioStorePath);
                 var goals = stateRepository.ListGoalMetadataAsync().GetAwaiter().GetResult();
+                if (args.Contains("--active", StringComparer.OrdinalIgnoreCase))
+                    goals = goals.Where(goal => !ConductLoopGoalStatus.IsTerminal(goal.Status)).ToArray();
                 if (args.Contains("--no-epic", StringComparer.OrdinalIgnoreCase))
                     goals = goals.Where(goal => epics.FindGoal(goal.Id) is null).ToArray();
                 if (args.Contains("--json", StringComparer.OrdinalIgnoreCase))
@@ -51,6 +55,12 @@ internal static class CliInspectionQueryCommand
                     attentionStoreDirectory: workspace.OrchestratorDirectory).Hooks;
                 GoalListTextView.PrintCleanupDebtWarning(
                     GoalWorktrees.ListCleanupDebt(workspace.ExecutionDirectory, debtHooks));
+                break;
+            case "brief-export":
+                CliBriefExportQueryCommand.Execute(args, stateRepository);
+                break;
+            case "planner-evidence":
+                CliPlannerEvidenceQueryCommand.Execute(args, stateRepository);
                 break;
             case "model-outcomes":
                 ModelOutcomeBoundModels.Print(
@@ -69,7 +79,9 @@ internal static class CliInspectionQueryCommand
         var flags = args.Skip(1).ToArray();
         if (flags.Count(arg => arg.Equals("--no-epic", StringComparison.OrdinalIgnoreCase)) > 1 ||
             flags.Count(arg => arg.Equals("--json", StringComparison.OrdinalIgnoreCase)) > 1 ||
+            flags.Count(arg => arg.Equals("--active", StringComparison.OrdinalIgnoreCase)) > 1 ||
             flags.Any(arg => !arg.Equals("--no-epic", StringComparison.OrdinalIgnoreCase) &&
+                             !arg.Equals("--active", StringComparison.OrdinalIgnoreCase) &&
                              !arg.Equals("--json", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException(CliCommandHelp.GoalsUsage);
     }
