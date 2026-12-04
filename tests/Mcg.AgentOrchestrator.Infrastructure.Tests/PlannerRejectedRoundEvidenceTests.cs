@@ -63,6 +63,43 @@ public sealed class PlannerRejectedRoundEvidenceTests
         Assert.Equal(OriginalNeed, stored.PlannerEvidence!.Needed);
     }
 
+    [Fact]
+    public void AcceptedRoundConflictNamesGateTestObligation()
+    {
+        using var fixture = new Fixture();
+        var accepted = fixture.RecordRound(FirstRequest);
+        Assert.True(accepted.Succeeded, accepted.OrchestratorFailureReason ?? accepted.StandardError);
+        var original = Assert.Single(fixture.Goal.GateTestObligations);
+        Assert.Equal(fixture.GateIdentity, original.PlannerIdentity);
+
+        var conflict = fixture.RecordRound(RewordedRequest);
+
+        Assert.False(conflict.Succeeded);
+        Assert.Contains(ConflictDiagnostic, conflict.OrchestratorFailureReason, StringComparison.Ordinal);
+        Assert.Contains($"stored in gate test obligation id={original.Id} on the goal record",
+            conflict.OrchestratorFailureReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AcceptedRoundConflictNamesHumanInputRequest()
+    {
+        using var fixture = new Fixture();
+        var request = PlannerMultipleEvidenceRequestMergeTests.OperatorRequest;
+        var accepted = fixture.RecordRound(request);
+        Assert.True(accepted.Succeeded, accepted.OrchestratorFailureReason ?? accepted.StandardError);
+        var original = Assert.Single(fixture.Kernel.HumanInputRequests);
+        Assert.NotNull(original.PlannerIdentity);
+
+        var reworded = request.Replace("Observe live behavior", "Inspect the live behavior", StringComparison.Ordinal);
+        var conflict = fixture.RecordRound(reworded);
+
+        Assert.False(conflict.Succeeded);
+        Assert.Contains("Conflicting stored Planner evidence criterion=2 key=live-check",
+            conflict.OrchestratorFailureReason, StringComparison.Ordinal);
+        Assert.Contains($"stored in human input request id={original.Id.Value}",
+            conflict.OrchestratorFailureReason, StringComparison.Ordinal);
+    }
+
     private static string RejectionMarker =>
         DispatchFailureDiagnosticMarker.Format(DispatchFailureDiagnosticMarker.PlannerOutputContractRejected);
 

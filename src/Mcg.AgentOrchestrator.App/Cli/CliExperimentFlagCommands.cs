@@ -11,6 +11,9 @@ internal static class CliExperimentFlagCommands
     {
         CliCommandHelp.ThrowIfInvalidFlags(parts);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
+        parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
+        if (emitAgentReadEnvelope && waitSeconds.HasValue)
+            throw new ArgumentException(CliCommandHelp.ExperimentApplyFlagUsage);
         if (parts.Count < 2 || parts[1].StartsWith('-'))
             throw new ArgumentException(CliCommandHelp.ExperimentApplyFlagUsage);
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -30,14 +33,16 @@ internal static class CliExperimentFlagCommands
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(parts,
             CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
         var id = Guid.NewGuid().ToString("n");
-        var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-            .EnqueueAsync(new OperatorIntentRecord(id, options.GetValueOrDefault("--idempotency-key") ?? id,
+        var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var persisted = store.EnqueueAsync(new OperatorIntentRecord(id, options.GetValueOrDefault("--idempotency-key") ?? id,
                 OperatorIntentVerbs.ExperimentApplyFlag, OperatorIntentScopes.Workspace, null,
                 JsonSerializer.Serialize(new ExperimentApplyFlagOperatorIntentPayload(record.Id), OperatorIntentJson.Options),
                 [], attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance, DateTimeOffset.UtcNow,
                 ActorKind: attribution.ActorKind)).GetAwaiter().GetResult();
         OperatorIntentSubmissionOutput.PrintWorkspace(persisted, workspace.OrchestratorDirectory,
             emitAgentReadEnvelope);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, Console.Out, waitSeconds);
+        if (exitCode != 0) throw new CliExitException(exitCode);
         return false;
     }
 }

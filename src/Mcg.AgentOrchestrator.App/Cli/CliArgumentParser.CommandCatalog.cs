@@ -81,6 +81,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "owner-digest",
     "lesson",
     "lessons",
+    "escape",
     "directive",
     "directives",
     "context-usage",
