@@ -98,7 +98,8 @@ internal static class ConductorMergeTrainSelector
         foreach (var existing in selected)
         {
             if (Overlaps(existing, projection)) return ConductorMergeTrainSkipReason.OverlapsSelectedMember;
-            if (suppressedPairFingerprints?.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(existing, projection)) == true)
+            if (suppressedPairFingerprints is { Count: > 0 } suppressed &&
+                suppressed.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(existing, projection)))
                 return ConductorMergeTrainSkipReason.SuppressedPair;
         }
         return null;
