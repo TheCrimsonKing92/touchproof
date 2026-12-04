@@ -496,23 +496,6 @@ internal sealed partial class ConductorDriver
         FindingEvidenceCandidateAttribution.TryAttribute(candidateSha, arms, batch,
             failures => EveryFailingTestIsInsideCandidateChanges(goal, batch, failures));
 
-    internal bool HasReusableRedFromEarlierRound(Goal goal, TaskSpec task, FindingEvidenceBatchIdentity identity,
-        FindingRoundBatchCoordinator.ExecutionContext execution)
-    {
-        var mergedFindings = task.LastVerification?.MergedReviewFindings ?? [];
-        return execution.Round.Findings.Any(finding =>
-            finding is { State: ReviewFindingState.Open, EvidenceRequest: { NegativeControl: null } request } &&
-            DeveloperSourceRepairEligibility.IsSourceFinding(finding) &&
-            ReviewFindingConvergence.ResolveMergedFinding(mergedFindings, execution.Round, finding.StableId) is
-                { State: ReviewFindingState.Open } merged &&
-            FindingEvidenceExecutionClassifier.Classify(task, merged, identity.CandidateSha) ==
-                FindingEvidenceExecutionState.ExecutedOnCandidate &&
-            execution.TryNormalizeRequest(this, goal, request, out var normalized, out _, out var target, out _, out _) &&
-            target is null &&
-            TryResolveReusableRedFindingEvidenceReceipt(task, normalized, identity.CandidateSha, execution.HomeBasis, out var receipt) &&
-            receipt.FindingRoundFingerprint is { Length: > 0 } previousRound && previousRound != identity.RoundFingerprint);
-    }
-
     private bool TryRouteReusableRedFindingEvidence(
         Goal goal,
         TaskSpec requestingTask,

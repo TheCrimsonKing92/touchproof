@@ -244,6 +244,12 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
         Assert.Equal(1, focusedRuns);
         var reuse = ReusedFindingEvidenceRequestReceiptTests.FindReuseRecord(
             goal.Timeline, tester.Id, FindingEvidenceRequestReceiptDecision.ReusedRed)?.FindingEvidenceRequest;
+        if (category == FindingCategory.Correctness)
+        {
+            Assert.Null(reuse);
+            return;
+        }
+
         Assert.NotNull(reuse);
         Assert.Equal(secondRound.RoundFingerprint, reuse.FindingRoundFingerprint);
         Assert.Contains(tester.VerificationHistory.SelectMany(verification => verification.FindingEvidenceReceipts ?? []),

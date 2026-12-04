@@ -127,17 +127,8 @@ internal static class FindingRoundBatchCoordinator
         out FailedGoalFindingObservation observation)
     {
         observation = FailedGoalFindingObservation.None;
-        if (Identity(driver, goal, task, out var execution) is not { } identity) return false;
-        if (FindingRoundBatchAccounting.HasOpenBatch(goal, identity) || FindingRoundBatchAccounting.IsClosed(goal, identity))
-            return Observe(driver, goal, task, policy, out observation);
-
-        // Candidate-level completion can hide a reopened request from the pending-execution
-        // gate. Let the planner record reuse when the earlier RED still covers the request.
-        return DeveloperSourceRepairEligibility.AppliesTo(goal, task) &&
-            !(ConductorDriver.FindUpstreamDeveloperTask(goal, task) is { } developer &&
-                ConductorDriver.HasUnconsumedRetry(developer)) &&
-            PendingFindings(task, identity.CandidateSha).Length == 0 &&
-            driver.HasReusableRedFromEarlierRound(goal, task, identity, execution!) &&
+        return Identity(driver, goal, task) is { } identity &&
+            (FindingRoundBatchAccounting.HasOpenBatch(goal, identity) || FindingRoundBatchAccounting.IsClosed(goal, identity)) &&
             Observe(driver, goal, task, policy, out observation);
     }
 
