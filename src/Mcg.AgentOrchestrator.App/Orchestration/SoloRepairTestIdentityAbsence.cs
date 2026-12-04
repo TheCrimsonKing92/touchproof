@@ -19,6 +19,16 @@ internal sealed record SoloRepairTestSourceScan(bool Complete, IReadOnlyList<Acc
 
 internal sealed class SoloRepairTestIdentityAbsence(string candidate, string main, Func<string, SoloRepairTestSourceScan> readScan)
 {
+    private static readonly HashSet<string> TestFreeFrameworkInterfaces = new(StringComparer.Ordinal)
+    {
+        "IDisposable",
+        "IAsyncDisposable",
+        "System.IDisposable",
+        "System.IAsyncDisposable",
+        "IAsyncLifetime",
+        "Xunit.IAsyncLifetime"
+    };
+
     private readonly Lazy<SoloRepairTestSourceScan> _candidateScan = new(() => readScan(candidate));
     private readonly Lazy<SoloRepairTestSourceScan> _mainScan = new(() => readScan(main));
 
@@ -82,7 +92,9 @@ internal sealed class SoloRepairTestIdentityAbsence(string candidate, string mai
             return SoloRepairTestIdentityPresence.Present;
 
         // The scan must expose the whole declaration, including any conditional methods.
-        if (declarations.Length != 1 || declarations[0].BaseList is not null ||
+        if (declarations.Length != 1 ||
+            (declarations[0].BaseList is { } bases &&
+                !bases.Types.All(entry => TestFreeFrameworkInterfaces.Contains(entry.Type.ToString()))) ||
             declarations[0].Modifiers.Any(SyntaxKind.PartialKeyword) ||
             declarations[0].DescendantTrivia().Any(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia)))
             return SoloRepairTestIdentityPresence.Unknown;
