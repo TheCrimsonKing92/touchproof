@@ -147,7 +147,7 @@ public sealed class PreReviewFocusedEvidenceVerifierTests : GoalAcceptanceVerifi
         }
     }
 
-    private static bool IsMtpExecutableCall(string[] args, string projectName) =>
+    internal static bool IsMtpExecutableCall(string[] args, string projectName) =>
         args.Length > 1 &&
         args[0].Equals("dotnet", StringComparison.OrdinalIgnoreCase) &&
         args[1].EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
@@ -167,7 +167,7 @@ public sealed class PreReviewFocusedEvidenceVerifierTests : GoalAcceptanceVerifi
         Assert.Fail($"Expected {option} {value}.");
     }
 
-    private static string WriteMtpTrx(
+    internal static string WriteMtpTrx(
         string[] args,
         string testName = "Mcg.Tests.PassingTest",
         string outcome = "Passed")
