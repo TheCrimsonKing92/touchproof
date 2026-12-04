@@ -32,7 +32,7 @@ internal static class CliCommandHelp
     public const string GateSatisfiedUsage = "Usage: gate-satisfied <request-id|task-note-record-id> <deliverable-id> <evidence> | gate-satisfied <request-id|task-note-record-id> <deliverable-id> --text-file <path>";
     private const string AttentionShowSyntax = "attention show [--all|--include-parked] [--limit <n>] [[--goal] <goal-id-prefix>]";
     internal const string AttentionShowUsage = "Usage: " + AttentionShowSyntax;
-    public const string AttentionUsage = "Usage: attention [list] --json | attention list --summary --json | attention list --json --summary | attention show [--goal] [<goal-id-prefix>] --json | " + AttentionShowSyntax + " | attention dismiss --item <item-id or full human-input request id> | attention dismiss [--goal] <goal-id-prefix> (collaboration items and human-input requests) | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> <answer> [--amendment accept|decline] [--json] | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline] [--route developer [--cause <RetryCause>]] [--idempotency-key <key>] [--json]";
+    public const string AttentionUsage = "Usage: attention [list] --json | attention list --summary --json | attention list --json --summary | attention show [--goal] [<goal-id-prefix>] --json | " + AttentionShowSyntax + " | attention dismiss --item <item-id or full human-input request id> | attention dismiss [--goal] <goal-id-prefix> (collaboration items and human-input requests) | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> <answer> [--amendment accept|decline] [--json] | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline] [--route developer [--cause <RetryCause>]] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string AbandonGoalUsage = "Usage: abandon-goal <goal-id-prefix> <reason> [--confirm-goal-abandon] | abandon-goal <goal-id-prefix> --text-file <path> [--confirm-goal-abandon]";
     public const string CancelGoalUsage = "Usage: cancel-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | cancel-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";
     public const string SupersedeGoalUsage = "Usage: supersede-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | supersede-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";
@@ -398,6 +398,12 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry AttentionShow = Attention with
     {
         Flags = Attention.Flags.Append("--limit").ToHashSet(StringComparer.OrdinalIgnoreCase)
+    };
+
+    private static readonly CommandHelpEntry AttentionAnswer = Attention with
+    {
+        Flags = Attention.Flags.Concat([OperatorIntentSubmissionWait.Flag, "--json"])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase)
     };
 
     private static readonly CommandHelpEntry FleetCapacity = new(
@@ -1122,10 +1128,6 @@ internal static class CliCommandHelp
             }
 
             var option = GetOptionName(arg);
-            if (option.Equals("--json", StringComparison.OrdinalIgnoreCase) &&
-                args.Count > 1 && args[0].Equals("attention", StringComparison.OrdinalIgnoreCase) &&
-                args[1].Equals("answer", StringComparison.OrdinalIgnoreCase))
-                continue;
             if (!entry.Flags.Contains(option))
             {
                 var previousOption = index > 1 ? GetOptionName(args[index - 1]) : null;
@@ -1407,6 +1409,12 @@ internal static class CliCommandHelp
         }
         if (args[0].Equals("attention", StringComparison.OrdinalIgnoreCase))
         {
+            if (args.Count > 1 && args[1].Equals("answer", StringComparison.OrdinalIgnoreCase))
+            {
+                entry = AttentionAnswer;
+                return true;
+            }
+
             entry = args.Count > 1 && args[1].Equals("show", StringComparison.OrdinalIgnoreCase)
                 ? AttentionShow
                 : Attention;
