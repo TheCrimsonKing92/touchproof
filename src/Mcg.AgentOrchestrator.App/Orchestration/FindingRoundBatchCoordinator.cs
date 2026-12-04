@@ -354,20 +354,26 @@ internal static class FindingRoundBatchCoordinator
 
     internal static FailedGoalFindingObservation? ReplayCandidateRed(ConductorDriver driver, Goal goal, TaskSpec task,
         FindingEvidenceBatchIdentity identity, string executionCandidate, FindingRoundBatchPlan plan,
-        ConductorAutonomyPolicy policy, bool sourceRepair,
-        Func<string, IReadOnlyList<FindingEvidenceArmReceipt>, FindingEvidenceBatch, ConductorDriver.ActionableCandidateRedAttribution?> attribute,
-        Action<IEnumerable<FindingEvidenceBatch>, FindingEvidenceReceipt> supersede)
+        ConductorAutonomyPolicy policy,
+        Func<string, IReadOnlyList<FindingEvidenceArmReceipt>, FindingEvidenceBatch,
+            (ConductorDriver.ActionableCandidateRedAttribution Attribution, bool IsSourceRepair)?> attribute,
+        Action<IEnumerable<FindingEvidenceBatch>, FindingEvidenceReceipt> supersede, out bool sourceRepairSelected)
     {
+        sourceRepairSelected = false;
         FailedGoalFindingObservation? route = null;
         FindingEvidenceReceipt? actionableReceipt = null;
         var (candidate, round, basis) = (identity.CandidateSha, identity.RoundFingerprint, identity.ExecutionBasisIdentity);
         foreach (var (batch, receipt) in plan.RedCovered)
         {
-            if (attribute(receipt.ReceiptId, receipt.Arms!, batch) is { } attribution)
+            if (attribute(receipt.ReceiptId, receipt.Arms!, batch) is { } red)
             {
-                actionableReceipt ??= receipt;
-                route ??= ConductorDriver.BuildActionableCandidateRedDecision(goal, task, executionCandidate,
-                    receipt.ReceiptId, attribution, $"request_identity={batch.Identity};");
+                if (actionableReceipt is null)
+                {
+                    actionableReceipt = receipt;
+                    route = ConductorDriver.BuildActionableCandidateRedDecision(goal, task, executionCandidate,
+                        receipt.ReceiptId, red.Attribution, $"request_identity={batch.Identity};");
+                    sourceRepairSelected = red.IsSourceRepair;
+                }
                 RecordActionableRedOutcomes(driver, goal, task, candidate, round, basis, batch, receipt, validatedReplayCoverage: true);
             }
             else if (CandidateRedBaselineInheritance.TryBuildUnattributableRedEscalation(
@@ -381,7 +387,7 @@ internal static class FindingRoundBatchCoordinator
         }
 
         if (actionableReceipt is null) return null;
-        if (sourceRepair) RecordSourceRepairWitness(driver, goal, task, identity, policy, actionableReceipt.ReceiptId, route!);
+        if (sourceRepairSelected) RecordSourceRepairWitness(driver, goal, task, identity, policy, actionableReceipt.ReceiptId, route!);
         supersede(plan.Executable, actionableReceipt);
         return route;
     }
@@ -594,7 +600,8 @@ internal static class FindingRoundBatchCoordinator
 
         FindingRoundRedCoverage.Delivery? completedDelivery = null;
         var handled = driver.TryBuildFindingEvidenceRequestCore(goal, task, policy, execution,
-            delivery => completedDelivery = delivery, RecordPendingSuppressions, out var reusedRedDecision, out decision);
+            delivery => completedDelivery = delivery, RecordPendingSuppressions, out var reusedRedDecision,
+            out var sourceRepairSelected, out decision);
         if (identity is null) return handled;
         // Deterministic receipt closure records its summary atomically with the kernel action.
         if (FindingRoundBatchAccounting.IsClosed(goal, identity))
@@ -642,8 +649,6 @@ internal static class FindingRoundBatchCoordinator
         }
         if (!handled) return false;
 
-        var sourceRepairSelected = decision.Kind == FailedGoalFindingObservationKind.FindingActionableRed &&
-            DeveloperSourceRepairEligibility.AppliesTo(goal, task);
         if (!settlement.IsSettled && !sourceRepairSelected)
         {
             if (decision.TargetTaskId is not null || decision.Kind == FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired)

@@ -186,8 +186,10 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
         Assert.Contains(candidateSha, escalation, StringComparison.Ordinal);
     }
 
-    [Xunit.Fact]
-    public void IdenticalRedRequestReusesReceiptWithoutAnotherExecution()
+    [Xunit.Theory]
+    [Xunit.InlineData(FindingCategory.TestEvidence)]
+    [Xunit.InlineData(FindingCategory.Correctness)]
+    public void IdenticalRedRequestReusesReceiptWithoutAnotherExecution(FindingCategory category)
     {
         const string candidateSha = "abc1234";
         const string failingTest =
@@ -199,7 +201,7 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
         var finding = EvidenceFindingWithRequest(
             "The unchanged candidate still has the same red receipt.",
             id: "reusable-red",
-            category: FindingCategory.TestEvidence,
+            category: category,
             classes: ["ConductorDriverTestsFindingEvidenceReuse"]);
         var focusedRuns = 0;
         var driver = MakeDriver(
@@ -227,10 +229,15 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
             kernel.RecordFindingEvidenceRequest(goalId, taskId, receipt, message);
 
         RecordTesterEvidenceOnlyFinding(kernel, goal, tester, finding);
+        var firstRound = Assert.IsType<FindingEvidenceBatchIdentity>(FindingRoundBatchCoordinator.Identity(driver, goal, tester));
         driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
         PassVerification(kernel, goal, developer, hasCommittedChanges: false);
         kernel.RetryTask(goal.Id, tester.Id, "Reopen the same Tester finding without changing the candidate.");
         RecordTesterEvidenceOnlyFinding(kernel, goal, tester, finding);
+        var secondRound = Assert.IsType<FindingEvidenceBatchIdentity>(FindingRoundBatchCoordinator.Identity(driver, goal, tester));
+        Assert.NotEqual(firstRound.RoundFingerprint, secondRound.RoundFingerprint);
+        Assert.Equal(firstRound.CandidateSha, secondRound.CandidateSha);
+        Assert.Equal(firstRound.ExecutionBasisIdentity, secondRound.ExecutionBasisIdentity);
 
         driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
 

@@ -21,10 +21,12 @@ internal sealed partial class ConductorDriver
         FindingRoundBatchCoordinator.ExecutionContext execution, Action<FindingRoundRedCoverage.Delivery> observeDelivery,
         Action<FindingRoundRedCoverage.Delivery?, FailedGoalFindingObservation?> stagePendingSuppressions,
         out FailedGoalFindingObservation? reusedRedDecision,
+        out bool sourceRepairSelected,
         out FailedGoalFindingObservation decision)
     {
         decision = FailedGoalFindingObservation.None;
         reusedRedDecision = null;
+        sourceRepairSelected = false;
         var round = execution.Round;
         var mergedFindings = requestingTask.LastVerification?.MergedReviewFindings ?? [];
         var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
@@ -99,7 +101,6 @@ internal sealed partial class ConductorDriver
             new(requestingTask.Id, telemetryCandidateSha, findingRoundFingerprint, batchBasisIdentity));
         var normalizationRefused = false;
         var reusedGreenReceipt = false;
-        var sourceRepair = DeveloperSourceRepairEligibility.AppliesTo(goal, requestingTask);
         var reattachedReceiptIds = new List<string>();
         foreach (var finding in requestingFindings)
         {
@@ -189,7 +190,7 @@ internal sealed partial class ConductorDriver
             }
 
             var retainedRed = reusedRedDecision;
-            if (!sourceRepair && repositoryTarget is null &&
+            if (repositoryTarget is null &&
                 !FindingRoundRedCoverage.HasCompletedRedRequest(requestingTask, finding, typedRequest, identity,
                     telemetryCandidateSha, findingRoundFingerprint, executionBasisIdentity, goal.Timeline) &&
                 TryRouteReusableRedFindingEvidence(
@@ -255,7 +256,7 @@ internal sealed partial class ConductorDriver
         if (homeGroups.Length > 0 && TryExecuteFindingEvidenceGroups(goal, requestingTask, policy, homeGroups,
                 requestingFindings, candidateSha, findingRoundFingerprint, executionBasisIdentity, findingEvidenceEngineSettings,
                 null, telemetryCandidateSha, batchBasisIdentity, groups.Except(homeGroups).ToArray(), reusedRedDecision,
-                reviewerRoute, observeDelivery, stagePendingSuppressions, out decision))
+                reviewerRoute, observeDelivery, stagePendingSuppressions, out sourceRepairSelected, out decision))
             return true;
         foreach (var partition in groups.Where(group => repositoryTargets.ContainsKey(group.Identity))
                      .GroupBy(group => repositoryTargets[group.Identity].Key).OrderBy(partition => partition.Key, StringComparer.Ordinal))
@@ -265,7 +266,8 @@ internal sealed partial class ConductorDriver
                     partition.SelectMany(group => group.Findings).ToArray(), target.CandidateHead,
                     findingRoundFingerprint, FindingRoundBatchCoordinator.ExecutionContext.TargetBasis(target), target.EngineSettings,
                     target, telemetryCandidateSha, batchBasisIdentity,
-                    groups.Except(partition).ToArray(), reusedRedDecision, reviewerRoute, observeDelivery, stagePendingSuppressions, out decision))
+                    groups.Except(partition).ToArray(), reusedRedDecision, reviewerRoute, observeDelivery, stagePendingSuppressions,
+                    out sourceRepairSelected, out decision))
                 return true;
         }
         if (reusedRedDecision is not null || hasReviewerDecision)
@@ -285,20 +287,25 @@ internal sealed partial class ConductorDriver
         FailedGoalFindingObservation? reusedRedDecision, FailedGoalFindingObservation? reviewerRoute,
         Action<FindingRoundRedCoverage.Delivery> observeDelivery,
         Action<FindingRoundRedCoverage.Delivery?, FailedGoalFindingObservation?> stagePendingSuppressions,
+        out bool sourceRepairSelected,
         out FailedGoalFindingObservation decision)
     {
         decision = FailedGoalFindingObservation.None;
         var candidateShaAvailable = ConductorGitRevisionReader.IsValid(candidateSha);
         var telemetryCandidateSha = candidateShaAvailable ? candidateSha! : "unavailable";
         var sourceRepair = DeveloperSourceRepairEligibility.AppliesTo(goal, requestingTask);
-        ActionableCandidateRedAttribution? AttributeRoundCandidateRed(string receiptId,
+        (ActionableCandidateRedAttribution Attribution, bool IsSourceRepair)? AttributeRoundCandidateRed(string receiptId,
             IReadOnlyList<FindingEvidenceArmReceipt> arms, FindingEvidenceBatch batch)
         {
             var observedArms = SelectedExecutionGateMissDetector.Observe(GateMissDetector, goal.Id, requestingTask.Id,
                 receiptId, arms, _recordTaskNote);
-            return sourceRepair
-                ? DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, telemetryCandidateSha, observedArms, batch)
-                : TryAttributeActionableCandidateRed(goal, telemetryCandidateSha, observedArms, batch);
+            if (sourceRepair &&
+                DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, telemetryCandidateSha, observedArms, batch) is { } repair)
+                return (repair, true);
+
+            return TryAttributeActionableCandidateRed(goal, telemetryCandidateSha, observedArms, batch) is { } attribution
+                ? (attribution, false)
+                : null;
         }
 
         void SupersedeRemaining(IEnumerable<FindingEvidenceBatch> pending, FindingEvidenceReceipt redReceipt) =>
@@ -313,7 +320,8 @@ internal sealed partial class ConductorDriver
             findingRoundFingerprint, batchBasisIdentity, plan, telemetryCandidateSha, findingEvidenceEngineSettings);
         if (FindingRoundBatchCoordinator.ReplayCandidateRed(this, goal, requestingTask,
                 new(requestingTask.Id, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity),
-                telemetryCandidateSha, plan, policy, sourceRepair, AttributeRoundCandidateRed, SupersedeRemaining) is { } redRoute)
+                telemetryCandidateSha, plan, policy, AttributeRoundCandidateRed, SupersedeRemaining,
+                out sourceRepairSelected) is { } redRoute)
         {
             decision = redRoute;
             return true;
@@ -542,13 +550,14 @@ internal sealed partial class ConductorDriver
                 stagePendingSuppressions(completedDelivery, reusedRedDecision);
             });
 
-        if (actionableCandidateRed is not null)
+        if (actionableCandidateRed is { } red)
         {
             SupersedeRemaining(batches.Skip(1), receipt);
             FindingRoundBatchCoordinator.RecordActionableRedOutcomes(this, goal, requestingTask, batchCandidateSha,
                 findingRoundFingerprint, batchBasisIdentity, runnable, receipt);
             decision = BuildActionableCandidateRedDecision(
-                goal, requestingTask, candidateSha!, receiptId, actionableCandidateRed);
+                goal, requestingTask, candidateSha!, receiptId, red.Attribution);
+            sourceRepairSelected = red.IsSourceRepair;
             return true;
         }
         if (CandidateRedBaselineInheritance.TryBuildUnattributableRedEscalation(

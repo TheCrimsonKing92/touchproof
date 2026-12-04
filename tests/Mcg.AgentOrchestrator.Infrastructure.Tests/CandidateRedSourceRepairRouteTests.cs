@@ -100,6 +100,26 @@ public sealed class CandidateRedSourceRepairRouteTests
         Assert.Empty(scenario.Runs);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplayCandidateRed_KeepsExistingAttributionWhenSourceRepairRejects(bool runningProcess)
+    {
+        using var scenario = new Scenario();
+        scenario.RejectRepair(runningProcess);
+        var plan = scenario.Plan();
+        Assert.Equal(scenario.Receipt.ReceiptId, Assert.Single(plan.RedCovered).Receipt.ReceiptId);
+        Assert.Equal(scenario.ControlRequest.Identity, Assert.Single(plan.Executable).Identity);
+
+        scenario.AssertDeveloperRoute(scenario.Observe());
+
+        var superseded = Assert.Single(scenario.Accounting, item => item.Kind == "superseded");
+        Assert.Equal(scenario.ControlRequest.Identity, superseded.Identity);
+        Assert.Equal(scenario.Receipt.ReceiptId, superseded.ReceiptId);
+        Assert.DoesNotContain(scenario.Accounting, IsSourceRepairWitness);
+        Assert.Empty(scenario.Runs);
+    }
+
     [Fact]
     public void WitnessAndRouteShareEligibilityRule()
     {
