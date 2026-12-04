@@ -22,7 +22,8 @@ internal sealed class OwnerConsoleSession(
     Func<int?>? terminalWidth = null,
     string? projectLabel = null,
     Func<string, IReadOnlyList<CostGoalOutcomeAttentionView.Row>>? outcomes = null,
-    string? orchestratorDirectory = null) : IDisposable
+    string? orchestratorDirectory = null,
+    Func<OwnerGoalMetadataListing>? createMetadataListing = null) : IDisposable
 {
     private readonly Func<string, IReadOnlyList<CostGoalOutcomeAttentionView.Row>> _outcomes =
         outcomes ?? (orchestratorDirectory is { } directory
@@ -59,7 +60,8 @@ internal sealed class OwnerConsoleSession(
         _coveredSequence = changes?.Reanchor() ?? 0;
         foreach (var line in digest.ReadSummaryLines().Take(5))
             Announce(line);
-        var metadata = await RefreshQuestionsAsync(cancellationToken);
+        var listing = CreateMetadataListing();
+        var metadata = await RefreshQuestionsAsync(listing, cancellationToken) ?? await listing.ListAsync(cancellationToken);
         await Printer.PrintHeaderAsync(metadata, cancellationToken);
         await Printer.PrintBoardAsync(metadata, cancellationToken);
         Announce("Type help for commands.");
@@ -68,22 +70,23 @@ internal sealed class OwnerConsoleSession(
     internal async Task HandleEventAsync(OwnerConductEvent item, CancellationToken cancellationToken)
     {
         _lastConductEvent = item.Timestamp;
+        var listing = CreateMetadataListing();
         if (changes is not null)
         {
-            await ApplyChangesAsync(cancellationToken);
+            await ApplyChangesAsync(listing, cancellationToken);
             return;
         }
-        var metadata = await RefreshQuestionsAsync(cancellationToken);
+        var metadata = await RefreshQuestionsAsync(listing, cancellationToken);
         if (item.EventKind is "watch-transition" or "acceptance" or "loop-relaunch" or "goal-escalation")
-            await Printer.PrintBoardAsync(metadata, cancellationToken);
+            await Printer.PrintBoardAsync(metadata ?? await listing.ListAsync(cancellationToken), cancellationToken);
     }
 
-    private async Task ApplyChangesAsync(CancellationToken cancellationToken)
+    private async Task ApplyChangesAsync(OwnerGoalMetadataListing listing, CancellationToken cancellationToken)
     {
         var records = changes!.ReadAvailable(out var discontinuity);
         if (discontinuity is not null)
         {
-            await RefreshAllAsync(cancellationToken);
+            await RefreshAllAsync(listing, cancellationToken);
             return;
         }
         foreach (var record in records)
@@ -93,22 +96,22 @@ internal sealed class OwnerConsoleSession(
             // leave session coverage behind even when the reader sees contiguous sequences.
             if (record.Sequence > _coveredSequence + 1)
             {
-                await RefreshAllAsync(cancellationToken);
+                await RefreshAllAsync(listing, cancellationToken);
                 return;
             }
             if (record.ChangeKind == ChangeStreamRecord.OwnerDecisionRaised)
-                await RefreshQuestionsAsync(cancellationToken);
+                await RefreshQuestionsAsync(listing, cancellationToken);
             else
             {
                 if (record.ChangeKind is ChangeStreamRecord.OwnerDecisionAnswered or ChangeStreamRecord.OwnerDecisionRetired)
-                    await RefreshQuestionsAsync(cancellationToken);
+                    await RefreshQuestionsAsync(listing, cancellationToken);
                 var id = record.GoalId;
                 if (id.Length != 32)
                 {
                     var matches = _board.Keys.Where(key => key.StartsWith(id, StringComparison.OrdinalIgnoreCase)).ToArray();
                     if (matches.Length != 1)
                     {
-                        await RefreshAllAsync(cancellationToken);
+                        await RefreshAllAsync(listing, cancellationToken);
                         return;
                     }
                     id = matches[0];
@@ -131,10 +134,10 @@ internal sealed class OwnerConsoleSession(
         }
     }
 
-    private async Task RefreshAllAsync(CancellationToken cancellationToken)
+    private async Task RefreshAllAsync(OwnerGoalMetadataListing listing, CancellationToken cancellationToken)
     {
         var anchor = changes!.Reanchor();
-        var metadata = await RefreshQuestionsAsync(cancellationToken);
+        var metadata = await RefreshQuestionsAsync(listing, cancellationToken) ?? await listing.ListAsync(cancellationToken);
         await Printer.PrintBoardAsync(metadata, cancellationToken);
         _coveredSequence = anchor;
     }
@@ -142,13 +145,20 @@ internal sealed class OwnerConsoleSession(
     internal Task<bool> HandleCommandAsync(string raw, CancellationToken cancellationToken) =>
         Commands.HandleCommandAsync(raw, cancellationToken);
 
-    private async Task<IReadOnlyList<GoalSummary>?> RefreshQuestionsAsync(CancellationToken cancellationToken)
+    private OwnerGoalMetadataListing CreateMetadataListing() =>
+        OwnerGoalMetadataListing.ForStore(state, createMetadataListing?.Invoke());
+
+    private Task<IReadOnlyList<GoalSummary>?> RefreshQuestionsAsync(CancellationToken cancellationToken) =>
+        RefreshQuestionsAsync(CreateMetadataListing(), cancellationToken);
+
+    private async Task<IReadOnlyList<GoalSummary>?> RefreshQuestionsAsync(
+        OwnerGoalMetadataListing listing, CancellationToken cancellationToken)
     {
         IReadOnlyList<GoalSummary>? metadata = null;
         OwnerQuestionSnapshot snapshot;
         if (questions is OwnerQuestionReadModel model)
         {
-            metadata = await state.ListGoalMetadataAsync(cancellationToken);
+            metadata = await listing.ListAsync(cancellationToken);
             snapshot = await model.ReadAsync(metadata, cancellationToken);
         }
         else
@@ -170,7 +180,7 @@ internal sealed class OwnerConsoleSession(
     private async Task<IReadOnlyList<OwnerGoalCard>> LoadActiveAsync(
         IReadOnlyList<GoalSummary>? metadata, CancellationToken cancellationToken)
     {
-        metadata ??= await state.ListGoalMetadataAsync(cancellationToken);
+        metadata ??= await CreateMetadataListing().ListAsync(cancellationToken);
         var ids = metadata.Where(item => Enum.TryParse<GoalStatus>(item.Status, true, out var status) && IsActive(status))
             .Select(item => new GoalId(item.Id)).ToArray();
         if (ids.Length == 0) return [];

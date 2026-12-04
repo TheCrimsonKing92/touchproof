@@ -427,6 +427,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS ix_model_fit_history_outcome_class ON model_fit_history(outcome_class)");
         RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS ix_goals_status ON goals(status)");
         RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS ix_goals_source_backlog_item_id ON goals(source_backlog_item_id)");
+        RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS ix_goals_updated_at ON goals(updated_at)");
         EnsureStateOutboxSchema(conn);
         RunNonQuery(conn, $"INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '{CurrentSchemaVersion}')");
         PracticeRegistryStore.ApplySchemaMigration(conn);
@@ -498,6 +499,9 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
 
         if (!IndexExists(conn, "ix_goals_status"))
             RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS ix_goals_status ON goals(status)");
+
+        if (!IndexExists(conn, "ix_goals_updated_at"))
+            RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS ix_goals_updated_at ON goals(updated_at)");
 
         AddColumnIfMissing(conn, "model_fit_history", "outcome_rule", "ALTER TABLE model_fit_history ADD COLUMN outcome_rule TEXT NULL");
         AddColumnIfMissing(conn, "model_fit_history", "outcome_class", "ALTER TABLE model_fit_history ADD COLUMN outcome_class TEXT NOT NULL DEFAULT 'unknown-era'");
@@ -1909,7 +1913,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                 status,
                 objective,
                 updated_at,
-                CASE WHEN {MetadataNonTerminalPredicate()} THEN {GoalTimelineStore.OrderedInstantSql(hasTimelineTable)} WHEN $include_terminal_created_at = 1
+                CASE WHEN {MetadataNonTerminalPredicate()} THEN {GoalTimelineStore.FirstSql(hasTimelineTable)} WHEN $include_terminal_created_at = 1
                     THEN COALESCE({GoalTimelineStore.FirstSql(hasTimelineTable)},
                         json_extract(goals.snapshot_json, '$.CreatedAt'))
                 END AS created_at,
@@ -1920,6 +1924,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             ORDER BY updated_at DESC
             """;
         cmd.Parameters.AddWithValue("$include_terminal_created_at", includeTerminalCreatedAt ? 1 : 0);
+        _statementObserver?.Invoke(cmd.CommandText);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
 
         long characters = 0;

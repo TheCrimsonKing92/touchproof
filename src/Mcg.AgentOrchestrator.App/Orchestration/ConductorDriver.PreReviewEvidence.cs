@@ -9,9 +9,15 @@ internal sealed partial class ConductorDriver
     private readonly object _testImpactDegradedEventLock = new();
     private readonly HashSet<(string GoalId, string CandidateSha)> _testImpactDegradedCandidates = [];
     private ConductEventLogWriter? _testImpactDegradedEventWriter;
+    private Func<IReadOnlyList<(string Alias, string ClassName)>, FailedGateLaneSerialCostGuard.Decision>?
+        _failedGateLaneCostOverride;
 
     internal void OverrideTestImpactDegradedEventWriterForTests(ConductEventLogWriter writer) =>
         _testImpactDegradedEventWriter = writer;
+
+    internal void OverrideFailedGateLaneCostForTests(
+        Func<IReadOnlyList<(string Alias, string ClassName)>, FailedGateLaneSerialCostGuard.Decision> decide) =>
+        _failedGateLaneCostOverride = decide;
 
     private void TryRecordTestImpactDegradedEvent(
         Goal goal, string goalPrefix, PreReviewEvidenceContext context)
@@ -60,7 +66,14 @@ internal sealed partial class ConductorDriver
             return false;
         }
 
-        var context = PreReviewEvidenceContextBuilder.WithFailedGateClasses(_getPreReviewEvidenceContext(goal), FailedGateFocusedClasses.Read(goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory));
+        var context = _getPreReviewEvidenceContext(goal);
+        var (failingIdentities, laneClasses) = FailedGateFocusedClasses.ReadSets(
+            goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory);
+        context = PreReviewEvidenceContextBuilder.WithFailedGateClasses(
+            context, failingIdentities, laneClasses,
+            laneAdditions => _failedGateLaneCostOverride?.Invoke(laneAdditions) ??
+                FailedGateLaneSerialCostGuard.Read(_executionDirectory, goal.Id, _integrationBranch,
+                    _parallelAcceptanceAttemptCoordinator.ProjectHomeDirectory, laneAdditions));
         if (string.IsNullOrWhiteSpace(context.CandidateSha))
         {
             result = Escalate(
@@ -76,6 +89,11 @@ internal sealed partial class ConductorDriver
 
         var round = GetCurrentReviewerRoundNumber(goal, reviewerTask);
         var currentReceipt = reviewerTask.PreReviewEvidenceReceipt;
+
+        PreReviewEvidenceReceipt RecordMappingNeedsInput(IReadOnlyList<AcceptanceCheckResult> checks, string? evidencePointer) =>
+            PreReviewEvidenceReceipts.Record(_recordPreReviewEvidence, goal, reviewerTask, context, round,
+                PreReviewEvidenceDisposition.MappingNeedsInput, checks, [], evidencePointer);
+
         if (context.NoApplicableTests && !context.MappingNeedsInput &&
             currentReceipt is { Disposition: PreReviewEvidenceDisposition.NoApplicableTests } current &&
             current.MatchesCurrentCandidate(goal.Id.Value, context.CandidateSha, context.SelectedFocusedTests))
@@ -111,15 +129,7 @@ internal sealed partial class ConductorDriver
 
         if (context.MappingNeedsInput || string.IsNullOrWhiteSpace(context.FocusedRequest))
         {
-            var receipt = PreReviewEvidenceReceipts.Record(_recordPreReviewEvidence,
-                goal,
-                reviewerTask,
-                context,
-                round,
-                PreReviewEvidenceDisposition.MappingNeedsInput,
-                [],
-                [],
-                evidencePointer: null);
+            var receipt = RecordMappingNeedsInput([], evidencePointer: null);
             if (TryStopRepeatedPreReviewMappingRetry(
                     goal,
                     reviewerTask,
@@ -252,15 +262,7 @@ internal sealed partial class ConductorDriver
         var evidencePointer = BuildPreReviewEvidencePointer(evidence);
         if (!evidence.Accepted)
         {
-            PreReviewEvidenceReceipts.Record(_recordPreReviewEvidence,
-                goal,
-                reviewerTask,
-                context,
-                round,
-                PreReviewEvidenceDisposition.MappingNeedsInput,
-                evidence.Checks,
-                [],
-                evidencePointer);
+            RecordMappingNeedsInput(evidence.Checks, evidencePointer);
             if (TryStopRepeatedPreReviewMappingRetry(
                     goal,
                     reviewerTask,
@@ -299,15 +301,7 @@ internal sealed partial class ConductorDriver
         {
             if (!PreReviewEvidenceReceipts.ValidateCoverage(context, evidence, out var mappingFailure))
             {
-                PreReviewEvidenceReceipts.Record(_recordPreReviewEvidence,
-                    goal,
-                    reviewerTask,
-                    context,
-                    round,
-                    PreReviewEvidenceDisposition.MappingNeedsInput,
-                    evidence.Checks,
-                    [],
-                    evidencePointer);
+                RecordMappingNeedsInput(evidence.Checks, evidencePointer);
                 var mismatch = $"pre-review evidence mapping failure for candidate {context.CandidateSha}";
                 if (TryStopRepeatedPreReviewMappingRetry(
                         goal,
@@ -355,15 +349,7 @@ internal sealed partial class ConductorDriver
 
         if (evidence.OutcomeReason == FindingEvidenceOutcomeReason.ApparatusFailure)
         {
-            PreReviewEvidenceReceipts.Record(_recordPreReviewEvidence,
-                goal,
-                reviewerTask,
-                context,
-                round,
-                PreReviewEvidenceDisposition.MappingNeedsInput,
-                evidence.Checks,
-                [],
-                evidencePointer);
+            RecordMappingNeedsInput(evidence.Checks, evidencePointer);
             var apparatusDetail =
                 $"pre-review focused selection apparatus failure for candidate {context.CandidateSha}; " +
                 $"the run executed zero tests and is not candidate-failure evidence; pointer={evidencePointer ?? "none"}";

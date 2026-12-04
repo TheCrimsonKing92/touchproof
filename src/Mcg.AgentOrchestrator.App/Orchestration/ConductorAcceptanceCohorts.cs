@@ -346,7 +346,7 @@ internal static class ConductorAcceptanceCohortSelector
     }
 
     internal static string PairFingerprint(GateReadyCandidateProjection first, GateReadyCandidateProjection second) =>
-        $"{first.GoalId.Value}:{first.CandidateRevision}:{second.GoalId.Value}:{second.CandidateRevision}:{first.MainRevision}";
+        $"{first.GoalId.Value}:{first.OwnChangeIdentity ?? first.CandidateRevision}:{second.GoalId.Value}:{second.OwnChangeIdentity ?? second.CandidateRevision}:{first.MainRevision}";
 
     private static ConductorAcceptanceCohortPairExclusion? FindExclusion(
         GateReadyCandidateProjection first,
@@ -411,7 +411,7 @@ internal static class ConductorAcceptanceCohortSelector
                 ConductorAcceptanceCohortPairExclusionReason.SerializedResourceOverlap,
                 sharedResource);
         }
-        if (suppressedPairFingerprints?.Contains(PairFingerprint(first, second)) == true)
+        if (suppressedPairFingerprints is { Count: > 0 } && suppressedPairFingerprints.Contains(PairFingerprint(first, second)))
         {
             return Excluded(first, second, ConductorAcceptanceCohortPairExclusionReason.SuppressedInteraction);
         }
