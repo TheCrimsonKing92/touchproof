@@ -26,8 +26,15 @@ public sealed class SoloBaselineRepairAttributionDocumentTests
         Assert.Contains(attributionRows, row => row.Contains("test identity absent at both candidate and main through complete scans") &&
             row.Contains("Finding retired before focused attribution") && row.Contains("`SoloBaselineRepairStore.Retire`") &&
             row.Contains("Retirement writes no attribution row"));
-        Assert.Contains(attributionRows, row => row.StartsWith("| AttributionEscalated | Operator resolution", StringComparison.Ordinal) &&
-            row.Contains("(follow-up slice)") && row.Contains("| Unassigned |"));
+        var resolution = Assert.Single(attributionRows, row => row.StartsWith("| AttributionEscalated | Operator ", StringComparison.Ordinal));
+        Assert.DoesNotContain("| Unassigned |", resolution);
+        Assert.Contains("`resolve-attribution` intent for the current pair", resolution);
+        Assert.Contains("an explanation and at least one evidence reference", resolution);
+        Assert.Contains("inherited opens a repair obligation", resolution);
+        Assert.Contains("introduced retains the admission block", resolution);
+        Assert.Contains("retired retires the finding", resolution);
+        Assert.Contains("`OperatorIntentAttributionResolutionApplier`", resolution);
+        Assert.Contains("conductor tick that applies the intent ends this escalation", resolution);
         var fromStates = attributionRows.SelectMany(row => row.Split('|')[1]
             .Replace(" or ", ",", StringComparison.Ordinal).Split(',', StringSplitOptions.TrimEntries)).ToArray();
         foreach (var state in new[]
