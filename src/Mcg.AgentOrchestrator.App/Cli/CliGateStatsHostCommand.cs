@@ -45,7 +45,8 @@ internal static class CliGateStatsHostCommand
                 headroom = new Dictionary<string, object>
                 {
                     [GateHostHeadroomReport.BusyCores] = JsonCapacity(report.Cpu),
-                    [GateHostHeadroomReport.CommittedBytes] = JsonCapacity(report.Memory)
+                    [GateHostHeadroomReport.CommittedBytes] = JsonCapacity(report.Memory),
+                    [GateHostHeadroomReport.SpawnLatency] = JsonSpawnLatency(report.SpawnLatency)
                 },
                 report.Binding,
                 report.Skipped,
@@ -58,6 +59,7 @@ internal static class CliGateStatsHostCommand
             PrintGate(output, gate);
         PrintCapacity(output, GateHostHeadroomReport.BusyCores, report.Cpu);
         PrintCapacity(output, GateHostHeadroomReport.CommittedBytes, report.Memory);
+        PrintSpawnLatency(output, report.SpawnLatency);
         output.WriteLine($"binding={report.Binding}");
         output.WriteLine(FormattableString.Invariant($"skipped={report.Skipped}"));
         foreach (var window in report.Owners)
@@ -97,6 +99,19 @@ internal static class CliGateStatsHostCommand
             ["limit"] = prediction.Limit,
             ["predictedUsage"] = prediction.PredictedUsage,
             ["headroom"] = prediction.Headroom
+        };
+
+    private static object JsonSpawnLatency(GateHostSpawnLatencyPrediction? prediction) => prediction is null
+        ? new { status = "unavailable" }
+        : new Dictionary<string, object?>
+        {
+            ["status"] = "available",
+            ["soloMs"] = prediction.SoloMs,
+            ["worstMs"] = prediction.WorstMs,
+            ["limitMs"] = prediction.LimitMs,
+            ["headroomMs"] = prediction.HeadroomMs,
+            ["soloLaunchesPerSecond"] = prediction.SoloLaunchesPerSecond,
+            ["pairedLaunchesPerSecond"] = prediction.PairedLaunchesPerSecond
         };
 
     private static void PrintGate(TextWriter output, GateHostHeadroomReport.Gate gate)
@@ -152,6 +167,21 @@ internal static class CliGateStatsHostCommand
         output.WriteLine(prediction is null
             ? $"resource={resource}\tstatus=unavailable"
             : FormattableString.Invariant($"resource={resource}\tstatus=available\tB={prediction.B:R}\tD={prediction.D:R}\tC={prediction.C:R}\tlimit={prediction.Limit:R}\tpredictedUsage={prediction.PredictedUsage:R}\theadroom={prediction.Headroom:R}"));
+    }
+
+    private static void PrintSpawnLatency(TextWriter output, GateHostSpawnLatencyPrediction? prediction)
+    {
+        const string resource = GateHostHeadroomReport.SpawnLatency;
+        if (prediction is null)
+        {
+            output.WriteLine($"resource={resource}\tstatus=unavailable");
+            return;
+        }
+
+        var soloRate = prediction.SoloLaunchesPerSecond?.ToString("R", CultureInfo.InvariantCulture) ?? "-";
+        var pairedRate = prediction.PairedLaunchesPerSecond?.ToString("R", CultureInfo.InvariantCulture) ?? "-";
+        var latency = FormattableString.Invariant($"soloMs={prediction.SoloMs:R}\tworstMs={prediction.WorstMs:R}\tlimitMs={prediction.LimitMs:R}\theadroomMs={prediction.HeadroomMs:R}");
+        output.WriteLine($"resource={resource}\tstatus=available\t{latency}\tsoloLaunchesPerSecond={soloRate}\tpairedLaunchesPerSecond={pairedRate}");
     }
 
     private static string Number(JsonElement number)

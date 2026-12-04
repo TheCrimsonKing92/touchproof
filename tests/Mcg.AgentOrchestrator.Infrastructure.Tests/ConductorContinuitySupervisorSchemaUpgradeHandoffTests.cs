@@ -31,7 +31,7 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         var backup = fixture.BackupFile("a");
         Assert.True(File.Exists(backup));
         using var saved = Fixture.OpenPath(backup);
-        Assert.Equal(1, StoreSchemaVersions.Read(saved, "a"));
+        Assert.Equal(2, StoreSchemaVersions.Read(saved, "a"));
         using var read = saved.CreateCommand();
         read.CommandText = "SELECT value FROM wal_payload";
         Assert.Equal("before-upgrade", read.ExecuteScalar());
@@ -42,6 +42,116 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
             s.Contains("result=applied", StringComparison.Ordinal)) < fixture.Steps.IndexOf("successor-launch"));
         Assert.Contains(fixture.Events, e => e.Contains("LOOP_HANDOFF_SCHEMA_UPGRADE stores=a:1->2", StringComparison.Ordinal) && e.Contains("result=applied", StringComparison.Ordinal));
         Assert.Equal(new[] { "dotnet-fixture", fixture.SuccessorDll }, fixture.Host.Requests[1].CommandPrefix);
+    }
+
+    [Xunit.Fact]
+    public void RehearsalSetup_ThrowingMigrationLeavesLiveVersionUnchanged()
+    {
+        const string failure = "fixture pending migration refused the copy";
+        var migrationCalls = 0;
+        using var fixture = new Fixture
+        {
+            RehearsalSetup = path =>
+            {
+                var nextStep = StateDbMigrations.Plan(path).RequiredVersion + 1;
+                StateDbMigrations.EnsureUpToDate(path, null, null,
+                    [new(nextStep, "fixture-throwing-step", StateSchemaCompatibility.Breaking("fixture"), _ =>
+                    {
+                        migrationCalls++;
+                        throw new InvalidOperationException(failure);
+                    })]);
+            }
+        };
+        var livePath = Path.Combine(fixture.StateDirectory, "a.db");
+        StateDbMigrations.EnsureUpToDate(livePath);
+        var priorVersion = StateDbMigrations.Plan(livePath).RecordedVersion;
+        Assert.NotNull(priorVersion);
+
+        var outcome = fixture.ExecuteUpgrade();
+
+        Assert.True(outcome.Failed);
+        Assert.Equal("rehearsal", outcome.Reason);
+        Assert.Equal(fixture.BackupDirectory, outcome.BackupDirectory);
+        Assert.Contains(failure, outcome.Detail);
+        Assert.Equal(1, migrationCalls);
+        Assert.Equal(priorVersion, StateDbMigrations.Plan(livePath).RecordedVersion);
+        Assert.Equal(priorVersion, StateDbMigrations.Plan(fixture.BackupFile("a")).RecordedVersion);
+        Assert.False(outcome.SetupStarted);
+        Assert.Equal(0, fixture.SetupCalls);
+        Assert.DoesNotContain("rehearsal-self-check", fixture.Steps);
+    }
+
+    [Xunit.Fact]
+    public void RehearsalSelfCheckFailure_LeavesSuccessfulSetupOnCopyOnly()
+    {
+        using var fixture = new Fixture { FailRehearsalSelfCheck = true };
+
+        var outcome = fixture.ExecuteUpgrade();
+
+        Assert.True(outcome.Failed);
+        Assert.Equal("rehearsal", outcome.Reason);
+        Assert.Equal(fixture.BackupDirectory, outcome.BackupDirectory);
+        Assert.Contains("stage=self-check", outcome.Detail);
+        Assert.Contains("LOOP_SELF_CHECK_FAILED", outcome.Detail);
+        Assert.Contains("checking rehearsed state", outcome.Detail);
+        using var copy = Fixture.OpenPath(fixture.BackupFile("a"));
+        Assert.Equal(2, StoreSchemaVersions.Read(copy, "a"));
+        Assert.Equal(1, fixture.Version("a"));
+        Assert.False(outcome.SetupStarted);
+        Assert.Equal(0, fixture.SetupCalls);
+    }
+
+    [Xunit.Fact]
+    public async Task RehearsalFailure_RetainsCompatibleRuntimeWithoutEscalation()
+    {
+        using var fixture = new Fixture { FailRehearsalSelfCheck = true };
+
+        Assert.Equal(0, await fixture.RunAsync());
+
+        var failure = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal));
+        Assert.Contains("phase=schema-upgrade reason=rehearsal", failure, StringComparison.Ordinal);
+        Assert.Contains("LOOP_SELF_CHECK_FAILED", failure, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Events, line =>
+            line.Contains("SUPERVISOR_ESCALATED reason=schema-upgrade-incomplete", StringComparison.Ordinal));
+        Assert.Equal(2, fixture.Host.Requests.Count);
+        Assert.Null(fixture.Host.Requests[1].CommandPrefix);
+        Assert.Equal(0, fixture.SetupCalls);
+        Assert.Equal(1, fixture.Version("a"));
+    }
+
+    [Xunit.Fact]
+    public void RehearsalPasses_RunsLiveSetupOnceAfterBothStages()
+    {
+        using var fixture = new Fixture();
+
+        var outcome = fixture.ExecuteUpgrade();
+
+        Assert.True(outcome.Applied);
+        Assert.Equal("applied", outcome.Reason);
+        Assert.Equal(1, fixture.SetupCalls);
+        Assert.Equal(2, fixture.Version("a"));
+        Assert.Equal(new[] { "plan", "rehearsal-setup", "rehearsal-self-check", "setup", "plan" }, fixture.Steps);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("setup")]
+    [Xunit.InlineData("self-check")]
+    public void RehearsalUnconfirmedTermination_BlocksLiveSetup(string stage)
+    {
+        using var fixture = new Fixture { UnconfirmedRehearsalStage = stage };
+
+        var outcome = fixture.ExecuteUpgrade();
+
+        Assert.True(outcome.Failed);
+        Assert.Equal("rehearsal", outcome.Reason);
+        Assert.Contains($"stage={stage} exit=0", outcome.Detail);
+        Assert.Contains("terminationConfirmed=False", outcome.Detail);
+        Assert.Contains("fixture rehearsal termination unconfirmed", outcome.Detail);
+        Assert.True(outcome.TerminationConfirmed); // No live setup child was started.
+        Assert.False(outcome.SetupStarted);
+        Assert.Equal(0, fixture.SetupCalls);
+        Assert.Equal(1, fixture.Version("a"));
+        Assert.Equal($"rehearsal-{stage}", fixture.Steps[^1]);
     }
 
     [Xunit.Theory]
@@ -94,7 +204,7 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         Assert.Equal(1, fixture.SetupCalls);
         Assert.Equal(17, fixture.Version(StateStore));
         using var backup = Fixture.OpenPath(fixture.BackupFile(StateStore));
-        Assert.Equal(16, StoreSchemaVersions.Read(backup, StateStore));
+        Assert.Equal(17, StoreSchemaVersions.Read(backup, StateStore));
         Assert.False(File.Exists(fixture.BackupFile("b")));
         Assert.Equal(new[] { "plan", "setup", "plan" }, fixture.Steps.Where(step => step is "plan" or "setup"));
         Assert.Equal(new[] { "current", "current" }, fixture.PlanActions[^1]);
@@ -197,7 +307,7 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         foreach (var store in new[] { "a", "b" })
         {
             using var saved = Fixture.OpenPath(fixture.BackupFile(store));
-            Assert.Equal(1, StoreSchemaVersions.Read(saved, store));
+            Assert.Equal(2, StoreSchemaVersions.Read(saved, store));
         }
         Assert.DoesNotContain("self-check", fixture.Steps);
     }
@@ -410,6 +520,9 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         internal bool SetupThrows { get; init; }
         internal bool IncompleteSetup { get; init; }
         internal bool UnconfirmedSetup { get; init; }
+        internal Action<string>? RehearsalSetup { get; init; }
+        internal bool FailRehearsalSelfCheck { get; init; }
+        internal string? UnconfirmedRehearsalStage { get; init; }
         internal bool LaunchThrows { get; init; }
         internal bool RacingOwner { get; init; }
         internal bool Stall { get; init; }
@@ -421,6 +534,8 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         internal string DrainLog { get; init; } = "LOOP_RELAUNCH_DRAIN active=1 liveGates=1\nLOOP_RELAUNCH_REBUILD active=0 admitting=false";
         internal string BackupDirectory => Assert.Single(Directory.GetDirectories(Path.Combine(StateDirectory, "backups")));
         internal string BackupFile(string store) => Path.Combine(BackupDirectory, store + ".db");
+        private string[] BindingArguments => ["--project=fixture", "--tenant=tenant", "--repository-root", _root,
+            "--expected-state-directory", StateDirectory, "--disposable-fixture"];
 
         internal Fixture(bool twoStores = false, bool stateMigration = false)
         {
@@ -453,9 +568,12 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
             using var connection = Open(store);
             return StoreSchemaVersions.Read(connection, store)!.Value;
         }
-        internal void SetVersion(string store, int version)
+        internal void SetVersion(string store, int version) =>
+            SetVersionAtPath(Path.Combine(StateDirectory, store + ".db"), version);
+
+        private static void SetVersionAtPath(string path, int version)
         {
-            using var connection = Open(store);
+            using var connection = OpenPath(path);
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE store_schema_versions SET version=$version";
             command.Parameters.AddWithValue("$version", version);
@@ -508,10 +626,21 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
             return new(0, "setup finished", "");
         }
 
+        private ConductorHandoffSchemaUpgrade CreateUpgrade() => new(StateDirectory, _root, RunChild,
+            rehearsal: new(new RehearsalHost(this), dotnetPath: "dotnet-fixture"));
+
+        internal ConductorHandoffSchemaUpgrade.Outcome ExecuteUpgrade()
+        {
+            var stdout = Path.Combine(_root, "drain.out.log");
+            File.WriteAllText(stdout, DrainLog);
+            return CreateUpgrade().Execute(SuccessorDll, "commit-b", BindingArguments, PreviousChildExited, stdout,
+                CancellationToken.None);
+        }
+
         internal Task<int> RunAsync(bool enableUpgrade = true)
         {
             var supervisor = new ConductorContinuitySupervisor(Host, new RecordingEvents(),
-                schemaUpgrade: enableUpgrade ? new ConductorHandoffSchemaUpgrade(StateDirectory, _root, RunChild) : null,
+                schemaUpgrade: enableUpgrade ? CreateUpgrade() : null,
                 stageSuccessorWithHook: (hook, token) =>
                 {
                     hook(SuccessorDll, "commit-b", token);
@@ -540,6 +669,57 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
             return supervisor.RunAsync(["conduct", "--loop", "--repository-root", _root,
                     "--expected-state-directory", StateDirectory, "--disposable-fixture"], _root,
                 Path.Combine(StateDirectory, "continuity"), "fixture", "tenant");
+        }
+
+        private sealed class RehearsalHost(Fixture fixture) : IConductorSupervisorProcessHost
+        {
+            public Task<ConductorSupervisorProcessResult> RunAsync(ConductorSupervisorProcessRequest request, CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                Assert.Equal(new[] { "dotnet-fixture", fixture.SuccessorDll }, request.CommandPrefix);
+                var isSetup = request.Arguments[0] == "conductor";
+                var stage = isSetup ? "setup" : "self-check";
+                fixture.Steps.Add($"rehearsal-{stage}");
+                if (fixture.UnconfirmedRehearsalStage == stage)
+                {
+                    File.WriteAllText(request.StderrPath, "fixture rehearsal termination unconfirmed");
+                    return Task.FromResult(new ConductorSupervisorProcessResult(0, 200, TerminationConfirmed: false));
+                }
+                if (isSetup)
+                {
+                    Assert.Equal("setup", request.Arguments[1]);
+                    var binding = WorkspaceInvocationBinding.Parse(request.Arguments);
+                    Assert.True(binding.DisposableFixture);
+                    Assert.Equal(fixture.BackupDirectory, binding.ExpectedStateDirectory);
+                    try
+                    {
+                        if (fixture.RehearsalSetup is { } setup)
+                            setup(Path.Combine(binding.ExpectedStateDirectory!, "a.db"));
+                        else
+                            foreach (var path in Directory.GetFiles(binding.ExpectedStateDirectory!, "*.db"))
+                                SetVersionAtPath(path, fixture.RequiredVersion);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        File.WriteAllText(request.StderrPath, ex.Message);
+                        return Task.FromResult(new ConductorSupervisorProcessResult(1, 200));
+                    }
+                }
+                else
+                {
+                    Assert.Equal(ConductorSuccessorSelfCheck.SubcommandName, request.Arguments[0]);
+                    Assert.Equal(request.WorkingDirectory, request.Arguments[1]);
+                    Assert.Equal(Path.Combine(fixture.BackupDirectory, "state.db"), request.Arguments[2]);
+                    Assert.Equal("commit-b", request.Arguments[3]);
+                    if (fixture.FailRehearsalSelfCheck)
+                    {
+                        File.WriteAllText(request.StdoutPath, "checking rehearsed state");
+                        File.WriteAllText(request.StderrPath, "LOOP_SELF_CHECK_FAILED fixture");
+                        return Task.FromResult(new ConductorSupervisorProcessResult(1, 201));
+                    }
+                }
+                return Task.FromResult(new ConductorSupervisorProcessResult(0, 200));
+            }
         }
 
         public void Dispose() => Directory.Delete(_root, recursive: true);

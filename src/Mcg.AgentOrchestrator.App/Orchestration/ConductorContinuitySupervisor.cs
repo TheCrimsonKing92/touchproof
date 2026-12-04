@@ -864,7 +864,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                             attempt,
                             $"LOOP_HANDOFF_FAILED attempt={attempt} phase={phase} " +
                             (upgradeOutcome is { Failed: true }
-                                ? $"reason={upgradeOutcome.Reason} stores={upgradeOutcome.Stores} {upgradeOutcome.CompatibilityFields} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} detail={Sanitize(upgradeOutcome.Detail)}"
+                                ? $"reason={upgradeOutcome.Reason} stores={upgradeOutcome.Stores} {upgradeOutcome.CompatibilityFields} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} detail={Sanitize(upgradeOutcome.Detail)}" +
+                                  $" recovery={Sanitize(HandoffRecoverySequence.Text)}"
                                 : $"reason={Sanitize($"{ex.GetType().Name}:{ex.Message}")}") +
                             (stagingDisabled ? " stagingDisabled=true" : string.Empty),
                             result.ProcessId,

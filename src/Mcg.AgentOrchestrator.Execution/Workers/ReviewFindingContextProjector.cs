@@ -453,7 +453,9 @@ internal static class ReviewFindingContextProjector
             Math.Max(0, requested.Length - EvidenceSummarySelectionLimit),
             Math.Max(0, covered.Length - EvidenceSummarySelectionLimit),
             candidateArms.Sum(arm => arm.ExecutedTestCount!.Value),
-            retainedPaths);
+            retainedPaths,
+            VerifierIdentity: primaryReceipt.VerifierIdentity,
+            CandidateIdentity: primaryReceipt.CandidateIdentity);
     }
 
     private static IReadOnlyList<FindingEvidenceReceipt> FindCandidateBoundEvidenceReceipts(

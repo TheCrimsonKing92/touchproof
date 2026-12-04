@@ -24,10 +24,6 @@ internal sealed class FleetAttentionStoreException(string code, string message, 
 // One invocation, independent project reads, no cross-project state or writer lifetime.
 internal static class FleetAttentionReader
 {
-    private const string HandoffRecoveryAction = """
-        From the affected project's repository root in PowerShell, use a checkout with the compatible build and set $env:MCG_ORCHESTRATOR_LAUNCHER_INTREE = '1'. Run .\mcg-orchestrator.cmd conductor stop and confirm the old owner has exited. In the same shell, run .\mcg-orchestrator.cmd conductor setup --plan and inspect the plan. Then run .\mcg-orchestrator.cmd conductor setup followed by .\mcg-orchestrator.cmd conductor start --clear-stop.
-        """;
-
     internal static async Task<FleetAttentionResult> ReadAsync(AttentionWorkspaceCatalog catalog, int limit,
         DateTimeOffset now, CancellationToken cancellationToken = default,
         Func<OrchestratorWorkspace, DateTimeOffset, CancellationToken, Task<AttentionJsonReadContext>>? read = null)
@@ -83,7 +79,7 @@ internal static class FleetAttentionReader
                 : $"handoff-failed-{failure.At.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)}";
             yield return new(project, "handoff-failure", failure.GoalId, itemId, failure.Phase, Timestamp(failure.At),
                 $"Handoff failed at phase={failure.Phase} reason={failure.Reason}. {failure.StoreSummary}. " +
-                "This project runs an older build than main.", HandoffRecoveryAction);
+                "This project runs an older build than main.", HandoffRecoverySequence.Text);
         }
 
         foreach (var wait in context.Waits.Where(wait => !wait.IsCompleted && HumanWaitPolicyDefaults.BlocksActiveWork(wait.Kind)))

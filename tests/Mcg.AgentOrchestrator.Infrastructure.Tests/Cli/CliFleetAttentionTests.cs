@@ -647,11 +647,12 @@ public sealed class CliFleetAttentionTests
         Assert.Contains("Pending schema stores are state-migrations:16->17", row.Question);
         Assert.Contains("compatibility unknown (the successor plan did not report it); treated as breaking", row.Question);
         Assert.Contains("older build than main", row.Question);
+        Assert.Equal(HandoffRecoverySequence.Text, row.NextAction);
         Assert.Collection(row.NextAction!.Split(". ", StringSplitOptions.RemoveEmptyEntries),
             step => Assert.Contains("affected project's repository root in PowerShell, use a checkout with the compatible build and set $env:MCG_ORCHESTRATOR_LAUNCHER_INTREE = '1'", step),
-            step => Assert.Contains(@".\mcg-orchestrator.cmd conductor stop and confirm the old owner has exited", step),
+            step => Assert.Contains(@".\mcg-orchestrator.cmd conductor stop --drain, wait for LOOP_DRAINED in the project's conduct-events.log, and confirm the old owner has exited", step),
             step => Assert.Contains(@"In the same shell, run .\mcg-orchestrator.cmd conductor setup --plan and inspect the plan", step),
-            step => Assert.Contains(@".\mcg-orchestrator.cmd conductor setup followed by .\mcg-orchestrator.cmd conductor start --clear-stop", step));
+            step => Assert.Contains(@".\mcg-orchestrator.cmd conductor setup, remove the drain file at the path printed by the stop command, and run .\mcg-orchestrator.cmd conductor start --clear-stop", step));
     }
 
     [Theory]
