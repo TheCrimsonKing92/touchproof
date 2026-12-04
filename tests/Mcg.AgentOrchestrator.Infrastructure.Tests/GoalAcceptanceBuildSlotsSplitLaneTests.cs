@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using GoalAcceptanceVerifierTestsMtpScenarios;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: reads checked-in configuration and mutates only in-memory lane copies.
@@ -109,6 +110,9 @@ public sealed class GoalAcceptanceBuildSlotsSplitLaneTests
         Assert.NotNull(settings.BalancedLanePool);
         var expanded = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, classes,
             new Dictionary<string, double>(), settings.BalancedLanePool);
+        var phaseElapsed = typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsMtpPhaseElapsed).FullName!;
+        Assert.Equal("Goal acceptance verifier", Assert.Single(
+            AcceptanceLaneMembership.LanesIncluding(expanded.Lanes, phaseElapsed)).Name);
         foreach (var item in classes)
         {
             var matches = AcceptanceLaneMembership.LanesIncluding(expanded.Lanes, item.FullName);
@@ -180,6 +184,8 @@ public sealed class GoalAcceptanceBuildSlotsSplitLaneTests
         .First(part => WasInOldLane(part)).Split('.').Last();
 
     private static bool WasInOldLane(string fullName) =>
+        // This fixture uses the general verifier lane and retains its name for focused evidence selection.
+        fullName != typeof(GoalAcceptanceVerifierDotnetBuildSlotTestsMtpPhaseElapsed).FullName &&
         AcceptanceLaneMembership.LanesIncluding([OldLane], fullName).Count == 1;
 
     private static IReadOnlyList<AcceptanceTestLane> LoadLanes() =>
