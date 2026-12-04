@@ -149,7 +149,7 @@ internal sealed partial class ConductorDriver
         var receiptId = CreateFindingEvidenceReceiptId(candidateSha, reason, rerun.Key);
         var receipt = new FindingEvidenceReceipt(receiptId, candidateSha, typedRequest, evidence.Accepted,
             evidence.IsValidEvidence, evidence.Summary, (evidence.Arms ?? []).Select(CreateFindingEvidenceArmReceipt).ToArray(),
-            dispositions, reason, requestIdentity);
+            dispositions, reason, requestIdentity, VerifierIdentity: CaptureReceiptVerifierIdentity());
         foreach (var source in sources.DistinctBy(item => (item.Owner.Id, item.Finding.StableId)))
             _recordFindingEvidenceOutcome(goal.Id, source.Owner.Id, source.Finding.StableId,
                 new FindingEvidenceOutcome(evidence.Accepted, receiptId, Detail: evidence.Summary,
