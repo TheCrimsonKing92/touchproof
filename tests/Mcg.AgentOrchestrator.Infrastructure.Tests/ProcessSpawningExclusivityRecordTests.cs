@@ -58,6 +58,7 @@ public sealed class ProcessSpawningExclusivityRecordTests
         "MtpTestRunnerScriptTestsSilenceGuard",
         "MtpTestRunnerScriptTestsTestInputPassthrough",
         "MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge",
+        "MtpTestRunnerScriptTestsWorkerBuildNoBuildRejection",
         "OwnedProcessExitObservationTests",
         "OwnedProcessExitObservationTestsLongCapturePath",
         "OwnedProcessExitObservationTestsShortCapturePath",
