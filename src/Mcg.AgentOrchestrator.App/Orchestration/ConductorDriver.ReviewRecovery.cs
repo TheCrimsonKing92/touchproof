@@ -130,7 +130,8 @@ internal sealed partial class ConductorDriver
             TesterDeveloperOwnedFindingDecision.TryObserveRepeat(this, goal, trigger, out observation) ||
             (!hasDeveloperOwnedFinding &&
                 (OutsideDiffFindingRerun.TryRoute(this, goal, policy, trigger.TriggeringTask, trigger.TargetTask, trigger.DeveloperOwnedFindings, out observation) ||
-                 TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation)))))
+                 TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation))) ||
+            (hasDeveloperOwnedFinding && TryRouteTesterSourceFindingToDeveloper(goal, policy, trigger, out observation))))
             return true;
         if (trigger is null)
         {
