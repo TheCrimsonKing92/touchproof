@@ -115,7 +115,7 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Fact]
-    public void DeveloperOwnedTestFileFindingRetriesTesterWithNewTestFinding()
+    public void DeveloperOwnedTestFileFindingRetriesDeveloperWithNewSourceFinding()
     {
         var scenario = new Scenario();
         var finding = TestFixture(WaiverFindingId) with { Category = FindingCategory.TestCoverage };
@@ -127,8 +127,8 @@ public sealed class TesterFindingOwnerRouteTests
         Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
         Assert.Null(scenario.Escalation);
         var retry = Assert.Single(scenario.Retries);
-        Assert.Equal(scenario.Tester.Id, retry.Task);
-        Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
         Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
     }
 
@@ -169,11 +169,10 @@ public sealed class TesterFindingOwnerRouteTests
     }
 
     [Theory]
-    [InlineData("resolved", WaiverFindingId, true)]
-    [InlineData("resolved", WaiverFindingId + "-other", false)]
-    [InlineData("receipt", WaiverFindingId, false)]
-    public void OnlyMatchingOutsideDiffResolutionRecordKeepsDeveloperRetry(
-        string phase, string markerStableId, bool retryDeveloper)
+    [InlineData("resolved", WaiverFindingId)]
+    [InlineData("resolved", WaiverFindingId + "-other")]
+    [InlineData("receipt", WaiverFindingId)]
+    public void DeveloperOwnershipDoesNotRequireMatchingOutsideDiffResolution(string phase, string markerStableId)
     {
         var scenario = new Scenario();
         var finding = TestFixture(WaiverFindingId) with { Category = FindingCategory.Correctness };
@@ -184,17 +183,16 @@ public sealed class TesterFindingOwnerRouteTests
         Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
         Assert.Null(scenario.Escalation);
         var retry = Assert.Single(scenario.Retries);
-        Assert.Equal((retryDeveloper ? scenario.Developer : scenario.Tester).Id, retry.Task);
-        Assert.Equal(retryDeveloper ? RetryCause.NewSourceFinding : RetryCause.NewTestFinding, retry.Cause);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
     }
 
     [Theory]
-    [InlineData("Worker.Execute", "Fixture.OtherTests.Case", true)]
-    [InlineData("Fixture.WorkerTests.Case", "Fixture.WorkerTests.CaseSibling", true)]
-    [InlineData("Fixture.WorkerTests.Case(value: 1)", "Fixture.WorkerTests.Case(value: 1)", false)]
-    [InlineData("Fixture.WorkerTests.Case(value: 1)", "Fixture.WorkerTests.Case(value: 2)", false)]
-    public void ReportedTestFailureOnlyClaimsFindingsNamingTheSameMethod(
-        string findingSymbol, string failingTest, bool retryTester)
+    [InlineData("Worker.Execute", "Fixture.OtherTests.Case")]
+    [InlineData("Fixture.WorkerTests.Case", "Fixture.WorkerTests.CaseSibling")]
+    [InlineData("Fixture.WorkerTests.Case(value: 1)", "Fixture.WorkerTests.Case(value: 1)")]
+    [InlineData("Fixture.WorkerTests.Case(value: 1)", "Fixture.WorkerTests.Case(value: 2)")]
+    public void DeveloperOwnershipDoesNotRequireAMatchingFailingMethod(string findingSymbol, string failingTest)
     {
         var scenario = new Scenario();
         var finding = TestFixture(WaiverFindingId) with
@@ -208,16 +206,13 @@ public sealed class TesterFindingOwnerRouteTests
         Assert.IsType<ConductorAdvanceOutcome.Executed>(scenario.Advance());
         Assert.Null(scenario.Escalation);
         var retry = Assert.Single(scenario.Retries);
-        Assert.Equal((retryTester ? scenario.Tester : scenario.Developer).Id, retry.Task);
-        if (retryTester)
-        {
-            Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
-            Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
-        }
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
+        Assert.Contains($"- stable_id: {finding.StableId}", retry.Note.Split(Environment.NewLine));
     }
 
     [Fact]
-    public void TestFindingRoutesTesterAlongsideDeveloperOwnedNonSourceFinding()
+    public void DeveloperOwnsBothScriptAndTestFindings()
     {
         var scenario = new Scenario();
         var scriptFinding = SourceFixture(WaiverFindingId) with
@@ -237,11 +232,11 @@ public sealed class TesterFindingOwnerRouteTests
 
         Assert.Null(scenario.Escalation);
         var retry = Assert.Single(scenario.Retries);
-        Assert.Equal(scenario.Tester.Id, retry.Task);
-        Assert.Equal(RetryCause.NewTestFinding, retry.Cause);
+        Assert.Equal(scenario.Developer.Id, retry.Task);
+        Assert.Equal(RetryCause.NewSourceFinding, retry.Cause);
         var noteLines = retry.Note.Split(Environment.NewLine);
         Assert.Contains($"- stable_id: {testFinding.StableId}", noteLines);
-        Assert.DoesNotContain($"- stable_id: {scriptFinding.StableId}", noteLines);
+        Assert.Contains($"- stable_id: {scriptFinding.StableId}", noteLines);
     }
 
     [Fact]

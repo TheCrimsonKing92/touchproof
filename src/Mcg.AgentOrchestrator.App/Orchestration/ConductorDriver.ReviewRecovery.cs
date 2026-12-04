@@ -124,19 +124,22 @@ internal sealed partial class ConductorDriver
         if (trigger is not null && FindingStagnationRecovery.TryObserve(goal, trigger.TriggeringTask,
                 _findingStagnationKernel ?? _conductorTickKernel, out observation))
             return true;
-        if (trigger is not null && (FindingRoundBatchCoordinator.TryResume(this, goal, trigger.TriggeringTask, policy, out observation) || TryRunPendingTesterFindingEvidence(goal, policy, trigger, out observation) || OutsideDiffFindingRerun.TryRoute(this, goal, policy, trigger.TriggeringTask, trigger.TargetTask, trigger.DeveloperOwnedFindings, out observation) || TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation)))
-        {
+        var hasDeveloperOwnedFinding = TesterDeveloperOwnedFindingDecision.HasDeveloperOwnedFinding(goal, trigger?.DeveloperOwnedFindings ?? []);
+        if (trigger is not null && (FindingRoundBatchCoordinator.TryResume(this, goal, trigger.TriggeringTask, policy, out observation) ||
+            TryRunPendingTesterFindingEvidence(goal, policy, trigger, out observation) ||
+            TesterDeveloperOwnedFindingDecision.TryObserveRepeat(this, goal, trigger, out observation) ||
+            (!hasDeveloperOwnedFinding &&
+                (OutsideDiffFindingRerun.TryRoute(this, goal, policy, trigger.TriggeringTask, trigger.TargetTask, trigger.DeveloperOwnedFindings, out observation) ||
+                 TryDeliverGreenTesterFindingEvidence(goal, policy, trigger, out observation))) ||
+            (hasDeveloperOwnedFinding && TryRouteTesterSourceFindingToDeveloper(goal, policy, trigger, out observation))))
             return true;
-        }
         if (trigger is null)
         {
             foreach (var requestingTask in goal.Tasks.Where(task => task.LastVerification is not null &&
                 WorkerResultBlockers.AssessSubscriptionVerification(task, task.LastVerification).AllowsCompletion))
             {
                 if (TryBuildFindingEvidenceRequest(goal, requestingTask, policy, out observation))
-                {
                     return true;
-                }
             }
             trigger = goal.Tasks
                 .Select(task => VerifyingFindingTrigger.TryCreate(goal, task))
@@ -144,16 +147,14 @@ internal sealed partial class ConductorDriver
         }
         if (TesterTestFileFindingRoute.TryObserve(this, goal, policy, trigger, landingFileScopes, FormatVerifyingRoleOutputArtifact,
                 BuildTesterReviewCapDecisionMessage, InsertReviewBudgetResetMarker, out observation) ||
-            TesterFindingClarificationRoute.TryObserve(_findingStagnationKernel ?? _conductorTickKernel, goal, trigger, out observation))
+            (!hasDeveloperOwnedFinding &&
+             TesterFindingClarificationRoute.TryObserve(_findingStagnationKernel ?? _conductorTickKernel, goal, trigger, out observation)))
             return true;
         if (trigger is null) return false;
-
         var triggeringTask = trigger.TriggeringTask;
         var outputArtifact = FormatVerifyingRoleOutputArtifact(triggeringTask);
         if (triggeringTask.RequiredRole == AgentRole.Reviewer)
-        {
             pendingNotes.AddRange(BuildSuppressedAutoReviewRetryFindingNotes(triggeringTask, trigger.SuppressedFindings));
-        }
 
         ReviewRetryRoute? reviewerRoute = null;
         if (triggeringTask.RequiredRole is AgentRole.Reviewer or AgentRole.Tester)
@@ -175,10 +176,9 @@ internal sealed partial class ConductorDriver
         var receipt = ReviewRetryCapReceipt.Create(goal, policy.ReviewAutoRetryStopRound, policy.ReviewAutoRetryLifetimeMultiplier);
         var round = receipt.Round;
         var repeated = SummarizeRepeatedFailingSet(goal);
-        var retryCause = trigger.DeveloperOwnedFindings is { } developerFindings &&
-            TesterFindingOwnerRoute.Select(developerFindings).Any()
-                ? RetryCause.NewSourceFinding
-                : AutomaticWorkerRetryCause.Resolve(triggeringTask);
+        var retryCause = hasDeveloperOwnedFinding || TesterFindingOwnerRoute.Select(trigger.DeveloperOwnedFindings ?? []).Any()
+            ? RetryCause.NewSourceFinding
+            : AutomaticWorkerRetryCause.Resolve(triggeringTask);
         var route = FailedGoalRecoveryPolicy.SelectVerifyingFindingRoute(
             new FailedGoalVerifyingFindingRouteFacts(
                 triggeringTask.Id,

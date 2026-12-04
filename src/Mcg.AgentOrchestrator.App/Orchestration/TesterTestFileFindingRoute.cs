@@ -30,7 +30,8 @@ internal static class TesterTestFileFindingRoute
             }
 
             var testFindings = Select(goal, mergedFindings);
-            if (testFindings.Count == 0) continue;
+            if (testFindings.Count == 0 || TesterDeveloperOwnedFindingDecision.HasDeveloperOwnedFinding(goal, mergedFindings))
+                continue;
             var findings = SelectDirectOutsideDiffFindings(driver, goal, tester, verification, testFindings, landingFileScopes);
             if (findings.Length == 0) continue;
 

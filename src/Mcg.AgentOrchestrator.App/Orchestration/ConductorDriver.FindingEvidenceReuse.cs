@@ -10,7 +10,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
-    private VerifyingFindingTrigger? BuildTesterDeveloperOwnedFindingTrigger(Goal goal, TaskSpec task) =>
+    internal VerifyingFindingTrigger? BuildTesterDeveloperOwnedFindingTrigger(Goal goal, TaskSpec task) =>
         task is { Status: WorkTaskStatus.Failed, RequiredRole: AgentRole.Tester } &&
         task.LastVerification is { MergedReviewFindings: { } mergedFindings } verification &&
         WorkerResultBlockers.AssessSubscriptionVerification(task, verification).AllowsCompletion
@@ -149,15 +149,15 @@ internal sealed partial class ConductorDriver
         return true;
     }
 
-    private bool TryRouteTesterSourceFindingToDeveloper(
+    internal bool TryRouteTesterSourceFindingToDeveloper(
         Goal goal,
         ConductorAutonomyPolicy policy,
         VerifyingFindingTrigger trigger,
-        out FailedGoalFindingObservation observation)
+        out FailedGoalFindingObservation observation, bool hasDeveloperOwnedFinding = false)
     {
         observation = FailedGoalFindingObservation.None;
         if (trigger.TargetTask is not { } developer || HasUnconsumedRetry(developer) ||
-            trigger.DeveloperOwnedFindings is not { } findings || !TesterFindingOwnerRoute.NeedsOwnerRoute(findings))
+            trigger.DeveloperOwnedFindings is not { } findings || (!hasDeveloperOwnedFinding && !TesterFindingOwnerRoute.NeedsOwnerRoute(findings)))
         {
             return false;
         }
