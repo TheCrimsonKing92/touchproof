@@ -26,7 +26,10 @@ public sealed class MergeTrainSurvivorDifferentialNegativeControlTests(CohortCan
             });
             Assert.Equal(lastOutcome, (scenario.Result.Receipt ?? scenario.Result.RecordedReceipt)!.Outcome);
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Equal(mode == "survivors-red" ? 2 : 0, scenario.Driver.ReadSuppressedGroupedPairs().Count);
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            // Every mode first gates the three-member train, even when the separate survivor gate passes.
+            MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(
+                scenario.Selection.Members, scenario.Driver.ReadSuppressedGroupedPairs());
             Assert.Empty(scenario.Reconcile());
             Assert.Empty(scenario.Reconcile());
             Assert.All(scenario.Goals, goal =>

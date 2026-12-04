@@ -93,9 +93,10 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
             if (memberCount == 3)
             {
-                Assert.Empty(pairs);
+                // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+                MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(scenario.Selection.Members, pairs);
                 Assert.Contains("reason=inconclusive", scenario.Result.Detail);
-                Assert.NotNull(ConductorMergeTrainSelector.Select(scenario.Selection.Members.Select(Candidate).ToArray(), pairs));
+                Assert.Null(ConductorMergeTrainSelector.Select(scenario.Selection.Members.Select(Candidate).ToArray(), pairs));
                 return;
             }
             Assert.Equal(2, pairs.Count);
@@ -141,7 +142,7 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
     [InlineData(2, false)]
     [InlineData(3, false)]
     [InlineData(3, true)]
-    public void ApparatusRed_RecordsNeitherImplicationNorPairSuppression(int memberCount, bool remainderPasses)
+    public void ApparatusRed_SuppressesPairsWithoutImplicatingMembers(int memberCount, bool remainderPasses)
     {
         WithTrain(repo => memberCount == 2
             ? [ApparatusRed(repo, "apparatus.trx")]
@@ -150,20 +151,23 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
         {
             Assert.Equal(1, scenario.Verifier.RunCount);
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
+            MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(scenario.Selection.Members, pairs);
             var candidates = scenario.Selection.Members.Select(Candidate).ToArray();
             var a = Partner('1', scenario.Selection.Members[0].MainRevision);
-            Assert.NotNull(ConductorMergeTrainSelector.Select([candidates[^1], candidates[0], a],
-                scenario.Driver.ReadSuppressedGroupedPairs(),
+            var train = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(
+                [candidates[^1], candidates[0], a], pairs,
                 trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()));
-            Assert.NotNull(ConductorAcceptanceCohortSelector.Select([candidates[0], candidates[1]],
-                suppressedPairFingerprints: scenario.Driver.ReadSuppressedGroupedPairs(),
+            Assert.Equal([candidates[^1].GoalId, a.GoalId], train.Members.Select(member => member.GoalId));
+            Assert.Null(ConductorAcceptanceCohortSelector.Select([candidates[0], candidates[1]],
+                suppressedPairFingerprints: pairs,
                 trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()).Selection);
         }, memberCount: memberCount);
     }
 
     [Fact]
-    public void InfrastructureRed_LeavesCompositionEligibleWithoutSuppression()
+    public void InfrastructureRed_SuppressesThePairUntilMainMoves()
     {
         WithTrain(_ => [new AcceptanceVerificationResult(false, false, null, "missing exit code",
             Checks: [new AcceptanceCheckResult("combined", false, null, "missing exit code")], TestResultPaths: [])], scenario =>
@@ -171,10 +175,14 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             Assert.Equal(1, scenario.Verifier.RunCount);
             Assert.Empty(scenario.Result.Ejections);
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
+            MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(scenario.Selection.Members, pairs);
             var pair = scenario.Selection.Members.Select(Candidate).ToArray();
-            Assert.NotNull(ConductorAcceptanceCohortSelector.Select(pair,
-                suppressedPairFingerprints: scenario.Driver.ReadSuppressedGroupedPairs()).Selection);
+            Assert.Null(ConductorAcceptanceCohortSelector.Select(pair, suppressedPairFingerprints: pairs).Selection);
+            var movedMain = new string('f', 40);
+            var movedPair = scenario.Selection.Members.Select(member => Candidate(AtMain(member, movedMain))).ToArray();
+            Assert.NotNull(ConductorAcceptanceCohortSelector.Select(movedPair, suppressedPairFingerprints: pairs).Selection);
             Assert.NotNull(ConductorMergeTrainSelector.Select(
                 [pair[0], pair[1], Partner('1', scenario.Selection.Members[0].MainRevision)],
                 trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()));
@@ -191,23 +199,27 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             Assert.Empty(scenario.Result.Ejections);
             Assert.Contains("reason=inconclusive", scenario.Result.Detail);
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(
+                scenario.Selection.Members, scenario.Driver.ReadSuppressedGroupedPairs());
             Assert.NotNull(ConductorMergeTrainSelector.Select(scenario.Selection.Members.Select(Candidate).ToArray(),
                 trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()));
         });
     }
 
     [Fact]
-    public void FailedExitWithoutFatalTestEvidence_DoesNotSuppressThePair()
+    public void FailedExitWithoutFatalTestEvidence_SuppressesThePair()
     {
         WithTrain(repo => [Passing(repo) with { Passed = false, ExitCode = 1 }], scenario =>
         {
             Assert.Equal(1, scenario.Verifier.RunCount);
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
-            Assert.NotNull(ConductorAcceptanceCohortSelector.Select(
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
+            MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(scenario.Selection.Members, pairs);
+            Assert.Null(ConductorAcceptanceCohortSelector.Select(
                 scenario.Selection.Members.Select(Candidate).ToArray(),
-                suppressedPairFingerprints: scenario.Driver.ReadSuppressedGroupedPairs()).Selection);
+                suppressedPairFingerprints: pairs).Selection);
         }, memberCount: 2);
     }
 

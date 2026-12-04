@@ -109,7 +109,8 @@ public sealed class AcceptanceCohortWorkflowTestsTrainRedAttribution(CohortCandi
             Assert.Equal(1, scenario.Verifier.RunCount);
             Assert.Empty(scenario.Result.Ejections);
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            AssertPairSuppressed(scenario, 0, 1);
         }, memberCount: 2);
     }
 
@@ -146,7 +147,11 @@ public sealed class AcceptanceCohortWorkflowTestsTrainRedAttribution(CohortCandi
             AssertAttributedDrop(scenario, 0);
             var keys = scenario.Driver.ReadTrainImplicatedMemberKeys();
             Assert.Equal(Key(scenario, 0), Assert.Single(keys));
-            Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            if (remainderPasses)
+                Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
+            else
+                AssertPairSuppressed(scenario, 1, 2);
             var candidates = scenario.Selection.Members.Select(Candidate).ToArray();
             Assert.NotNull(ConductorMergeTrainSelector.Select(candidates));
             var remainder = Assert.IsType<ConductorMergeTrainSelection>(
@@ -193,7 +198,7 @@ public sealed class AcceptanceCohortWorkflowTestsTrainRedAttribution(CohortCandi
     [InlineData("shared", 3)]
     [InlineData("different-members", 3)]
     [InlineData("unreadable", 3)]
-    public void GuardSubjects_AmbiguityRecordsNoImplicationSuppressionOrEvent(string reason, int memberCount)
+    public void GuardSubjects_AmbiguitySuppressesPairsWithoutImplicationOrEvent(string reason, int memberCount)
     {
         WithTrain(repo =>
         {
@@ -217,7 +222,9 @@ public sealed class AcceptanceCohortWorkflowTestsTrainRedAttribution(CohortCandi
         {
             Assert.Equal(1, scenario.Verifier.RunCount);
             Assert.Empty(scenario.Driver.ReadTrainImplicatedMemberKeys());
-            Assert.Empty(scenario.Driver.ReadSuppressedGroupedPairs());
+            // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
+            MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(
+                scenario.Selection.Members, scenario.Driver.ReadSuppressedGroupedPairs());
             Assert.Empty(AttributionEvents(scenario));
             if (reason == "unreadable")
             {

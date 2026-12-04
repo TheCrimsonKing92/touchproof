@@ -40,12 +40,12 @@ public sealed class MergeTrainDeferralFixtureEquivalenceTests(
     public void Reset_FiveOrderedScenarios_RestoreStateWithoutRebuilding()
     {
         var original = new MergeTrainGateOnlySlotsBusyDeferralTests(fixture);
-        Action[] scenarios = [
-            () => original.GateOnlyRetriesThenRecordsReceiptOrDefers(2),
-            () => original.GateOnlyRetriesThenRecordsReceiptOrDefers(3),
-            () => original.GroupedDeferralRecoversAndRetriesUntilSlotIsFree(false),
-            () => original.GroupedDeferralRecoversAndRetriesUntilSlotIsFree(true),
-            original.GenuineGateExceptionStillPublishesFailureAndRecoveryReceipt];
+        (Action Run, long SuppressedPairCount)[] scenarios = [
+            (() => original.GateOnlyRetriesThenRecordsReceiptOrDefers(2), 0),
+            (() => original.GateOnlyRetriesThenRecordsReceiptOrDefers(3), 0),
+            (() => original.GroupedDeferralRecoversAndRetriesUntilSlotIsFree(false), 0),
+            (() => original.GroupedDeferralRecoversAndRetriesUntilSlotIsFree(true), 0),
+            (original.GenuineGateExceptionStillPublishesFailureAndRecoveryReceipt, 6)];
         var earlierReceipts = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 0; index < scenarios.Length; index++)
         {
@@ -53,7 +53,8 @@ public sealed class MergeTrainDeferralFixtureEquivalenceTests(
             var baseline = fixture.DirectoryListing();
             AssertEmptyReceiptState();
             var goalsBefore = GoalState();
-            scenarios[index]();
+            var scenario = scenarios[index];
+            scenario.Run();
             Assert.Equal(goalsBefore, GoalState());
 
             var receipts = ReadReceiptPayloads();
@@ -63,6 +64,7 @@ public sealed class MergeTrainDeferralFixtureEquivalenceTests(
             Assert.Equal(new[] { fixture.MainRevision }.Concat(fixture.CandidateRevisions),
                 fixture.ReadRevisions());
             AssertNoLandingOrEjectionState();
+            Assert.Equal(scenario.SuppressedPairCount, CountRows("merge_train_pair_suppressions"));
             if (index != 1)
                 Assert.False(baseline.SequenceEqual(fixture.DirectoryListing()),
                     "A recorded receipt must create evidence paths for Reset to remove.");
@@ -146,6 +148,7 @@ public sealed class MergeTrainDeferralFixtureEquivalenceTests(
     {
         Assert.Equal(0L, CountRows("merge_train_receipts"));
         Assert.Equal(0L, CountRows("merge_train_receipt_members"));
+        Assert.Equal(0L, CountRows("merge_train_pair_suppressions"));
         AssertNoLandingOrEjectionState();
     }
 
@@ -154,7 +157,6 @@ public sealed class MergeTrainDeferralFixtureEquivalenceTests(
         Assert.Equal(0L, CountRows("merge_train_landings"));
         Assert.Equal(0L, CountRows("merge_train_ejections"));
         Assert.Equal(0L, CountRows("merge_train_implicated_candidates"));
-        Assert.Equal(0L, CountRows("merge_train_pair_suppressions"));
     }
 
     private long CountRows(string table)
