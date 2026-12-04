@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Fixture = AttributionResolutionIntentTests.Fixture;
 
@@ -30,7 +31,13 @@ public sealed class AttributionResolutionAdmissionTests
             Assert.Equal(current.BranchRevision, finding.ClassifiedCandidate);
             Assert.Equal(current.MainRevision, finding.ClassifiedMain);
             Assert.Null(finding.Reason);
-            Assert.Null(fixture.TryAdvance());
+            Assert.IsType<ConductorAdvanceOutcome.Executed>(fixture.TryAdvance()?.Outcome);
+            var route = Assert.Single(fixture.DeveloperRoutes);
+            Assert.Equal(Assert.Single(fixture.Goal.Tasks, task => task.RequiredRole == AgentRole.Developer).Id,
+                route.DeveloperTaskId);
+            var failure = Assert.IsType<AttributedFailure>(route.Failure);
+            Assert.Equal(current.BranchRevision, failure.CandidateSha);
+            Assert.Equal(finding.Identity, Assert.Single(failure.FailingTests));
         }
 
         var newPair = fixture.EscalatedPair with { Main = new string('2', 40) };

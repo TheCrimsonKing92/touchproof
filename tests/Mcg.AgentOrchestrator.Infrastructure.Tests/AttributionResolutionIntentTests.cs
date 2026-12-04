@@ -132,8 +132,18 @@ public sealed class AttributionResolutionIntentTests
                 Assert.Equal(SoloRepairAttributionState.AttributionEscalated, SoloBaselineRepairTransitions.Apply(Store,
                     new SoloRepairAttributionEvent.WaitObserved(EscalatedPair, Guid.NewGuid(), "Deadline reached"), clock).State);
             }
+            var failureHandler = new SoloAcceptanceFailureHandler(() => _kernel,
+                (_, _, _, _, _, _) => throw new InvalidOperationException("Unexpected failure record."),
+                () => Now, _ => null, _kernel.RecordCriterionRetryFeedback,
+                (goal, prefix, policy, route) =>
+                {
+                    DeveloperRoutes.Add(route);
+                    return new(goal.Id.Value, prefix, policy.Name,
+                        new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, route.Feedback!));
+                },
+                (_, _, _) => throw new InvalidOperationException("Unexpected correction hold."));
             _repair = new(_workspace, _kernel, new SoloRepairWorkflowTests.ControlledVerifier(_fixture.Root),
-                _ => LivePair, _ => null, () => throw new InvalidOperationException("Unexpected Developer dispatch."),
+                _ => LivePair, _ => null, () => failureHandler,
                 _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
                 (_, _) => throw new InvalidOperationException("Unexpected inline verification."));
         }
@@ -145,6 +155,7 @@ public sealed class AttributionResolutionIntentTests
         internal SoloBaselineRepairStore Store { get; }
         internal string StorePath => Path.Combine(_workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         internal SqliteOperatorIntentStore Intents { get; }
+        internal List<AttributedFailureRouteDecision> DeveloperRoutes { get; } = [];
 
         internal SoloRepairAttributionTransitionOutcome ReadAttribution() =>
             SoloBaselineRepairTransitions.ReadAttribution(Store, EscalatedPair);
