@@ -45,6 +45,16 @@ public sealed class SoloHoldReasonMappingTests
     }
 
     [Fact]
+    public void EvidenceRequired_OnlyEscalatedAttributionNamesResolveAttribution()
+    {
+        var escalated = SoloHoldNextAction.For(SoloHoldReasons.RepairEvidenceRequired, escalatedAttribution: true);
+        Assert.Equal("operator", escalated.Owner);
+        Assert.Contains("resolve-attribution <goal-prefix> <inherited|introduced|retired>", escalated.NextAction);
+        Assert.Equal("Resolve the evidence or ownership item named in the hold.",
+            SoloHoldNextAction.For(SoloHoldReasons.RepairEvidenceRequired).NextAction);
+    }
+
+    [Fact]
     public void UnknownReason_RemainsExplicitlyUnmapped()
     {
         Assert.Equal(("unmapped", "unmapped", "unmapped"), SoloHoldNextAction.For("unknown-solo-reason"));
