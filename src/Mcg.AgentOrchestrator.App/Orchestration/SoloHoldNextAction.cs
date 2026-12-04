@@ -2,7 +2,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class SoloHoldNextAction
 {
-    internal static (string Mechanism, string Owner, string NextAction) For(string reason)
+    internal static (string Mechanism, string Owner, string NextAction) For(string reason, bool escalatedAttribution = false)
     {
         if (reason.Contains(SoloHoldReasons.DuplicateTestRow, StringComparison.Ordinal))
             return ("solo acceptance failure reproduction", "Developer", "route the Developer because the failure reproduced");
@@ -15,6 +15,9 @@ internal static class SoloHoldNextAction
         {
             SoloHoldReasons.RepairPending =>
                 ("solo baseline repair", "conductor", "Wait for the repair or revision-bound check."),
+            SoloHoldReasons.RepairEvidenceRequired when escalatedAttribution =>
+                ("solo baseline repair", "operator",
+                    "Run resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <reference>."),
             SoloHoldReasons.RepairEvidenceRequired =>
                 ("solo baseline repair", "operator", "Resolve the evidence or ownership item named in the hold."),
             SoloHoldReasons.RepairOwnerActionRequired =>
