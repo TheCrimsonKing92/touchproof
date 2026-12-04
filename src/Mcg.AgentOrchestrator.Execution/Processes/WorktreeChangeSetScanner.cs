@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevance.Setting;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -399,10 +398,10 @@ internal static class WorktreeChangeSetScanner
             if (text.StartsWith('\uFEFF')) text = text[1..];
             foreach (var raw in text.Split('\n'))
             {
-                var line = (raw.EndsWith('\r') ? raw[..^1] : raw).TrimEnd(' ');
+                var line = TrimIgnoreTrailingSpaces(raw.EndsWith('\r') ? raw[..^1] : raw);
                 if (line.Length == 0 || line[0] == '#') continue;
-                if (line.Length > 1024 || line.IndexOfAny(['[', '\\']) >= 0 ||
-                    line.Any(c => c < ' ' || c > '~')) return Decline("unsupported ignore pattern");
+                if (line.Length > 1024 || line.Any(c => c < ' ' || c == '\u007f'))
+                    return Decline("unsupported ignore pattern");
                 var negated = line[0] == '!';
                 if (negated)
                 {
@@ -415,44 +414,24 @@ internal static class WorktreeChangeSetScanner
                 if (line.StartsWith('/')) line = line[1..];
                 if (line.Length == 0 || line.Contains("//", StringComparison.Ordinal))
                     return Decline("unsupported ignore path");
-                if (!TryCompilePattern(ignoreCase ? FoldAscii(line) : line, out var pattern)) return false;
+                if (!WorktreeIgnorePatternMatcher.TryCompile(line, ignoreCase, out var pattern, out var reason))
+                    return Decline(reason);
                 // A leading **/ consumes zero or more directories relative to the ignore file.
                 rules.Add(new(prefix, directoryOnly, fullPath, pattern, negated));
             }
             return true;
         }
 
-        private bool TryCompilePattern(string line, out Regex pattern)
+        private static string TrimIgnoreTrailingSpaces(string line)
         {
-            var translated = new StringBuilder(@"\A");
-            pattern = null!;
-            for (var i = 0; i < line.Length; i++)
-            {
-                switch (line[i])
-                {
-                    case '*':
-                        if (i + 1 == line.Length || line[i + 1] != '*')
-                        {
-                            translated.Append("[^/]*");
-                            break;
-                        }
-                        if (i > 0 && line[i - 1] != '/') return Decline("unsupported double asterisk");
-                        i++;
-                        if (i + 1 == line.Length && i > 1) translated.Append(".+");
-                        else if (i + 1 < line.Length && line[i + 1] == '/')
-                        {
-                            i++;
-                            translated.Append("(?:[^/]+/)*");
-                        }
-                        else return Decline("unsupported double asterisk");
-                        break;
-                    case '?': translated.Append("[^/]"); break;
-                    default: translated.Append(Regex.Escape(line[i].ToString())); break;
-                }
-            }
-            translated.Append(@"\z");
-            pattern = new Regex(translated.ToString(), RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
-            return true;
+            var end = line.Length;
+            while (end > 0 && line[end - 1] == ' ') end--;
+            if (end == line.Length) return line;
+
+            // Only the first space after an odd run of backslashes is escaped.
+            var startOfEscapes = end;
+            while (startOfEscapes > 0 && line[startOfEscapes - 1] == '\\') startOfEscapes--;
+            return line[..(end + (end - startOfEscapes) % 2)];
         }
 
         private bool IsIgnored(string path, bool directory, List<IgnoreRule> rules)
@@ -464,20 +443,10 @@ internal static class WorktreeChangeSetScanner
                 if ((rule.DirectoryOnly && !directory) || !path.StartsWith(rule.Prefix, StringComparison.Ordinal)) continue;
                 var relative = path[rule.Prefix.Length..];
                 if (!rule.FullPath) relative = relative[(relative.LastIndexOf('/') + 1)..];
-                if (ignoreCase) relative = FoldAscii(relative);
-                // Git's '?' consumes one UTF-8 byte, including when a name contains non-ASCII characters.
-                if (relative.Any(c => !char.IsAscii(c))) relative = Encoding.Latin1.GetString(Utf8.GetBytes(relative));
                 if (rule.Pattern.IsMatch(relative)) return !rule.Negated;
             }
             return false;
         }
-
-        private static string FoldAscii(string value) =>
-            string.Create(value.Length, value, (buffer, source) =>
-            {
-                for (var i = 0; i < buffer.Length; i++)
-                    buffer[i] = source[i] is >= 'A' and <= 'Z' ? (char)(source[i] + ('a' - 'A')) : source[i];
-            });
 
         private bool ReadText(string path, out string text)
         {
@@ -514,7 +483,8 @@ internal static class WorktreeChangeSetScanner
         }
     }
 
-    private sealed record IgnoreRule(string Prefix, bool DirectoryOnly, bool FullPath, Regex Pattern, bool Negated);
+    private sealed record IgnoreRule(string Prefix, bool DirectoryOnly, bool FullPath,
+        WorktreeIgnorePatternMatcher Pattern, bool Negated);
 
     private sealed record IndexEntry(string Mode, string Id, Timestamp Creation, Timestamp Write,
         uint Device, uint Inode, uint Uid, uint Gid, uint Size)

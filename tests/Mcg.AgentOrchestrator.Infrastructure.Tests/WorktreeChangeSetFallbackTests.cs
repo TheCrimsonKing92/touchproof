@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class WorktreeChangeSetFallbackTests
 {
     [Theory]
-    [InlineData("character-class", "ignore pattern")]
+    [InlineData("character-class", "unsupported ignore pattern: named character class")]
     [InlineData("worktree-symlink", "symbolic link")]
     [InlineData("gitlink-entry", "nonregular index mode")]
     [InlineData("assume-valid", "assume-valid index entry")]
@@ -22,7 +22,7 @@ public sealed class WorktreeChangeSetFallbackTests
             switch (shape)
             {
                 case "character-class":
-                    File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), "[ab].tmp\n");
+                    File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), "[[:alpha:]].tmp\n");
                     File.WriteAllText(Path.Combine(fixture.Repo, "a.tmp"), "excluded\n");
                     Assert.Equal("a.tmp", fixture.Git("check-ignore", "a.tmp").Trim());
                     break;
@@ -75,6 +75,42 @@ public sealed class WorktreeChangeSetFallbackTests
             if (shape == "worktree-symlink" && OperatingSystem.IsWindows() && Directory.Exists(link))
                 Directory.Delete(link);
         }
+    }
+
+    [Theory]
+    [InlineData("[ab.tmp", "unterminated character class", false)]
+    [InlineData(@"a.tmp\", "trailing backslash", false)]
+    [InlineData("[[:alpha:]].tmp", "named character class", false)]
+    [InlineData("[é].tmp", "non-ASCII character in character class", false)]
+    [InlineData("[z-a].tmp", "descending range", false)]
+    [InlineData("[9-0].tmp", "descending range", false)]
+    [InlineData(@"[\a-z].tmp", "escape inside character class", false)]
+    [InlineData(@"[a-\z].tmp", "escape inside character class", false)]
+    [InlineData(@"[a\-z].tmp", "escape inside character class", false)]
+    [InlineData("[A-z].tmp", "mixed-kind range endpoints", false)]
+    [InlineData("[Z-a].tmp", "mixed-kind range endpoints", true)]
+    [InlineData("[+-*].tmp", "range endpoints must be ASCII letters or digits", false)]
+    [InlineData("[a-c-e].tmp", "hyphen after range", false)]
+    [InlineData("[--a].tmp", "ambiguous range hyphen", false)]
+    [InlineData("[!-/].tmp", "slash in character class", false)]
+    [InlineData("[A].tmp", "uppercase class member under ignorecase", true)]
+    public void TryCompute_UnsupportedIgnoreSyntax_RecordsShapeAndMatchesGit(
+        string line, string reason, bool ignoreCase)
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        fixture.Git("config", "core.ignorecase", ignoreCase ? "true" : "false");
+        File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), line + "\n");
+        File.WriteAllText(Path.Combine(fixture.Repo, "a.tmp"), "candidate\n");
+        File.WriteAllText(Path.Combine(fixture.Repo, "visible"), "included\n");
+        var expected = fixture.OriginalDigest();
+        var before = WorktreeChangeSetScanner.ThreadFallbackCount;
+
+        Assert.Equal(expected, fixture.Compute());
+        Assert.Equal(before + 1, WorktreeChangeSetScanner.ThreadFallbackCount);
+        Assert.Matches(@"^WorktreeChangeSetScanner\.cs:[1-9][0-9]*: unsupported ignore pattern: ",
+            WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Contains(reason, WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Single(fixture.Launches, launch => launch.Arguments[0] == "status");
     }
 
     [Fact]

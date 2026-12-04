@@ -113,6 +113,90 @@ public sealed class WorktreeChangeSetParityTests
         AssertInProcess(fixture, fixture.OriginalDigest());
     }
 
+    [Theory]
+    [InlineData("[ab].tmp", "a.tmp", "c.tmp", false)]
+    [InlineData("[a-c]x.tmp", "bx.tmp", "dx.tmp", false)]
+    [InlineData("[0-9].tmp", "5.tmp", "a.tmp", false)]
+    [InlineData("[a-a].tmp", "a.tmp", "b.tmp", false)]
+    [InlineData("[a-cx-z].tmp", "y.tmp", "d.tmp", false)]
+    [InlineData("[!a]*.log", "drop.log", "allow.log", false)]
+    [InlineData("[^0-9]*.dat", "drop.dat", "2keep.dat", false)]
+    [InlineData("[]a-c]z.tmp", "]z.tmp", "dz.tmp", false)]
+    [InlineData(@"[a\]]z.tmp", "]z.tmp", "dz.tmp", false)]
+    [InlineData("[-a]h.tmp", "-h.tmp", "bh.tmp", false)]
+    [InlineData("[a-]h.tmp", "-h.tmp", "bh.tmp", false)]
+    [InlineData(@"\#hash.tmp", "#hash.tmp", "hash.tmp", false)]
+    [InlineData(@"\!bang.tmp", "!bang.tmp", "bang.tmp", false)]
+    [InlineData(@"a\ b.tmp", "a b.tmp", "ab.tmp", false)]
+    [InlineData(@"\[x\].tmp", "[x].tmp", "x.tmp", false)]
+    [InlineData("[b].tmp\nspace\\   ", "b.tmp", "space", false)]
+    [InlineData("[!x]*.trx", "sub/run.trx", "run.trx", false)]
+    [InlineData("[a-c].tmp", "B.TMP", "D.TMP", true)]
+    [InlineData("[A-C].tmp", "b.tmp", "d.tmp", true)]
+    [InlineData("[A-C].tmp", "B.tmp", "a.tmp", false)]
+    public void TryCompute_IgnoreClassOrEscape_MatchesGitWithoutWarmLaunches(
+        string line, string excluded, string included, bool ignoreCase)
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        fixture.Git("config", "core.ignorecase", ignoreCase ? "true" : "false");
+        var directory = Path.GetDirectoryName(excluded);
+        if (string.IsNullOrEmpty(directory))
+        {
+            File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), line + "\n");
+        }
+        else
+        {
+            var nested = Directory.CreateDirectory(Path.Combine(fixture.Repo, directory));
+            File.WriteAllText(Path.Combine(nested.FullName, ".gitignore"), line + "\n");
+            fixture.Git("add", "--", directory);
+            fixture.Git("commit", "-m", "nested ignore class");
+        }
+
+        File.WriteAllText(Path.Combine(fixture.Repo, excluded), "excluded\n");
+        File.WriteAllText(Path.Combine(fixture.Repo, included), "included\n");
+        Assert.Equal(excluded, fixture.Git("check-ignore", "--", excluded).Trim());
+        Assert.Equal(included, fixture.Git("ls-files", "--others", "--exclude-standard").Trim());
+        var expected = fixture.OriginalDigest();
+        _ = fixture.Compute(); // Warm the HEAD listing before measuring launches.
+        var before = WorktreeChangeSetScanner.ThreadFallbackCount;
+
+        Assert.Equal(expected, fixture.Compute());
+        Assert.Empty(fixture.Launches);
+        Assert.Equal(before, WorktreeChangeSetScanner.ThreadFallbackCount);
+        Assert.Null(WorktreeChangeSetScanner.LastDeclineReason);
+    }
+
+    [Fact]
+    public void TryCompute_WarmIgnoreClass_LaunchesLessGitThanForcedDecline()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        File.WriteAllText(Path.Combine(fixture.Repo, "cache-identity"), Guid.NewGuid().ToString("N") + "\n");
+        fixture.Git("add", "-A");
+        fixture.Git("commit", "-m", "unique tree");
+        File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), "[ab].tmp\n");
+        File.WriteAllText(Path.Combine(fixture.Repo, "a.tmp"), "excluded\n");
+        File.WriteAllText(Path.Combine(fixture.Repo, "visible"), "included\n");
+        Assert.Equal("a.tmp", fixture.Git("check-ignore", "a.tmp").Trim());
+        Assert.Equal("visible", fixture.Git("ls-files", "--others", "--exclude-standard").Trim());
+        var expected = fixture.OriginalDigest();
+        _ = fixture.Compute(); // Both measurements use the same warm HEAD tree.
+        var before = WorktreeChangeSetScanner.ThreadFallbackCount;
+
+        Assert.Equal(expected, fixture.Compute());
+        var supportedLaunches = fixture.Launches.Count;
+        Assert.Empty(fixture.Launches);
+        Assert.Equal(before, WorktreeChangeSetScanner.ThreadFallbackCount);
+
+        var info = Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));
+        File.AppendAllText(Path.Combine(info.FullName, "exclude"), "[[:alpha:]]never.tmp\n");
+        Assert.Equal(expected, fixture.OriginalDigest());
+        Assert.Equal(expected, fixture.Compute());
+        Assert.True(supportedLaunches < fixture.Launches.Count);
+        Assert.Single(fixture.Launches, launch => launch.Arguments[0] == "status");
+        Assert.Equal(before + 1, WorktreeChangeSetScanner.ThreadFallbackCount);
+        Assert.Contains("named character class", WorktreeChangeSetScanner.LastDeclineReason);
+    }
+
     [Fact]
     public void TryCompute_RepositoryRootIgnoreNegations_MatchesFourStepDigest()
     {
