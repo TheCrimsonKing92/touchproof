@@ -45,6 +45,8 @@ public sealed class CliServedFormsSqliteStoreEffectsTests : CliTaskQueryTestSupp
     {
         WithWorkspace((workspace, kernel) =>
         {
+            if (verb == "brief-export")
+                args = [.. args[..^1], Path.Combine(workspace.RootDirectory, args[^1])];
             Assert.False(File.Exists(workspace.PortfolioStorePath));
             new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("Board").GetAwaiter().GetResult();
             var before = SnapshotDatabases(workspace.OrchestratorDirectory);

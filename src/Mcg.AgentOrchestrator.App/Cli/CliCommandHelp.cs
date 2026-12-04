@@ -49,7 +49,9 @@ internal static class CliCommandHelp
     public const string WorkspaceCreateUsage = "Usage: workspace create [goal-id-prefix]";
     public const string ReassignAgentUsage = "Usage: reassign-agent [--goal <goal-prefix>|<goal-prefix>] <task-number> <agent-id>|--model <provider>/<model> [--effort <level>] [--profile <name>]";
     public const string BacklogListUsage = "Usage: backlog-list [--all] [--limit <n>] [--status <value>] [--text <pattern>|--text=<leading-dash-pattern>] [--json] [--newest-first] [--no-epic]";
-    public const string GoalsUsage = "Usage: goals [--epic <id-or-title>] [--json] [--no-epic]";
+    public const string GoalsUsage = "Usage: goals [--epic <id-or-title>] [--json] [--no-epic] [--active]";
+    public const string BriefExportUsage = "Usage: brief-export <goal-prefix> --file <path>";
+    public const string PlannerEvidenceUsage = "Usage: planner-evidence <goal-prefix>";
     public const string BacklogTriageUsage = "Usage: backlog-triage [--limit <n>] [--stale-days <n>]";
     public const string BacklogPremiseCheckUsage = "Usage: backlog-premise-check [--min-age-days <n>]";
     public const string BacklogPremiseCloseUsage = "Usage: backlog-premise-close <id-prefix> [<id-prefix> ...] --confirm-backlog-premise-close [--min-age-days <n>]";
@@ -262,8 +264,23 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry Goals = new(
         GoalsUsage,
-        "List goals, optionally restricted to members of an epic. --json emits the mcg.goals agent envelope for the bare form and the --epic <ref> form. --no-epic lists only goals without an epic and cannot be combined with --epic.",
-        ["--epic", "--json", "--no-epic", "--help", "-h"]);
+        "List goals, optionally restricted to members of an epic. --json emits the mcg.goals agent envelope for the bare form and the --epic <ref> form. --no-epic lists only goals without an epic and cannot be combined with --epic. --active lists only non-terminal goals and can be combined with --json and --no-epic.",
+        ["--epic", "--json", "--no-epic", "--active", "--help", "-h"]);
+
+    private static readonly CommandHelpEntry Tasks = new(
+        CliArgumentParser.TaskQueryUsage(),
+        "List tasks for a selected goal or the current or newest goal.",
+        GoalScopedTaskFlags());
+
+    private static readonly CommandHelpEntry BriefExport = new(
+        BriefExportUsage,
+        "Export the current goal brief to a new file for reuse with revise.",
+        Flags("--file"));
+
+    private static readonly CommandHelpEntry PlannerEvidence = new(
+        PlannerEvidenceUsage,
+        "Print stored Planner evidence as re-emittable request lines.",
+        Flags());
 
     private static readonly CommandHelpEntry AddTask = new(
         AddTaskUsage,
@@ -1046,6 +1063,9 @@ internal static class CliCommandHelp
         Console.WriteLine("  goal-intake-status Poll keyed goal creation status.");
         Console.WriteLine("  goal-replace      Replace an eligible terminal source-linked goal.");
         Console.WriteLine("  goals             List goals [--epic <id-or-title>].");
+        Console.WriteLine("  tasks             List tasks for a goal.");
+        Console.WriteLine("  brief-export      Export the current goal brief to a new file.");
+        Console.WriteLine("  planner-evidence  Print stored Planner evidence request lines.");
         Console.WriteLine("  status            Show goal or orchestrator status.");
         Console.WriteLine("  impact-replay     Measure historical lane savings and missed failures.");
         Console.WriteLine($"  {CliShadowStartCommand.Name,-17}{CliShadowStartCommandHelp.Description}");
@@ -1375,6 +1395,24 @@ internal static class CliCommandHelp
         if (args[0].Equals("revise", StringComparison.OrdinalIgnoreCase))
         {
             entry = Revise;
+            return true;
+        }
+
+        if (args[0].Equals("tasks", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = Tasks;
+            return true;
+        }
+
+        if (args[0].Equals("brief-export", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = BriefExport;
+            return true;
+        }
+
+        if (args[0].Equals("planner-evidence", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = PlannerEvidence;
             return true;
         }
 

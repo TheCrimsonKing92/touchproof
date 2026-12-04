@@ -12,7 +12,9 @@ public sealed class CliCommandCapabilitiesTestsQueryRouteNoWriterEffects : CliTa
     private static readonly IReadOnlyDictionary<string, string[][]> ServedForms =
         new Dictionary<string, string[][]>(StringComparer.OrdinalIgnoreCase)
         {
-            ["tasks"] = [["tasks"]],
+            ["tasks"] = [["tasks"], ["tasks", "abc10000"], ["tasks", "--goal", "abc10000", "role", "Developer"]],
+            ["brief-export"] = [["brief-export", "abc10000", "--file", CliCommandCapabilitiesTestsQueryRouteConvention.BriefExportFileName]],
+            ["planner-evidence"] = [["planner-evidence", "abc10000"]],
             ["task"] = [["task", "abc10000"]],
             ["verifications"] = [["verifications", "abc10000", "1"], ["verifications", "--goal", "abc10000", "1"], ["verifications", "1"]],
             ["agents"] = [["agents"]],
@@ -21,7 +23,7 @@ public sealed class CliCommandCapabilitiesTestsQueryRouteNoWriterEffects : CliTa
             ["status"] = [["status", "abc10000"], ["status"],
                 ["status", "abc10000", "--tasks-only"], ["status", "--tasks-only", "abc10000"], ["status", "--tasks-only"]],
             ["readiness"] = [["readiness", "abc10000"], ["readiness"]],
-            ["goals"] = [["goals"], ["goals", "--epic", "Board"], ["goals", "--epic=Board"],
+            ["goals"] = [["goals"], ["goals", "--active", "--json"], ["goals", "--epic", "Board"], ["goals", "--epic=Board"],
                 ["goals", "subscribe", "abc10000", "--once"], ["goals", "subscribe", "--goal-prefix", "abc10000", "--once"]],
             ["monitor-goal"] = [["monitor-goal", "abc10000", "--once"], ["monitor-goal", "abc10000", "--once", "--format", "ndjson"]],
             ["monitor"] = [["monitor", "abc10000"], ["monitor"]],
@@ -109,6 +111,8 @@ public sealed class CliCommandCapabilitiesTestsQueryRouteNoWriterEffects : CliTa
         var root = CreateTempDirectory();
         try
         {
+            if (verb == "brief-export")
+                args = [.. args[..^1], Path.Combine(root, args[^1])];
             var workspace = OrchestratorWorkspace.ForDirectory(root);
             var repository = new ProbeStateRepository(CreateSeed(workspace)) { ThrowOnOutbox = true };
             IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
