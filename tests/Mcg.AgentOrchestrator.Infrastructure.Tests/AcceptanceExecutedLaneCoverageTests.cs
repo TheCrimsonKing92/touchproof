@@ -36,7 +36,15 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.Equal("Goal acceptance verifier", registryLane.Name);
         Assert.Contains("xunit:" + TestCollections.JobAccounting, registryLane.ExclusiveResourceKeys);
 
-        var expectedPool = beforePool.Except(tagged.Append(registryClass)).Union(moved);
+        var executionScopeClass = typeof(Mcg.AgentOrchestrator.Infrastructure.Tests.ProcessOwnerRegistryTestsExecutionScope).FullName!;
+        Assert.Contains(executionScopeClass, beforePool);
+        var executionScopeLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, executionScopeClass));
+        Assert.Equal(registryLane.Name, executionScopeLane.Name);
+        Assert.Contains("xunit:" + TestCollections.JobAccounting, executionScopeLane.ExclusiveResourceKeys);
+        var configuredRegistryLane = Assert.Single(current.InfrastructureTestLanes, lane => lane.Name == registryLane.Name);
+        Assert.Contains($"*{executionScopeClass}*", AcceptanceLaneMembership.MatchingIncludePatterns(configuredRegistryLane, executionScopeClass));
+
+        var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass)).Union(moved);
         Assert.Equal(expectedPool.Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
 
         // The parallel manifest lane contributes its members to the executed balanced pool.
