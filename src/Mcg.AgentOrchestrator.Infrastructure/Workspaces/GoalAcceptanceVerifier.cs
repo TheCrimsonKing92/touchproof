@@ -2482,8 +2482,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             cancellationToken,
             testResultsDirectoryOverride).ConfigureAwait(false);
 
-        var durationMilliseconds = (buildRun.ContributesToCheck ? buildRun.Run.Result.DurationMilliseconds ?? 0 : 0) +
-            (testRun.Result.DurationMilliseconds ?? 0);
+        var buildMilliseconds = buildRun.ContributesToCheck ? buildRun.Run.Result.DurationMilliseconds ?? 0 : 0;
+        var durationMilliseconds = buildMilliseconds + (testRun.Result.DurationMilliseconds ?? 0);
         var buildPhaseSummary = buildRun.ContributesToCheck &&
             buildRun.Run.Result.ResultSummary?.StartsWith("base-build-cache ", StringComparison.Ordinal) == true
                 ? buildRun.Run.Result.ResultSummary
@@ -2492,9 +2492,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         {
             DurationMilliseconds = durationMilliseconds,
             LockRemediationApplied = buildRun.Run.Result.LockRemediationApplied || testRun.Result.LockRemediationApplied,
-            ResultSummary = buildPhaseSummary is null
-                ? testRun.Result.ResultSummary
-                : AcceptanceDotnetBuildPhase.PrefixResultSummary(buildPhaseSummary, testRun.Result.ResultSummary)
+            ResultSummary = AcceptancePhaseElapsedSummary.Combine(testRun.Result, buildPhaseSummary, buildMilliseconds)
         }, buildRun.Run.Retried || testRun.Retried);
     }
 
