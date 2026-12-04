@@ -41,6 +41,9 @@ internal static class CliDirectiveCommands
                 return 0;
             }
             args = OperatorIntentSubmissionOutput.StripJsonFlag(args, out var json);
+            args = OperatorIntentSubmissionWait.Strip(args, out var waitSeconds);
+            if (json && waitSeconds.HasValue)
+                throw new ArgumentException(CliCommandHelp.DirectiveUsage);
             if (args.Count < 2) throw new ArgumentException(CliCommandHelp.DirectiveUsage);
             object payload;
             string verb;
@@ -79,10 +82,11 @@ internal static class CliDirectiveCommands
                 JsonSerializer.Serialize(payload, payload.GetType(), OperatorIntentJson.Options), [],
                 attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance, time.GetUtcNow(),
                 ActorKind: attribution.ActorKind);
-            var persisted = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory,
-                workspace.LogDirectory).EnqueueAsync(intent).GetAwaiter().GetResult();
+            var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory,
+                workspace.LogDirectory);
+            var persisted = store.EnqueueAsync(intent).GetAwaiter().GetResult();
             OperatorIntentSubmissionOutput.PrintWorkspace(persisted, workspace.OrchestratorDirectory, json, writer);
-            return 0;
+            return OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, store, writer, waitSeconds);
         }
         catch (Exception ex)
         {

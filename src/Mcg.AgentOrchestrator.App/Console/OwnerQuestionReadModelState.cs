@@ -11,7 +11,7 @@ internal sealed record OwnerQuestionCandidate(
     OwnerQuestion Question, DateTimeOffset CreatedAt, bool BlocksActiveWork = true);
 
 internal sealed class OwnerQuestionReadModelState(
-    IOrchestratorStateQueries state, OwnerConsoleRefreshGoalSnapshots? snapshots)
+    IOrchestratorStateQueries state, OwnerConsoleRefreshGoalSnapshots? snapshots, Action<int>? goalSnapshotsLoaded = null)
 {
     private readonly Dictionary<string, string> _terminalUpdatedAt = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, OwnerQuestionCandidate> _terminalHolds = new(StringComparer.OrdinalIgnoreCase);
@@ -32,16 +32,34 @@ internal sealed class OwnerQuestionReadModelState(
         var ids = metadata.Where(item => !IsTerminal(item.Status)).Select(item => new GoalId(item.Id)).ToArray();
         var requests = await state.ListOpenHumanInputRequestsAsync(cancellationToken);
         await RefreshTerminalHoldsAsync(terminal, cancellationToken);
-        var kernel = snapshots is not null ? null : ids.Length == 0 ? new AgentOrchestratorKernel() :
-            await state.LoadGoalsAsync(ids, cancellationToken);
-        var loaded = snapshots is null ? null : await snapshots.LoadAsync(ids, cancellationToken);
-        var loadedIds = ids.Select(id => id.Value).ToHashSet(StringComparer.Ordinal);
+        var projected = await state.ListOwnerQuestionGoalFactsAsync(ids, cancellationToken);
+        var facts = projected?.ToDictionary(fact => fact.GoalId, StringComparer.Ordinal);
+        var eligible = facts is null ? ids : SelectGoalIds(metadata, requests, facts);
+        var kernel = snapshots is not null ? null : eligible.Length == 0 ? new AgentOrchestratorKernel() :
+            await state.LoadGoalsAsync(eligible, cancellationToken);
+        if (kernel is not null && eligible.Length > 0)
+            goalSnapshotsLoaded?.Invoke(kernel.Goals.Count(goal => !goal.IsMetadataOnly));
+        var loaded = snapshots is null ? null : await snapshots.LoadAsync(eligible, cancellationToken);
+        var loadedIds = eligible.Select(id => id.Value).ToHashSet(StringComparer.Ordinal);
+        // Terminal questions continue to use the terminal projection and detached requests.
+        loadedIds.ExceptWith(terminal.Select(item => item.Id));
         var loadedGoals = (loaded?.Goals ?? kernel!.Goals).Where(goal => loadedIds.Contains(goal.Id.Value)).ToArray();
         var goals = loadedGoals.ToDictionary(goal => goal.Id.Value, goal => goal.Status,
             StringComparer.OrdinalIgnoreCase);
         var awaitingVerificationGoals = loadedGoals
             .Where(goal => GoalLifecycle.ResolveState(goal) == GoalLifecycleState.AwaitingVerification)
             .Select(goal => goal.Id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (facts is not null)
+        {
+            foreach (var item in metadata)
+            {
+                if (loadedIds.Contains(item.Id) || !facts.TryGetValue(item.Id, out var fact)) continue;
+                var status = fact.StatusAfterWaitRepair ?? Enum.Parse<GoalStatus>(item.Status, ignoreCase: true);
+                goals.Add(item.Id, status);
+                if (fact.AllTasksCompleted && status is GoalStatus.Active or GoalStatus.Parked)
+                    awaitingVerificationGoals.Add(item.Id);
+            }
+        }
         foreach (var item in terminal) goals[item.Id] = Enum.Parse<GoalStatus>(item.Status, ignoreCase: true);
         var candidates = new List<OwnerQuestionCandidate>();
         // The hydrated kernel owns request repair/sweeping for non-terminal goals. Detached rows
@@ -65,6 +83,15 @@ internal sealed class OwnerQuestionReadModelState(
         }
         candidates.AddRange(_terminalHolds.Values);
         return new(goals, awaitingVerificationGoals, candidates);
+    }
+
+    private GoalId[] SelectGoalIds(IReadOnlyList<GoalSummary> metadata,
+        IReadOnlyList<HumanInputRequestSnapshot> requests, IReadOnlyDictionary<string, OwnerQuestionGoalFact> facts)
+    {
+        var requestGoals = requests.Select(request => request.GoalId).ToHashSet(StringComparer.Ordinal);
+        return metadata.Where(item => requestGoals.Contains(item.Id) || _terminalHolds.ContainsKey(item.Id) ||
+                facts.TryGetValue(item.Id, out var fact) && (fact.HasStewardOwnerQuestion || fact.HasRepairableHumanWait))
+            .Select(item => new GoalId(item.Id)).Distinct().ToArray();
     }
 
     private async Task RefreshTerminalHoldsAsync(IReadOnlyList<GoalSummary> terminal,

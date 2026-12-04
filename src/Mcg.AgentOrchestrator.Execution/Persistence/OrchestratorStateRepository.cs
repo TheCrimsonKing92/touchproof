@@ -86,6 +86,12 @@ public interface IOrchestratorStateQueries : IProviderConnectionEvidenceQueries
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This repository does not support terminal owner-question hold queries.");
 
+    /// <summary>Projects decision eligibility, task completion and status changes from wait repair.
+    /// Null indicates a store that does not support this projection.</summary>
+    Task<IReadOnlyList<OwnerQuestionGoalFact>?> ListOwnerQuestionGoalFactsAsync(
+        IReadOnlyCollection<GoalId> goalIds, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<OwnerQuestionGoalFact>?>(null);
+
     Task<IReadOnlyList<GoalSummary>> ListGoalIdStatusesAsync(CancellationToken cancellationToken = default) =>
         ListGoalMetadataAsync(cancellationToken);
 
@@ -124,6 +130,10 @@ public interface IOrchestratorStateQueries : IProviderConnectionEvidenceQueries
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This repository does not support model-outcome scorecard queries.");
 }
+
+public sealed record OwnerQuestionGoalFact(
+    string GoalId, bool HasStewardOwnerQuestion, bool HasRepairableHumanWait, bool AllTasksCompleted,
+    GoalStatus? StatusAfterWaitRepair = null);
 
 public sealed record TerminalOwnerQuestionHold(
     string GoalId, string Identity, string State, string Blocker, DateTimeOffset StartedAt);
