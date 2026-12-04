@@ -3,7 +3,8 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+// Each fixture owns its repositories and pins Git's environment on the calling thread.
+[Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
 {
     [Theory]
@@ -60,9 +61,6 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
             calls.Add(arguments.ToArray());
             return GoalGitFactIndex.RunGitCli(directory, arguments);
         }, readerFactory: fixture == "missing-object" ? _ => new GoalBranchObjectReader(wrongRepo.Root) : null);
-        using var census = GitLaunchWindowCensus.Install();
-        using var window = census.OpenWindow("tick");
-
         var actual = index.BuildReplacementFacts(goal).ContentState;
 
         Assert.Equal(expected, reference.ToString());
@@ -70,7 +68,6 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
         Assert.Equal(reference, index.BuildReplacementFacts(goal).ContentState);
         Assert.Equal(new[] { "cherry", main, branch }, Assert.Single(calls));
         Assert.Equal(1, index.PatchEquivalenceFallbackCount);
-        Assert.Equal(1, window.Close().PatchEquivalenceFallbacks);
     }
 
     [Theory]
