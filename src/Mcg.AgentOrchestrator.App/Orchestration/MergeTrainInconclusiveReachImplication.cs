@@ -43,6 +43,7 @@ internal static class MergeTrainInconclusiveReachImplication
         MergeTrainReceipt receipt, string workspacePath, IReadOnlyList<MergeTrainMemberBinding> members, string? sweepReason)
     {
         MergeTrainInconclusiveCulpritIsolation.RecordInconclusive(workspace, store, attemptId, receipt, sweepReason);
+        MergeTrainFailedCheckSignatureIsolation.Record(workspace, store, receipt);
 
         IReadOnlyList<Evidence> evidence;
         IReadOnlySet<string> implicated;
