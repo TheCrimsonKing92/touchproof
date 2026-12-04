@@ -350,12 +350,12 @@ internal sealed partial class ConductorBatchLoop
         DateTimeOffset? maxDurationDeferralStartedAt = null;
         HashSet<string>? maxDurationDeferredAttemptIds = null;
         ConductorSelfRelaunchRequest? pendingSelfRelaunch = null;
-        (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainMachine? UpgradeDrain)? deferredSelfRelaunch = null;
+        (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain)? deferredSelfRelaunch = null;
         int? selfRelaunchRetryAfterTick = null;
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
             ResolveRelaunchDrainCap(_readRelaunchDrainCap()));
-        ConductorUpgradeDrainMachine? upgradeDrain = null;
+        ConductorUpgradeDrainEpisode? upgradeDrain = null;
         bool HoldsRelaunchAdmission() => pendingSelfRelaunch is not null &&
             upgradeDrain?.Current != ConductorUpgradeDrainMachine.State.UpgradePending;
         ConductorLoopHandoffResult? selfRelaunchHandoff = null;
@@ -420,7 +420,7 @@ internal sealed partial class ConductorBatchLoop
                 selfRelaunchRetryAfterTick = null;
                 var now = _utcNow();
                 selfRelaunchDrainStartedAt ??= now;
-                upgradeDrain = StartUpgradeDrain(pendingSelfRelaunch, selfRelaunchDrainCap.Cap, tick,
+                upgradeDrain = StartUpgradeDrain(pendingSelfRelaunch, kernel, tick,
                     now - selfRelaunchDrainStartedAt.Value);
             }, canaryDrain.Track, line => EmitProgress(line), changedFilesAvailable);
         }

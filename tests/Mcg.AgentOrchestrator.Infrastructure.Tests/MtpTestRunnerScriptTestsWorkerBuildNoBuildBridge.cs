@@ -4,10 +4,17 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static WorkerBuildNoBuildTestSupport;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
-public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
+public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFixture<WorkerBuildBridgeSharedScopeToolCache>
 {
     private readonly Xunit.ITestOutputHelper _output;
-    public MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge(Xunit.ITestOutputHelper output) => _output = output;
+    private readonly WorkerBuildBridgeSharedScopeToolCache _scopeToolCache;
+
+    public MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge(
+        Xunit.ITestOutputHelper output, WorkerBuildBridgeSharedScopeToolCache scopeToolCache)
+    {
+        _output = output;
+        _scopeToolCache = scopeToolCache;
+    }
 
     [Xunit.Theory]
     [Xunit.InlineData(false)]
@@ -15,9 +22,9 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
     public void RealHelpersReuseWorkerBuildWithoutCompilation(bool fallbackSlot)
     {
         if (!OperatingSystem.IsWindows()) return;
-        using var fixture = new RealBridgeFixture(_output);
+        using var fixture = new RealBridgeFixture(_output, sharedScopeToolCache: _scopeToolCache);
         // Obtain the repair command from the real no-build failure and execute it verbatim.
-        var missing = fixture.Test();
+        var missing = fixture.Test("rejected-no-build");
         AssertRejected(missing);
         var repair = Assert.Single(missing.Stdout.Split('\n').Where(line => line.StartsWith("Sanctioned build: ", StringComparison.Ordinal)));
         var repairScript = Path.Combine(fixture.Root, "repair.ps1");
@@ -41,8 +48,8 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
         Assert.NotEmpty(logs);
         var logHashes = logs.ToDictionary(path => path, Sha256);
 
-        var first = fixture.Test();
-        var second = fixture.Test();
+        var first = fixture.Test("first-canary-test");
+        var second = fixture.Test("second-canary-test");
         var firstSummary = AssertRealPass(first);
         var secondSummary = AssertRealPass(second);
         Assert.NotEqual(firstSummary.GetProperty("resultsDirectory").GetString(), secondSummary.GetProperty("resultsDirectory").GetString());
@@ -76,7 +83,7 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new RealBridgeFixture(_output, invalidSource: invalidSource, omitDependency: !invalidSource);
-        var missing = fixture.Test();
+        var missing = fixture.Test("rejected-no-build");
         AssertRejected(missing);
         var repair = Assert.Single(missing.Stdout.Split('\n').Where(line => line.StartsWith("Sanctioned build: ", StringComparison.Ordinal)));
         var script = Path.Combine(fixture.Root, "repair.ps1");
@@ -107,17 +114,22 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
 
     private sealed class RealBridgeFixture : IDisposable
     {
+        private const string ScopeToolLinePrefix = "scope-tool: ";
         private readonly string _parent;
         private readonly string _resultsRoot;
         private readonly WorkerBuildBridgeCandidateBindings _bindings;
         private readonly Xunit.ITestOutputHelper _output;
+        private readonly WorkerBuildBridgeSharedScopeToolCache? _sharedScopeToolCache;
         public string Root { get; }
         public string IsolatedRoot { get; }
         public string ReceiptPath => Path.Combine(IsolatedRoot, "goals", "manual", "artifacts", "worker-build-receipt.json");
 
-        public RealBridgeFixture(Xunit.ITestOutputHelper output, bool invalidSource = false, bool omitDependency = false)
+        public RealBridgeFixture(Xunit.ITestOutputHelper output, bool invalidSource = false, bool omitDependency = false,
+            WorkerBuildBridgeSharedScopeToolCache? sharedScopeToolCache = null)
         {
+            var timing = Stopwatch.StartNew();
             _output = output;
+            _sharedScopeToolCache = sharedScopeToolCache;
             // A private Git repo outside the goal worktree makes 'manual' slot choice explicit.
             _parent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp", "mcg-bridge-" + Guid.NewGuid().ToString("N"));
             var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
@@ -162,10 +174,25 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
                 }
             }));
             InitializeGit(Root);
+            ReportPhase("fixture-setup", timing);
         }
 
         public TestChildProcessCapture.Result Repair(string script, bool expectSuccess = true)
         {
+            if (_sharedScopeToolCache is null)
+                return RunRepair(script, expectSuccess, publishedBefore: null);
+
+            // Keep the cache snapshot, bootstrap and file assertions together for the shared consumers.
+            lock (_sharedScopeToolCache.RepairLock)
+            {
+                var publishedBefore = _sharedScopeToolCache.PublishedEntries().SingleOrDefault();
+                return RunRepair(script, expectSuccess, publishedBefore);
+            }
+        }
+
+        private TestChildProcessCapture.Result RunRepair(string script, bool expectSuccess, string? publishedBefore)
+        {
+            var timing = Stopwatch.StartNew();
             WorkerBuildBridgeBootstrapCapture? observation = null;
             try
             {
@@ -175,7 +202,22 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
                 using var capture = TestChildProcessCapture.Start(start, start: info => child = Process.Start(info));
                 observation = new WorkerBuildBridgeBootstrapCapture(Root, child!, _bindings);
                 var result = capture.Complete(TimeSpan.FromMinutes(2));
-                if (expectSuccess && result.ExitCode == 0) observation!.Verify();
+                ReportPhase("repair", timing);
+                var lines = result.Stdout.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+                var scopeToolLines = lines.Where(line => line.StartsWith(ScopeToolLinePrefix, StringComparison.Ordinal)).ToArray();
+                foreach (var line in scopeToolLines)
+                    _output.WriteLine(line);
+                foreach (var line in lines.Where(line => line.StartsWith("PASS build:", StringComparison.Ordinal) ||
+                                                         line.StartsWith("FAIL build:", StringComparison.Ordinal)))
+                    _output.WriteLine(line);
+
+                if (expectSuccess && result.ExitCode == 0)
+                {
+                    if (_sharedScopeToolCache is not null)
+                        _sharedScopeToolCache.VerifyRepair(publishedBefore, Assert.Single(scopeToolLines), BootstrapLogs(), _bindings);
+                    if (publishedBefore is null)
+                        observation.Verify();
+                }
                 return result;
             }
             finally
@@ -188,33 +230,42 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge
                         _output.WriteLine("BRIDGE_BOOTSTRAP_IDENTITY " + observation.Evidence());
                         observation.Dispose();
                     }
-                    if (Directory.Exists(IsolatedRoot))
-                        foreach (var log in Directory.GetFiles(IsolatedRoot, "scope-bootstrap.txt", SearchOption.AllDirectories))
-                            _output.WriteLine("BRIDGE_BOOTSTRAP_LOG " + log + "\n" + File.ReadAllText(log));
+                    foreach (var log in BootstrapLogs())
+                        _output.WriteLine("BRIDGE_BOOTSTRAP_LOG " + log + "\n" + File.ReadAllText(log));
                 }
             }
         }
 
-        public string BootstrapLog() => File.ReadAllText(Assert.Single(Directory.GetFiles(IsolatedRoot, "scope-bootstrap.txt", SearchOption.AllDirectories)));
+        private string[] BootstrapLogs() => Directory.Exists(IsolatedRoot)
+            ? Directory.GetFiles(IsolatedRoot, "scope-bootstrap.txt", SearchOption.AllDirectories)
+            : [];
+
+        public string BootstrapLog() => File.ReadAllText(Assert.Single(BootstrapLogs()));
         public void VerifyHostUnchanged() => _bindings.VerifyHostUnchanged();
 
         private ProcessStartInfo ShellStart(params string[] args)
         {
             var start = StartInfo(Root, WorkerShell.Executable, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", .. args]);
             start.Environment["MCG_DOTNET_ISOLATED_ROOT"] = IsolatedRoot;
-            start.Environment["MCG_WORKER_BUILD_SCOPE_TOOL_CACHE"] = Path.Combine(_parent, "scope-cache");
+            start.Environment["MCG_WORKER_BUILD_SCOPE_TOOL_CACHE"] = _sharedScopeToolCache?.Root ?? Path.Combine(_parent, "scope-cache");
             return start;
         }
 
-        public TestChildProcessCapture.Result Test()
+        public TestChildProcessCapture.Result Test(string phase)
         {
+            var timing = Stopwatch.StartNew();
             var start = ShellStart("-File", Path.Combine(Root, "scripts", "Invoke-TestSummary.ps1"),
                 "-Target", Project, "-NoBuild", "-Filter", "FullyQualifiedName~BridgeCanary", "-ResultsRoot", _resultsRoot);
             // The fixture runner supplies its own fault-dialog startup hook to the canary.
             start.Environment.Remove("DOTNET_STARTUP_HOOKS");
             // Hang-only guard names process termination, never a performance verdict.
-            return TestChildProcessCapture.Run(start, hangBound: TimeSpan.FromMinutes(2));
+            var result = TestChildProcessCapture.Run(start, hangBound: TimeSpan.FromMinutes(2));
+            ReportPhase(phase, timing);
+            return result;
         }
+
+        private void ReportPhase(string phase, Stopwatch timing) =>
+            _output.WriteLine($"BRIDGE_PHASE {phase} ms={timing.ElapsedMilliseconds}");
 
         public void Dispose() => ScriptSandboxCleanup.DeleteOrThrow([_parent, _resultsRoot]);
     }
