@@ -40,7 +40,7 @@ public sealed class StateSchemaStepClassificationTests
     }
 
     [Fact]
-    public void ProductionExpandStepsUseOnlyAllowlistedSql()
+    public void ProductionExpandStepsUseAllowlistedSqlAndDeclareColumnSeeds()
     {
         using var connection = new SqliteConnection("Data Source=:memory:;Pooling=False");
         connection.Open();
@@ -48,25 +48,80 @@ public sealed class StateSchemaStepClassificationTests
         {
             var statements = Trace(connection, () => step.Apply(connection));
             Assert.NotEmpty(statements);
+            if (step.Compatibility.Kind != StateSchemaCompatibilityKind.Expand)
+                continue;
+
+            // Step 1 creates the current outbox shape on a fresh database.
+            if (step.Number == 8)
+                statements.AddRange(TraceLegacyOutboxStep(step));
+
             var disallowed = statements.Where(sql => !StateSchemaStatementClassifier.IsExpand(sql)).ToArray();
-            if (step.Compatibility.Kind == StateSchemaCompatibilityKind.Expand)
-                Assert.True(disallowed.Length == 0,
-                    $"Expand step {step.Number} ({step.Name}) emitted: {string.Join(Environment.NewLine, disallowed)}");
+            Assert.True(disallowed.Length == 0,
+                $"Expand step {step.Number} ({step.Name}) emitted: {string.Join(Environment.NewLine, disallowed)}");
+            AssertColumnSeeds(step, statements);
         }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \t")]
+    public void UnknowableSeedRequiresAReason(string? reason)
+    {
+        var error = Assert.ThrowsAny<ArgumentException>(() => StateSchemaColumnSeed.Unknowable("goals", "seeded", reason!));
+        Assert.Equal("reason", error.ParamName);
+    }
+
+    [Fact]
+    public void ExpandAddingColumnsRejectsDuplicateTargetsRegardlessOfCase()
+    {
+        var first = StateSchemaColumnSeed.Unknowable("goals", "seeded", "Legacy rows did not capture a value.");
+        var second = StateSchemaColumnSeed.ConstantDefault("GOALS", "Seeded", "''", "Blank represents an uncaptured value.");
+
+        var error = Assert.Throws<ArgumentException>(() => StateSchemaCompatibility.ExpandAddingColumns(first, second));
+
+        Assert.Equal("seeds", error.ParamName);
+    }
+
+    [Fact]
+    public void ExpandAddingColumnsPreservesDistinctNonAsciiTargets()
+    {
+        var first = StateSchemaColumnSeed.Unknowable("goals", "état", "Legacy rows did not capture a value.");
+        var second = StateSchemaColumnSeed.Unknowable("goals", "État", "Legacy rows did not capture a value.");
+
+        var compatibility = StateSchemaCompatibility.ExpandAddingColumns(first, second);
+
+        Assert.Equal(new[] { first, second }, compatibility.Seeds);
+    }
+
+    [Fact]
+    public void CoverageRejectsAnAddedColumnWhenOnlyAnotherTableDeclaresIt()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:;Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE fixture (id INTEGER); CREATE TABLE sibling (id INTEGER)";
+        command.ExecuteNonQuery();
+        var step = new StateDbMigrations.Migration(1, "missing-seed", StateSchemaCompatibility.ExpandAddingColumns(
+            StateSchemaColumnSeed.Unknowable("SIBLING", "ADDED", "Legacy rows did not capture a value.")),
+            _ =>
+            {
+                command.CommandText = "ALTER TABLE sibling ADD COLUMN added TEXT; ALTER TABLE fixture ADD COLUMN added TEXT";
+                command.ExecuteNonQuery();
+            });
+
+        var statements = Trace(connection, () => step.Apply(connection));
+
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertColumnSeeds(step, statements));
+        Assert.Contains("fixture.added requires exactly one seed declaration", error.Message);
     }
 
     [Fact]
     public void StepEightAddsFourNullableColumnsToOldOutbox()
     {
-        using var connection = new SqliteConnection("Data Source=:memory:;Pooling=False");
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "CREATE TABLE state_outbox (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload_json TEXT NOT NULL)";
-        command.ExecuteNonQuery();
-
         var step = Assert.Single(Steps(), step => step.Number == 8);
         Assert.Equal(StateSchemaCompatibilityKind.Expand, step.Compatibility.Kind);
-        var statements = Trace(connection, () => step.Apply(connection));
+        var statements = TraceLegacyOutboxStep(step);
         Assert.Equal(new[]
         {
             "ALTER TABLE state_outbox ADD COLUMN quarantined_at TEXT NULL",
@@ -105,6 +160,60 @@ public sealed class StateSchemaStepClassificationTests
     [InlineData("CREATE INDEX IF NOT EXISTS ix ON goals (id) WHERE objective IS NOT NULL;")]
     public void ListedStatementIsAccepted(string statement) =>
         Assert.True(StateSchemaStatementClassifier.IsExpand(statement));
+
+    [Theory]
+    [InlineData("ALTER TABLE main.[goals] ADD COLUMN \"ordered\"\"roles\" TEXT DEFAULT ('x; -- ''why''');", "goals", "ordered\"roles", "'x; -- ''why'''", true)]
+    [InlineData("ALTER TABLE `spawn``registry` ADD [owner id] INTEGER DEFAULT NULL", "spawn`registry", "owner id", null, true)]
+    [InlineData("ALTER TABLE goals ADD COLUMN value INTEGER DEFAULT -1", "goals", "value", "-1", true)]
+    [InlineData("ALTER TABLE goals DROP COLUMN objective", "", "", null, false)]
+    public void AddedColumnReaderReturnsTargetAndNonNullDefault(
+        string statement, string table, string column, string? defaultLiteral, bool added)
+    {
+        Assert.Equal(added, StateSchemaStatementClassifier.TryReadAddedColumn(
+            statement, out var actualTable, out var actualColumn, out var actualDefault));
+        Assert.Equal(table, actualTable);
+        Assert.Equal(column, actualColumn);
+        Assert.Equal(defaultLiteral, actualDefault);
+    }
+
+    private static void AssertColumnSeeds(StateDbMigrations.Migration step, List<string> statements)
+    {
+        var matched = new HashSet<StateSchemaColumnSeed>();
+        foreach (var sql in statements)
+        {
+            if (!StateSchemaStatementClassifier.TryReadAddedColumn(sql, out var table, out var column, out var defaultLiteral))
+                continue;
+
+            var declarations = step.Compatibility.Seeds.Where(seed => seed.Targets(table, column)).ToArray();
+            Assert.True(declarations.Length == 1,
+                $"Expand step {step.Number} ({step.Name}): {table}.{column} requires exactly one seed declaration.");
+            var declaration = declarations[0];
+            matched.Add(declaration);
+
+            if (defaultLiteral is not null)
+                Assert.Equal(StateSchemaColumnSeedKind.ConstantDefault, declaration.Kind);
+            if (declaration.Kind == StateSchemaColumnSeedKind.ConstantDefault)
+            {
+                Assert.NotNull(defaultLiteral);
+                Assert.Equal(defaultLiteral, declaration.DefaultSql);
+            }
+            if (declaration.Kind is StateSchemaColumnSeedKind.ConstantDefault or StateSchemaColumnSeedKind.Unknowable)
+                Assert.False(string.IsNullOrWhiteSpace(declaration.Reason), $"Missing reason for {table}.{column}.");
+        }
+
+        Assert.All(step.Compatibility.Seeds, seed => Assert.True(matched.Contains(seed),
+            $"Expand step {step.Number} ({step.Name}) declared a seed for {seed.Table}.{seed.Column} without adding that column."));
+    }
+
+    private static List<string> TraceLegacyOutboxStep(StateDbMigrations.Migration step)
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:;Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE state_outbox (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload_json TEXT NOT NULL)";
+        command.ExecuteNonQuery();
+        return Trace(connection, () => step.Apply(connection));
+    }
 
     private static StateDbMigrations.Migration[] Steps() =>
         StateDbMigrations.Steps(new SqliteOrchestratorStateRepository(":memory:"));

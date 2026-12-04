@@ -223,10 +223,17 @@ public static class StateDbMigrations
 
             foreach (var migration in migrations)
             {
-                if (IsApplied(connection, migration.Number))
+                var applied = IsApplied(connection, migration.Number);
+                if (!applied)
+                    migration.Apply(connection);
+
+                // Older writers can still leave missing values after an Expand step is applied.
+                foreach (var seed in migration.Compatibility.Seeds)
+                    seed.Seed?.Invoke(connection);
+
+                if (applied)
                     continue;
 
-                migration.Apply(connection);
                 // The first step creates meta on a fresh store.
                 if (migration.Number == 1)
                     RecordMinimumReaderVersion(connection, FirstSupportedReaderVersion, raise: false, statementObserver);
@@ -274,12 +281,28 @@ public static class StateDbMigrations
         new(4, "backlog-intake-records", StateSchemaCompatibility.Expand, ApplyBacklogIntakeSchema),
         new(5, "model-fit-outcome-backfill", StateSchemaCompatibility.Breaking("Backfills existing model fit history with UPDATE."),
             repository.ApplyModelFitHistoryBackfillMigration),
-        new(6, "spawn-registry-owner-identity", StateSchemaCompatibility.Expand, ApplySpawnRegistryOwnerIdentitySchema),
-        new(7, "spawn-registry-lifecycle", StateSchemaCompatibility.Expand, ApplySpawnRegistryLifecycleSchema),
-        new(8, "state-outbox-lease-columns", StateSchemaCompatibility.Expand, repository.ApplyStateOutboxLeaseSchemaMigration),
+        new(6, "spawn-registry-owner-identity", StateSchemaCompatibility.ExpandAddingColumns(
+            StateSchemaColumnSeed.Unknowable("spawn_registry", "owner_process_id", "Legacy registrations stored the child PID and a logical owner ID only."),
+            StateSchemaColumnSeed.Unknowable("spawn_registry", "owner_process_started_at", "Legacy registrations stored only the child process start time."),
+            StateSchemaColumnSeed.Unknowable("spawn_registry", "owner_process_image_path", "Legacy registrations stored only the child process image path.")),
+            ApplySpawnRegistryOwnerIdentitySchema),
+        new(7, "spawn-registry-lifecycle", StateSchemaCompatibility.ExpandAddingColumns(
+            StateSchemaColumnSeed.ConstantDefault("spawn_registry", "lifecycle", "'Owned'", "Every legacy registration belonged to its original owner before detach and transfer were supported.")),
+            ApplySpawnRegistryLifecycleSchema),
+        new(8, "state-outbox-lease-columns", StateSchemaCompatibility.ExpandAddingColumns(
+            StateSchemaColumnSeed.Unknowable("state_outbox", "quarantined_at", "Legacy outbox rows stored no quarantine timestamp."),
+            StateSchemaColumnSeed.Unknowable("state_outbox", "quarantine_reason", "Legacy outbox rows stored no quarantine reason."),
+            StateSchemaColumnSeed.Unknowable("state_outbox", "processing_token", "Legacy outbox rows stored no processing lease token."),
+            StateSchemaColumnSeed.Unknowable("state_outbox", "processing_started_at", "Legacy outbox rows stored no processing lease start time.")),
+            repository.ApplyStateOutboxLeaseSchemaMigration),
         new(9, "source-backlog-authoritative-claims", StateSchemaCompatibility.Expand, ApplySourceBacklogClaimSchema),
-        new(10, "goal-replacement-fingerprint-inputs", StateSchemaCompatibility.Expand, ApplyGoalReplacementFingerprintInputSchema),
-        new(11, "goal-replacement-assigned-agent-fingerprint-inputs", StateSchemaCompatibility.Expand, ApplyGoalReplacementAssignedAgentFingerprintInputSchema),
+        new(10, "goal-replacement-fingerprint-inputs", StateSchemaCompatibility.ExpandAddingColumns(
+            StateSchemaColumnSeed.ConstantDefault("goal_replacement_audit", "objective_hash", "''", "Replay treats a blank objective hash as an uncaptured legacy input."),
+            StateSchemaColumnSeed.ConstantDefault("goal_replacement_audit", "ordered_roles", "''", "Replay treats blank ordered roles as an uncaptured legacy input.")),
+            ApplyGoalReplacementFingerprintInputSchema),
+        new(11, "goal-replacement-assigned-agent-fingerprint-inputs", StateSchemaCompatibility.ExpandAddingColumns(
+            StateSchemaColumnSeed.ConstantDefault("goal_replacement_audit", "assigned_agents", "''", "Replay selects the legacy fingerprint when assigned agents were not captured.")),
+            ApplyGoalReplacementAssignedAgentFingerprintInputSchema),
         new(12, "goal-intake-request-ledger", StateSchemaCompatibility.Expand, ApplyGoalIntakeRequestSchema),
         new(13, "owned-build-run-roots", StateSchemaCompatibility.Expand, ApplyOwnedRunRootsSchema),
         new(14, "original-successful-promotion-facts", StateSchemaCompatibility.Expand, SqliteOrchestratorStateRepository.ApplyPromotionFactsSchema),
