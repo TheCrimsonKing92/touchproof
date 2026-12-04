@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static Mcg.AgentOrchestrator.App.Orchestration.MergeTrainUnattributedFailureSuppression;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -167,10 +168,7 @@ internal sealed partial class ConductorDriver
                         new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal), RecordedReceipt = receipt };
                 }
                 if (recovered.DeadWithoutReceipt)
-                    receipt = _mergeTrainAcceptanceStore.SaveGateReceipt(new MergeTrainReceipt(
-                        $"merge-train-receipt-{identity.Value[(MergeTrainIdentity.Version.Length + 1)..]}",
-                        identity, MergeTrainGateOutcome.InfrastructureFailure, _utcNow(), 0,
-                        ["infrastructure:grouped-gate-owner-dead"], null, []));
+                    receipt = SaveInfrastructureReceipt(_mergeTrainAcceptanceStore, identity, _utcNow(), 0, "infrastructure:grouped-gate-owner-dead", null);
             }
             if (receipt is null && landFromReceiptOnly)
             {
@@ -253,13 +251,12 @@ internal sealed partial class ConductorDriver
                     when (ex.ReasonCode == GateToolResolutionPreflight.MissingToolsReasonCode)
                 {
                     var failedCheck = $"infrastructure:{ex.ReasonCode}:{ex.OutputTail}";
-                    var infrastructureReceipt = _mergeTrainAcceptanceStore.SaveGateReceipt(new MergeTrainReceipt(
-                        $"merge-train-receipt-{identity.Value[(MergeTrainIdentity.Version.Length + 1)..]}",
-                        identity, MergeTrainGateOutcome.InfrastructureFailure, _utcNow(), clock.ElapsedMilliseconds,
-                        [failedCheck], ex.ExitCode, []));
+                    var infrastructureReceipt = SaveInfrastructureReceipt(
+                        _mergeTrainAcceptanceStore, identity, _utcNow(), clock.ElapsedMilliseconds, failedCheck, ex.ExitCode);
                     if (!MergeTrainBisectRedRetention.KeepsFailedReceipt(lastRecordedReceipt))
                         lastRecordedReceipt = infrastructureReceipt;
-                    return Fallback($"outcome=infrastructure-failure receipt={infrastructureReceipt.ReceiptId} {failedCheck}");
+                    return Fallback($"outcome=infrastructure-failure receipt={infrastructureReceipt.ReceiptId} {failedCheck}",
+                        new(composed, infrastructureReceipt));
                 }
                 catch (Exception ex) when (ex is AcceptanceInfrastructureDeferredException or
                     DotnetBuildSlotsBusyException or BuildLockBlockedException or OperationCanceledException or
@@ -323,7 +320,8 @@ internal sealed partial class ConductorDriver
                     if (MergeTrainLandingEvidenceGapRetry.TryCreate(landing, members) is { } retry)
                     {
                         if (retry.Survivors.Count < 2 || attempt == 1)
-                            return Fallback($"landing evidence gap fallback=ordinary: {BoundCohortDetail(landing.Message)}");
+                            return Fallback($"landing evidence gap fallback=ordinary: {BoundCohortDetail(landing.Message)}",
+                                new(composed, receipt));
 
                         retry.RecordEjections(receipt, _mergeTrainAcceptanceStore, allEjections, (evidenceAttemptId, ejection) =>
                             AppendTrainEjectionObservation(outerAttemptId ?? evidenceAttemptId,
@@ -355,7 +353,7 @@ internal sealed partial class ConductorDriver
                 ? MergeTrainBisectionAttempts.Run(receipt, members, _cohortWorkspace, _cohortKernel.Goals.ToArray(),
                     MergeTrainBisectionRunner ?? CreateMergeTrainBisectionRunner(members[0].GoalId), _utcNow(), cancellationToken) : null;
             if (bisection?.OrdinaryFallback == true)
-                return Fallback($"outcome={receipt.Outcome} attempts={attempt + 1} fallback=ordinary");
+                return Fallback(OrdinaryFallbackDetail(receipt, attempt), new(composed, receipt, attributed));
             if (bisection?.Member is { } culprit)
             {
                 RecordTrainImplicatedMember(culprit, receipt, bisection.RoutedFailures(receipt).Select(failure => failure.TestName!).ToArray(), "bisection");
@@ -372,7 +370,7 @@ internal sealed partial class ConductorDriver
                 if (composition.Count < 2 || attempt == 1)
                 {
                     completeAttributedFailure();
-                    return Fallback($"outcome={receipt.Outcome} attempts={attempt + 1} fallback=ordinary");
+                    return Fallback(OrdinaryFallbackDetail(receipt, attempt), new(composed, receipt, culprit));
                 }
                 pendingRecheck = MergeTrainFocusedRecheckDecision.Plan(receipt, workspace.Path,
                     culprit, "bisection", MergeTrainRecheckDependencySelector);
@@ -396,7 +394,7 @@ internal sealed partial class ConductorDriver
                 MergeTrainMemberRecheckSkip.RecordEarlyReturn(receipt, attributed, messageSubjectFailure, attempt,
                     new MergeTrainMemberRecheckOutcomeCache(Path.Combine(_cohortWorkspace.OrchestratorDirectory, "merge-train-acceptance.db")),
                     (kind, detail) => TryAppendGateProgressEvent(new ConductEventLogWriter(_cohortWorkspace.ConductEventsLogPath), members[0].GoalId.Value, detail, eventKind: kind));
-                return Fallback($"outcome={receipt.Outcome} attempts={attempt + 1} fallback=ordinary");
+                return Fallback(OrdinaryFallbackDetail(receipt, attempt), new(composed, receipt, attributed));
             }
             var memberRecheck = MergeTrainMemberRecheck.Run(receipt, attributed, messageSubjectFailure, attempt,
                 MergeTrainMemberRunner ?? MergeTrainMemberRecheckRunner.Create(_cohortAcceptanceVerifier, _cohortWorkspace,
@@ -419,14 +417,15 @@ internal sealed partial class ConductorDriver
                 redDropped = null;
                 pendingRecheck = null;
                 if (composition.Count < 2)
-                    return Fallback($"outcome={receipt.Outcome} attempts={attempt + 1} fallback=ordinary");
+                    return Fallback(OrdinaryFallbackDetail(receipt, attempt),
+                        new(composed, receipt, attributed ?? memberRecheck.Implicated(receipt).FirstOrDefault()));
                 continue;
             }
             if (attributed is null)
             {
                 MergeTrainInconclusiveReachImplication.Record(_cohortWorkspace, _mergeTrainAcceptanceStore,
                     outerAttemptId ?? attemptId, receipt, workspace.Path, members, memberRecheck?.FallbackReason);
-                return Fallback($"outcome={receipt.Outcome} attempts={attempt + 1} fallback=ordinary reason=inconclusive");
+                return Fallback(OrdinaryFallbackDetail(receipt, attempt) + " reason=inconclusive", new(composed, receipt, attributed));
             }
             if (!messageSubjectFailure)
                 pendingRecheck = MergeTrainFocusedRecheckDecision.Plan(receipt, workspace.Path,
@@ -447,8 +446,8 @@ internal sealed partial class ConductorDriver
 
         throw new InvalidOperationException("Merge train bounded bisection exhausted without a disposition.");
 
-        ConductorMergeTrainRunResult Fallback(string detail) => new(null,
-            new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal), allEjections, detail) { RecordedReceipt = lastRecordedReceipt };
+        ConductorMergeTrainRunResult Fallback(string detail, GateEvidence? evidence = null) =>
+            CompleteFallback(_mergeTrainAcceptanceStore, allEjections, lastRecordedReceipt, detail, evidence);
 
         Dictionary<string, ConductorAdvanceResult> Hold(
             IReadOnlyList<Goal> goals, string detail, PolicyDecisionRecord decision) =>
