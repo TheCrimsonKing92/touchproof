@@ -10,8 +10,16 @@ internal static class FailedGateFocusedClasses
     internal static IReadOnlyList<(string Alias, string ClassName)> Read(
         Goal goal, Func<string, ConductorParallelAcceptanceAttempt?> readLatestGateAttempt, string? executionDirectory = null)
     {
+        var (failingIdentities, laneClasses) = ReadSets(goal, readLatestGateAttempt, executionDirectory);
+        return OrderDistinct(failingIdentities.Concat(laneClasses));
+    }
+
+    internal static (IReadOnlyList<(string Alias, string ClassName)> FailingIdentities,
+        IReadOnlyList<(string Alias, string ClassName)> LaneClasses) ReadSets(
+        Goal goal, Func<string, ConductorParallelAcceptanceAttempt?> readLatestGateAttempt, string? executionDirectory = null)
+    {
         var failure = goal.RetainedAcceptanceFailure;
-        if (failure is null) return [];
+        if (failure is null) return ([], []);
         var worktreePath = executionDirectory is null ? null : GoalWorktrees.TryResolve(executionDirectory, goal.Id);
         try
         {
@@ -35,8 +43,10 @@ internal static class FailedGateFocusedClasses
                         .Where(check => !IsNestedFixtureProject(worktreePath, check.TestProjectPath))
                         .SelectMany(check => (check.FailingTestIdentities ?? [])
                             .Select(identity => (check.TestProjectPath, identity))));
-                    var lanes = FailedLaneSelectedClasses.Read(attempt, requiredChecks);
-                    return ExcludeNestedFixtureClasses(worktreePath, failed.Concat(lanes.SelectMany(lane => lane.Classes)));
+                    var laneClasses = OrderDistinct(FailedLaneSelectedClasses.Read(attempt, requiredChecks)
+                        .SelectMany(lane => lane.Classes));
+                    var eligible = ExcludeNestedFixtureClasses(worktreePath, failed.Concat(laneClasses)).ToHashSet();
+                    return (failed.Where(eligible.Contains).ToArray(), laneClasses.Where(eligible.Contains).ToArray());
                 }
             }
         }
@@ -47,7 +57,7 @@ internal static class FailedGateFocusedClasses
 
         var attributed = FromIdentities((AttributedFailureDeveloperRoute.ReadAcceptanceFailure(failure)?.FailingTests ?? [])
             .Select(identity => ((string?)null, identity)));
-        return ExcludeNestedFixtureClasses(worktreePath, attributed);
+        return (ExcludeNestedFixtureClasses(worktreePath, attributed), []);
     }
 
     private static bool IsNestedFixtureProject(string? worktreePath, string? project) =>

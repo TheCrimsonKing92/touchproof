@@ -67,7 +67,7 @@ public sealed class FailedLaneSelectedClassesTests
         WritePlan(harness.Attempt, "valid");
         harness.RedIdentity = sibling;
 
-        harness.Driver().AdvanceOnce(harness.Goal, ConductorAutonomyPolicy.Permissive);
+        harness.DriverWithAffordableLane().AdvanceOnce(harness.Goal, ConductorAutonomyPolicy.Permissive);
 
         const string expectedRequest = "Infrastructure.Tests: FullyQualifiedName~AlphaSiblingTests|" +
             "FullyQualifiedName~FailedTests|FullyQualifiedName~ZuluSiblingTests";
@@ -80,6 +80,25 @@ public sealed class FailedLaneSelectedClassesTests
         Assert.Equal(WorkTaskStatus.Assigned, harness.Developer.Status);
         Assert.Equal([harness.Developer.Id], harness.DispatchedTasks);
         Assert.Equal(0, harness.GateRuns);
+    }
+
+    [Fact]
+    public void PreReview_MissingWorktreeDefersLaneSiblingsAndDispatchesReviewer()
+    {
+        using var harness = new DriverHarness();
+        harness.RecordRetainedFailure();
+        WritePlan(harness.Attempt, "valid");
+
+        harness.Driver().AdvanceOnce(harness.Goal, ConductorAutonomyPolicy.Permissive);
+
+        const string expectedRequest = "Infrastructure.Tests: FullyQualifiedName~FailedTests";
+        Assert.Equal([expectedRequest], harness.Requests);
+        var receipt = Assert.IsType<PreReviewEvidenceReceipt>(harness.Reviewer.PreReviewEvidenceReceipt);
+        Assert.Equal([expectedRequest], receipt.SelectedFocusedTests);
+        Assert.Contains("failed-gate lane breadth deferred to the acceptance gate", receipt.MappingReason);
+        Assert.Contains("serial_seconds=unavailable parallel_full_gate_seconds=unavailable", receipt.MappingReason);
+        Assert.Equal(PreReviewEvidenceDisposition.Green, receipt.Disposition);
+        Assert.Equal([harness.Reviewer.Id], harness.DispatchedTasks);
     }
 
     [Fact]
@@ -111,7 +130,7 @@ public sealed class FailedLaneSelectedClassesTests
         harness.RecordRetainedFailure();
         WritePlan(harness.Attempt, "valid", "Example.ShardProbeAlphaTests", "Example.ProviderOwnedTests");
 
-        harness.Driver().AdvanceOnce(harness.Goal, ConductorAutonomyPolicy.Permissive);
+        harness.DriverWithAffordableLane().AdvanceOnce(harness.Goal, ConductorAutonomyPolicy.Permissive);
 
         const string expectedRequest = "Infrastructure.Tests: FullyQualifiedName~AlphaSiblingTests|" +
             "FullyQualifiedName~FailedTests|FullyQualifiedName~ProviderOwnedTests|FullyQualifiedName~ZuluSiblingTests";
@@ -282,6 +301,14 @@ public sealed class FailedLaneSelectedClassesTests
                 RetryMessage = message;
                 return _kernel.RetryTask(goal, task, message, retryRoundKind: round, retryCause: cause);
             });
+
+        internal ConductorDriver DriverWithAffordableLane()
+        {
+            var driver = Driver();
+            driver.OverrideFailedGateLaneCostForTests(classes =>
+                FailedGateLaneSerialCostGuard.Evaluate(new(classes.Count, 20, null), laneCount: 4));
+            return driver;
+        }
 
         private ConductorParallelAcceptanceAttemptCoordinator Coordinator(string directory) => new(
             Path.Combine(_root, directory), TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null);

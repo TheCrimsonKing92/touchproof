@@ -9,9 +9,10 @@ internal static partial class CliCommandHandlers
     private static bool HandleAttentionAnswer(
         IReadOnlyList<string> parts, CliExecutionContext context, CollaborationItemStore store)
     {
-        var emitAgentReadEnvelope = parts.Any(part => part.Equals("--json", StringComparison.OrdinalIgnoreCase));
-        if (emitAgentReadEnvelope)
-            parts = parts.Where(part => !part.Equals("--json", StringComparison.OrdinalIgnoreCase)).ToArray();
+        parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
+        parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
+        if (waitSeconds.HasValue && emitAgentReadEnvelope)
+            throw new ArgumentException(CliCommandHelp.AttentionUsage);
         var answerParts = AttentionAnswerMetadata.WithoutAnswerMetadataFlags(parts);
         var route = GetFlagValue(parts, "--route");
         var cause = GetFlagValue(parts, "--cause");
@@ -55,15 +56,13 @@ internal static partial class CliCommandHandlers
         var id = scoped ? answerParts[3] : idOrGoal;
         var answer = ResolveTextArgument(answerParts, scoped ? 4 : 3,
             CliCommandHelp.AttentionUsage, "--text-file");
-        OperatorAnswerTargetKind targetKind;
-        string targetId;
+        (OperatorAnswerTargetKind Kind, string Id) target;
 
         if (globalHumanRequest)
         {
             var request = OrchestratorEntityResolver.ResolveHumanInputRequest(context.Kernel, id);
             goal = context.Kernel.GetGoal(request.GoalId);
-            targetKind = OperatorAnswerTargetKind.HumanInput;
-            targetId = request.Id.Value;
+            target = (OperatorAnswerTargetKind.HumanInput, request.Id.Value);
         }
         else
         {
@@ -82,8 +81,7 @@ internal static partial class CliCommandHandlers
                         throw new ArgumentException(
                             $"Clarification id '{id}' was not found for goal '{goal!.Id.Value}'. Run `attention show {goal.Id.Value[..8]}` to list valid identifiers, including human-wait request ids.");
                     var request = OrchestratorEntityResolver.ResolveHumanInputRequest(context.Kernel, goal!.Id, id);
-                    targetKind = OperatorAnswerTargetKind.HumanInput;
-                    targetId = request.Id.Value;
+                    target = (OperatorAnswerTargetKind.HumanInput, request.Id.Value);
                     goto Submit;
                 }
             }
@@ -91,18 +89,17 @@ internal static partial class CliCommandHandlers
             goal ??= context.Kernel.Goals.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id.Value, clarification!.GoalId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new KeyNotFoundException($"Goal '{clarification!.GoalId}' for clarification '{id}' was not found.");
-            targetKind = OperatorAnswerTargetKind.Clarification;
-            targetId = clarification!.Id;
+            target = (OperatorAnswerTargetKind.Clarification, clarification!.Id);
         }
 
     Submit:
-        if (amendmentDisposition is not null && (targetKind != OperatorAnswerTargetKind.HumanInput ||
-            !context.Kernel.HumanInputRequests.Any(request => request.Id.Value == targetId && request.Amendment is not null)))
+        if (amendmentDisposition is not null && (target.Kind != OperatorAnswerTargetKind.HumanInput ||
+            !context.Kernel.HumanInputRequests.Any(request => request.Id.Value == target.Id && request.Amendment is not null)))
             throw new ArgumentException("--amendment requires a request carrying a Planner brief amendment payload.");
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(
             parts, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
         var intentId = Guid.NewGuid().ToString("N");
-        var payload = new AnswerOperatorIntentPayload(targetKind, targetId, goal!.Id.Value, answer,
+        var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer,
             attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"), route, cause, amendmentDisposition);
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
@@ -110,10 +107,13 @@ internal static partial class CliCommandHandlers
             JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
             attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance,
             DateTimeOffset.UtcNow, ActorKind: attribution.ActorKind);
-        var persisted = SqliteOperatorIntentStore.ForDirectories(
-            context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory)
-            .EnqueueAsync(intent).GetAwaiter().GetResult();
+        var intentStore = SqliteOperatorIntentStore.ForDirectories(
+            context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory);
+        var persisted = intentStore.EnqueueAsync(intent).GetAwaiter().GetResult();
         OperatorIntentSubmissionOutput.PrintAnswer(persisted, context.Workspace.OrchestratorDirectory, goal.Id.Value, emitAgentReadEnvelope);
+        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, intentStore, Console.Out, waitSeconds);
+        if (exitCode != 0)
+            throw new CliExitException(exitCode);
         return false;
     }
 
