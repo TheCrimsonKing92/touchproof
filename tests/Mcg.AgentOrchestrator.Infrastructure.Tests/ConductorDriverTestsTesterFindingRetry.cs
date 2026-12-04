@@ -78,13 +78,17 @@ public sealed class ConductorDriverTestsTesterFindingRetry
         var (kernel, goal) = SoftwareGoal();
         var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
         var tester = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Tester);
+        var blocker = TesterFinding("T-WRITABLE", FindingCategory.Correctness, includeEvidenceRequest: false) with
+        {
+            Description = "The candidate drops the existing value when updating a writable entry."
+        };
         PassVerification(kernel, goal, developer, hasCommittedChanges: true);
         RecordTesterFindings(
             kernel,
             goal,
             tester,
             TesterFinding("T-FINDING", FindingCategory.Correctness, includeEvidenceRequest: true),
-            TesterFinding("T-WRITABLE", FindingCategory.Correctness, includeEvidenceRequest: false));
+            blocker);
 
         var harness = new RetryHarness(kernel);
         var driver = harness.Driver(baselineDisposition: FindingEvidenceArmDisposition.Red);
@@ -97,8 +101,11 @@ public sealed class ConductorDriverTestsTesterFindingRetry
         var verification = tester.VerificationHistory.Last();
         Assert.True(Assert.Single(verification.FindingEvidenceReceipts!).Passed);
         Assert.Contains(verification.MergedReviewFindings!, finding =>
-            finding.StableId == "T-WRITABLE" && finding.State == ReviewFindingState.Open);
-        Assert.Contains("route=developer", harness.RetryMessage!, StringComparison.Ordinal);
+            finding.StableId == blocker.StableId && finding.State == ReviewFindingState.Open);
+        var retryMessage = Assert.IsType<string>(harness.RetryMessage);
+        Assert.Contains($"- stable_id: {blocker.StableId}", retryMessage, StringComparison.Ordinal);
+        Assert.Contains($"  location: {blocker.Location}", retryMessage, StringComparison.Ordinal);
+        Assert.Contains($"  description: {blocker.Description}", retryMessage, StringComparison.Ordinal);
     }
 
     [Xunit.Fact(DisplayName = "Receipt_already_taken_at_this_candidate_routes_the_blocker_to_Developer")]

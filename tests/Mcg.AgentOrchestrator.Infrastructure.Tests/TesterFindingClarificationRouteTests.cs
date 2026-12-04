@@ -112,7 +112,7 @@ public sealed class TesterFindingClarificationRouteTests
             FindingSeverity.Blocking, FindingCategory.SpecDefect)
         : new(stableId, ReviewFindingState.Open, new("../outside/PlannerBriefAmendmentBriefEditor.cs", "Apply:31"),
             "Preserve the sentence boundary of the inherited ownership instruction during amendment.",
-            FindingSeverity.Blocking, FindingCategory.Correctness);
+            FindingSeverity.Blocking, FindingCategory.SpecDefect);
 
     private sealed class Scenario
     {
