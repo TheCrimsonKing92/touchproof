@@ -95,19 +95,16 @@ internal sealed partial class ConductorDriver
         var preTesterCoverage = PreTesterCoverageComposition.ReadCoverage(this, goal, telemetryCandidateSha, executionBasisIdentity);
         var groups = new List<FindingEvidenceRequestGroup>();
         var repositoryTargets = new Dictionary<string, KeyedRepositoryEvidenceTarget>(StringComparer.Ordinal);
-        (KeyedRepositoryEvidenceTarget? Target, string Failure) ResolveTarget(Goal _, string key) => execution.Targets[key];
         var nonExecutableIds = FindingRoundBatchAccounting.NonExecutableFindingIds(goal,
             new(requestingTask.Id, telemetryCandidateSha, findingRoundFingerprint, batchBasisIdentity));
         var normalizationRefused = false;
         var reusedGreenReceipt = false;
+        var sourceRepair = DeveloperSourceRepairEligibility.AppliesTo(goal, requestingTask);
         var reattachedReceiptIds = new List<string>();
         foreach (var finding in requestingFindings)
         {
             if (nonExecutableIds.Contains(finding.StableId) || continuationFindingIds.Contains(finding.StableId)) continue;
-            if (!FindingEvidenceRequestNormalization.TryNormalizeForGoal(
-                    finding.EvidenceRequest!, goal, findingEvidenceEngineSettings, ResolveTarget,
-                    (project, requestedClass) =>
-                        _resolveFindingEvidenceSiblingClasses(goal, project, requestedClass),
+            if (!execution.TryNormalizeRequest(this, goal, finding.EvidenceRequest!,
                     out var typedRequest, out var request, out var repositoryTarget,
                     out var refusalReason, out var refusalDetail))
             {
@@ -192,7 +189,8 @@ internal sealed partial class ConductorDriver
             }
 
             var retainedRed = reusedRedDecision;
-            if (repositoryTarget is null && !FindingRoundRedCoverage.HasCompletedRedRequest(requestingTask, finding, typedRequest, identity,
+            if (!sourceRepair && repositoryTarget is null &&
+                !FindingRoundRedCoverage.HasCompletedRedRequest(requestingTask, finding, typedRequest, identity,
                     telemetryCandidateSha, findingRoundFingerprint, executionBasisIdentity, goal.Timeline) &&
                 TryRouteReusableRedFindingEvidence(
                     goal, requestingTask, finding, typedRequest, request, identity,
@@ -292,6 +290,17 @@ internal sealed partial class ConductorDriver
         decision = FailedGoalFindingObservation.None;
         var candidateShaAvailable = ConductorGitRevisionReader.IsValid(candidateSha);
         var telemetryCandidateSha = candidateShaAvailable ? candidateSha! : "unavailable";
+        var sourceRepair = DeveloperSourceRepairEligibility.AppliesTo(goal, requestingTask);
+        ActionableCandidateRedAttribution? AttributeRoundCandidateRed(string receiptId,
+            IReadOnlyList<FindingEvidenceArmReceipt> arms, FindingEvidenceBatch batch)
+        {
+            var observedArms = SelectedExecutionGateMissDetector.Observe(GateMissDetector, goal.Id, requestingTask.Id,
+                receiptId, arms, _recordTaskNote);
+            return sourceRepair
+                ? DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, telemetryCandidateSha, observedArms, batch)
+                : TryAttributeActionableCandidateRed(goal, telemetryCandidateSha, observedArms, batch);
+        }
+
         void SupersedeRemaining(IEnumerable<FindingEvidenceBatch> pending, FindingEvidenceReceipt redReceipt) =>
             FindingRoundBatchSchedule.RecordSuperseded(goal, requestingTask,
                 pending.Concat(FindingEvidenceRoundPlanner.BuildFindingEvidenceBatches(otherRepositoryGroups)),
@@ -302,34 +311,11 @@ internal sealed partial class ConductorDriver
             findingRoundFingerprint, executionBasisIdentity, repositoryTarget is not null);
         FindingRoundBatchCoordinator.RecordSettledPlan(this, goal, requestingTask, batchCandidateSha,
             findingRoundFingerprint, batchBasisIdentity, plan, telemetryCandidateSha, findingEvidenceEngineSettings);
-        FailedGoalFindingObservation? redRoute = null;
-        FindingEvidenceReceipt? actionableReceipt = null;
-        foreach (var (batch, covering) in plan.RedCovered)
+        if (FindingRoundBatchCoordinator.ReplayCandidateRed(this, goal, requestingTask,
+                new(requestingTask.Id, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity),
+                telemetryCandidateSha, plan, policy, sourceRepair, AttributeRoundCandidateRed, SupersedeRemaining) is { } redRoute)
         {
-            var attribution = TryAttributeActionableCandidateRed(goal, telemetryCandidateSha, SelectedExecutionGateMissDetector.Observe(GateMissDetector, goal.Id, requestingTask.Id, covering.ReceiptId, covering.Arms!, _recordTaskNote), batch);
-            if (attribution is not null)
-            {
-                actionableReceipt ??= covering;
-                redRoute ??= BuildActionableCandidateRedDecision(goal, requestingTask, telemetryCandidateSha,
-                    covering.ReceiptId, attribution, $"request_identity={batch.Identity};");
-                FindingRoundBatchCoordinator.RecordActionableRedOutcomes(this, goal, requestingTask, batchCandidateSha,
-                    findingRoundFingerprint, batchBasisIdentity, batch, covering, validatedReplayCoverage: true);
-                continue;
-            }
-            else if (CandidateRedBaselineInheritance.TryBuildUnattributableRedEscalation(
-                    telemetryCandidateSha, covering.Arms!, batch, covering.ReceiptId, out var unavailable))
-            {
-                FindingRoundBatchCoordinator.RecordOutcome(this, goal, requestingTask, batchCandidateSha, findingRoundFingerprint,
-                    batchBasisIdentity, batch, "unavailable", covering.ReceiptId, unavailable.Evidence + $" request_identity={batch.Identity};");
-                continue;
-            }
-            FindingRoundBatchCoordinator.RecordOutcome(this, goal, requestingTask, batchCandidateSha, findingRoundFingerprint,
-                batchBasisIdentity, batch, "executed", covering.ReceiptId);
-        }
-        if (actionableReceipt is not null)
-        {
-            SupersedeRemaining(plan.Executable, actionableReceipt);
-            decision = redRoute!;
+            decision = redRoute;
             return true;
         }
         var redCoverage = FindingRoundRedCoverage.Evaluate(plan.Executable, requestingTask, goal.Timeline,
@@ -458,8 +444,8 @@ internal sealed partial class ConductorDriver
         }
         var receiptId = CreateFindingEvidenceReceiptId(
             candidateSha!, findingRoundFingerprint, receiptIdentity, executionBasisIdentity);
-        var actionableCandidateRed = TryAttributeActionableCandidateRed(
-            goal, candidateSha!, SelectedExecutionGateMissDetector.Observe(GateMissDetector, goal.Id, requestingTask.Id, receiptId, armReceipts, _recordTaskNote), runnable);
+        var actionableCandidateRed = sourceRepair && evidence.IsValidEvidence
+            ? null : AttributeRoundCandidateRed(receiptId, armReceipts, runnable);
         var (receipt, unverifiedReviewerResult) = FindingEvidenceRequestCompletion.PrepareReceipt(goal, requestingTask,
             runnable, evidence, receiptId, candidateSha!, findingRoundFingerprint, executionBasisIdentity, armReceipts,
             initialRequestDispositions, repositoryTarget is null, actionableCandidateRed is null ? null : batches.Skip(1));

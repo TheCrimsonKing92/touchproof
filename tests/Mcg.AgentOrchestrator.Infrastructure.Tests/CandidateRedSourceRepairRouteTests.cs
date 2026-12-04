@@ -16,16 +16,114 @@ public sealed class CandidateRedSourceRepairRouteTests
     [Fact]
     public void NegativeControlRound_PlainCandidateRedRoutesDeveloperAndSupersedesNegativeControl()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
-        try
+        using var scenario = new Scenario();
+        var plan = scenario.Plan();
+        var observation = scenario.Observe();
+
+        Assert.True(observation.Kind == FailedGoalFindingObservationKind.FindingActionableRed,
+            $"Expected Developer repair. Observed {observation.Kind}: {observation.Evidence}. " +
+            $"Stored receipt {scenario.Receipt.ReceiptId}; red-covered requests: {string.Join(", ", plan.RedCovered.Select(item => item.Batch.Identity))}; " +
+            $"executable requests: {string.Join(", ", plan.Executable.Select(batch => batch.Identity))}; " +
+            $"started runs: {string.Join(", ", scenario.Runs)}.");
+        scenario.AssertDeveloperRoute(observation);
+        Assert.Empty(scenario.Runs);
+        Assert.Single(scenario.RunEvents);
+        var superseded = Assert.Single(scenario.Accounting, item => item.Kind == "superseded");
+        Assert.Equal(scenario.ControlRequest.Identity, superseded.Identity);
+        Assert.Equal(scenario.ControlRequest.Findings[0].StableId, Assert.Single(superseded.FindingIds));
+        Assert.Equal(scenario.Receipt.ReceiptId, superseded.ReceiptId);
+    }
+
+    [Fact]
+    public void StoredPlainCandidateRed_SecondPlanningPassLaunchesNoRun()
+    {
+        using var scenario = new Scenario();
+        Assert.Equal(scenario.ControlRequest.Identity, Assert.Single(scenario.Plan().Executable).Identity);
+        scenario.AssertDeveloperRoute(scenario.Observe());
+
+        var second = scenario.Plan();
+        var covered = Assert.Single(second.RedCovered);
+        Assert.Equal(scenario.PlainRequest.Identity, covered.Batch.Identity);
+        Assert.Equal(scenario.Receipt.ReceiptId, covered.Receipt.ReceiptId);
+        Assert.DoesNotContain(second.Executable, batch => batch.Identity == scenario.PlainRequest.Identity);
+        scenario.AssertDeveloperRoute(scenario.Observe());
+        Assert.Single(scenario.Accounting, item => item.Kind == "superseded");
+        Assert.Empty(scenario.Runs);
+        Assert.Single(scenario.RunEvents);
+    }
+
+    [Fact]
+    public void SettledUnavailableNegativeControl_RoutesDeveloperWhenRuleAccepts()
+    {
+        using var scenario = new Scenario();
+        scenario.SettleTimedOutControl();
+
+        scenario.AssertDeveloperRoute(scenario.ObserveSettled());
+        Assert.Empty(scenario.Runs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SettledUnavailableNegativeControl_KeepsOperatorEvidenceRequiredWhenRuleRejects(bool runningProcess)
+    {
+        using var scenario = new Scenario();
+        scenario.SettleTimedOutControl();
+        scenario.RejectRepair(runningProcess);
+
+        var observation = scenario.ObserveSettled();
+        Assert.Equal(FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired, observation.Kind);
+        Assert.Contains("settled with unavailable required evidence", observation.Evidence, StringComparison.Ordinal);
+        Assert.Null(observation.TargetTaskId);
+        Assert.Empty(scenario.Runs);
+    }
+
+    [Fact]
+    public void WitnessAndRouteShareEligibilityRule()
+    {
+        using var accepted = new Scenario();
+        accepted.AssertDeveloperRoute(accepted.Observe());
+        var witness = Assert.Single(accepted.Accounting, IsSourceRepairWitness);
+        Assert.Equal(accepted.Receipt.ReceiptId, witness.ReceiptId);
+        Assert.Equal(AgentRole.Developer, witness.Role);
+
+        using var rejected = new Scenario();
+        rejected.SettleTimedOutControl();
+        rejected.RejectRepair(runningProcess: true);
+        Assert.Equal(FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired, rejected.Observe().Kind);
+        Assert.DoesNotContain(rejected.Accounting, IsSourceRepairWitness);
+    }
+
+    private static bool IsSourceRepairWitness(FindingRoundBatchAccounting.Observation observation) =>
+        observation.Kind == "suppressed-selection" &&
+        observation.Eligibility?.Contains("source-repair route; open Developer-owned source finding", StringComparison.Ordinal) == true;
+
+    private sealed class Scenario : IDisposable
+    {
+        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly AgentOrchestratorKernel _kernel = new();
+        private readonly TaskSpec _developer = new(TaskId.New(), "Implement source", AgentRole.Developer);
+        private readonly TaskSpec _tester = new(TaskId.New(), "Verify source", AgentRole.Tester);
+        private readonly TaskSpec _reviewer = new(TaskId.New(), "Review source", AgentRole.Reviewer);
+        private readonly Goal _goal;
+        private readonly ConductorDriver _driver;
+        private readonly FindingEvidenceBatchIdentity _identity;
+        private readonly ReviewFindingRound _round;
+        private readonly FindingEvidenceRequestGroup[] _groups;
+
+        internal List<string> Runs { get; } = [];
+        internal FindingEvidenceRequestGroup PlainRequest => _groups[0];
+        internal FindingEvidenceRequestGroup ControlRequest => _groups[1];
+        internal FindingEvidenceReceipt Receipt { get; }
+        internal FindingRoundBatchAccounting.Observation[] Accounting => FindingRoundBatchAccounting.Read(_goal, _identity);
+        internal IEnumerable<ProgressEvent> RunEvents => _goal.Timeline.Where(item => item.Kind == ProgressKind.FindingEvidenceRunRecorded);
+
+        internal Scenario()
         {
-            var kernel = new AgentOrchestratorKernel();
-            var developer = new TaskSpec(TaskId.New(), "Implement source", AgentRole.Developer);
-            var tester = new TaskSpec(TaskId.New(), "Verify source", AgentRole.Tester);
-            var goal = kernel.CreateGoal("Route an existing candidate RED for source repair", [developer, tester]);
-            kernel.ActivateGoal(goal.Id, DefaultAgents());
-            PassVerification(kernel, goal, developer, hasCommittedChanges: true);
-            kernel.RecordDispatchResultCommit(goal.Id, developer.Id, Candidate);
+            _goal = _kernel.CreateGoal("Route an existing candidate RED for source repair", [_developer, _tester, _reviewer]);
+            _kernel.ActivateGoal(_goal.Id, DefaultAgents());
+            PassVerification(_kernel, _goal, _developer, hasCommittedChanges: true);
+            _kernel.RecordDispatchResultCommit(_goal.Id, _developer.Id, Candidate);
 
             var plain = EvidenceFindingWithRequest("The candidate fails the source check", "source-red",
                 FindingCategory.Correctness, classes: [TestClass]) with
@@ -35,57 +133,56 @@ public sealed class CandidateRedSourceRepairRouteTests
             var control = plain with
             {
                 StableId = "source-negative-control",
+                Location = new ReviewFindingLocation("src/Fixture.cs", "Fixture.Run", "negative control"),
                 Description = "Verify the source check against the reverted source",
                 EvidenceRequest = plain.EvidenceRequest! with { NegativeControl = FindingEvidenceNegativeControl.RevertSrc }
             };
-            DispatchTask(kernel, goal, tester, "test", workingDirectory: root, baseCommit: Candidate);
+            DispatchTask(_kernel, _goal, _tester, "test", workingDirectory: _root, baseCommit: Candidate);
             var stdout = string.Join(Environment.NewLine, "WORKER_RESULT:", "files: none", "commands: inspect",
                 "tests: deferred - focused evidence required", "commit: none", "blockers: none",
                 $"findings: {JsonSerializer.Serialize(new[] { plain, control })}", "touched_anchors: []", "verdict: needs-work",
                 "model_fit: fixture/model - adequate - source verification", "skills: none", "confidence: high", "END_WORKER_RESULT");
-            kernel.RecordDispatchExecutionResult(goal.Id, tester.Id, new("test", root, 0, stdout, "",
-                DateTimeOffset.UtcNow, StandardOutputPath: Path.Combine(root, "tester.log"), WorkerResultPresent: true));
-            Assert.Equal(WorkTaskStatus.Completed, developer.Status);
-            Assert.Equal(WorkTaskStatus.Failed, tester.Status);
-            Assert.True(WorkerResultBlockers.TryFindReviewFindingRound(tester.LastVerification,
+            _kernel.RecordDispatchExecutionResult(_goal.Id, _tester.Id, new("test", _root, 0, stdout, "",
+                DateTimeOffset.UtcNow, StandardOutputPath: Path.Combine(_root, "tester.log"), WorkerResultPresent: true));
+            Assert.Equal(WorkTaskStatus.Completed, _developer.Status);
+            Assert.Equal(WorkTaskStatus.Failed, _tester.Status);
+            Assert.True(WorkerResultBlockers.TryFindReviewFindingRound(_tester.LastVerification,
                 out var round, out var diagnostic, AgentRole.Tester), diagnostic);
-            Assert.Equal(new[] { plain.StableId, control.StableId }, round.Findings.Select(finding => finding.StableId));
+            _round = round;
+            Assert.Equal(new[] { plain.StableId, control.StableId }, _round.Findings.Select(finding => finding.StableId));
 
-            var runs = new List<string>();
-            var driver = MakeDriver(
+            _driver = MakeDriver(
                 getPreReviewEvidenceContext: _ => NoPreReviewContext(Candidate),
                 resolveFindingEvidenceSiblingClasses: (_, _, _) => [],
                 focusedEvidenceAttemptCoordinator: new ConductorParallelAcceptanceAttemptCoordinator(
-                    root, TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null),
+                    _root, TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null),
                 runFocusedEvidence: (_, request) =>
                 {
-                    runs.Add(request);
+                    Runs.Add(request);
                     return new FocusedEvidenceRunResult(request, false, false, "Unexpected focused evidence run", []);
                 },
-                recordFindingEvidenceRequest: (goalId, taskId, message) => kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
-                recordFindingEvidenceRun: (goalId, taskId, message) => kernel.RecordFindingEvidenceRun(goalId, taskId, message),
+                recordFindingEvidenceRequest: (goalId, taskId, message) => _kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
+                recordFindingEvidenceRun: (goalId, taskId, message) => _kernel.RecordFindingEvidenceRun(goalId, taskId, message),
                 recordFindingEvidenceRequestDispositions: (goalId, taskId, dispositions) =>
-                    kernel.RecordFindingEvidenceRequestDispositions(goalId, taskId, dispositions),
+                    _kernel.RecordFindingEvidenceRequestDispositions(goalId, taskId, dispositions),
                 recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
-                    kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt),
-                executionDirectory: root);
-            var identity = Assert.IsType<FindingEvidenceBatchIdentity>(FindingRoundBatchCoordinator.Identity(driver, goal, tester));
-            var settings = driver._getFindingEvidenceEngineSettings(goal);
-            var groups = round.Findings.Select(finding =>
+                    _kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt),
+                executionDirectory: _root);
+            _identity = Assert.IsType<FindingEvidenceBatchIdentity>(FindingRoundBatchCoordinator.Identity(_driver, _goal, _tester));
+            var settings = _driver._getFindingEvidenceEngineSettings(_goal);
+            _groups = _round.Findings.Select(finding =>
             {
                 Assert.True(ConductorDriver.TryNormalizeFindingEvidenceRequest(finding.EvidenceRequest!, settings, (_, _) => [],
                     out var request, out var executorRequest, out _, out var refusal), refusal);
                 return new FindingEvidenceRequestGroup(ConductorDriver.BuildFindingEvidenceIdentity(request), executorRequest,
                     request, [finding]);
             }).ToArray();
-            Assert.NotEqual(groups[0].Identity, groups[1].Identity);
+            Assert.NotEqual(PlainRequest.Identity, ControlRequest.Identity);
 
-            var plainRequest = groups[0];
-            var receiptId = ConductorDriver.CreateFindingEvidenceReceiptId(Candidate, identity.RoundFingerprint,
-                plainRequest.Identity, identity.ExecutionBasisIdentity);
-            var trx = Path.Combine(root, "candidate.trx");
+            var receiptId = ReceiptId(PlainRequest.Identity);
+            var trx = Path.Combine(_root, "candidate.trx");
             ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trx, FailingTest);
-            var receipt = new FindingEvidenceReceipt(receiptId, Candidate, plainRequest.TypedRequest, true, false,
+            Receipt = new FindingEvidenceReceipt(receiptId, Candidate, PlainRequest.TypedRequest, true, false,
                 "Candidate RED with a green baseline",
                 Arms:
                 [
@@ -96,41 +193,86 @@ public sealed class CandidateRedSourceRepairRouteTests
                 ],
                 RequestDispositions:
                 [
-                    new(plain.StableId, plainRequest.Identity, "executed", Decision: FindingEvidenceRequestDecision.Executed,
-                        CandidateSha: Candidate, FindingRoundFingerprint: identity.RoundFingerprint,
-                        SourceReceiptIds: [receiptId], ExecutionBasisIdentity: identity.ExecutionBasisIdentity)
+                    new(plain.StableId, PlainRequest.Identity, "covered-by-receipt", Decision: FindingEvidenceRequestDecision.CoveredByReceipt,
+                        CandidateSha: Candidate, FindingRoundFingerprint: _identity.RoundFingerprint,
+                        SourceReceiptIds: [receiptId], ExecutionBasisIdentity: _identity.ExecutionBasisIdentity)
                 ],
-                FindingRoundFingerprint: identity.RoundFingerprint, ExecutionBasisIdentity: identity.ExecutionBasisIdentity);
-            kernel.RecordFindingEvidenceOutcome(goal.Id, tester.Id, plain.StableId,
+                FindingRoundFingerprint: _identity.RoundFingerprint, ExecutionBasisIdentity: _identity.ExecutionBasisIdentity);
+            _kernel.RecordFindingEvidenceOutcome(_goal.Id, _tester.Id, plain.StableId,
                 new(true, receiptId, ResultReason: FindingEvidenceOutcomeReason.CandidateRed,
-                    RequestedSelectionIdentity: plainRequest.Identity), receipt);
-            kernel.RecordFindingEvidenceRun(goal.Id, tester.Id,
-                $"finding_id={plain.StableId}; receipt_id={receiptId}; execution_basis={identity.ExecutionBasisIdentity};");
+                    RequestedSelectionIdentity: PlainRequest.Identity), Receipt);
+            _kernel.RecordFindingEvidenceRun(_goal.Id, _tester.Id,
+                $"finding_id={plain.StableId}; receipt_id={receiptId}; execution_basis={_identity.ExecutionBasisIdentity};");
+        }
 
-            var plan = FindingRoundBatchSchedule.PlanRequests(goal, tester, groups, Candidate,
-                identity.RoundFingerprint, identity.ExecutionBasisIdentity, usesKeyedRepository: false);
-            var handled = driver.TryBuildFindingEvidenceRequest(goal, tester, ConductorAutonomyPolicy.Permissive, out var observation);
+        internal FindingRoundBatchPlan Plan() => FindingRoundBatchSchedule.PlanRequests(_goal, _tester, _groups, Candidate,
+            _identity.RoundFingerprint, _identity.ExecutionBasisIdentity, usesKeyedRepository: false);
 
-            Assert.True(handled && observation.Kind == FailedGoalFindingObservationKind.FindingActionableRed,
-                $"Expected Developer repair. Observed {observation.Kind}: {observation.Evidence}. " +
-                $"Stored receipt {receiptId}; red-covered requests: {string.Join(", ", plan.RedCovered.Select(item => item.Batch.Identity))}; " +
-                $"executable requests: {string.Join(", ", plan.Executable.Select(batch => batch.Identity))}; " +
-                $"started runs: {string.Join(", ", runs)}.");
-            Assert.Equal(developer.Id, observation.TargetTaskId);
-            Assert.Contains($"receipt_id={receiptId};", observation.Evidence, StringComparison.Ordinal);
+        internal FailedGoalFindingObservation Observe()
+        {
+            Assert.True(_driver.TryBuildFindingEvidenceRequest(_goal, _tester, ConductorAutonomyPolicy.Permissive, out var observation));
+            return observation;
+        }
+
+        internal void SettleTimedOutControl()
+        {
+            var controlId = ControlRequest.Findings[0].StableId;
+            var controlReceiptId = ReceiptId(ControlRequest.Identity);
+            for (var run = 1; run <= FindingRoundBatchSchedule.MaximumCompletedRuns; run++)
+                _kernel.RecordFindingEvidenceRun(_goal.Id, _tester.Id,
+                    $"{FindingRoundBatchCoordinator.FailedAttemptRunPrefix}timeout-{run}; finding_id={controlId}; " +
+                    $"candidate_sha={Candidate}; receipt_id={controlReceiptId}; execution_basis={_identity.ExecutionBasisIdentity}; reason=run-failed;");
+
+            var plan = Plan();
+            var unavailable = Assert.Single(plan.Unavailable);
+            Assert.Equal(ControlRequest.Identity, unavailable.Batch.Identity);
+            Assert.Equal(FindingRoundBatchSchedule.MaximumCompletedRuns, unavailable.Count);
+
+            FindingRoundBatchAccounting.Begin(_goal, _identity, _round.Findings, _driver._recordFindingEvidenceRequest);
+            FindingRoundBatchCoordinator.RecordCurrentExecutedReceipt(_driver, _goal, _tester, Candidate,
+                _identity.RoundFingerprint, _identity.ExecutionBasisIdentity, PlainRequest.Identity,
+                PlainRequest.Findings[0].StableId, Receipt);
+            FindingRoundBatchCoordinator.RecordSettledPlan(_driver, _goal, _tester, Candidate, _identity.RoundFingerprint,
+                _identity.ExecutionBasisIdentity, plan, Candidate, _driver._getFindingEvidenceEngineSettings(_goal));
+            Assert.True(FindingRoundBatchAccounting.Summarize(_goal, _tester, _identity, "fixture").IsSettled);
+        }
+
+        internal void RejectRepair(bool runningProcess)
+        {
+            if (runningProcess)
+            {
+                _reviewer.RecordProcess(new(42001, "synthetic review", _root, "out", "err", "exit",
+                    DateTimeOffset.UtcNow, null, null));
+                Assert.True(_reviewer.LastProcess?.IsRunning);
+                Assert.Equal(WorkTaskStatus.Completed, _developer.Status);
+            }
+            else
+            {
+                _developer.SetStatus(WorkTaskStatus.Assigned);
+                Assert.DoesNotContain(_goal.Tasks, task => task.LastProcess is { IsRunning: true });
+            }
+        }
+
+        internal FailedGoalFindingObservation ObserveSettled()
+        {
+            Assert.True(FindingRoundBatchCoordinator.TrySettleBeforeRouting(_driver, _goal, _tester, Candidate,
+                () => DateTimeOffset.UtcNow, out _, out var observation));
+            return observation;
+        }
+
+        internal void AssertDeveloperRoute(FailedGoalFindingObservation observation)
+        {
+            Assert.Equal(FailedGoalFindingObservationKind.FindingActionableRed, observation.Kind);
+            Assert.Equal(_developer.Id, observation.TargetTaskId);
+            Assert.Contains($"receipt_id={Receipt.ReceiptId};", observation.Evidence, StringComparison.Ordinal);
             Assert.Contains($"failing_tests={FailingTest}", observation.Evidence, StringComparison.Ordinal);
             Assert.Contains($"[FAIL] {FailingTest} (Failed)", observation.Evidence, StringComparison.Ordinal);
             Assert.Contains("fatal: synthetic too big", observation.Evidence, StringComparison.Ordinal);
-            Assert.Empty(runs);
-            Assert.Single(goal.Timeline.Where(item => item.Kind == ProgressKind.FindingEvidenceRunRecorded));
-            var superseded = Assert.Single(FindingRoundBatchAccounting.Read(goal, identity).Where(item => item.Kind == "superseded"));
-            Assert.Equal(groups[1].Identity, superseded.Identity);
-            Assert.Equal(control.StableId, Assert.Single(superseded.FindingIds));
-            Assert.Equal(receiptId, superseded.ReceiptId);
         }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+
+        private string ReceiptId(string request) => ConductorDriver.CreateFindingEvidenceReceiptId(
+            Candidate, _identity.RoundFingerprint, request, _identity.ExecutionBasisIdentity);
+
+        public void Dispose() => Directory.Delete(_root, recursive: true);
     }
 }

@@ -210,9 +210,11 @@ internal static class FindingRoundBatchSchedule
                 disposition.SourceReceiptIds?.Contains(receipt.ReceiptId, StringComparer.Ordinal) == true))))
             return true;
 
-        if (!batch.Findings.All(finding => dispositions.Any(disposition =>
-                disposition.FindingStableId == finding.StableId &&
-                disposition.Decision == FindingEvidenceRequestDecision.Executed))) return false;
+        if (!batch.Members.All(member => member.Findings.All(finding => dispositions.Any(disposition =>
+                disposition.FindingStableId == finding.StableId && disposition.RequestIdentity == member.Identity &&
+                (disposition.Decision == FindingEvidenceRequestDecision.Executed ||
+                    disposition.Decision == FindingEvidenceRequestDecision.CoveredByReceipt &&
+                    disposition.SourceReceiptIds?.Contains(receipt.ReceiptId, StringComparer.Ordinal) == true))))) return false;
 
         if (!FindingEvidenceRoundPlanner.HasClassSet(batch.TypedRequest))
             return receipt.ReceiptId == receiptId || receipt.ReceiptId == legacyReceiptId;
