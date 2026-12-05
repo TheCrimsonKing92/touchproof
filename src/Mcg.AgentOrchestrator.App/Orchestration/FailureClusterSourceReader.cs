@@ -31,8 +31,8 @@ internal static class FailureClusterSourceReader
                 if (at < until) goals.Add(new(Required(e, "eventType"),
                     Optional(e, "message") ?? "", Required(e, "goalId"),
                     Optional(e, "taskId"), at));
-            }, ref skippedGoals);
-        foreach (var path in ConductPaths(workspace.ConductEventsLogPath))
+            }, ref skippedGoals, skipMissingFile: false);
+        foreach (var path in ConductPaths(workspace.ConductEventsLogPath, until.AddDays(-14)))
             ReadJsonLines(path, e =>
             {
                 var at = e.GetProperty("timestamp").GetDateTimeOffset();
@@ -43,9 +43,11 @@ internal static class FailureClusterSourceReader
         return new(goals, conduct, touches, skippedGoals, skippedConduct, skippedIntents);
     }
 
-    internal static string[] ConductPaths(string path) =>
-        Files(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + "-*" + Path.GetExtension(path))
-            .Concat(File.Exists(path) ? [path] : Array.Empty<string>()).Order(StringComparer.Ordinal).ToArray();
+    internal static string[] ConductPaths(string path, DateTimeOffset? earliest = null)
+    {
+        try { return ConductEventLogGenerations.OldestFirst(path, earliest ?? DateTimeOffset.UtcNow.AddDays(-1)).ToArray(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return [path]; }
+    }
 
     private static string[] Files(string directory, string pattern)
     {
@@ -54,7 +56,8 @@ internal static class FailureClusterSourceReader
         catch (UnauthorizedAccessException) { return []; }
     }
 
-    internal static void ReadJsonLines(string path, Action<JsonElement> consume, ref int skipped)
+    internal static void ReadJsonLines(string path, Action<JsonElement> consume, ref int skipped,
+        bool skipMissingFile = true)
     {
         try
         {
@@ -71,6 +74,7 @@ internal static class FailureClusterSourceReader
                     InvalidOperationException or FormatException or ArgumentException) { skipped++; }
             }
         }
+        catch (IOException ex) when (skipMissingFile && ex is FileNotFoundException or DirectoryNotFoundException) { }
         catch (IOException) { skipped++; }
         catch (UnauthorizedAccessException) { skipped++; }
     }

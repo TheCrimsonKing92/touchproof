@@ -253,6 +253,7 @@ internal static partial class StorageRetentionMaintenance
                         failure.Reason, FailureExceptionType: failure.ExceptionType));
                 SweepWorkerArtifacts(logDirectory, goals, now, decisions);
                 SweepOperatorLogs(logDirectory, now, reclaim, decisions);
+                SweepConductEventGenerations(logDirectory, now, reclaim, decisions);
                 ConductorDiagnosticDumpRetention.Sweep(logDirectory, now, decisions);
                 if (hostSharedCacheOwnership is null or { OwnsHostSharedCaches: true })
                 {

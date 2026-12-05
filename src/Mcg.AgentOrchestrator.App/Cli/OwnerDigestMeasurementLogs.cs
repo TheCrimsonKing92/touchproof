@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -7,13 +8,19 @@ internal sealed record MeasurementLogInput(IReadOnlyList<MeasurementLogRecord> R
 
 internal static class OwnerDigestMeasurementLogs
 {
-    internal static MeasurementLogInput Read(string directory, string pattern)
+    internal static MeasurementLogInput Read(string directory, string pattern) =>
+        Read(() => Directory.GetFiles(directory, pattern).Order(StringComparer.Ordinal));
+
+    internal static MeasurementLogInput ReadConductEvents(string activePath, DateTimeOffset earliest) =>
+        Read(() => ConductEventLogGenerations.OldestFirst(activePath, earliest), conductEvents: true);
+
+    private static MeasurementLogInput Read(Func<IEnumerable<string>> paths, bool conductEvents = false)
     {
         var records = new List<(MeasurementLogRecord Record, int File, int Line)>();
         var skipped = 0;
         var unavailable = 0;
         string[] files;
-        try { files = Directory.GetFiles(directory, pattern).Order(StringComparer.Ordinal).ToArray(); }
+        try { files = paths().ToArray(); }
         catch (DirectoryNotFoundException) { return new([], 0, 0); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new([], 0, 1); }
         for (var file = 0; file < files.Length; file++)
@@ -39,6 +46,7 @@ internal static class OwnerDigestMeasurementLogs
                     catch (JsonException) { skipped++; }
                 }
             }
+            catch (Exception ex) when (conductEvents && ex is (FileNotFoundException or DirectoryNotFoundException)) { }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unavailable++; }
         }
         return new(records.OrderBy(r => r.Record.Timestamp).ThenBy(r => r.File).ThenBy(r => r.Line)

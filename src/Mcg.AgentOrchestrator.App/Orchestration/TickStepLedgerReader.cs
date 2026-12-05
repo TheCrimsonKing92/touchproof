@@ -20,14 +20,12 @@ internal static class TickStepLedgerReader
     internal static IReadOnlyList<string> StepNames { get; } =
         Array.AsReadOnly(StepGroups.Values.SelectMany(names => names).ToArray());
 
-    internal static IReadOnlyList<TickStepObservation> Read(string logPath)
+    internal static IReadOnlyList<TickStepObservation> Read(string logPath, DateTimeOffset? earliest = null)
     {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(logPath))!;
-        if (!Directory.Exists(directory)) return [];
-
-        return ReadFile(logPath)
-            .Concat(Directory.EnumerateFiles(directory, "conduct-events-*.log")
-                .OrderBy(path => path, StringComparer.Ordinal).SelectMany(ReadFile))
+        var windowStart = earliest ?? DateTimeOffset.UtcNow.AddDays(-1);
+        // Read the active file before listing rotations so a concurrent rotation cannot hide its rows.
+        var active = ReadFile(logPath).ToArray();
+        return active.Concat(ConductEventLogGenerations.RotatedOldestFirst(logPath, windowStart).SelectMany(ReadFile))
             .DistinctBy(sample => (sample.Timestamp, sample.Tick, sample.Step))
             .OrderBy(sample => sample.Timestamp)
             .ToArray();
@@ -35,19 +33,11 @@ internal static class TickStepLedgerReader
 
     private static IEnumerable<TickStepObservation> ReadFile(string path)
     {
-        FileStream stream;
-        try { stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
-        catch (FileNotFoundException) { yield break; } // The active file may have rotated.
-        catch (DirectoryNotFoundException) { yield break; }
-        using (stream)
-        using (var reader = new StreamReader(stream))
+        foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
         {
-            while (reader.ReadLine() is { } line)
-            {
-                if (ReadEvent(line) is not { } timing) continue;
-                foreach (var observation in ReadSteps(timing.Timestamp, timing.Detail))
-                    yield return observation;
-            }
+            if (ReadEvent(line) is not { } timing) continue;
+            foreach (var observation in ReadSteps(timing.Timestamp, timing.Detail))
+                yield return observation;
         }
     }
 

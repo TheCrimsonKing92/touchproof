@@ -551,8 +551,8 @@ public sealed class ConductorBatchLoopTestsConductEvents : ConductorBatchLoopTes
         Assert.Equal("loop-stop", current.EventKind);
     }
 
-    [Xunit.Fact(DisplayName = "ConductEvents_rotation_keeps_bounded_generation_count")]
-    public void ConductEventsRotationKeepsBoundedGenerationCount()
+    [Xunit.Fact]
+    public void ConductEventsRotationKeepsGenerationsForRetentionSweep()
     {
         var root = CreateTempDirectory("mcg-conduct-events-bounded-rollover");
         var logPath = Path.Combine(root, ".orchestrator", "logs", ConductEventLogWriter.CurrentFileName);
@@ -568,7 +568,7 @@ public sealed class ConductorBatchLoopTestsConductEvents : ConductorBatchLoopTes
             writer.Append("bounded-rollover", null, $"event={index}");
         }
 
-        Assert.Equal(3, Directory.GetFiles(Path.GetDirectoryName(logPath)!, "conduct-events-*.log").Length);
+        Assert.Equal(6, Directory.GetFiles(Path.GetDirectoryName(logPath)!, "conduct-events-*.log").Length);
         Assert.True(File.Exists(logPath));
     }
 }

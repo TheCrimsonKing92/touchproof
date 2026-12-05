@@ -14,7 +14,7 @@ internal static class CliOwnerDigestRelaunch
 {
     internal static RelaunchMeasurements Read(OrchestratorWorkspace workspace, DateTimeOffset since, DateTimeOffset until)
     {
-        var input = OwnerDigestMeasurementLogs.Read(workspace.LogDirectory, "conduct-events*.log");
+        var input = OwnerDigestMeasurementLogs.ReadConductEvents(workspace.ConductEventsLogPath, since);
         var windows = OwnerDigestRelaunchWindowFold.Fold(input.Records.Where(r => r.Timestamp >= since && r.Timestamp < until));
         RelaunchMetric Metric(Func<RelaunchWindow, double?> select)
         {

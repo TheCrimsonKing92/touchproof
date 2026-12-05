@@ -7,17 +7,9 @@ internal sealed class ConductorRelaunchHandoffLedger(string conductEventsLogPath
         var handoffs = new List<DateTimeOffset>();
         try
         {
-            var directory = Path.GetDirectoryName(Path.GetFullPath(conductEventsLogPath))!;
-            if (!Directory.Exists(directory)) return handoffs;
-            var stem = Path.GetFileNameWithoutExtension(conductEventsLogPath);
-            var extension = Path.GetExtension(conductEventsLogPath);
-            var paths = Directory.EnumerateFiles(directory, stem + "-*" + extension).ToList();
-            if (File.Exists(conductEventsLogPath)) paths.Add(conductEventsLogPath);
-            foreach (var path in paths)
+            foreach (var path in ConductEventLogGenerations.NewestFirst(conductEventsLogPath))
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                while (reader.ReadLine() is { } line)
+                foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
                 {
                     // ConductorContinuitySupervisor.cs:517 emits the successor-ready LOOP_HANDOFF attempt= event;
                     // is appended to this conduct-events log. Scheduled/draining events prove no handoff.
@@ -25,6 +17,7 @@ internal sealed class ConductorRelaunchHandoffLedger(string conductEventsLogPath
                         ConductEventsLogTail.ParseLine(line) is { } row &&
                         row.Detail.StartsWith("LOOP_HANDOFF attempt=", StringComparison.Ordinal)) handoffs.Add(row.At);
                 }
+                if (handoffs.Count != 0) return handoffs;
             }
             return handoffs;
         }
