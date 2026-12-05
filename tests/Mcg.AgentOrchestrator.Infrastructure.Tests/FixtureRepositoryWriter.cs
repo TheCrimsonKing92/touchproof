@@ -213,6 +213,7 @@ internal sealed class FixtureRepositoryWriter
             WriteLine(Path.Combine(registration, "gitdir"), dotGit.Replace('\\', '/'));
             WriteLine(Path.Combine(registration, "commondir"), "../..");
             WriteLine(Path.Combine(registration, "HEAD"), reference is null ? commit : "ref: " + reference);
+            Directory.CreateDirectory(Path.Combine(registration, "refs"));
             WriteLine(dotGit, "gitdir: " + registration.Replace('\\', '/'));
             foreach (var (path, bytes) in contents)
             {
@@ -235,6 +236,16 @@ internal sealed class FixtureRepositoryWriter
         }
 
         static void WriteLine(string path, string line) => AtomicWrite(path, Encoding.UTF8.GetBytes(line + "\n"));
+    }
+
+    internal void RemoveLinkedWorktree()
+    {
+        if (!IsLinkedWorktree) throw new InvalidOperationException("Expected a linked fixture checkout.");
+        Directory.Delete(Root, recursive: true);
+        Directory.Delete(GitDirectory, recursive: true);
+        var registrations = Path.GetDirectoryName(GitDirectory)!;
+        if (!Directory.EnumerateFileSystemEntries(registrations).Any())
+            Directory.Delete(registrations);
     }
 
     internal void WriteRef(string reference, string id)
