@@ -3,6 +3,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using AmendmentFixture = PlannerBriefAmendmentAnswerRoutingTests.Fixture;
 
 public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
 {
@@ -11,6 +12,11 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
     private const string Answer = "Use the selected scope.";
     private const string Purpose = "Cover the focused behavior";
     private const string PathInScope = "tests/ScopedAnswer.cs";
+    private const string AmendmentBrief = "# Goal\nPreserve existing behavior.\n\n## Acceptance Criteria\n" +
+        "1. Preserve the legacy behavior.\n2. Verify the focused behavior.\n\n## Scope\n" +
+        "- `src/Existing.cs`\n\n## Verification\nRun the focused checks.";
+    private const string ProposedCriterion = "Preserve the existing behavior for every caller.";
+    private const string AmendmentNote = "Apply the proposed criterion with this focused coverage.";
 
     [Theory]
     [InlineData(false)]
@@ -163,33 +169,162 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData(false, "human-input")]
-    [InlineData(true, "Planner amendment")]
-    public async Task Unsupported_answer_category_is_refused_before_enqueue(bool amendment, string category)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accepted_amendment_grant_adds_criterion_and_scope_line_in_one_revision(bool held)
     {
-        var planner = amendment ? new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner) : null;
-        var scenario = await CreateScenario(planner);
-        var request = amendment
-            ? scenario.Kernel.RequestHumanInputDeduplicated(scenario.Goal.Id, planner!.Id, "Amend a criterion",
-                kind: HumanWaitKind.PlannerBriefAmendment, amendmentCriterionIndex: 1).Request
-            : scenario.Kernel.RequestHumanInput(scenario.Goal.Id, null, "Answer an ordinary request");
-        var error = Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(
-            ["attention", "answer", request.Id.Value, Answer, "--grant-file", PathInScope,
-                "--grant-purpose", Purpose, "--grant-new"], scenario.Kernel, scenario.Workspace));
-        Assert.Contains("grant-category-unsupported: " + category, error.Message);
-        Assert.Empty(await scenario.Intents.ListForGoalAsync(scenario.Goal.Id.Value));
-        Assert.Equal(1, scenario.Goal.AuthoritativeBrief.Version);
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ProposedCriterion);
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        CreateAmendmentGrantFile(workspace);
+        if (held)
+        {
+            fixture.Kernel.SubmitHumanInput(fixture.Request.Id, "Resolve the amendment in the brief.");
+            Assert.Equal(fixture.Request.Id, fixture.Kernel.GetPlannerBriefAmendmentRevisionPending(fixture.Goal.Id)?.RequestId);
+        }
+        Assert.DoesNotContain(GoalFileScopeInference.FromText(fixture.Goal.AuthoritativeBrief.Text), scope => scope.Path == PathInScope);
+
+        SubmitAmendmentGrant(fixture, workspace, "accept");
+
+        var pending = Assert.Single(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Pending, pending.Status);
+        Assert.Equal(1, fixture.Goal.AuthoritativeBrief.Version);
+        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        Assert.True(coordinator.ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+        Assert.Equal(OperatorIntentStatus.Applied, (await intents.GetAsync(pending.Id))!.Status);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+
+        var brief = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(2, brief.Version);
+        Assert.Equal(new[] { ProposedCriterion, "Verify the focused behavior." }, AcceptanceCriteriaParser.ParseDeclared(brief.Text));
+        Assert.Single(brief.Text.Split('\n'), line => line == $"- `{PathInScope}` — {Purpose}");
+        Assert.Equal(AmendmentNote, brief.Reason);
+        Assert.Single(fixture.Goal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised);
+        Assert.Contains(GoalFileScopeInference.FromText(brief.Text),
+            scope => scope.Path == PathInScope && scope.Provenance == FileScopeProvenance.Explicit);
+    }
+
+    [Theory]
+    [InlineData("decline", "grant-category-unsupported")]
+    [InlineData("accept", "missing-not-new")]
+    public async Task Amendment_grant_is_refused_before_enqueue(string disposition, string reason)
+    {
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ProposedCriterion);
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        if (disposition == "decline") CreateAmendmentGrantFile(workspace);
+        var originalBrief = fixture.Goal.AuthoritativeBrief;
+
+        var error = Assert.Throws<ArgumentException>(() => SubmitAmendmentGrant(fixture, workspace, disposition));
+
+        Assert.StartsWith(reason + ":", error.Message);
+        Assert.Empty(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(1, fixture.Goal.AuthoritativeBrief.Version);
+        Assert.Equal(originalBrief, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Accepted_amendment_grant_replay_keeps_version_and_scope(bool kernelPersisted)
+    {
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ProposedCriterion);
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var collaboration = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        CreateAmendmentGrantFile(workspace);
+        SubmitAmendmentGrant(fixture, workspace, "accept");
+        var pending = Assert.Single(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        var beforeApply = fixture.Kernel.ExportSnapshot();
+        Assert.True(OperatorIntentCoordinator.CreateDefault(workspace).ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+        var appliedBrief = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(2, appliedBrief.Version);
+        Assert.Equal(OperatorIntentStatus.Claimed, (await intents.GetAsync(pending.Id))!.Status);
+        Assert.NotNull((await collaboration.GetDecisionStateAsync($"answer-{pending.Id}"))?.Receipt);
+
+        var snapshot = kernelPersisted ? fixture.Kernel.ExportSnapshot() : beforeApply;
+        var storedGoal = Assert.Single(snapshot.Goals);
+        fixture.Kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with { Goals = [storedGoal with
+        {
+            Timeline = storedGoal.Timeline.Where(entry => entry.OperatorIntentApplied?.IntentId != pending.Id).ToArray()
+        }] });
+        Assert.Equal(kernelPersisted, fixture.Request.IsCompleted);
+        Assert.Equal(kernelPersisted ? 2 : 1, fixture.Goal.AuthoritativeBrief.Version);
+        Assert.DoesNotContain(fixture.Goal.Timeline, entry => entry.OperatorIntentApplied?.IntentId == pending.Id);
+        var recoveryCoordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        Assert.True(recoveryCoordinator.ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+        recoveryCoordinator.CompletePersisted([fixture.Goal.Id]);
+
+        var recoveredBrief = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(appliedBrief.Version, recoveredBrief.Version);
+        Assert.Equal(appliedBrief.Text, recoveredBrief.Text);
+        Assert.Equal(appliedBrief.Reason, recoveredBrief.Reason);
+        if (kernelPersisted) Assert.Equal(appliedBrief.RecordedAt, recoveredBrief.RecordedAt);
+        Assert.Single(recoveredBrief.Text.Split('\n'), line => line == $"- `{PathInScope}` — {Purpose}");
+        Assert.Single(fixture.Goal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised);
+        Assert.Single(fixture.Goal.Timeline, entry => entry.OperatorIntentApplied?.IntentId == pending.Id);
+        Assert.Equal(OperatorIntentStatus.Applied, (await intents.GetAsync(pending.Id))!.Status);
+    }
+
+    [Fact]
+    public void Amendment_grant_for_declared_path_preserves_scope()
+    {
+        var objective = AmendmentBrief.Replace("src/Existing.cs", PathInScope, StringComparison.Ordinal);
+        using var fixture = new AmendmentFixture(objective: objective, proposedText: ProposedCriterion);
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateAmendmentGrantFile(workspace);
+        SubmitAmendmentGrant(fixture, workspace, "accept");
+
+        Assert.True(OperatorIntentCoordinator.CreateDefault(workspace).ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+
+        var brief = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(2, brief.Version);
+        Assert.Equal(AmendmentNote, brief.Reason);
+        Assert.Equal(objective.Replace("Preserve the legacy behavior.", ProposedCriterion, StringComparison.Ordinal), brief.Text);
+    }
+
+    [Theory]
+    [InlineData(false, false, "human-input")]
+    [InlineData(false, true, "human-input")]
+    [InlineData(true, false, "Planner amendment")]
+    public async Task Unsupported_answer_category_is_refused_before_enqueue(bool amendment, bool accept, string category)
+    {
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ProposedCriterion);
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var request = amendment ? fixture.Request : fixture.Kernel.RequestHumanInput(fixture.Goal.Id, null, "Answer an ordinary request");
+        var args = new List<string> { "attention", "answer", request.Id.Value, Answer, "--grant-file", PathInScope,
+            "--grant-purpose", Purpose, "--grant-new" };
+        if (accept) args.AddRange(["--amendment", "accept"]);
+
+        var error = Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(args, fixture.Kernel, workspace));
+
+        Assert.StartsWith("grant-category-unsupported: " + category, error.Message);
+        Assert.Empty(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(1, fixture.Goal.AuthoritativeBrief.Version);
         Assert.False(request.IsCompleted);
     }
 
-    private async Task<Scenario> CreateScenario(TaskSpec? planner = null, string? root = null)
+    private static void CreateAmendmentGrantFile(OrchestratorWorkspace workspace)
+    {
+        var path = Path.Combine(workspace.ExecutionDirectory, PathInScope);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "// focused test");
+    }
+
+    private static void SubmitAmendmentGrant(AmendmentFixture fixture, OrchestratorWorkspace workspace, string disposition) =>
+        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(fixture, workspace,
+            [AmendmentNote, "--amendment", disposition, "--grant-file", PathInScope, "--grant-purpose", Purpose]);
+
+    private async Task<Scenario> CreateScenario(string? root = null)
     {
         root ??= CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
         Directory.CreateDirectory(Path.Combine(root, "tests"));
         var kernel = new AgentOrchestratorKernel();
-        var goal = kernel.CreateGoal(Brief, planner is null ? null : [planner]);
-        if (planner is not null) kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var goal = kernel.CreateGoal(Brief);
         var collaboration = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         var item = await collaboration.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
             "Scope", "Which scope?", $"spec-clarification:{goal.Id.Value}:scope:scope-grant");

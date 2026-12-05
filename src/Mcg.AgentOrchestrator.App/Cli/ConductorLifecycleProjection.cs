@@ -5,7 +5,7 @@ internal static class ConductorLifecycleProjection
     internal static ConductorStatusSnapshot.SinceObservation Project(ConductorLockOwnership? owner,
         DateTimeOffset? latestStart, (DateTimeOffset At, string Reason)? latestStop,
         DateTimeOffset? latestReady, DateTimeOffset? lastEvent, DateTimeOffset bootTime,
-        string? latestLifecycleKind = null)
+        string? latestLifecycleKind = null, DateTimeOffset? latestTick = null)
     {
         if (owner?.AcquiredAt is not { } acquired || owner.ProcessStartedAt is not { } processStarted)
             return Baseline(owner, latestStart, latestStop, lastEvent, bootTime, latestLifecycleKind);
@@ -13,6 +13,8 @@ internal static class ConductorLifecycleProjection
             return Baseline(owner, latestStart, latestStop, lastEvent, bootTime, latestLifecycleKind);
         if (latestStart is { } start && start >= processStarted)
             return new("running", start, null);
+        if (latestTick >= acquired)
+            return new("running", acquired, null);
         return new("starting", acquired, latestReady >= acquired ? "loop-ready" : "lock-acquired",
             latestStop is { } previous ? new("stopped", previous.At, previous.Reason) : null);
     }
