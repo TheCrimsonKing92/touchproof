@@ -43,11 +43,12 @@ internal static class ConductorStatusSnapshotReader
         var start = lifecycleEvents.Where(item => item.Kind == "loop-start").MaxBy(item => item.At);
         var stop = lifecycleEvents.Where(item => item.Kind == "loop-stop").MaxBy(item => item.At);
         var ready = Latest(events, workspace.ConductEventsLogPath, item => item.Kind == "loop-ready");
+        var tick = LatestTick(events, workspace.RunEventStorePath);
         var since = ConductorLifecycleProjection.Project(
             ownership ?? (owner is { } pid ? new ConductorLockOwnership(pid, null, null) : null),
             start?.At, stop is null ? null : (stop.At,
                 Regex.Match(stop.Detail, @"\breason=(?<reason>\S+?)(?=\s|\r?$)").Groups["reason"].Value),
-            ready?.At, lastEvent?.At, bootTime, lifecycle?.Kind);
+            ready?.At, lastEvent?.At, bootTime, lifecycle?.Kind, latestTick: tick);
 
         var build = Latest(events, workspace.ConductEventsLogPath, item => item.Kind == "supervisor-build");
         var buildCommit = ReadBuildCommit(build?.Detail);
@@ -57,7 +58,6 @@ internal static class ConductorStatusSnapshotReader
             : ReadGeneration(loopBuild.Commit, mainCommit);
         var lateFleetAdoption = (fleetSummaryExpected ?? OrchestratorHome.ResolveForProcess().IsHome(workspace))
             ? ReadLateFleetAdoption(events, workspace.ConductEventsLogPath, now ?? DateTimeOffset.UtcNow) : null;
-        var tick = LatestTick(events, workspace.RunEventStorePath);
 
         ConductorStatusSnapshot.GoalsObservation goalSnapshot;
         IReadOnlyList<ProviderUsageHoldRow>? providerHolds = null;

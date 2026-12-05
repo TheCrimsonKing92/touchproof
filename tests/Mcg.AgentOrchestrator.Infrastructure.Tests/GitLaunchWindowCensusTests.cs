@@ -9,7 +9,7 @@ public sealed class GitLaunchWindowCensusTests
     private const string LegacyTick = "TICK_GIT_CENSUS tick=1 elapsed_ms=20 git_launches=0 git_wall_ms=0 git_timed=0 git_subcommands=none git_call_sites=none";
 
     [Fact]
-    public async Task TreeContentFallbacks_SumOnlyInTheCurrentWindow()
+    public async Task Fallbacks_SumOnlyInTheCurrentWindow()
     {
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Git census fixture", [new TaskSpec(TaskId.New(), "Work", AgentRole.Developer)]);
@@ -35,7 +35,9 @@ public sealed class GitLaunchWindowCensusTests
                 using var separateWindow = census.OpenWindow("tick");
                 using var separateIndex = CreateIndex();
                 AssertFallback(separateIndex);
-                Assert.Equal(1, separateWindow.Close().TreeContentFallbacks);
+                var separateTotals = separateWindow.Close();
+                Assert.Equal(1, separateTotals.TreeContentFallbacks);
+                Assert.Equal(1, separateTotals.PatchEquivalenceFallbacks);
             });
         await independent;
 
@@ -58,16 +60,34 @@ public sealed class GitLaunchWindowCensusTests
         {
             Assert.Equal(GoalBranchContentState.AbsentFromMain, index.BuildGoalBranchFacts(goal).ContentState);
             Assert.Equal(1, index.TreeContentFallbackCount);
+            Assert.Equal(1, index.PatchEquivalenceFallbackCount);
         }
 
         static void AssertRoundTrip(GitLaunchWindowCensus.Totals totals, long expected)
         {
             var detail = GitLaunchWindowCensus.FormatTick(1, 20, totals);
-            Assert.Equal($"{LegacyTick} treeContentFallbacks={expected} planMemoDeclines=none", detail);
+            Assert.Equal(expected, totals.PatchEquivalenceFallbacks);
+            Assert.Equal($"{LegacyTick} treeContentFallbacks={expected} patchEquivalenceFallbacks={expected} planMemoDeclines=none", detail);
             Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
             Assert.NotNull(tick);
             Assert.Equal(expected, tick.TreeContentFallbacks);
+            Assert.Equal(expected, tick.PatchEquivalenceFallbacks);
         }
+    }
+
+    [Fact]
+    public void PatchEquivalenceFallbacks_RoundTripIndependentlyOfTreeFallbacks()
+    {
+        using var census = GitLaunchWindowCensus.Install();
+        using var window = census.OpenWindow("tick");
+        GitLaunchWindowCensus.NotifyPatchEquivalenceFallback();
+
+        var detail = GitLaunchWindowCensus.FormatTick(1, 20, window.Close());
+        Assert.Contains(" treeContentFallbacks=0 patchEquivalenceFallbacks=1 ", detail);
+        Assert.True(GitLaunchWindowCensus.TryParseTick(detail, out var tick));
+        Assert.NotNull(tick);
+        Assert.Equal(0, tick.TreeContentFallbacks);
+        Assert.Equal(1, tick.PatchEquivalenceFallbacks);
     }
 
     [Fact]
@@ -164,6 +184,7 @@ public sealed class GitLaunchWindowCensusTests
         Assert.True(GitLaunchWindowCensus.TryParseTick(LegacyTick, out var tick));
         Assert.NotNull(tick);
         Assert.Equal(0, tick.TreeContentFallbacks);
+        Assert.Equal(0, tick.PatchEquivalenceFallbacks);
         Assert.Empty(tick.PlanMemoDeclines);
     }
 
@@ -189,6 +210,8 @@ public sealed class GitLaunchWindowCensusTests
     public void TryParseTick_RejectsMalformedFallbackCount(string field)
     {
         Assert.False(GitLaunchWindowCensus.TryParseTick($"{LegacyTick} treeContentFallbacks={field}", out var tick));
+        Assert.Null(tick);
+        Assert.False(GitLaunchWindowCensus.TryParseTick($"{LegacyTick} patchEquivalenceFallbacks={field}", out tick));
         Assert.Null(tick);
     }
 

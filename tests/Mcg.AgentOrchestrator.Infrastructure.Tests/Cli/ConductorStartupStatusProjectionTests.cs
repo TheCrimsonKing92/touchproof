@@ -55,6 +55,15 @@ public sealed class ConductorStartupStatusProjectionTests
     }
 
     [Fact]
+    public void Status_TickAfterLockAcquired_ReportsRunning()
+    {
+        using var fixture = new Fixture();
+        fixture.Events(Event(new DateTimeOffset(2026, 10, 13, 16, 20, 0, TimeSpan.Zero), "tick", "TICK 1"));
+        var status = AssertStatus(fixture, "running", Acquired, null);
+        Assert.DoesNotContain("Starting since", status.Human);
+    }
+
+    [Fact]
     public void Status_Handoff_WaitsForSuccessorStart()
     {
         using var fixture = new Fixture();

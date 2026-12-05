@@ -36,6 +36,10 @@ public interface IOrchestratorStateQueries : IProviderConnectionEvidenceQueries
         IReadOnlyCollection<GoalId> goalIds,
         CancellationToken cancellationToken = default);
 
+    Task<AgentOrchestratorKernel> LoadAttentionShowGoalsAsync(
+        IReadOnlyCollection<GoalId> goalIds,
+        CancellationToken cancellationToken = default) => LoadGoalsAsync(goalIds, cancellationToken);
+
     Task<IReadOnlyList<GoalSummary>> ListGoalMetadataAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Persisted claim owners and all indexed legacy links for the selected backlog items.</summary>

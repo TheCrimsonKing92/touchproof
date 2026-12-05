@@ -185,6 +185,152 @@ public sealed class CliAttentionSelectiveReadRouteTests : CliTaskQueryTestSuppor
         fixture.AssertWriterEquivalent(read.Output);
     }
 
+    [Fact]
+    public async Task ShowOneGoal_ReadsOnlyThatGoalAndSkipsUnconsumedHydration()
+    {
+        using var fixture = new Fixture(withWait: false, parkD: false);
+        var cancellation = TestContext.Current.CancellationToken;
+        var now = new FutureClock().UtcNow;
+        var target = new GoalId(Id(1));
+        var archived = new GoalId(Id(3));
+        var history = new TaskVerificationSnapshot("seeded-command", ".", 1, new string('v', 96 * 1024), "", now);
+        var snapshot = fixture.Kernel.ExportSnapshot();
+        var goals = snapshot.Goals.Select(goal => goal.Id == target.Value ? goal with
+        {
+            Tasks = goal.Tasks.Select((task, index) => index == 0 ? task with
+                { LastVerification = history, VerificationHistory = [history] } : task).ToArray()
+        } : goal.Id == archived.Value ? goal with
+        {
+            Status = GoalStatus.Completed,
+            Tasks = goal.Tasks.Select(task => task with { Status = WorkTaskStatus.Completed }).ToArray(),
+            Timeline = [new(goal.Id, null, ProgressKind.GoalCreated, "Archived goal", now)]
+        } : goal).ToArray();
+        fixture.Kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with { Goals = goals });
+        var repository = await SaveAsync(fixture, cancellation);
+        Assert.True(await repository.ArchiveTerminalGoalSnapshotsAsync(now.AddDays(1), cancellationToken: cancellation) > 0);
+
+        var reads = new List<GoalSnapshotReadObservation>();
+        var queries = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath, reads.Add);
+        var baseline = await queries.LoadGoalsAsync([target], cancellation);
+        Assert.NotEmpty(baseline.EngineeringPractices);
+        Assert.Contains(baseline.ExportGoalSnapshot(target).Tasks[0].VerificationHistory!,
+            entry => entry.Command == history.Command && entry.StandardOutput.Length > 0);
+        Assert.Contains(reads, read => read.Operation == "engineering-practices");
+        Assert.Contains(reads, read => read.Operation == "task-history-hydrate" && read.GoalId == target.Value);
+
+        reads.Clear();
+        await queries.LoadGoalsAsync([archived], cancellation);
+        Assert.Contains(reads, read => read.Operation == "archive-deserialized" &&
+            read.GoalId == archived.Value && read.MaterializedCharacters > 0);
+        Assert.Contains(reads, read => read.Operation == "history-marker-decode" && read.GoalId == archived.Value);
+
+        foreach (var goalId in new[] { target, archived })
+        {
+            reads.Clear();
+            var output = CliAttentionShowTextGoalScopedReadTests.ReadAttention(
+                ["attention", "show", goalId.Value[..8]], queries, fixture.Workspace);
+
+            Assert.Equal(goalId.Value, Assert.Single(reads, read => read.Operation == "requested").GoalId);
+            Assert.True(Assert.Single(reads, read => read.Operation == "hot-deserialized").MaterializedCharacters > 0);
+            Assert.All(reads.Where(read => read.GoalId is not null), read => Assert.Equal(goalId.Value, read.GoalId));
+            Assert.DoesNotContain(reads, read => read.Operation is "engineering-practices" or
+                "task-history-hydrate" or "history-marker-decode");
+            var archiveReads = reads.Where(read => read.Operation.StartsWith("archive-", StringComparison.Ordinal));
+            Assert.Equal(goalId == archived ? new[] { "archive-attempt", "archive-deserialized" } : [],
+                archiveReads.Select(read => read.Operation));
+            Assert.Contains(goalId == target ? "No open attention items" : "Decision 3", output);
+        }
+    }
+
+    [Fact]
+    public async Task ShowOneGoal_OutputMatchesBaselineForWaitsObligationsAndHolds()
+    {
+        using var fixture = new Fixture(withWait: false, parkD: false);
+        var cancellation = TestContext.Current.CancellationToken;
+        var now = new FutureClock().UtcNow;
+        var planner = new TaskSpec(new TaskId("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "Plan the scoped change", AgentRole.Planner);
+        var target = fixture.Kernel.CreateGoal(new GoalId(Id(31)), "Target goal", [planner]);
+        fixture.Kernel.ActivateGoal(target.Id, AgentCatalog.Default().Agents);
+        var version = target.AuthoritativeBrief.Version;
+        var snapshot = fixture.Kernel.ExportSnapshot();
+        var wait = new HumanInputRequestSnapshot("beef0000aaaaaaaaaaaaaaaaaaaaaaaa", target.Id.Value, null,
+            "May we proceed with this goal?", now, HumanWaitKind.Other);
+        var amendment = new HumanInputRequestSnapshot("amendment-request", target.Id.Value, planner.Id.Value,
+            "Revise criterion 1?", now.AddMinutes(-2), HumanWaitKind.PlannerBriefAmendment,
+            IsCompleted: true, Answer: "Keep the behavior pending revision", AnsweredAt: now.AddMinutes(-1),
+            AnswerHistory: [new("amendment-answer", "Keep the behavior pending revision", now.AddMinutes(-1))],
+            Amendment: new(1, version));
+        fixture.Kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = snapshot.Goals.Select(goal => goal.Id != target.Id.Value ? goal : goal with
+            {
+                Status = GoalStatus.WaitingForHuman,
+                Tasks = [goal.Tasks[0] with { Status = WorkTaskStatus.WaitingForHuman }],
+                CurrentHold = new("original-hold-identity", "author-owner-question",
+                    "author-owner-question item=HumanInput:beef0000aaaaaaaaaaaaaaaaaaaaaaaa reason=owner question=Original owner question recommendation=Answer", now),
+                GateTestObligations = [new("show-gate", version, ["ScopedShowRequiredTests"], null, "Run scoped tests", now)]
+            }).ToArray(),
+            HumanInputRequests = [.. snapshot.HumanInputRequests, wait, amendment]
+        });
+        Assert.NotNull(fixture.Kernel.GetPlannerBriefAmendmentRevisionPending(target.Id));
+        await SaveAsync(fixture, cancellation);
+
+        var reads = new List<GoalSnapshotReadObservation>();
+        var queries = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath, reads.Add);
+        var actual = CliAttentionShowTextGoalScopedReadTests.ReadAttention(
+            ["attention", "show", target.Id.Value[..8]], queries, fixture.Workspace);
+
+        // Captured from attention show before changing the selected-goal load.
+        string[] baseline =
+        [
+            "  [amendment-revision-pending] amendment-revision-pending goal=0000001faaaaaaaaaaaaaaaaaaaaaaaa criterion=1 request=amendment-request requestedBriefVersion=1 currentBriefVersion=1. Amendment answered; next: attention answer 0000001f amendmen --text-file <path> --amendment accept | attention answer 0000001f amendmen --text-file <path> --amendment decline | revise 0000001f --brief-file <path> --reason <reason>",
+            "  [author-owner-question] goal=0000001f item=beef0000aaaaaaaaaaaaaaaaaaaaaaaa started=2100-01-01 00:00:00Z held=0s",
+            "    question: Original owner question",
+            "    recommendation: Answer",
+            "    answer: answer beef0000aaaaaaaaaaaaaaaaaaaaaaaa --text-file <path>",
+            "  Gate evidence: identity=null goal=0000001faaaaaaaaaaaaaaaaaaaaaaaa owner=acceptance-gate availability=post-implementation next=Acceptance executes [ScopedShowRequiredTests]",
+            "",
+            "Human waits: 1 active wait(s)",
+            "  [Other] beef0000 goal=0000001f task=goal age=0s",
+            "    flags: auto-defaultable=False; dismissible=True; answer-required=True; externally-blocked=False",
+            "    question: May we proceed with this goal?",
+            "    resume: attention answer 0000001f beef0000 <answer>",
+            "",
+            ""
+        ];
+        Assert.Equal(Encoding.UTF8.GetBytes(string.Join(Environment.NewLine, baseline)), Encoding.UTF8.GetBytes(actual));
+        Assert.Equal(target.Id.Value, Assert.Single(reads, read => read.Operation == "task-history-hydrate").GoalId);
+        Assert.DoesNotContain(reads, read => read.Operation == "engineering-practices");
+    }
+
+    [Fact]
+    public async Task ShowParkedGoal_DeclinesToWriter()
+    {
+        using var fixture = new Fixture(withWait: false);
+        await SaveAsync(fixture, TestContext.Current.CancellationToken);
+        var reads = new List<GoalSnapshotReadObservation>();
+        var queries = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath, reads.Add);
+        IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+        var profiles = WorkerProfileCatalog.Default();
+        Goal? currentGoal = null;
+        var providers = new InMemoryModelProviderRegistry([]);
+
+        var output = CaptureConsole(() => Assert.False(AttentionShowReadRoute.TryExecute(
+            ["attention", "show", Id(4)[..8]], queries, fixture.Workspace, providers,
+            ref agents, ref profiles, ref currentGoal)));
+
+        Assert.Empty(output);
+        Assert.Empty(reads);
+    }
+
+    private static async Task<SqliteOrchestratorStateRepository> SaveAsync(Fixture fixture, CancellationToken token)
+    {
+        StateDbMigrations.EnsureUpToDate(fixture.Workspace.SqliteStatePath);
+        var repository = new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath);
+        await repository.SaveAsync(fixture.Kernel, token);
+        return repository;
+    }
+
     private static (bool Served, bool Changed, string Output) Run(
         string[] args, ProbeStateRepository repository, OrchestratorWorkspace workspace, bool direct = false,
         bool supportsAttentionProjection = true)

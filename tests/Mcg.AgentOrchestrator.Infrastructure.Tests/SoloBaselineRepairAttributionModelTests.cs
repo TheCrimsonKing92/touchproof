@@ -118,7 +118,7 @@ public sealed class SoloBaselineRepairAttributionModelTests
     }
 
     [Fact]
-    public void A_moved_pair_supersedes_the_old_wait_and_returning_preserves_its_anchor()
+    public void Pair_moves_and_reopen_preserve_the_wait_until_acceptance()
     {
         using var model = new SoloRepairCheckTestDatabase();
         var wait = new Attribution.WaitObserved(Pair, Guid.NewGuid(), "Waiting");
@@ -127,15 +127,20 @@ public sealed class SoloBaselineRepairAttributionModelTests
         model.Clock.Advance(TimeSpan.FromMinutes(30));
         var next = Apply(model, wait with { Pair = moved, Tick = Guid.NewGuid() });
         Assert.Equal(State.AttributionWaiting, next.State);
-        Assert.NotEqual(first.FirstWaitAt, next.FirstWaitAt);
+        Assert.Equal(first.FirstWaitAt, next.FirstWaitAt);
         Assert.Equal(State.Superseded, SoloBaselineRepairTransitions.ReadAttribution(model.Store, Pair).State);
+        model.Reopen();
+        model.Clock.Advance(TimeSpan.FromMinutes(10));
+        var returned = Apply(model, wait with { Tick = Guid.NewGuid() });
+        Assert.Equal(State.AttributionWaiting, returned.State);
+        Assert.Equal(first.FirstWaitAt, returned.FirstWaitAt);
+
         Assert.Equal(State.AttributionAccepted, Apply(model, new Attribution.Accepted(
             moved, Guid.NewGuid(), SoloRepairAttributionAcceptance.ExactReplacement)).State);
-        model.Reopen();
-        model.Clock.Advance(TimeSpan.FromMinutes(30));
-        var returned = Apply(model, wait with { Tick = Guid.NewGuid() });
-        Assert.Equal(State.AttributionEscalated, returned.State);
-        Assert.Equal(first.FirstWaitAt, returned.FirstWaitAt);
+        model.Clock.Advance(TimeSpan.FromMinutes(20));
+        var newWait = Apply(model, wait with { Tick = Guid.NewGuid() });
+        Assert.Equal(State.AttributionWaiting, newWait.State);
+        Assert.Equal(model.Clock.GetUtcNow().UtcTicks, newWait.FirstWaitAt);
         Assert.Equal(State.AttributionAccepted, SoloBaselineRepairTransitions.ReadAttribution(model.Store, moved).State);
     }
 

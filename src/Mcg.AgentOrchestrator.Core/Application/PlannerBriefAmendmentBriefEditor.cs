@@ -5,7 +5,8 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class PlannerBriefAmendmentBriefEditor
 {
-    internal static string Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment)
+    internal static string Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
+        OperatorScopeGrantBriefEdit? scopeGrantEdit)
     {
         var proposed = amendment.ProposedText;
         if (string.IsNullOrWhiteSpace(proposed))
@@ -71,6 +72,19 @@ internal static class PlannerBriefAmendmentBriefEditor
             throw new PlannerBriefAmendmentAcceptRejectedException("The proposed text cannot be applied as a single declared criterion.");
         if (string.Equals(revised, brief.Text, StringComparison.Ordinal))
             throw new PlannerBriefAmendmentAcceptRejectedException("The proposed text leaves the brief unchanged.");
+
+        if (scopeGrantEdit is null)
+            return revised;
+        try
+        {
+            revised = scopeGrantEdit(revised) ?? revised;
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new PlannerBriefAmendmentAcceptRejectedException(ex.Message, ex);
+        }
+        if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
+            throw new PlannerBriefAmendmentAcceptRejectedException("The scope grant changes the declared acceptance criteria.");
         return revised;
     }
 }
@@ -87,7 +101,7 @@ internal static class PlannerBriefAmendmentAnswer
     }
 
     internal static void Apply(AgentOrchestratorKernel kernel, Goal goal, HumanInputRequest request,
-        string note, HumanInputAnswerOrigin origin)
+        string note, HumanInputAnswerOrigin origin, OperatorScopeGrantBriefEdit? scopeGrantEdit)
     {
         if (origin != HumanInputAnswerOrigin.Operator)
             throw new PlannerBriefAmendmentAcceptRejectedException("Accepting a Planner brief amendment requires an operator answer.");
@@ -97,7 +111,7 @@ internal static class PlannerBriefAmendmentAnswer
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 "An answered amendment can only be accepted while it is waiting for a brief revision.");
 
-        var revised = PlannerBriefAmendmentBriefEditor.Apply(goal.AuthoritativeBrief, request.Amendment!);
+        var revised = PlannerBriefAmendmentBriefEditor.Apply(goal.AuthoritativeBrief, request.Amendment!, scopeGrantEdit);
         try
         {
             kernel.ReviseGoalBrief(goal.Id, revised, note);

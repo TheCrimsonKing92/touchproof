@@ -861,7 +861,9 @@ public sealed partial class BackgroundDispatchRunner
         TaskId taskId,
         DispatchRefreshOutcome outcome)
     {
-        var task = GetTaskAfterReceiptlessUsage(kernel, goalId, taskId, outcome);
+        var task = kernel.GetTask(goalId, taskId);
+        var recordsPendingUsage = ShouldRecordPendingUsage(task, outcome);
+        RecordReceiptlessUsage(kernel, goalId, task, outcome, recordsPendingUsage);
         if (task.RequiredRole is AgentRole.Reviewer or AgentRole.Tester &&
             SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(task) &&
             (outcome.ProcessRecord.StartedAt < task.LastDispatch!.DispatchedAt ||
@@ -872,40 +874,21 @@ public sealed partial class BackgroundDispatchRunner
             kernel.RecordTaskNote(goalId, taskId, "Ignored stale verification-role process completion; current attempt is unchanged.");
             return;
         }
-        if (outcome.PendingBuildEvidence is { } pending)
+        if ((outcome.Verification is not null || recordsPendingUsage) && outcome.DispatchAttemptAt is { } dispatchAttemptAt)
         {
-            kernel.RecordCompletionBuildEvidence(goalId, taskId, pending);
-            kernel.RecordTaskProcessRefreshed(goalId, taskId, outcome.ProcessRecord, null);
-            return;
-        }
-        if (outcome.Verification is not null && outcome.DispatchAttemptAt is { } dispatchAttemptAt)
-        {
-            var matches = task.DispatchHistory.Where(candidate => candidate.DispatchedAt == dispatchAttemptAt).Take(2).ToArray();
-            // Missing telemetry targets must not fail process verification or reconciliation.
-            if (matches.Length == 1 && matches[0].ContextPackageReceipt is { } receipt)
-            {
-                var measuredReceipt = (receipt with { WtCalls = outcome.WtCalls ?? receipt.WtCalls })
-                    .WithProviderUsage(outcome.ProviderUsage, outcome.ProviderUsageUnavailableReason)
-                    .WithToolTranscriptCharacters(
-                        outcome.Verification.AuthoritativeStandardOutput?.Length ??
-                        outcome.Verification.StandardOutput.Length);
-                if (outcome.ProviderUsage is not null)
-                {
-                    measuredReceipt = measuredReceipt.WithValidatedContext();
-                }
-                kernel.RecordDispatchContextPackageReceipt(
-                    goalId,
-                    taskId,
-                    dispatchAttemptAt,
-                    measuredReceipt);
-                task = kernel.GetTask(goalId, taskId);
-            }
+            RecordContextReceiptUsage(kernel, goalId, task, outcome, dispatchAttemptAt);
             if (task.LastDispatch?.DispatchedAt != dispatchAttemptAt)
             {
                 // Delayed telemetry belongs to the originating attempt, but its stale process and
                 // verification must not be applied to the newer current dispatch.
                 return;
             }
+        }
+        if (outcome.PendingBuildEvidence is { } pending)
+        {
+            kernel.RecordCompletionBuildEvidence(goalId, taskId, pending);
+            kernel.RecordTaskProcessRefreshed(goalId, taskId, outcome.ProcessRecord, null);
+            return;
         }
         if (outcome.IntentSuppression is { } suppression)
         {

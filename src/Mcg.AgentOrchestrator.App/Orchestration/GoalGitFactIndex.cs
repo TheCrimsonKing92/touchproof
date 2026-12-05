@@ -42,6 +42,7 @@ internal sealed class GoalGitFactIndex(
 
     internal GoalBranchObjectReader? ObjectReader { get; private set; }
     internal int TreeContentFallbackCount { get; private set; }
+    internal int PatchEquivalenceFallbackCount { get; private set; }
 
     public void Dispose()
     {
@@ -207,12 +208,11 @@ internal sealed class GoalGitFactIndex(
             return cherryState;
         }
 
-        // Both existing caches are status-blind. Only cherry results may enter them;
-        // a tree comparison belongs to the Verified lookup of this immutable snapshot.
+        // The shared caches hold patch-equivalence results. Tree-content promotion
+        // belongs to the Verified lookup of this immutable snapshot.
         if (!treeContentStates.TryGetValue(branch, out var state))
         {
-            var reader = disposed ? null : (ObjectReader ??=
-                objectReaderFactory?.Invoke(executionDirectory) ?? new GoalBranchObjectReader(executionDirectory));
+            var reader = GetOrCreateObjectReader();
             var usedFallback = false;
             try
             {
@@ -250,9 +250,14 @@ internal sealed class GoalGitFactIndex(
             return cached;
         }
 
-        var state = mainSha is null
-            ? GoalBranchContentState.Inconclusive
-            : ClassifyCherryResult(RunGit(_gitRunner, executionDirectory, "cherry", mainSha, branch));
+        var state = GoalBranchContentState.Inconclusive;
+        if (mainSha is not null &&
+            !GoalBranchPatchEquivalenceDetector.TryClassify(GetOrCreateObjectReader(), mainSha, tipSha, out state))
+        {
+            PatchEquivalenceFallbackCount++;
+            GitLaunchWindowCensus.NotifyPatchEquivalenceFallback();
+            state = ClassifyCherryResult(RunGit(_gitRunner, executionDirectory, "cherry", mainSha, branch));
+        }
         branchContentStates[branch] = state;
         if (branchContentStateCache is not null &&
             !string.IsNullOrEmpty(mainSha) && !string.IsNullOrEmpty(tipSha))
@@ -261,6 +266,9 @@ internal sealed class GoalGitFactIndex(
         }
         return state;
     }
+
+    private GoalBranchObjectReader? GetOrCreateObjectReader() => disposed ? null : (ObjectReader ??=
+        objectReaderFactory?.Invoke(executionDirectory) ?? new GoalBranchObjectReader(executionDirectory));
 
     internal static GoalBranchContentState ClassifyCherryResult(GitCli.GitResult result)
     {
