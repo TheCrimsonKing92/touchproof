@@ -84,17 +84,30 @@ public sealed partial class BackgroundDispatchRunner
     private static void RecordReceiptlessUsage(
         AgentOrchestratorKernel kernel, GoalId goalId, TaskSpec task, DispatchRefreshOutcome outcome, bool recordsPendingUsage)
     {
-        if ((outcome.Verification is not null || recordsPendingUsage) && outcome.ReceiptlessUsageAttemptAt is { } attemptAt)
+        if ((outcome.Verification is null && !recordsPendingUsage) || outcome.ReceiptlessUsageAttemptAt is not { } attemptAt)
+            return;
+
+        var matches = task.DispatchHistory.Where(candidate => candidate.DispatchedAt == attemptAt).Take(2).ToArray();
+        // Telemetry must not prevent reconciliation when its attempt is missing or ambiguous.
+        if (matches.Length != 1 || matches[0].ContextPackageReceipt is not null)
+            return;
+
+        var attempt = matches[0];
+        var previousUsage = attempt.ProviderUsage;
+        var usage = DispatchProviderUsage.From(outcome.ProviderUsage, outcome.ProviderUsageUnavailableReason);
+        // The finishing pass can lose access to the stream after the pending pass measured it.
+        if (outcome.ProviderUsage is null && outcome.ProviderUsageUnavailableReason != "unresolved-attempt" &&
+            previousUsage is not null && task.RequiredRole == AgentRole.Developer &&
+            attempt.WorkerProviderKind is ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna &&
+            attempt.Command.Contains("--json", StringComparison.OrdinalIgnoreCase) &&
+            task.CompletionBuildEvidence is { } build && build.DispatchAt == attemptAt &&
+            SameUsageProcess(build.WorkerProcess, outcome.ProcessRecord))
         {
-            var matches = task.DispatchHistory.Where(candidate => candidate.DispatchedAt == attemptAt).Take(2).ToArray();
-            // Telemetry must not prevent reconciliation when its attempt is missing or ambiguous.
-            if (matches.Length == 1 && matches[0].ContextPackageReceipt is null)
-                kernel.RecordDispatchProviderUsage(goalId, task.Id, attemptAt,
-                    DispatchProviderUsage.From(outcome.ProviderUsage, outcome.ProviderUsageUnavailableReason) with
-                    {
-                        WtCalls = outcome.WtCalls ?? matches[0].ProviderUsage?.WtCalls
-                    });
+            usage = previousUsage;
         }
+
+        kernel.RecordDispatchProviderUsage(goalId, task.Id, attemptAt,
+            usage with { WtCalls = outcome.WtCalls ?? previousUsage?.WtCalls });
     }
 
     private static void RecordContextReceiptUsage(

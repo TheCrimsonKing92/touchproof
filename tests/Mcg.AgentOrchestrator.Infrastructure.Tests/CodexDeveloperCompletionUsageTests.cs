@@ -42,6 +42,31 @@ public sealed class CodexDeveloperCompletionUsageTests
     }
 
     [Fact]
+    public void Refresh_FinishingWithoutSidecar_RetainsReceiptlessUsage()
+    {
+        var fixture = CreateFixture();
+        var runner = fixture.Runner();
+        var attemptAt = fixture.Task.LastDispatch!.DispatchedAt;
+        var outputPath = fixture.Task.LastProcess!.StandardOutputPath;
+        WriteCodexStream(outputPath, TerminalUsage);
+
+        var pending = runner.RefreshLatestProcessWithOutcome(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+
+        Assert.True(pending.PendingBuildEvidence!.IsPending);
+        AssertCounts(RecordedUsage(fixture, attemptAt), 4_000_000_000L, 3_000_000_000L, 7);
+
+        File.Delete(outputPath + ".jsonl");
+        fixture.Release();
+        var completed = runner.RefreshLatestProcessWithOutcome(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+
+        Assert.Null(completed.PendingBuildEvidence);
+        Assert.True(completed.Verification!.Succeeded);
+        Assert.Null(completed.ProviderUsage);
+        Assert.Equal(outputPath, completed.ProcessRecord.StandardOutputPath);
+        AssertCounts(RecordedUsage(fixture, attemptAt), 4_000_000_000L, 3_000_000_000L, 7);
+    }
+
+    [Fact]
     public void Refresh_DirectCompletion_RecordsValidZeroCounts()
     {
         var fixture = CreateFixture(ProviderKind.OpenAICodexLuna);
@@ -83,14 +108,21 @@ public sealed class CodexDeveloperCompletionUsageTests
     public void Refresh_ConflictingLaunchTimeOrOutputPath_RecordsUnknown(bool wrongTime)
     {
         var fixture = CreateFixture();
+        var runner = fixture.Runner();
         var process = fixture.Task.LastProcess!;
         var attemptAt = fixture.Task.LastDispatch!.DispatchedAt;
         WriteCodexStream(process.StandardOutputPath, TerminalUsage);
+
+        var pending = runner.RefreshLatestProcessWithOutcome(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+
+        Assert.True(pending.PendingBuildEvidence!.IsPending);
+        AssertCounts(RecordedUsage(fixture, attemptAt), 4_000_000_000L, 3_000_000_000L, 7);
+
         WriteLaunch(fixture, wrongTime ? attemptAt.AddTicks(1) : attemptAt,
             wrongTime ? process.StandardOutputPath : Path.Combine(fixture.Root, "other.out.log"));
-        fixture.WriteReceipt(["src/Feature/Feature.csproj"]);
+        fixture.Release();
 
-        var completed = fixture.Runner().RefreshLatestProcessWithOutcome(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+        var completed = runner.RefreshLatestProcessWithOutcome(fixture.Kernel, fixture.GoalId, fixture.TaskId);
 
         Assert.NotNull(completed.Verification);
         Assert.Null(completed.ProviderUsage);
