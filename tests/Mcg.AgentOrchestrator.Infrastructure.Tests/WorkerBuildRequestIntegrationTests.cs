@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 // Parallel-safe: fixture owns its stores, slot locks and processes.
@@ -18,19 +19,59 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
         }.ToString());
         connection.Open();
         using var observer = connection.CreateCommand();
-        observer.CommandText = "CREATE TABLE observed_goal_writes (kind TEXT NOT NULL)";
+        observer.CommandText = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name";
+        var tables = new List<string>();
+        using (var reader = observer.ExecuteReader())
+            while (reader.Read())
+                tables.Add(reader.GetString(0));
+        Assert.Contains("goals", tables);
+        Assert.Contains("reconcile_acceptance_leases", tables);
+
+        observer.CommandText = "CREATE TABLE observed_state_writes (table_name TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT)";
         observer.ExecuteNonQuery();
-        foreach (var operation in new[] { "INSERT", "UPDATE", "DELETE" })
+        for (var index = 0; index < tables.Count; index++)
         {
-            observer.CommandText = $"CREATE TRIGGER observe_goal_{operation} AFTER {operation} ON goals " +
-                $"BEGIN INSERT INTO observed_goal_writes VALUES ('{operation}'); END";
-            observer.ExecuteNonQuery();
+            var table = tables[index];
+            foreach (var operation in new[] { "INSERT", "UPDATE", "DELETE" })
+            {
+                var rowOwner = table == "reconcile_acceptance_leases"
+                    ? (operation == "DELETE" ? "OLD.owner" : "NEW.owner")
+                    : "NULL";
+                var identifier = table.Replace("\"", "\"\"");
+                var literal = table.Replace("'", "''");
+                observer.CommandText = $"CREATE TRIGGER observe_{index}_{operation} AFTER {operation} ON \"{identifier}\" " +
+                    $"BEGIN INSERT INTO observed_state_writes VALUES ('{literal}', '{operation}', {rowOwner}); END";
+                observer.ExecuteNonQuery();
+            }
         }
-        observer.CommandText = "SELECT COUNT(*) FROM observed_goal_writes";
 
-        var completed = await fixture.RunHelper(applyJournals: false);
+        var shadow = new AcceptanceLeaseCoordinationStore(fixture.StatePath);
+        AcceptanceLeaseShadowRecord? acquiredRow = null;
+        AcceptanceLeaseShadowRecord? acquiredShadow = null;
+        var completed = await fixture.RunHelper(invocation =>
+        {
+            if (invocation.Phase != WorkerBuildPhase.CustodyAcquired) return;
+            acquiredRow = ReadLeaseRow();
+            acquiredShadow = shadow.Read(fixture.GoalId.Value);
+        }, applyJournals: false);
 
-        Assert.Equal(0L, Assert.IsType<long>(observer.ExecuteScalar()));
+        Assert.NotNull(completed.LeaseOwner);
+        Assert.NotNull(acquiredRow);
+        Assert.Equal(completed.LeaseOwner, acquiredRow.Owner);
+        Assert.Equal(acquiredRow, acquiredShadow);
+        Assert.Null(ReadLeaseRow());
+        Assert.Null(shadow.Read(fixture.GoalId.Value));
+        observer.CommandText = "SELECT table_name, kind, owner FROM observed_state_writes ORDER BY rowid";
+        var hostWrites = new List<(string Table, string Operation, string? Owner)>();
+        using (var reader = observer.ExecuteReader())
+            while (reader.Read())
+                hostWrites.Add((reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        Assert.Equal(new (string, string, string?)[]
+        {
+            ("reconcile_acceptance_leases", "INSERT", completed.LeaseOwner),
+            ("reconcile_acceptance_leases", "DELETE", completed.LeaseOwner)
+        }, hostWrites);
+
         Assert.Empty(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.Equal(WorkerBuildOutcome.Success, completed.Outcome);
         var records = fixture.Journal.Read(Assert.Single(fixture.Journal.Files())).ToArray();
@@ -47,12 +88,22 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
         Assert.All(records, record => Assert.Equal(completed.Id, record.Invocation.Id));
         Assert.True(completed.CustodyReleased);
 
+        observer.CommandText = "SELECT COUNT(*) FROM observed_state_writes WHERE table_name = 'goals'";
         fixture.ApplyJournals();
         Assert.Equal((long)records.Length, Assert.IsType<long>(observer.ExecuteScalar()));
         var stored = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.True(WorkerBuildInvocationJournal.SameValue(completed, stored));
         fixture.ApplyJournals();
         Assert.Equal((long)records.Length, Assert.IsType<long>(observer.ExecuteScalar()));
+
+        AcceptanceLeaseShadowRecord? ReadLeaseRow()
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT owner, acquired_at FROM reconcile_acceptance_leases WHERE goal_id = $goal";
+            command.Parameters.AddWithValue("$goal", fixture.GoalId.Value);
+            using var reader = command.ExecuteReader();
+            return reader.Read() ? new(fixture.GoalId.Value, reader.GetString(0), reader.GetString(1)) : null;
+        }
     }
 
     [Fact]
