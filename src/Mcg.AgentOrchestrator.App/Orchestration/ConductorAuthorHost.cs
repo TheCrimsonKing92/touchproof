@@ -75,9 +75,12 @@ internal sealed partial class ConductorAuthorHost
         if (_standingRulings is null || item.TargetKind != OperatorAnswerTargetKind.Clarification)
             return [];
 
-        var correlationKey = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId)?.CorrelationKey;
-        var topicKey = correlationKey is null ? null : GoalRefinementService.ExtractTopicKey(correlationKey);
-        return _standingRulings.FindCoveringAsync(item.ForkKind, topicKey, item.Question)
+        var clarification = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId);
+        var fork = clarification is null ? null : GoalRefinementService.ReadClarificationForkContext(clarification.Body);
+        if (fork is null)
+            return [];
+
+        return _standingRulings.FindCoveringAsync(fork.ForkKind, fork.TopicKey, fork.Question)
             .GetAwaiter().GetResult();
     }
 

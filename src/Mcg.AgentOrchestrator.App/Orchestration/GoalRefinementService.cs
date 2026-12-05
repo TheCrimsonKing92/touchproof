@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -1219,7 +1220,13 @@ internal sealed partial class GoalRefinementService
     private static string BuildClarificationSubject(string topicKey) =>
         NormalizeTopicKey(topicKey, null, topicKey);
 
-    private static string BuildClarificationBody(SpecRefinementFork fork, string? objective) => $"""
+    private const string ClarificationForkContextPrefix = "<!-- spec-refiner-fork: ";
+    private const string ClarificationForkContextSuffix = " -->";
+
+    internal sealed record ClarificationForkContext(string ForkKind, string TopicKey, string Question);
+
+    private static string BuildClarificationBody(SpecRefinementFork fork, string? objective) =>
+        BuildClarificationForkContext(fork) + $"""
         Question: {fork.Question}
         Fork kind: {fork.Kind}
         Topic key: {NormalizeTopicKey(fork.TopicKey, fork.Kind, fork.Question)}
@@ -1228,6 +1235,37 @@ internal sealed partial class GoalRefinementService
 
         Please provide your answer to resolve this ambiguity before the goal can proceed.
         """ + BuildGoalObjectiveSuffix(objective);
+
+    private static string BuildClarificationForkContext(SpecRefinementFork fork)
+    {
+        if (string.IsNullOrWhiteSpace(fork.TopicKey))
+            return string.Empty;
+
+        var context = new ClarificationForkContext(fork.Kind, fork.TopicKey, fork.Question);
+        return $"{ClarificationForkContextPrefix}{JsonSerializer.Serialize(context)}{ClarificationForkContextSuffix}\n";
+    }
+
+    internal static ClarificationForkContext? ReadClarificationForkContext(string body)
+    {
+        // The correlation key may contain a synthesized or slugified topic used for routing.
+        if (!body.StartsWith(ClarificationForkContextPrefix, StringComparison.Ordinal))
+            return null;
+
+        var header = body.Split('\n', 2)[0].TrimEnd('\r');
+        var payload = header.AsSpan(ClarificationForkContextPrefix.Length);
+        if (!payload.EndsWith(ClarificationForkContextSuffix, StringComparison.Ordinal))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize<ClarificationForkContext>(
+                payload[..^ClarificationForkContextSuffix.Length]);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static string BuildFeasibilityClarificationBody(
         CriterionFeasibilityFinding finding,

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -5,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: host scenarios own their workspace, stores and model stub.
 public sealed class StandingRulingAuthorPromptTests
 {
-    private const string Topic = "file-cache";
+    private const string Topic = "File Cache/v2";
     private const string ForkKind = "runtime";
     private const string Question = "What should key the cache?";
     private static readonly StandingRuling Ruling = new(
@@ -16,7 +17,7 @@ public sealed class StandingRulingAuthorPromptTests
     [Fact]
     public async Task CoveredItem_RendersIdScopeFullDecisionAndCitationInstruction()
     {
-        var input = await DispatchAsync(Topic);
+        var input = await DispatchAsync(Topic, "file-cache-v2", Ruling);
         Assert.Equal(Ruling.Id, Assert.Single(input.CoveringRulings!).Id);
         Assert.NotNull(input.MatchingPrecedent);
 
@@ -33,7 +34,7 @@ public sealed class StandingRulingAuthorPromptTests
     [Fact]
     public async Task UncoveredItem_OmitsRulingTextAndInstructions()
     {
-        var input = await DispatchAsync("different-topic");
+        var input = await DispatchAsync("different-topic", "different-topic", Ruling);
         Assert.Empty(input.CoveringRulings!);
 
         var prompt = ConductorAuthorPrompt.Render(input);
@@ -45,6 +46,21 @@ public sealed class StandingRulingAuthorPromptTests
         Assert.DoesNotContain(Ruling.Decision, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain(ConductorAuthorPrompt.CiteStandingRuling, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain(ConductorAuthorPrompt.EscalateConflictingRulings, prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public async Task MissingOriginalTopic_DoesNotMatchSynthesizedCorrelationTopic(string? topic)
+    {
+        var ruling = Ruling with { Scope = Ruling.Scope with { TopicKeys = [ForkKind] } };
+        var input = await DispatchAsync(topic, ForkKind, ruling);
+
+        Assert.Equal(ForkKind, input.Item.ForkKind);
+        Assert.Equal(Question, input.Item.Question);
+        Assert.NotNull(input.MatchingPrecedent);
+        Assert.Empty(input.CoveringRulings!);
+        Assert.DoesNotContain(ruling.Id, ConductorAuthorPrompt.Render(input), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -69,7 +85,8 @@ public sealed class StandingRulingAuthorPromptTests
         Assert.Contains("return ask-owner and name the conflicting ruling ids", prompt, StringComparison.Ordinal);
     }
 
-    private static async Task<ConductorAuthorRoundInput> DispatchAsync(string topic)
+    private static async Task<ConductorAuthorRoundInput> DispatchAsync(
+        string? topic, string correlationTopic, StandingRuling ruling)
     {
         var root = Directory.CreateTempSubdirectory("standing-ruling-author-").FullName;
         var workspace = OrchestratorWorkspace.ForDirectory(root);
@@ -84,13 +101,36 @@ public sealed class StandingRulingAuthorPromptTests
             new ConductEventLogWriter(workspace.ConductEventsLogPath), standingRulings: rulings);
         try
         {
-            await precedents.RecordPrecedentAsync(ForkKind, "Use the normalized path as the key.", "Previous decision.");
-            var recorded = await rulings.RecordAsync(Ruling);
-            Assert.True(recorded.Succeeded, recorded.Failure);
             var kernel = new AgentOrchestratorKernel();
             var goal = kernel.CreateGoal("Implement a file cache.");
-            await collaboration.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value, "File cache",
-                $"Question: {Question}\nFork kind: {ForkKind}", $"spec-clarification:{goal.Id.Value}:{topic}");
+            var json = JsonSerializer.Serialize(new
+            {
+                behavioralContract = "Cache the file result.",
+                acceptanceCriteria = new[] { "Returns the cached file result." },
+                verificationClass = "TestVerifiable",
+                decisions = Array.Empty<object>(),
+                forks = new[] { new
+                {
+                    kind = ForkKind, topicKey = topic, refinerConfidence = "low", blastRadius = "high",
+                    question = Question, choice = "", rationale = "Operator decision needed."
+                } }
+            });
+            var provider = new FakeSmokeProvider(text: $"```json\n{json}\n```", providerName: "fake-refiner");
+            var catalog = new ModelFunctionCatalog([
+                new ModelFunctionBinding(ModelFunctionPurposes.SpecRefiner, ModelLane.CheapApi,
+                    new ModelProfile("fake-refiner", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey))
+            ]);
+            var refiner = new GoalRefinementService(new InMemoryModelProviderRegistry([provider]), catalog,
+                collaboration, precedents, rawOutputDirectory: workspace.LogDirectory, standingRulings: rulings);
+
+            var refinement = await refiner.RefineAsync(kernel, goal.Id);
+            Assert.Equal(RefinementOutcome.AwaitingClarification, refinement.Outcome);
+            var clarification = Assert.Single(await collaboration.ListAsync(goal.Id.Value));
+            Assert.Equal($"spec-clarification:{goal.Id.Value}:{correlationTopic}", clarification.CorrelationKey);
+
+            await precedents.RecordPrecedentAsync(ForkKind, "Use the normalized path as the key.", "Previous decision.");
+            var recorded = await rulings.RecordAsync(ruling);
+            Assert.True(recorded.Succeeded, recorded.Failure);
 
             host.ServiceTick(kernel);
             return await model.Input.Task.WaitAsync(TimeSpan.FromSeconds(30));
