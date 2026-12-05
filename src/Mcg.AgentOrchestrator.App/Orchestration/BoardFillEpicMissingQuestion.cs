@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -81,12 +82,13 @@ internal sealed class BoardFillEpicMissingQuestion(
     private static string SingleLine(string text) => text.Replace('\r', ' ').Replace('\n', ' ')
         .Replace('\u0085', ' ').Replace('\u2028', ' ').Replace('\u2029', ' ');
 
-    internal static IReadOnlySet<string> ReadMemberships(string path, IReadOnlyList<BacklogItem> items)
+    internal static IReadOnlySet<string> ReadMemberships(string path, IReadOnlyList<BacklogItem> items,
+        Action<string, SqliteConnection>? observe = null)
     {
         try { _ = File.GetAttributes(path); }
         catch (FileNotFoundException) { return new HashSet<string>(StringComparer.Ordinal); }
         catch (DirectoryNotFoundException) { return new HashSet<string>(StringComparer.Ordinal); }
-        using var session = new SqliteReadSession(path);
+        using var session = new SqliteReadSession(path, observe);
         var schema = StoreSchemaVersions.Verify(session.Connection, StoreSchemaRegistry.Portfolio);
         if (schema != StoreSchemaState.Current)
             throw new InvalidOperationException($"Portfolio membership schema is {schema}; run setup.");

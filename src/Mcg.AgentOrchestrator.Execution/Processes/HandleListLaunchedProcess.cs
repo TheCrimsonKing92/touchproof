@@ -178,6 +178,8 @@ internal sealed class HandleListLaunchedProcess : IDisposable
         var children = new List<SafeFileHandle>();
         var parents = new List<SafeFileHandle>();
         var started = Stopwatch.GetTimestamp();
+        long waitTicks = 0;
+        long? holdTicks = null;
         long createTicks = 0;
         try
         {
@@ -215,14 +217,21 @@ internal sealed class HandleListLaunchedProcess : IDisposable
             HandleListProcessLauncher.Creation created;
             if (redirected)
             {
+                var waitStarted = Stopwatch.GetTimestamp();
                 lock (HandleListProcessLauncher.InheritanceLock)
                 {
+                    var acquired = Stopwatch.GetTimestamp();
+                    waitTicks = acquired - waitStarted;
                     try
                     {
                         foreach (var child in children) HandleListProcessLauncher.MakeInheritable(child);
                         created = Create();
                     }
-                    finally { foreach (var child in children) child.Dispose(); }
+                    finally
+                    {
+                        foreach (var child in children) child.Dispose();
+                        holdTicks = Stopwatch.GetTimestamp() - acquired;
+                    }
                 }
             }
             else created = Create();
@@ -248,7 +257,7 @@ internal sealed class HandleListLaunchedProcess : IDisposable
         finally
         {
             foreach (var child in children) child.Dispose();
-            LaunchLockTelemetry.Record(entry, 0, Stopwatch.GetTimestamp() - started, createTicks);
+            LaunchLockTelemetry.Record(entry, waitTicks, holdTicks ?? Stopwatch.GetTimestamp() - started, createTicks);
         }
     }
 

@@ -21,6 +21,9 @@ internal sealed partial class ConductorBoardFillHost
             schedulingBacklog ??= (rounds, now, questionIds) =>
                 BoardFillSchedulingSnapshot.ReadHostProjection(workspace.BacklogStorePath, rounds, now, questionIds);
         readBacklog ??= snapshot!.Read;
+        var portfolioPath = workspace.PortfolioStorePath;
+        var epicMembership = new BoardFillEpicMembershipReuse(portfolioPath,
+            items => BoardFillEpicMissingQuestion.ReadMemberships(portfolioPath, items));
         return new(
         new(ConductorBoardFillDraftStore.DefaultPath(workspace)),
         draft ?? ((id, token) => AuthorBriefDraftService.Run(id, workspace,
@@ -64,7 +67,7 @@ internal sealed partial class ConductorBoardFillHost
                 goal => LandingState(workspace, goal));
             };
         }, policy, new(workspace.ConductEventsLogPath),
-        items => BoardFillEpicMissingQuestion.ReadMemberships(workspace.PortfolioStorePath, items), utcNow,
+        epicMembership.Read, utcNow,
         verifier: new BoardFillPremiseVerifier(
             () => ModelFunctionCatalogStore.Load(workspace.ModelFunctionCatalogPath),
             new GitAuthorBriefDraftRepository(workspace.ExecutionDirectory, workspace.IntegrationBranch), workspace.ExecutionDirectory),

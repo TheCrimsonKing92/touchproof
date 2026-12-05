@@ -64,7 +64,7 @@ public sealed class ProcessTreeGuiSuppressionTestsLaunchTelemetryCoverage
             Assert.Equal([1L, 3L, 1L, 2L, 1L], snapshot.ByEntry);
             Assert.Equal(["--version", "cat-file"], notifications);
             Assert.Equal(8, capture.Samples.Count);
-            Assert.All(capture.Samples, sample => { Assert.Equal(0, sample.WaitTicks); Assert.True(sample.HoldTicks >= sample.CreateTicks); });
+            Assert.All(capture.Samples, sample => Assert.True(sample.HoldTicks >= sample.CreateTicks));
             var summary = LaunchLockTelemetry.FormatSummary(snapshot, Environment.ProcessId);
             foreach (var field in new[] { "launches=", "wait_", "hold_", "create_", "by_entry=" }) Assert.Contains(field, summary);
         }

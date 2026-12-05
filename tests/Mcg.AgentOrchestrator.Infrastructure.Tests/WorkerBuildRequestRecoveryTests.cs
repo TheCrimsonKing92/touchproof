@@ -11,6 +11,53 @@ using Microsoft.Win32.SafeHandles;
 // Parallel-safe: fixture-owned native groups and canonical stores, with event/phase-gated stimuli.
 public sealed class WorkerBuildRequestRecoveryTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void RecoveryReleaseRemovesLeaseRowAndShadow()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        using var process = Process.GetCurrentProcess();
+        var live = WorkerBuildRequestChannel.ReadIdentity(process);
+        var dead = live with { StartedAt = live.StartedAt.AddDays(-1) };
+        Assert.False(WorkerBuildInvocationOperations.IsExactProcessAlive(dead));
+
+        var goal = fixture.Kernel.GetGoal(fixture.GoalId);
+        var goalId = goal.Id.Value;
+        var instanceId = Guid.NewGuid().ToString("N");
+        const string operation = WorkerBuildInvocationOperations.OperationName;
+        var owner = new GoalEvidenceOperationOwner(operation, dead.Pid, instanceId).Serialize();
+        var staleAfter = TimeSpan.FromMinutes(30);
+        var store = new ReconcileSweepRemediationStore(fixture.StatePath);
+        var shadow = new AcceptanceLeaseCoordinationStore(fixture.StatePath);
+        Assert.True(store.TryClaimAcceptanceLease(goalId, owner, staleAfter));
+        GoalOperationJournal.Begin(fixture.Root, goal, operation, operationInstanceId: instanceId,
+            ownerProcessStartedAtUtc: dead.StartedAt);
+        var row = Assert.IsType<ReconcileAcceptanceLeaseState>(store.TryGetAcceptanceLease(goalId, staleAfter));
+        Assert.Equal(owner, row.Owner);
+        Assert.Equal(new AcceptanceLeaseShadowRecord(goalId, owner, row.AcquiredAtUtc.ToString("O")), shadow.Read(goalId));
+
+        var reference = fixture.Reference;
+        var admission = reference.Admission!;
+        var invocation = new WorkerBuildInvocation(instanceId, "recovery", goalId, fixture.TaskId.Value,
+            reference.DispatchAt, reference.DispatchId, fixture.RepositoryRoot, "tree", "scope",
+            [WorkerBuildRequestFixture.Project], "Debug", reference.DispatchAt.AddMinutes(5),
+            dead, live, admission.StorePath, admission.Version, 1,
+            [new(WorkerBuildPhase.Requested, reference.DispatchAt)]);
+        fixture.Operations.Store(invocation, expectedVersion: null);
+        var held = fixture.Operations.Store(invocation with
+        {
+            Version = 2,
+            Observations = [.. invocation.Observations, new(WorkerBuildPhase.CustodyAcquired, reference.DispatchAt)],
+            LeaseOwner = owner
+        }, expectedVersion: invocation.Version);
+
+        var recovered = fixture.Operations.Reconcile(held);
+
+        Assert.Equal(WorkerBuildOutcome.Interrupted, recovered.Outcome);
+        Assert.True(recovered.CustodyReleased);
+        Assert.Null(store.TryGetAcceptanceLease(goalId, staleAfter));
+        Assert.Null(shadow.Read(goalId));
+    }
+
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task CleanupFailure_UnconfirmedTermination_NamesLiveWorkerDescendant()
     {
