@@ -1924,9 +1924,9 @@ public sealed partial class AgentOrchestratorKernel
         IReadOnlyList<string>? gatedDeliverableIds = null,
         HumanInputAnswerOrigin origin = HumanInputAnswerOrigin.Operator,
         bool supersedeSiblings = true,
-        PlannerBriefAmendmentDisposition? amendmentDisposition = null)
+        PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null)
         => SubmitHumanInputCore(requestId, answer, gatedDeliverableIds, origin, supersedeSiblings, isAutoDefaulted: false,
-            amendmentDisposition: amendmentDisposition);
+            amendmentDisposition: amendmentDisposition, scopeGrantEdit: scopeGrantEdit);
 
     internal void SubmitHumanInputCore(
         HumanInputRequestId requestId,
@@ -1935,7 +1935,7 @@ public sealed partial class AgentOrchestratorKernel
         HumanInputAnswerOrigin origin,
         bool supersedeSiblings,
         bool isAutoDefaulted, Func<int, bool>? hasCurrentSelectorlessGateReceipt = null,
-        PlannerBriefAmendmentDisposition? amendmentDisposition = null)
+        PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null)
     {
         lock (_humanInputRequestLock)
         {
@@ -1945,7 +1945,7 @@ public sealed partial class AgentOrchestratorKernel
             if (!PlannerHumanInputAnswerAuthorization.IsAuthorized(request, goal, origin, supersedeSiblings, isAutoDefaulted, hasCurrentSelectorlessGateReceipt))
                 throw new UnauthorizedAccessException("Typed Planner human-input evidence requires an authorized explicit Operator answer.");
             if (amendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
-                PlannerBriefAmendmentAnswer.Apply(this, goal, request, answer, origin);
+                PlannerBriefAmendmentAnswer.Apply(this, goal, request, answer, origin, scopeGrantEdit);
             var answeredAt = _clock.UtcNow;
             if (HumanInputSubmission.TryCompleteGateEvidence(request, goal, answer, answeredAt,
                     gatedDeliverableIds, origin, supersedeSiblings, _eventWriter, () => RefreshGoalStatus(goal)))
@@ -2003,7 +2003,7 @@ public sealed partial class AgentOrchestratorKernel
         HumanInputRequestId requestId,
         string replacementAnswer,
         HumanInputAnswerOrigin origin,
-        PlannerBriefAmendmentDisposition? amendmentDisposition = null)
+        PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null)
     {
         lock (_humanInputRequestLock)
         {
@@ -2053,7 +2053,7 @@ public sealed partial class AgentOrchestratorKernel
                 .Select(candidate => candidate.TaskId!)
                 .ToArray();
             if (amendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
-                PlannerBriefAmendmentAnswer.Apply(this, goal, request, replacementAnswer, origin);
+                PlannerBriefAmendmentAnswer.Apply(this, goal, request, replacementAnswer, origin, scopeGrantEdit);
             var supersededAt = _clock.UtcNow;
             var replacement = request.Supersede(
                 replacementAnswer,

@@ -80,7 +80,7 @@ internal static partial class CliCommandHandlers
         }
 
     Submit:
-        AttentionAnswerMetadata.ValidateScopeGrant(context, goal!, target, scopeGrant);
+        AttentionAnswerMetadata.ValidateScopeGrant(context, goal!, target, scopeGrant, amendmentDisposition);
         if (amendmentDisposition is not null && (target.Kind != OperatorAnswerTargetKind.HumanInput ||
             !context.Kernel.HumanInputRequests.Any(request => request.Id.Value == target.Id && request.Amendment is not null)))
             throw new ArgumentException("--amendment requires a request carrying a Planner brief amendment payload.");

@@ -57,12 +57,13 @@ internal static class AttentionAnswerMetadata
             "--idempotency-key" or "--route" or "--cause" or "--amendment";
 
     internal static void ValidateScopeGrant(CliExecutionContext context, Goal goal,
-        (OperatorAnswerTargetKind Kind, string Id) target, OperatorScopeGrant? grant)
+        (OperatorAnswerTargetKind Kind, string Id) target, OperatorScopeGrant? grant,
+        PlannerBriefAmendmentDisposition? amendmentDisposition)
     {
         if (grant is null) return;
         try
         {
-            OperatorIntentCoordinator.RequireScopeGrantCategory(context.Kernel, goal, target.Kind, target.Id);
+            OperatorIntentCoordinator.RequireScopeGrantCategory(context.Kernel, goal, target.Kind, target.Id, amendmentDisposition);
             BriefScopeGrantEditor.Prepare(goal, grant, context.Workspace.ResolveExecutionDirectory(goal.Id));
         }
         catch (InvalidOperationException ex)
