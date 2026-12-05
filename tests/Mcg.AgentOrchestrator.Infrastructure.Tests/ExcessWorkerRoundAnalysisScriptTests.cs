@@ -623,6 +623,7 @@ public sealed class ExcessWorkerRoundAnalysisScriptTests
         foreach (var (name, value) in required) startInfo.Environment[name] = value!;
         startInfo.Environment["HOME"] = workingDirectory;
         startInfo.Environment["USERPROFILE"] = workingDirectory;
+        DotnetChildProfileEnvironment.Apply(startInfo.Environment);
         startInfo.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         startInfo.Environment["GIT_CONFIG_GLOBAL"] = "NUL";
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";

@@ -99,6 +99,7 @@ public sealed class CliGateStatusJsonReadOnlyRouteTests : CliTaskQueryTestSuppor
         foreach (var name in new[] { "PATH", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "DOTNET_ROOT",
             "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = root;
         start.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] = storage.RootPath;
         return CliChildProcessRunner.RunAsync(start);

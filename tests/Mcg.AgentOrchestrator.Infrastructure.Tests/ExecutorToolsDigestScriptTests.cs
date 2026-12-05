@@ -556,6 +556,7 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         start.Environment.Clear();
         foreach (var item in required) start.Environment[item.Key] = item.Value;
         start.Environment["USERPROFILE"] = _root;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive" }.Concat(arguments))
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("PowerShell did not start.");

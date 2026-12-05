@@ -259,6 +259,7 @@ public sealed class ConductorStartHandleIsolationTests
                 foreach (var key in new[] { "SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE",
                              "LOCALAPPDATA", "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_X86" })
                     if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+                DotnetChildProfileEnvironment.Apply(start.Environment);
                 // Allow diagnostics to supply a caller that fails before publishing
                 // ownership, while retaining the real process/pipe cleanup path.
                 configureCallerStart?.Invoke(start);

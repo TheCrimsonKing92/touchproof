@@ -24,11 +24,24 @@ internal static class GitDirectLaunchProbe
             var consoleProcessCount = Windows.GetConsoleProcessList(new uint[1], 1);
             var before = Total(job);
             string? image = null;
+            int? imageQueryError = null;
+            string? explicitApplication = null;
             uint flags = 0;
             void Observe(HandleListLaunchedProcess process)
             {
-                image = Image(process);
                 flags = process.EffectiveCreationFlags;
+                var path = new StringBuilder(32768);
+                var length = (uint)path.Capacity;
+                if (Windows.QueryFullProcessImageNameW(process.SafeHandle, 0, path, ref length))
+                {
+                    image = path.ToString();
+                    return;
+                }
+
+                imageQueryError = Marshal.GetLastPInvokeError();
+                var fileName = process.StartInfo.FileName;
+                if (Path.IsPathFullyQualified(fileName))
+                    explicitApplication = fileName;
             }
 
             GitCli.GitResult result;
@@ -67,15 +80,20 @@ internal static class GitDirectLaunchProbe
                     directory, 120_000, ["--version"], null, null, Observe);
             }
 
+            // A short-lived Git command can exit before its image is queried. For a successful
+            // launch, the fully qualified file name is the application passed to CreateProcessW.
+            if (result.Succeeded && !result.DrainTimedOut)
+                image ??= explicitApplication;
+
             File.WriteAllText(reportPath, JsonSerializer.Serialize(new
             {
                 error = (string?)null, shim, consoleWindow, consoleProcessCount,
                 cacheCreatedBefore, cacheCreatedAfter = GitExecutable.IsInstallationCreated,
-                before, after = Total(job), image, flags, result.ExitCode, result.Output, gitError = result.Error,
+                before, after = Total(job), image, imageQueryError, flags, result.ExitCode, result.Output, gitError = result.Error,
                 result.DrainTimedOut, result.ProcessStarted,
                 execMarkers, hookMarkers, rebaseDirectoryExists
             }));
-            return result.Succeeded ? 0 : 1;
+            return result.Succeeded && image is not null ? 0 : 1;
         }
         catch (Exception exception)
         {
@@ -102,15 +120,6 @@ internal static class GitDirectLaunchProbe
         return accounting.TotalProcesses;
     }
 
-    private static string Image(HandleListLaunchedProcess process)
-    {
-        var buffer = new StringBuilder(32768);
-        var length = (uint)buffer.Capacity;
-        if (!Windows.QueryFullProcessImageNameW(process.Handle, 0, buffer, ref length))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Launched git image query failed.");
-        return buffer.ToString();
-    }
-
     private static class Windows
     {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -124,7 +133,7 @@ internal static class GitDirectLaunchProbe
         internal static extern bool QueryInformationJobObject(SafeFileHandle job, int informationClass,
             out Accounting accounting, int size, IntPtr returnedLength);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        internal static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder path, ref uint capacity);
+        internal static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder path, ref uint capacity);
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct Accounting

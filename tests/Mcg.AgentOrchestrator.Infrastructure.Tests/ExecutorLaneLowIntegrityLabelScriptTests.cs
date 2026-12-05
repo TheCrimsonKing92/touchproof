@@ -132,6 +132,7 @@ public sealed class ExecutorLaneLowIntegrityLabelScriptTests : IDisposable
         start.Environment.Clear();
         foreach (var item in required) start.Environment[item.Key] = item.Value;
         start.Environment["USERPROFILE"] = _root;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["LOCALAPPDATA"] = LocalAppData;
         start.Environment["PROGRAMFILES"] = programFiles;
         start.Environment["TEMP"] = _root;

@@ -348,6 +348,7 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
         foreach (var name in new[] { "SystemRoot", "WINDIR", "PATH", "PATHEXT", "USERPROFILE", "LOCALAPPDATA",
             "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT", "SSL_CERT_FILE" })
             if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(info.Environment);
         var packagesVariable = AcceptanceTempRootNames.NuGetPackagesVariable;
         info.Environment[packagesVariable] = AcceptanceTempRootNames.ResolveNuGetPackagesFolder(Environment.GetEnvironmentVariable(packagesVariable));
         info.Environment["TEMP"] = scratch;

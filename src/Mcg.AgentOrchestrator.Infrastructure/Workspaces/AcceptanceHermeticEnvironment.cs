@@ -79,10 +79,8 @@ public static class AcceptanceHermeticEnvironment
         // state written by a function whose entire purpose is to write none, so it must be suppressed
         // here rather than cleaned up afterwards. DOTNET_SKIP_FIRST_TIME_EXPERIENCE does NOT suppress
         // it - measured on .NET 10, the entry is still written; the SDK dropped that variable years ago.
-        environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "0";
+        DotnetChildProfileEnvironment.Apply(environment);
         environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false";
-        environment["DOTNET_NOLOGO"] = "1";
         // Acceptance tests recursively invoke dotnet/MSBuild. Reusing a daemon that was born outside this
         // hermetic process tree loses both the gate's environment and its Windows error-mode suppression,
         // allowing a nested test apphost startup failure to block the desktop with a modal error dialog.

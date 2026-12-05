@@ -18,12 +18,14 @@ public sealed class DeclaredToolHomeEnvironmentTests : IDisposable
         {
             ["HOME"] = "profile-root", ["BUILD_TOOL_HOME"] = "inherited"
         };
+        DotnetChildProfileEnvironment.Apply(environment);
+        var expectedKeys = environment.Keys.Order(StringComparer.Ordinal).ToArray();
 
         DeclaredToolHomeEnvironment.Apply(environment, [new("BUILD_TOOL_HOME", declaredDirectory)]);
 
         Assert.Equal(declaredDirectory, environment["BUILD_TOOL_HOME"]);
         Assert.Equal("profile-root", environment["HOME"]);
-        Assert.Equal(2, environment.Count);
+        Assert.Equal(expectedKeys, environment.Keys.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -61,10 +63,12 @@ public sealed class DeclaredToolHomeEnvironmentTests : IDisposable
     public void Apply_NoDeclarations_KeepsOnlyExistingBindings()
     {
         var environment = new Dictionary<string, string?> { ["HOME"] = "profile-root" };
+        DotnetChildProfileEnvironment.Apply(environment);
+        var expectedKeys = environment.Keys.Order(StringComparer.Ordinal).ToArray();
 
         DeclaredToolHomeEnvironment.Apply(environment, []);
 
-        Assert.Single(environment);
+        Assert.Equal(expectedKeys, environment.Keys.Order(StringComparer.Ordinal));
         Assert.Equal("profile-root", environment["HOME"]);
     }
 

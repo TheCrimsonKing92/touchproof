@@ -139,6 +139,7 @@ public sealed class SourceLinkIncrementalBuildTests(ITestOutputHelper output) : 
         environment["GIT_CONFIG_GLOBAL"] = gitConfig;
         environment["HOME"] = profile;
         environment["USERPROFILE"] = profile;
+        DotnetChildProfileEnvironment.Apply(environment);
         environment["NUGET_PACKAGES"] = Path.Combine(environmentRoot, "packages");
         environment["TEMP"] = environment["TMP"] = Path.Combine(environmentRoot, "temp");
         Directory.CreateDirectory(environment["TEMP"]!);

@@ -90,6 +90,7 @@ internal static class TrialRootEnvironment
             values[name] = path;
         }
 
+        DotnetChildProfileEnvironment.Apply(values);
         return values;
     }
 

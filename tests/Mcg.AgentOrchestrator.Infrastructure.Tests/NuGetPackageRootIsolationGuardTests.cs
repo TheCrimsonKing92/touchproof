@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -101,8 +102,7 @@ public sealed class NuGetPackageRootIsolationGuardTests(ITestOutputHelper output
         start.Environment["NUGET_PACKAGES"] = sharedPackages;
         start.Environment["DOTNET_CLI_HOME"] = _tempRoot;
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        start.Environment["DOTNET_NOLOGO"] = "1";
-        start.Environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false";
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
 

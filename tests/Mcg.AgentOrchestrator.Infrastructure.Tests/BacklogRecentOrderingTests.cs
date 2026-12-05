@@ -248,6 +248,7 @@ public sealed class BacklogRecentOrderingTests
                 "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT", "DOTNET_ROOT(x86)" })
                 if (Environment.GetEnvironmentVariable(name) is { } value)
                     start.Environment[name] = value;
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             start.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = root;
             return CliChildProcessRunner.RunAsync(start);
         }

@@ -191,6 +191,7 @@ public sealed class DispatchProcessHostTestsConductorSupervisorRealHandoff(Xunit
             info.Environment.Clear();
             foreach (var key in allowed)
                 if (Environment.GetEnvironmentVariable(key) is { } value) info.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(info.Environment);
             info.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = root;
             info.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(root, "registry");
             // Maintenance runs in real children. Keep its discovery inputs inside

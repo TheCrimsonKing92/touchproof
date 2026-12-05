@@ -219,6 +219,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsSqliteResolution
                 startInfo.Environment[variable] = value;
             }
         }
+        DotnetChildProfileEnvironment.Apply(startInfo.Environment);
         // System32 keeps cmd.exe available without introducing any host-installed sqlite3 copies.
         startInfo.Environment["PATH"] = string.Join(Path.PathSeparator, shimDirectories.Append(Environment.SystemDirectory));
         startInfo.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = workDirectory;

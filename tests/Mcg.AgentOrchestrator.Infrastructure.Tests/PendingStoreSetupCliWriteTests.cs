@@ -245,6 +245,7 @@ public sealed class PendingStoreSetupCliWriteTests : CliCommandTestBase
         {
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
         }
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = root;
         start.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] = Path.Combine(root, ".orchestrator", "test-dotnet");
         return await CliChildProcessRunner.RunAsync(start);

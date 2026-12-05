@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -199,6 +200,7 @@ public sealed class RepoFileSliceScriptTests
             info.Environment.Clear();
             foreach (var key in new[] { "PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "HOME", "ProgramFiles", "PSModulePath" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) info.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(info.Environment);
             foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", Script }.Concat(arguments))
                 info.ArgumentList.Add(argument);
             // Hang-only bound: the owned script process must exit after reading its fixture.

@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
@@ -145,6 +146,7 @@ public sealed class CliTimingRecordTests
             start.Environment.Clear();
             foreach (var key in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "DOTNET_ROOT", "ProgramFiles", "USERPROFILE", "LOCALAPPDATA" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = Root;
             start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(Root, "registry");
             start.Environment["MCG_ORCHESTRATOR_DATA"] = Path.Combine(Root, "data");

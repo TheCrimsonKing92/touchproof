@@ -262,6 +262,7 @@ public sealed class WorkerNodeDependencyPreparationTests
             worker.Environment.Clear();
             worker.Environment["GOFLAGS"] = "untouched";
             worker.Environment["USERPROFILE"] = "fixture-profile";
+            DotnetChildProfileEnvironment.Apply(worker.Environment);
             return worker;
         }
 

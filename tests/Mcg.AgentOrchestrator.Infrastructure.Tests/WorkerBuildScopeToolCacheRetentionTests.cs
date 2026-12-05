@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -296,6 +297,7 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
             "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT", "DOTNET_ROOT(x86)"
         })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = fixture.ExecutionDirectory;
         start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(fixture.ExecutionDirectory, "registry");
         start.Environment[WorkerBuildScopeToolCacheIdentity.EnvironmentVariable] = cache;

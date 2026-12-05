@@ -131,6 +131,7 @@ public sealed class GoalWorktreeCreationSweepSerializationTests : GoalWorktreeTe
         foreach (var name in new[] { "PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT",
                      "TEMP", "TMP", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["DOTNET_ROOT"] = Path.GetDirectoryName(dotnet);
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(repo, ".git", "test-global-config");

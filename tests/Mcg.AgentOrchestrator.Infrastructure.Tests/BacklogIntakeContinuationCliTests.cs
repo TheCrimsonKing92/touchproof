@@ -104,6 +104,7 @@ public sealed class BacklogIntakeContinuationCliTests : CliCommandTestBase
             if (Environment.GetEnvironmentVariable(name) is { } value)
                 start.Environment[name] = value;
         }
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(root, "registry");
         start.Environment[OrchestratorDataRoot.EnvironmentVariable] = Path.Combine(root, "data");
         start.Environment["OLLAMA_BASE_URL"] = "http://127.0.0.1:1";

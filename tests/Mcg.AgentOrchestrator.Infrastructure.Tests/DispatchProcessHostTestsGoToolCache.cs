@@ -20,6 +20,7 @@ public sealed class DispatchProcessHostTestsGoToolCache
             var startInfo = CreateStartInfo(worktree);
             // TEMP can live under the real profile; pin sibling child profile paths for the prefix check.
             startInfo.Environment["USERPROFILE"] = Path.Combine(root, "profile");
+            DotnetChildProfileEnvironment.Apply(startInfo.Environment);
             startInfo.Environment["LOCALAPPDATA"] = Path.Combine(root, "profile", "AppData", "Local");
             var localAppDataBefore = startInfo.Environment["LOCALAPPDATA"]!;
             var userProfileBefore = startInfo.Environment["USERPROFILE"]!;

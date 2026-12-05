@@ -110,6 +110,7 @@ public sealed class NuGetRestoreNoOpAcrossBuildPathsTests(ITestOutputHelper outp
             evidence.Environment, _root, Path.Combine(_root, "environment"));
         evidence.Environment["USERPROFILE"] = evidenceProfile;
         evidence.Environment["HOME"] = evidenceProfile;
+        DotnetChildProfileEnvironment.Apply(evidence.Environment);
         var buildB = TestChildProcessCapture.Run(evidence, hangBound: TimeSpan.FromMinutes(3));
         output.WriteLine($"{buildB.Stdout}\n{buildB.Stderr}");
 
@@ -152,10 +153,8 @@ public sealed class NuGetRestoreNoOpAcrossBuildPathsTests(ITestOutputHelper outp
         start.Environment["HOME"] = profile;
         start.Environment["DOTNET_CLI_HOME"] = Path.Combine(profile, "cli-home");
         start.Environment["NUGET_PACKAGES"] = Path.Combine(profile, ".nuget", "packages");
-        start.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "0";
-        start.Environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false";
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        start.Environment["DOTNET_NOLOGO"] = "1";
         return start;
     }
 

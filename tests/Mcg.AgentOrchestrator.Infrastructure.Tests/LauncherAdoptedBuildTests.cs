@@ -287,6 +287,7 @@ public sealed class LauncherAdoptedBuildTests
             start.Environment.Clear();
             foreach (var name in new[] { "SystemRoot", "WINDIR", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
                 start.Environment[name] = Environment.GetEnvironmentVariable(name);
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             start.Environment["OS"] = "Windows_NT";
             start.Environment["PATH"] = ShimDirectory + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
             start.Environment["PATHEXT"] = ".COM;.EXE;.BAT;.CMD";

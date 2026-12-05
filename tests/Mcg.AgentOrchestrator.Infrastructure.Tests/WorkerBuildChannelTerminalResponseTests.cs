@@ -23,6 +23,7 @@ public sealed class WorkerBuildChannelTerminalResponseTests
         foreach (var name in new[] { "SystemRoot", "WINDIR", "PATH", "PATHEXT", "COMSPEC",
             "ProgramFiles", "ProgramFiles(x86)", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "DOTNET_ROOT" })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_ORCHESTRATOR_APP_OUTPUT"] = AppContext.BaseDirectory;
         var temp = Path.Combine(fixture.Root, "terminal-client-temp");
         Directory.CreateDirectory(temp);

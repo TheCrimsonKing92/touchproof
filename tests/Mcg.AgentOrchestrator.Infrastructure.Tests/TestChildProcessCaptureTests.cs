@@ -546,6 +546,7 @@ public sealed class TestChildProcessCaptureTests
         info.Environment.Clear();
         foreach (var (name, value) in inherited)
             if (value != null) info.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(info.Environment);
         info.ArgumentList.Add("-NoProfile");
         info.ArgumentList.Add("-NonInteractive");
         info.ArgumentList.Add("-Command");

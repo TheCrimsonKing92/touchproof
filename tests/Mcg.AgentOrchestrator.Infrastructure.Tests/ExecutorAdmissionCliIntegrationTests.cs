@@ -182,6 +182,7 @@ public sealed class ExecutorAdmissionCliIntegrationTests
             start.Environment.Clear();
             foreach (var key in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "DOTNET_ROOT", "ProgramFiles", "USERPROFILE", "LOCALAPPDATA" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = System.IO.Path.Combine(Root, "registry");
             start.Environment["MCG_ORCHESTRATOR_DATA"] = System.IO.Path.Combine(Root, "data");
             start.Environment["MCG_ORCHESTRATOR_HOME"] = System.IO.Path.Combine(Root, "home");

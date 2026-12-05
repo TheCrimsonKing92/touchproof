@@ -18,6 +18,7 @@ public sealed class HermeticNuGetPackageRootTests
             ["USERPROFILE"] = "inherited-profile",
             ["HOME"] = "inherited-home"
         };
+        DotnetChildProfileEnvironment.Apply(environment);
         if (inheritPackages)
             environment["NUGET_PACKAGES"] = packages;
         if (inheritRoot)

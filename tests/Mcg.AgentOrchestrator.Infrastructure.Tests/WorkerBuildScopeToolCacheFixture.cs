@@ -129,6 +129,7 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
         info.Environment.Clear();
         foreach (var name in new[] { "PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "DOTNET_ROOT", "DOTNET_ROOT_X64", "NUGET_PACKAGES", "TEMP", "TMP" })
             if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(info.Environment);
         info.Environment["PATH"] = GitPath;
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass" }.Concat(arguments)) info.ArgumentList.Add(argument);
         return info;
