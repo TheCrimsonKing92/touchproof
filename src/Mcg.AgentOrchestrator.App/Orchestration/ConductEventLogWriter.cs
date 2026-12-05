@@ -179,7 +179,7 @@ internal sealed class ConductEventLogWriter
             string.IsNullOrWhiteSpace(goalId) ? null : goalId,
             detail,
             ConductEventOperatorClassifier.Classify(eventKind, detail), eventId, goalProgress);
-        return JsonSerializer.Serialize(record, JsonOptions) + Environment.NewLine;
+        return ConductEventLineCeiling.Serialize(record, JsonOptions);
     }
 
     private void DrainRequiredEventsUnderGate()

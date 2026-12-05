@@ -1,3 +1,7 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -14,7 +18,18 @@ internal sealed record AcceptanceGateLanePlan(string SchemaVersion, string Attem
     internal const string CurrentSchemaVersion = "gate-lane-plan.v1";
     internal const string ArtifactSuffix = ".lane-plan.json";
     internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static readonly JsonSerializerOptions EventTargetJsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     internal string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
-    internal string FormatEventTarget() => "GATE_LANE_PLAN " + ToJson();
+    internal string FormatEventTarget() => FormatEventTarget(ToJson());
+
+    internal string FormatEventTarget(string json)
+    {
+        var planBytes = Encoding.UTF8.GetBytes(json);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(planBytes));
+        var selectedClassCount = SelectedExecution?.ExecutedClassCount?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
+        var attempt = JsonSerializer.Serialize(AttemptId, EventTargetJsonOptions);
+        var scheduled = JsonSerializer.Serialize(Scheduled, EventTargetJsonOptions);
+        return FormattableString.Invariant($"GATE_LANE_PLAN schema={SchemaVersion} attempt={attempt} scheduled={scheduled} skipped={Skipped.Count} selected_classes={selectedClassCount} plan_bytes={planBytes.Length} sha256={digest}");
+    }
 }

@@ -1,5 +1,8 @@
 // Parallel-safe: explicit policy switches, private temporary artifacts, no processes or global state.
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
@@ -32,8 +35,11 @@ public sealed class AcceptanceGateLanePlanTests : IDisposable
         var emitted = Assert.Single(events);
         Assert.Equal("lane-plan", emitted.Phase);
         Assert.Equal(prefix + AcceptanceGateLanePlan.ArtifactSuffix, emitted.HeartbeatPath);
-        var artifact = File.ReadAllText(emitted.HeartbeatPath);
-        Assert.Equal("GATE_LANE_PLAN " + artifact, emitted.CurrentTarget);
+        var artifactBytes = File.ReadAllBytes(emitted.HeartbeatPath);
+        Assert.StartsWith("GATE_LANE_PLAN ", emitted.CurrentTarget, StringComparison.Ordinal);
+        Assert.Contains(" selected_classes=unknown ", emitted.CurrentTarget, StringComparison.Ordinal);
+        Assert.EndsWith(Fingerprint(artifactBytes), emitted.CurrentTarget, StringComparison.Ordinal);
+        var artifact = Encoding.UTF8.GetString(artifactBytes);
         using var document = JsonDocument.Parse(artifact);
         var root = document.RootElement;
         Assert.Equal(AcceptanceGateLanePlan.CurrentSchemaVersion, root.GetProperty("schemaVersion").GetString());
@@ -43,6 +49,66 @@ public sealed class AcceptanceGateLanePlanTests : IDisposable
         if (buildLaneScheduled) Assert.Empty(plan.Skipped);
         else Assert.Equal(new AcceptanceGateLaneSkip("Mtp managed project rebuild", "no-build-system-change"), Assert.Single(plan.Skipped));
         Assert.Equal(plan.Skipped.Count, root.GetProperty("skipped").GetArrayLength());
+    }
+
+    [Fact]
+    public void Publish_LargeSelectedExecution_EmitsCompactArtifactFingerprint()
+    {
+        var selected = Enumerable.Range(0, 1_000).Select(index => $"Tests.Class{index:D4}").ToArray();
+        const string skippedClass = "Tests.SkippedOnly";
+        AcceptanceTestLane[] lanes =
+        [
+            new("Lane A", Filter(selected[..500])),
+            new("Lane, \"B\"", Filter([selected[0], .. selected[500..]])),
+            new("Lane C", Filter([skippedClass]))
+        ];
+        var proposed = selected.Append(skippedClass).ToArray();
+        var inventory = proposed.Select(name => new AcceptanceTestClassDescriptor(name, null)).ToArray();
+        var selection = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Shadow,
+            "in-memory-candidate", AcceptanceSelectedExecutionFixture.Changes,
+            read: (_, _) => new(ReverseDependencyTestSelection.Resolved(proposed), inventory, []));
+        var actual = selection.Transform(lanes);
+        var checks = actual.Select(LaneCheck).ToArray();
+        var plan = AcceptanceGateLanePlanPublisher.Classify("attempt \"large\"", lanes, actual, [], [],
+            PolicyShardPlan.NotApplicable("in-memory candidate"), DotnetShardDisposition.RunDotnetShards,
+            [], checks, checks, checks[..2], selectedExecution: selection);
+
+        var observed = Assert.IsType<AcceptanceSelectedExecutionRecord>(plan.SelectedExecution);
+        Assert.Equal(1_001, observed.ProposedExecutedClassCount);
+        Assert.Equal(1_000, observed.ExecutedClassCount);
+        Directory.CreateDirectory(_root);
+        var prefix = Path.Combine(_root, "attempt");
+        var events = new List<AcceptanceGateProgress>();
+
+        AcceptanceGateLanePlanPublisher.Publish(plan, prefix, null, events.Add, TimeProvider.System);
+
+        var emitted = Assert.Single(events);
+        Assert.Equal(prefix + AcceptanceGateLanePlan.ArtifactSuffix, emitted.HeartbeatPath);
+        var artifact = File.ReadAllBytes(emitted.HeartbeatPath);
+        Assert.Equal(Encoding.UTF8.GetBytes(plan.ToJson()), artifact);
+        Assert.Contains("FullyQualifiedName=Tests.Class0999", Encoding.UTF8.GetString(artifact), StringComparison.Ordinal);
+        Assert.StartsWith("GATE_LANE_PLAN ", emitted.CurrentTarget, StringComparison.Ordinal);
+        Assert.DoesNotContain("FullyQualifiedName", emitted.CurrentTarget, StringComparison.Ordinal);
+        Assert.True(Encoding.UTF8.GetByteCount(emitted.CurrentTarget) < 8_192);
+        Assert.Equal($"""GATE_LANE_PLAN schema=gate-lane-plan.v1 attempt="attempt \"large\"" scheduled=["Lane A","Lane, \"B\""] skipped=1 selected_classes=1000 {Fingerprint(artifact)}""",
+            emitted.CurrentTarget);
+
+        static string Filter(IEnumerable<string> classes) => string.Join('|', classes.Select(name => "FullyQualifiedName=" + name));
+    }
+
+    [Fact]
+    public void Publish_ShadowSelection_ReportsScheduledClassCount()
+    {
+        var session = AcceptanceSelectedExecutionFixture.Session(AcceptanceSelectedExecutionMode.Shadow);
+        var plan = AcceptanceSelectedExecutionFixture.Observe(session);
+        var selection = Assert.IsType<AcceptanceSelectedExecutionRecord>(plan.SelectedExecution);
+        Assert.Equal(3, selection.ProposedExecutedClassCount);
+        Assert.Equal(5, selection.ExecutedClassCount);
+        var events = new List<AcceptanceGateProgress>();
+
+        AcceptanceGateLanePlanPublisher.Publish(plan, null, null, events.Add, TimeProvider.System);
+
+        Assert.Contains(" selected_classes=5 ", Assert.Single(events).CurrentTarget, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -80,7 +146,9 @@ public sealed class AcceptanceGateLanePlanTests : IDisposable
         var plan = new AcceptanceGateLanePlan(AcceptanceGateLanePlan.CurrentSchemaVersion, "attempt", ["Console"], []);
         var events = new List<AcceptanceGateProgress>();
         AcceptanceGateLanePlanPublisher.Publish(plan, Path.Combine(_root, "missing", "attempt"), null, events.Add, TimeProvider.System);
-        Assert.Equal(plan.FormatEventTarget(), Assert.Single(events).CurrentTarget);
+        var emitted = Assert.Single(events);
+        Assert.Equal(plan.FormatEventTarget(), emitted.CurrentTarget);
+        Assert.DoesNotContain("\"scheduled\":", emitted.CurrentTarget, StringComparison.Ordinal);
         Assert.False(File.Exists(events[0].HeartbeatPath));
     }
 
@@ -102,8 +170,12 @@ public sealed class AcceptanceGateLanePlanTests : IDisposable
         var emitted = Assert.Single(events);
         Assert.Equal("lane-plan", emitted.Phase);
         Assert.Equal(plan.FormatEventTarget(), emitted.CurrentTarget);
+        Assert.DoesNotContain("\"scheduled\":", emitted.CurrentTarget, StringComparison.Ordinal);
         Assert.Equal(plan.ToJson(), File.ReadAllText(prefix + AcceptanceGateLanePlan.ArtifactSuffix));
     }
+
+    private static string Fingerprint(byte[] artifact) =>
+        FormattableString.Invariant($"plan_bytes={artifact.Length} sha256={Convert.ToHexStringLower(SHA256.HashData(artifact))}");
 
     private static Check BroadCheck() => new() { Name = "infrastructure tests", Type = "dotnet-test", Project = InfrastructureTestsProject };
     private static Check LaneCheck(AcceptanceTestLane lane) => new()
