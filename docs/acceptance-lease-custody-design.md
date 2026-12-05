@@ -10,12 +10,12 @@
 
 Use a dedicated SQLite coordination store. Direct claims and releases can progress without a tick or a request and acknowledgement protocol.
 
-## Expand phase
+## Contract phase
 
-`ReconcileSweepRemediationStore` continues to decide claim, replace, renew, read and release from `state.db`. The sidecar path appends `.acceptance-leases.sqlite` to the absolute state path, for example `state.db.acceptance-leases.sqlite`. The backup script's `*.db` selection continues to capture the authoritative database. Lease operations create the sidecar lazily and dispose each connection without pooling.
+The dedicated SQLite sidecar is the source of truth for acceptance-lease custody. `ReconcileSweepRemediationStore` uses it for claims, replacements, renewals, reads and releases. The sidecar path appends `.acceptance-leases.sqlite` to the absolute state database path. Lease writes create the file lazily, and each operation disposes its connection without pooling.
 
-Custody takes the `state.db` write lock before the sidecar write lock. After each lease operation it copies the current owner and exact stored timestamp or deletes the shadow if the authoritative row is absent. It does this before committing `state.db`, so competing writers mirror in the same order as their authoritative writes. A failed shadow write emits `reconcile-acceptance-lease-shadow` telemetry. The authoritative transaction determines the operation's result.
+Each lease mutation commits in a serialized sidecar transaction independent of any ambient state transaction. The `state.db` lease table is inert and has no readers or writers. Detached build hosts acquire, hold and release custody through the sidecar. The conductor tick applies the hosts' journals to `state.db` separately.
 
-An ambient write session can roll back after its shadow has been written. The next lease operation for that goal rewrites the shadow from authority under the same lock order. If a store-owned commit fails, the store rolls back and attempts that repair immediately after reacquiring the state write lock. A process exit between the two commits can also leave a stale shadow. All production lease decisions in this phase read `state.db`.
+Stop and drain all expand-phase processes before starting a contract-phase build. Existing sidecar rows carry forward as custody records. A goal with no sidecar row has no lease. Expired legacy rows can be reclaimed by a contender, and `goal-evidence:v1:` owners require the existing journal recovery path.
 
-Backlog item `af0615f9` tracks the contract phase that transfers authority to the coordination store and removes the detached host's lease writes to `state.db`.
+When making an offline state copy for `decision-snapshot`, include `state.db.acceptance-leases.sqlite` alongside `state.db` if present so the snapshot includes custody. A backup restricted to `*.db` omits the sidecar.

@@ -84,7 +84,7 @@ public sealed class ReconcileSweepRemediationTests
     [Xunit.InlineData(true, true)]
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(false, true)]
-    public void Constructor_MissingTables_RequiresSetupWithoutWriting(bool dropRemediation, bool dropLeases)
+    public void Constructor_OnlyRequiresRemediationTableWithoutWriting(bool dropRemediation, bool dropLeases)
     {
         var dbPath = SetUpStateDatabase(NewDatabasePath());
         try
@@ -100,7 +100,10 @@ public sealed class ReconcileSweepRemediationTests
             var tables = ReadSchemaValues(dbPath, "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name");
             var bytes = File.ReadAllBytes(dbPath);
 
-            AssertRequiresSetup(dbPath);
+            if (dropRemediation)
+                AssertRequiresSetup(dbPath);
+            else
+                Xunit.Assert.Null(new ReconcileSweepRemediationStore(dbPath).TryGetAcceptanceLeaseOwner("goal"));
 
             Xunit.Assert.Equal(bytes, File.ReadAllBytes(dbPath));
             Xunit.Assert.Equal(tables, ReadSchemaValues(dbPath,
@@ -577,11 +580,11 @@ public sealed class ReconcileSweepRemediationTests
         var store = new ReconcileSweepRemediationStore(SetUpStateDatabase(dbPath));
         const string contender = "goal-evidence:v1:conductor:developer-branch-integration:42:new-instance";
         Xunit.Assert.True(store.TryClaimAcceptanceLease("goal-1", heldOwner, TimeSpan.FromMinutes(30)));
-        using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
         {
             connection.Open();
             using var age = connection.CreateCommand();
-            age.CommandText = "UPDATE reconcile_acceptance_leases SET acquired_at = $at WHERE goal_id = $goal";
+            age.CommandText = "UPDATE acceptance_lease_shadow SET acquired_at = $at WHERE goal_id = $goal";
             age.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.AddHours(-1).ToString("O"));
             age.Parameters.AddWithValue("$goal", "goal-1");
             age.ExecuteNonQuery();
@@ -606,11 +609,11 @@ public sealed class ReconcileSweepRemediationTests
         var store = new ReconcileSweepRemediationStore(SetUpStateDatabase(dbPath));
         const string contender = "goal-evidence:v1:conductor:developer-branch-integration:42:new-instance";
         Xunit.Assert.True(store.TryClaimAcceptanceLease("goal-1", heldOwner, TimeSpan.FromMinutes(30)));
-        using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
         {
             connection.Open();
             using var age = connection.CreateCommand();
-            age.CommandText = "UPDATE reconcile_acceptance_leases SET acquired_at = $at WHERE goal_id = $goal";
+            age.CommandText = "UPDATE acceptance_lease_shadow SET acquired_at = $at WHERE goal_id = $goal";
             age.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.AddHours(-1).ToString("O"));
             age.Parameters.AddWithValue("$goal", "goal-1");
             age.ExecuteNonQuery();
@@ -701,13 +704,13 @@ public sealed class ReconcileSweepRemediationTests
             });
         var lease = store.TryAcquireAcceptanceLease("goal-1", "owner-1", TimeSpan.FromMinutes(30));
         Xunit.Assert.NotNull(lease);
-        using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
         {
             connection.Open();
             using var trigger = connection.CreateCommand();
             trigger.CommandText = """
                 CREATE TRIGGER reject_acceptance_lease_release
-                BEFORE DELETE ON reconcile_acceptance_leases
+                BEFORE DELETE ON acceptance_lease_shadow
                 BEGIN
                     SELECT RAISE(ABORT, 'injected non-transient release failure');
                 END;
@@ -759,7 +762,7 @@ public sealed class ReconcileSweepRemediationTests
         Xunit.Assert.NotNull(otherGoal);
         using var lockHeld = new ManualResetEventSlim(false);
         using var releaseLock = new ManualResetEventSlim(false);
-        var lockTask = HoldWriteLock(dbPath, lockHeld, releaseLock);
+        var lockTask = HoldWriteLock(AcceptanceLeaseCoordinationStore.PathFor(dbPath), lockHeld, releaseLock);
         Xunit.Assert.True(lockHeld.Wait(TimeSpan.FromSeconds(5)));
 
         var disposal = Task.Factory.StartNew(
@@ -805,7 +808,7 @@ public sealed class ReconcileSweepRemediationTests
         Xunit.Assert.NotNull(lease);
         using var lockHeld = new ManualResetEventSlim(false);
         using var releaseLock = new ManualResetEventSlim(false);
-        var lockTask = HoldWriteLock(dbPath, lockHeld, releaseLock);
+        var lockTask = HoldWriteLock(AcceptanceLeaseCoordinationStore.PathFor(dbPath), lockHeld, releaseLock);
         Xunit.Assert.True(lockHeld.Wait(TimeSpan.FromSeconds(5)));
 
         var exception = Xunit.Record.Exception(lease!.Dispose);

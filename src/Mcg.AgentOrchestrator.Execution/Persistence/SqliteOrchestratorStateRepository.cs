@@ -58,11 +58,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         new(dbPath, statementObserver: null, telemetryOptions: null, beforeOutboxCommit: null,
             StateDbConnectionProfile.OfflineCopyRead, readObserver: null);
 
-    public ReconcileAcceptanceLeaseState? ReadAcceptanceLease(GoalId goalId, TimeSpan staleAfter)
-    {
-        using var connection = OpenConnection();
-        return ReconcileSweepRemediationStore.GetAcceptanceLease(connection, goalId.Value, staleAfter);
-    }
+    public ReconcileAcceptanceLeaseState? ReadAcceptanceLease(GoalId goalId, TimeSpan staleAfter) =>
+        ReconcileSweepRemediationStore.ReadAcceptanceLease(_dbPath, goalId.Value, staleAfter);
 
     public static SqliteOrchestratorStateRepository OpenReadOnly(
         string dbPath, Action<GoalSnapshotReadObservation>? readObserver) =>
