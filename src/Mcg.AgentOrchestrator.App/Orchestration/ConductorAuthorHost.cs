@@ -70,13 +70,21 @@ internal sealed partial class ConductorAuthorHost
         standingRulings: new StandingRulingStore(workspace.StandingRulingsPath));
 
     private IReadOnlyList<StandingRuling> FindCoveringRulings(
-        ConductorAuthorItem item, IReadOnlyList<CollaborationItem> collaborationItems)
+        Goal goal, ConductorAuthorItem item, IReadOnlyList<CollaborationItem> collaborationItems)
     {
         if (_standingRulings is null || item.TargetKind != OperatorAnswerTargetKind.Clarification)
             return [];
 
-        var clarification = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId);
-        var fork = clarification is null ? null : GoalRefinementService.ReadClarificationForkContext(clarification.Body);
+        var correlationKey = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId)?.CorrelationKey;
+        if (correlationKey is null)
+            return [];
+
+        // Model forks that retain the original topic also retain their blast radius.
+        // Older questions only stored the routing topic. Criterion questions also use routing topics.
+        var fork = goal.RefinedSpec?.OpenQuestions.FirstOrDefault(question =>
+            question.Id == correlationKey &&
+            string.Equals(question.Status, "Open", StringComparison.OrdinalIgnoreCase) &&
+            question is { Criterion: null, BlastRadius: not null });
         if (fork is null)
             return [];
 
@@ -106,7 +114,7 @@ internal sealed partial class ConductorAuthorHost
                 {
                     var precedent = string.IsNullOrWhiteSpace(item.ForkKind) ? null :
                         _precedents.TryGetPrecedentAsync(item.ForkKind).GetAwaiter().GetResult();
-                    var coveringRulings = FindCoveringRulings(item, items);
+                    var coveringRulings = FindCoveringRulings(goal, item, items);
                     var attempt = _claims.Attempt(item.Identity);
                     var input = new ConductorAuthorRoundInput(item, goal.Objective,
                         JsonSerializer.Serialize(goal.RefinedSpec, Json), precedent,

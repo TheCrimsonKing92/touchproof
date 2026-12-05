@@ -39,8 +39,6 @@ public sealed class StandingRulingRefinementTests
     [InlineData(false)]
     public async Task UncoveredAskFork_RaisesClarificationAsBefore(bool retireRuling)
     {
-        using var baseline = new Scenario();
-        var expected = await AssertClarificationAsync(baseline, await baseline.RefineAsync());
         using var scenario = new Scenario();
         var ruling = CreateRuling("uncovered-ruling");
         if (!retireRuling)
@@ -54,10 +52,19 @@ public sealed class StandingRulingRefinementTests
 
         var actual = await AssertClarificationAsync(scenario, await scenario.RefineAsync());
 
-        Assert.Equal(expected.Subject, actual.Subject);
-        Assert.Equal(expected.Body, actual.Body);
-        Assert.Equal(expected.CorrelationKey!.Replace(baseline.GoalId.Value, scenario.GoalId.Value, StringComparison.Ordinal),
-            actual.CorrelationKey);
+        Assert.Equal(TopicKey, actual.Subject);
+        Assert.Equal($"""
+            Question: {Question}
+            Fork kind: {ForkKind}
+            Topic key: {TopicKey}
+            Blast radius: high
+            Refiner confidence: low
+
+            Please provide your answer to resolve this ambiguity before the goal can proceed.
+
+            Goal objective: {Objective}
+            """, actual.Body);
+        Assert.Equal($"spec-clarification:{scenario.GoalId.Value}:{TopicKey}", actual.CorrelationKey);
         Assert.DoesNotContain(scenario.PolicyMessages(),
             message => message.Contains("standing ruling", StringComparison.OrdinalIgnoreCase));
     }

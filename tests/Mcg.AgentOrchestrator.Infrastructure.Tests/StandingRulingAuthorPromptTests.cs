@@ -63,6 +63,20 @@ public sealed class StandingRulingAuthorPromptTests
         Assert.DoesNotContain(ruling.Id, ConductorAuthorPrompt.Render(input), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Author_RequiresOriginalTopicEvenWhenItEqualsTheRoutingTopic(bool legacySpec)
+    {
+        var ruling = Ruling with { Scope = Ruling.Scope with { TopicKeys = [ForkKind] } };
+        var input = await DispatchAsync(ForkKind, ForkKind, ruling, legacySpec);
+
+        if (legacySpec)
+            Assert.Empty(input.CoveringRulings!);
+        else
+            Assert.Equal(ruling.Id, Assert.Single(input.CoveringRulings!).Id);
+    }
+
     [Fact]
     public void ConflictingRulings_RenderBothDecisionsAndAskOwnerInstruction()
     {
@@ -86,7 +100,7 @@ public sealed class StandingRulingAuthorPromptTests
     }
 
     private static async Task<ConductorAuthorRoundInput> DispatchAsync(
-        string? topic, string correlationTopic, StandingRuling ruling)
+        string? topic, string correlationTopic, StandingRuling ruling, bool legacySpec = false)
     {
         var root = Directory.CreateTempSubdirectory("standing-ruling-author-").FullName;
         var workspace = OrchestratorWorkspace.ForDirectory(root);
@@ -127,6 +141,16 @@ public sealed class StandingRulingAuthorPromptTests
             Assert.Equal(RefinementOutcome.AwaitingClarification, refinement.Outcome);
             var clarification = Assert.Single(await collaboration.ListAsync(goal.Id.Value));
             Assert.Equal($"spec-clarification:{goal.Id.Value}:{correlationTopic}", clarification.CorrelationKey);
+
+            if (legacySpec)
+            {
+                // Older refinements kept the routing topic and omitted the original fork's blast radius.
+                var question = Assert.Single(refinement.Spec.OpenQuestions);
+                kernel.RecordGoalRefinement(goal.Id, refinement.Spec with
+                {
+                    OpenQuestions = [question with { TopicKey = correlationTopic, BlastRadius = null }]
+                });
+            }
 
             await precedents.RecordPrecedentAsync(ForkKind, "Use the normalized path as the key.", "Previous decision.");
             var recorded = await rulings.RecordAsync(ruling);
