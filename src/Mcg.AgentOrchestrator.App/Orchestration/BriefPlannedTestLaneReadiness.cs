@@ -10,6 +10,8 @@ internal static class BriefPlannedTestLaneReadiness
 {
     internal const string PendingKind = "test-lane-placement-pending";
     internal const string ConfigurationKind = "test-lane-configuration";
+    private const string PlacementManifestPath = "config/acceptance-manifest.json";
+    private const string PlacementCoveragePinPath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs";
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private const string Identifier = @"[A-Za-z_]\w*(?:[.+][A-Za-z_]\w*)*";
     private const string NewClass = @"\bnew\s+(?:test\s+class|class)\s+[`'""]?(?<name>" + Identifier + @")\b";
@@ -56,7 +58,8 @@ internal static class BriefPlannedTestLaneReadiness
                         ? "Pending planned placement: manifest/filter and pinned membership test work must still be implemented, owner-approved where required, and validated by completion and acceptance gates."
                         : "For owned placement, use a class name containing a FullyQualifiedName~ substring this lane already selects, " +
                           "and on the declaration line state its owned collection or place it beside a named existing sibling in that collection. " +
-                          "Rename the class to avoid accidental selection, or explicitly plan consistent owned placement naming this lane and its manifest/filter and pinned membership test work."),
+                          "Rename the class to avoid accidental selection, or explicitly plan consistent owned placement naming this lane and its manifest/filter and pinned membership test work.") +
+                    $" Planned placement requires the manifest filter edit in {PlacementManifestPath} and the coverage pin edit in {PlacementCoveragePinPath} together.",
                     CanOverride: false));
             }
             return findings;
@@ -199,9 +202,11 @@ internal static class BriefPlannedTestLaneReadiness
         if (!filterChange.Success || Regex.IsMatch(
                 Regex.Split(line[..filterChange.Index], @"[;.!?]\s+", Options).Last(),
                 @"\b(?:do not|don't|must not|will not|never|not adding|no new)\b", Options)) return false;
+        var normalizedPaths = line.Replace('\\', '/');
         if (!Regex.IsMatch(line, @"\b(?:plan|planned|will|change|update|add)\b", Options) ||
             !Regex.IsMatch(line, "\\blane\\s+[`'\"]?" + Regex.Escape(lane.Name) + "[`'\"]?(?=[\\s,;:.]|$)", Options) ||
-            !line.Contains("acceptance-manifest.json", StringComparison.OrdinalIgnoreCase)) return false;
+            !normalizedPaths.Contains(PlacementManifestPath, StringComparison.OrdinalIgnoreCase) ||
+            !normalizedPaths.Contains(PlacementCoveragePinPath, StringComparison.OrdinalIgnoreCase)) return false;
         // Required test work needs its own affirmative action, independently of the filter change.
         var membershipWork = Regex.Match(line,
             @"\b(?:update|add|extend|create|implement|change)\s+(?:(?:the|a)\s+)?pinned\s+(?:lane\s+)?membership\s+test\b", Options);
@@ -241,6 +246,7 @@ internal static class BriefPlannedTestLaneReadiness
             // Keep inline identifiers, paths and selectors; arbitrary command contents cannot declare a class.
             line = Regex.Replace(line, @"`([^`]*)`", match =>
                 Regex.IsMatch(line[..match.Index], @"\b(?:lane|collection)\s*(?:\(\s*|[:=]\s*)?$", Options) ||
+                match.Groups[1].Value.Replace('\\', '/').Equals(PlacementManifestPath, StringComparison.OrdinalIgnoreCase) ||
                 Regex.IsMatch(match.Groups[1].Value, "^(?:" + Identifier + "|" + TestSourcePath +
                     @"|FullyQualifiedName(?:!~|~|!=|=)" + Identifier + ")$", RegexOptions.CultureInvariant)
                     ? match.Value : "");

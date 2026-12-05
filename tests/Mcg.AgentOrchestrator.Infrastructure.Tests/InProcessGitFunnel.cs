@@ -5,10 +5,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static FixtureRepositoryWriter;
 using static WorkerDispatchTestsSeededRepositoryFactory;
 
-// Extend the hand-written fixture funnel to reuse its validated repository and index writer
-// without a new native dependency. A library would still need Git CLI porcelain and patch
-// formatting. We maintain those bounded formats here and use real-Git parity tests to catch
-// drift. Unproven forms fall through, and ServedShapes describes the original equivalence script.
+// The hand-written fixture funnel also serves bounded show-ref and show reads using
+// the existing loose repository model. Real-Git parity tests cover the read and write
+// formats we maintain. Unsupported forms fall through to Git.
 // Test-host-only controls. No product component reads these variables or this mutable scope.
 internal static class InProcessGitFunnel
 {
@@ -21,7 +20,8 @@ internal static class InProcessGitFunnel
     internal static bool RealGitOnly => Disabled || CurrentScope.Value?.RealOnly == true;
     internal static readonly string[] ServedShapes = ["init", "config-set", "add-all", "add-paths", "commit-message", "commit-pathspec",
         "checkout-new", "switch-new", "branch-create", "update-ref", "rev-parse", "add-detached-path",
-        "worktree-list-porcelain", "worktree-add", "status-porcelain", "diff-head-clean"];
+        "worktree-list-porcelain", "worktree-add", "status-porcelain", "diff-head-clean",
+        "show-ref-verify", "show-blob", "show-commit-date"];
     private static readonly HashSet<string> EnvironmentKeys = new(StringComparer.Ordinal)
     {
         "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
@@ -172,12 +172,23 @@ internal static class InProcessGitFunnel
 
         var censusShapeEligible = OperatingSystem.IsWindows() && CurrentScope.Value?.PreservesCensusLaunches != true;
         var detached = writer.IsLinkedWorktree && writer.HeadReference() is null;
-        var censusCommand = args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
+        var showRead = args[0] is "show-ref" or "show";
+        var censusCommand = showRead || args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
         if (censusCommand && !censusShapeEligible) return false;
-        if (writer.IsLinkedWorktree && args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
+        if (writer.IsLinkedWorktree && !showRead &&
+            args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
         var allowAutoMergeTree = args[0] is "add" or "status" or "diff";
         if (!SafeRepository(writer, out var config, allowDetached: censusCommand, allowAutoMergeTree: allowAutoMergeTree))
             return false;
+        if (showRead)
+        {
+            var packedRefs = Path.Combine(writer.CommonDirectory, "packed-refs");
+            if (HasCommitInProgress(writer.GitDirectory) || GitRevisionReader.WorkTreeMetadataEntryExists(packedRefs) ||
+                GitRevisionReader.WorkTreeMetadataEntryExists(packedRefs + ".lock"))
+                return false;
+            action = () => { };
+            return InProcessGitShowReadForms.TryPlan(writer, args, out output, out error, out shape, out exit);
+        }
         if (args[0] == "worktree")
             return PlanWorktree(writer, args, environment, config, out action, out output, out error, out shape, out exit);
         if (args[0] == "config")

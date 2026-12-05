@@ -10,14 +10,15 @@ internal sealed class CostGoalOutcomeSweep(
     CostGoalOutcomeStore store,
     Func<(BacklogStore Backlog, ConductEventLogWriter Events)> openStores,
     Func<GoalId, string?> resolveLandedHomeCommit,
-    Func<IEnumerable<(string Commit, DateTimeOffset At)>> readAdoptions,
+    Func<IEnumerable<(string Commit, DateTimeOffset At)>>? readAdoptions,
     Func<string, string, bool> containsCommit,
     Action<string> reportFailure,
     Func<IReadOnlyList<TickStepObservation>>? readTicks = null,
     Func<WorkerUsageSampleSource>? readWorkerUsage = null,
     Func<string, DateTimeOffset?>? readLandedAt = null,
     Func<string, string[], IReadOnlyDictionary<string, bool>>? readAncestryBatch = null,
-    Func<EscapedFailureOutcomeSampleSource>? readEscapedFailures = null)
+    Func<EscapedFailureOutcomeSampleSource>? readEscapedFailures = null,
+    string? conductEventsLogPath = null)
 {
     private static readonly ConditionalWeakTable<ConductorBatchLoop, CostGoalOutcomeSweep> TickSweeps = new();
     private readonly object runGate = new();
@@ -54,13 +55,17 @@ internal sealed class CostGoalOutcomeSweep(
         lock (runGate)
         {
             var evaluatedAt = utcNow();
-            var adoptions = new Lazy<(string Commit, DateTimeOffset At)[]>(() => readAdoptions()
+            var goalIds = ReadFiledGoalIds().ToArray();
+            var earliest = new Lazy<DateTimeOffset>(() => EarliestOpenFiling(goalIds, evaluatedAt));
+            var adoptions = new Lazy<(string Commit, DateTimeOffset At)[]>(() =>
+                (conductEventsLogPath is null ? readAdoptions!() : ReadAdoptions(conductEventsLogPath, earliest.Value))
                 .Where(adoption => adoption.At <= evaluatedAt).Distinct().OrderBy(adoption => adoption.At).ToArray());
             var gates = new Lazy<OutcomeGateObservation[]>(() => GateLedger.Read(evaluatedAt));
-            var ticks = new Lazy<IReadOnlyList<TickStepObservation>>(() => readTicks?.Invoke() ?? []);
+            var ticks = new Lazy<IReadOnlyList<TickStepObservation>>(() => conductEventsLogPath is null
+                ? readTicks?.Invoke() ?? [] : TickStepLedgerReader.Read(conductEventsLogPath, earliest.Value));
             var workerUsage = new Lazy<WorkerUsageSampleSource?>(() => readWorkerUsage?.Invoke());
             var escapedFailures = new Lazy<EscapedFailureOutcomeSampleSource?>(() => readEscapedFailures?.Invoke());
-            foreach (var goalId in ReadFiledGoalIds())
+            foreach (var goalId in goalIds)
             {
                 try
                 {
@@ -78,6 +83,25 @@ internal sealed class CostGoalOutcomeSweep(
                 }
             }
         }
+    }
+
+    private DateTimeOffset EarliestOpenFiling(IEnumerable<GoalId> goalIds, DateTimeOffset evaluatedAt)
+    {
+        var earliest = evaluatedAt;
+        foreach (var goalId in goalIds)
+        {
+            try
+            {
+                if (store.Read(goalId) is { } record && record.FinalVerdicts.Count < record.Filing.Baselines.Count &&
+                    record.Filing.FiledAt < earliest)
+                    earliest = record.Filing.FiledAt;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                // SweepGoal reports unreadable records individually, without blocking the other goals.
+            }
+        }
+        return earliest;
     }
 
     private bool Contains(string ancestor, string commit)
@@ -189,18 +213,19 @@ internal sealed class CostGoalOutcomeSweep(
                 return GoalOperationJournal.TryGetLatestLandingIntent(journal)?.MergeCommitSha ??
                     ReadRecoveredLandingCommit(journal);
             },
-            () => ReadAdoptions(workspace.ConductEventsLogPath),
+            null,
             (ancestor, commit) =>
             {
                 var result = GitCli.Run(workspace.ExecutionDirectory, "merge-base", "--is-ancestor", "--", ancestor, commit);
                 if (result.ProcessStarted && !result.DrainTimedOut && result.ExitCode is 0 or 1)
                     return result.ExitCode == 0;
                 throw new InvalidOperationException($"Unable to check cost goal ancestry for {ancestor} in {commit}.");
-            }, reportFailure, () => TickStepLedgerReader.Read(workspace.ConductEventsLogPath),
-            () => WorkerUsageSampleSource.Read(workspace.SqliteStatePath),
-            commit => WorkerUsageSampleSource.ReadLandedAt(workspace.ExecutionDirectory, commit),
-            (ancestor, commits) => ReadGitAncestryBatch(workspace.ExecutionDirectory, ancestor, commits),
-            () => EscapedFailureOutcomeSampleSource.Open(workspace.RunEventStorePath));
+            }, reportFailure,
+            readWorkerUsage: () => WorkerUsageSampleSource.Read(workspace.SqliteStatePath),
+            readLandedAt: commit => WorkerUsageSampleSource.ReadLandedAt(workspace.ExecutionDirectory, commit),
+            readAncestryBatch: (ancestor, commits) => ReadGitAncestryBatch(workspace.ExecutionDirectory, ancestor, commits),
+            readEscapedFailures: () => EscapedFailureOutcomeSampleSource.Open(workspace.RunEventStorePath),
+            conductEventsLogPath: workspace.ConductEventsLogPath);
     }
 
     internal static IReadOnlyDictionary<string, bool> ReadGitAncestryBatch(
@@ -259,26 +284,11 @@ internal sealed class CostGoalOutcomeSweep(
         return null;
     }
 
-    private static IEnumerable<(string Commit, DateTimeOffset At)> ReadAdoptions(string logPath)
+    internal static IEnumerable<(string Commit, DateTimeOffset At)> ReadAdoptions(string logPath, DateTimeOffset earliest)
     {
-        var directory = Path.GetDirectoryName(logPath)!;
-        if (!Directory.Exists(directory)) yield break;
-        foreach (var adoption in ReadAdoptionFile(logPath)) yield return adoption;
-        foreach (var path in Directory.GetFiles(directory, "conduct-events-*.log"))
-            foreach (var adoption in ReadAdoptionFile(path)) yield return adoption;
-    }
-
-    private static IEnumerable<(string Commit, DateTimeOffset At)> ReadAdoptionFile(string path)
-    {
-        FileStream stream;
-        try { stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
-        catch (FileNotFoundException) { yield break; } // The active log may have just rotated.
-        using (stream)
-        using (var reader = new StreamReader(stream))
-        {
-            while (reader.ReadLine() is { } line)
+        foreach (var path in ConductEventLogGenerations.OldestFirst(logPath, earliest))
+            foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
                 if (TryParseAdoption(line) is { } adoption) yield return adoption;
-        }
     }
 
     private static (string Commit, DateTimeOffset At)? TryParseAdoption(string line)

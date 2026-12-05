@@ -8,7 +8,7 @@ using Fixture = ConductorInvariantObservationReaderTests.Fixture;
 public sealed class ConductorInvariantIncrementalEquivalenceTests
 {
     [Fact]
-    public void Read_ScriptedChangesRotationsAndPrune_MatchesFullReadAtEveryStep()
+    public void Read_ScriptedChangesRotationAndWindowExpiry_MatchesFullReadAtEveryStep()
     {
         using var fixture = new Fixture();
         var writer = new ConductEventLogWriter(fixture.Log, maxBytes: 2048, utcNow: () => fixture.Clock.Now, rotatedGenerationCount: 2);
@@ -68,21 +68,21 @@ public sealed class ConductorInvariantIncrementalEquivalenceTests
         File.AppendAllText(fixture.Log, partial[split..] + "\n");
         Assert.DoesNotContain(Check().GateReadyGoals, goal => goal.GoalId == fixture.Goals[1].Id.Value);
 
-        var rotations = new HashSet<string>(StringComparer.Ordinal);
-        string? oldest = null;
-        var pruned = false;
+        string[] rotations = [];
         for (var index = 0; index < 32; index++)
         {
             Append("ACCEPTANCE_COHORT_INFLIGHT sequence=" + index + " padding=" + new string('x', 600));
             Check();
-            var paths = Directory.GetFiles(fixture.Root, "conduct-events-*.log").Order(StringComparer.Ordinal).ToArray();
-            foreach (var path in paths) rotations.Add(path);
-            oldest ??= paths.FirstOrDefault();
-            if (oldest is not null && !File.Exists(oldest)) { pruned = true; break; }
+            rotations = Directory.GetFiles(fixture.Root, "conduct-events-*.log").Order(StringComparer.Ordinal).ToArray();
+            if (rotations.Length >= 2) break;
         }
         Assert.True(steps >= 14);
-        Assert.True(rotations.Count >= 2, "At least two rotations must be exercised.");
-        Assert.True(pruned, "The full-read comparison must exercise a pruned generation.");
+        Assert.True(rotations.Length >= 2, "At least two rotations must be exercised.");
+        var oldest = rotations[0];
+        File.SetLastWriteTimeUtc(oldest, fixture.Clock.Now.AddDays(-1).AddSeconds(-1).UtcDateTime);
+        Check();
+        Assert.True(File.Exists(oldest));
+        Assert.DoesNotContain(oldest, ConductEventLogGenerations.OldestFirst(fixture.Log, fixture.Clock.Now.AddDays(-1)));
 
         ConductorInvariantObservationReader NewReader(bool incremental) => new(fixture.Log, fixture.AttemptRoot,
             _ => [], laneRoot, [laneRoot, preReviewRoot], incremental: incremental);

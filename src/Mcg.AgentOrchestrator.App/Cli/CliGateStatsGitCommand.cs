@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -34,7 +35,8 @@ internal static class CliGateStatsGitCommand
         var gates = lanes.Values.GroupBy(lane => lane.Attempt)
             .OrderByDescending(group => group.Max(lane => lane.At)).ThenBy(group => group.Key, StringComparer.Ordinal)
             .Take(last).ToArray();
-        var log = OwnerDigestMeasurementLogs.Read(logDirectory, "conduct-events*.log");
+        var log = OwnerDigestMeasurementLogs.ReadConductEvents(
+            Path.Combine(logDirectory, ConductEventLogWriter.CurrentFileName), DateTimeOffset.UtcNow.AddDays(-1));
         var ticks = new List<GitLaunchWindowCensus.Tick>();
         foreach (var record in log.Records)
         {

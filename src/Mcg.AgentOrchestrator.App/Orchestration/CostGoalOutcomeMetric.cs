@@ -272,7 +272,7 @@ internal static class CostGoalOutcomeMetric
         if (parsed.Metrics.Count == 0) return null;
         var filedAt = DateTimeOffset.UtcNow;
         var ticks = parsed.Metrics.Any(line => TickStepName(line.Name) is not null)
-            ? TickStepLedgerReader.Read(workspace.ConductEventsLogPath) : [];
+            ? TickStepLedgerReader.Read(workspace.ConductEventsLogPath, filedAt.AddDays(-1)) : [];
         var baselines = CaptureBaselines(parsed.Metrics, ReadRecordedGates(workspace.OrchestratorDirectory, filedAt),
             filedAt, ticks);
         return new(filedAt, item?.Id, baselines);

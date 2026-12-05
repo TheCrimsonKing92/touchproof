@@ -113,16 +113,10 @@ internal sealed class FleetBuildRollingRestartTrigger(
     private static string? ReadOldCommit(OrchestratorProject project)
     {
         var path = project.ResolveWorkspace().ConductEventsLogPath;
-        var directory = Path.GetDirectoryName(path)!;
-        if (!Directory.Exists(directory)) return null;
-        string? commit = null;
-        foreach (var log in Directory.GetFiles(directory, "conduct-events-*.log")
-                     .OrderBy(File.GetLastWriteTimeUtc).ThenBy(p => p, StringComparer.Ordinal).Append(path))
+        foreach (var log in ConductEventLogGenerations.NewestFirst(path))
         {
-            if (!File.Exists(log)) continue;
-            using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            while (reader.ReadLine() is { } line)
+            string? commit = null;
+            foreach (var line in ConductEventLogGenerations.ReadFileLines(log))
             {
                 try
                 {
@@ -136,8 +130,9 @@ internal sealed class FleetBuildRollingRestartTrigger(
                 }
                 catch (JsonException) { } // Ignore a partial log record, never fabricate a build.
             }
+            if (commit is not null) return commit;
         }
-        return commit;
+        return null;
     }
 
     internal sealed class AdoptedBuildHost(IConductorSupervisorProcessHost inner, IReadOnlyList<string> prefix)
