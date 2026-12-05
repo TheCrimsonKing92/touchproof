@@ -74,7 +74,7 @@ public sealed class PassedTerminalRecoveryFullGateBindTests : IClassFixture<Isol
     private static AcceptanceCriterionEvidenceRecoveryResult? Recover(Fixture fixture) =>
         AcceptanceCriterionEvidenceRecovery.TryRecord(
             fixture.Kernel, fixture.Goal, fixture.Repository, "main", fixture.OrchestratorDirectory,
-            fixture.Main, fixture.Candidate, fixture.MergeTrainStore, fixture.CohortStore,
+            fixture.ObservedMain, fixture.Candidate, fixture.MergeTrainStore, fixture.CohortStore,
             static (directory, args) => GitCli.Run(directory, args.ToArray()));
 
     private static void AssertSuccessfulRecovery(Fixture fixture, AcceptanceCriterionEvidenceRecoveryResult result,
@@ -121,9 +121,13 @@ public sealed class PassedTerminalRecoveryFullGateBindTests : IClassFixture<Isol
             ReadGit(repository, "rebase", "main");
             AppendCommit(repository, GoalPath, "follow-up content");
             var candidate = ReadGit(repository, "rev-parse", "HEAD");
+
+            // Recovery checks ancestry against the observed main SHA. Patch comparison uses the local
+            // main ref, which stays at the gate base so the candidate still has a nonempty range.
+            ReadGit(repository, "checkout", "-b", "landed-main");
+            AppendCommit(repository, "src/later-main.txt", "main advances after landing");
+            var observedMain = ReadGit(repository, "rev-parse", "HEAD");
             ReadGit(repository, "checkout", "main");
-            ReadGit(repository, "merge", "--ff-only", branch);
-            var main = ReadGit(repository, "rev-parse", "main");
 
             Assert.False(GoalWorktrees.TryComputePatchEquivalence(repository, bound, candidate, "main",
                 boundCandidateCarry: true, out _, out var refusal, out _));
@@ -132,7 +136,7 @@ public sealed class PassedTerminalRecoveryFullGateBindTests : IClassFixture<Isol
 
             var orchestratorDirectory = OrchestratorWorkspace.ForDirectory(repository).OrchestratorDirectory;
             Directory.CreateDirectory(orchestratorDirectory);
-            return new Fixture(repository, kernel, goal, orchestratorDirectory, gateBase, main, bound, candidate,
+            return new Fixture(repository, kernel, goal, orchestratorDirectory, gateBase, observedMain, bound, candidate,
                 new MergeTrainAcceptanceStore(Path.Combine(orchestratorDirectory, "merge-train-acceptance.db")),
                 new CohortAcceptanceStore(Path.Combine(orchestratorDirectory, "cohort-acceptance.db")));
         }
@@ -213,7 +217,7 @@ public sealed class PassedTerminalRecoveryFullGateBindTests : IClassFixture<Isol
     }
 
     private sealed record Fixture(string Repository, AgentOrchestratorKernel Kernel, Goal Goal,
-        string OrchestratorDirectory, string GateBase, string Main, string Bound, string Candidate,
+        string OrchestratorDirectory, string GateBase, string ObservedMain, string Bound, string Candidate,
         MergeTrainAcceptanceStore MergeTrainStore, CohortAcceptanceStore CohortStore) : IDisposable
     {
         public void Dispose() => TryDeleteDirectory(Repository);
