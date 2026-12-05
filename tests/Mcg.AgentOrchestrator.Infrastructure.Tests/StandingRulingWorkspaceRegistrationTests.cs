@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Parallel-safe: creates no workspace state and reads only the registered writer source.
+[LiveTreeStructural]
 public sealed class StandingRulingWorkspaceRegistrationTests
 {
     [Fact]
