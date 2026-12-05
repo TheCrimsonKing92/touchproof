@@ -875,7 +875,7 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry ContextUsage = new(
         ContextUsageUsage,
         "Report worker context usage by role and model, or retry usage by role, cause and finding class.",
-        ["--since", "--role", "--json", "--sections", "--rework", "--until", "--top", "--help", "-h"]);
+        ["--since", "--role", "--json", "--sections", "--rework", "--until", "--top", "--usage-exceptions", "--help", "-h"]);
 
     private static readonly CommandHelpEntry ClaudeUsageBackfill = new(
         ClaudeUsageBackfillUsage,
@@ -990,7 +990,7 @@ internal static class CliCommandHelp
             ["logs"] = GoalScopedTaskFlags(),
             ["cancel-dispatch"] = Flags("--goal", "--completion-build-operation", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag),
             ["goal-priority"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
-            ["goal-branch-commit"] = Flags("--message", "--resume", "--wait", "--operator-actor", "--actor-kind"),
+            ["goal-branch-commit"] = Flags("--message", "--resume", "--wait", "--project", "--operator-actor", "--actor-kind"),
             ["provider-reset"] = Flags("--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
             ["goal-isolation"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
             ["accept"] = Flags(
