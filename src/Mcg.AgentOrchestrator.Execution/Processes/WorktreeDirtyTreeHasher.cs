@@ -50,10 +50,12 @@ internal static class WorktreeDirtyTreeHasher
     }
 
     internal static bool TryCompute(string root, WorktreeChangeSetScanner.Result changeSet, out string treeId) =>
-        TryCompute(root, changeSet.Touched, changeSet.HeadEntries, changeSet.Head, changeSet.FileMode, out treeId);
+        TryCompute(root, changeSet.Touched, changeSet.HeadEntries, changeSet.Head, changeSet.FileMode, out treeId,
+            changeSet.PreparedEntries);
 
     private static bool TryCompute(string root, IReadOnlyDictionary<string, string?> touched,
-        IReadOnlyDictionary<string, Entry> entries, string head, bool fileMode, out string treeId)
+        IReadOnlyDictionary<string, Entry> entries, string head, bool fileMode, out string treeId,
+        IReadOnlyDictionary<string, Entry?>? preparedEntries = null)
     {
         treeId = string.Empty;
         try
@@ -69,6 +71,13 @@ internal static class WorktreeDirtyTreeHasher
             var updated = new Dictionary<string, Entry>(entries, StringComparer.Ordinal);
             foreach (var (path, workingMode) in touched)
             {
+                // The scanner verified these entries, including the link target text, before publishing the delta.
+                if (preparedEntries is not null && preparedEntries.TryGetValue(path, out var prepared))
+                {
+                    if (prepared is null) updated.Remove(path);
+                    else updated[path] = prepared;
+                    continue;
+                }
                 if (!OrdinaryParents(root, path)) return false;
                 var fullPath = Path.Combine(root, path);
                 FileAttributes attributes;
@@ -96,13 +105,22 @@ internal static class WorktreeDirtyTreeHasher
         catch (Exception exception) when (exception is not OutOfMemoryException) { return false; }
     }
 
+    internal static string HashLinkTarget(string target, int idLength)
+    {
+        var bytes = Utf8.GetBytes(target);
+        using var hash = NewHash(idLength);
+        AppendBlobHeader(hash, bytes.Length);
+        hash.AppendData(bytes);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
     internal static bool TryHashBlob(string path, int idLength, out string id)
     {
         id = string.Empty;
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var length = stream.Length;
         using var hash = NewHash(idLength);
-        hash.AppendData(Utf8.GetBytes("blob " + length.ToString(CultureInfo.InvariantCulture) + "\0"));
+        AppendBlobHeader(hash, length);
         var buffer = new byte[65536];
         long total = 0;
         int count;
@@ -117,6 +135,9 @@ internal static class WorktreeDirtyTreeHasher
         id = Convert.ToHexStringLower(hash.GetHashAndReset());
         return true;
     }
+
+    private static void AppendBlobHeader(IncrementalHash hash, long length) =>
+        hash.AppendData(Utf8.GetBytes("blob " + length.ToString(CultureInfo.InvariantCulture) + "\0"));
 
     private static bool TryParseStatus(string output, out Dictionary<string, string?> touched)
     {
@@ -206,11 +227,11 @@ internal static class WorktreeDirtyTreeHasher
             {
                 if (!directories.TryAdd(path, fields[2].ToLowerInvariant())) return null;
             }
-            else if (fields[0] is "100644" or "100755" && fields[1] == "blob")
+            else if ((fields[0], fields[1]) is ("100644" or "100755" or "120000", "blob") or ("160000", "commit"))
             {
                 if (!entries.TryAdd(path, new(fields[0], fields[2].ToLowerInvariant()))) return null;
             }
-            else return null; // Includes symlinks and gitlinks, even if unchanged.
+            else return null;
         }
         var tree = BuildTree(entries);
         var actualDirectories = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -361,15 +382,11 @@ internal static class WorktreeDirtyTreeHasher
         if (environment("GIT_ATTR_SOURCE") is not null || environment("GIT_CONFIG") is not null) return false;
         var home = EffectiveHome(environment);
         if (string.IsNullOrEmpty(home)) return false;
-        var global = environment("GIT_CONFIG_GLOBAL");
-        if (global is not null) sources.Add(global);
-        else
-        {
-            sources.Add(Path.Combine(home, ".gitconfig"));
-            sources.Add(Path.Combine(environment("XDG_CONFIG_HOME") ?? Path.Combine(home, ".config"), "git", "config"));
-        }
+        // Git applies configuration from lowest to highest precedence.
         if (!GitBooleanTrue(environment("GIT_CONFIG_NOSYSTEM")))
         {
+            if (OperatingSystem.IsWindows()) sources.Add(Path.Combine(environment("PROGRAMDATA") ??
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Git", "config"));
             var system = environment("GIT_CONFIG_SYSTEM");
             if (system is null)
             {
@@ -377,8 +394,13 @@ internal static class WorktreeDirtyTreeHasher
                 system = Path.Combine(installation.Root, "etc", "gitconfig");
             }
             sources.Add(system);
-            if (OperatingSystem.IsWindows()) sources.Add(Path.Combine(environment("PROGRAMDATA") ??
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Git", "config"));
+        }
+        var global = environment("GIT_CONFIG_GLOBAL");
+        if (global is not null) sources.Add(global);
+        else
+        {
+            sources.Add(Path.Combine(environment("XDG_CONFIG_HOME") ?? Path.Combine(home, ".config"), "git", "config"));
+            sources.Add(Path.Combine(home, ".gitconfig"));
         }
         return true;
     }

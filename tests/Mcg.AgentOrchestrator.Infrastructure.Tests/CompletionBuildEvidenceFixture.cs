@@ -31,7 +31,10 @@ internal sealed class CompletionBuildEvidenceFixture : WorkerDispatchTestSupport
     internal Action<CompletionBuildEvidenceOperation>? BeforeLaunch;
     internal CompletionBuildEvidenceOperation? Launched;
 
-    internal CompletionBuildEvidenceFixture(bool workerBuildProtocol1 = false, AgentRole role = AgentRole.Developer)
+    internal CompletionBuildEvidenceFixture(
+        bool workerBuildProtocol1 = false, AgentRole role = AgentRole.Developer,
+        ProviderKind workerProviderKind = ProviderKind.Unknown, string command = "codex exec prompt",
+        WorkerContextPackageReceipt? contextReceipt = null)
     {
         Root = CreateSeededDispatchRepository();
         Storage = new DotnetBuildStorageRoot(Path.Combine(Root, "build-storage"));
@@ -45,7 +48,10 @@ internal sealed class CompletionBuildEvidenceFixture : WorkerDispatchTestSupport
                 Directory.CreateDirectory(directory);
                 File.WriteAllText(Path.Combine(directory, "Feature.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
                 File.WriteAllText(Path.Combine(directory, "Feature.cs"), "public sealed class Feature { }");
-            });
+            }, command: command, workerProviderKind: workerProviderKind);
+        if (contextReceipt is not null)
+            fixture.Kernel.RecordDispatchContextPackageReceipt(fixture.Goal.Id, fixture.Task.Id,
+                fixture.Task.LastDispatch!.DispatchedAt, contextReceipt);
         var snapshot = fixture.Kernel.ExportSnapshot();
         if (workerBuildProtocol1)
             snapshot = snapshot with { Goals = snapshot.Goals.Select(goal => goal with
