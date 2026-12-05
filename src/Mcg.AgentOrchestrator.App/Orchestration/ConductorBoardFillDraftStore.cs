@@ -103,14 +103,15 @@ internal sealed partial class ConductorBoardFillDraftStore(string path)
         AlreadyDrafted(items, currentMainHead, ReadAll(newestFirst: true));
 
     internal static HashSet<string> AlreadyDrafted(IReadOnlyList<BacklogItem> items, string? currentMainHead,
-        IReadOnlyList<BoardFillDraftRound> newestFirst)
+        IReadOnlyList<BoardFillDraftRound> newestFirst) =>
+        AlreadyDrafted(items, currentMainHead, new BoardFillItemRoundHistory().Build(newestFirst.Reverse().ToArray()));
+
+    internal static HashSet<string> AlreadyDrafted(IReadOnlyList<BacklogItem> items, string? currentMainHead,
+        BoardFillItemRoundHistory.Snapshot history)
     {
-        // Insertion order identifies the latest round even when the injected clock has not moved.
-        var history = newestFirst.GroupBy(round => round.BacklogItemId)
-            .ToDictionary(group => group.Key, group => group.ToArray());
-        return items.Where(item => history.TryGetValue(item.Id, out var rounds) &&
+        return items.Where(item => history.ForItem(item.Id) is { } rounds &&
             (rounds.Any(round => round.Outcome == "draft" && round.ChangeStamp >= BoardFillReadyItemSelector.ChangeStamp(item)) ||
-             BoardFillStaleItemRule.Excludes(rounds[0], item, currentMainHead)))
+             BoardFillStaleItemRule.Excludes(rounds.Peek(), item, currentMainHead)))
             .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
     }
 

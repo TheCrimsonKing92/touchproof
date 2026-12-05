@@ -97,7 +97,7 @@ public sealed class GitLaunchWindowCensusTests
         var head = fixture.Git("rev-parse", "HEAD").Trim();
         var candidate = new TickTestImpactPlanMemo.Candidate(fixture.Repo, head, head, head);
         var info = Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));
-        File.WriteAllText(Path.Combine(info.FullName, "exclude"), "[ab].tmp\n");
+        File.WriteAllText(Path.Combine(info.FullName, "exclude"), "[[:alpha:]].tmp\n");
         var rooted = Path.Combine(fixture.Root, "outside.cs");
         using var census = GitLaunchWindowCensus.Install();
         _ = TickTestImpactPlanMemo.CanReuse(candidate, [rooted], fixture.ReadEnvironment);

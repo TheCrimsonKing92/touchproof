@@ -121,10 +121,11 @@ internal sealed partial class ConductorBoardFillHost
         var held = Harvest(now);
         ReportFinished();
         var schedulingBacklog = policy.BoardFillMode == ConductorBoardFillMode.Shadow ? _schedulingBacklog : null;
-        var newestFirst = schedulingBacklog is null ? null : ReadRounds(newestFirst: true);
+        (IReadOnlyList<BoardFillDraftRound> Rounds, BoardFillItemRoundHistory.Snapshot History)? snapshot =
+            schedulingBacklog is null ? null : ReadRoundsWithHistory();
         IReadOnlyList<BacklogItem> AcquireItems() => ConductorTickStepLedger.MeasureBoardFill(
             ConductorTickStepLedger.BoardFillBacklogAcquisition, () => ConductorTickStepLedger.CountBacklogRows(
-                schedulingBacklog?.Invoke(newestFirst!, now, _epicMembership.QuestionIds()) ?? _backlog()));
+                schedulingBacklog?.Invoke(snapshot!.Value.Rounds, now, _epicMembership.QuestionIds()) ?? _backlog()));
         IReadOnlySet<string>? ReadEpicMembership(IReadOnlyList<BacklogItem> backlog) =>
             ConductorTickStepLedger.MeasureBoardFill(ConductorTickStepLedger.BoardFillEpicMembership,
                 () => _epicMembership.Read(backlog, now));
@@ -135,7 +136,7 @@ internal sealed partial class ConductorBoardFillHost
                 () => ServiceFiling(items, epicMembers, allowStart: schedulingBacklog is null));
 
         using var selection = ConductorTickStepLedger.OpenBoardFillStep(ConductorTickStepLedger.BoardFillSelectionFiling);
-        newestFirst ??= ReadRounds(newestFirst: true);
+        var (newestFirst, history) = snapshot ?? ReadRoundsWithHistory();
         var rounds = newestFirst.Reverse().ToArray();
         var goals = kernel.Goals.ToArray();
         var admission = epicMembers is null ? (Allowed: false, Reason: (string?)null)
@@ -151,7 +152,7 @@ internal sealed partial class ConductorBoardFillHost
             if (epicMembers is null) admission = (false, null);
         }
         var stopped = BoardFillConsecutiveNonDraftRounds.StoppedItems(rounds, now);
-        var excluded = ConductorBoardFillDraftStore.AlreadyDrafted(items, observedMain, newestFirst);
+        var excluded = ConductorBoardFillDraftStore.AlreadyDrafted(items, observedMain, history);
         excluded.UnionWith(stopped.Keys);
         Func<BacklogItem, BacklogReadiness>? readiness = null;
         var evaluate = ConductorTickStepLedger.CountReadinessEvaluations(item => ConductorTickStepLedger.MeasureBoardFill(
@@ -185,8 +186,12 @@ internal sealed partial class ConductorBoardFillHost
         return null;
     }
 
-    private IReadOnlyList<BoardFillDraftRound> ReadRounds(bool newestFirst = false) =>
-        ConductorTickStepLedger.MeasureBoardFill(ConductorTickStepLedger.BoardFillRoundRead, () => Rounds.Read(newestFirst));
+    private IReadOnlyList<BoardFillDraftRound> ReadRounds() =>
+        ConductorTickStepLedger.MeasureBoardFill(ConductorTickStepLedger.BoardFillRoundRead, () => Rounds.Read());
+
+    private (IReadOnlyList<BoardFillDraftRound> Rounds, BoardFillItemRoundHistory.Snapshot History) ReadRoundsWithHistory() =>
+        ConductorTickStepLedger.MeasureBoardFill(ConductorTickStepLedger.BoardFillRoundRead,
+            () => Rounds.ReadNewestWithHistory());
 
     private (bool Allowed, string? Reason) DraftAdmission(IReadOnlyList<Goal> goals,
         IReadOnlyList<BoardFillDraftRound> rounds, ConductorAutonomyPolicy policy, bool held, DateTimeOffset now)

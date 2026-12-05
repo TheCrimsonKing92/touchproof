@@ -9,7 +9,7 @@ using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 public sealed class GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec
 {
     [Xunit.Fact]
-    public void ChangedFiles_IntegrationPresent_ResolvesThenLaunchesOnlyDiff()
+    public void ChangedFiles_IntegrationPresent_ResolvesInProcessWithoutLaunch()
     {
         using var repo = new Repository();
         repo.Run("branch", "main");
@@ -19,16 +19,15 @@ public sealed class GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec
 
         var files = GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(repo.Root, "main");
 
-        // File-resolved branches need neither a one-shot probe nor a persistent reader.
-        Assert.Equal(new[] { "diff" }, launches.Commands);
-        Assert.Equal("main...HEAD", Assert.Single(launches.Diffs)[^1]);
+        Assert.Empty(launches.Commands);
+        Assert.Empty(launches.Diffs);
         Assert.Equal(new[] { "change.txt" }, files);
         launches.Clear();
 
         files = GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(repo.Root, "main");
 
-        Assert.Equal(new[] { "diff" }, launches.Commands);
-        Assert.Equal("main...HEAD", Assert.Single(launches.Diffs)[^1]);
+        Assert.Empty(launches.Commands);
+        Assert.Empty(launches.Diffs);
         Assert.Equal(new[] { "change.txt" }, files);
     }
 
@@ -67,7 +66,7 @@ public sealed class GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec
     }
 
     [Xunit.Fact]
-    public void ChangedFiles_PackedIntegration_ResolvesWithoutExtraProbe()
+    public void ChangedFiles_PackedIntegration_ResolvesInProcessWithoutLaunch()
     {
         using var repo = new Repository();
         repo.Run("branch", "main");
@@ -80,9 +79,9 @@ public sealed class GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec
 
         var files = GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(repo.Root, "main");
 
-        Assert.Equal(new[] { "diff" }, launches.Commands);
+        Assert.Empty(launches.Commands);
         Assert.Empty(launches.Probes);
-        Assert.Equal("main...HEAD", Assert.Single(launches.Diffs)[^1]);
+        Assert.Empty(launches.Diffs);
         Assert.Equal(new[] { "change.txt" }, files);
     }
 

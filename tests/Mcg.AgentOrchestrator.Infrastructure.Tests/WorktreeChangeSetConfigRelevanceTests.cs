@@ -267,7 +267,7 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
     private static void ArrangeDirtyStatusFallback(WorktreeTreeDigestFixture fixture)
     {
         var info = Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));
-        File.WriteAllText(Path.Combine(info.FullName, "exclude"), "[ab].tmp\n");
+        File.WriteAllText(Path.Combine(info.FullName, "exclude"), "[[:alpha:]].tmp\n");
         File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "tracked edit\n");
     }
 
