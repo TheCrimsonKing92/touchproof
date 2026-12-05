@@ -596,7 +596,8 @@ public sealed record TaskProcessResourceAccounting(
     long PeakMemoryBytes,
     long IoBytes,
     bool Reaped = false,
-    string AccountingSource = "live");
+    string AccountingSource = "live",
+    long? KernelMilliseconds = null);
 
 public interface IModelProvider
 {

@@ -1630,14 +1630,15 @@ internal sealed class OwnedProcessGroup : IDisposable
                 return false;
             }
 
-            var cpuTicks = SaturatingAddNonNegative(basic.TotalUserTime, basic.TotalKernelTime);
+            var times = JobAccountingTimeConverter.Convert(basic.TotalUserTime, basic.TotalKernelTime);
             var ioBytes = SaturatingAdd(
                 SaturatingAdd(extended.IoInfo.ReadTransferCount, extended.IoInfo.WriteTransferCount),
                 extended.IoInfo.OtherTransferCount);
             accounting = new WorkerProcessJobAccounting(
-                cpuTicks / TimeSpan.TicksPerMillisecond,
+                times.CpuMilliseconds,
                 ToInt64(extended.PeakJobMemoryUsed),
-                ToInt64(ioBytes));
+                ToInt64(ioBytes),
+                KernelMilliseconds: times.KernelMilliseconds);
             return true;
         }
 
@@ -1747,16 +1748,6 @@ internal sealed class OwnedProcessGroup : IDisposable
         {
             var result = left + right;
             return result < left ? ulong.MaxValue : result;
-        }
-
-        private static long SaturatingAddNonNegative(long left, long right)
-        {
-            if (left < 0 || right < 0)
-            {
-                return 0;
-            }
-
-            return long.MaxValue - left < right ? long.MaxValue : left + right;
         }
 
         private static long ToInt64(UIntPtr value) => ToInt64(value.ToUInt64());
