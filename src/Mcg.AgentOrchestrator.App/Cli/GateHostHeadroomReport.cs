@@ -196,6 +196,9 @@ internal static class GateHostHeadroomReport
         return new(attempt.GetString()!, outcome.GetString()!, count, rate, values) { ObservedAt = observedAt };
     }
 
+    internal static double? KernelCoreSeconds(Gate gate) =>
+        TryPeak(gate, "kernelTimeTicks", out var ticks) ? ticks / TimeSpan.TicksPerSecond : null;
+
     internal static bool TryPeak(Gate gate, string name, out double peak)
     {
         peak = 0;
