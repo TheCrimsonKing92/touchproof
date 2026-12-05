@@ -670,8 +670,14 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
     public Task<AgentOrchestratorKernel> LoadStatusGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
         CancellationToken cancellationToken = default) => LoadSelectedGoalsAsync(goalIds, includePractices: false, cancellationToken);
 
+    public Task<AgentOrchestratorKernel> LoadAttentionShowGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
+        CancellationToken cancellationToken = default) => LoadSelectedGoalsAsync(goalIds, includePractices: false,
+            cancellationToken, new AttentionShowGoalReader(_readObserver).HydrateAsync);
+
     private async Task<AgentOrchestratorKernel> LoadSelectedGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
-        bool includePractices, CancellationToken cancellationToken)
+        bool includePractices, CancellationToken cancellationToken,
+        Func<SqliteConnection, GoalSnapshot, GoalTaskHistoryStore.DocumentMarkers, CancellationToken, Task<GoalSnapshot>>?
+            hydrateGoal = null)
     {
         ArgumentNullException.ThrowIfNull(goalIds);
         foreach (var id in goalIds)
@@ -679,7 +685,10 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         return await WithBusyRetryAsync(async () =>
         {
             await using var conn = OpenConnection();
-            return await LoadFromConnectionAsync(conn, goalIds, cancellationToken, _readObserver, includePractices);
+            var snapshots = hydrateGoal is null ? null :
+                (await ReadGoalSnapshotsAsync(conn, goalIds, cancellationToken, _readObserver, hydrateGoal)).Values.ToArray();
+            return await LoadFromConnectionAsync(conn, goalIds, cancellationToken, _readObserver, includePractices,
+                preloadedGoals: snapshots);
         }, cancellationToken);
     }
 
@@ -2664,6 +2673,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         {
             using var practiceTiming = new ReloadTimingScope(timing, EngineeringPracticeLoad);
             kernel.SetEngineeringPractices(PracticeRegistryStore.ListActive(conn));
+            readObserver?.Invoke(new("engineering-practices", null));
         }
         return kernel;
     }
@@ -2687,7 +2697,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         SqliteConnection connection, IReadOnlyCollection<GoalId>? goalIds, CancellationToken token,
         Action<GoalSnapshotReadObservation>? readObserver,
         Func<SqliteConnection, GoalSnapshot, GoalTaskHistoryStore.DocumentMarkers, CancellationToken, Task<GoalSnapshot>>?
-            projectTickGoal = null)
+            hydrateGoal = null)
     {
         var snapshots = new Dictionary<string, GoalSnapshot>(StringComparer.Ordinal);
         if (goalIds is { Count: 0 }) return snapshots;
@@ -2704,8 +2714,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                 continue;
 
             readObserver?.Invoke(new("hot-deserialized", id, json.Length));
-            var hydrated = projectTickGoal is not null
-                ? await projectTickGoal(connection, snapshot, markers, token)
+            var hydrated = hydrateGoal is not null
+                ? await hydrateGoal(connection, snapshot, markers, token)
                 : await HydrateReadGoalAsync(connection, snapshot, markers, token, readObserver,
                     hydrateArchive: goalIds is not null);
             snapshots.Add(id, hydrated!);
@@ -2721,7 +2731,16 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         var wasStub = snapshot is { IsMetadataOnly: true };
         if (wasStub && hydrateArchive)
             snapshot = await SnapshotArchive.HydrateAsync(connection, snapshot, token, readObserver);
-        return await TaskHistoryStore.HydrateDecodedAsync(connection, snapshot, markers, wasStub, token, readObserver);
+        return await HydrateTaskHistoryAsync(connection, snapshot, markers, wasStub, token, readObserver);
+    }
+
+    private static Task<GoalSnapshot?> HydrateTaskHistoryAsync(SqliteConnection connection, GoalSnapshot? snapshot,
+        GoalTaskHistoryStore.DocumentMarkers markers, bool wasStub, CancellationToken token,
+        Action<GoalSnapshotReadObservation>? readObserver)
+    {
+        if (snapshot is { IsMetadataOnly: false })
+            readObserver?.Invoke(new("task-history-hydrate", snapshot.Id));
+        return TaskHistoryStore.HydrateDecodedAsync(connection, snapshot, markers, wasStub, token, readObserver);
     }
 
     private static bool TryReadGoalSnapshot(
