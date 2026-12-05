@@ -36,9 +36,7 @@ internal static class DeveloperDeferredTestSelections
         var root = Path.Combine(worktreePath, "tests");
         if (!Directory.Exists(root)) return new DeveloperDeferredTestSelection([], distinctNames);
 
-        var projects = Directory.EnumerateDirectories(root)
-            .Where(directory => Directory.EnumerateFiles(directory, "*.csproj", SearchOption.TopDirectoryOnly).Any())
-            .ToArray();
+        var projects = EnumerateTestProjects(root).ToArray();
         var sourceFiles = projects.ToDictionary(
             project => project,
             project => EnumerateSourceFiles(project).ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase),
@@ -63,13 +61,26 @@ internal static class DeveloperDeferredTestSelections
         return new DeveloperDeferredTestSelection(selections, notRun);
     }
 
-    internal static IEnumerable<string> EnumerateSourceFiles(string root)
+    internal static IEnumerable<string> EnumerateTestProjects(string root, Action<string>? visitDirectory = null)
+    {
+        foreach (var directory in Directory.EnumerateDirectories(root))
+        {
+            visitDirectory?.Invoke(directory);
+            if (Directory.EnumerateFiles(directory, "*.csproj", SearchOption.TopDirectoryOnly).Any())
+                yield return directory;
+        }
+    }
+
+    internal static IEnumerable<string> EnumerateSourceFiles(string root) => EnumerateSourceFiles(root, null);
+
+    internal static IEnumerable<string> EnumerateSourceFiles(string root, Action<string>? visitDirectory)
     {
         var pending = new Stack<string>();
         pending.Push(root);
         while (pending.Count > 0)
         {
             var directory = pending.Pop();
+            visitDirectory?.Invoke(directory);
             foreach (var path in Directory.EnumerateFiles(directory, "*.cs", SearchOption.TopDirectoryOnly))
                 yield return path;
             foreach (var child in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
