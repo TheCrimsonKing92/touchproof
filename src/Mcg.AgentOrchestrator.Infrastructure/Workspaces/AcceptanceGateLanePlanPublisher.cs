@@ -63,15 +63,20 @@ internal static class AcceptanceGateLanePlanPublisher
         Action<AcceptanceGateProgress> emit, TimeProvider clock)
     {
         var path = string.IsNullOrWhiteSpace(attemptPrefix) ? "" : attemptPrefix + AcceptanceGateLanePlan.ArtifactSuffix;
+        string? json = null;
         if (path.Length > 0)
         {
-            try { File.WriteAllText(path, plan.ToJson()); }
+            try
+            {
+                json = plan.ToJson();
+                File.WriteAllText(path, json);
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         var now = clock.GetUtcNow();
         try
         {
-            emit(new(goalId?.Value, "lane-plan", plan.FormatEventTarget(), null, null, null,
+            emit(new(goalId?.Value, "lane-plan", plan.FormatEventTarget(json ?? plan.ToJson()), null, null, null,
                 now, now, now, TimeSpan.Zero, 0, path));
         }
         catch

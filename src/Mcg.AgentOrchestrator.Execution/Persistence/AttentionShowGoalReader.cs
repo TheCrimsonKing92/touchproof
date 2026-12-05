@@ -15,9 +15,13 @@ public sealed partial class SqliteOrchestratorStateRepository
                 snapshot = await ReadArchiveAsync(connection, snapshot, token);
 
             // Kernel restoration repairs orphaned task waits from the timeline and task histories.
-            if (snapshot.Status is GoalStatus.Parked or GoalStatus.Completed or GoalStatus.Failed or
-                GoalStatus.Cancelled or GoalStatus.Superseded ||
-                snapshot.Tasks?.Any(task => task?.Status == WorkTaskStatus.WaitingForHuman) != true)
+            var hasLiveTaskWait = snapshot.Status is not (GoalStatus.Parked or GoalStatus.Completed or
+                GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded) &&
+                snapshot.Tasks?.Any(task => task?.Status == WorkTaskStatus.WaitingForHuman) == true;
+            // Accepted feedback stays inline, but delivery classification needs the latest dispatch.
+            if (snapshot.Status == GoalStatus.Parked || (!hasLiveTaskWait &&
+                snapshot.Tasks?.Any(task => task is { AcceptedRetryFeedback: not null,
+                    Status: not (WorkTaskStatus.Completed or WorkTaskStatus.Cancelled) }) != true))
             {
                 // Snapshots with a table-backed timeline omit the inline property.
                 return snapshot.Timeline is null ? snapshot with { Timeline = [] } : snapshot;

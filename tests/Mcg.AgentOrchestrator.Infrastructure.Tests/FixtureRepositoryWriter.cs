@@ -290,7 +290,18 @@ internal sealed class FixtureRepositoryWriter
 
     private void ReadTree(string id, string prefix, Dictionary<string, string> files)
     {
-        var tree = ReadObject(id, "tree");
+        foreach (var (mode, entry, child) in ReadTreeEntries(ReadObject(id, "tree")))
+        {
+            var name = prefix + entry;
+            ValidatePath(name);
+            if (mode == "40000") ReadTree(child, name + "/", files);
+            else if (mode == "100644") files.Add(name, child);
+            else throw new InvalidDataException("Unsupported tree mode.");
+        }
+    }
+
+    internal static IEnumerable<(string Mode, string Name, string Id)> ReadTreeEntries(byte[] tree)
+    {
         var offset = 0;
         while (offset < tree.Length)
         {
@@ -298,12 +309,9 @@ internal sealed class FixtureRepositoryWriter
             var end = Array.IndexOf(tree, (byte)0, space + 1);
             if (space < offset || end < space || end + 21 > tree.Length) throw new InvalidDataException("Invalid tree.");
             var mode = Encoding.ASCII.GetString(tree, offset, space - offset);
-            var name = prefix + Encoding.UTF8.GetString(tree, space + 1, end - space - 1);
-            ValidatePath(name);
+            var name = Encoding.UTF8.GetString(tree, space + 1, end - space - 1);
             var child = Convert.ToHexStringLower(tree.AsSpan(end + 1, 20));
-            if (mode == "40000") ReadTree(child, name + "/", files);
-            else if (mode == "100644") files.Add(name, child);
-            else throw new InvalidDataException("Unsupported tree mode.");
+            yield return (mode, name, child);
             offset = end + 21;
         }
     }

@@ -9,7 +9,7 @@ internal static partial class CliCommandHandlers
     private static bool HandleAttentionAnswer(
         IReadOnlyList<string> parts, CliExecutionContext context, CollaborationItemStore store)
     {
-        parts = AttentionAnswerMetadata.StripScopeGrant(parts, out var scopeGrant);
+        parts = AttentionAnswerMetadata.StripBriefEdits(parts, out var scopeGrant, out var criterionOwnerMapping);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
         parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
         if (waitSeconds.HasValue && emitAgentReadEnvelope)
@@ -44,6 +44,7 @@ internal static partial class CliCommandHandlers
         var answer = ResolveTextArgument(answerParts, scoped ? 4 : 3,
             CliCommandHelp.AttentionUsage, "--text-file");
         (OperatorAnswerTargetKind Kind, string Id) target;
+        var clarification = globalClarification;
 
         if (globalHumanRequest)
         {
@@ -53,7 +54,6 @@ internal static partial class CliCommandHandlers
         }
         else
         {
-            CollaborationItem? clarification = globalClarification;
             if (scoped)
             {
                 var scopedClarifications = AllClarificationsForGoal(store, goal!);
@@ -80,7 +80,8 @@ internal static partial class CliCommandHandlers
         }
 
     Submit:
-        AttentionAnswerMetadata.ValidateScopeGrant(context, goal!, target, scopeGrant, amendmentDisposition);
+        AttentionAnswerMetadata.ValidateBriefEdits(context, goal!, target, scopeGrant, amendmentDisposition,
+            clarification, criterionOwnerMapping);
         if (amendmentDisposition is not null && (target.Kind != OperatorAnswerTargetKind.HumanInput ||
             !context.Kernel.HumanInputRequests.Any(request => request.Id.Value == target.Id && request.Amendment is not null)))
             throw new ArgumentException("--amendment requires a request carrying a Planner brief amendment payload.");
@@ -89,7 +90,7 @@ internal static partial class CliCommandHandlers
         var intentId = Guid.NewGuid().ToString("N");
         var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer,
             attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"),
-            route, cause, amendmentDisposition, scopeGrant);
+            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping);
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
             OperatorIntentVerbs.Answer, goal.Id.Value, TaskId: null,
@@ -105,5 +106,4 @@ internal static partial class CliCommandHandlers
             throw new CliExitException(exitCode);
         return false;
     }
-
 }

@@ -78,7 +78,13 @@ public sealed class LogDirectoryRetentionSweepScenarioTests
         var sweep = Assert.IsType<StorageRetentionResult>(result.ArtifactRetention);
         Assert.False(sweep.Failed);
         Assert.All(removed, path => Assert.False(File.Exists(path), path));
-        Assert.All(retained.Concat(nonFamily), path => Assert.True(File.Exists(path), path));
+        var rotatedConductEvent = nonFamily[1];
+        Assert.All(retained.Concat(nonFamily).Where(path => path != rotatedConductEvent),
+            path => Assert.True(File.Exists(path), path));
+        Assert.False(File.Exists(rotatedConductEvent));
+        var conductDecision = Assert.Single(sweep.Decisions, decision => decision.Path == rotatedConductEvent);
+        Assert.Equal(EvidenceRetentionAction.Deleted, conductDecision.Action);
+        Assert.Equal("conduct-event-generation-past-age", conductDecision.Reason);
         var familyDecisions = sweep.Decisions.Where(decision => decision.Reason.StartsWith("log-family-",
             StringComparison.Ordinal)).ToArray();
         Assert.Equal(removed.Count + retained.Count, familyDecisions.Length);

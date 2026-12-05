@@ -41,14 +41,13 @@ public sealed class ConductEventsLogTailTests
     }
 
     [Fact]
-    public void Rows_WriterRotationAndPrune_MatchesFreshTailWithoutOldRows()
+    public void Rows_WriterRotationAndRemovedGeneration_MatchesFreshTailWithoutOldRows()
     {
         using var fixture = new Fixture();
         var tail = new ConductEventsLogTail();
         string? oldest = null;
         (DateTimeOffset At, string Detail)[] oldestRows = [];
         var rotated = new HashSet<string>(StringComparer.Ordinal);
-        var pruned = false;
         for (var index = 0; index < 32; index++)
         {
             fixture.Append(index + new string('x', 600));
@@ -64,15 +63,16 @@ public sealed class ConductEventsLogTailTests
                 oldestRows = new ConductEventsLogTail().Rows([oldest]).ToArray();
                 Assert.NotEmpty(oldestRows);
             }
-            if (oldest is not null && !File.Exists(oldest))
-            {
-                Assert.All(oldestRows, row => Assert.DoesNotContain(row, rows));
-                pruned = true;
-                break;
-            }
+            if (rotated.Count >= 2) break;
         }
         Assert.True(rotated.Count >= 2, "The writer must rotate at least twice.");
-        Assert.True(pruned, "The writer must prune the oldest generation.");
+        Assert.NotNull(oldest);
+        Assert.True(File.Exists(oldest));
+        File.Delete(oldest);
+        var remaining = fixture.Paths();
+        var remainingRows = tail.Rows(remaining);
+        Assert.Equal(new ConductEventsLogTail().Rows(remaining), remainingRows);
+        Assert.All(oldestRows, row => Assert.DoesNotContain(row, remainingRows));
     }
 
     [Fact]

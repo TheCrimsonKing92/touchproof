@@ -1,6 +1,5 @@
-using System.Globalization;
-using System.Numerics;
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.App.Orchestration;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -25,16 +24,8 @@ internal static class FleetHandoffAttention
     internal static Failure? ReadUnresolved(string path, IReadOnlySet<string> projectNames,
         CancellationToken cancellationToken)
     {
-        var events = new List<Event>();
-        foreach (var file in RotatedGenerations(path).Append(path))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            ReadEvents(file, projectNames, events, cancellationToken);
-        }
-
-        // Stable ordering preserves rotation chronology and line order when timestamps tie.
-        var ordered = events.OrderBy(item => item.At).ToArray();
-        var index = Array.FindLastIndex(ordered, IsOutcome);
+        var ordered = NewestEvents(path, projectNames, cancellationToken);
+        var index = Array.FindIndex(ordered, IsOutcome);
         if (index < 0 || ordered[index].Name != Failed) return null;
 
         var failure = ordered[index];
@@ -42,15 +33,12 @@ internal static class FleetHandoffAttention
         var tick = failure.Field("tick");
         var phase = failure.Field("phase");
         Event? schema = null;
-        var boundaryIndex = index - 1;
-        while (boundaryIndex >= 0 && ordered[boundaryIndex].Name != Staging && !IsOutcome(ordered[boundaryIndex]))
-            boundaryIndex--;
-
-        var staging = boundaryIndex >= 0 && ordered[boundaryIndex].Name == Staging ? ordered[boundaryIndex] : null;
+        var boundary = PreviousBoundary(ordered, index);
+        var staging = boundary >= 0 && ordered[boundary].Name == Staging ? ordered[boundary] : null;
         var stagedAttempt = staging?.Field("attempt");
         var knownAttempt = attempt ?? stagedAttempt;
-        var first = staging is null ? boundaryIndex + 1 : boundaryIndex;
-        for (var i = index - 1; i >= first; i--)
+        var last = boundary < 0 ? ordered.Length - 1 : staging is null ? boundary - 1 : boundary;
+        for (var i = index + 1; i <= last; i++)
         {
             var candidate = ordered[i];
             var candidateAttempt = candidate.Field("attempt") ?? stagedAttempt;
@@ -94,25 +82,33 @@ internal static class FleetHandoffAttention
         return $"Pending schema stores are {string.Join(", ", entries)}{compatibility}";
     }
 
-    private static string[] RotatedGenerations(string path)
+    private static Event[] NewestEvents(string path, IReadOnlySet<string> projectNames,
+        CancellationToken cancellationToken)
     {
-        var directory = Path.GetDirectoryName(path) ?? ".";
-        var stem = Path.GetFileNameWithoutExtension(path);
-        var extension = Path.GetExtension(path);
-        var pattern = new Regex($@"^{Regex.Escape(stem)}-(?<stamp>\d{{14}})(?:-(?<index>\d+))?{Regex.Escape(extension)}$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        try
+        var events = new List<Event>();
+        Event[] ordered = [];
+        DateTimeOffset? earliest = null;
+        foreach (var file in ConductEventLogGenerations.NewestFirst(path, writerNamesOnly: true))
         {
-            return Directory.EnumerateFiles(directory, $"{stem}-*{extension}")
-                .Select(file => (File: file, Match: pattern.Match(Path.GetFileName(file))))
-                .Where(item => item.Match.Success)
-                .OrderBy(item => item.Match.Groups["stamp"].Value, StringComparer.Ordinal)
-                .ThenBy(item => BigInteger.TryParse(item.Match.Groups["index"].Value,
-                    NumberStyles.None, CultureInfo.InvariantCulture, out var index) ? index : BigInteger.Zero)
-                .Select(item => item.File).ToArray();
+            cancellationToken.ThrowIfCancellationRequested();
+            // Backdated events can arrive after a rotation. Keep checking any generation that
+            // could change the newest outcome or the preceding context of a failure.
+            if (earliest is { } cutoff && !ConductEventLogGenerations.MayContainEventsSince(file, cutoff)) continue;
+            var start = events.Count;
+            ReadEvents(file, projectNames, events, cancellationToken);
+            if (events.Count == start) continue;
+            events.Reverse(start, events.Count - start);
+            ordered = events.OrderByDescending(item => item.At).ToArray();
+            var outcome = Array.FindIndex(ordered, IsOutcome);
+            if (outcome < 0) continue;
+            var boundary = ordered[outcome].Name == Failed ? PreviousBoundary(ordered, outcome) : outcome;
+            earliest = boundary < 0 ? null : ordered[boundary].At;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+        return ordered;
     }
+
+    private static int PreviousBoundary(Event[] events, int outcome) =>
+        Array.FindIndex(events, outcome + 1, item => item.Name == Staging || IsOutcome(item));
 
     private static void ReadEvents(string path, IReadOnlySet<string> projectNames, List<Event> events,
         CancellationToken cancellationToken)

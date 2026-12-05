@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -29,8 +30,14 @@ public sealed class HostTestSettingsLanePlanTests
         File.WriteAllText(fixture.ConfigurationPath, "{}");
         writer.Complete("completed");
         Assert.Equal(2, events.Count);
-        var json = File.ReadAllText(prefix + AcceptanceGateLanePlan.ArtifactSuffix);
-        Assert.Equal("GATE_LANE_PLAN " + json, events[^1].CurrentTarget);
+        var artifactPath = prefix + AcceptanceGateLanePlan.ArtifactSuffix;
+        Assert.Equal(artifactPath, events[^1].HeartbeatPath);
+        var json = File.ReadAllBytes(artifactPath);
+        var target = events[^1].CurrentTarget;
+        var digest = Convert.ToHexStringLower(SHA256.HashData(json));
+        Assert.StartsWith("GATE_LANE_PLAN ", target, StringComparison.Ordinal);
+        Assert.EndsWith(FormattableString.Invariant($"plan_bytes={json.Length} sha256={digest}"), target, StringComparison.Ordinal);
+        Assert.DoesNotContain("{", target, StringComparison.Ordinal);
         var plan = JsonSerializer.Deserialize<AcceptanceGateLanePlan>(json, AcceptanceGateLanePlan.JsonOptions)!;
         Assert.Equal(2, plan.LaneTestSettings.Count);
         Assert.Equal("remote", plan.LaneTestSettings[0].Lane);

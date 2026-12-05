@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class ConductorGenerationStatusTests
 {
@@ -64,12 +65,74 @@ public sealed class ConductorGenerationStatusTests
         Assert.Equal(0, calls);
     }
 
-    private static string ReadStatus(OrchestratorWorkspace workspace, Func<string?> mainCommit)
+    [Fact]
+    public async Task RunEventStoreBuild_TickingGenerationWithoutLogBuild_ShowsSupervisorAndLoopBuild()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        WriteEvents(fixture.Workspace, build: null);
+        var store = new SqliteRunEventStore(fixture.Workspace.RunEventStorePath);
+        await WriteStoreBuild(store, BuildCommit, StartedAt.AddMinutes(-1));
+        var latestTick = StartedAt.AddMinutes(2);
+        await store.AppendAsync(new(RunEventTypes.ConductorTick, null, "tick", "complete",
+            "tick=1", null, StartedAt.AddMinutes(1)));
+        await store.AppendAsync(new(RunEventTypes.ConductorTick, null, "tick", "complete",
+            "tick=2", null, latestTick));
+
+        var text = ReadStatus(fixture.Workspace, () => BuildCommit, owner: 1234);
+
+        Assert.Contains($"Conductor: running (pid 1234){Environment.NewLine}", text);
+        Assert.Contains($"Latest tick: {latestTick:O}{Environment.NewLine}", text);
+        Assert.Contains($"Supervisor build: {BuildCommit}{Environment.NewLine}", text);
+        Assert.Contains($"Loop build: {BuildCommit} (supervisor build; no activation since supervisor start){Environment.NewLine}", text);
+        AssertGeneration(text, $"Generation: current with main (running {BuildCommit}, main {BuildCommit})");
+    }
+
+    [Fact]
+    public async Task NoBuildInLogOrRunEventStore_ReportsUnavailable()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        WriteEvents(fixture.Workspace, build: null);
+        var store = new SqliteRunEventStore(fixture.Workspace.RunEventStorePath);
+        await store.AppendAsync(new(RunEventTypes.ConductorTick, null, "tick", "complete",
+            "tick=1", null, StartedAt.AddMinutes(1)));
+
+        var text = ReadStatus(fixture.Workspace, () => BuildCommit, owner: 1234);
+
+        Assert.Contains($"Supervisor build: unavailable{Environment.NewLine}", text);
+        Assert.Contains($"Loop build: unavailable{Environment.NewLine}", text);
+        AssertGeneration(text, "Generation: unavailable (no supervisor build recorded)");
+    }
+
+    [Fact]
+    public async Task LogBuildWinsOverRunEventStoreBuild()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        WriteEvents(fixture.Workspace, BuildCommit);
+        const string storeBuild = "123456789abcdef0123456789abcdef0123456789";
+        var store = new SqliteRunEventStore(fixture.Workspace.RunEventStorePath);
+        await WriteStoreBuild(store, storeBuild, StartedAt.AddMinutes(11));
+
+        var text = ReadStatus(fixture.Workspace, () => BuildCommit);
+
+        Assert.Contains($"Supervisor build: {BuildCommit}{Environment.NewLine}", text);
+        Assert.Contains($"Loop build: {BuildCommit} (supervisor build; no activation since supervisor start){Environment.NewLine}", text);
+        AssertGeneration(text, $"Generation: current with main (running {BuildCommit}, main {BuildCommit})");
+        Assert.DoesNotContain(storeBuild, text);
+    }
+
+    private static async Task WriteStoreBuild(SqliteRunEventStore store, string build, DateTimeOffset at)
+    {
+        var json = JsonSerializer.Serialize(new { commitSha = build });
+        await store.AppendAsync(new(RunEventTypes.ConductorSupervision, null, "supervisor-build", "active",
+            "SUPERVISOR_BUILD " + json, json, at));
+    }
+
+    private static string ReadStatus(OrchestratorWorkspace workspace, Func<string?> mainCommit, int? owner = null)
     {
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => StartedAt.AddDays(-1),
+            lockProbe: new ConductorVerbStartTests.FixedProbe(owner), bootTime: () => StartedAt.AddDays(-1),
             mainCommit: mainCommit, output: output, error: error);
         Assert.Equal(0, exit);
         Assert.Equal("", error.ToString());

@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed record ConductorAuthorRoundInput(
     ConductorAuthorItem Item, string GoalBrief, string RefinedSpec,
     SpecRefinerPrecedent? MatchingPrecedent, ConductorLessonSelection? Lessons = null,
-    int Attempt = 1, Func<bool>? TryConsumeFallbackAttempt = null);
+    int Attempt = 1, Func<bool>? TryConsumeFallbackAttempt = null,
+    IReadOnlyList<StandingRuling>? CoveringRulings = null);
 
 internal interface IConductorAuthorModelRound
 {

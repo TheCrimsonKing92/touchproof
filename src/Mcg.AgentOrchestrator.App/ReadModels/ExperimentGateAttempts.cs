@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.OwnerConsole;
+using Mcg.AgentOrchestrator.App.Orchestration;
 
 namespace Mcg.AgentOrchestrator.App.ReadModels;
 
@@ -8,47 +9,30 @@ internal static class ExperimentGateAttempts
     internal static IReadOnlyCollection<DateTimeOffset> Read(string conductEventsLogPath)
     {
         var attempts = new Dictionary<AttemptIdentity, DateTimeOffset>();
-        var fullPath = Path.GetFullPath(conductEventsLogPath);
-        var directory = Path.GetDirectoryName(fullPath)!;
-        string[] rotated;
-        try
+        var earliest = DateTimeOffset.UtcNow.AddDays(-1);
+        foreach (var path in ConductEventLogGenerations.OldestFirst(conductEventsLogPath, earliest))
         {
-            rotated = Directory.GetFiles(directory,
-                $"{Path.GetFileNameWithoutExtension(fullPath)}-*{Path.GetExtension(fullPath)}",
-                SearchOption.TopDirectoryOnly);
-        }
-        catch (DirectoryNotFoundException) { return []; }
-
-        foreach (var path in rotated.Prepend(fullPath))
-        {
-            try
+            foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                while (reader.ReadLine() is { } line)
+                if (!ConductEventFileSource.TryParse(line, out var item)) continue;
+                var completed = item!.EventKind switch
                 {
-                    if (!ConductEventFileSource.TryParse(line, out var item)) continue;
-                    var completed = item!.EventKind switch
-                    {
-                        "acceptance" => Token(item.Detail, "result=") is { } result &&
-                            (result.Equals("passed", StringComparison.OrdinalIgnoreCase) ||
-                             result.Equals("failed", StringComparison.OrdinalIgnoreCase)),
-                        "acceptance-cohort" => item.Detail.StartsWith("ACCEPTANCE_COHORT_CHILD_COMPLETED ", StringComparison.Ordinal),
-                        _ => false
-                    };
-                    if (!completed) continue;
-                    // Lifecycle completions can be emitted again on later ticks with new detail and
-                    // timestamps. Events without an attempt id use the entire parsed event instead.
-                    var attemptId = Token(item.Detail, "attempt=");
-                    var identity = !string.IsNullOrEmpty(attemptId)
-                        ? new AttemptIdentity(item.EventKind, attemptId, null, null, null)
-                        : new AttemptIdentity(item.EventKind, null, item.GoalId, item.Timestamp, item.Detail);
-                    if (!attempts.TryGetValue(identity, out var previous) || item.Timestamp < previous)
-                        attempts[identity] = item.Timestamp;
-                }
+                    "acceptance" => Token(item.Detail, "result=") is { } result &&
+                        (result.Equals("passed", StringComparison.OrdinalIgnoreCase) ||
+                         result.Equals("failed", StringComparison.OrdinalIgnoreCase)),
+                    "acceptance-cohort" => item.Detail.StartsWith("ACCEPTANCE_COHORT_CHILD_COMPLETED ", StringComparison.Ordinal),
+                    _ => false
+                };
+                if (!completed) continue;
+                // Lifecycle completions can be emitted again on later ticks with new detail and
+                // timestamps. Events without an attempt id use the entire parsed event instead.
+                var attemptId = Token(item.Detail, "attempt=");
+                var identity = !string.IsNullOrEmpty(attemptId)
+                    ? new AttemptIdentity(item.EventKind, attemptId, null, null, null)
+                    : new AttemptIdentity(item.EventKind, null, item.GoalId, item.Timestamp, item.Detail);
+                if (!attempts.TryGetValue(identity, out var previous) || item.Timestamp < previous)
+                    attempts[identity] = item.Timestamp;
             }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
         }
         return attempts.Values.ToArray();
     }

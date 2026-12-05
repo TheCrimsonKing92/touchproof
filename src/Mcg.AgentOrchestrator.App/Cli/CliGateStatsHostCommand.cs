@@ -133,6 +133,8 @@ internal static class CliGateStatsHostCommand
             cells.Add(FormattableString.Invariant($"{name}.peak={peak:R}"));
             cells.Add(FormattableString.Invariant($"{name}.p95={p95:R}"));
         }
+        var kernelCoreSeconds = GateHostHeadroomReport.KernelCoreSeconds(gate);
+        cells.Add($"kernelCoreSeconds={kernelCoreSeconds?.ToString("R", CultureInfo.InvariantCulture) ?? "-"}");
         output.WriteLine(string.Join('\t', cells));
     }
 
@@ -144,7 +146,8 @@ internal static class CliGateStatsHostCommand
             ["outcome"] = gate.Outcome,
             ["sampleCount"] = gate.SampleCount,
             ["launchesPerSecond"] = gate.LaunchesPerSecond,
-            ["resources"] = gate.Resources
+            ["resources"] = gate.Resources,
+            ["kernelCoreSeconds"] = GateHostHeadroomReport.KernelCoreSeconds(gate)
         };
         foreach (var (name, peak, p95) in LatencyMilliseconds(gate))
             result.Add(name, new { peak, p95 });

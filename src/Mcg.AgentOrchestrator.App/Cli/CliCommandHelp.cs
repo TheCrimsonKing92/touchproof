@@ -33,7 +33,7 @@ internal static class CliCommandHelp
     public const string GateSatisfiedUsage = "Usage: gate-satisfied <request-id|task-note-record-id> <deliverable-id> <evidence> | gate-satisfied <request-id|task-note-record-id> <deliverable-id> --text-file <path>";
     private const string AttentionShowSyntax = "attention show [--all|--include-parked] [--limit <n>] [[--goal] <goal-id-prefix>]";
     internal const string AttentionShowUsage = "Usage: " + AttentionShowSyntax;
-    public const string AttentionUsage = "Usage: attention [list] --json | attention list --summary --json | attention list --json --summary | attention show [--goal] [<goal-id-prefix>] --json | " + AttentionShowSyntax + " | attention dismiss --item <item-id or full human-input request id> | attention dismiss [--goal] <goal-id-prefix> (collaboration items and human-input requests) | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> <answer> [--amendment accept|decline] [--grant-file <path> --grant-purpose <text> [--grant-new]] [--json] | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline] [--grant-file <path> --grant-purpose <text> [--grant-new]] [--route developer [--cause <RetryCause>]] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
+    public const string AttentionUsage = "Usage: attention [list] --json | attention list --summary --json | attention list --json --summary | attention show [--goal] [<goal-id-prefix>] --json | " + AttentionShowSyntax + " | attention dismiss --item <item-id or full human-input request id> | attention dismiss [--goal] <goal-id-prefix> (collaboration items and human-input requests) | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> <answer> [--amendment accept|decline] [--grant-file <path> --grant-purpose <text> [--grant-new]] [--map-criterion <number> --map-owner <acceptance|operator>] [--json] | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline] [--grant-file <path> --grant-purpose <text> [--grant-new]] [--map-criterion <number> --map-owner <acceptance|operator>] [--route developer [--cause <RetryCause>]] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string AbandonGoalUsage = "Usage: abandon-goal <goal-id-prefix> <reason> [--confirm-goal-abandon] | abandon-goal <goal-id-prefix> --text-file <path> [--confirm-goal-abandon]";
     public const string CancelGoalUsage = "Usage: cancel-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | cancel-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";
     public const string SupersedeGoalUsage = "Usage: supersede-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | supersede-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";
@@ -421,7 +421,8 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry AttentionAnswer = Attention with
     {
-        Flags = Attention.Flags.Concat([OperatorIntentSubmissionWait.Flag, "--json", "--grant-file", "--grant-purpose", "--grant-new"])
+        Flags = Attention.Flags.Concat([OperatorIntentSubmissionWait.Flag, "--json", "--grant-file", "--grant-purpose", "--grant-new",
+            "--map-criterion", "--map-owner"])
             .ToHashSet(StringComparer.OrdinalIgnoreCase)
     };
 
@@ -1036,7 +1037,7 @@ internal static class CliCommandHelp
             "--backlog-item", "--backlog-coverage", "--ideation", "--researcher", "--planner",
             "--developer", "--tester", "--reviewer", "--wait", "--epic", "--since", "--backlog", "--step-file", "--at", "--by",
             "--home-build-blocked-commit", "--override-draft-checks", "--bundled-reason", "--model", "--profile", "--effort",
-            "--candidate-arg", "--grant-file", "--grant-purpose"
+            "--candidate-arg", "--grant-file", "--grant-purpose", "--map-criterion", "--map-owner"
         };
 
     public static bool TryPrintStartupHelp(IReadOnlyList<string> args)
