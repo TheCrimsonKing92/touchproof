@@ -21,6 +21,25 @@ public sealed class AuthorBriefDraftPromptTests
     }
 
     [Fact]
+    public void Prompt_puts_both_lane_placement_files_in_scope_for_new_test_class()
+    {
+        var item = new BacklogItem("item", "Draft title", "Draft body", BacklogItemStatus.Open,
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null);
+        var prompt = AuthorBriefDraftPrompt.Render(item, ConductorLessonSelection.Empty,
+            CliAuthorDraftCommandTests.Fixture.MainSha);
+        var instruction = Assert.Single(prompt.ReplaceLineEndings("\n").Split('\n'),
+            line => line.Contains("When a brief adds a new test class", StringComparison.Ordinal));
+
+        Assert.Contains("FullyQualifiedName~ substring", instruction);
+        Assert.Contains("collection needs an explicit lane", instruction);
+        Assert.Contains("If either applies", instruction);
+        Assert.Contains("config/acceptance-manifest.json", instruction);
+        Assert.Contains("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs", instruction);
+        Assert.Contains("in Scope solely to place that class in its lane and pin its membership", instruction);
+        Assert.Empty(GoalReadinessPreflight.FindHighRiskSignals(instruction));
+    }
+
+    [Fact]
     public async Task Command_prompt_carries_backlog_annotations_lessons_rules_and_clarification_launcher_settings()
     {
         using var fixture = new CliAuthorDraftCommandTests.Fixture();
