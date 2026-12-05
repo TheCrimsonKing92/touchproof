@@ -733,11 +733,11 @@ public sealed class CliCommandTestsGoalBoard : CliCommandTestBase
                 owner,
                 ConductorDriver.EvidenceMutationLeaseDuration));
             using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(
-                       $"Data Source={workspace.SqliteStatePath};Pooling=False"))
+                       $"Data Source={AcceptanceLeaseCoordinationStore.PathFor(workspace.SqliteStatePath)};Mode=ReadWrite;Pooling=False"))
             {
                 connection.Open();
                 using var corrupt = connection.CreateCommand();
-                corrupt.CommandText = "UPDATE reconcile_acceptance_leases SET acquired_at = 'malformed-timestamp' WHERE goal_id = $goal";
+                corrupt.CommandText = "UPDATE acceptance_lease_shadow SET acquired_at = 'malformed-timestamp' WHERE goal_id = $goal";
                 corrupt.Parameters.AddWithValue("$goal", goal.Id.Value);
                 Xunit.Assert.Equal(1, corrupt.ExecuteNonQuery());
             }

@@ -251,9 +251,11 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     ];
 
     private static readonly Regex WriterSites = new(
-        @"\b(?:SqliteOrchestratorStateRepository|SqliteConnection|ReconcileSweepRemediationStore)\b|" +
+        @"\b(?:SqliteOrchestratorStateRepository|SqliteConnection)\b|" +
         @"\b(?:StateDbConnectionProfile|SqliteOpenMode)\s*\.\s*ReadWrite(?:Create)?\b|" +
         @"\b(?:EnsureUpToDate|TransactGoalStateAsync|SaveAsync|ExecuteNonQuery(?:Async)?)\s*(?=\()|" +
+        @"\.\s*(?:Observe|TryClaimAttempt|CompleteAttempt|TryMarkBlockerEmitted|TryMarkEscalationEmitted)\b" +
+        @"\s*(?=\()|" +
         @"\.\s*Store\b",
         RegexOptions.CultureInvariant);
 
@@ -264,7 +266,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         @"\b(?:ApplyWorkerBuildJournals|WorkerBuildInvocationJournalApplier)\b", RegexOptions.CultureInvariant);
 
     [Fact]
-    public void WorkerEntryPoints_OnlyEnrolledBuildHostHasStateWriters()
+    public void WorkerEntryPoints_HaveNoStateWriters()
     {
         var root = WorkerBuildRequestFixture.FindRepository();
         string Read(string file) => File.ReadAllText(Path.Combine(root, file));
@@ -287,14 +289,15 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         }
 
         var host = Read(App + "Orchestration/WorkerBuildRequestHost.cs");
-        Assert.True(HasOnlyBuildHostLeaseCustody(host));
+        Assert.Empty(FindWriterSites(host));
+        Assert.DoesNotMatch(TickReplayReferences, host);
         Assert.Contains("_operations = new(reference.StatePath, reference.ExecutionDirectory);", host, StringComparison.Ordinal);
         Assert.Empty(FindUnenrolledWriterSites(Read(App + "Orchestration/WorkerBuildInvocationJournal.cs")));
 
         var operations = Read(App + "Orchestration/WorkerBuildInvocationOperations.cs");
         Assert.Equal(new[]
         {
-            "ReconcileSweepRemediationStore", "SqliteOrchestratorStateRepository",
+            "SqliteOrchestratorStateRepository",
             "TransactGoalStateAsync", "TransactGoalStateAsync"
         }, FindWriterSites(operations));
         Assert.Contains("SqliteOrchestratorStateRepository _repository = new(statePath);", operations, StringComparison.Ordinal);
@@ -312,24 +315,16 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     [InlineData("WorkerBuildInvocationOperations operations = new(statePath, executionDirectory);",
         "WorkerBuildInvocationOperations")]
     [InlineData("var store = operations.Store;", ".Store")]
+    [InlineData("remediation.Observe(stateKey, goalId, kind, evidence, remedy)", ".Observe")]
+    [InlineData("remediation.TryClaimAttempt(key, attempt, owner)", ".TryClaimAttempt")]
+    [InlineData("remediation.CompleteAttempt(key, owner, status, output)", ".CompleteAttempt")]
+    [InlineData("remediation.TryMarkBlockerEmitted(key)", ".TryMarkBlockerEmitted")]
+    [InlineData("remediation.TryMarkEscalationEmitted(key)", ".TryMarkEscalationEmitted")]
+    [InlineData("operations.ApplyWorkerBuildJournals(goalId, taskId)", "ApplyWorkerBuildJournals")]
     public void WriterInventory_DetectsAnAddedWriteSite(string source, string expected)
     {
         Assert.Equal(expected, string.Join(", ", FindUnenrolledWriterSites(source)));
     }
-
-    [Fact]
-    public void BuildHostEnrollment_AllowsLeaseCustodyButRejectsGoalStateWrite()
-    {
-        const string custody = "new ReconcileSweepRemediationStore(_reference.StatePath)";
-        Assert.True(HasOnlyBuildHostLeaseCustody(custody));
-        Assert.False(HasOnlyBuildHostLeaseCustody(custody + "\n_operations.Store(invocation, null);"));
-        Assert.False(HasOnlyBuildHostLeaseCustody(custody + "\n_operations.ApplyWorkerBuildJournals(goalId, taskId);"));
-    }
-
-    private static bool HasOnlyBuildHostLeaseCustody(string source) =>
-        FindWriterSites(source).SequenceEqual(["ReconcileSweepRemediationStore"]) &&
-        source.Contains("new ReconcileSweepRemediationStore(_reference.StatePath)", StringComparison.Ordinal) &&
-        !TickReplayReferences.IsMatch(source);
 
     private static string[] FindUnenrolledWriterSites(string source) =>
         FindWriterSites(source).Concat(BuildInvocationOperationsReferences.Matches(source).Select(match => match.Value))

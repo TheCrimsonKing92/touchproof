@@ -79,7 +79,8 @@ public sealed class DecisionSnapshotTests
         var snapshotPath = Path.Combine(fixture.Path, "decision.json");
 
         await DecisionSnapshotWriter.WriteAsync(state, snapshotPath, recorded.AcquiredAtUtc);
-        var held = Assert.Single(DecisionSnapshot.Read(snapshotPath).Goals);
+        var heldSnapshot = DecisionSnapshot.Read(snapshotPath);
+        var held = Assert.Single(heldSnapshot.Goals);
         Assert.Equal(typeof(ConductorDriver.EvidenceMutationLeaseUnavailableException).FullName, held.Exception!.Type);
         Assert.Contains(owner, held.Exception.Message, StringComparison.Ordinal);
         Assert.Equal(recorded, leases.TryGetAcceptanceLease(goal.Id, TimeSpan.FromMinutes(30)));
@@ -87,6 +88,13 @@ public sealed class DecisionSnapshotTests
         await DecisionSnapshotWriter.WriteAsync(state, snapshotPath, recorded.ExpiresAtUtc);
         Assert.Equal(DecisionSnapshotDecision.CandidateBuilt,
             Assert.Single(DecisionSnapshot.Read(snapshotPath).Goals).Decision!.GateOutcome);
+
+        leases.ReleaseAcceptanceLease(goal.Id, owner);
+        await DecisionSnapshotWriter.WriteAsync(state, snapshotPath, recorded.AcquiredAtUtc);
+        var releasedSnapshot = DecisionSnapshot.Read(snapshotPath);
+        Assert.NotEqual(heldSnapshot.EvaluationContext.StateCopyHash, releasedSnapshot.EvaluationContext.StateCopyHash);
+        Assert.Equal(DecisionSnapshotDecision.CandidateBuilt,
+            Assert.Single(releasedSnapshot.Goals).Decision!.GateOutcome);
     }
 
     private static GoalSnapshot VerifiedGoal(string id, string output)

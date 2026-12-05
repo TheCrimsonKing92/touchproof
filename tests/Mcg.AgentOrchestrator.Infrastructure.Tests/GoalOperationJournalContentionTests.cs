@@ -57,13 +57,13 @@ public sealed class GoalOperationJournalContentionTests
                 instanceId: () => instances.Dequeue());
             var first = coordinator.TryBegin(goal, "conductor:developer-branch-integration");
             Xunit.Assert.NotNull(first.Scope);
-            using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+            using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
             {
                 connection.Open();
                 using var trigger = connection.CreateCommand();
                 trigger.CommandText = """
                     CREATE TRIGGER reject_terminal_release
-                    BEFORE DELETE ON reconcile_acceptance_leases
+                    BEFORE DELETE ON acceptance_lease_shadow
                     BEGIN
                         SELECT RAISE(ABORT, 'injected terminal release failure');
                     END;
@@ -75,7 +75,7 @@ public sealed class GoalOperationJournalContentionTests
             first.Scope.Dispose();
             var pending = coordinator.ReadFact(goal);
             Xunit.Assert.Equal(GoalEvidenceLeaseRecoveryStatus.TerminalReclaimPending, pending?.RecoveryStatus);
-            using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+            using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
             {
                 connection.Open();
                 using var drop = connection.CreateCommand();
@@ -480,13 +480,13 @@ public sealed class GoalOperationJournalContentionTests
                 processId: () => 42,
                 instanceId: () => "terminal-instance");
             var operation = coordinator.TryBegin(goal, "conductor:developer-branch-integration");
-            using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+            using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
             {
                 connection.Open();
                 using var trigger = connection.CreateCommand();
                 trigger.CommandText = """
                     CREATE TRIGGER reject_later_mutation_release
-                    BEFORE DELETE ON reconcile_acceptance_leases
+                    BEFORE DELETE ON acceptance_lease_shadow
                     BEGIN
                         SELECT RAISE(ABORT, 'injected release failure');
                     END;
@@ -495,7 +495,7 @@ public sealed class GoalOperationJournalContentionTests
             }
             operation.Scope!.Complete("integration succeeded before release failure");
             operation.Scope.Dispose();
-            using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+            using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
             {
                 connection.Open();
                 using var drop = connection.CreateCommand();

@@ -273,7 +273,7 @@ public sealed class SourceBacklogClaimStore(string databasePath)
                 throw new GoalReplacementTransferAuthorityException("eligibility-authority-binding-mismatch");
             }
 
-            if (!ReconcileSweepRemediationStore.IsAcceptanceLeaseHeldBy(connection, audit.PredecessorGoalId, replacementLeaseOwner))
+            if (!ReconcileSweepRemediationStore.IsAcceptanceLeaseHeldBy(_databasePath, audit.PredecessorGoalId, replacementLeaseOwner))
                 throw new GoalReplacementTransferAuthorityException("eligibility-authority-lease-missing");
 
             using var update = connection.CreateCommand();
