@@ -23,6 +23,7 @@ internal static class WorktreeChangeSetScanner
         IReadOnlyDictionary<string, string?> Touched, bool FileMode)
     {
         internal IReadOnlyList<string> IgnoredFiles { get; init; } = [];
+        internal required IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry?> PreparedEntries { get; init; }
     }
 
     internal static bool TryScan(string root, Func<string, string?> environment,
@@ -49,14 +50,19 @@ internal static class WorktreeChangeSetScanner
 
     private sealed class Scan(string root, Func<string, bool>? ignoredFilePredicate)
     {
+        private const string UnsupportedGitlink = "unsupported gitlink worktree shape";
         private readonly Dictionary<string, FileState> observed = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> spellings = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> trackedDirectories = new(StringComparer.Ordinal);
         private readonly HashSet<string> trackedFiles = new(StringComparer.Ordinal);
+        private readonly HashSet<string> gitlinks = new(StringComparer.Ordinal);
+        private readonly HashSet<string> ignoredIndexOnlyPaths = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string?> touched = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, WorktreeDirtyTreeHasher.Entry?> preparedEntries = new(StringComparer.Ordinal);
         private readonly List<string>? ignoredFiles = ignoredFilePredicate is null ? null : [];
         private string? cacheTreeRoot;
         private bool fileMode = true;
+        private bool? symlinks = OperatingSystem.IsWindows() ? null : true;
         private bool ignoreCase;
         private bool worktreeConfigEnabled;
 
@@ -133,18 +139,26 @@ internal static class WorktreeChangeSetScanner
                     pair => new WorktreeDirtyTreeHasher.Entry(pair.Value.Mode, pair.Value.Id), StringComparer.Ordinal)
                 : readHead(head);
             if (headEntries is null) return Decline("unsupported HEAD listing");
-            foreach (var path in index.Keys.Concat(headEntries.Keys))
-                if (!RegisterTracked(path)) return false;
+            foreach (var (path, entry) in index)
+                if (!RegisterTracked(path, entry.Mode)) return false;
+            foreach (var (path, entry) in headEntries)
+                if (!RegisterTracked(path, entry.Mode)) return false;
             if (trackedFiles.Contains(".gitignore") && observed[Path.Combine(root, ".gitignore")].Kind == FileKind.Missing)
                 return Decline("missing tracked root ignore source");
 
-            if (!Walk(rules)) return false;
+            if (!Walk(rules, headEntries, head.Length)) return false;
             foreach (var path in trackedFiles)
             {
                 var entry = index.GetValueOrDefault(path);
                 var baseline = headEntries.GetValueOrDefault(path);
                 var fullPath = FullPath(path);
-                if (!TryObserve(fullPath, out var current)) return false;
+                var gitlink = gitlinks.Contains(path);
+                if (!TryObserve(fullPath, out var current, gitlink)) return false;
+                if (gitlink || current.Kind == FileKind.Link || entry?.Mode == "120000" || baseline?.Mode == "120000")
+                {
+                    if (!ReadSpecialEntry(path, fullPath, current, gitlink, entry, baseline, head.Length)) return false;
+                    continue;
+                }
                 if (current.Kind == FileKind.Missing)
                 {
                     touched[path] = "000000";
@@ -171,7 +185,64 @@ internal static class WorktreeChangeSetScanner
             result = new(head, headEntries, touched, fileMode)
             {
                 IgnoredFiles = (IReadOnlyList<string>?)ignoredFiles ?? Array.Empty<string>(),
+                PreparedEntries = preparedEntries,
             };
+            return true;
+        }
+
+        private bool ReadSpecialEntry(string path, string fullPath, FileState current, bool gitlink, IndexEntry? index,
+            WorktreeDirtyTreeHasher.Entry? baseline, int idLength)
+        {
+            WorktreeDirtyTreeHasher.Entry? working = null;
+            if (current.Kind != FileKind.Missing)
+            {
+                if (gitlink)
+                {
+                    if (current.Kind != FileKind.Directory) return Decline(UnsupportedGitlink);
+                    if (Directory.EnumerateFileSystemEntries(fullPath).Any())
+                    {
+                        if (ReadState(Path.Combine(fullPath, ".git")).Kind != FileKind.Missing)
+                            return Decline("populated repository at gitlink path: .git present, nested HEAD requires Git");
+                        return Decline(UnsupportedGitlink);
+                    }
+                    // An empty directory cannot supply a commit to the HEAD-seeded index.
+                    if (baseline?.Mode == "160000") working = baseline;
+                }
+                else if (current.Kind == FileKind.Link)
+                {
+                    if (!TryReadLinkEntry(current, idLength, out working)) return false;
+                }
+                else
+                {
+                    if (current.Kind != FileKind.Regular) return Decline("tracked link changed to unsupported file kind");
+                    if (symlinks is null && baseline?.Mode == "120000")
+                        return Decline("tracked symbolic link stored as a regular file with unresolved core.symlinks");
+                    var executable = fileMode ? current.Executable : baseline?.Mode == "100755";
+                    var mode = symlinks == false && baseline?.Mode == "120000" ? "120000" :
+                        executable ? "100755" : "100644";
+                    if (!WorktreeDirtyTreeHasher.TryHashBlob(fullPath, idLength, out var id))
+                        return Decline("tracked link replacement blob hash or carriage return");
+                    working = new(mode, id);
+                }
+            }
+
+            if (working != baseline || index?.Mode != baseline?.Mode || index?.Id != baseline?.Id)
+            {
+                touched[path] = working?.Mode ?? "000000";
+                // Only the real index knows about an ignored, force-added path.
+                preparedEntries[path] = ignoredIndexOnlyPaths.Contains(path) ? null : working;
+            }
+            return true;
+        }
+
+        private bool TryReadLinkEntry(FileState state, int idLength,
+            [NotNullWhen(true)] out WorktreeDirtyTreeHasher.Entry? entry)
+        {
+            entry = null;
+            if (symlinks != true) return Decline("symbolic link with unresolved or disabled core.symlinks");
+            if (state.LinkTarget is not { } target)
+                return Decline("unsupported symbolic link target representation");
+            entry = new("120000", WorktreeDirtyTreeHasher.HashLinkTarget(target, idLength));
             return true;
         }
 
@@ -194,7 +265,9 @@ internal static class WorktreeChangeSetScanner
                     case ConfigSetting.FileMode when local && boolean.HasValue: fileMode = boolean.Value; break;
                     case ConfigSetting.IgnoreCase when local && boolean.HasValue: ignoreCase = boolean.Value; break;
                     case ConfigSetting.Bare or ConfigSetting.AutoCrlf when boolean == false: break;
-                    case ConfigSetting.Boolean when boolean.HasValue: break;
+                    case ConfigSetting.Boolean when boolean.HasValue:
+                        if (assignment.Name.Equals("core.symlinks", StringComparison.OrdinalIgnoreCase)) symlinks = boolean;
+                        break;
                     case ConfigSetting.LogAllRefUpdates when boolean.HasValue ||
                         string.Equals(value, "always", StringComparison.OrdinalIgnoreCase): break;
                     case ConfigSetting.RepositoryFormatVersion when local && value is "0" or "1": break;
@@ -234,8 +307,15 @@ internal static class WorktreeChangeSetScanner
                 if ((flags & 0x8000) != 0) return Decline("assume-valid index entry");
                 if ((flags & 0x3000) != 0) return Decline("nonzero index stage");
                 if ((flags & 0x4000) != 0) return Decline("extended index entry flags");
-                var mode = ReadUInt(bytes, start + 24);
-                if (mode is not (0x81a4 or 0x81ed)) return Decline("nonregular index mode");
+                var mode = ReadUInt(bytes, start + 24) switch
+                {
+                    0x81a4 => "100644",
+                    0x81ed => "100755",
+                    0xa000 => "120000",
+                    0xe000 => "160000",
+                    _ => null,
+                };
+                if (mode is null) return Decline("unsupported index mode");
                 var nameLength = flags & 0xfff;
                 var nameStart = start + headerLength;
                 offset = start + ((headerLength + nameLength + 8) & ~7);
@@ -251,7 +331,7 @@ internal static class WorktreeChangeSetScanner
                 if (ctime.Nanoseconds >= 1_000_000_000 || mtime.Nanoseconds >= 1_000_000_000)
                     return Decline("invalid index timestamp");
                 var id = Convert.ToHexStringLower(bytes.AsSpan(start + 40, 20));
-                index.Add(path, new(mode == 0x81a4 ? "100644" : "100755", id, ctime, mtime,
+                index.Add(path, new(mode, id, ctime, mtime,
                     ReadUInt(bytes, start + 16), ReadUInt(bytes, start + 20), ReadUInt(bytes, start + 28),
                     ReadUInt(bytes, start + 32), ReadUInt(bytes, start + 36)));
             }
@@ -308,7 +388,7 @@ internal static class WorktreeChangeSetScanner
         private static Timestamp ReadTime(byte[] bytes, int offset) =>
             new(ReadUInt(bytes, offset), ReadUInt(bytes, offset + 4));
 
-        private bool RegisterTracked(string path)
+        private bool RegisterTracked(string path, string mode)
         {
             if (!WorktreeDirtyTreeHasher.ValidPath(path) || path.Any(char.IsControl))
                 return Decline("unsupported tracked path");
@@ -325,6 +405,7 @@ internal static class WorktreeChangeSetScanner
             if (!RegisterPath(path, parts[^1])) return false;
             if (trackedDirectories.Contains(path)) return Decline("tracked directory and file overlap");
             trackedFiles.Add(path);
+            if (mode == "160000") gitlinks.Add(path);
             return true;
         }
 
@@ -343,7 +424,8 @@ internal static class WorktreeChangeSetScanner
             return true;
         }
 
-        private bool Walk(List<IgnoreRule> rootRules)
+        private bool Walk(List<IgnoreRule> rootRules, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry> headEntries,
+            int idLength)
         {
             if (!TryObserve(root, out var rootState) || rootState.Kind != FileKind.Directory)
                 return Decline("worktree root shape");
@@ -366,9 +448,11 @@ internal static class WorktreeChangeSetScanner
                     if (directory.Relative.Length == 0 && name == ".git") continue;
                     var path = directory.Relative.Length == 0 ? name : directory.Relative + "/" + name;
                     if (name.Any(char.IsControl)) return Decline("control character in a worktree path");
-                    if (!RegisterPath(path, name) || !TryObserve(full, out var state)) return false;
+                    var gitlink = gitlinks.Contains(path);
+                    if (!RegisterPath(path, name) || !TryObserve(full, out var state, gitlink)) return false;
                     if (state.Kind == FileKind.Missing || state.Mount != rootState.Mount)
-                        return Decline("disappearing entry or mount boundary");
+                        return Decline(gitlink ? UnsupportedGitlink : "disappearing entry or mount boundary");
+                    if (gitlink) continue; // Gitlink paths are leaves, even when the worktree entry is a directory.
                     var isDirectory = state.Kind == FileKind.Directory;
                     if ((isDirectory && trackedFiles.Contains(path)) || (!isDirectory && trackedDirectories.Contains(path)))
                         return Decline("worktree entry kind differs from tracked path");
@@ -378,10 +462,25 @@ internal static class WorktreeChangeSetScanner
                         if (!ignored || trackedDirectories.Contains(path) || ignoredFilePredicate is not null)
                             pending.Push((path, rules, ignored));
                     }
-                    else if (!ignored && !trackedFiles.Contains(path)) touched[path] = null;
-                    else if (ignored && ignoredFilePredicate is not null && !trackedFiles.Contains(path) &&
-                        ignoredFilePredicate(path))
+                    else if (trackedFiles.Contains(path))
+                    {
+                        if (ignored && !headEntries.ContainsKey(path)) ignoredIndexOnlyPaths.Add(path);
+                    }
+                    else if (!ignored)
+                    {
+                        if (state.Kind == FileKind.Link)
+                        {
+                            if (!TryReadLinkEntry(state, idLength, out var entry)) return false;
+                            preparedEntries[path] = entry;
+                            touched[path] = entry.Mode;
+                        }
+                        else touched[path] = null;
+                    }
+                    else if (ignoredFilePredicate?.Invoke(path) == true)
+                    {
+                        if (state.Kind == FileKind.Link) return Decline("ignored planning input is a symbolic link");
                         ignoredFiles!.Add(path);
+                    }
                 }
             }
             return true;
@@ -472,10 +571,11 @@ internal static class WorktreeChangeSetScanner
             return true;
         }
 
-        private bool TryObserve(string path, out FileState state)
+        private bool TryObserve(string path, out FileState state, bool gitlink = false)
         {
             state = ReadState(path);
-            if (state.Kind == FileKind.Unsupported) return Decline("symbolic link or unsupported filesystem entry");
+            if (state.Kind == FileKind.Unsupported)
+                return Decline(gitlink ? UnsupportedGitlink : "unsupported filesystem entry");
             if (observed.TryGetValue(path, out var previous) && state != previous)
                 return Decline("filesystem entry changed");
             observed[path] = state;
@@ -497,7 +597,7 @@ internal static class WorktreeChangeSetScanner
             file.Inode == Inode && file.Uid == Uid && file.Gid == Gid;
     }
 
-    private enum FileKind { Missing, Regular, Directory, Unsupported }
+    private enum FileKind { Missing, Regular, Directory, Link, Unsupported }
 
     private readonly record struct Timestamp(long Seconds, uint Nanoseconds)
     {
@@ -510,7 +610,7 @@ internal static class WorktreeChangeSetScanner
 
     private readonly record struct FileState(FileKind Kind, long Length = 0, Timestamp Creation = default,
         Timestamp Write = default, uint Device = 0, uint Inode = 0, uint Uid = 0, uint Gid = 0,
-        bool Executable = false, ulong Mount = 0);
+        bool Executable = false, ulong Mount = 0, string? LinkTarget = null);
 
     private static FileState ReadState(string path)
     {
@@ -518,8 +618,17 @@ internal static class WorktreeChangeSetScanner
         try
         {
             var attributes = File.GetAttributes(path);
-            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Offline)) != 0)
+            if ((attributes & (FileAttributes.Device | FileAttributes.Offline)) != 0)
                 return new(FileKind.Unsupported);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                // Directory reparse points include junctions. Only file symlinks are verified here.
+                if ((attributes & FileAttributes.Directory) != 0 || new FileInfo(path).LinkTarget is not { } target)
+                    return new(FileKind.Unsupported);
+                // Git for Windows translates native separators and path prefixes in readlink.
+                return new(FileKind.Link, LinkTarget:
+                    target.IndexOfAny(['\\', ':', '\uFFFD']) < 0 && Utf8.GetByteCount(target) < 260 ? target : null);
+            }
             if ((attributes & FileAttributes.Directory) != 0)
             {
                 var directory = new DirectoryInfo(path);
@@ -543,11 +652,14 @@ internal static class WorktreeChangeSetScanner
         {
             0x4000 => FileKind.Directory,
             0x8000 => FileKind.Regular,
+            0xa000 => FileKind.Link,
             _ => FileKind.Unsupported,
         };
         var device = (stat.DeviceMinor & 0xff) | ((stat.DeviceMajor & 0xfff) << 8) | ((stat.DeviceMinor & ~0xffu) << 12);
+        var target = kind == FileKind.Link ? new FileInfo(path).LinkTarget : null;
+        if (target is not null && (target.Contains('\uFFFD') || Utf8.GetByteCount(target) != stat.Size)) target = null;
         return new(kind, stat.Size, new(stat.ChangeSeconds, stat.ChangeNanos), new(stat.WriteSeconds, stat.WriteNanos),
-            device, (uint)stat.Inode, stat.Uid, stat.Gid, (stat.Mode & 0x40) != 0, stat.MountId);
+            device, (uint)stat.Inode, stat.Uid, stat.Gid, (stat.Mode & 0x40) != 0, stat.MountId, target);
     }
 
     // statx has a fixed Linux UAPI layout, including on 32-bit systems.

@@ -13,8 +13,6 @@ public sealed class WorktreeDirtyTreeFallbackTests
     [InlineData("crlf-crlf-attribute")]
     [InlineData("crlf-global-autocrlf")]
     [InlineData("safecrlf-global")]
-    [InlineData("symlink-entry")]
-    [InlineData("submodule-entry")]
     [InlineData("sparse-checkout")]
     [InlineData("skip-worktree")]
     [InlineData("assume-unchanged")]
@@ -85,15 +83,6 @@ public sealed class WorktreeDirtyTreeFallbackTests
                 var attribute = trigger == "crlf-text-attribute" ? "text" : trigger == "crlf-eol-attribute" ? "eol=lf" : "crlf";
                 File.WriteAllText(Path.Combine(fixture.Repo, ".gitattributes"), "*.txt " + attribute + "\n");
                 CommitAttributes(fixture);
-                break;
-            case "symlink-entry":
-            case "submodule-entry":
-                var oid = trigger == "symlink-entry" ? fixture.Git("hash-object", "-w", "tracked.txt").Trim()
-                    : fixture.Git("rev-parse", "HEAD").Trim();
-                var mode = trigger == "symlink-entry" ? "120000" : "160000";
-                fixture.Git("update-index", "--add", "--cacheinfo", mode + "," + oid + ",special");
-                fixture.Git("commit", "-m", "special entry");
-                Assert.Contains(mode, fixture.Git("ls-tree", "HEAD", "special"));
                 break;
             case "sparse-checkout":
                 Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));

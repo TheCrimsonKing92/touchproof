@@ -67,6 +67,114 @@ public sealed class WorktreeChangeSetParityTests
     }
 
     [Theory]
+    [InlineData("link-unchanged")]
+    [InlineData("link-retargeted")]
+    [InlineData("link-replaced-by-file")]
+    [InlineData("file-replaced-by-link")]
+    [InlineData("link-removed")]
+    [InlineData("untracked-link")]
+    [InlineData("gitlink-absent")]
+    [InlineData("gitlink-empty-directory")]
+    public void TryCompute_LinkOrGitlink_MatchesGitWithoutWarmLaunches(string shape)
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        fixture.Git("config", "core.symlinks", "true");
+        var special = Path.Combine(fixture.Repo, "special");
+        switch (shape)
+        {
+            case "link-unchanged":
+            case "link-retargeted":
+            case "link-replaced-by-file":
+            case "link-removed":
+                var targetText = Path.Combine(fixture.Root, "link-target-text");
+                File.WriteAllText(targetText, "tracked.txt");
+                var blob = fixture.Git("hash-object", "-w", "--", targetText).Trim();
+                fixture.Git("update-index", "--add", "--cacheinfo", $"120000,{blob},special");
+                fixture.Git("commit", "-m", "tracked link");
+                Assert.StartsWith($"120000 blob {blob}", fixture.Git("ls-tree", "HEAD", "--", "special"));
+
+                if (shape == "link-unchanged") CreateLink(special, "tracked.txt");
+                if (shape == "link-retargeted")
+                {
+                    Assert.False(File.Exists(Path.Combine(fixture.Repo, "missing.txt")));
+                    CreateLink(special, "missing.txt");
+                }
+                if (shape == "link-replaced-by-file") File.WriteAllText(special, "replacement\n");
+                if (shape == "link-removed") Assert.False(Path.Exists(special));
+                break;
+            case "file-replaced-by-link":
+                Assert.StartsWith("100644 blob ", fixture.Git("ls-tree", "HEAD", "--", "tracked.txt"));
+                var tracked = Path.Combine(fixture.Repo, "tracked.txt");
+                File.Delete(tracked);
+                CreateLink(tracked, "missing.txt");
+                break;
+            case "untracked-link":
+                CreateLink(special, "tracked.txt");
+                var ignored = Directory.CreateDirectory(Path.Combine(fixture.Repo, "ignored"));
+                CreateLink(Path.Combine(ignored.FullName, "ignored-link"), "missing.txt");
+                Assert.Equal("special", fixture.Git("ls-files", "--others", "--exclude-standard").Trim());
+                break;
+            case "gitlink-absent":
+            case "gitlink-empty-directory":
+                var commit = fixture.Git("rev-parse", "HEAD").Trim();
+                fixture.Git("update-index", "--add", "--cacheinfo", $"160000,{commit},special");
+                fixture.Git("commit", "-m", "tracked gitlink");
+                Assert.StartsWith($"160000 commit {commit}", fixture.Git("ls-tree", "HEAD", "--", "special"));
+                if (shape == "gitlink-empty-directory")
+                    Assert.Empty(Directory.CreateDirectory(special).EnumerateFileSystemInfos());
+                else
+                    Assert.False(Path.Exists(special));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(shape), shape, null);
+        }
+
+        var head = fixture.Git("rev-parse", "HEAD^{tree}").Trim();
+        var expected = fixture.OriginalDigest();
+        Assert.Equal(shape is "link-unchanged" or "gitlink-empty-directory", expected == "wbc1:git-tree:" + head);
+        Assert.Equal(expected, fixture.Compute()); // Warm the HEAD listing before measuring.
+        var before = WorktreeChangeSetScanner.ThreadFallbackCount;
+
+        Assert.Equal(expected, fixture.Compute());
+        Assert.Empty(fixture.Launches);
+        Assert.Equal(before, WorktreeChangeSetScanner.ThreadFallbackCount);
+        Assert.Null(WorktreeChangeSetScanner.LastDeclineReason);
+    }
+
+    [Fact]
+    public void TryCompute_EmptyGitlinkWithStagedCommit_KeepsHeadCommitInDigest()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var originalCommit = fixture.Git("rev-parse", "HEAD").Trim();
+        fixture.Git("update-index", "--add", "--cacheinfo", $"160000,{originalCommit},special");
+        fixture.Git("commit", "-m", "tracked gitlink");
+        var stagedCommit = fixture.Git("rev-parse", "HEAD").Trim();
+        fixture.Git("update-index", "--cacheinfo", $"160000,{stagedCommit},special");
+        Assert.StartsWith($"160000 commit {originalCommit}", fixture.Git("ls-tree", "HEAD", "--", "special"));
+        Assert.StartsWith($"160000 {stagedCommit} ", fixture.Git("ls-files", "--stage", "--", "special"));
+        Assert.Empty(Directory.CreateDirectory(Path.Combine(fixture.Repo, "special")).EnumerateFileSystemInfos());
+
+        var head = fixture.Git("rev-parse", "HEAD^{tree}").Trim();
+        var expected = fixture.OriginalDigest();
+        Assert.Equal("wbc1:git-tree:" + head, expected);
+        AssertInProcess(fixture, expected);
+    }
+
+    private static void CreateLink(string path, string target)
+    {
+        try
+        {
+            File.CreateSymbolicLink(path, target);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException ||
+            error is IOException && (error.HResult & 0xffff) is 1 or 13 or 50 or 95 or 1314)
+        {
+            Assert.Skip("Symbolic-link creation requires host support and permission: " + error.Message);
+        }
+        Assert.Equal(target, new FileInfo(path).LinkTarget);
+    }
+
+    [Theory]
     [InlineData("same-file-reinclude", "keep.log", "drop.log")]
     [InlineData("deeper-overrides-root", "sub/run.trx", "top.trx")]
     [InlineData("excluded-parent-stays-ignored", "visible", "ignored/keep.txt")]
