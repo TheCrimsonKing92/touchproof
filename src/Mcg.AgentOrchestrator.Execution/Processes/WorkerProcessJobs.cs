@@ -12,7 +12,8 @@ public sealed record WorkerProcessJobAccounting(
     long CpuMilliseconds,
     long PeakMemoryBytes,
     long IoBytes,
-    string AccountingSource = "live")
+    string AccountingSource = "live",
+    long KernelMilliseconds = 0)
 {
     public static WorkerProcessJobAccounting Empty { get; } = new(0, 0, 0);
 }
