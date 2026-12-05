@@ -42,6 +42,7 @@ internal static class OrchestratorArtifactRegistry
         Retired("operator-channel.json", "Channel reader and writer removed; leftover files are inert."),
         Source("workers.json", "App/Orchestration/OrchestratorWorkspace.cs"),
         Source("spec-refiner-precedents.json", "App/Orchestration/OrchestratorWorkspace.cs"),
+        Source("standing-rulings.json", "App/Orchestration/OrchestratorWorkspace.cs"),
         Source("acceptance-gate-attempts", "Infrastructure/Workspaces/GoalAcceptanceVerifier.cs",
             note: "The root-level outcome recovery journals are removed after their observations are in the ledger."),
         Source("cost-goal-outcomes", "App/Orchestration/CostGoalOutcomeMetric.cs"),

@@ -8,6 +8,8 @@ internal static class ConductorAuthorPrompt
     public const string StepZero = "Every allowed change must be a literal edit the Developer can make without running tests.";
     public const string FixtureInputs = "An allowed change may also edit fixture inputs (literals, arguments or setup lines) that feed the pinned behavior, provided every assertion stays byte-identical.";
     public const string FeasibilityDispositions = "This is a feasibility clarification: answer with kind answer and start text with exactly one disposition the clarification parser accepts. When the criterion text stays unchanged, because it is feasible as written or because the question's premise is wrong, start with `supply-reproducing-scenario: ` and give the worker-accessible scenario or the corrected premise with path:line evidence. Use `re-scope: <replacement criterion>` or `OPERATOR-OWNED` only to change the criterion; those go to the owner.";
+    internal const string CiteStandingRuling = "Follow the applicable standing ruling ahead of conflicting precedent guidance and cite its ruling id in your answer. If the decisions agree after trimming, cite the first ruling.";
+    internal const string EscalateConflictingRulings = "If the covering standing rulings disagree after trimming their decision texts, return ask-owner and name the conflicting ruling ids.";
 
     internal static string Render(ConductorAuthorRoundInput input) => $$"""
         You are the conductor Author. Read repository source at the current candidate to answer
@@ -44,6 +46,16 @@ internal static class ConductorAuthorPrompt
         Matching precedent:
         {{JsonSerializer.Serialize(input.MatchingPrecedent)}}
         Operator lessons:
-        {{ConductorLessonSelector.Render(input.Lessons)}}
+        {{ConductorLessonSelector.Render(input.Lessons)}}{{RenderStandingRulings(input.CoveringRulings)}}
         """;
+
+    private static string RenderStandingRulings(IReadOnlyList<StandingRuling>? rulings)
+    {
+        if (rulings is not { Count: > 0 })
+            return string.Empty;
+
+        var entries = rulings.Select(ruling =>
+            $"Ruling id: {ruling.Id}\nScope: {ruling.Scope.Description}\nDecision:\n{ruling.Decision}");
+        return $"\n\nStanding rulings\n{string.Join("\n\n", entries)}\n\n{CiteStandingRuling}\n{EscalateConflictingRulings}";
+    }
 }

@@ -69,6 +69,7 @@ internal sealed partial class GoalRefinementService
     private readonly ICollaborationItemStore _collaboration;
     private readonly CollaborationItemRaise _raiseCollaborationItem;
     private readonly SpecRefinerPrecedentStore _precedents;
+    private readonly StandingRulingStore? _standingRulings;
     private readonly WorkerProfileCatalog? _workerProfiles;
     private readonly Func<SubscriptionLaunchProfile, SubscriptionCliCompleter>? _subscriptionCompleterFactory;
     private readonly TimeSpan _subscriptionTimeout;
@@ -90,13 +91,15 @@ internal sealed partial class GoalRefinementService
         CollaborationItemRaise? raiseCollaborationItem = null,
         TimeSpan? subscriptionTimeout = null,
         string? rawOutputDirectory = null,
-        string? rawOutputStamp = null)
+        string? rawOutputStamp = null,
+        StandingRulingStore? standingRulings = null)
     {
         _providers = providers;
         _catalog = catalog;
         _collaboration = collaboration;
         _raiseCollaborationItem = raiseCollaborationItem ?? collaboration.RaiseAsync;
         _precedents = precedents;
+        _standingRulings = standingRulings;
         _workerProfiles = workerProfiles;
         _subscriptionCompleterFactory = subscriptionCompleterFactory;
         _subscriptionTimeout = subscriptionTimeout ?? SubscriptionCliCompleter.DefaultTimeout;
@@ -381,6 +384,28 @@ internal sealed partial class GoalRefinementService
                     continue;
                 }
 
+                if (_standingRulings is not null)
+                {
+                    var covering = await _standingRulings.FindCoveringAsync(
+                        fork.Kind, fork.TopicKey, fork.Question, cancellationToken);
+                    var ruling = StandingRulingStore.SelectEffective(covering, out var conflictIds);
+                    if (ruling is not null)
+                    {
+                        decisions.RemoveAll(decision =>
+                            string.Equals(decision.Question, fork.Question, StringComparison.OrdinalIgnoreCase));
+                        decisions.Add(new RefinedSpecDecision(fork.Question, ruling.Decision,
+                            $"Answered by standing ruling {ruling.Id} for scope '{ruling.Scope.Description}' from goal {ruling.SourceGoalId}."));
+                        kernel.RecordGoalPolicyDecision(goalId,
+                            $"Spec refiner fork settled by standing ruling {ruling.Id} for topic {topicKey}.");
+                        continue;
+                    }
+                    if (conflictIds.Count > 0)
+                    {
+                        kernel.RecordGoalPolicyDecision(goalId,
+                            $"Spec refiner found conflicting standing rulings for topic {topicKey}: {string.Join(", ", conflictIds)}.");
+                    }
+                }
+
                 var precedent = await _precedents.TryGetPrecedentAsync(topicKey, cancellationToken)
                     ?? await _precedents.TryGetPrecedentAsync(fork.Kind, cancellationToken);
                 if (precedent is not null)
@@ -425,8 +450,9 @@ internal sealed partial class GoalRefinementService
                     fork.Question,
                     fork.Kind,
                     "Open",
-                    TopicKey: topicKey,
-                    NormalizedQuestionKey: normalizedQuestionKey));
+                    TopicKey: fork.TopicKey,
+                    NormalizedQuestionKey: normalizedQuestionKey,
+                    BlastRadius: fork.BlastRadius));
             }
             else
             {
