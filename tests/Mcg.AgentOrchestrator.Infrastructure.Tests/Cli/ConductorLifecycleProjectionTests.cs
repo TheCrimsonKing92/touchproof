@@ -105,8 +105,45 @@ public sealed class ConductorLifecycleProjectionTests
             new DateTimeOffset(2026, 10, 13, 16, 20, 0, TimeSpan.Zero)));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Project_TickAtOrAfterAcquisition_ReportsRunningSinceAcquisition(int seconds)
+    {
+        var tick = Acquired.AddSeconds(seconds);
+        Assert.Equal(new("running", Acquired, null), Project(Owner, tick: tick));
+        Assert.Equal(new("running", Acquired, null),
+            Project(Owner, ProcessStart.AddSeconds(-1), OldStop, ready: Acquired, tick: tick));
+    }
+
+    [Fact]
+    public void Project_TickBeforeAcquisition_ReportsLockAcquired()
+    {
+        var expected = new ConductorStatusSnapshot.SinceObservation("starting", Acquired, "lock-acquired");
+        Assert.Equal(expected, Project(Owner, tick: ProcessStart));
+        Assert.Equal(expected, Project(Owner, tick: ProcessStart.AddSeconds(1)));
+        Assert.Equal(expected, Project(Owner, tick: Acquired.AddTicks(-1)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Project_StopAtOrAfterAcquisitionWithLaterTick_PreservesBaseline(int seconds)
+    {
+        var stop = Acquired.AddSeconds(seconds);
+        Assert.Equal(new("stopped", stop, "stop-file"), Project(Owner, stop: stop, tick: stop.AddSeconds(1)));
+    }
+
+    [Fact]
+    public void Project_ValidLoopStartWithLaterTick_KeepsLoopStartTime()
+    {
+        var start = ProcessStart.AddSeconds(39);
+        Assert.Equal(new("running", start, null), Project(Owner, start, tick: start.AddSeconds(1)));
+    }
+
     private static ConductorStatusSnapshot.SinceObservation Project(ConductorLockOwnership? owner,
-        DateTimeOffset? start = null, DateTimeOffset? stop = null, DateTimeOffset? ready = null) =>
+        DateTimeOffset? start = null, DateTimeOffset? stop = null, DateTimeOffset? ready = null,
+        DateTimeOffset? tick = null) =>
         ConductorLifecycleProjection.Project(owner, start, stop is { } at ? (at, "stop-file") : null,
-            ready, ready ?? start ?? stop, Boot);
+            ready, ready ?? start ?? stop, Boot, latestTick: tick);
 }
