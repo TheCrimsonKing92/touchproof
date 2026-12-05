@@ -74,9 +74,11 @@ public sealed class GoalWorktreeIsolatedDotnetTestsBranchObjectReaderParity
 
         Assert.Equal(reference, index.BuildGoalBranchFacts(goal).ContentState);
         Assert.Equal(1, index.TreeContentFallbackCount);
+        Assert.Equal(1, index.PatchEquivalenceFallbackCount);
         Assert.Equal(reference, index.BuildGoalBranchFacts(second).ContentState);
         Assert.Equal(2, index.TreeContentFallbackCount);
-        Assert.Equal(new[] { "cherry", "cat-file", "merge-base", "diff-tree", "diff-tree",
+        Assert.Equal(2, index.PatchEquivalenceFallbackCount);
+        Assert.Equal(new[] { "cat-file", "cherry", "merge-base", "diff-tree", "diff-tree",
             "cherry", "merge-base", "diff-tree", "diff-tree" }, launches.Commands);
     }
 
@@ -98,6 +100,7 @@ public sealed class GoalWorktreeIsolatedDotnetTestsBranchObjectReaderParity
 
         Assert.Equal(reference, index.BuildGoalBranchFacts(goal).ContentState);
         Assert.Equal(1, index.TreeContentFallbackCount);
+        Assert.Equal(1, index.PatchEquivalenceFallbackCount);
         Assert.DoesNotContain("cat-file", launches.Commands);
     }
 

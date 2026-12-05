@@ -554,15 +554,27 @@ public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate s
             kernel.ReportTaskProgress(goal.Id, task.Id, WorkTaskStatus.Completed, "Done.");
             kernel.RecordTaskVerification(goal.Id, task.Id, new TaskVerificationRecord(
                 "manual", root, 0, "passed", string.Empty, DateTimeOffset.UtcNow));
-            _ = CreateGoalBranchScenario(root, goal.Id, "src/inconclusive.txt", "goal work").Worktree;
+            const string relativePath = "src/inconclusive.txt";
+            _ = CreateGoalBranchScenario(root, goal.Id, relativePath, "goal work").Worktree;
+            Directory.CreateDirectory(Path.Combine(root, "src"));
+            File.WriteAllText(Path.Combine(root, relativePath), "different main work");
+            RunGit(root, "add", "--", relativePath);
+            RunGit(root, "commit", "-m", "Change the same path on main");
             kernel = WithGoalStatus(kernel, goal.Id, GoalStatus.Completed);
-            GitCli.GitResult GitRunner(string workingDirectory, IReadOnlyList<string> args) =>
-                args.Count > 0 && args[0] == "cherry"
-                    ? new GitCli.GitResult(0, "ambiguous output", string.Empty)
-                    : StableGitRunner(workingDirectory, args);
+            var cherryCalls = 0;
+            GitCli.GitResult GitRunner(string workingDirectory, IReadOnlyList<string> args)
+            {
+                if (args.Count == 0 || args[0] != "cherry")
+                    return StableGitRunner(workingDirectory, args);
+
+                cherryCalls++;
+                return new GitCli.GitResult(0, "ambiguous output", string.Empty);
+            }
 
             var diagnosis = DiagnoseSweep(kernel, root, goal.Id, GitRunner);
+            Assert.Equal(1, cherryCalls);
             var result = RunSweep(kernel, root, goal.Id, gitRunner: GitRunner);
+            Assert.Equal(2, cherryCalls);
 
             var diagnosed = Assert.Single(diagnosis.Blockers);
             Assert.Equal("completed-branch-unmerged", diagnosed.Kind);

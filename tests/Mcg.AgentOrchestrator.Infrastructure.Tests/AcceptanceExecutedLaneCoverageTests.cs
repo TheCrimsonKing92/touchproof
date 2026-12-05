@@ -24,6 +24,8 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             .Select(entry => entry.ClassName).ToHashSet(StringComparer.Ordinal);
         var moved = classes.Select(item => item.FullName)
             .Where(name => movedClassNames.Contains(name[(name.LastIndexOfAny(['.', '+']) + 1)..]))
+            // This class was added after the exclusivity record and moved out of the baseline's prefix match.
+            .Append(typeof(GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity).FullName!)
             .ToHashSet(StringComparer.Ordinal);
         Assert.NotEmpty(beforePool);
         var tagged = classes.Where(item => item.Constraint is not null).Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
