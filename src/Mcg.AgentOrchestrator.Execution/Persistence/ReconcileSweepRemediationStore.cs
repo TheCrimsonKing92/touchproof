@@ -40,6 +40,7 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
     private readonly Func<int, TimeSpan, CancellationToken, Task>? _busyRetryDelay;
     private readonly SqliteWriteTelemetry _writeTelemetry;
     private readonly TimeProvider _timeProvider;
+    private readonly AcceptanceLeaseCoordinationStore _leaseShadow;
 
     public ReconcileSweepRemediationStore(string dbPath)
         : this(dbPath, busyTimeoutSeconds: 5, busyRetryDelay: null)
@@ -60,6 +61,7 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
         _busyRetryDelay = busyRetryDelay;
         _writeTelemetry = new SqliteWriteTelemetry(_dbPath, writeTelemetryOptions);
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _leaseShadow = new AcceptanceLeaseCoordinationStore(_dbPath, _busyTimeoutSeconds);
         RequireSetUp(_dbPath);
     }
 
@@ -277,23 +279,33 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
         string goalId,
         TimeSpan staleAfter)
     {
+        var row = ReadAcceptanceLeaseRow(connection, goalId);
+        if (row is null)
+            return null;
+
+        var acquiredAtUtc = DateTimeOffset.Parse(
+            row.AcquiredAt,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind);
+        return new ReconcileAcceptanceLeaseState(row.Owner, acquiredAtUtc, acquiredAtUtc.Add(staleAfter));
+    }
+
+    private static AcceptanceLeaseShadowRecord? ReadAcceptanceLeaseRow(SqliteConnection connection, string goalId)
+    {
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT owner, acquired_at FROM reconcile_acceptance_leases WHERE goal_id = $goal";
         command.Parameters.AddWithValue("$goal", goalId);
         using var reader = command.ExecuteReader();
-        if (!reader.Read())
-        {
-            return null;
-        }
+        return reader.Read() ? new AcceptanceLeaseShadowRecord(goalId, reader.GetString(0), reader.GetString(1)) : null;
+    }
 
-        var acquiredAtUtc = DateTimeOffset.Parse(
-            reader.GetString(1),
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.RoundtripKind);
-        return new ReconcileAcceptanceLeaseState(
-            reader.GetString(0),
-            acquiredAtUtc,
-            acquiredAtUtc.Add(staleAfter));
+    internal static bool IsAcceptanceLeaseHeldBy(SqliteConnection connection, string goalId, string owner)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM reconcile_acceptance_leases WHERE goal_id = $goal AND owner = $owner";
+        command.Parameters.AddWithValue("$goal", goalId);
+        command.Parameters.AddWithValue("$owner", owner);
+        return command.ExecuteScalar() is not null;
     }
 
     private static string? GetAcceptanceLeaseOwner(SqliteConnection connection, string goalId)
@@ -306,37 +318,10 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
 
     public bool TryClaimAcceptanceLease(string goalId, string owner, TimeSpan staleAfter)
     {
-        var activeTransactionResult = false;
-        if (StateDbWriteSession.TryExecute(
-                _dbPath,
-                connection => activeTransactionResult = TryClaimAcceptanceLease(
-                    connection,
-                    goalId,
-                    owner,
-                    staleAfter,
-                    _timeProvider.GetUtcNow())))
-        {
-            return activeTransactionResult;
-        }
-
-        using var connection = Open();
-        BeginImmediate(connection);
-        try
-        {
-            var acquired = TryClaimAcceptanceLease(
-                connection,
-                goalId,
-                owner,
-                staleAfter,
-                _timeProvider.GetUtcNow());
-            Commit(connection);
-            return acquired;
-        }
-        catch
-        {
-            Rollback(connection);
-            throw;
-        }
+        var acquired = false;
+        WriteAcceptanceLease(goalId, connection => acquired = TryClaimAcceptanceLease(
+            connection, goalId, owner, staleAfter, _timeProvider.GetUtcNow()));
+        return acquired;
     }
 
     public static ReconcileAcceptanceLeaseState? ReadAcceptanceLease(
@@ -356,31 +341,10 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
 
     public bool TryReplaceAcceptanceLease(string goalId, string expectedOwner, string successorOwner)
     {
-        var activeTransactionResult = false;
-        if (StateDbWriteSession.TryExecute(
-                _dbPath,
-                connection => activeTransactionResult = TryReplaceAcceptanceLease(
-                    connection,
-                    goalId,
-                    expectedOwner,
-                    successorOwner)))
-        {
-            return activeTransactionResult;
-        }
-
-        using var connection = Open();
-        BeginImmediate(connection);
-        try
-        {
-            var replaced = TryReplaceAcceptanceLease(connection, goalId, expectedOwner, successorOwner);
-            Commit(connection);
-            return replaced;
-        }
-        catch
-        {
-            Rollback(connection);
-            throw;
-        }
+        var replaced = false;
+        WriteAcceptanceLease(goalId, connection => replaced = TryReplaceAcceptanceLease(
+            connection, goalId, expectedOwner, successorOwner));
+        return replaced;
     }
 
     private static bool TryClaimAcceptanceLease(
@@ -442,34 +406,9 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
     private bool RenewAcceptanceLease(string goalId, string owner)
     {
         var renewed = false;
-        if (StateDbWriteSession.TryExecute(
-                _dbPath,
-                connection => renewed = RenewAcceptanceLease(
-                    connection,
-                    goalId,
-                    owner,
-                    _timeProvider.GetUtcNow())))
-        {
-            return renewed;
-        }
-
-        using var connection = Open();
-        BeginImmediate(connection);
-        try
-        {
-            renewed = RenewAcceptanceLease(
-                connection,
-                goalId,
-                owner,
-                _timeProvider.GetUtcNow());
-            Commit(connection);
-            return renewed;
-        }
-        catch
-        {
-            Rollback(connection);
-            throw;
-        }
+        WriteAcceptanceLease(goalId, connection => renewed = RenewAcceptanceLease(
+            connection, goalId, owner, _timeProvider.GetUtcNow()));
+        return renewed;
     }
 
     private static bool RenewAcceptanceLease(
@@ -513,25 +452,8 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
         var attemptCount = 1;
         try
         {
-            if (StateDbWriteSession.TryExecute(
-                    _dbPath,
-                    connection => ReleaseAcceptanceLease(connection, goalId, owner)))
-            {
-                return;
-            }
-
-            using var connection = Open();
-            attemptCount = BeginAcceptanceLeaseRelease(connection);
-            try
-            {
-                ReleaseAcceptanceLease(connection, goalId, owner);
-                Commit(connection);
-            }
-            catch
-            {
-                Rollback(connection);
-                throw;
-            }
+            WriteAcceptanceLease(goalId, connection => ReleaseAcceptanceLease(connection, goalId, owner),
+                connection => attemptCount = BeginAcceptanceLeaseRelease(connection));
         }
         catch (Exception ex)
         {
@@ -596,6 +518,77 @@ public sealed class ReconcileSweepRemediationStore : IReconcileSweepRemediationS
         command.Parameters.AddWithValue("$goal", goalId);
         command.Parameters.AddWithValue("$owner", owner);
         command.ExecuteNonQuery();
+    }
+
+    private void WriteAcceptanceLease(string goalId, Action<SqliteConnection> write,
+        Action<SqliteConnection>? begin = null)
+    {
+        if (StateDbWriteSession.TryExecute(_dbPath, WriteAndMirror))
+            return;
+
+        using var connection = Open();
+        (begin ?? BeginImmediate)(connection);
+        var commitAttempted = false;
+        try
+        {
+            WriteAndMirror(connection);
+            commitAttempted = true;
+            Commit(connection);
+        }
+        catch
+        {
+            Rollback(connection);
+            if (commitAttempted)
+                RepairAcceptanceLeaseShadow(connection, goalId);
+            throw;
+        }
+
+        void WriteAndMirror(SqliteConnection writer)
+        {
+            write(writer);
+            // Keep state.db's write lock until the sidecar write completes so mirrors follow custody order.
+            MirrorAcceptanceLease(writer, goalId);
+        }
+    }
+
+    private void MirrorAcceptanceLease(SqliteConnection connection, string goalId)
+    {
+        try
+        {
+            _leaseShadow.Write(goalId, ReadAcceptanceLeaseRow(connection, goalId));
+        }
+        catch (Exception ex)
+        {
+            RecordAcceptanceLeaseShadowFailure(goalId, ex, "shadow-write-failed");
+        }
+    }
+
+    private void RepairAcceptanceLeaseShadow(SqliteConnection connection, string goalId)
+    {
+        try
+        {
+            // Serialize this fresh read and repair with any writer that acquired custody after rollback.
+            Execute(connection, "BEGIN IMMEDIATE");
+            try { MirrorAcceptanceLease(connection, goalId); }
+            finally { Rollback(connection); }
+        }
+        catch (Exception ex)
+        {
+            RecordAcceptanceLeaseShadowFailure(goalId, ex, "shadow-repair-failed");
+        }
+    }
+
+    private void RecordAcceptanceLeaseShadowFailure(string goalId, Exception exception, string disposition)
+    {
+        try
+        {
+            _writeTelemetry.EmitFailure("reconcile-acceptance-lease-shadow", exception, attemptCount: 1,
+                disposition: disposition, goalId: goalId);
+        }
+        catch
+        {
+            // Diagnostics must preserve the authoritative result even when the sidecar fails.
+        }
     }
 
     private bool TrySetOnce(string stateKey, string column)

@@ -273,14 +273,8 @@ public sealed class SourceBacklogClaimStore(string databasePath)
                 throw new GoalReplacementTransferAuthorityException("eligibility-authority-binding-mismatch");
             }
 
-            using (var lease = connection.CreateCommand())
-            {
-                lease.CommandText = "SELECT 1 FROM reconcile_acceptance_leases WHERE goal_id = $goal AND owner = $owner";
-                lease.Parameters.AddWithValue("$goal", audit.PredecessorGoalId);
-                lease.Parameters.AddWithValue("$owner", replacementLeaseOwner);
-                if (lease.ExecuteScalar() is null)
-                    throw new GoalReplacementTransferAuthorityException("eligibility-authority-lease-missing");
-            }
+            if (!ReconcileSweepRemediationStore.IsAcceptanceLeaseHeldBy(connection, audit.PredecessorGoalId, replacementLeaseOwner))
+                throw new GoalReplacementTransferAuthorityException("eligibility-authority-lease-missing");
 
             using var update = connection.CreateCommand();
             update.CommandText = """
