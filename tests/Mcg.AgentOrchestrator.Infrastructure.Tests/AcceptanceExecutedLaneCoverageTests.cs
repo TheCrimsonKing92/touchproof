@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: immutable manifest, fixture and source reads; no history, git or test hosts.
+[LiveTreeStructural]
 public sealed class AcceptanceExecutedLaneCoverageTests
 {
     [Fact]
@@ -46,8 +47,16 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var configuredRegistryLane = Assert.Single(current.InfrastructureTestLanes, lane => lane.Name == registryLane.Name);
         Assert.Contains($"*{executionScopeClass}*", AcceptanceLaneMembership.MatchingIncludePatterns(configuredRegistryLane, executionScopeClass));
 
-        var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass)).Union(moved);
-        Assert.Equal(expectedPool.Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
+        var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass)).Union(moved)
+            .ToHashSet(StringComparer.Ordinal);
+        var unexpected = afterPool.Except(expectedPool, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var missing = expectedPool.Except(afterPool, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        Assert.True(unexpected.Length == 0 && missing.Length == 0,
+            "Placing a class explicitly in config/acceptance-manifest.json requires both the manifest filter edit " +
+            "and an entry in this test's pinned exclusions (the Except list or moved set, as applicable). " +
+            "Both edits must land together." + Environment.NewLine +
+            $"Unexpected in the executed pool: [{string.Join(", ", unexpected)}]" + Environment.NewLine +
+            $"Missing from the executed pool: [{string.Join(", ", missing)}]");
 
         // The parallel manifest lane contributes its members to the executed balanced pool.
         var currentLanes = AcceptanceLaneMembership.ResolveOwnedCollections(current.InfrastructureTestLanes, classes);
