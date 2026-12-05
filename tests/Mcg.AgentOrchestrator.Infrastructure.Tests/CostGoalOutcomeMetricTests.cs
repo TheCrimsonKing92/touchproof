@@ -72,6 +72,63 @@ public sealed class CostGoalOutcomeMetricTests
     }
 
     [Theory]
+    [InlineData("selection-milliseconds", "gates")]
+    [InlineData("tick-step-milliseconds:board-fill", "ticks")]
+    [InlineData("worker-turns-per-session", "sessions")]
+    public void Check_ValidMetricRequiresProtocolAndNamesItsWindowUnit(string name, string unit)
+    {
+        var markdown = $"## Outcome metric\nmetric: {name}; direction: decrease; target: 20%; window: 5 {unit}";
+        var parsed = CostGoalOutcomeMetric.Parse(markdown);
+        var sentence = CostGoalOutcomeProtocol.Sentence;
+
+        Assert.Empty(parsed.Defects);
+        Assert.Equal(new OutcomeMetricLine(name, "decrease", "20%", 5), Assert.Single(parsed.Metrics));
+        Assert.Contains(unit, sentence, StringComparison.Ordinal);
+        Assert.Contains("using the median (the mean for full-gate-rate)", sentence, StringComparison.Ordinal);
+
+        var missing = CostGoalOutcomeMetric.Check(markdown, true);
+        Assert.False(missing.Passed);
+        Assert.Contains($"\"{sentence}\"", missing.Detail, StringComparison.Ordinal);
+        Assert.True(CostGoalOutcomeMetric.Check(markdown + "\n" + sentence, true).Passed);
+    }
+
+    [Fact]
+    public void Check_ProtocolMustMatchInUnfencedOutcomeSection()
+    {
+        var markdown = "## Outcome metric\r\n" + ValidLine + "\r\n";
+        var sentence = CostGoalOutcomeProtocol.Sentence;
+
+        Assert.False(CostGoalOutcomeMetric.Check(markdown + "```text\r\n" + sentence + "\r\n```", true).Passed);
+        Assert.False(CostGoalOutcomeMetric.Check(markdown + "## Scope\r\n" + sentence, true).Passed);
+        Assert.False(CostGoalOutcomeMetric.Check(markdown + sentence.ToUpperInvariant(), true).Passed);
+        Assert.True(CostGoalOutcomeMetric.Check(markdown + "- " + sentence, true).Passed);
+    }
+
+    [Fact]
+    public void Check_NonePassesWithoutProtocol()
+    {
+        Assert.True(CostGoalOutcomeMetric.Check("## Outcome metric\n" + NoneLine, true).Passed);
+    }
+
+    [Fact]
+    public void Prompts_CostBrief_ShareProtocolAndExcludeMetricFromCriteria()
+    {
+        var item = new BacklogItem("item", "Reduce gate cost", "Reduce time spent selecting tests",
+            BacklogItemStatus.Open, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null, Tags: "cost");
+        var sentence = CostGoalOutcomeProtocol.Sentence;
+        var authorPrompt = AuthorBriefDraftPrompt.Render(item, ConductorLessonSelection.Empty,
+            CliAuthorDraftCommandTests.Fixture.MainSha);
+        var objective = "Expected effect: reduce gate cost\n## Outcome metric\n" + ValidLine + "\n" + sentence;
+        var refinerPrompt = SpecRefinerPlanner.BuildPrompt(objective);
+
+        Assert.Contains($"\"{sentence}\" unchanged below the metric line", authorPrompt, StringComparison.Ordinal);
+        Assert.Contains($"When the OBJECTIVE's `## Outcome metric` section contains \"{sentence}\", " +
+            "treat the metric as a post-landing measurement outside the acceptance criteria, " +
+            "derive no completion claim from it, and raise no clarification about how it is evaluated.",
+            refinerPrompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("selection-milliseconds")]
     [InlineData("executed-class-count")]
     [InlineData("gate-test-cpu-seconds")]
@@ -83,7 +140,8 @@ public sealed class CostGoalOutcomeMetricTests
     [InlineData("worker-input-volume-per-session")]
     public void Check_ClosedMetricName_ParsesAndPasses(string name)
     {
-        var markdown = "## Outcome metric\n" + ValidLine.Replace("selection-milliseconds", name);
+        var markdown = "## Outcome metric\n" + ValidLine.Replace("selection-milliseconds", name) + "\n" +
+            CostGoalOutcomeProtocol.Sentence;
         Assert.True(CostGoalOutcomeMetric.Check(markdown, true).Passed);
         var parsed = CostGoalOutcomeMetric.Parse(markdown);
         Assert.Empty(parsed.Defects);
@@ -102,7 +160,7 @@ public sealed class CostGoalOutcomeMetricTests
         var markdown = $"Expected effect: reduce tick cost\n## Outcome metric\n" +
             $"metric: {name}; direction: decrease; target: 20%; window: 30 ticks";
 
-        Assert.True(CostGoalOutcomeMetric.Check(markdown, true).Passed);
+        Assert.True(CostGoalOutcomeMetric.Check(markdown + "\n" + CostGoalOutcomeProtocol.Sentence, true).Passed);
         var filing = CostGoalOutcomeMetric.CaptureAtFiling("goal-file", markdown, null, fixture.Workspace, null);
 
         Assert.NotNull(filing);

@@ -85,6 +85,8 @@ internal static class SpecRefinerPlanner
         - When resolved clarifications are supplied, use this discriminator for each newly identified follow-up: could the question have been asked before that answer existed? If no, it is genuinely answer-dependent and belongs in this later round. If yes, it belonged in the earlier batch, but must still be returned now rather than suppressed.
         - Never suppress an unresolved ambiguity merely to avoid a later clarification round.
 
+        When the OBJECTIVE's `## Outcome metric` section contains "{{CostGoalOutcomeProtocol.Sentence}}", treat the metric as a post-landing measurement outside the acceptance criteria, derive no completion claim from it, and raise no clarification about how it is evaluated.
+
         OUTPUT ONLY a fenced JSON object (```json ... ```) with these fields:
         - "behavioralContract": string — one paragraph: WHAT the system does, observable from the outside
         - "acceptanceCriteria": array — each entry is either a string (worker-owned) or {"text": string, "declared_index": integer, "evidence_owner": "worker" | "acceptance-gate" | "operator"}; when the OBJECTIVE declares numbered criteria, include its 1-based declared_index and echo its declared text

@@ -26,19 +26,6 @@ public sealed class ConductorDriverGoalEvidenceLeaseTests
             instanceId: () => instances.Dequeue(),
             processStartedAtUtc: () => new DateTimeOffset(2026, 8, 27, 12, 0, 0, TimeSpan.Zero),
             pidProbe: new LiveOwnerPidProbe());
-        using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
-        {
-            connection.Open();
-            using var trigger = connection.CreateCommand();
-            trigger.CommandText = """
-                CREATE TRIGGER reject_cross_tick_release
-                BEFORE DELETE ON reconcile_acceptance_leases
-                BEGIN
-                    SELECT RAISE(ABORT, 'injected post-acquisition release failure');
-                END;
-                """;
-            trigger.ExecuteNonQuery();
-        }
 
         var activeIntegrations = 0;
         var maximumConcurrentIntegrations = 0;
@@ -91,6 +78,19 @@ public sealed class ConductorDriverGoalEvidenceLeaseTests
                         var overlap = coordinator.TryBegin(candidate, "conductor:developer-branch-integration");
                         Assert.Null(overlap.Scope);
                         Assert.Equal(GoalEvidenceLeaseRecoveryStatus.Live, overlap.LeaseFact?.RecoveryStatus);
+                        using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
+                        {
+                            connection.Open();
+                            using var trigger = connection.CreateCommand();
+                            trigger.CommandText = """
+                                CREATE TRIGGER reject_cross_tick_release
+                                BEFORE DELETE ON acceptance_lease_shadow
+                                BEGIN
+                                    SELECT RAISE(ABORT, 'injected post-acquisition release failure');
+                                END;
+                                """;
+                            trigger.ExecuteNonQuery();
+                        }
                         throw new InvalidOperationException("injected conductor tick fault");
                     }
 
@@ -114,7 +114,7 @@ public sealed class ConductorDriverGoalEvidenceLeaseTests
         Assert.Equal(
             GoalEvidenceLeaseRecoveryStatus.TerminalReclaimPending,
             coordinator.ReadFact(goal)?.RecoveryStatus);
-        using (var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        using (var connection = new SqliteConnection($"Data Source={AcceptanceLeaseCoordinationStore.PathFor(dbPath)};Mode=ReadWrite;Pooling=False"))
         {
             connection.Open();
             using var drop = connection.CreateCommand();

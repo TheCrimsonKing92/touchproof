@@ -671,23 +671,37 @@ internal sealed class DispatchProcessRecoveryService
     internal TaskProcessResourceAccounting? ReleaseTrackedProcessJobs(TaskProcessRecord processRecord)
     {
         var preReleaseSnapshot = SnapshotTrackedProcessAccounting(processRecord);
-        long cpuMilliseconds = 0;
-        long peakMemoryBytes = 0;
-        long ioBytes = 0;
-        var capturedAny = false;
-        var accountingSource = "live";
-
+        var releasedAccounting = new List<WorkerProcessJobAccounting>();
         foreach (var processId in processRecord.TrackedProcessIds.Distinct())
         {
             WorkerProcessJobs.Release(processId, out var accounting);
-            if (accounting is null)
+            if (accounting is not null)
             {
-                continue;
+                releasedAccounting.Add(accounting);
             }
+        }
 
+        return FoldReleasedAccounting(releasedAccounting) ?? preReleaseSnapshot;
+    }
+
+    internal static TaskProcessResourceAccounting? FoldReleasedAccounting(
+        IReadOnlyList<WorkerProcessJobAccounting> releasedAccounting)
+    {
+        long cpuMilliseconds = 0;
+        long peakMemoryBytes = 0;
+        long ioBytes = 0;
+        long? kernelMilliseconds = 0;
+        var capturedAny = false;
+        var accountingSource = "live";
+
+        foreach (var accounting in releasedAccounting)
+        {
             cpuMilliseconds = SaturatingAdd(cpuMilliseconds, accounting.CpuMilliseconds);
             peakMemoryBytes = Math.Max(peakMemoryBytes, accounting.PeakMemoryBytes);
             ioBytes = SaturatingAdd(ioBytes, accounting.IoBytes);
+            kernelMilliseconds = kernelMilliseconds is long totalKernel && KnownKernelMilliseconds(accounting) is long jobKernel
+                ? SaturatingAdd(totalKernel, jobKernel)
+                : null;
             accountingSource = capturedAny
                 ? MergeAccountingSource(accountingSource, accounting.AccountingSource)
                 : accounting.AccountingSource;
@@ -695,8 +709,13 @@ internal sealed class DispatchProcessRecoveryService
         }
 
         return capturedAny
-            ? new TaskProcessResourceAccounting(cpuMilliseconds, peakMemoryBytes, ioBytes, AccountingSource: accountingSource)
-            : preReleaseSnapshot;
+            ? new TaskProcessResourceAccounting(
+                cpuMilliseconds,
+                peakMemoryBytes,
+                ioBytes,
+                AccountingSource: accountingSource,
+                KernelMilliseconds: kernelMilliseconds)
+            : null;
     }
 
     internal TaskProcessResourceAccounting? ReapTrackedProcessJobs(TaskProcessRecord processRecord, bool waitForExit)
@@ -708,14 +727,7 @@ internal sealed class DispatchProcessRecoveryService
             WorkerProcessJobs.Reap(processId, waitForExit ? WaitForTrackedProcessExit : null, out var accounting);
             if (accounting is not null)
             {
-                jobAccounting = MergeResourceAccounting(
-                    jobAccounting,
-                    new TaskProcessResourceAccounting(
-                        accounting.CpuMilliseconds,
-                        accounting.PeakMemoryBytes,
-                        accounting.IoBytes,
-                        Reaped: true,
-                        AccountingSource: accounting.AccountingSource));
+                jobAccounting = MergeResourceAccounting(jobAccounting, ProjectReapedAccounting(accounting));
                 continue;
             }
 
@@ -728,6 +740,18 @@ internal sealed class DispatchProcessRecoveryService
 
         return jobAccounting ?? (preReapSnapshot is null ? null : preReapSnapshot with { Reaped = true });
     }
+
+    internal static TaskProcessResourceAccounting ProjectReapedAccounting(WorkerProcessJobAccounting accounting) =>
+        new(
+            accounting.CpuMilliseconds,
+            accounting.PeakMemoryBytes,
+            accounting.IoBytes,
+            Reaped: true,
+            AccountingSource: accounting.AccountingSource,
+            KernelMilliseconds: KnownKernelMilliseconds(accounting));
+
+    private static long? KnownKernelMilliseconds(WorkerProcessJobAccounting accounting) =>
+        ReferenceEquals(accounting, WorkerProcessJobAccounting.Empty) ? null : accounting.KernelMilliseconds;
 
     internal TaskProcessResourceAccounting? SnapshotTrackedProcessAccounting(TaskProcessRecord processRecord)
     {
@@ -918,7 +942,7 @@ internal sealed class DispatchProcessRecoveryService
         return values;
     }
 
-    private static TaskProcessResourceAccounting? MergeResourceAccounting(
+    internal static TaskProcessResourceAccounting? MergeResourceAccounting(
         TaskProcessResourceAccounting? left,
         TaskProcessResourceAccounting? right)
     {
@@ -937,7 +961,10 @@ internal sealed class DispatchProcessRecoveryService
             Math.Max(left.PeakMemoryBytes, right.PeakMemoryBytes),
             Math.Max(left.IoBytes, right.IoBytes),
             left.Reaped || right.Reaped,
-            MergeAccountingSource(left.AccountingSource, right.AccountingSource));
+            MergeAccountingSource(left.AccountingSource, right.AccountingSource),
+            KernelMilliseconds: left.KernelMilliseconds is long leftKernel && right.KernelMilliseconds is long rightKernel
+                ? Math.Max(leftKernel, rightKernel)
+                : null);
     }
 
     private void WaitForTrackedProcessExit(int processId)

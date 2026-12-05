@@ -10,8 +10,10 @@ internal static class BriefScopeGrantEditor
         : StringComparer.Ordinal;
     private static readonly Regex LineEnding = new(@"\r\n|[\r\n]");
 
-    // A null edit means the validated path is already declared in Scope.
-    internal static string? Prepare(Goal goal, OperatorScopeGrant grant, string checkout)
+    internal static string? Prepare(Goal goal, OperatorScopeGrant grant, string checkout) =>
+        PrepareEdit(goal, grant, checkout)(goal.AuthoritativeBrief.Text);
+
+    internal static OperatorScopeGrantBriefEdit PrepareEdit(Goal goal, OperatorScopeGrant grant, string checkout)
     {
         if (goal.IsTerminal)
             throw new InvalidOperationException("grant-terminal-goal: the goal's brief can no longer be revised.");
@@ -38,7 +40,11 @@ internal static class BriefScopeGrantEditor
         if (attributes is null && !grant.IsNew)
             throw new InvalidOperationException("missing-not-new: the grant file does not exist; use --grant-new for a new file.");
 
-        var brief = goal.AuthoritativeBrief.Text;
+        return brief => InsertScopeGrant(brief, path, grant);
+    }
+
+    private static string? InsertScopeGrant(string brief, string path, OperatorScopeGrant grant)
+    {
         var lines = LineEnding.Split(brief);
         if (BriefScopeSectionSelector.FindScopeRegion(lines) is not { } region)
             throw new InvalidOperationException("grant-scope-region-missing: the current brief needs a Scope region.");

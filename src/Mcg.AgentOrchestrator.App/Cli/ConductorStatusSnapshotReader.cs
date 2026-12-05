@@ -43,21 +43,32 @@ internal static class ConductorStatusSnapshotReader
         var start = lifecycleEvents.Where(item => item.Kind == "loop-start").MaxBy(item => item.At);
         var stop = lifecycleEvents.Where(item => item.Kind == "loop-stop").MaxBy(item => item.At);
         var ready = Latest(events, workspace.ConductEventsLogPath, item => item.Kind == "loop-ready");
+        var tick = LatestTick(events, workspace.RunEventStorePath);
         var since = ConductorLifecycleProjection.Project(
             ownership ?? (owner is { } pid ? new ConductorLockOwnership(pid, null, null) : null),
             start?.At, stop is null ? null : (stop.At,
                 Regex.Match(stop.Detail, @"\breason=(?<reason>\S+?)(?=\s|\r?$)").Groups["reason"].Value),
-            ready?.At, lastEvent?.At, bootTime, lifecycle?.Kind);
+            ready?.At, lastEvent?.At, bootTime, lifecycle?.Kind, latestTick: tick);
 
-        var build = Latest(events, workspace.ConductEventsLogPath, item => item.Kind == "supervisor-build");
-        var buildCommit = ReadBuildCommit(build?.Detail);
+        var buildDetail = Latest(events, workspace.ConductEventsLogPath, item => item.Kind == "supervisor-build")?.Detail;
+        var buildCommit = ReadBuildCommit(buildDetail);
+        if (string.IsNullOrWhiteSpace(buildCommit))
+        {
+            // Conduct-event rotation can prune the startup build entry while the run event store retains it.
+            var recordedDetail = ReadRecordedSupervisorBuild(workspace.RunEventStorePath);
+            var recordedCommit = ReadBuildCommit(recordedDetail);
+            if (!string.IsNullOrWhiteSpace(recordedCommit))
+            {
+                buildDetail = recordedDetail;
+                buildCommit = recordedCommit;
+            }
+        }
         var loopBuild = ReadLoopBuild(events, workspace.ConductEventsLogPath, buildCommit);
         var generation = loopBuild.Commit is null && loopBuild.Source.StartsWith("ACTIVATION_", StringComparison.Ordinal)
             ? new ConductorStatusSnapshot.GenerationObservation("loop-unavailable", null, null)
             : ReadGeneration(loopBuild.Commit, mainCommit);
         var lateFleetAdoption = (fleetSummaryExpected ?? OrchestratorHome.ResolveForProcess().IsHome(workspace))
             ? ReadLateFleetAdoption(events, workspace.ConductEventsLogPath, now ?? DateTimeOffset.UtcNow) : null;
-        var tick = LatestTick(events, workspace.RunEventStorePath);
 
         ConductorStatusSnapshot.GoalsObservation goalSnapshot;
         IReadOnlyList<ProviderUsageHoldRow>? providerHolds = null;
@@ -95,7 +106,7 @@ internal static class ConductorStatusSnapshotReader
         return new(owner, since, buildCommit, generation, tick, goalSnapshot,
             landing,
             ReadAdoption(workspace.RunEventStorePath), ReadIntents(workspace), providerHolds,
-            ReadSupervisorJob(build?.Detail), loopBuild, lateFleetAdoption,
+            ReadSupervisorJob(buildDetail), loopBuild, lateFleetAdoption,
             ConductorStatusMainFullVerificationReader.Read(workspace.RunEventStorePath));
     }
 
@@ -352,6 +363,31 @@ internal static class ConductorStatusSnapshotReader
         { return null; }
     }
 
+    private static string? ReadRecordedSupervisorBuild(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false
+            }.ToString());
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT detail FROM run_events
+                WHERE event_type = $type AND operation = 'supervisor-build'
+                ORDER BY seq DESC LIMIT 1
+                """;
+            command.Parameters.AddWithValue("$type", RunEventTypes.ConductorSupervision);
+            return command.ExecuteScalar() as string;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static string? ReadBuildCommit(string? detail)
     {
         if (detail is null) return null;
@@ -360,7 +396,8 @@ internal static class ConductorStatusSnapshotReader
         try
         {
             using var document = JsonDocument.Parse(detail[start..]);
-            return document.RootElement.TryGetProperty("commitSha", out var commit) ? commit.GetString() : null;
+            return document.RootElement.TryGetProperty("commitSha", out var commit) &&
+                commit.ValueKind == JsonValueKind.String ? commit.GetString() : null;
         }
         catch (JsonException) { return null; }
     }

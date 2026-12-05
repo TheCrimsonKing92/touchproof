@@ -294,7 +294,8 @@ internal static partial class AcceptanceCriterionEvidence
         }
 
         if (!string.IsNullOrWhiteSpace(passedAttemptId))
-            BindPassedFullGateObligations(goal.Id, candidateSha, kernel, passedAttemptId, outstanding);
+            BindPassedFullGateObligations(goal.Id, candidateSha, kernel,
+                $"acceptance:full-gate:attempt:{passedAttemptId}", outstanding);
 
         TryCarryPatchEquivalentBindings(goal, candidateSha, kernel, integrationBranch, executionDirectory, out var carryRefusal, currentHeadSha);
         outstanding = goal.GetLandingPrerequisiteObligations(candidateSha);
@@ -349,11 +350,24 @@ internal static partial class AcceptanceCriterionEvidence
         return null;
     }
 
+    internal static void BindPassedMergeTrainFullGateObligations(
+        Goal goal, MergeTrainReceipt receipt, AgentOrchestratorKernel kernel)
+    {
+        if (!receipt.HasAuthoritativeLandingEvidence) return;
+
+        var member = receipt.Identity.Members.SingleOrDefault(member => member.GoalId == goal.Id);
+        if (member is null) return;
+
+        var candidateSha = member.CandidateRevision.Trim();
+        BindPassedFullGateObligations(goal.Id, candidateSha, kernel,
+            $"acceptance:full-gate:merge-train-receipt:{receipt.ReceiptId}",
+            goal.GetLandingPrerequisiteObligations(candidateSha));
+    }
+
     private static void BindPassedFullGateObligations(
-        GoalId goalId, string candidateSha, AgentOrchestratorKernel kernel, string passedAttemptId,
+        GoalId goalId, string candidateSha, AgentOrchestratorKernel kernel, string actor,
         IReadOnlyList<CriterionEvidenceObligation> outstandingLandingObligations)
     {
-        var actor = $"acceptance:full-gate:attempt:{passedAttemptId}";
         foreach (var obligation in outstandingLandingObligations.Where(item =>
             item.Owner == CriterionEvidenceOwner.Acceptance &&
             string.Equals(item.RequiredScope, CriterionEvidenceScopes.FullAcceptanceGate, StringComparison.Ordinal) &&

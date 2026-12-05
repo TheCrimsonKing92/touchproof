@@ -27,7 +27,6 @@ public sealed class GuardShapedTestClassificationArchitectureTests
         new("AcceptanceCohortWorkflowTestsBlockingVerifier", "Exercises blocking-verifier cancellation and uses its fixture source to check the release contract."),
         new("AcceptanceDotnetBuildPhaseOwnershipTests", "Checks the named verifier build-phase owner and its delegation."),
         new("AcceptanceDotnetTestBatchSchedulerOwnershipTests", "Checks the named batch scheduler and scheduling integration."),
-        new("AcceptanceExecutedLaneCoverageTests", "Replays a checked-in before-and-after lane inventory."),
         new("AcceptanceFailureCauseAdjudicationOwnershipTests", "Checks the named failure adjudicator and verifier delegation."),
         new("AcceptanceGateHeartbeatTypesOwnershipTests", "Pins ownership of the extracted heartbeat and capture-limit types."),
         new("AcceptanceHermeticEnvironmentOwnershipTests", "Censuses hermetic launch callers for the acceptance environment contract."),
@@ -223,6 +222,29 @@ public sealed class GuardShapedTestClassificationArchitectureTests
             Assert.True(discovered.TryGetValue(name, out var project), $"Marker discovery omitted {name}.");
             Assert.Equal(expectedProject, project);
         }
+    }
+
+    [Fact]
+    public void ExecutedLaneCoveragePinIsDiscoveredInInfrastructureProject()
+    {
+        var discovered = PreTesterLiveTreeStructuralSelections.DiscoverMarkedClasses(VerifiedRepositoryRoot.Find());
+
+        var coverage = Assert.Single(discovered,
+            selection => selection.TestClass == nameof(AcceptanceExecutedLaneCoverageTests));
+        Assert.Equal("Mcg.AgentOrchestrator.Infrastructure.Tests", coverage.TestProject);
+    }
+
+    [Fact]
+    public void ManifestOnlyChangeSelectsExecutedLaneCoveragePin()
+    {
+        const string manifestPath = "config/acceptance-manifest.json";
+        const string coverageClass = nameof(AcceptanceExecutedLaneCoverageTests);
+        var (selections, provenance) = PreTesterLiveTreeStructuralSelections.Select(
+            VerifiedRepositoryRoot.Find(), [manifestPath], structuralPaths: null, progress: _ => { });
+
+        Assert.Contains(selections, selection => selection.TestClass == coverageClass);
+        Assert.Contains(provenance, entry => entry.Class == coverageClass &&
+            entry.Kind == "live-tree-structural" && entry.Path == manifestPath);
     }
 
     [Fact]

@@ -75,11 +75,18 @@ internal static class CostGoalOutcomeMetric
     internal const string WorkerTurns = "worker-turns-per-session";
     internal const string WorkerInput = "worker-input-volume-per-session";
     internal const string EscapedFailureCount = "escaped-failure-count";
+    internal const string FullGateRate = "full-gate-rate";
+    internal const string MeanStatistic = "mean";
+    internal const string MedianStatistic = "median";
+    private const string GateUnit = "gates";
+    private const string TickUnit = "ticks";
+    private const string SessionUnit = "sessions";
     private const string TickStepPrefix = "tick-step-milliseconds:";
+    internal static IReadOnlyList<string> WindowUnits { get; } = Array.AsReadOnly(new[] { GateUnit, TickUnit, SessionUnit });
     internal static IReadOnlyList<string> MetricNames { get; } = Array.AsReadOnly(new[]
     {
         "selection-milliseconds", "executed-class-count", "gate-test-cpu-seconds",
-        "full-gate-rate", "process-launches", ReplaySelectedClasses, ReplayMissedFailures,
+        FullGateRate, "process-launches", ReplaySelectedClasses, ReplayMissedFailures,
         WorkerTurns, WorkerInput, EscapedFailureCount, TickStepPrefix + "<step>"
     });
     private const string LineFormat = "metric: <name>; direction: decrease|increase; target: <value or percent>; window: <N gates>" +
@@ -87,9 +94,9 @@ internal static class CostGoalOutcomeMetric
         "Worker usage metrics accept window: <N sessions> and optional role: <worker role>";
     private static readonly Regex Heading = new(@"^##[ \t]+([^\r\n]+)", RegexOptions.CultureInvariant);
     private static readonly Regex Number = new(@"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%?$", RegexOptions.CultureInvariant);
-    private static readonly Regex Gates = new(@"^([0-9]+)(?:[ \t]+gates?)?$", RegexOptions.CultureInvariant);
-    private static readonly Regex Ticks = new(@"^([0-9]+)[ \t]+ticks$", RegexOptions.CultureInvariant);
-    private static readonly Regex Sessions = new(@"^([0-9]+)[ \t]+sessions$", RegexOptions.CultureInvariant);
+    private static readonly Regex Gates = new($@"^([0-9]+)(?:[ \t]+{GateUnit}?)?$", RegexOptions.CultureInvariant);
+    private static readonly Regex Ticks = new($@"^([0-9]+)[ \t]+{TickUnit}$", RegexOptions.CultureInvariant);
+    private static readonly Regex Sessions = new($@"^([0-9]+)[ \t]+{SessionUnit}$", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     internal static bool IsCostBacklogItem(BacklogItem item, string? membershipEpicId) =>
@@ -107,22 +114,27 @@ internal static class CostGoalOutcomeMetric
     internal static bool IsCostBrief(string markdown, bool costBacklogItem) => costBacklogItem ||
         markdown.ReplaceLineEndings("\n").Split('\n').Any(line => line.StartsWith("Expected effect", StringComparison.Ordinal));
 
-    internal static (IReadOnlyList<OutcomeMetricLine> Metrics, IReadOnlyList<string> Defects) Parse(string markdown)
+    private static IEnumerable<string> OutcomeSectionLines(string markdown)
     {
-        var metrics = new List<OutcomeMetricLine>();
-        var defects = new List<string>();
         var inSection = false;
-        var declarationCount = 0;
-        var hasNoneDeclaration = false;
         foreach (var (text, _) in AuthorBriefDraftChecks.UnfencedLines(markdown))
         {
             var heading = Heading.Match(text);
             if (heading.Success)
-            {
                 inSection = heading.Groups[1].Value.Trim().Equals("Outcome metric", StringComparison.OrdinalIgnoreCase);
-                continue;
-            }
-            if (!inSection) continue;
+            else if (inSection)
+                yield return text;
+        }
+    }
+
+    internal static (IReadOnlyList<OutcomeMetricLine> Metrics, IReadOnlyList<string> Defects) Parse(string markdown)
+    {
+        var metrics = new List<OutcomeMetricLine>();
+        var defects = new List<string>();
+        var declarationCount = 0;
+        var hasNoneDeclaration = false;
+        foreach (var text in OutcomeSectionLines(markdown))
+        {
             var line = text.Trim();
             if (line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal))
                 line = line[2..].Trim();
@@ -216,7 +228,14 @@ internal static class CostGoalOutcomeMetric
     internal static AuthorBriefDraftCheck Check(string markdown, bool costBacklogItem)
     {
         if (!IsCostBrief(markdown, costBacklogItem)) return new(CheckName, true, "Not a cost brief.");
-        return DescribeCheck(Parse(markdown));
+        var parsed = Parse(markdown);
+        if (parsed.Defects.Count == 0 && parsed.Metrics.Count > 0 &&
+            !OutcomeSectionLines(markdown).Any(line => line.Contains(CostGoalOutcomeProtocol.Sentence, StringComparison.Ordinal)))
+        {
+            return new(CheckName, false, "Outcome metric section lacks the protocol sentence. " +
+                $"Copy it unchanged under the metric line. \"{CostGoalOutcomeProtocol.Sentence}\"");
+        }
+        return DescribeCheck(parsed);
     }
 
     private static AuthorBriefDraftCheck DescribeCheck(
@@ -331,7 +350,7 @@ internal static class CostGoalOutcomeMetric
     }
 
     internal static bool HasGateSource(string? metric) =>
-        metric is "selection-milliseconds" or "executed-class-count" or "full-gate-rate";
+        metric is "selection-milliseconds" or "executed-class-count" or FullGateRate;
 
     internal static bool IsReplayMetric(string? metric) =>
         metric is ReplaySelectedClasses or ReplayMissedFailures;
@@ -342,7 +361,7 @@ internal static class CostGoalOutcomeMetric
 
     internal static double? Sample(string metric, OutcomeGateObservation gate)
     {
-        if (metric == "full-gate-rate") return gate.FullGateReason is null ? 0 : 1;
+        if (metric == FullGateRate) return gate.FullGateReason is null ? 0 : 1;
         if (gate.ExecutedClassCount is null or 0 && gate.FullGateReason is { } reason &&
             (reason.Contains("no changed source", StringComparison.OrdinalIgnoreCase) ||
              reason.Equals("Candidate changes are unavailable.", StringComparison.Ordinal))) return null;
@@ -355,9 +374,11 @@ internal static class CostGoalOutcomeMetric
         };
     }
 
+    internal static string StatisticFor(string metric) => metric == FullGateRate ? MeanStatistic : MedianStatistic;
+
     internal static double Aggregate(string metric, List<double> values)
     {
-        if (metric == "full-gate-rate") return values.Average();
+        if (StatisticFor(metric) == MeanStatistic) return values.Average();
         values.Sort();
         var middle = values.Count / 2;
         return values.Count % 2 == 1 ? values[middle] : (values[middle - 1] + values[middle]) / 2;

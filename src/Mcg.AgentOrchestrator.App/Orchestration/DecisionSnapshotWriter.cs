@@ -80,7 +80,8 @@ internal static class DecisionSnapshotWriter
     private static string ReadCopyHash(string directory)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var name in new[] { "state.db", "state.db-wal", "collaboration-items.db", "collaboration-items.db-wal" })
+        var leaseFile = Path.GetFileName(AcceptanceLeaseCoordinationStore.PathFor(Path.Combine(directory, "state.db")));
+        foreach (var name in new[] { "state.db", "state.db-wal", "collaboration-items.db", "collaboration-items.db-wal", leaseFile })
         {
             var path = Path.Combine(directory, name);
             if (!File.Exists(path)) continue;

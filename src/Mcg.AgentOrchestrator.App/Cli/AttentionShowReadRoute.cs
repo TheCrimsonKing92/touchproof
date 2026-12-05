@@ -89,7 +89,9 @@ internal static class AttentionShowReadRoute
         var ids = prefix is null ? selectedIds.Concat(obligationIds).Distinct().ToArray() : selectedIds;
         var loaded = ids.Count == 0
             ? new AgentOrchestratorKernel()
-            : CliInvocationPhases.Measure("goal-load", () => stateQueries.LoadGoalsAsync(ids).GetAwaiter().GetResult());
+            : CliInvocationPhases.Measure("goal-load", () => (prefix is null
+                ? stateQueries.LoadGoalsAsync(ids)
+                : stateQueries.LoadAttentionShowGoalsAsync(ids)).GetAwaiter().GetResult());
         var obligationSet = obligationIds.ToHashSet();
         if (loaded.Goals.Count != ids.Count || loaded.Goals.Any(goal => goal.Status == GoalStatus.Parked) ||
             loaded.Goals.Any(goal => goal.GateTestObligations.Count > 0 && !obligationSet.Contains(goal.Id)))

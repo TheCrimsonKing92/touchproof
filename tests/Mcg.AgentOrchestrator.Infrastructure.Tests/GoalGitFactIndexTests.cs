@@ -382,6 +382,30 @@ public sealed class GoalGitFactIndexTests
         Assert.Equal(new[] { "cherry", "merge-base" }, commands.ToArray());
     }
 
+    [Xunit.Fact]
+    public void BuildReplacementFacts_FailedCherry_CountsOncePerIndex()
+    {
+        var goal = CreateGoalWithStatus("Unavailable cherry result", GoalStatus.Verified);
+        var cache = new GoalBranchContentStateCache();
+        var calls = new List<string>();
+        GitCli.GitResult FailCherry(string _, IReadOnlyList<string> args)
+        {
+            calls.Add(args[0]);
+            return new(1, "", "cherry unavailable");
+        }
+        using var index = CreateContentIndex(goal, FailCherry, cache);
+
+        Assert.Equal(GoalBranchContentState.Inconclusive, index.BuildReplacementFacts(goal).ContentState);
+        Assert.Equal(GoalBranchContentState.Inconclusive, index.BuildReplacementFacts(goal).ContentState);
+        Assert.Equal("cherry", Assert.Single(calls));
+        Assert.Equal(1, index.PatchEquivalenceFallbackCount);
+
+        using var next = CreateContentIndex(goal, FailCherry, cache);
+        Assert.Equal(GoalBranchContentState.Inconclusive, next.BuildReplacementFacts(goal).ContentState);
+        Assert.Equal(1, next.PatchEquivalenceFallbackCount);
+        Assert.Equal(new[] { "cherry", "cherry" }, calls);
+    }
+
     private static GoalGitFactIndex CreateContentIndex(Goal goal,
         Func<string, IReadOnlyList<string>, GitCli.GitResult> runner, GoalBranchContentStateCache? cache = null) =>
         new(Path.GetTempPath(), true,

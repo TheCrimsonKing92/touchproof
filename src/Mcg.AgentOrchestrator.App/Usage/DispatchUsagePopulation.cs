@@ -5,12 +5,17 @@ namespace Mcg.AgentOrchestrator.App.Usage;
 
 internal readonly record struct DispatchUsageIdentity(string GoalId, string TaskId, int Sequence);
 
+internal sealed record DispatchUsageAttempt(
+    DispatchUsageIdentity Identity, AgentRole Role, TaskDispatchRecord Dispatch, TaskProcessRecord? Process);
+
 internal sealed record DispatchUsagePopulation(
     IReadOnlyList<(AgentRole Role, TaskDispatchRecord Dispatch)> Dispatches,
     int Live,
     int Archived,
     IReadOnlyList<DispatchUsageIdentity> Conflicts)
 {
+    internal IReadOnlyList<DispatchUsageAttempt> Attempts { get; init; } = [];
+
     internal static DispatchUsagePopulation Read(
         SqliteOrchestratorStateRepository repository, DateTimeOffset? since = null, string? role = null,
         DateTimeOffset? until = null)
@@ -48,9 +53,19 @@ internal sealed record DispatchUsagePopulation(
         {
             var dispatch = task.DispatchHistory[sequence];
             if (eligible(task.RequiredRole, dispatch.DispatchedAt))
-                live.Add(new(goal.Id.Value, task.Id.Value, sequence), new(task.RequiredRole, dispatch, null, HasLive: true));
+                live.Add(new(goal.Id.Value, task.Id.Value, sequence),
+                    new(task.RequiredRole, dispatch, null, HasLive: true, Process: AssociatedProcess(task, sequence, dispatch)));
         }
         return live;
+    }
+
+    private static TaskProcessRecord? AssociatedProcess(TaskSpec task, int sequence, TaskDispatchRecord dispatch)
+    {
+        if (task.CompletionBuildEvidence is { } completion && completion.DispatchAt == dispatch.DispatchedAt)
+            return completion.WorkerProcess;
+        return sequence == task.DispatchHistory.Count - 1 && task.LastDispatch?.DispatchedAt == dispatch.DispatchedAt
+            ? task.LastProcess
+            : null;
     }
 
     private static DispatchUsagePopulation MergeArchived(
@@ -68,12 +83,17 @@ internal sealed record DispatchUsagePopulation(
 
             var order = ComparePrecedence(candidate, current);
             if (order > 0)
-                selections[identity] = candidate with { HasLive = current.HasLive };
+                selections[identity] = candidate with
+                {
+                    HasLive = current.HasLive,
+                    Process = candidate.Dispatch.DispatchedAt == current.Dispatch.DispatchedAt ? current.Process : null
+                };
             else if (order == 0 && !current.Conflicting && !SameUsage(candidate, current))
                 selections[identity] = current with { Conflicting = true };
         }
 
         var dispatches = new List<(AgentRole, TaskDispatchRecord)>();
+        var attempts = new List<DispatchUsageAttempt>();
         var conflicts = new List<DispatchUsageIdentity>();
         var live = 0;
         foreach (var (identity, selection) in selections)
@@ -84,10 +104,11 @@ internal sealed record DispatchUsagePopulation(
                 continue;
             }
             dispatches.Add((selection.Role, selection.Dispatch));
+            attempts.Add(new(identity, selection.Role, selection.Dispatch, selection.Process));
             if (selection.HasLive)
                 live++;
         }
-        return new(dispatches, live, dispatches.Count - live, conflicts);
+        return new(dispatches, live, dispatches.Count - live, conflicts) { Attempts = attempts };
     }
 
     private static int ComparePrecedence(Selection left, Selection right)
@@ -121,5 +142,5 @@ internal sealed record DispatchUsagePopulation(
     }
 
     private sealed record Selection(AgentRole Role, TaskDispatchRecord Dispatch, DateTimeOffset? ArchivedAt,
-        bool HasLive, bool Conflicting = false);
+        bool HasLive, bool Conflicting = false, TaskProcessRecord? Process = null);
 }

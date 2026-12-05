@@ -38,38 +38,43 @@ public sealed class ConductorBatchLoopTestsMergeTrainLandingBlockerClear : Accep
     }
 
     [Fact]
-    public void PassedTrain_LateBindingRefusalDefersMemberBeforeSameTickGateAdmission()
+    public void PassedTrain_StaleFullGateBindingLandsWithoutRefusedCarryOrNewGate()
     {
         using var fixture = CreatePassedTrain();
-        var blocked = fixture.Goals[0];
-        var candidate = fixture.Source.Identity.Members.Single(member => member.GoalId == blocked.Id).CandidateRevision;
+        var member = fixture.Goals[0];
+        var candidate = fixture.Source.Identity.Members.Single(binding => binding.GoalId == member.Id).CandidateRevision;
         var bound = fixture.Source.Identity.ObservedMainRevision;
-        var obligation = fixture.Kernel.MapCriterionEvidenceOwner(blocked.Id, 0, 1,
+        var obligation = fixture.Kernel.MapCriterionEvidenceOwner(member.Id, 0, 1,
             CriterionEvidenceOwner.Acceptance, "reviewed binding", CriterionEvidenceScopes.FullAcceptanceGate,
             expectedCandidateSha: bound);
         var coordinator = fixture.Driver.ParallelAcceptanceAttemptCoordinator;
         Assert.NotEqual(candidate, bound);
-        Assert.Null(coordinator.TryReadLatest(blocked.Id.Value));
-        Assert.Empty(GoalOperationJournal.ReadRefusedCarryHolds(fixture.Repo, blocked.Id));
+        Assert.Equal(bound, obligation.ExpectedCandidateSha);
+        Assert.Null(coordinator.TryReadLatest(member.Id.Value));
+        Assert.Empty(GoalOperationJournal.ReadRefusedCarryHolds(fixture.Repo, member.Id));
         var newTrainGates = new BackgroundGateStartHarness();
         newTrainGates.Capture(fixture.Driver);
         var verifierRunsBeforeTick = fixture.Verifier.RunCount;
 
         var tick = RunTick(fixture);
 
-        Assert.Contains(tick.ProgressLines!, line =>
-            line.Contains("landing evidence gap fallback=ordinary", StringComparison.Ordinal) &&
-            line.Contains(obligation.Id, StringComparison.Ordinal));
-        Assert.Contains(tick.ProgressLines!, line =>
+        var goal = fixture.Kernel.GetGoal(member.Id);
+        var rebound = Assert.Single(goal.CriterionEvidenceObligations, item => item.Id == obligation.Id);
+        Assert.Equal(candidate, rebound.ExpectedCandidateSha);
+        Assert.Equal($"operator mapping by acceptance:full-gate:merge-train-receipt:{fixture.Source.ReceiptId}",
+            rebound.Provenance);
+        Assert.True(rebound.HasSatisfiedEvidenceFor(candidate));
+        Assert.Equal(GoalStatus.Completed, goal.Status);
+        Assert.Contains(goal.Timeline,
+            entry => entry.Message == $"Landed by merge train receipt {fixture.Source.ReceiptId}.");
+        Assert.DoesNotContain(tick.ProgressLines!, line =>
             line.Contains("result=held reason=criterion-binding-refused-carry", StringComparison.Ordinal) &&
-            line.Contains("gatesLaunched=0", StringComparison.Ordinal) &&
-            line.Contains($"goal={blocked.Id.Value[..8]}", StringComparison.Ordinal) &&
-            line.Contains(obligation.Id, StringComparison.Ordinal));
-        Assert.Equal(candidate, Assert.Single(GoalOperationJournal.ReadRefusedCarryHolds(fixture.Repo, blocked.Id)).BranchSha);
-        Assert.Null(coordinator.TryReadLatest(blocked.Id.Value));
-        Assert.Equal<GoalId?>([fixture.Goals[1].Id], fixture.Verifier.GoalIds.Skip(verifierRunsBeforeTick));
+            line.Contains($"goal={member.Id.Value[..8]}", StringComparison.Ordinal));
+        Assert.Empty(GoalOperationJournal.ReadRefusedCarryHolds(fixture.Repo, member.Id));
+        Assert.Null(coordinator.TryReadLatest(member.Id.Value));
+        Assert.Equal(verifierRunsBeforeTick, fixture.Verifier.RunCount);
         Assert.Equal(0, newTrainGates.StartCount);
-        Assert.DoesNotContain(blocked.Id.Value, fixture.Driver.GetActiveCohortGateMemberGoalIds());
+        Assert.DoesNotContain(member.Id.Value, fixture.Driver.GetActiveCohortGateMemberGoalIds());
     }
 
     [Fact]

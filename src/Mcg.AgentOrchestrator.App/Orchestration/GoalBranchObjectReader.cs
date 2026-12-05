@@ -107,6 +107,12 @@ internal sealed class GoalBranchObjectReader(string executionDirectory, Func<str
         lock (sync) return ReadCommit(id).Parents;
     }
 
+    // Object reads load shallow metadata before exposing the effective commit parents.
+    internal bool HasShallowHistory
+    {
+        get { lock (sync) return shallowCommits.Count != 0; }
+    }
+
     internal IReadOnlyDictionary<string, TreeEntry> ReadTree(string id)
     {
         lock (sync)

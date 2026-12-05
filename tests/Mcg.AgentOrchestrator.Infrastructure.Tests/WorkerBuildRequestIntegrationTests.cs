@@ -27,50 +27,47 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
         Assert.Contains("goals", tables);
         Assert.Contains("reconcile_acceptance_leases", tables);
 
-        observer.CommandText = "CREATE TABLE observed_state_writes (table_name TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT)";
+        observer.CommandText = "CREATE TABLE observed_state_writes (table_name TEXT NOT NULL, kind TEXT NOT NULL)";
         observer.ExecuteNonQuery();
         for (var index = 0; index < tables.Count; index++)
         {
             var table = tables[index];
             foreach (var operation in new[] { "INSERT", "UPDATE", "DELETE" })
             {
-                var rowOwner = table == "reconcile_acceptance_leases"
-                    ? (operation == "DELETE" ? "OLD.owner" : "NEW.owner")
-                    : "NULL";
                 var identifier = table.Replace("\"", "\"\"");
                 var literal = table.Replace("'", "''");
                 observer.CommandText = $"CREATE TRIGGER observe_{index}_{operation} AFTER {operation} ON \"{identifier}\" " +
-                    $"BEGIN INSERT INTO observed_state_writes VALUES ('{literal}', '{operation}', {rowOwner}); END";
+                    $"BEGIN INSERT INTO observed_state_writes VALUES ('{literal}', '{operation}'); END";
                 observer.ExecuteNonQuery();
             }
         }
 
-        var shadow = new AcceptanceLeaseCoordinationStore(fixture.StatePath);
-        AcceptanceLeaseShadowRecord? acquiredRow = null;
-        AcceptanceLeaseShadowRecord? acquiredShadow = null;
+        observer.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+        observer.ExecuteNonQuery();
+        var before = AcceptanceLeaseCustodyTests.FingerprintStateDatabase(fixture.StatePath, connection);
+        var sidecar = new AcceptanceLeaseCoordinationStore(fixture.StatePath);
+        AcceptanceLeaseShadowRecord? acquiredLease = null;
+        string? stateOwnerDuringCustody = null;
         var completed = await fixture.RunHelper(invocation =>
         {
             if (invocation.Phase != WorkerBuildPhase.CustodyAcquired) return;
-            acquiredRow = ReadLeaseRow();
-            acquiredShadow = shadow.Read(fixture.GoalId.Value);
+            acquiredLease = sidecar.Read(fixture.GoalId.Value);
+            stateOwnerDuringCustody = ReadStateLeaseOwner();
         }, applyJournals: false);
 
         Assert.NotNull(completed.LeaseOwner);
-        Assert.NotNull(acquiredRow);
-        Assert.Equal(completed.LeaseOwner, acquiredRow.Owner);
-        Assert.Equal(acquiredRow, acquiredShadow);
-        Assert.Null(ReadLeaseRow());
-        Assert.Null(shadow.Read(fixture.GoalId.Value));
-        observer.CommandText = "SELECT table_name, kind, owner FROM observed_state_writes ORDER BY rowid";
-        var hostWrites = new List<(string Table, string Operation, string? Owner)>();
+        Assert.NotNull(acquiredLease);
+        Assert.Equal(completed.LeaseOwner, acquiredLease.Owner);
+        Assert.Null(stateOwnerDuringCustody);
+        Assert.Null(ReadStateLeaseOwner());
+        Assert.Null(sidecar.Read(fixture.GoalId.Value));
+        Assert.Equal(before, AcceptanceLeaseCustodyTests.FingerprintStateDatabase(fixture.StatePath, connection));
+        observer.CommandText = "SELECT table_name || ':' || kind FROM observed_state_writes ORDER BY rowid";
+        var hostWrites = new List<string>();
         using (var reader = observer.ExecuteReader())
             while (reader.Read())
-                hostWrites.Add((reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
-        Assert.Equal(new (string, string, string?)[]
-        {
-            ("reconcile_acceptance_leases", "INSERT", completed.LeaseOwner),
-            ("reconcile_acceptance_leases", "DELETE", completed.LeaseOwner)
-        }, hostWrites);
+                hostWrites.Add(reader.GetString(0));
+        Assert.Empty(hostWrites);
 
         Assert.Empty(fixture.Operations.Load(fixture.GoalId.Value).GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.Equal(WorkerBuildOutcome.Success, completed.Outcome);
@@ -96,13 +93,12 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
         fixture.ApplyJournals();
         Assert.Equal((long)records.Length, Assert.IsType<long>(observer.ExecuteScalar()));
 
-        AcceptanceLeaseShadowRecord? ReadLeaseRow()
+        string? ReadStateLeaseOwner()
         {
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT owner, acquired_at FROM reconcile_acceptance_leases WHERE goal_id = $goal";
+            command.CommandText = "SELECT owner FROM reconcile_acceptance_leases WHERE goal_id = $goal";
             command.Parameters.AddWithValue("$goal", fixture.GoalId.Value);
-            using var reader = command.ExecuteReader();
-            return reader.Read() ? new(fixture.GoalId.Value, reader.GetString(0), reader.GetString(1)) : null;
+            return command.ExecuteScalar() as string;
         }
     }
 

@@ -95,6 +95,7 @@ internal static partial class LandingExecutor
 
         foreach (var goal in goals)
         {
+            AcceptanceCriterionEvidence.BindPassedMergeTrainFullGateObligations(goal, receipt, kernel);
             var evidenceDiagnostic = AcceptanceCriterionEvidence.RebindRecordAndDescribeOutstanding(
                 goal,
                 receipt.Identity.Members.Single(member => member.GoalId == goal.Id).CandidateRevision,

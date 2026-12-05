@@ -45,7 +45,10 @@ public sealed class AcceptanceGateOutcomeLedgerPublicationTests : IDisposable
 
         Assert.True(output.FlushAttempted);
         Assert.Contains("phase=lane-plan", output.ToString());
-        Assert.Contains("focused expansion fallback", output.ToString());
+        Assert.Contains("target=\"GATE_LANE_PLAN schema=", output.ToString(), StringComparison.Ordinal);
+        var plan = JsonSerializer.Deserialize<AcceptanceGateLanePlan>(
+            File.ReadAllText(prefix + AcceptanceGateLanePlan.ArtifactSuffix), AcceptanceGateLanePlan.JsonOptions);
+        Assert.Equal("focused expansion fallback", plan?.SelectedExecution?.FullGateReason);
         AssertPublication(prefix, StartedAt, StartedAt, LaunchMain, solo ? "Passed" : "Failed",
             solo ? ResultMain : LaunchMain, hasSoloMetadata: solo);
     }
