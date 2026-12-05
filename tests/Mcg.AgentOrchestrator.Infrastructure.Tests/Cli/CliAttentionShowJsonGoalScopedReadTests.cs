@@ -12,6 +12,7 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
 {
     private const string Target = "abcdef01aaaaaaaaaaaaaaaaaaaaaaaa";
     private const string Other = "eeee0001aaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string Parked = "00000001bbbbbbbbbbbbbbbbbbbbbbbb";
     private static readonly DateTimeOffset Now = new(2026, 11, 13, 20, 0, 0, TimeSpan.Zero);
 
     [Theory]
@@ -21,14 +22,19 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
     {
         using var fixture = await Fixture.CreateAsync();
         var expected = fixture.Reference("ABCDEF01");
-        var queries = new CountingQueries(fixture.Queries);
+        var reads = new List<GoalSnapshotReadObservation>();
+        var queries = new CountingQueries(fixture.OpenQueries(reads.Add));
         var store = new CountingStore(fixture.Store);
         var args = ShowArgs("ABCDEF01", explicitGoal);
 
         var actual = CaptureConsole(() => CliAttentionShowJsonQueryCommand.Execute(
             args, queries, fixture.Workspace, new FixedTime(), store)).TrimEnd('\r', '\n');
 
-        Assert.Equal(new[] { Target }, Assert.Single(queries.Loads));
+        Assert.Empty(queries.Loads);
+        Assert.Equal(new[] { Target }, Assert.Single(queries.BoundedLoads));
+        Assert.Equal(Target, Assert.Single(reads, read => read.Operation == "requested").GoalId);
+        Assert.Equal(Target, Assert.Single(reads, read => read.Operation == "hot-attempt").GoalId);
+        Assert.All(reads.Where(read => read.GoalId is not null), read => Assert.Equal(Target, read.GoalId));
         Assert.Equal(1, queries.MetadataReads);
         Assert.Equal(0, store.WholeStoreReads);
         Assert.Equal(0, store.QueueReads);
@@ -73,10 +79,97 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
                 Assert.Equal("Goal prefix 'eeee' is ambiguous (2 matches).", actualError.Message);
             }
             Assert.Empty(errorQueries.Loads);
+            Assert.Empty(errorQueries.BoundedLoads);
             Assert.Empty(errorStore.GoalReads);
             Assert.Equal(0, errorStore.WholeStoreReads);
             Assert.Equal(0, errorStore.QueueReads);
         }
+    }
+
+    [Fact]
+    public async Task GoalScopedShow_ParkedMatchUsesFullLoad()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        const string prefix = "00000001";
+        var queries = new CountingQueries(fixture.Queries);
+
+        var actual = CaptureConsole(() => CliAttentionShowJsonQueryCommand.Execute(
+            ShowArgs(prefix, explicitGoal: false), queries, fixture.Workspace, new FixedTime(), fixture.Store));
+
+        Assert.Empty(queries.BoundedLoads);
+        Assert.Equal(new[] { Parked }, Assert.Single(queries.Loads));
+        Assert.Equal(fixture.Reference(prefix), actual.TrimEnd('\r', '\n'));
+    }
+
+    [Fact]
+    public async Task GoalScopedShow_RecordsInvocationPhases()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        var readCounter = 0L;
+        using var invocation = CliInvocationPhases.Begin(() => (ulong)Interlocked.Add(ref readCounter, 100));
+
+        CaptureConsole(() => CliAttentionShowJsonQueryCommand.Execute(
+            ShowArgs("ABCDEF01", explicitGoal: false), fixture.Queries, fixture.Workspace, new FixedTime(), fixture.Store));
+
+        var phases = invocation.Snapshot();
+        Assert.Equal(new[] { "goal-metadata", "goal-load", "collaboration-goal-items", "render" },
+            phases.Select(phase => phase.Name));
+        Assert.All(phases, phase =>
+        {
+            Assert.True(phase.WallElapsedMs >= 0);
+            Assert.True(phase.BytesRead > 0);
+        });
+    }
+
+    [Theory]
+    [InlineData(GoalStatus.Active, WorkTaskStatus.Pending)]
+    [InlineData(GoalStatus.Failed, WorkTaskStatus.Failed)]
+    public async Task GoalScopedShow_RetryFeedbackDeliveryMatchesFullLoad(GoalStatus goalStatus, WorkTaskStatus taskStatus)
+    {
+        using var fixture = new Fixture();
+        var kernel = new AgentOrchestratorKernel(new FixedTime());
+        var task = new TaskSpec(TaskId.New(), "Implement the retry feedback", AgentRole.Developer);
+        var goal = kernel.CreateGoal(new GoalId(Target), "Goal with delivered feedback", [task]);
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+
+        const string feedback = "Cover the earlier failure.";
+        const string promptHash = "generated-prompt-hash";
+        var acceptedAt = Now.AddMinutes(-2);
+        var dispatchedAt = Now.AddMinutes(-1);
+        task.RecordAcceptedRetryFeedback(feedback, acceptedAt);
+        // RecordDispatch puts LastDispatch in table-backed history when the snapshot is saved.
+        var prompt = new WorkerRetryFeedbackPromptReceipt("task/criterion-retry-feedback.json", task.Id.Value,
+            acceptedAt, RetryFeedbackDeliveryClassifier.HashFeedback(feedback), "typed-hash", "projection-hash",
+            promptHash, ContextDeliveryMode.InlineFull);
+        var unknown = ProviderUsageValue.Unknown("fixture");
+        var receipt = new WorkerContextPackageReceipt("fixture", [], unknown, unknown, unknown, RetryFeedbackPromptReceipt: prompt);
+        task.RecordDispatch(new("fixture", "unused", "unused", dispatchedAt, ContextPackageReceipt: receipt));
+        task.SetStatus(taskStatus);
+        var snapshot = kernel.ExportSnapshot();
+        kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = [Assert.Single(snapshot.Goals) with { Status = goalStatus }]
+        });
+        await new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath).SaveAsync(kernel);
+
+        using var expected = JsonDocument.Parse(fixture.Reference("ABCDEF01"));
+        var expectedRow = Assert.Single(expected.RootElement.GetProperty("payload")
+            .GetProperty("retryFeedbackDelivery").EnumerateArray());
+        Assert.Equal("delivered", expectedRow.GetProperty("state").GetString());
+        Assert.Equal(promptHash, expectedRow.GetProperty("promptHash").GetString());
+        Assert.Equal(dispatchedAt.UtcDateTime, expectedRow.GetProperty("dispatchedAt").GetDateTime());
+
+        var reads = new List<GoalSnapshotReadObservation>();
+        var queries = new CountingQueries(fixture.OpenQueries(reads.Add));
+        using var actual = JsonDocument.Parse(CaptureConsole(() => CliAttentionShowJsonQueryCommand.Execute(
+            ShowArgs("ABCDEF01", explicitGoal: false), queries, fixture.Workspace, new FixedTime(), fixture.Store)));
+
+        Assert.Empty(queries.Loads);
+        Assert.Equal(new[] { Target }, Assert.Single(queries.BoundedLoads));
+        var actualRow = Assert.Single(actual.RootElement.GetProperty("payload")
+            .GetProperty("retryFeedbackDelivery").EnumerateArray());
+        Assert.Equal(expectedRow.GetRawText(), actualRow.GetRawText());
+        Assert.Equal(Target, Assert.Single(reads, read => read.Operation == "task-history-hydrate").GoalId);
     }
 
     [Fact]
@@ -128,9 +221,11 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
         private readonly string _root = CreateTempDirectory();
         public OrchestratorWorkspace Workspace { get; }
         public CollaborationItemStore Store { get; }
-        public IOrchestratorStateQueries Queries => SqliteOrchestratorStateRepository.OpenReadOnly(Workspace.SqliteStatePath);
+        public IOrchestratorStateQueries Queries => OpenQueries();
+        public IOrchestratorStateQueries OpenQueries(Action<GoalSnapshotReadObservation>? observer = null) =>
+            SqliteOrchestratorStateRepository.OpenReadOnly(Workspace.SqliteStatePath, observer);
 
-        private Fixture()
+        public Fixture()
         {
             Workspace = OrchestratorWorkspace.ForDirectory(_root);
             StateDbMigrations.EnsureUpToDate(Workspace.SqliteStatePath);
@@ -153,6 +248,7 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
                     var goal = kernel.CreateGoal(new GoalId(id), "Unrelated goal " + id);
                     kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
                 }
+                kernel.ParkGoal(new GoalId(Parked), "Exercise the full-load fallback.");
                 kernel.RequestHumanInput(target.Id, null, "May we proceed with this goal?", kind: HumanWaitKind.Other);
                 // An answered amendment without revision holds the waiting planner, alongside a live goal wait.
                 var snapshot = kernel.ExportSnapshot();
@@ -249,6 +345,7 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
     private sealed class CountingQueries(IOrchestratorStateQueries inner) : IOrchestratorStateQueries
     {
         public List<string[]> Loads { get; } = [];
+        public List<string[]> BoundedLoads { get; } = [];
         public int MetadataReads { get; private set; }
         public Task<IReadOnlyList<GoalSummary>> ListGoalMetadataAsync(CancellationToken cancellationToken = default)
         {
@@ -260,6 +357,12 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
         {
             Loads.Add(goalIds.Select(id => id.Value).ToArray());
             return inner.LoadGoalsAsync(goalIds, cancellationToken);
+        }
+        public Task<AgentOrchestratorKernel> LoadAttentionShowGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
+            CancellationToken cancellationToken = default)
+        {
+            BoundedLoads.Add(goalIds.Select(id => id.Value).ToArray());
+            return inner.LoadAttentionShowGoalsAsync(goalIds, cancellationToken);
         }
         public Task<AgentOrchestratorKernel> LoadBoardSnapshotAsync(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException("The JSON command must load goals through the counted seam.");
