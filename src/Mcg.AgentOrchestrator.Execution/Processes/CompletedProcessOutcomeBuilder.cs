@@ -75,9 +75,17 @@ internal sealed class CompletedProcessOutcomeBuilder
             ? null
             : usageAttempt.DispatchedAt;
         var receiptlessUsageAttemptAt = usageAttempt?.ContextPackageReceipt is null ? usageAttempt?.DispatchedAt : null;
-        var providerUsage = usageStreamBound
-            ? _runner.ResolveDispatchProviderUsage(usageAttempt, processRecord.StandardOutputPath)
-            : new ClaudeTranscriptUsageResult(null, "unresolved-attempt");
+        ClaudeTranscriptUsageResult providerUsage;
+        if (usageStreamBound)
+        {
+            providerUsage = _runner.ResolveDispatchProviderUsage(usageAttempt, processRecord.StandardOutputPath);
+        }
+        else
+        {
+            // Completion still needs the worker result from this process's stdout.
+            BackgroundDispatchRunner.NormalizeStructuredCodexOutput(dispatchAttempt, processRecord.StandardOutputPath);
+            providerUsage = new ClaudeTranscriptUsageResult(null, "unresolved-attempt");
+        }
         var wtCalls = WorkerToolsTelemetry.Read(task.RequiredRole, dispatchAttempt, processRecord.StandardOutputPath, out var telemetryDiagnostic);
         if (telemetryDiagnostic is not null)
             standardErrorDiagnostic = AppendDiagnostic(standardErrorDiagnostic ?? string.Empty, telemetryDiagnostic);

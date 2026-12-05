@@ -98,6 +98,24 @@ public sealed class CodexDeveloperCompletionUsageTests
     }
 
     [Fact]
+    public void Refresh_UnreadableLaunchRecord_RecognizesRawCodexResultAndRecordsUnknown()
+    {
+        var fixture = CreateFixture();
+        var outputPath = fixture.Task.LastProcess!.StandardOutputPath;
+        var attemptAt = fixture.Task.LastDispatch!.DispatchedAt;
+        WriteCodexStream(outputPath, TerminalUsage, rawStdout: true);
+        File.WriteAllText(outputPath[..^".out.log".Length] + ".dispatch.json", "{");
+        fixture.WriteReceipt(["src/Feature/Feature.csproj"]);
+
+        var completed = fixture.Runner().RefreshLatestProcessWithOutcome(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+
+        Assert.Null(completed.PendingBuildEvidence);
+        Assert.True(completed.Verification!.Succeeded);
+        Assert.True(completed.Verification.WorkerResultPresent);
+        AssertUnknown(RecordedUsage(fixture, attemptAt), "unresolved-attempt");
+    }
+
+    [Fact]
     public void Refresh_AmbiguousAttemptTime_DoesNotAttributeUsageToEitherHistoryEntry()
     {
         var fixture = CreateFixture();
@@ -140,11 +158,12 @@ public sealed class CodexDeveloperCompletionUsageTests
                 WorkerTaskId: fixture.TaskId.Value, DispatchAttemptAt: attemptAt));
     }
 
-    private static void WriteCodexStream(string outputPath, string terminalEvent)
+    private static void WriteCodexStream(string outputPath, string terminalEvent, bool rawStdout = false)
     {
         var workerResult = File.ReadAllText(outputPath);
         var message = JsonSerializer.Serialize(new { type = "item.completed", item = new { type = "agent_message", text = workerResult } });
-        File.WriteAllLines(outputPath + ".jsonl", string.IsNullOrEmpty(terminalEvent) ? [message] : [message, terminalEvent]);
+        var streamPath = rawStdout ? outputPath : outputPath + ".jsonl";
+        File.WriteAllLines(streamPath, string.IsNullOrEmpty(terminalEvent) ? [message] : [message, terminalEvent]);
     }
 
     private static DispatchProviderUsage RecordedUsage(CompletionBuildEvidenceFixture fixture, DateTimeOffset attemptAt)
