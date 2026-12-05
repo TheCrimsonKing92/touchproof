@@ -95,7 +95,8 @@ public sealed record AnswerOperatorIntentPayload(
     string? Precedent = null,
     string? RouteRole = null,
     string? RouteCause = null,
-    PlannerBriefAmendmentDisposition? AmendmentDisposition = null);
+    PlannerBriefAmendmentDisposition? AmendmentDisposition = null,
+    OperatorScopeGrant? ScopeGrant = null);
 
 public sealed record AdjudicateOperatorIntentPayload(
     string Shape,
