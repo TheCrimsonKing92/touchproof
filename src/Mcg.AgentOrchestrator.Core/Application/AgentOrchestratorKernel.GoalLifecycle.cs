@@ -99,12 +99,23 @@ public sealed partial class AgentOrchestratorKernel
         }
     }
 
+    internal GoalBriefRevisionResult ReviseGoalBriefForCriterionOwnerMapping(
+        GoalId goalId, string newBrief, string reason)
+    {
+        lock (_humanInputRequestLock)
+        {
+            return ReviseGoalBriefCore(goalId, newBrief, reason, answerSupersessions: null,
+                discardFailedRefinement: false, allowUnchanged: true);
+        }
+    }
+
     private GoalBriefRevisionResult ReviseGoalBriefCore(
         GoalId goalId,
         string newBrief,
         string? reason,
         IReadOnlyList<GoalBriefAnswerSupersession>? answerSupersessions,
-        bool discardFailedRefinement)
+        bool discardFailedRefinement,
+        bool allowUnchanged = false)
     {
         var goal = GetGoal(goalId);
         var supersessions = answerSupersessions ?? [];
@@ -113,7 +124,7 @@ public sealed partial class AgentOrchestratorKernel
         var recordedAt = _clock.UtcNow;
         if (discardFailedRefinement)
             goal.EnsureFailedRefinementCanBeDiscarded();
-        var version = goal.ReviseBrief(newBrief, reason, recordedAt);
+        var version = goal.ReviseBrief(newBrief, reason, recordedAt, allowUnchanged);
         var refinedCriteriaCount = default(int?);
         var refinedCriteriaReDerived = false;
         IReadOnlyList<HumanInputRequestId> closedPlannerEvidenceRequestIds = [];
@@ -147,33 +158,17 @@ public sealed partial class AgentOrchestratorKernel
         if (discardFailedRefinement || refinedCriteriaReDerived)
             RevisedBriefCompletedPlannerReopening.Reopen(goal, _eventWriter, _clock);
 
-        var notYetStarted = goal.Tasks
-            .Where(task => task.Status is WorkTaskStatus.Pending or WorkTaskStatus.Assigned)
-            .Select(task => task.Id)
-            .ToArray();
-        var inFlight = goal.Tasks
-            .Where(task => task.Status is WorkTaskStatus.Running or WorkTaskStatus.WaitingForHuman)
-            .Select(task => task.Id)
-            .ToArray();
-        var completed = goal.Tasks
-            .Where(task => task.Status == WorkTaskStatus.Completed)
-            .Select(task => task.Id)
-            .ToArray();
+        var result = GoalBriefRevisionResult.Capture(goal, version, refinedCriteriaCount,
+            refinedCriteriaReDerived, closedPlannerEvidenceRequestIds);
         var reasonSuffix = version.Reason is null ? string.Empty : $" reason={version.Reason}";
         Append(
             goal,
             null,
             ProgressKind.GoalBriefRevised,
             $"Goal brief revised: v{version.Version - 1} superseded by v{version.Version}; " +
-            $"notYetStarted={notYetStarted.Length}; inFlight={inFlight.Length}; completed={completed.Length}.{reasonSuffix}");
-        return new GoalBriefRevisionResult(
-            goal.Id,
-            version,
-            notYetStarted,
-            inFlight,
-            completed,
-            refinedCriteriaCount,
-            refinedCriteriaReDerived) { ClosedPlannerEvidenceRequestIds = closedPlannerEvidenceRequestIds };
+            $"notYetStarted={result.NotYetStartedTaskIds.Count}; inFlight={result.InFlightTaskIds.Count}; " +
+            $"completed={result.CompletedTaskIds.Count}.{reasonSuffix}");
+        return result;
     }
 
     public TaskSpec AddTask(

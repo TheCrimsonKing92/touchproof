@@ -27,6 +27,8 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Answer target belongs to a different goal.");
         if (payload.ActorKind != intent.ActorKind)
             throw new InvalidOperationException("Answer actor kind does not match intent actor kind.");
+        if (payload.CriterionOwnerMapping is not null && payload.TargetKind != OperatorAnswerTargetKind.Clarification)
+            BriefCriterionOwnerEditor.RequireEligibleTarget(goal, correlationKey: null);
         if (payload.ScopeGrant is not null)
             RequireScopeGrantCategory(kernel, goal, payload.TargetKind, payload.TargetId, payload.AmendmentDisposition);
         if (payload.TargetKind == OperatorAnswerTargetKind.HumanInput && kernel.HumanInputRequests.Any(request =>
@@ -56,14 +58,17 @@ internal sealed partial class OperatorIntentCoordinator
         var priorDecision = decisions.GetDecisionStateAsync($"answer-{intent.Id}").GetAwaiter().GetResult();
         if (priorDecision?.Receipt is { } priorReceipt)
         {
-            string? revisedScope = null;
-            if (payload.TargetKind == OperatorAnswerTargetKind.Clarification && payload.ScopeGrant is { } grant)
+            string? replayBrief = null;
+            if (payload.TargetKind == OperatorAnswerTargetKind.Clarification &&
+                (payload.ScopeGrant is not null || payload.CriterionOwnerMapping is not null))
             {
                 var clarification = ResolveAnswerClarification(decisions, goal, payload.TargetId);
                 if (!CollaborationItemLifecycle.IsTerminal(clarification.Status) ||
                     !string.Equals(clarification.AuthoritativeAnswer?.Text, payload.Text, StringComparison.Ordinal))
-                    throw new InvalidOperationException("grant-answer-conflict: the clarification no longer matches this answer.");
-                revisedScope = PrepareScopeGrant(goal, grant);
+                    throw new InvalidOperationException(payload.CriterionOwnerMapping is not null
+                        ? "mapping-answer-conflict: the clarification no longer matches this answer."
+                        : "grant-answer-conflict: the clarification no longer matches this answer.");
+                replayBrief = PrepareClarificationBrief(goal, intent, payload, clarification);
             }
             var replayRequest = payload.TargetKind == OperatorAnswerTargetKind.HumanInput
                 ? kernel.HumanInputRequests.FirstOrDefault(candidate =>
@@ -78,7 +83,7 @@ internal sealed partial class OperatorIntentCoordinator
                 if (replayRequest.IsCompleted &&
                     !string.Equals(replayRequest.Answer, payload.Text.Trim(), StringComparison.Ordinal))
                     throw new InvalidOperationException("grant-answer-conflict: the human-input request no longer matches this answer.");
-                revisedScope = PrepareScopeGrant(goal, humanGrant);
+                replayBrief = PrepareScopeGrant(goal, humanGrant);
             }
             var replayScopeEdit = replayRequest is { IsCompleted: false, Kind: HumanWaitKind.PlannerBriefAmendment }
                 ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
@@ -101,7 +106,7 @@ internal sealed partial class OperatorIntentCoordinator
                     throw new InvalidOperationException($"Answer decision effect was rejected: {effect.Receipt.Result}");
                 if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
                 RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
-                ReviseGrantedScope(kernel, goal, payload, revisedScope);
+                ReviseAnsweredBrief(kernel, goal, intent, payload, replayBrief);
                 RecordAnswerTimeline(kernel, goal, intent, payload, priorReceipt,
                     route is null ? "applied" : "applied; routed developer");
             }
@@ -123,12 +128,13 @@ internal sealed partial class OperatorIntentCoordinator
         {
             case OperatorAnswerTargetKind.Clarification:
                 var item = ResolveAnswerClarification(decisions, goal, payload.TargetId);
-                if (payload.ScopeGrant is { } grant)
-                    revisedBrief = PrepareScopeGrant(goal, grant);
+                revisedBrief = PrepareClarificationBrief(goal, intent, payload, item);
                 if (CollaborationItemLifecycle.IsTerminal(item.Status))
                 {
                     if (route is not null)
                     {
+                        if (payload.CriterionOwnerMapping is not null)
+                            throw new InvalidOperationException("mapping-answer-already-recorded: a route-only answer cannot map a criterion.");
                         if (payload.ScopeGrant is not null)
                             throw new InvalidOperationException("grant-answer-already-recorded: a route-only answer cannot grant scope.");
                         routeOnly = true;
@@ -217,7 +223,7 @@ internal sealed partial class OperatorIntentCoordinator
             var receipt = routeOnly ? null : RecordAnswerDecision(decisions, goal, intent, payload);
             if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
             RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
-            ReviseGrantedScope(kernel, goal, payload, revisedBrief);
+            ReviseAnsweredBrief(kernel, goal, intent, payload, revisedBrief);
             RecordAnswerTimeline(kernel, goal, intent, payload, receipt,
                 routeOnly ? "answer-already-recorded; routed developer" :
                 route is null ? "applied" : "applied; routed developer");
@@ -267,14 +273,46 @@ internal sealed partial class OperatorIntentCoordinator
         return BriefScopeGrantEditor.PrepareEdit(goal, grant, checkout);
     }
 
-    private static void ReviseGrantedScope(
-        AgentOrchestratorKernel kernel, Goal goal, AnswerOperatorIntentPayload payload, string? revisedBrief)
+    private string? PrepareClarificationBrief(Goal goal, OperatorIntentRecord intent,
+        AnswerOperatorIntentPayload payload, CollaborationItem clarification)
     {
-        if (revisedBrief is null || payload.ScopeGrant is not { } grant)
+        if (payload.CriterionOwnerMapping is not { } mapping)
+            return payload.ScopeGrant is { } grant ? PrepareScopeGrant(goal, grant) : null;
+
+        var reason = AnswerBriefRevisionReason(intent, payload);
+        if (goal.BriefVersions.Any(version => version.Reason == reason))
+            return null;
+
+        BriefCriterionOwnerEditor.RequireEligibleTarget(goal, clarification.CorrelationKey);
+        var mappedBrief = BriefCriterionOwnerEditor.Apply(goal, mapping);
+        return PrepareScopeGrantEdit(goal, payload.ScopeGrant)?.Invoke(mappedBrief) ?? mappedBrief;
+    }
+
+    private static string? AnswerBriefRevisionReason(OperatorIntentRecord intent, AnswerOperatorIntentPayload payload)
+    {
+        var target = payload.TargetKind == OperatorAnswerTargetKind.Clarification ? "clarification" : "human-input request";
+        var grantReason = payload.ScopeGrant is { } grant
+            ? $"Scope grant from {target} {payload.TargetId} for {grant.Purpose?.Trim()}"
+            : null;
+        if (payload.CriterionOwnerMapping is not { } mapping)
+            return grantReason;
+
+        var mappingReason =
+            $"Criterion owner mapping from answer {intent.Id} on clarification {payload.TargetId}: criterion {mapping.CriterionNumber} -> {mapping.Owner}";
+        return grantReason is null ? mappingReason : $"{mappingReason}; {grantReason}";
+    }
+
+    private static void ReviseAnsweredBrief(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
+        AnswerOperatorIntentPayload payload, string? revisedBrief)
+    {
+        if (revisedBrief is null)
             return;
 
-        var target = payload.TargetKind == OperatorAnswerTargetKind.Clarification ? "clarification" : "human-input request";
-        kernel.ReviseGoalBrief(goal.Id, revisedBrief, $"Scope grant from {target} {payload.TargetId} for {grant.Purpose.Trim()}");
+        var reason = AnswerBriefRevisionReason(intent, payload);
+        if (payload.CriterionOwnerMapping is not null)
+            kernel.ReviseGoalBriefForCriterionOwnerMapping(goal.Id, revisedBrief, reason!);
+        else
+            kernel.ReviseGoalBrief(goal.Id, revisedBrief, reason);
     }
 
     private bool TrySupersedeHeldAmendment(
