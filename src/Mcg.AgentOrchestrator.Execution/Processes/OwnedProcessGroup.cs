@@ -123,7 +123,8 @@ internal sealed class OwnedProcessGroup : IDisposable
     internal static SuspendedProcessStart StartSuspendedContained(ProcessStartInfo startInfo, bool requestOwnConsole = false)
         => StartSuspendedCore(startInfo, null, null, contained: true, inheritableWindowObserver: null, requestOwnConsole);
 
-    internal static SuspendedRedirectedProcessStart StartSuspendedContainedRedirected(ProcessStartInfo startInfo)
+    internal static SuspendedRedirectedProcessStart StartSuspendedContainedRedirected(
+        ProcessStartInfo startInfo, Action? inheritableWindowObserver = null)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         if (!OperatingSystem.IsWindows())
@@ -151,7 +152,8 @@ internal sealed class OwnedProcessGroup : IDisposable
                 startInfo,
                 stdin.ClientSafePipeHandle,
                 stdout.ClientSafePipeHandle,
-                stderr.ClientSafePipeHandle);
+                stderr.ClientSafePipeHandle,
+                inheritableWindowObserver);
             stdin.DisposeLocalCopyOfClientHandle();
             stdout.DisposeLocalCopyOfClientHandle();
             stderr.DisposeLocalCopyOfClientHandle();
@@ -849,12 +851,13 @@ internal sealed class OwnedProcessGroup : IDisposable
             ProcessStartInfo startInfo,
             SafePipeHandle stdin,
             SafePipeHandle stdout,
-            SafePipeHandle stderr) =>
+            SafePipeHandle stderr,
+            Action? inheritableWindowObserver) =>
             StartSuspendedInJobCore(
                 job,
                 startInfo,
                 () => InheritableStandardHandles.DuplicateForRedirectedPipes(stdin, stdout, stderr),
-                inheritableWindowObserver: null, requestOwnConsole: false);
+                inheritableWindowObserver, requestOwnConsole: false);
 
         public static int ReadProcessExitCode(SafeFileHandle processHandle)
         {
@@ -886,6 +889,8 @@ internal sealed class OwnedProcessGroup : IDisposable
             ProcessTreeGuiSuppression.EnsureLaunchSuppression(LaunchLockEntryPoint.AcquireSuppressedChildSpawn,
                 errorModeAccess ?? ProcessTreeGuiSuppression.ErrorModeAccess.Native);
             var windowStarted = Stopwatch.GetTimestamp();
+            long waitTicks = 0;
+            long? holdTicks = null;
             long createTicks = 0;
             try
             {
@@ -909,14 +914,21 @@ internal sealed class OwnedProcessGroup : IDisposable
                 {
                     // Observers can start other processes; never call one with this monitor held.
                     inheritableWindowObserver?.Invoke();
+                    var waitStarted = Stopwatch.GetTimestamp();
                     lock (HandleListProcessLauncher.InheritanceLock)
                     {
+                        var acquired = Stopwatch.GetTimestamp();
+                        waitTicks = acquired - waitStarted;
                         try
                         {
                             standardHandles.MakeInheritable();
                             processInformation = Create();
                         }
-                        finally { standardHandles.Dispose(); }
+                        finally
+                        {
+                            standardHandles.Dispose();
+                            holdTicks = Stopwatch.GetTimestamp() - acquired;
+                        }
                     }
                 }
                 else
@@ -929,8 +941,8 @@ internal sealed class OwnedProcessGroup : IDisposable
             }
             finally
             {
-                LaunchLockTelemetry.Record(LaunchLockEntryPoint.AcquireSuppressedChildSpawn, 0,
-                    Stopwatch.GetTimestamp() - windowStarted, createTicks);
+                LaunchLockTelemetry.Record(LaunchLockEntryPoint.AcquireSuppressedChildSpawn, waitTicks,
+                    holdTicks ?? Stopwatch.GetTimestamp() - windowStarted, createTicks);
             }
 
             // Inheritable duplicates are already closed here, before the comparatively slow
