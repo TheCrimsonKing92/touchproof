@@ -375,7 +375,7 @@ public sealed class SoloRepairFindingRetirementTests
         private Func<GateReadyCandidateRevisionPair?>? _readPair;
         private int _journalSeconds;
 
-        public Scenario()
+        public Scenario(TimeProvider? clock = null, Action<string>? recordEscalation = null)
         {
             _workspace = Workspace(_fixture);
             Store = new SoloBaselineRepairStore(StorePath);
@@ -390,13 +390,17 @@ public sealed class SoloRepairFindingRetirementTests
                 }, _ => SpawnTrackedProcessStatus.LiveMatch);
             _coordinator = new(_workspace, _fixture.Kernel, _fixture.CreateVerifier(_fixture.Repo),
                 _ => _readPair is null ? Pair : _readPair(), _ => null, () => throw new InvalidOperationException("Unexpected routing."),
-                _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+                _ => GoalLifecycleFacts.None, (_, _, _, key) =>
+                {
+                    recordEscalation?.Invoke(key);
+                    return LandingEscalationWriteResult.CompletedWithoutExternalSinks;
+                },
                 (_, _) => throw new InvalidOperationException("Unexpected inline execution."), checkAttempts: attempts,
                 readRecheckScope: (_, _, _) =>
                 {
                     ScopeReads++;
                     return Scope;
-                });
+                }, clock: clock);
         }
 
         public Goal Goal => _fixture.Goal;
