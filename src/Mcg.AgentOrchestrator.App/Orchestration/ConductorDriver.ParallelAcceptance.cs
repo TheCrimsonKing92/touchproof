@@ -133,12 +133,12 @@ internal sealed partial class ConductorDriver
                 {
                     continue;
                 }
-
                 var changedFiles = recovery.Receipt.Identity.Members
                     .SelectMany(member => member.LandingPaths)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Order(StringComparer.OrdinalIgnoreCase)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
+                foreach (var goal in resolvedGoals)
+                    AcceptanceCriterionEvidence.BindPassedCohortFullGateObligations(goal, recovery.Receipt, kernel);
                 if (AcceptanceCriterionEvidence.RebindRecordAndDescribeOutstanding(resolvedGoals, goalId => recovery.Receipt.Identity.Members.Single(member => member.GoalId == goalId).CandidateRevision, kernel, $"cohort-receipt:{recovery.Receipt.ReceiptId}", _integrationBranch, workspace.ExecutionDirectory) is { } evidenceDiagnostic) { Console.WriteLine($"COHORT_RECOVERY_HELD cohort={recovery.Receipt.Identity.Value} detail={evidenceDiagnostic}"); continue; }
                 foreach (var goal in resolvedGoals)
                 {

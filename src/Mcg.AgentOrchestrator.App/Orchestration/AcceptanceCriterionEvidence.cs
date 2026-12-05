@@ -364,6 +364,20 @@ internal static partial class AcceptanceCriterionEvidence
             goal.GetLandingPrerequisiteObligations(candidateSha));
     }
 
+    internal static void BindPassedCohortFullGateObligations(
+        Goal goal, AcceptanceCohortReceipt receipt, AgentOrchestratorKernel kernel)
+    {
+        if (!receipt.HasAuthoritativeLandingEvidence) return;
+
+        var member = receipt.Identity.Members.SingleOrDefault(member => member.GoalId == goal.Id);
+        if (member is null) return;
+
+        var candidateSha = member.CandidateRevision;
+        BindPassedFullGateObligations(goal.Id, candidateSha, kernel,
+            $"acceptance:full-gate:cohort-receipt:{receipt.ReceiptId}",
+            goal.GetLandingPrerequisiteObligations(candidateSha));
+    }
+
     private static void BindPassedFullGateObligations(
         GoalId goalId, string candidateSha, AgentOrchestratorKernel kernel, string actor,
         IReadOnlyList<CriterionEvidenceObligation> outstandingLandingObligations)
