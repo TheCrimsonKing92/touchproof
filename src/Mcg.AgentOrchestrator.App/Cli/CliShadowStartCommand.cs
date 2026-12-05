@@ -647,20 +647,10 @@ internal static class CliShadowStartCommand
 
         internal void Observe(string logs, DateTimeOffset launch, DateTimeOffset? stop)
         {
-            if (!Directory.Exists(logs))
-                return;
-            foreach (var file in Directory.EnumerateFiles(logs, "conduct-events*.log"))
-            {
-                try
-                {
-                    using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete);
-                    using var reader = new StreamReader(stream);
-                    while (reader.ReadLine() is { } line)
-                        ObserveLine(line, launch, stop);
-                }
-                catch (FileNotFoundException) { /* The journal rotated before this file was opened. */ }
-            }
+            var activePath = Path.Combine(logs, ConductEventLogWriter.CurrentFileName);
+            foreach (var file in ConductEventLogGenerations.OldestFirst(activePath, launch))
+                foreach (var line in ConductEventLogGenerations.ReadFileLines(file))
+                    ObserveLine(line, launch, stop);
         }
 
         private void ObserveLine(string line, DateTimeOffset launch, DateTimeOffset? stop)

@@ -32,7 +32,8 @@ internal sealed class ConductorInvariantObservationReader(string conductEventsLo
         {
             if (at <= now && (progress is null || at > progress)) progress = at;
         }
-        foreach (var (at, detail) in incremental ? LogTail.Rows(LogPaths().ToArray()) : FullLogRows())
+        var paths = ConductEventLogGenerations.OldestFirst(conductEventsLogPath, now.AddDays(-1)).ToArray();
+        foreach (var (at, detail) in incremental ? IncrementalLogRows(paths) : FullLogRows(paths))
         {
             try
             {
@@ -123,25 +124,29 @@ internal sealed class ConductorInvariantObservationReader(string conductEventsLo
                 ConductorFinishedAttemptScanner.Scan(attemptRoots, goals, now, goalLines), relaunch);
     }
 
-    private IEnumerable<(DateTimeOffset At, string Detail)> FullLogRows()
+    private IReadOnlyList<(DateTimeOffset At, string Detail)> IncrementalLogRows(string[] paths)
     {
-        foreach (var path in LogPaths())
+        var remaining = paths.ToList();
+        if (!File.Exists(conductEventsLogPath)) remaining.Remove(conductEventsLogPath);
+        while (true)
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            while (reader.ReadLine() is { } line)
-                if (ConductEventsLogTail.ParseLine(line) is { } row) yield return row;
+            try { return LogTail.Rows(remaining); }
+            catch (FileNotFoundException ex) when (ex.FileName is not null)
+            {
+                var missing = Path.GetFullPath(ex.FileName);
+                // Retention or rotation can remove a listed path before the tail opens it.
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                var removed = remaining.RemoveAll(path => Path.GetFullPath(path).Equals(missing, comparison));
+                if (removed == 0) throw;
+            }
+            catch (DirectoryNotFoundException) { return LogTail.Rows([]); }
         }
     }
 
-    private IEnumerable<string> LogPaths()
+    private static IEnumerable<(DateTimeOffset At, string Detail)> FullLogRows(IEnumerable<string> paths)
     {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(conductEventsLogPath))!;
-        if (!Directory.Exists(directory)) yield break;
-        var stem = Path.GetFileNameWithoutExtension(conductEventsLogPath);
-        var extension = Path.GetExtension(conductEventsLogPath);
-        foreach (var path in Directory.EnumerateFiles(directory, stem + "-*" + extension)
-            .OrderBy(path => path, StringComparer.Ordinal)) yield return path;
-        if (File.Exists(conductEventsLogPath)) yield return conductEventsLogPath;
+        foreach (var path in paths)
+            foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
+                if (ConductEventsLogTail.ParseLine(line) is { } row) yield return row;
     }
 }

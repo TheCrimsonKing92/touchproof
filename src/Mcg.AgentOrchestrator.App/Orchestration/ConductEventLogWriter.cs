@@ -335,22 +335,13 @@ internal sealed class ConductEventLogWriter
 
     private bool RequiredEventAlreadyRecorded(string eventId)
     {
-        var directory = Path.GetDirectoryName(_path) ?? ".";
-        if (!Directory.Exists(directory))
+        foreach (var path in ConductEventLogGenerations.RequiredEventFiles(_path, _rotatedGenerationCount))
         {
-            return false;
-        }
-
-        var stem = Path.GetFileNameWithoutExtension(_path);
-        var extension = Path.GetExtension(_path);
-        var activeName = Path.GetFileName(_path);
-        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        foreach (var path in Directory.EnumerateFiles(directory, $"{stem}*{extension}", SearchOption.TopDirectoryOnly))
-        {
-            if (!File.ReadLines(path).Any(line => TryReadConductEvent(line, out var recordedId) && recordedId == eventId))
+            if (!ConductEventLogGenerations.ReadFileLines(path)
+                    .Any(line => TryReadConductEvent(line, out var recordedId) && recordedId == eventId))
                 continue;
 
-            if (string.Equals(Path.GetFileName(path), activeName, pathComparison))
+            if (path == _path)
                 RepairExistingActiveLogTail();
 
             return true;
@@ -460,30 +451,6 @@ internal sealed class ConductEventLogWriter
         }
 
         File.Move(_path, candidate);
-        PruneRotatedGenerations(info.DirectoryName ?? ".", info.Name);
-    }
-
-    private void PruneRotatedGenerations(string directory, string currentFileName)
-    {
-        var stem = Path.GetFileNameWithoutExtension(currentFileName);
-        var extension = Path.GetExtension(currentFileName);
-        var rotated = Directory.EnumerateFiles(directory, $"{stem}-*{extension}", SearchOption.TopDirectoryOnly)
-            .Select(path => new FileInfo(path))
-            .OrderByDescending(file => file.LastWriteTimeUtc)
-            .ThenByDescending(file => file.Name, StringComparer.Ordinal)
-            .Skip(_rotatedGenerationCount)
-            .ToArray();
-        foreach (var file in rotated)
-        {
-            try
-            {
-                file.Delete();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A reader may still hold a rotated generation. Keep it for the next rotation.
-            }
-        }
     }
 }
 

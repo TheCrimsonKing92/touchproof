@@ -13,8 +13,11 @@ public sealed class BriefPlannedTestLaneReadinessTests
           { "name": "Remainder", "filter": "FullyQualifiedName!~Build" }
         ] } }
         """;
-    private const string Plan = "Plan lane 'Build lane': change filter in config/acceptance-manifest.json " +
-        "to FullyQualifiedName~BuildWidgetTests and update the pinned membership test.";
+    private const string PlacementManifestPath = "config/acceptance-manifest.json";
+    private const string PlacementCoveragePinPath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs";
+    private const string PlanWithoutPinPath = "Plan lane 'Build lane': change filter in " + PlacementManifestPath +
+        " to FullyQualifiedName~BuildWidgetTests and update the pinned membership test";
+    private const string Plan = PlanWithoutPinPath + " in " + PlacementCoveragePinPath + ".";
 
     [Theory]
     [InlineData(false, "profile")]
@@ -609,6 +612,54 @@ public sealed class BriefPlannedTestLaneReadinessTests
     }
 
     [Theory]
+    [InlineData("both-paths", true)]
+    [InlineData("manifest-only", false)]
+    [InlineData("pin-basename-only", false)]
+    [InlineData("manifest-basename-only", false)]
+    [InlineData("pin-on-next-line", false)]
+    [InlineData("backticked-windows-paths", true)]
+    public void PlacementPlan_RequiresManifestAndCoveragePinPathsOnOneLine(string kind, bool pending)
+    {
+        var plan = kind switch
+        {
+            "both-paths" => Plan,
+            "manifest-only" => PlanWithoutPinPath + ".",
+            "pin-basename-only" => PlanWithoutPinPath + " in AcceptanceExecutedLaneCoverageTests.cs.",
+            "manifest-basename-only" => Plan.Replace(PlacementManifestPath, "acceptance-manifest.json"),
+            "pin-on-next-line" => PlanWithoutPinPath + ".\n- " + PlacementCoveragePinPath,
+            "backticked-windows-paths" => Plan
+                .Replace(PlacementManifestPath, "`" + PlacementManifestPath.Replace('/', '\\') + "`")
+                .Replace(PlacementCoveragePinPath, "`" + PlacementCoveragePinPath.Replace('/', '\\') + "`"),
+            _ => throw new ArgumentException(kind)
+        };
+        using var fixture = new Fixture("new test class " + Name + ". " + plan);
+        var report = fixture.Readiness();
+        var finding = Assert.Single(report.Findings,
+            item => item.Kind is BriefPlannedTestLaneReadiness.PendingKind or LaneSubstringCollisionCheck.Rule);
+
+        Assert.Equal(pending ? BriefPlannedTestLaneReadiness.PendingKind : LaneSubstringCollisionCheck.Rule, finding.Kind);
+        Assert.Equal(pending ? GoalReadinessSeverity.Info : GoalReadinessSeverity.Blocker, finding.Severity);
+        Assert.False(finding.CanOverride);
+        Assert.Equal(pending, report.AllowsStart(false));
+        Assert.Equal(pending, report.AllowsStart(true));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PlacementMessages_NameManifestAndCoveragePinPaths(bool pending)
+    {
+        var plan = pending ? Plan : PlanWithoutPinPath + ".";
+        using var fixture = new Fixture("new test class " + Name + ". " + plan);
+        var expectedKind = pending ? BriefPlannedTestLaneReadiness.PendingKind : LaneSubstringCollisionCheck.Rule;
+        var finding = Assert.Single(fixture.Readiness().Findings, item => item.Kind == expectedKind);
+
+        Assert.Contains(PlacementManifestPath, finding.Message);
+        Assert.Contains(PlacementCoveragePinPath, finding.Message);
+        Assert.Contains("together", finding.Message);
+    }
+
+    [Theory]
     [InlineData("vague-manifest")]
     [InlineData("wrong-lane")]
     [InlineData("wrong-class")]
@@ -618,9 +669,9 @@ public sealed class BriefPlannedTestLaneReadinessTests
         var plan = kind switch
         {
             "vague-manifest" => "Plan to update the manifest.",
-            "wrong-lane" => "Plan lane 'Other lane': change filter in acceptance-manifest.json to FullyQualifiedName~BuildWidgetTests and update the pinned membership test.",
-            "wrong-class" => "Plan lane 'Build lane': change filter in acceptance-manifest.json to FullyQualifiedName~UnrelatedTests and update the pinned membership test.",
-            "missing-membership-test" => "Plan lane 'Build lane': change filter in acceptance-manifest.json to FullyQualifiedName~BuildWidgetTests.",
+            "wrong-lane" => Plan.Replace("Build lane", "Other lane"),
+            "wrong-class" => Plan.Replace(Name, "UnrelatedTests"),
+            "missing-membership-test" => Plan.Replace("update the pinned membership test", "cite the coverage pin"),
             _ => throw new ArgumentException(kind)
         };
         using var fixture = new Fixture("new test class " + Name + ". " + plan);

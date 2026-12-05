@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Numerics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -308,24 +307,8 @@ internal static class ConductorStatusSnapshotReader
         live.Any(kind) ? live : RotatedGenerations(path).Select(ReadRotatedEvents)
             .FirstOrDefault(events => events.Any(kind)) ?? [];
 
-    private static IEnumerable<string> RotatedGenerations(string path)
-    {
-        var directory = Path.GetDirectoryName(path) ?? ".";
-        if (!Directory.Exists(directory)) return [];
-        var pattern = new Regex($@"^{Regex.Escape(Path.GetFileNameWithoutExtension(path))}-(?<stamp>\d{{14}})(?:-(?<index>\d+))?{Regex.Escape(Path.GetExtension(path))}$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        try
-        {
-            return Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
-                .Select(file => (File: file, Match: pattern.Match(Path.GetFileName(file))))
-                .Where(item => item.Match.Success)
-                .OrderByDescending(item => item.Match.Groups["stamp"].Value, StringComparer.Ordinal)
-                .ThenByDescending(item => BigInteger.TryParse(item.Match.Groups["index"].Value,
-                    NumberStyles.None, CultureInfo.InvariantCulture, out var index) ? index : BigInteger.Zero)
-                .Select(item => item.File).ToArray();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
-    }
+    private static IEnumerable<string> RotatedGenerations(string path) =>
+        ConductEventLogGenerations.RotatedNewestFirst(path, writerNamesOnly: true);
 
     private static IReadOnlyList<Event> ReadRotatedEvents(string path)
     {

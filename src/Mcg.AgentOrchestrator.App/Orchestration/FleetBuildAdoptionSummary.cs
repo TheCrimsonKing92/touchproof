@@ -147,13 +147,7 @@ internal sealed class FleetBuildAdoptionSummary : IDisposable
         var latest = DateTimeOffset.MinValue;
         try
         {
-            var directory = Path.GetDirectoryName(logPath)!;
-            if (!Directory.Exists(directory)) return state;
-            // Read oldest generations first and the active file last, including rotation during a wait.
-            var paths = Directory.GetFiles(directory, "conduct-events-*.log")
-                .OrderBy(File.GetLastWriteTimeUtc).ThenBy(path => path, StringComparer.Ordinal)
-                .Append(logPath);
-            foreach (var path in paths)
+            foreach (var path in ConductEventLogGenerations.OldestFirst(logPath, observation.StartedAt))
             {
                 try
                 {
