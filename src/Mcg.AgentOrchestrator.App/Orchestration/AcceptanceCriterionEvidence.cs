@@ -266,13 +266,22 @@ internal static partial class AcceptanceCriterionEvidence
             return $"Acceptance-owned criterion evidence remains outstanding, but no deterministic passed acceptance outcome matches candidate {candidateSha} on main {mainSha}. No obligation was resolved.";
         }
 
+        var evidenceSource = passedOutcome is null
+            ? "landing-executor current deterministic acceptance outcome"
+            : $"goal-operation:{passedOutcome.Operation}";
+        if (passedOutcome is not null && !string.IsNullOrWhiteSpace(candidateSha))
+        {
+            var normalizedCandidate = candidateSha.Trim();
+            BindPassedFullGateObligations(goal.Id, normalizedCandidate, kernel,
+                $"acceptance:full-gate:{evidenceSource}",
+                goal.GetLandingPrerequisiteObligations(normalizedCandidate));
+        }
+
         return RebindRecordAndDescribeOutstanding(
             goal,
             candidateSha,
             kernel,
-            passedOutcome is null
-                ? "landing-executor current deterministic acceptance outcome"
-                : $"goal-operation:{passedOutcome.Operation}",
+            evidenceSource,
             integrationBranch, executionDirectory);
     }
 
