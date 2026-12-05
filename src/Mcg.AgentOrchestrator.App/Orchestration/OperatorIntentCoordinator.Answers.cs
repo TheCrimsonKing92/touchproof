@@ -13,6 +13,8 @@ internal sealed class AnswerApplicationRetryException(string message, Exception 
 
 internal sealed partial class OperatorIntentCoordinator
 {
+    internal Func<Goal, string>? ScopeGrantCheckout { get; init; }
+
     private void ApplyAnswer(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent)
     {
         var payload = Deserialize<AnswerOperatorIntentPayload>(intent);
@@ -25,6 +27,8 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Answer target belongs to a different goal.");
         if (payload.ActorKind != intent.ActorKind)
             throw new InvalidOperationException("Answer actor kind does not match intent actor kind.");
+        if (payload.ScopeGrant is not null)
+            RequireScopeGrantCategory(kernel, goal, payload.TargetKind, payload.TargetId);
         if (payload.TargetKind == OperatorAnswerTargetKind.HumanInput && kernel.HumanInputRequests.Any(request =>
             request.Id.Value == payload.TargetId && request.GoalId == goal.Id && ConductorConflictIntegration.IsScopeRequirement(request)))
             throw new InvalidOperationException("Use the typed integration-scope command to resolve this requirement.");
@@ -52,6 +56,15 @@ internal sealed partial class OperatorIntentCoordinator
         var priorDecision = decisions.GetDecisionStateAsync($"answer-{intent.Id}").GetAwaiter().GetResult();
         if (priorDecision?.Receipt is { } priorReceipt)
         {
+            string? revisedScope = null;
+            if (payload.ScopeGrant is { } grant)
+            {
+                var clarification = ResolveAnswerClarification(decisions, goal, payload.TargetId);
+                if (!CollaborationItemLifecycle.IsTerminal(clarification.Status) ||
+                    !string.Equals(clarification.AuthoritativeAnswer?.Text, payload.Text, StringComparison.Ordinal))
+                    throw new InvalidOperationException("grant-answer-conflict: the clarification no longer matches this answer.");
+                revisedScope = PrepareScopeGrant(goal, grant);
+            }
             var replayRequest = payload.TargetKind == OperatorAnswerTargetKind.HumanInput
                 ? kernel.HumanInputRequests.FirstOrDefault(candidate =>
                     candidate.Id.Value == payload.TargetId && candidate.GoalId == goal.Id)
@@ -77,6 +90,7 @@ internal sealed partial class OperatorIntentCoordinator
                     throw new InvalidOperationException($"Answer decision effect was rejected: {effect.Receipt.Result}");
                 if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
                 RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
+                ReviseGrantedScope(kernel, goal, payload, revisedScope);
                 RecordAnswerTimeline(kernel, goal, intent, payload, priorReceipt,
                     route is null ? "applied" : "applied; routed developer");
             }
@@ -93,17 +107,19 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("frozen-fact-ruling-malformed: answer must contain every structured ruling field.");
 
         var routeOnly = false;
+        string? revisedBrief = null;
         switch (payload.TargetKind)
         {
             case OperatorAnswerTargetKind.Clarification:
-                var item = decisions.ListAsync(goal.Id.Value).GetAwaiter().GetResult()
-                    .FirstOrDefault(candidate => candidate.Id == payload.TargetId);
-                if (item is null || !SpecClarificationKey.IsSpecClarification(item.CorrelationKey))
-                    throw new KeyNotFoundException($"Clarification '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
+                var item = ResolveAnswerClarification(decisions, goal, payload.TargetId);
+                if (payload.ScopeGrant is { } grant)
+                    revisedBrief = PrepareScopeGrant(goal, grant);
                 if (CollaborationItemLifecycle.IsTerminal(item.Status))
                 {
                     if (route is not null)
                     {
+                        if (payload.ScopeGrant is not null)
+                            throw new InvalidOperationException("grant-answer-already-recorded: a route-only answer cannot grant scope.");
                         routeOnly = true;
                         break;
                     }
@@ -177,6 +193,7 @@ internal sealed partial class OperatorIntentCoordinator
             var receipt = routeOnly ? null : RecordAnswerDecision(decisions, goal, intent, payload);
             if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
             RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
+            ReviseGrantedScope(kernel, goal, payload, revisedBrief);
             RecordAnswerTimeline(kernel, goal, intent, payload, receipt,
                 routeOnly ? "answer-already-recorded; routed developer" :
                 route is null ? "applied" : "applied; routed developer");
@@ -185,6 +202,40 @@ internal sealed partial class OperatorIntentCoordinator
         {
             throw new AnswerApplicationRetryException("Answer decision could not finish; the intent remains claimed.", ex);
         }
+    }
+
+    internal static void RequireScopeGrantCategory(
+        AgentOrchestratorKernel kernel, Goal goal, OperatorAnswerTargetKind kind, string targetId)
+    {
+        if (kind == OperatorAnswerTargetKind.Clarification) return;
+        var category = kind == OperatorAnswerTargetKind.HumanInput
+            ? kernel.HumanInputRequests.Any(request => request.Id.Value == targetId && request.GoalId == goal.Id &&
+                request.Kind == HumanWaitKind.PlannerBriefAmendment) ? "Planner amendment" : "human-input"
+            : kind.ToString();
+        throw new InvalidOperationException($"grant-category-unsupported: {category} answers cannot grant scope.");
+    }
+
+    private static CollaborationItem ResolveAnswerClarification(ICollaborationItemStore decisions, Goal goal, string targetId)
+    {
+        var item = decisions.ListAsync(goal.Id.Value).GetAwaiter().GetResult()
+            .FirstOrDefault(candidate => candidate.Id == targetId);
+        return item is not null && SpecClarificationKey.IsSpecClarification(item.CorrelationKey)
+            ? item
+            : throw new KeyNotFoundException($"Clarification '{targetId}' was not found for goal '{goal.Id.Value}'.");
+    }
+
+    private string? PrepareScopeGrant(Goal goal, OperatorScopeGrant grant)
+    {
+        var checkout = ScopeGrantCheckout?.Invoke(goal)
+            ?? throw new InvalidOperationException("grant-checkout-unavailable: the goal checkout is not configured.");
+        return BriefScopeGrantEditor.Prepare(goal, grant, checkout);
+    }
+
+    private static void ReviseGrantedScope(
+        AgentOrchestratorKernel kernel, Goal goal, AnswerOperatorIntentPayload payload, string? revisedBrief)
+    {
+        if (revisedBrief is not null && payload.ScopeGrant is { } grant)
+            kernel.ReviseGoalBrief(goal.Id, revisedBrief, $"Scope grant from clarification {payload.TargetId} for {grant.Purpose.Trim()}");
     }
 
     private static bool TrySupersedeHeldAmendment(

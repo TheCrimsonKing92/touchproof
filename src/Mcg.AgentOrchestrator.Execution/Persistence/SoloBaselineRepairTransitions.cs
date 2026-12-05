@@ -28,10 +28,11 @@ internal static class SoloBaselineRepairTransitions
 {
     internal const int RevisionWaitTickLimit = 10;
     internal const int IntakeTickLimit = 10;
+    internal const int AttributionBudgetMinutes = 60;
     private static readonly TimeSpan BindingBudget = TimeSpan.FromDays(7);
     private static readonly TimeSpan CheckBudget = TimeSpan.FromMinutes(60);
     internal static readonly TimeSpan MinimumLaunchBudget = TimeSpan.FromMinutes(10);
-    internal static readonly TimeSpan AttributionBudget = TimeSpan.FromMinutes(60);
+    internal static readonly TimeSpan AttributionBudget = TimeSpan.FromMinutes(AttributionBudgetMinutes);
 
     internal static SoloRepairAttributionTransitionOutcome Apply(
         SoloBaselineRepairStore store, SoloRepairAttributionEvent observation, TimeProvider clock)
@@ -85,7 +86,7 @@ internal static class SoloBaselineRepairTransitions
             SoloRepairAttributionEvent.Accepted settled => (settled.Request, settled.Reason.ToString(), settled.Receipt?.Proof),
             _ => throw new ArgumentOutOfRangeException(nameof(observation))
         };
-        var firstWaitAt = row?.FirstWaitAt ?? now;
+        var firstWaitAt = ReadAttributionFirstWait(transaction, pair) ?? now;
         var state = observation is SoloRepairAttributionEvent.Unresolved
             ? SoloRepairAttributionState.ProofUnresolved : SoloRepairAttributionState.AttributionWaiting;
         var requestKey = request?.Key ?? row?.RequestKey;
@@ -111,7 +112,9 @@ internal static class SoloBaselineRepairTransitions
         {
             state = SoloRepairAttributionState.AttributionEscalated;
             var unresolvedDetail = observation is SoloRepairAttributionEvent.Unresolved ? detail : check?.Result?.Detail ?? detail;
-            disposition = $"AttributionEscalated at the 60-minute deadline: {unresolvedDetail}";
+            disposition = $"AttributionEscalated at the {AttributionBudgetMinutes}-minute deadline for finding " +
+                $"{pair.FindingKey}. The total wait across revision pairs reached the bound. {detail}";
+            if (unresolvedDetail != detail) disposition += $" {unresolvedDetail}";
         }
 
         var staged = check?.StagedJson is { } stagedJson ? Deserialize(stagedJson) : null;
@@ -122,7 +125,8 @@ internal static class SoloBaselineRepairTransitions
             CheckDetail = reconciled?.Detail ?? check?.Result?.Detail ?? staged?.Detail,
             Proof = reconciled?.Proof ?? proof ?? check?.Result?.Proof ?? staged?.Proof
         });
-        if (row is not null && row.LastTick == tick && row.ObservationId == observationId && row.State == state &&
+        if (row is not null && row.FirstWaitAt == firstWaitAt && row.LastTick == tick &&
+            row.ObservationId == observationId && row.State == state &&
             row.RequestKey == requestKey && row.Evidence == evidence)
             return new(SoloRepairCheckTransitionKind.Replayed, state, row.Disposition, firstWaitAt, Reconciled: reconciled);
 
@@ -188,6 +192,23 @@ internal static class SoloBaselineRepairTransitions
             ("$waiting", nameof(SoloRepairAttributionState.AttributionWaiting)),
             ("$unresolved", nameof(SoloRepairAttributionState.ProofUnresolved)));
 
+    private static long? ReadAttributionFirstWait(SqliteTransaction transaction, SoloRepairAttributionPair pair)
+    {
+        // Superseded rows also carry the original wait, including rows written before pair moves preserved it.
+        using var command = SoloBaselineRepairStore.Command(transaction.Connection!, """
+            SELECT MIN(first_wait_at_utc_ticks) FROM solo_repair_attribution_wait
+            WHERE goal = $goal AND finding_key = $finding AND state <> $accepted
+                AND first_wait_at_utc_ticks >= COALESCE((
+                    SELECT MAX(COALESCE(resolution_at_utc_ticks, disposition_at_utc_ticks))
+                    FROM solo_repair_attribution_wait
+                    WHERE goal = $goal AND finding_key = $finding AND state = $accepted
+                ), 0)
+            """, ("$goal", pair.Goal), ("$finding", pair.FindingKey),
+            ("$accepted", nameof(SoloRepairAttributionState.AttributionAccepted)));
+        command.Transaction = transaction;
+        return command.ExecuteScalar() is long firstWaitAt ? firstWaitAt : null;
+    }
+
     private static void WriteAttribution(SqliteTransaction transaction, SoloRepairAttributionPair pair,
         string tick, long now, long firstWaitAt, SoloRepairAttributionState state, string observationId,
         string? request, string evidence, string? disposition) =>
@@ -198,6 +219,7 @@ internal static class SoloBaselineRepairTransitions
             VALUES ($key, $finding, $candidate, $main, $state, $firstWaitAt, $tick, $tick,
                     $observationId, $request, $evidence, $detail, $disposedAt)
             ON CONFLICT(goal, finding_key, candidate, main) DO UPDATE SET state = excluded.state,
+                first_wait_at_utc_ticks = excluded.first_wait_at_utc_ticks,
                 last_tick = excluded.last_tick, observation_id = excluded.observation_id,
                 request_key = excluded.request_key, evidence = excluded.evidence,
                 disposition_detail = excluded.disposition_detail, disposition_at_utc_ticks = excluded.disposition_at_utc_ticks
@@ -215,25 +237,45 @@ internal static class SoloBaselineRepairTransitions
             row?.Disposition, row?.FirstWaitAt);
     }
 
-    internal static string? ReadEscalatedAttribution(SoloBaselineRepairStore store, string goal, string? candidate, string? main)
+    internal static string? ReadEscalatedAttribution(SoloBaselineRepairStore store, string goal, string? candidate, string? main) =>
+        ReadEscalatedAttributionFinding(store, goal, candidate, main)?.Detail;
+
+    internal static (string FindingKey, string Detail)? ReadEscalatedAttributionFinding(
+        SoloBaselineRepairStore store, string goal, string? candidate, string? main)
     {
         if (candidate is null || main is null) return null;
         using var db = store.Open();
-        return ReadEscalatedAttribution(db, null, goal, candidate, main)?.Detail;
-    }
-
-    internal static (string FindingKey, string? Detail)? ReadEscalatedAttribution(
-        SqliteConnection db, SqliteTransaction? transaction, string goal, string candidate, string main)
-    {
         using var command = SoloBaselineRepairStore.Command(db, """
             SELECT finding_key, disposition_detail FROM solo_repair_attribution_wait
             WHERE goal = $goal AND candidate = $candidate AND main = $main AND state = $state
             ORDER BY finding_key LIMIT 1
             """, ("$goal", goal), ("$candidate", candidate), ("$main", main),
             ("$state", nameof(SoloRepairAttributionState.AttributionEscalated)));
-        command.Transaction = transaction;
         using var row = command.ExecuteReader();
-        return row.Read() ? (row.GetString(0), row.IsDBNull(1) ? null : row.GetString(1)) : null;
+        return row.Read() && !row.IsDBNull(1) ? (row.GetString(0), row.GetString(1)) : null;
+    }
+
+    internal static IReadOnlyList<string> ReadUnsharedAttributionEscalationDetails(
+        SoloBaselineRepairStore store, string goal, string findingKey)
+    {
+        using var db = store.Open();
+        // A legacy receipt keyed by detail cannot identify which finding was delivered if the detail was shared.
+        // Resolved rows retain their original detail and still count toward that ambiguity.
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT DISTINCT own.disposition_detail FROM solo_repair_attribution_wait AS own
+            WHERE own.goal = $goal AND own.finding_key = $finding AND own.disposition_detail IS NOT NULL
+                AND (own.state = $escalated OR own.resolution IS NOT NULL)
+                AND NOT EXISTS (
+                    SELECT 1 FROM solo_repair_attribution_wait AS other
+                    WHERE other.goal = own.goal AND other.finding_key <> own.finding_key
+                        AND other.disposition_detail = own.disposition_detail
+                )
+            """, ("$goal", goal), ("$finding", findingKey),
+            ("$escalated", nameof(SoloRepairAttributionState.AttributionEscalated)));
+        using var rows = command.ExecuteReader();
+        var details = new List<string>();
+        while (rows.Read()) details.Add(rows.GetString(0));
+        return details;
     }
 
     internal static string? ReadUnresolvedAttribution(

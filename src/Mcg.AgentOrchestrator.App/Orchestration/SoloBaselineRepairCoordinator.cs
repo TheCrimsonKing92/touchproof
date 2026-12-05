@@ -26,7 +26,8 @@ internal sealed class SoloBaselineRepairCoordinator(
     ISoloBaselineRepairIntake? repairIntake = null,
     SoloRepairCheckAttemptCoordinator? checkAttempts = null,
     Func<Goal, string, string, SoloRepairRecheckScope>? readRecheckScope = null,
-    Func<Goal, string, SoloRepairTestSourceScan>? readTestSources = null)
+    Func<Goal, string, SoloRepairTestSourceScan>? readTestSources = null,
+    TimeProvider? clock = null)
 {
     internal const string RecheckScopeLogFileName = "solo-repair-recheck-scope.jsonl";
     private const string CurrentRevisionsRequired = "Current candidate and integration revisions are required.";
@@ -52,10 +53,20 @@ internal sealed class SoloBaselineRepairCoordinator(
         Func<Goal, GateReadyCandidateRevisionPair?>? readRevisionObservation = null)
     {
         RetainSoloRepairPartition(_store, goal, () => readContext(goal), () => readCurrentRevisions(goal), completion);
+        var (retained, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
+        if (pass is { } owningTick && owningTick != Guid.Empty &&
+            retained.FirstOrDefault(finding => AcceptanceSyntheticFixtureRowClassifier.IsSyntheticIdentity(finding.Identity)) is { } synthetic)
+        {
+            var findingKey = SoloBaselineRepairStore.AttributionFindingKey(synthetic);
+            var detail = $"Synthetic finding {findingKey}, check {synthetic.Check}, test {synthetic.Identity}, " +
+                $"escalated immediately on detection under the {SoloBaselineRepairTransitions.AttributionBudgetMinutes}-minute " +
+                "maximum wait for attribution.";
+            return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairEvidenceRequired, detail,
+                findingKey: findingKey);
+        }
         if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is { } escalatedMissing)
             return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
 
-        var (retained, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
         var introducedFindings = _store.ReadFindings(goal.Id.Value, introduced: true);
         var hasFindings = retained.Count > 0 || focusedRetired.Count > 0 || introducedFindings.Count > 0;
         if (!hasFindings && !SoloBaselineRepairTransitions.HasEscalatedAttribution(_store, goal.Id.Value)) return null;
@@ -263,9 +274,9 @@ internal sealed class SoloBaselineRepairCoordinator(
         Lazy<SoloRepairFindingRecheckEligibility?> eligibility, Lazy<SoloRepairRecheckScope?> scope, bool allowFreshGate,
         Dictionary<string, SoloRepairCheckRequest> pending, Guid? pass, out bool revisionWaitEscalated)
     {
-        ConductorAdvanceResult Hold(string reason, string detail, bool escalatedAttribution = false) =>
+        ConductorAdvanceResult Hold(string reason, string detail, string? escalatedFindingKey = null) =>
             SoloRepairHold(goal, prefix, policy, reason, detail, scope.IsValueCreated ? scope.Value?.Reason : null,
-                escalatedAttribution);
+                escalatedAttribution: escalatedFindingKey is not null, findingKey: escalatedFindingKey);
 
         revisionWaitEscalated = false;
         if (pass is { } tick)
@@ -295,7 +306,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         string? missing = null;
         string? repairOwnerAction = null;
         string? bindingDisposition = null;
-        var attributionDisposition = SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main);
+        var attributionEscalation = SoloBaselineRepairTransitions.ReadEscalatedAttributionFinding(_store, goal.Id.Value, candidate, main);
+        string? unrecordedAttributionDisposition = null;
         var needsPreparation = false;
         var mainIsMergeBase = new Lazy<bool>(() => GitCli.Run(workspace.ExecutionDirectory, "merge-base", candidate, main) is
             { Succeeded: true, DrainTimedOut: false } mergeBase && mergeBase.Output.Trim() == main);
@@ -311,7 +323,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                 bool Escalated(SoloRepairAttributionTransitionOutcome outcome)
                 {
                     if (outcome.State != SoloRepairAttributionState.AttributionEscalated) return false;
-                    attributionDisposition ??= outcome.Detail;
+                    if (outcome.Detail is { } detail)
+                        attributionEscalation ??= (pair.FindingKey, detail);
                     return true;
                 }
 
@@ -350,7 +363,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 if (!mainIsMergeBase.Value)
                 {
                     if (!Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
-                        "Preparing the candidate for focused attribution on current main."))))
+                        $"Preparing the candidate for focused attribution of check {finding.Check}, test {finding.Identity}, on current main."))))
                         needsPreparation = true;
                     continue;
                 }
@@ -371,7 +384,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                         var escalation = observation.Reconciled is not null ? observation : ObserveAttribution(
                             new SoloRepairAttributionEvent.UnmovedPairPassed(pair, attributionTick, request, result));
                         if (!Escalated(escalation))
-                            attributionDisposition ??= $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {requestKey}: {result.Detail}";
+                            unrecordedAttributionDisposition ??= $"AttributionEscalated (FocusedPassedOnUnmovedPair), attribution {requestKey}: {result.Detail}";
                         continue;
                     }
 
@@ -393,7 +406,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                 {
                     const string detail = "The revision pair moved during attribution.";
                     waiting ??= detail;
-                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick, detail)));
+                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
+                        $"{detail} Check {finding.Check}, test {finding.Identity}.")));
                     continue;
                 }
                 finding = finding with
@@ -552,9 +566,10 @@ internal sealed class SoloBaselineRepairCoordinator(
             return Hold(SoloHoldReasons.RepairOwnerActionRequired, repairOwnerAction);
         if (bindingDisposition is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, bindingDisposition);
-        if (attributionDisposition is not null)
-            return Hold(SoloHoldReasons.RepairEvidenceRequired, attributionDisposition,
-                escalatedAttribution: SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is not null);
+        if (attributionEscalation is { } recordedEscalation)
+            return Hold(SoloHoldReasons.RepairEvidenceRequired, recordedEscalation.Detail, recordedEscalation.FindingKey);
+        if (unrecordedAttributionDisposition is not null)
+            return Hold(SoloHoldReasons.RepairEvidenceRequired, unrecordedAttributionDisposition);
         if (missing is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, missing);
         if (needsPreparation)
@@ -583,7 +598,8 @@ internal sealed class SoloBaselineRepairCoordinator(
     private SoloRepairAttributionTransitionOutcome ObserveAttribution(SoloRepairAttributionEvent observation) =>
         observation.Tick == Guid.Empty
             ? SoloBaselineRepairTransitions.ReadAttribution(_store, observation.Pair)
-            : SoloBaselineRepairTransitions.Apply(_store, new SoloRepairAttributionEvent.CurrentPairObserved(observation), TimeProvider.System);
+            : SoloBaselineRepairTransitions.Apply(_store, new SoloRepairAttributionEvent.CurrentPairObserved(observation),
+                clock ?? TimeProvider.System);
 
     private void ObserveClassifiedAttribution(Goal goal, SoloRepairFinding finding, Guid? pass)
     {
@@ -597,9 +613,13 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     private ConductorAdvanceResult? HoldForEscalatedAttribution(Goal goal, string prefix, ConductorAutonomyPolicy policy,
         string? candidate, string? main) =>
-        SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is { } detail
-            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairEvidenceRequired, detail, escalatedAttribution: true)
+        SoloBaselineRepairTransitions.ReadEscalatedAttributionFinding(_store, goal.Id.Value, candidate, main) is { } escalation
+            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairEvidenceRequired, escalation.Detail,
+                escalatedAttribution: true, findingKey: escalation.FindingKey)
             : null;
+
+    private static string FindingEscalationIdentity(string findingKey) =>
+        SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, "finding", findingKey);
 
     private SoloRepairBindingTransitionOutcome ApplyBinding(SoloRepairBindingEvent bindingEvent) =>
         SoloBaselineRepairTransitions.Apply(_store, bindingEvent, TimeProvider.System);
@@ -1022,21 +1042,21 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private ConductorAdvanceResult SoloRepairHold(Goal goal, string prefix, ConductorAutonomyPolicy policy, string reason,
-        string detail, string? scopeReason = null, bool escalatedAttribution = false)
+        string detail, string? scopeReason = null, bool escalatedAttribution = false, string? findingKey = null)
     {
         var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)), reason, detail, scopeReason,
-            escalatedAttribution);
+            escalatedAttribution, findingKey is null ? null : FindingEscalationIdentity(findingKey));
         if (hold.Owner == ConductorHoldOwner.Operator)
-            PublishSoloRepairEscalation(goal, hold.State, hold.Reason, hold.StableIdentity!);
+            PublishSoloRepairEscalation(goal, hold.State, hold.Reason, hold.StableIdentity!, findingKey);
         return new(goal.Id.Value, prefix, policy.Name, hold);
     }
 
     internal static ConductorAdvanceOutcome.Held CreateSoloRepairHold(GoalLifecycleState state, string reason, string detail,
-        string? scopeReason = null, bool escalatedAttribution = false)
+        string? scopeReason = null, bool escalatedAttribution = false, string? identity = null)
     {
         var next = SoloHoldNextAction.For(reason, escalatedAttribution);
         var message = $"{reason}. {detail} {next.NextAction}";
-        var identity = SoloBaselineRepairStore.Key(reason, detail);
+        identity ??= SoloBaselineRepairStore.Key(reason, detail);
         var facts = new List<PolicyDecisionFact>
         {
             new("holdIdentity", identity), new("owner", next.Owner), new("nextAction", next.NextAction)
@@ -1050,7 +1070,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         };
     }
 
-    private void PublishSoloRepairEscalation(Goal goal, GoalLifecycleState state, string message, string identity)
+    private void PublishSoloRepairEscalation(Goal goal, GoalLifecycleState state, string message, string identity,
+        string? findingKey = null)
     {
         var key = SoloBaselineRepairStore.Key("escalation", goal.Id.Value, identity);
         if (_store.ReadCheck(key) is not null) return;
@@ -1062,15 +1083,28 @@ internal sealed class SoloBaselineRepairCoordinator(
         catch (AbandonedMutexException) { }
         try
         {
-            if (_store.ReadCheck(key) is null && writeEscalation(goal, state, message, key).Delivered)
-            {
-                var acknowledgment = SoloBaselineRepairTransitions.Apply(_store,
-                    new SoloRepairCheckEvent.AcknowledgeEffect(key, message), TimeProvider.System);
-                if (acknowledgment.Kind == SoloRepairCheckTransitionKind.Rejected)
-                    throw new InvalidOperationException($"Solo repair escalation {key} acknowledgment rejected: {acknowledgment.Rejection}.");
-            }
+            if (_store.ReadCheck(key) is not null) return;
+            var legacyAcknowledgment = findingKey is null ? null : ReadLegacyEscalationAcknowledgment(goal.Id.Value, findingKey);
+            if (legacyAcknowledgment is null && !writeEscalation(goal, state, message, key).Delivered) return;
+
+            var acknowledgment = SoloBaselineRepairTransitions.Apply(_store,
+                new SoloRepairCheckEvent.AcknowledgeEffect(key, legacyAcknowledgment?.Detail ?? message), TimeProvider.System);
+            if (acknowledgment.Kind == SoloRepairCheckTransitionKind.Rejected)
+                throw new InvalidOperationException($"Solo repair escalation {key} acknowledgment rejected: {acknowledgment.Rejection}.");
         }
         finally { ownership.ReleaseMutex(); }
+    }
+
+    private SoloRepairCheckReceipt? ReadLegacyEscalationAcknowledgment(string goalId, string findingKey)
+    {
+        // Earlier versions keyed delivery by disposition text. Reuse the receipt when that text identifies this finding.
+        foreach (var detail in SoloBaselineRepairTransitions.ReadUnsharedAttributionEscalationDetails(_store, goalId, findingKey))
+        {
+            var identity = SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, detail);
+            var key = SoloBaselineRepairStore.Key("escalation", goalId, identity);
+            if (_store.ReadCheck(key) is { Outcome: "passed", Proof: null } acknowledgment) return acknowledgment;
+        }
+        return null;
     }
 
     private GateReadyCandidateRevisionPair? ReadCurrentRevisionObservation(Goal goal)
