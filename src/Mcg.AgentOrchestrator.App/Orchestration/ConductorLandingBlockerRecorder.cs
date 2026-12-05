@@ -37,31 +37,37 @@ internal static class ConductorLandingBlockerRecorder
         kind.EndsWith("/" + DependencyWaitSlug, StringComparison.Ordinal);
 
     internal static void ObserveDependencyWait(
-        AgentOrchestratorKernel kernel, Goal goal, IReadOnlyList<GoalId> waitingOn,
-        string reason, DateTimeOffset observedAt, HashSet<GoalId> changedGoalIds)
+        AgentOrchestratorKernel kernel, Goal goal, DependencyWaitTransitions.Effect.ObserveWait effect,
+        HashSet<GoalId> changedGoalIds)
     {
-        goal = kernel.GetGoal(goal.Id);
-        var state = goal.Status switch
+        try
         {
-            GoalStatus.Verified => GoalLifecycleState.Verified,
-            GoalStatus.Verifying => GoalLifecycleState.Verifying,
-            _ => (GoalLifecycleState?)null
-        };
-        if (state is null) return;
+            var current = kernel.GetGoal(goal.Id);
+            if (current.Status is not (GoalStatus.Verified or GoalStatus.Verifying))
+                return;
 
-        var ids = string.Join(',', waitingOn.Select(id => id.Value));
-        var outcome = new ConductorAdvanceOutcome.Held(state.Value, reason, StableIdentity: ids)
+            var wait = effect.Wait;
+            var ids = wait.Binding.DependencyIds;
+            var kind = DependencyWaitStagePrefix + ids + "/" + DependencyWaitSlug;
+            var next = NextActions[DependencyWaitSlug];
+            if (current.ObserveLandingBlocker(new GoalLandingBlocker(
+                kind, wait.Reason, kind + ":" + ids, wait.Since, next.Actor, next.Verb)))
+                changedGoalIds.Add(current.Id);
+        }
+        catch (Exception ex)
         {
-            Decision = new PolicyDecisionRecord(DependencyWaitStagePrefix + ids, "hold", 0, DependencyWaitSlug,
-                reason, waitingOn.Select(id => new PolicyDecisionFact("dependency", id.Value)).ToArray())
-        };
-        Observe(kernel, goal, outcome, observedAt, changedGoalIds);
+            ReportFailure(goal, ex);
+        }
     }
 
-    internal static void ClearDependencyWait(Goal goal, HashSet<GoalId> changedGoalIds)
+    internal static void ClearDependencyWait(
+        AgentOrchestratorKernel kernel, Goal goal, DependencyWaitTransitions.Effect.ClearWait effect,
+        HashSet<GoalId> changedGoalIds)
     {
-        if (goal.LandingBlocker is { } blocker && IsDependencyWaitKind(blocker.Kind) && goal.ClearLandingBlocker())
-            changedGoalIds.Add(goal.Id);
+        var current = kernel.GetGoal(goal.Id);
+        if (DependencyWaitTransitions.State.FromPersisted(current.Id, current.LandingBlocker).Current == effect.Expected &&
+            current.ClearLandingBlocker())
+            changedGoalIds.Add(current.Id);
     }
 
     internal static void Observe(
@@ -71,6 +77,9 @@ internal static class ConductorLandingBlockerRecorder
         try
         {
             var current = kernel.GetGoal(goal.Id);
+            if (current.LandingBlocker is { } blocker && IsDependencyWaitKind(blocker.Kind))
+                return;
+
             bool changed;
             if (outcome is ConductorAdvanceOutcome.Held held
                 && (held.State is GoalLifecycleState.Verified or GoalLifecycleState.Verifying
@@ -79,6 +88,9 @@ internal static class ConductorLandingBlockerRecorder
                 var kind = held.Decision is { } decision
                     ? decision.Stage + "/" + decision.DiscriminatingEvidence
                     : "untyped/" + held.Owner;
+                if (IsDependencyWaitKind(kind))
+                    return;
+
                 var ownerNext = ConductorHoldOwnerNextAction.For(held.Owner);
                 var next = held.Decision is { } typed
                     ? NextActions.TryGetValue(typed.DiscriminatingEvidence, out var action)
@@ -111,6 +123,9 @@ internal static class ConductorLandingBlockerRecorder
                 var escalation = (ConductorAdvanceOutcome.Escalated)outcome;
                 var kind = escalation.Decision?.DiscriminatingEvidence == "criterion-evidence-rebind-outstanding"
                     ? "landing/criterion-evidence-rebind-outstanding" : "landing/landing-denylist";
+                if (IsDependencyWaitKind(kind))
+                    return;
+
                 changed = current.ObserveLandingBlocker(new GoalLandingBlocker(
                     kind, escalation.Reason, kind, observedAt, "operator",
                     kind.EndsWith("landing-denylist", StringComparison.Ordinal) ? "approve-policy-change" : "criterion-evidence-record"));
@@ -124,16 +139,21 @@ internal static class ConductorLandingBlockerRecorder
         }
         catch (Exception ex)
         {
-            try
-            {
-                Console.Error.WriteLine(
-                    $"LANDING_BLOCKER_RECORD_FAILED goal={goal.Id.Value[..8]} exception={ex.GetType().Name}");
-                Console.Error.Flush();
-            }
-            catch
-            {
-                // Console diagnostics are best effort during fault isolation.
-            }
+            ReportFailure(goal, ex);
+        }
+    }
+
+    private static void ReportFailure(Goal goal, Exception ex)
+    {
+        try
+        {
+            Console.Error.WriteLine(
+                $"LANDING_BLOCKER_RECORD_FAILED goal={goal.Id.Value[..8]} exception={ex.GetType().Name}");
+            Console.Error.Flush();
+        }
+        catch
+        {
+            // Console diagnostics are best effort during fault isolation.
         }
     }
 }
