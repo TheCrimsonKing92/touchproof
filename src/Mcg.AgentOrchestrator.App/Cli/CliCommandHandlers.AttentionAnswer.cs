@@ -9,27 +9,14 @@ internal static partial class CliCommandHandlers
     private static bool HandleAttentionAnswer(
         IReadOnlyList<string> parts, CliExecutionContext context, CollaborationItemStore store)
     {
+        parts = AttentionAnswerMetadata.StripScopeGrant(parts, out var scopeGrant);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
         parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
         if (waitSeconds.HasValue && emitAgentReadEnvelope)
             throw new ArgumentException(CliCommandHelp.AttentionUsage);
         var answerParts = AttentionAnswerMetadata.WithoutAnswerMetadataFlags(parts);
-        var route = GetFlagValue(parts, "--route");
-        var cause = GetFlagValue(parts, "--cause");
         var amendmentDisposition = PlannerBriefAmendmentDispositions.ParseFlag(GetFlagValue(parts, "--amendment"));
-        if (route is null && cause is not null)
-            throw new ArgumentException("--cause requires --route developer.");
-        if (route is not null)
-        {
-            if (!route.Equals("developer", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("--route accepts only developer.");
-            cause ??= nameof(RetryCause.ContractClarification);
-            if (!Enum.TryParse<RetryCause>(cause, true, out var parsedCause) ||
-                !Enum.IsDefined(parsedCause) || parsedCause == RetryCause.Unknown)
-                throw new ArgumentException("--cause requires a supported explicit RetryCause.");
-            route = "developer";
-            cause = parsedCause.ToString();
-        }
+        var (route, cause) = AttentionAnswerMetadata.GetAnswerRoute(parts);
         if (answerParts.Count < 4)
             throw new ArgumentException(CliCommandHelp.AttentionUsage);
 
@@ -93,6 +80,7 @@ internal static partial class CliCommandHandlers
         }
 
     Submit:
+        AttentionAnswerMetadata.ValidateScopeGrant(context, goal!, target, scopeGrant);
         if (amendmentDisposition is not null && (target.Kind != OperatorAnswerTargetKind.HumanInput ||
             !context.Kernel.HumanInputRequests.Any(request => request.Id.Value == target.Id && request.Amendment is not null)))
             throw new ArgumentException("--amendment requires a request carrying a Planner brief amendment payload.");
@@ -100,7 +88,8 @@ internal static partial class CliCommandHandlers
             parts, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
         var intentId = Guid.NewGuid().ToString("N");
         var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer,
-            attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"), route, cause, amendmentDisposition);
+            attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"),
+            route, cause, amendmentDisposition, scopeGrant);
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
             OperatorIntentVerbs.Answer, goal.Id.Value, TaskId: null,
