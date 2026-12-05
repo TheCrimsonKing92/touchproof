@@ -54,6 +54,7 @@ internal static class ConductorStatusSnapshotReader
         var buildCommit = ReadBuildCommit(buildDetail);
         if (string.IsNullOrWhiteSpace(buildCommit))
         {
+            // Conduct-event rotation can prune the startup build entry while the run event store retains it.
             var recordedDetail = ReadRecordedSupervisorBuild(workspace.RunEventStorePath);
             var recordedCommit = ReadBuildCommit(recordedDetail);
             if (!string.IsNullOrWhiteSpace(recordedCommit))
