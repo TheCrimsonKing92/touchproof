@@ -54,6 +54,10 @@ internal static class MergeTrainLandingRecovery
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Order(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
+                foreach (var goal in resolvedGoals)
+                {
+                    AcceptanceCriterionEvidence.BindPassedMergeTrainFullGateObligations(goal, recovery.Receipt, kernel);
+                }
                 var evidenceDiagnostic = AcceptanceCriterionEvidence.RebindRecordAndDescribeOutstanding(
                     resolvedGoals,
                     goalId => recovery.Receipt.Identity.Members.Single(member => member.GoalId == goalId).CandidateRevision,
