@@ -12,6 +12,7 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
     private const string Answer = "Use the selected scope.";
     private const string Purpose = "Cover the focused behavior";
     private const string PathInScope = "tests/ScopedAnswer.cs";
+    private const string ScopeLine = "- `" + PathInScope + "` — " + Purpose;
     private const string AmendmentBrief = "# Goal\nPreserve existing behavior.\n\n## Acceptance Criteria\n" +
         "1. Preserve the legacy behavior.\n2. Verify the focused behavior.\n\n## Scope\n" +
         "- `src/Existing.cs`\n\n## Verification\nRun the focused checks.";
@@ -285,26 +286,136 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
         Assert.Equal(objective.Replace("Preserve the legacy behavior.", ProposedCriterion, StringComparison.Ordinal), brief.Text);
     }
 
+    [Fact]
+    public async Task Ordinary_human_input_grant_adds_one_scope_line_in_answer_intent()
+    {
+        var scenario = await CreateScenario();
+        File.WriteAllText(scenario.GrantPath, "// focused test");
+        var request = scenario.Kernel.RequestHumanInput(scenario.Goal.Id, null, "Answer an ordinary request", HumanWaitKind.Other);
+        var originalBrief = scenario.Goal.AuthoritativeBrief;
+        Assert.DoesNotContain(GoalFileScopeInference.FromText(originalBrief.Text), scope => scope.Path == PathInScope);
+
+        SubmitHumanInputGrant(scenario, request);
+
+        var pending = Assert.Single(await scenario.Intents.ListForGoalAsync(scenario.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Pending, pending.Status);
+        Assert.False(request.IsCompleted);
+        Assert.Equal(originalBrief, scenario.Goal.AuthoritativeBrief);
+        var coordinator = OperatorIntentCoordinator.CreateDefault(scenario.Workspace);
+        Assert.True(coordinator.ExecutePending(scenario.Kernel, scenario.Goal).MutatedGoalState);
+        coordinator.CompletePersisted([scenario.Goal.Id]);
+
+        Assert.Equal(OperatorIntentStatus.Applied, (await scenario.Intents.GetAsync(pending.Id))!.Status);
+        Assert.True(request.IsCompleted);
+        Assert.Equal(Answer, request.Answer);
+        var brief = scenario.Goal.AuthoritativeBrief;
+        Assert.Equal(originalBrief.Version + 1, brief.Version);
+        Assert.Equal(Brief.Replace("- `src/Existing.cs`\r\n", $"- `src/Existing.cs`\r\n{ScopeLine}\r\n"), brief.Text);
+        Assert.Equal($"Scope grant from human-input request {request.Id.Value} for {Purpose}", brief.Reason);
+        Assert.Contains(GoalFileScopeInference.FromText(brief.Text),
+            scope => scope.Path == PathInScope && scope.Provenance == FileScopeProvenance.Explicit);
+    }
+
     [Theory]
-    [InlineData(false, false, "human-input")]
-    [InlineData(false, true, "human-input")]
-    [InlineData(true, false, "Planner amendment")]
-    public async Task Unsupported_answer_category_is_refused_before_enqueue(bool amendment, bool accept, string category)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ordinary_human_input_grant_replay_keeps_version_and_scope(bool kernelPersisted)
+    {
+        var scenario = await CreateScenario();
+        File.WriteAllText(scenario.GrantPath, "// focused test");
+        var request = scenario.Kernel.RequestHumanInput(scenario.Goal.Id, null, "Answer an ordinary request", HumanWaitKind.Other);
+        SubmitHumanInputGrant(scenario, request);
+        var pending = Assert.Single(await scenario.Intents.ListForGoalAsync(scenario.Goal.Id.Value));
+        var beforeApply = scenario.Kernel.ExportSnapshot();
+        Assert.True(OperatorIntentCoordinator.CreateDefault(scenario.Workspace)
+            .ExecutePending(scenario.Kernel, scenario.Goal).MutatedGoalState);
+        var appliedBrief = scenario.Goal.AuthoritativeBrief;
+        Assert.Equal(2, appliedBrief.Version);
+        Assert.Equal(OperatorIntentStatus.Claimed, (await scenario.Intents.GetAsync(pending.Id))!.Status);
+        Assert.NotNull((await scenario.Collaboration.GetDecisionStateAsync($"answer-{pending.Id}"))?.Receipt);
+
+        var snapshot = kernelPersisted ? scenario.Kernel.ExportSnapshot() : beforeApply;
+        var storedGoal = Assert.Single(snapshot.Goals);
+        var recovered = AgentOrchestratorKernel.FromSnapshot(snapshot with { Goals = [storedGoal with
+        {
+            Timeline = storedGoal.Timeline.Where(entry => entry.OperatorIntentApplied?.IntentId != pending.Id).ToArray()
+        }] });
+        var goal = recovered.GetGoal(scenario.Goal.Id);
+        var recoveredRequest = Assert.Single(recovered.HumanInputRequests, candidate => candidate.Id == request.Id);
+        Assert.Equal(kernelPersisted, recoveredRequest.IsCompleted);
+        Assert.Equal(kernelPersisted ? 2 : 1, goal.AuthoritativeBrief.Version);
+        Assert.DoesNotContain(goal.Timeline, entry => entry.OperatorIntentApplied?.IntentId == pending.Id);
+        var coordinator = OperatorIntentCoordinator.CreateDefault(scenario.Workspace);
+        Assert.True(coordinator.ExecutePending(recovered, goal).MutatedGoalState);
+        coordinator.CompletePersisted([goal.Id]);
+
+        Assert.True(recoveredRequest.IsCompleted);
+        Assert.Equal(Answer, recoveredRequest.Answer);
+        var brief = goal.AuthoritativeBrief;
+        Assert.Equal(appliedBrief.Version, brief.Version);
+        Assert.Equal(appliedBrief.Text, brief.Text);
+        Assert.Equal(appliedBrief.Reason, brief.Reason);
+        if (kernelPersisted) Assert.Equal(appliedBrief.RecordedAt, brief.RecordedAt);
+        Assert.Single(brief.Text.Split("\r\n"), line => line == ScopeLine);
+        Assert.Single(goal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised);
+        Assert.Single(goal.Timeline, entry => entry.OperatorIntentApplied?.IntentId == pending.Id);
+        Assert.Equal(OperatorIntentStatus.Applied, (await scenario.Intents.GetAsync(pending.Id))!.Status);
+    }
+
+    [Fact]
+    public async Task Ordinary_human_input_grant_for_missing_file_is_refused_before_enqueue()
+    {
+        var scenario = await CreateScenario();
+        var request = scenario.Kernel.RequestHumanInput(scenario.Goal.Id, null, "Answer an ordinary request", HumanWaitKind.Other);
+        var originalBrief = scenario.Goal.AuthoritativeBrief;
+        Assert.False(File.Exists(scenario.GrantPath));
+
+        var error = Assert.Throws<ArgumentException>(() => SubmitHumanInputGrant(scenario, request));
+
+        Assert.StartsWith("missing-not-new:", error.Message);
+        Assert.Empty(await scenario.Intents.ListForGoalAsync(scenario.Goal.Id.Value));
+        Assert.Equal(originalBrief, scenario.Goal.AuthoritativeBrief);
+        Assert.False(request.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Integration_scope_answer_with_grant_requires_typed_command()
+    {
+        var scenario = await CreateScenario();
+        File.WriteAllText(scenario.GrantPath, "// focused test");
+        var request = scenario.Kernel.RequestHumanInputDeduplicated(scenario.Goal.Id, null, "Resolve integration scope.",
+            kind: HumanWaitKind.Other, isAutoDefaultable: false, isDismissible: false,
+            questionFingerprint: "integration-scope:" + Guid.NewGuid().ToString("N")).Request;
+        var originalBrief = scenario.Goal.AuthoritativeBrief;
+        SubmitHumanInputGrant(scenario, request);
+        var pending = Assert.Single(await scenario.Intents.ListForGoalAsync(scenario.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Pending, pending.Status);
+
+        OperatorIntentCoordinator.CreateDefault(scenario.Workspace).ExecutePending(scenario.Kernel, scenario.Goal);
+
+        var rejected = await scenario.Intents.GetAsync(pending.Id);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected!.Status);
+        Assert.Contains("Use the typed integration-scope command to resolve this requirement.", rejected.Outcome);
+        Assert.Equal(originalBrief, scenario.Goal.AuthoritativeBrief);
+        Assert.False(request.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Amendment_grant_without_disposition_is_refused_before_enqueue()
     {
         using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ProposedCriterion);
         var workspace = CreateRefinedWorkspace(fixture.Root);
         var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
-        var request = amendment ? fixture.Request : fixture.Kernel.RequestHumanInput(fixture.Goal.Id, null, "Answer an ordinary request");
-        var args = new List<string> { "attention", "answer", request.Id.Value, Answer, "--grant-file", PathInScope,
+        var originalBrief = fixture.Goal.AuthoritativeBrief;
+        var args = new[] { "attention", "answer", fixture.Request.Id.Value, Answer, "--grant-file", PathInScope,
             "--grant-purpose", Purpose, "--grant-new" };
-        if (accept) args.AddRange(["--amendment", "accept"]);
 
         var error = Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(args, fixture.Kernel, workspace));
 
-        Assert.StartsWith("grant-category-unsupported: " + category, error.Message);
+        Assert.StartsWith("grant-category-unsupported: Planner amendment", error.Message);
         Assert.Empty(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
-        Assert.Equal(1, fixture.Goal.AuthoritativeBrief.Version);
-        Assert.False(request.IsCompleted);
+        Assert.Equal(originalBrief, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
     }
 
     private static void CreateAmendmentGrantFile(OrchestratorWorkspace workspace)
@@ -334,6 +445,10 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
 
     private void Submit(Scenario scenario, IReadOnlyList<string> flags) =>
         ExecuteCliAndCapture(["attention", "answer", scenario.Goal.Id.Value[..8], scenario.Item.Id[..8], Answer, .. flags],
+            scenario.Kernel, scenario.Workspace);
+
+    private void SubmitHumanInputGrant(Scenario scenario, HumanInputRequest request) =>
+        ExecuteCliAndCapture(["attention", "answer", request.Id.Value, Answer, "--grant-file", PathInScope, "--grant-purpose", Purpose],
             scenario.Kernel, scenario.Workspace);
 
     private async Task AssertRefused(Scenario scenario, string reason, IReadOnlyList<string> flags)

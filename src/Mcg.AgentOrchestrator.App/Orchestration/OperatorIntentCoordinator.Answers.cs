@@ -73,7 +73,14 @@ internal sealed partial class OperatorIntentCoordinator
                 throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
             if (replayRequest?.TaskId is { } replayTaskId && !goal.Tasks.Any(task => task.Id == replayTaskId))
                 throw new InvalidOperationException($"Human-input request '{payload.TargetId}' no longer has a waiting task.");
-            var replayScopeEdit = replayRequest is { IsCompleted: false }
+            if (replayRequest is { Kind: not HumanWaitKind.PlannerBriefAmendment } && payload.ScopeGrant is { } humanGrant)
+            {
+                if (replayRequest.IsCompleted &&
+                    !string.Equals(replayRequest.Answer, payload.Text.Trim(), StringComparison.Ordinal))
+                    throw new InvalidOperationException("grant-answer-conflict: the human-input request no longer matches this answer.");
+                revisedScope = PrepareScopeGrant(goal, humanGrant);
+            }
+            var replayScopeEdit = replayRequest is { IsCompleted: false, Kind: HumanWaitKind.PlannerBriefAmendment }
                 ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
                 : null;
             try
@@ -163,6 +170,8 @@ internal sealed partial class OperatorIntentCoordinator
                 var request = kernel.HumanInputRequests.FirstOrDefault(candidate => candidate.Id.Value == payload.TargetId);
                 if (request is null || request.GoalId != goal.Id)
                     throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
+                if (request.Kind != HumanWaitKind.PlannerBriefAmendment && payload.ScopeGrant is { } humanGrant)
+                    revisedBrief = PrepareScopeGrant(goal, humanGrant);
                 if (request.IsCompleted)
                 {
                     if (TrySupersedeHeldAmendment(kernel, goal, request, payload))
@@ -170,19 +179,25 @@ internal sealed partial class OperatorIntentCoordinator
                     if (payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept &&
                         request.AuthoritativeAnswer?.AmendmentDisposition != PlannerBriefAmendmentDisposition.Accept)
                         throw new PlannerBriefAmendmentAcceptRejectedException($"Human-input request '{payload.TargetId}' is already answered.");
-                    if (route is not null)
+                    if (route is not null && payload.ScopeGrant is null)
                     {
                         routeOnly = true;
                         break;
                     }
                     if (request.AnsweredAt is not { } answeredAt || answeredAt < intent.ClaimedAt ||
                         !string.Equals(request.Answer, payload.Text.Trim(), StringComparison.Ordinal))
+                    {
+                        if (route is not null)
+                            throw new InvalidOperationException("grant-answer-already-recorded: a route-only answer cannot grant scope.");
                         throw new InvalidOperationException($"Human-input request '{payload.TargetId}' is already answered.");
+                    }
                     break;
                 }
                 if (request.TaskId is { } requestTaskId && !goal.Tasks.Any(task => task.Id == requestTaskId))
                     throw new InvalidOperationException($"Human-input request '{payload.TargetId}' no longer has a waiting task.");
-                var scopeGrantEdit = PrepareScopeGrantEdit(goal, payload.ScopeGrant);
+                var scopeGrantEdit = request.Kind == HumanWaitKind.PlannerBriefAmendment
+                    ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
+                    : null;
                 try
                 {
                     kernel.SubmitHumanInput(request.Id, payload.Text,
@@ -221,6 +236,8 @@ internal sealed partial class OperatorIntentCoordinator
         var request = kind == OperatorAnswerTargetKind.HumanInput
             ? kernel.HumanInputRequests.FirstOrDefault(candidate => candidate.Id.Value == targetId && candidate.GoalId == goal.Id)
             : null;
+        if (request is { Kind: not HumanWaitKind.PlannerBriefAmendment })
+            return;
         if (request is { Kind: HumanWaitKind.PlannerBriefAmendment, Amendment: not null } &&
             amendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
             return;
@@ -253,8 +270,11 @@ internal sealed partial class OperatorIntentCoordinator
     private static void ReviseGrantedScope(
         AgentOrchestratorKernel kernel, Goal goal, AnswerOperatorIntentPayload payload, string? revisedBrief)
     {
-        if (payload.TargetKind == OperatorAnswerTargetKind.Clarification && revisedBrief is not null && payload.ScopeGrant is { } grant)
-            kernel.ReviseGoalBrief(goal.Id, revisedBrief, $"Scope grant from clarification {payload.TargetId} for {grant.Purpose.Trim()}");
+        if (revisedBrief is null || payload.ScopeGrant is not { } grant)
+            return;
+
+        var target = payload.TargetKind == OperatorAnswerTargetKind.Clarification ? "clarification" : "human-input request";
+        kernel.ReviseGoalBrief(goal.Id, revisedBrief, $"Scope grant from {target} {payload.TargetId} for {grant.Purpose.Trim()}");
     }
 
     private bool TrySupersedeHeldAmendment(
