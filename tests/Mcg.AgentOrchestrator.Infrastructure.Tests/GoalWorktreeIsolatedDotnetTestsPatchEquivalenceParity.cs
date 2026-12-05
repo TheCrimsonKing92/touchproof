@@ -11,6 +11,7 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
     [InlineData("merge", "EquivalentToMain")]
     [InlineData("rename", "EquivalentToMain")]
     [InlineData("empty", "AbsentFromMain")]
+    [InlineData("matching-empty", "EquivalentToMain")]
     [InlineData("landed", "EquivalentToMain")]
     [InlineData("absent", "AbsentFromMain")]
     [InlineData("no-commits-ahead", "NoCommitsAhead")]
@@ -33,13 +34,19 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
     [InlineData("shallow-below-base", "AbsentFromMain")]
     [InlineData("missing-object", "AbsentFromMain")]
     [InlineData("same-paths", "EquivalentToMain")]
+    [InlineData("whitespace-path", "EquivalentToMain")]
+    [InlineData("mode-change", "AbsentFromMain")]
+    [InlineData("gitlink", "AbsentFromMain")]
+    [InlineData("file-to-directory", "AbsentFromMain")]
+    [InlineData("root-commit", "AbsentFromMain")]
     public void BuildReplacementFacts_UnprovenHistory_UsesAndCountsGitCherry(string fixture, string expected)
     {
         using var wrongRepo = new Repository();
         using var repo = new Repository();
         var goal = VerifiedGoal();
         var branch = GoalWorktrees.BranchName(goal.Id);
-        var (main, tip) = Prepare(repo, fixture == "same-paths" ? fixture : "absent", branch);
+        var (main, tip) = Prepare(repo,
+            fixture is "shallow-tip" or "shallow-below-base" or "missing-object" ? "absent" : fixture, branch);
         var root = repo.Root;
         if (fixture is "shallow-tip" or "shallow-below-base")
         {
@@ -125,6 +132,7 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
                 repo.Run("commit", "-m", "rename");
                 break;
             case "empty":
+            case "matching-empty":
                 repo.Run("commit", "--allow-empty", "-m", "empty");
                 break;
             case "landed":
@@ -132,7 +140,32 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
                 repo.Commit("branch-work");
                 break;
             case "same-paths":
-                EditSeed(repo, "new value\n");
+                CommitFile(repo, "seed.txt", "new value\n");
+                break;
+            case "whitespace-path":
+                CommitFile(repo, "path with space.txt", "same content");
+                break;
+            case "mode-change":
+                repo.Run("update-index", "--chmod=+x", "--", "seed.txt");
+                repo.Run("commit", "-m", "make seed executable");
+                break;
+            case "gitlink":
+                repo.Run("update-index", "--add", "--cacheinfo", $"160000,{fork},submodule");
+                repo.Run("commit", "-m", "add gitlink");
+                break;
+            case "file-to-directory":
+                var seed = Path.Combine(repo.Root, "seed.txt");
+                File.Delete(seed);
+                Directory.CreateDirectory(seed);
+                File.WriteAllText(Path.Combine(seed, "child.txt"), "child");
+                repo.Run("add", "-A");
+                repo.Run("commit", "-m", "replace file with directory");
+                break;
+            case "root-commit":
+                repo.Run("switch", "--orphan", "side");
+                repo.Commit("orphan-work");
+                repo.Run("switch", branch);
+                repo.Run("merge", "--no-ff", "--allow-unrelated-histories", "-m", "merge orphan history", "side");
                 break;
             case "side-merge-below-base":
                 repo.Run("cherry-pick", sidePatch);
@@ -169,7 +202,13 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
                 repo.Run("cherry-pick", branchPatch);
                 break;
             case "same-paths":
-                EditSeed(repo, "new  value\n");
+                CommitFile(repo, "seed.txt", "new  value\n");
+                break;
+            case "matching-empty":
+                repo.Run("commit", "--allow-empty", "-m", "upstream empty");
+                break;
+            case "whitespace-path":
+                CommitFile(repo, "pathwithspace.txt", "same content");
                 break;
         }
         return (repo.Run("rev-parse", "HEAD").Trim(), tip);
@@ -189,11 +228,11 @@ public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
         return GoalGitFactIndex.ClassifyCherryResult(result);
     }
 
-    private static void EditSeed(Repository repo, string contents)
+    private static void CommitFile(Repository repo, string path, string contents)
     {
-        File.WriteAllText(Path.Combine(repo.Root, "seed.txt"), contents);
-        repo.Run("add", "seed.txt");
-        repo.Run("commit", "-m", "edit seed");
+        File.WriteAllText(Path.Combine(repo.Root, path), contents);
+        repo.Run("add", "--", path);
+        repo.Run("commit", "-m", $"change {path}");
     }
 
     private static Goal VerifiedGoal()
