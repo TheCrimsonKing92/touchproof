@@ -18,7 +18,10 @@ internal static class CliContextUsageCommand
     internal static int Run(IReadOnlyList<string> args, OrchestratorWorkspace workspace, TextWriter output, TextWriter error) =>
         Run(args, () => ReadGoals(workspace), output, error,
             (since, until, role) => DispatchUsagePopulation.Read(OpenState(workspace), since, role, until),
-            since => ReadReworkGoals(workspace, since));
+            since => ReadReworkGoals(workspace, since),
+            (since, until, role) => UsageCoverageExceptionReport.Build(
+                DispatchUsagePopulation.Read(OpenState(workspace), since, role, until),
+                new DispatchStreamUsageMatcher(workspace.LogDirectory)));
 
     internal static int Run(IReadOnlyList<string> args,
         Func<IReadOnlyCollection<Goal>> loadGoals, TextWriter output, TextWriter error,
@@ -38,11 +41,25 @@ internal static class CliContextUsageCommand
     internal static int Run(IReadOnlyList<string> args,
         Func<IReadOnlyCollection<Goal>> loadGoals, TextWriter output, TextWriter error,
         Func<DateTimeOffset?, DateTimeOffset?, string?, DispatchUsagePopulation>? loadUsage = null,
-        Func<DateTimeOffset?, (IReadOnlyCollection<Goal> Goals, ContextReworkCoverage Coverage)>? loadReworkGoals = null)
+        Func<DateTimeOffset?, (IReadOnlyCollection<Goal> Goals, ContextReworkCoverage Coverage)>? loadReworkGoals = null,
+        Func<DateTimeOffset?, DateTimeOffset?, string?, UsageCoverageExceptionReport>? loadExceptions = null)
     {
         try
         {
-            var (since, until, role, json, sections, rework, top) = Parse(args);
+            var (since, until, role, json, sections, rework, top, usageExceptions) = Parse(args);
+            if (usageExceptions)
+            {
+                var exceptions = (loadExceptions ?? throw new InvalidOperationException(
+                    "Usage exceptions require a workspace."))(since, until, role);
+                if (json)
+                    output.WriteLine(JsonSerializer.Serialize(exceptions, new JsonSerializerOptions
+                    {
+                        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+                    }));
+                else
+                    exceptions.WriteText(output);
+                return 0;
+            }
             if (rework)
             {
                 var (goals, coverage) = loadReworkGoals is null ? WithLiveCoverage(loadGoals()) : loadReworkGoals(since);
@@ -204,7 +221,8 @@ internal static class CliContextUsageCommand
 
     private static string Share(double? share) => share?.ToString("P1", CultureInfo.InvariantCulture) ?? "n/a";
 
-    private static (DateTimeOffset? Since, DateTimeOffset? Until, string? Role, bool Json, bool Sections, bool Rework, int Top)
+    private static (DateTimeOffset? Since, DateTimeOffset? Until, string? Role, bool Json, bool Sections, bool Rework,
+        int Top, bool UsageExceptions)
         Parse(IReadOnlyList<string> args)
     {
         DateTimeOffset? since = null;
@@ -213,6 +231,7 @@ internal static class CliContextUsageCommand
         var json = false;
         var sections = false;
         var rework = false;
+        var usageExceptions = false;
         int? top = null;
         for (var i = 1; i < args.Count; i++)
         {
@@ -225,6 +244,11 @@ internal static class CliContextUsageCommand
             if (flag.Equals("--rework", StringComparison.OrdinalIgnoreCase))
             {
                 rework = true;
+                continue;
+            }
+            if (flag.Equals("--usage-exceptions", StringComparison.OrdinalIgnoreCase))
+            {
+                usageExceptions = true;
                 continue;
             }
             if (flag.Equals("--json", StringComparison.OrdinalIgnoreCase))
@@ -261,10 +285,11 @@ internal static class CliContextUsageCommand
             }
             throw new ArgumentException(CliCommandHelp.ContextUsageUsage);
         }
-        if ((sections && (rework || until is not null)) || (!rework && top is not null))
+        if ((sections && (rework || until is not null)) || (!rework && top is not null) ||
+            (usageExceptions && (sections || rework)))
             throw new ArgumentException(CliCommandHelp.ContextUsageUsage);
         if (since.HasValue && until.HasValue && since >= until)
             throw new ArgumentException("--since must precede --until.");
-        return (since, until, role, json, sections, rework, top ?? 10);
+        return (since, until, role, json, sections, rework, top ?? 10, usageExceptions);
     }
 }
