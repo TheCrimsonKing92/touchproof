@@ -68,10 +68,16 @@ internal sealed class CompletedProcessOutcomeBuilder
             SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(task) &&
             dispatchAttempt?.DispatchedAt != task.LastDispatch!.DispatchedAt)
             return new DispatchRefreshOutcome(processRecord, null);
-        DateTimeOffset? contextReceiptAttemptAt = dispatchAttempt?.ContextPackageReceipt is null
+        var (usageAttempt, usageStreamBound) = task.RequiredRole == AgentRole.Developer
+            ? BackgroundDispatchRunner.ResolveDeveloperUsageAttempt(task, processRecord)
+            : (dispatchAttempt, true);
+        DateTimeOffset? contextReceiptAttemptAt = usageAttempt?.ContextPackageReceipt is null
             ? null
-            : dispatchAttempt.DispatchedAt;
-        var providerUsage = _runner.ResolveDispatchProviderUsage(dispatchAttempt, processRecord.StandardOutputPath);
+            : usageAttempt.DispatchedAt;
+        var receiptlessUsageAttemptAt = usageAttempt?.ContextPackageReceipt is null ? usageAttempt?.DispatchedAt : null;
+        var providerUsage = usageStreamBound
+            ? _runner.ResolveDispatchProviderUsage(usageAttempt, processRecord.StandardOutputPath)
+            : new ClaudeTranscriptUsageResult(null, "unresolved-attempt");
         var wtCalls = WorkerToolsTelemetry.Read(task.RequiredRole, dispatchAttempt, processRecord.StandardOutputPath, out var telemetryDiagnostic);
         if (telemetryDiagnostic is not null)
             standardErrorDiagnostic = AppendDiagnostic(standardErrorDiagnostic ?? string.Empty, telemetryDiagnostic);
@@ -390,7 +396,11 @@ internal sealed class CompletedProcessOutcomeBuilder
             if (buildEvidence.Pending)
                 return new DispatchRefreshOutcome(
                     processRecord with { CompletedAt = processRecord.CompletedAt ?? _clock.UtcNow, ExitCode = observedExitCode }, null,
-                    PendingBuildEvidence: buildEvidence.Operation);
+                    ProviderUsage: providerUsage.Usage,
+                    ProviderUsageUnavailableReason: providerUsage.UnavailableReason,
+                    DispatchAttemptAt: contextReceiptAttemptAt,
+                    ReceiptlessUsageAttemptAt: receiptlessUsageAttemptAt,
+                    PendingBuildEvidence: buildEvidence.Operation) { WtCalls = wtCalls };
 
             buildEvidenceAllowsResultCommit = !failedWorkerBuildCheck && !buildEvidence.FailsRound;
             checkpointDisposition = buildEvidence.FailsRound
@@ -776,7 +786,7 @@ internal sealed class CompletedProcessOutcomeBuilder
                 recoveryDecision),
             ProviderUsage: providerUsage.Usage,
             ProviderUsageUnavailableReason: providerUsage.UnavailableReason,
-            DispatchAttemptAt: contextReceiptAttemptAt, ReceiptlessUsageAttemptAt: ReceiptlessUsageAttemptAt(dispatchAttempt), FailedRoundReceipt: failedRoundReceipt,
+            DispatchAttemptAt: contextReceiptAttemptAt, ReceiptlessUsageAttemptAt: receiptlessUsageAttemptAt, FailedRoundReceipt: failedRoundReceipt,
             SkillsReceipt: ResolveSkillsReceipt(goalId, taskId, dispatchAttempt, processRecord.StandardOutputPath, verification)) { WtCalls = wtCalls };
         _processLogReader.Evict(processRecord);
         return outcome;
@@ -988,9 +998,6 @@ internal sealed class CompletedProcessOutcomeBuilder
         // A receipt alone cannot certify a protocol-1 round, nor can another dispatch's operation.
         return host with { Diagnostic = AppendDiagnostic(AppendDiagnostic(host.Diagnostic, build.Diagnostic), diagnostic) };
     }
-
-    private static DateTimeOffset? ReceiptlessUsageAttemptAt(TaskDispatchRecord? dispatch) =>
-        dispatch?.ContextPackageReceipt is null ? dispatch?.DispatchedAt : null;
 
     private static FailedRoundCheckpointReceipt? TryBuildFailedRoundReceipt(
         TaskSpec task, string dispatchId, GoalWorktreeDispatchEvidence evidence,
