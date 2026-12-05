@@ -11,6 +11,10 @@ internal static class TestCollectionGuardRules
     internal const string DotnetBuildSlotsLaneName = "Dotnet build slots";
     internal const string DotnetBuildSlotsCollection = "DotnetBuildSlots";
 
+    private const string ExplicitPlacementHint =
+        "For explicit placement, edit config/acceptance-manifest.json and pin the class in " +
+        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs together.";
+
     internal static IReadOnlyList<TestCollectionGuardViolation> FindLaneMembershipViolations(
         IReadOnlyList<AcceptanceTestLane> lanes, IReadOnlyList<AcceptanceTestClassDescriptor> descriptors)
         => FindLaneViolations(lanes, descriptors).Where(item => item.Rule == LaneMembershipRule).ToArray();
@@ -32,7 +36,7 @@ internal static class TestCollectionGuardRules
                     "Rename the class so its name contains one of its owning lane's FullyQualifiedName~ " +
                     "substrings in config/acceptance-manifest.json. On the brief's declaration line, state its owned " +
                     "collection or place it beside a named existing sibling in that collection. Alternatively, remove " +
-                    "the owned collection; do not edit the manifest."));
+                    "the owned collection. " + ExplicitPlacementHint));
             }
             if (resolvedNames.Length != 1)
             {
@@ -42,7 +46,7 @@ internal static class TestCollectionGuardRules
                 violations.Add(new TestCollectionGuardViolation(LanePartitionRule,
                     descriptor.FullName, descriptor.Collection, baselineNames, resolvedNames,
                     hint + "Rename the class so exactly one lane's FullyQualifiedName~ substring selects it and no " +
-                    "FullyQualifiedName!~ substring excludes it; do not edit the manifest."));
+                    "FullyQualifiedName!~ substring excludes it. " + ExplicitPlacementHint));
             }
         }
         return violations;
