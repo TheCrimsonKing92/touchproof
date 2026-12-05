@@ -469,6 +469,9 @@ public sealed class InProcessGitFunnelEquivalenceTests
         Call("worktree", "add", "--detach", linked, "HEAD");
         Call("worktree", "list", "--porcelain");
         Call("diff", "HEAD");
+        Call("show-ref", "--verify", "--quiet", "refs/heads/main");
+        Call("show", "HEAD:seed.txt");
+        Call("show", "-s", "--format=%cI", "HEAD", "--");
         var detachedAdd = RunGitProbe(linked, ["add", "big.txt"], FixedEnvironment);
         Assert.True(detachedAdd.Succeeded, detachedAdd.ToString());
         calls.Add((detachedAdd.ExitCode, detachedAdd.StandardOutput));
