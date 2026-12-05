@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
+using CategoryTotal = Mcg.AgentOrchestrator.App.Orchestration.AcceptanceArtifactOwnerBackfill.CategoryTotal;
 
 public sealed class AcceptanceArtifactOwnerBackfillTests
 {
@@ -205,6 +206,263 @@ public sealed class AcceptanceArtifactOwnerBackfillTests
             Assert.Null(undecidable.AttemptId);
             AssertPreserved(sweep, blocked,
                 blockPublication ? EvidenceOwnershipSource.Declared : EvidenceOwnershipSource.RecordedAtCreation);
+        }
+    }
+
+    [Theory]
+    [InlineData(0L, 0L)]
+    [InlineData(1L, 4096L)]
+    [InlineData(4096L, 4096L)]
+    [InlineData(4097L, 8192L)]
+    [InlineData(8193L, 12288L)]
+    public void AllocatedBytesRoundUpToAllocationUnit(long length, long allocatedBytes)
+    {
+        Assert.Equal(allocatedBytes, AcceptanceArtifactOwnerBackfill.AllocatedBytes(length));
+    }
+
+    [Fact]
+    public void HistoricalInventoryReportsAttributableFilesAndAllocatedBytes()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var (directory, attempts) = BuildHistoricalInventory(fixture);
+
+        var outcome = RunHistoricalInventory(directory, attempts);
+
+        AssertHistoricalTotals(outcome);
+    }
+
+    [Fact]
+    public void SharedAndConflictingInventoryPathsKeepBytesAndGainNoRecord()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var (directory, attempts) = BuildHistoricalInventory(fixture);
+        var shared = Path.Combine(directory, "shared.log");
+        var conflicting = Path.Combine(directory, "conflicting.log");
+        var sharedBytes = File.ReadAllBytes(shared);
+        var conflictingBytes = File.ReadAllBytes(conflicting);
+        var originalRecords = SnapshotRecords(directory);
+        Assert.Equal(2, originalRecords.Count);
+
+        var outcome = RunHistoricalInventory(directory, attempts);
+
+        Assert.Equal(sharedBytes, File.ReadAllBytes(shared));
+        Assert.Equal(conflictingBytes, File.ReadAllBytes(conflicting));
+        AssertRecordsUnchanged(originalRecords);
+        var recordReader = new AcceptanceArtifactOwnerRecord.ReadScope(directory, GoalId);
+        Assert.False(recordReader.HasCommittedRecords(shared));
+        Assert.Equal(5, Records(directory).Length);
+        Assert.Equal("first", recordReader.Read(Path.Combine(directory, "nested", "unique-a.log")).AttemptId);
+        Assert.Equal("second", recordReader.Read(Path.Combine(directory, "unique-b.log")).AttemptId);
+        Assert.Equal("first", recordReader.Read(Path.Combine(directory, "interrupted", "legacy.log")).AttemptId);
+        var sharedOwner = Resolve(attempts, directory, shared);
+        Assert.Null(sharedOwner.Attempt);
+        Assert.True(sharedOwner.Ambiguous);
+        var conflictingOwner = Resolve(attempts, directory, conflicting);
+        Assert.Null(conflictingOwner.Attempt);
+        Assert.Equal("artifact-owner-record-conflicting", conflictingOwner.RecordFault);
+        Assert.Equal(new CategoryTotal(1, 8192), outcome.AmbiguousDeclared);
+        Assert.Equal(new CategoryTotal(1, 4096), outcome.AlreadyRecorded);
+        Assert.Equal(new AcceptanceArtifactOwnerBackfill.ConflictingRecord(conflicting, 4096),
+            Assert.Single(outcome.ConflictingRecords));
+    }
+
+    [Fact]
+    public void HistoricalInventoryRetryAndRepeatRunKeepTotalsWithoutRewritingRecords()
+    {
+        using var cleanFixture = new RetentionReclaimFixture();
+        var (cleanDirectory, cleanAttempts) = BuildHistoricalInventory(cleanFixture);
+        var clean = RunHistoricalInventory(cleanDirectory, cleanAttempts);
+
+        using var retryFixture = new RetentionReclaimFixture();
+        var (directory, attempts) = BuildHistoricalInventory(retryFixture);
+        var legacy = Path.Combine(directory, "interrupted", "legacy.log");
+        var leftover = Path.Combine(directory, "interrupted", ".artifact-owner-leftover.tmp");
+        var originalRecords = SnapshotRecords(directory);
+        var interrupted = AcceptanceArtifactOwnerBackfill.RunInventory(directory, GoalId, attempts, [legacy],
+            (temporary, final) =>
+            {
+                Assert.False(File.Exists(final));
+                File.Move(temporary, leftover);
+                throw new IOException("Interrupted before committing owner record.");
+            });
+        Assert.Equal(new CategoryTotal(1, 8192), interrupted.Failed);
+        Assert.False(new AcceptanceArtifactOwnerRecord.ReadScope(directory, GoalId).HasCommittedRecords(legacy));
+        File.SetLastWriteTimeUtc(leftover, RetentionReclaimFixture.Now.UtcDateTime);
+        var leftoverTimestamp = File.GetLastWriteTimeUtc(leftover);
+        var leftoverBytes = File.ReadAllBytes(leftover);
+        Assert.NotEmpty(leftoverBytes);
+
+        var retry = RunHistoricalInventory(directory, attempts);
+
+        AssertHistoricalTotals(retry);
+        Assert.Equal(clean.Published, retry.Published);
+        Assert.Equal(clean.AlreadyRecorded, retry.AlreadyRecorded);
+        Assert.Equal(clean.AmbiguousDeclared, retry.AmbiguousDeclared);
+        Assert.Equal(clean.Undeclared, retry.Undeclared);
+        Assert.Equal(clean.Failed, retry.Failed);
+        Assert.Equal(clean.Inventory, retry.Inventory);
+        Assert.Equal(clean.Attributable, retry.Attributable);
+        AssertRecordsUnchanged(originalRecords);
+        Assert.Equal(leftoverBytes, File.ReadAllBytes(leftover));
+        Assert.Equal(leftoverTimestamp, File.GetLastWriteTimeUtc(leftover));
+        var legacyRecord = Assert.Single(Records(Path.GetDirectoryName(legacy)!));
+        Assert.Equal(leftoverBytes, File.ReadAllBytes(legacyRecord));
+        Assert.Equal("first", new AcceptanceArtifactOwnerRecord.ReadScope(directory, GoalId).Read(legacy).AttemptId);
+
+        // A distinguishable timestamp makes a byte-identical rewrite detectable.
+        foreach (var record in Records(directory))
+            File.SetLastWriteTimeUtc(record, RetentionReclaimFixture.Now.UtcDateTime);
+        var firstRunRecords = SnapshotRecords(directory);
+
+        var repeat = RunHistoricalInventory(directory, attempts);
+
+        Assert.Equal(retry.Inventory, repeat.Inventory);
+        Assert.Equal(retry.Attributable, repeat.Attributable);
+        Assert.Equal(retry.AmbiguousDeclared, repeat.AmbiguousDeclared);
+        Assert.Equal(retry.Undeclared, repeat.Undeclared);
+        Assert.Equal(retry.Failed, repeat.Failed);
+        Assert.Equal(retry.ConflictingRecords.ToArray(), repeat.ConflictingRecords.ToArray());
+        Assert.Equal(new CategoryTotal(0, 0), repeat.Published);
+        Assert.Equal(retry.AlreadyRecorded + retry.Published, repeat.AlreadyRecorded);
+        Assert.Equal(firstRunRecords.Keys.ToArray(), Records(directory));
+        AssertRecordsUnchanged(firstRunRecords);
+    }
+
+    [Fact]
+    public void HistoricalInventoryContinuesAfterFailedPublication()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var (directory, attempts) = BuildHistoricalInventory(fixture);
+        var blocked = Path.Combine(directory, "blocked.log");
+        var paths = Directory.GetFiles(directory, "*", SearchOption.AllDirectories);
+        Assert.Contains(blocked, paths);
+        var blockedFirst = paths.Prepend(blocked).Distinct(StringComparer.OrdinalIgnoreCase);
+
+        var outcome = AcceptanceArtifactOwnerBackfill.RunInventory(directory, GoalId, attempts, blockedFirst);
+
+        AssertHistoricalTotals(outcome);
+        var recordReader = new AcceptanceArtifactOwnerRecord.ReadScope(directory, GoalId);
+        Assert.False(recordReader.HasCommittedRecords(blocked));
+        Assert.Equal("first", recordReader.Read(Path.Combine(directory, "nested", "unique-a.log")).AttemptId);
+    }
+
+    [Fact]
+    public void HistoricalInventoryReportNamesAttributableTotalsAndShare()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var (directory, attempts) = BuildHistoricalInventory(fixture);
+        var outcome = RunHistoricalInventory(directory, attempts);
+        AssertHistoricalTotals(outcome);
+
+        var report = AcceptanceArtifactOwnerBackfillReport.Render(outcome);
+
+        Assert.Equal(
+            [
+                "acceptance-artifact-owner-backfill",
+                "inventory files=8 allocated-bytes=53248",
+                "attributable files=4 allocated-bytes=20480",
+                "attributable-share=50.00%",
+                "published files=3 allocated-bytes=16384",
+                "already-recorded files=1 allocated-bytes=4096",
+                "unattributable files=4 allocated-bytes=32768",
+                "unattributable ambiguous-declared files=1 allocated-bytes=8192",
+                "unattributable undeclared files=2 allocated-bytes=12288",
+                "unattributable failed files=1 allocated-bytes=12288",
+                "conflicting-records files=1 allocated-bytes=4096",
+                $"conflicting-record allocated-bytes=4096 path={Path.Combine(directory, "conflicting.log")}",
+                ""
+            ],
+            report.Split('\n'));
+        var empty = AcceptanceArtifactOwnerBackfill.RunInventory(directory, GoalId, attempts, []);
+        Assert.Contains("attributable-share=0.00%", AcceptanceArtifactOwnerBackfillReport.Render(empty).Split('\n'));
+    }
+
+    [Fact]
+    public void SweepRetainsBackfillOutcomeForReport()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var directory = GoalDirectory(fixture);
+        var artifact = fixture.WriteAgedFile(Path.Combine(directory, "unique.log"), days: 0);
+        WriteAttempt(directory, "final", 1, artifact);
+
+        var result = Sweep(fixture);
+
+        var entry = Assert.Single(result.AcceptanceArtifactOwnerBackfills);
+        Assert.Equal(directory, entry.Key);
+        Assert.Equal(new CategoryTotal(1, 4096), entry.Value.Published);
+        Assert.Contains("attributable files=1 allocated-bytes=4096",
+            AcceptanceArtifactOwnerBackfillReport.Render(entry.Value).Split('\n'));
+        AssertPreserved(result, artifact, EvidenceOwnershipSource.RecordedAtCreation);
+    }
+
+    private static (string Directory, IReadOnlyCollection<RetentionAttemptIdentity> Attempts) BuildHistoricalInventory(
+        RetentionReclaimFixture fixture)
+    {
+        var directory = GoalDirectory(fixture);
+        var uniqueA = WriteArtifact("nested/unique-a.log", 1);
+        var uniqueB = WriteArtifact("unique-b.log", 4096);
+        var legacy = WriteArtifact("interrupted/legacy.log", 4097);
+        var shared = WriteArtifact("shared.log", 5000);
+        WriteArtifact("undeclared.log", 10000);
+        WriteArtifact("empty.log", 0);
+        var conflicting = WriteArtifact("conflicting.log", 100);
+        var blocked = WriteArtifact("blocked.log", 8193);
+        WriteAttempt(directory, "first", 1, uniqueA, legacy, shared, "interrupted/.artifact-owner-leftover.tmp");
+        WriteAttempt(directory, "second", 2, uniqueB, shared, conflicting, blocked);
+        WriteAttempt(directory, "recorded", 3);
+        WriteAttempt(directory, "other", 4);
+        var owner = new AcceptanceArtifactOwnerRecord.Owner(GoalId, "recorded", directory);
+        AcceptanceArtifactOwnerRecord.Publish(owner, conflicting);
+        AcceptanceArtifactOwnerRecord.Publish(owner with { AttemptId = "other" }, conflicting);
+        foreach (var record in Records(directory))
+            File.SetLastWriteTimeUtc(record, RetentionReclaimFixture.Now.UtcDateTime);
+
+        var scratch = Path.Combine(fixture.ExecutionDirectory, "scratch", GoalId);
+        Directory.CreateDirectory(scratch);
+        AcceptanceArtifactOwnerRecord.Publish(owner with { AttemptId = "second", GoalDirectory = scratch },
+            Path.Combine(scratch, Path.GetFileName(blocked)));
+        var blockedRecordName = Path.GetFileName(Assert.Single(Records(scratch)));
+        Directory.CreateDirectory(Path.Combine(directory, blockedRecordName));
+
+        return (directory, ReadAttempts(directory));
+
+        string WriteArtifact(string relativePath, int length)
+        {
+            var path = Path.GetFullPath(relativePath, directory);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, new byte[length]);
+            File.SetLastWriteTimeUtc(path, RetentionReclaimFixture.Now.UtcDateTime);
+            return path;
+        }
+    }
+
+    private static AcceptanceArtifactOwnerBackfill.Outcome RunHistoricalInventory(
+        string directory, IReadOnlyCollection<RetentionAttemptIdentity> attempts) =>
+        AcceptanceArtifactOwnerBackfill.RunInventory(directory, GoalId, attempts,
+            Directory.GetFiles(directory, "*", SearchOption.AllDirectories));
+
+    private static void AssertHistoricalTotals(AcceptanceArtifactOwnerBackfill.Outcome outcome)
+    {
+        Assert.Equal(new CategoryTotal(3, 16384), outcome.Published);
+        Assert.Equal(new CategoryTotal(1, 4096), outcome.AlreadyRecorded);
+        Assert.Equal(new CategoryTotal(1, 8192), outcome.AmbiguousDeclared);
+        Assert.Equal(new CategoryTotal(2, 12288), outcome.Undeclared);
+        Assert.Equal(new CategoryTotal(1, 12288), outcome.Failed);
+        Assert.Equal(new CategoryTotal(4, 20480), outcome.Attributable);
+        Assert.Equal(new CategoryTotal(4, 32768), outcome.Unattributable);
+        Assert.Equal(new CategoryTotal(8, 53248), outcome.Inventory);
+    }
+
+    private static Dictionary<string, (byte[] Bytes, DateTime Timestamp)> SnapshotRecords(string directory) =>
+        Records(directory).ToDictionary(path => path,
+            path => (File.ReadAllBytes(path), File.GetLastWriteTimeUtc(path)), StringComparer.Ordinal);
+
+    private static void AssertRecordsUnchanged(Dictionary<string, (byte[] Bytes, DateTime Timestamp)> records)
+    {
+        foreach (var (path, original) in records)
+        {
+            Assert.Equal(original.Bytes, File.ReadAllBytes(path));
+            Assert.Equal(original.Timestamp, File.GetLastWriteTimeUtc(path));
         }
     }
 

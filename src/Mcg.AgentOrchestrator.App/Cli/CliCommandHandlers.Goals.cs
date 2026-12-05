@@ -1473,7 +1473,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     Path.Combine(context.Workspace.OrchestratorDirectory, ConductorHostHealthMonitor.StateFileName),
                     conductEventLogWriter, signals: new(new WindowsForegroundLockReader(), TimeProvider.System,
                         new WindowsWorkerSandboxReader(),
-                        new RepositoryIntegrityProbe(context.Workspace.ExecutionDirectory, new IcaclsIntegrityLabeler())));
+                        new RepositoryIntegrityProbe(context.Workspace.ExecutionDirectory, new IcaclsIntegrityLabeler()), new WindowsUserPathReader()));
                 var programHealthMonitor = ConductorProgramHealthMonitor.ForWorkspace(context.Workspace, conductEventLogWriter);
                 var maintenanceCadence = RunEventMaintenanceCadenceRunner.ForWorkspace(context.Workspace,
                     loopPolicy.Features.ArchivedSnapshotCompression, () => Volatile.Read(ref activePolicy).TreeOutputStoreMaxBytes);
