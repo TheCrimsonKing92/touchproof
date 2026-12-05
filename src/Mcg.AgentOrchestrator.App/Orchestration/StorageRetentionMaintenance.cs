@@ -1094,7 +1094,21 @@ internal static partial class StorageRetentionMaintenance
                 }
             }
 
-            foreach (var path in Directory.EnumerateFiles(goalDirectory, "*", SearchOption.AllDirectories))
+            IEnumerable<string> artifactPaths;
+            try
+            {
+                var files = Directory.GetFiles(goalDirectory, "*", SearchOption.AllDirectories);
+                AcceptanceArtifactOwnerBackfill.Run(goalDirectory, goal.GoalId, attempts, files);
+                ownerRecords = new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId);
+                artifactPaths = files;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // If the snapshot fails, let the existing per-file sweep enumerate without backfilling.
+                artifactPaths = Directory.EnumerateFiles(goalDirectory, "*", SearchOption.AllDirectories);
+            }
+
+            foreach (var path in artifactPaths)
             {
                 // The records remain evidence for subsequent sweeps, including when an artifact is published again.
                 if (AcceptanceArtifactOwnerRecord.IsCommittedPath(path))

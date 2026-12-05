@@ -108,15 +108,17 @@ public sealed class NormalizedResultRetentionScenarioTests
         var deleted = Assert.Single(first.Decisions, decision => decision.Path == oldPeer);
         Assert.Equal(EvidenceRetentionAction.Deleted, deleted.Action);
         Assert.Equal("old", deleted.AttemptId);
-        Assert.Equal(EvidenceOwnershipSource.Declared, deleted.OwnershipSource);
+        // Per-file retention resolves the declaration through the backfilled record.
+        Assert.Equal(EvidenceOwnershipSource.RecordedAtCreation, deleted.OwnershipSource);
         Assert.True(File.Exists(recentPeer));
         var archived = Assert.Single(first.Decisions, decision => decision.Path == recentPeer);
         Assert.Equal(EvidenceRetentionAction.Preserved, archived.Action);
         Assert.Equal("recent", archived.AttemptId);
-        Assert.Equal(EvidenceOwnershipSource.Declared, archived.OwnershipSource);
+        Assert.Equal(EvidenceOwnershipSource.RecordedAtCreation, archived.OwnershipSource);
         Assert.Equal(EvidenceEligibility.Archive, archived.Eligibility);
-        var protectedTrx = AssertPreserved(first, finalTrx, "final");
-        var protectedPeer = AssertPreserved(first, finalPeer, "final");
+        var protectedTrx = AssertPreserved(first, finalTrx, "final",
+            EvidenceOwnershipSource.Declared, EvidenceOwnershipSource.RecordedAtCreation);
+        var protectedPeer = AssertPreserved(first, finalPeer, "final", EvidenceOwnershipSource.RecordedAtCreation);
         Assert.Equal(protectedTrx.Reason, protectedPeer.Reason);
         AssertUnresolved(first, control);
 
@@ -131,17 +133,17 @@ public sealed class NormalizedResultRetentionScenarioTests
         AssertUnresolved(second, control);
     }
 
-    private static EvidenceRetentionDecision AssertPreserved(StorageRetentionResult result, string path, string attemptId)
+    private static EvidenceRetentionDecision AssertPreserved(
+        StorageRetentionResult result, string path, string attemptId, params EvidenceOwnershipSource[] sources)
     {
         Assert.True(File.Exists(path), path);
-        // A protected TRX is observed by both the TRX pass and the goal-folder pass.
+        // The TRX pass observes the original declaration before the per-file pass observes the record.
         var decisions = result.Decisions.Where(decision => decision.Path == path).ToArray();
-        Assert.NotEmpty(decisions);
+        Assert.Equal(sources, decisions.Select(decision => decision.OwnershipSource));
         Assert.All(decisions, decision =>
         {
             Assert.Equal(EvidenceRetentionAction.Preserved, decision.Action);
             Assert.Equal(attemptId, decision.AttemptId);
-            Assert.Equal(EvidenceOwnershipSource.Declared, decision.OwnershipSource);
             Assert.Equal(decisions[0].Reason, decision.Reason);
         });
         return decisions[0];

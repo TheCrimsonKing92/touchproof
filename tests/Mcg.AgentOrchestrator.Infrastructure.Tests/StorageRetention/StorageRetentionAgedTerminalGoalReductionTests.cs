@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class StorageRetentionAgedTerminalGoalReductionTests
 {
@@ -56,7 +57,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         }
         // Every original artifact other than the two TRX must survive byte-for-byte, including results and verdicts.
         foreach (var (path, content) in before.Where(file => file.Key != failure.Trx && file.Key != final.Trx))
-            Assert.Equal(content, File.ReadAllText(path));
+            Assert.Equal(content, File.ReadAllBytes(path));
         Assert.Equal(2, result.SuccessfulTrxReceiptsWritten);
         Assert.All(result.Decisions.Where(decision => decision.Action == EvidenceRetentionAction.Deleted),
             decision => Assert.Contains(decision.Path, new[] { failure.Trx, final.Trx }));
@@ -70,14 +71,16 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
     public void GoalTerminalTenDaysKeepsFinalAttemptTrx(string store, int terminalDays)
     {
         using var fixture = new RetentionReclaimFixture();
-        WriteAttempt(fixture, store, "failure", 1, failed: true);
-        WriteAttempt(fixture, store, "final", 2);
+        var failure = WriteAttempt(fixture, store, "failure", 1, failed: true);
+        var final = WriteAttempt(fixture, store, "final", 2);
         var directory = Path.Combine(fixture.AttemptRoot(store), GoalId);
         var before = ReadTree(directory);
 
         var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, terminalDays));
 
-        AssertTreeUnchanged(before, directory);
+        AssertTreePreserved(before, directory,
+            (failure.Result, failure.Id), (failure.Trx, failure.Id),
+            (final.Result, final.Id), (final.Trx, final.Id));
         Assert.DoesNotContain(result.Decisions, decision => decision.Reason == "trx-reduced-to-receipt");
     }
 
@@ -93,7 +96,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
 
         var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20, GoalStatus.Active));
 
-        AssertTreeUnchanged(before, directory);
+        AssertTreePreserved(before, directory);
         Assert.Contains(result.Decisions, decision => decision.Reason == "non-terminal-evidence-unbounded-by-policy");
     }
 
@@ -109,7 +112,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
 
         var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, fixture.Goal(RetentionReclaimFixture.ActiveId, GoalStatus.Active));
 
-        AssertTreeUnchanged(before, directory);
+        AssertTreePreserved(before, directory);
         Assert.DoesNotContain(result.Decisions, decision => decision.Reason == "trx-reduced-to-receipt");
     }
 
@@ -176,7 +179,10 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
 
         var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, TerminalGoal(fixture, 20));
 
-        AssertTreeUnchanged(before, directory);
+        (string ArtifactPath, string AttemptId)[] expectedOwnerRecords = declared
+            ? [(attempt.Result, attempt.Id), (attempt.Trx, attempt.Id)]
+            : [(attempt.Result, attempt.Id)];
+        AssertTreePreserved(before, directory, expectedOwnerRecords);
         Assert.Contains(result.Decisions, decision => decision.Path == attempt.Trx &&
             decision.Action == EvidenceRetentionAction.Preserved && decision.Reason == "trx-is-unreadable-or-has-no-test-identities");
     }
@@ -288,14 +294,21 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         File.SetLastWriteTimeUtc(path, Now.AddDays(-1).UtcDateTime);
     }
 
-    private static Dictionary<string, string> ReadTree(string directory) =>
-        Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllText);
+    private static Dictionary<string, byte[]> ReadTree(string directory) =>
+        Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllBytes);
 
-    private static void AssertTreeUnchanged(Dictionary<string, string> before, string directory)
+    private static void AssertTreePreserved(Dictionary<string, byte[]> before, string directory,
+        params (string ArtifactPath, string AttemptId)[] expectedOwnerRecords)
     {
         var after = ReadTree(directory);
-        Assert.Equal(before.Keys.Order(), after.Keys.Order());
         foreach (var (path, content) in before) Assert.Equal(content, after[path]);
+
+        var addedPaths = after.Keys.Except(before.Keys).ToArray();
+        Assert.Equal(expectedOwnerRecords.Length, addedPaths.Length);
+        Assert.All(addedPaths, path => Assert.True(AcceptanceArtifactOwnerRecord.IsCommittedPath(path), path));
+        var records = new AcceptanceArtifactOwnerRecord.ReadScope(directory, GoalId);
+        foreach (var (artifactPath, attemptId) in expectedOwnerRecords)
+            Assert.Equal(new AcceptanceArtifactOwnerRecord.ReadResult(attemptId, null), records.Read(artifactPath));
     }
 
     private sealed record AttemptFiles(string Id, string Trx, string Result);

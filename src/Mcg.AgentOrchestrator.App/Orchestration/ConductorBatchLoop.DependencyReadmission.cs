@@ -23,33 +23,9 @@ internal sealed partial class ConductorBatchLoop
                 continue;
             }
 
-            if (completedGoals.Contains(goal.Id.Value))
-            {
-                continue;
-            }
-
-            if (ConductorWorkingSet.IsPreWalkExcludedGoal(goal) || goal.Status is not (GoalStatus.Verifying or GoalStatus.Verified or GoalStatus.Completed))
-            {
-                continue;
-            }
-
-            GoalLifecycleState state;
-            try
-            {
-                state = goalProjectionCache.ResolveState(goal, driver);
-            }
-            catch
-            {
-                continue;
-            }
-
-            if (state is not (GoalLifecycleState.Merged or GoalLifecycleState.Recorded or GoalLifecycleState.CleanedUp))
-            {
-                continue;
-            }
-
-            completedGoals.Add(goal.Id.Value);
-            kernel.MarkKnownCompletedDependencyGoals([goal.Id]);
+            if (!completedGoals.Contains(goal.Id.Value) &&
+                ConductorDependencyEdgeReconciler.TryMarkCompletedDependencyGoal(kernel, driver, goal, goalProjectionCache))
+                completedGoals.Add(goal.Id.Value);
         }
     }
 
@@ -68,6 +44,7 @@ internal sealed partial class ConductorBatchLoop
         HashSet<string> readmittedRetryReservations)
     {
         var decisions = new List<ProgressEvent>();
+        HashSet<GoalId>? checkedDependencies = null;
         foreach (var entry in setAsideGoals.Values.ToArray())
         {
             if (onlyGoalId is not null && entry.GoalId != onlyGoalId)
@@ -78,6 +55,16 @@ internal sealed partial class ConductorBatchLoop
             var goal = kernel.Goals.FirstOrDefault(g => g.Id.Value == entry.GoalId);
             if (goal is null || ConductorWorkingSet.IsTerminalGoal(goal))
             {
+                continue;
+            }
+
+            if (entry.Condition == BatchSetAsideCondition.DependencyEscalated &&
+                DependencyWaitTransitions.State.FromPersisted(goal.Id, goal.LandingBlocker).Current is { } wait)
+            {
+                // Fresh landing evidence must be visible before dependency recovery runs on this tick.
+                var dependency = kernel.Goals.FirstOrDefault(candidate => candidate.Id.Value == wait.Binding.DependencyIds);
+                if (dependency is not null && (checkedDependencies ??= []).Add(dependency.Id))
+                    ConductorDependencyEdgeReconciler.TryMarkCompletedDependencyGoal(kernel, driver, dependency, projectionCache: null);
                 continue;
             }
 
