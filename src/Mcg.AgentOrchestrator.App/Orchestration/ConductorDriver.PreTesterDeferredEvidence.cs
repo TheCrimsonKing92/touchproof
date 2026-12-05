@@ -13,7 +13,7 @@ internal sealed partial class ConductorDriver
     internal PreTesterTestImpactPlanAttemptCoordinator? PreTesterPlanningAttempts { get; set; }
     internal TickTestImpactPlanMemo? CurrentTestImpactPlanMemo => _testImpactPlanMemo;
     private readonly PreTesterChangedFileGuardClasses _preTesterChangedFileGuards = new();
-    private readonly DeveloperDeclarationResolutionCache _declaredResolutions = new();
+    private readonly DeveloperDeclarationResolutionCache _declaredResolutions = new(DeveloperDeferredTestSelections.CreateReusableResolver());
 
     private void RecordPreTesterDeferredEvidenceExit(
         Goal goal, TaskSpec developer, string testsField, PreTesterDeferredEvidenceExit exit,
