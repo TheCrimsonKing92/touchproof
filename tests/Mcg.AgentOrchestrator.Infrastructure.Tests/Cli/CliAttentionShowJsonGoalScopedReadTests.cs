@@ -136,19 +136,25 @@ public sealed class CliAttentionShowJsonGoalScopedReadTests : CliTaskQueryTestSu
         const string promptHash = "generated-prompt-hash";
         var acceptedAt = Now.AddMinutes(-2);
         var dispatchedAt = Now.AddMinutes(-1);
-        task.RecordAcceptedRetryFeedback(feedback, acceptedAt);
-        // RecordDispatch puts LastDispatch in table-backed history when the snapshot is saved.
         var prompt = new WorkerRetryFeedbackPromptReceipt("task/criterion-retry-feedback.json", task.Id.Value,
             acceptedAt, RetryFeedbackDeliveryClassifier.HashFeedback(feedback), "typed-hash", "projection-hash",
             promptHash, ContextDeliveryMode.InlineFull);
         var unknown = ProviderUsageValue.Unknown("fixture");
         var receipt = new WorkerContextPackageReceipt("fixture", [], unknown, unknown, unknown, RetryFeedbackPromptReceipt: prompt);
-        task.RecordDispatch(new("fixture", "unused", "unused", dispatchedAt, ContextPackageReceipt: receipt));
-        task.SetStatus(taskStatus);
+        var dispatch = new TaskDispatchSnapshot("fixture", "unused", "unused", dispatchedAt, ContextPackageReceipt: receipt);
         var snapshot = kernel.ExportSnapshot();
+        var goalSnapshot = Assert.Single(snapshot.Goals);
+        var taskSnapshot = Assert.Single(goalSnapshot.Tasks) with
+        {
+            Status = taskStatus,
+            AcceptedRetryFeedback = new(feedback, acceptedAt),
+            // The save omits LastDispatch from the document when it matches the newest history row.
+            LastDispatch = dispatch,
+            DispatchHistory = [dispatch]
+        };
         kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
         {
-            Goals = [Assert.Single(snapshot.Goals) with { Status = goalStatus }]
+            Goals = [goalSnapshot with { Status = goalStatus, Tasks = [taskSnapshot] }]
         });
         await new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath).SaveAsync(kernel);
 
