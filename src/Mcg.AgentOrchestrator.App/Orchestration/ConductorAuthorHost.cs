@@ -12,6 +12,7 @@ internal sealed partial class ConductorAuthorHost
     private readonly IConductorAuthorModelRound _model;
     private readonly IOperatorIntentStore _intents;
     private readonly SpecRefinerPrecedentStore _precedents;
+    private readonly StandingRulingStore? _standingRulings;
     private readonly Func<Goal, string> _workingDirectory;
     private readonly IGoalLifecycleEventWriter _lifecycle;
     private readonly ConductEventLogWriter _conduct;
@@ -28,13 +29,15 @@ internal sealed partial class ConductorAuthorHost
         SpecRefinerPrecedentStore precedents, Func<Goal, string> workingDirectory,
         IGoalLifecycleEventWriter lifecycle, ConductEventLogWriter conduct,
         Func<DateTimeOffset>? utcNow = null, bool enabled = true,
-        ConductorLessonSelector? lessons = null, Func<TimeSpan?>? recommendationWait = null)
+        ConductorLessonSelector? lessons = null, Func<TimeSpan?>? recommendationWait = null,
+        StandingRulingStore? standingRulings = null)
     {
         _claims = claims;
         _collaboration = collaboration;
         _model = model;
         _intents = intents;
         _precedents = precedents;
+        _standingRulings = standingRulings;
         _workingDirectory = workingDirectory;
         _lifecycle = lifecycle;
         _conduct = conduct;
@@ -63,7 +66,20 @@ internal sealed partial class ConductorAuthorHost
         lessons: new ConductorLessonSelector(workspace.OperatorLessonsStorePath,
             message => new ConductEventLogWriter(workspace.ConductEventsLogPath)
                 .Append("author-lessons", null, message)),
-        recommendationWait: () => AuthorRecommendationApplication.LoadWait(workspace.OrchestratorDirectory));
+        recommendationWait: () => AuthorRecommendationApplication.LoadWait(workspace.OrchestratorDirectory),
+        standingRulings: new StandingRulingStore(workspace.StandingRulingsPath));
+
+    private IReadOnlyList<StandingRuling> FindCoveringRulings(
+        ConductorAuthorItem item, IReadOnlyList<CollaborationItem> collaborationItems)
+    {
+        if (_standingRulings is null || item.TargetKind != OperatorAnswerTargetKind.Clarification)
+            return [];
+
+        var correlationKey = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId)?.CorrelationKey;
+        var topicKey = correlationKey is null ? null : GoalRefinementService.ExtractTopicKey(correlationKey);
+        return _standingRulings.FindCoveringAsync(item.ForkKind, topicKey, item.Question)
+            .GetAwaiter().GetResult();
+    }
 
     internal IReadOnlySet<GoalId> ServiceTick(AgentOrchestratorKernel kernel, string? onlyGoalId = null)
     {
@@ -87,11 +103,12 @@ internal sealed partial class ConductorAuthorHost
                 {
                     var precedent = string.IsNullOrWhiteSpace(item.ForkKind) ? null :
                         _precedents.TryGetPrecedentAsync(item.ForkKind).GetAwaiter().GetResult();
+                    var coveringRulings = FindCoveringRulings(item, items);
                     var attempt = _claims.Attempt(item.Identity);
                     var input = new ConductorAuthorRoundInput(item, goal.Objective,
                         JsonSerializer.Serialize(goal.RefinedSpec, Json), precedent,
                         _lessons?.Select(ConductorLessonSelector.AuthorTags(item.ForkKind)), attempt,
-                        () => _claims.TryConsumeFallbackAttempt(item.Identity, attempt));
+                        () => _claims.TryConsumeFallbackAttempt(item.Identity, attempt), coveringRulings);
                     var directory = _workingDirectory(goal);
                     var round = Task.Run(() => _model.DispatchAsync(input, directory, _shutdown.Token), _shutdown.Token);
                     _rounds.Add(item.Identity, (item, round));

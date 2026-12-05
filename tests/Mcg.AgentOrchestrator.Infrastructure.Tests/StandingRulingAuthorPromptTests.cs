@@ -1,0 +1,117 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+// Parallel-safe: host scenarios own their workspace, stores and model stub.
+public sealed class StandingRulingAuthorPromptTests
+{
+    private const string Topic = "file-cache";
+    private const string ForkKind = "runtime";
+    private const string Question = "What should key the cache?";
+    private static readonly StandingRuling Ruling = new(
+        "ruling-cache-identity", Question, "Use file identity.\nKeep the normalized path for display.",
+        new([ForkKind], [Topic], "In-process file caching"), "source-answer", "source-goal", "cache-owner",
+        new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero));
+
+    [Fact]
+    public async Task CoveredItem_RendersIdScopeFullDecisionAndCitationInstruction()
+    {
+        var input = await DispatchAsync(Topic);
+        Assert.Equal(Ruling.Id, Assert.Single(input.CoveringRulings!).Id);
+        Assert.NotNull(input.MatchingPrecedent);
+
+        var prompt = ConductorAuthorPrompt.Render(input);
+
+        Assert.Contains(Ruling.Id, prompt, StringComparison.Ordinal);
+        Assert.Contains(Ruling.Scope.Description, prompt, StringComparison.Ordinal);
+        Assert.Contains(Ruling.Decision, prompt, StringComparison.Ordinal);
+        Assert.Contains(ConductorAuthorPrompt.CiteStandingRuling, prompt, StringComparison.Ordinal);
+        Assert.Contains("ahead of conflicting precedent guidance", prompt, StringComparison.Ordinal);
+        Assert.Contains(input.MatchingPrecedent.Choice, prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UncoveredItem_OmitsRulingTextAndInstructions()
+    {
+        var input = await DispatchAsync("different-topic");
+        Assert.Empty(input.CoveringRulings!);
+
+        var prompt = ConductorAuthorPrompt.Render(input);
+
+        Assert.Equal(ConductorAuthorPrompt.Render(input with { CoveringRulings = null }), prompt);
+        Assert.DoesNotContain("Standing rulings", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(Ruling.Id, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(Ruling.Scope.Description, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(Ruling.Decision, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(ConductorAuthorPrompt.CiteStandingRuling, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(ConductorAuthorPrompt.EscalateConflictingRulings, prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConflictingRulings_RenderBothDecisionsAndAskOwnerInstruction()
+    {
+        var other = Ruling with
+        {
+            Id = "ruling-cache-path",
+            Decision = "Use the absolute path.\nPreserve case when comparing keys."
+        };
+        var item = new ConductorAuthorItem(OperatorAnswerTargetKind.Clarification, "item", "goal", Question, ForkKind);
+        var input = new ConductorAuthorRoundInput(item, "Implement a file cache.", "File cache spec.",
+            null, CoveringRulings: [Ruling, other]);
+
+        var prompt = ConductorAuthorPrompt.Render(input);
+
+        Assert.Contains(Ruling.Id, prompt, StringComparison.Ordinal);
+        Assert.Contains(Ruling.Decision, prompt, StringComparison.Ordinal);
+        Assert.Contains(other.Id, prompt, StringComparison.Ordinal);
+        Assert.Contains(other.Decision, prompt, StringComparison.Ordinal);
+        Assert.Contains(ConductorAuthorPrompt.EscalateConflictingRulings, prompt, StringComparison.Ordinal);
+        Assert.Contains("return ask-owner and name the conflicting ruling ids", prompt, StringComparison.Ordinal);
+    }
+
+    private static async Task<ConductorAuthorRoundInput> DispatchAsync(string topic)
+    {
+        var root = Directory.CreateTempSubdirectory("standing-ruling-author-").FullName;
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        var collaboration = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        var precedents = new SpecRefinerPrecedentStore(workspace.SpecRefinerPrecedentsPath);
+        var rulings = new StandingRulingStore(workspace.StandingRulingsPath);
+        var model = new RecordingModel();
+        var host = new ConductorAuthorHost(
+            new ConductorAuthorClaimStore(Path.Combine(workspace.OrchestratorDirectory, "author-claims.db")),
+            collaboration, model, SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory),
+            precedents, _ => root, new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory),
+            new ConductEventLogWriter(workspace.ConductEventsLogPath), standingRulings: rulings);
+        try
+        {
+            await precedents.RecordPrecedentAsync(ForkKind, "Use the normalized path as the key.", "Previous decision.");
+            var recorded = await rulings.RecordAsync(Ruling);
+            Assert.True(recorded.Succeeded, recorded.Failure);
+            var kernel = new AgentOrchestratorKernel();
+            var goal = kernel.CreateGoal("Implement a file cache.");
+            await collaboration.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value, "File cache",
+                $"Question: {Question}\nFork kind: {ForkKind}", $"spec-clarification:{goal.Id.Value}:{topic}");
+
+            host.ServiceTick(kernel);
+            return await model.Input.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally
+        {
+            host.Stop();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class RecordingModel : IConductorAuthorModelRound
+    {
+        public TaskCompletionSource<ConductorAuthorRoundInput> Input { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<string> DispatchAsync(
+            ConductorAuthorRoundInput input, string workingDirectory, CancellationToken cancellationToken)
+        {
+            Input.SetResult(input);
+            return Task.FromResult("""{"kind":"ask-owner","question":"What should key the cache?","recommendation":"Review the cache policy."}""");
+        }
+    }
+}
