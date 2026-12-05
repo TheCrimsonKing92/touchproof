@@ -13,7 +13,7 @@ public sealed class WorkerUsageOutcomeTests
     [Fact]
     public void ParsesRoleAndSessions()
     {
-        var brief = Brief(InputLine);
+        var brief = Brief(InputLine) + "\n" + CostGoalOutcomeProtocol.Sentence;
         Assert.True(CostGoalOutcomeMetric.Check(brief, costBacklogItem: true).Passed);
         var parsed = CostGoalOutcomeMetric.Parse(brief);
         Assert.Empty(parsed.Defects);
