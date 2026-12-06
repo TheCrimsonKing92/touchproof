@@ -33,11 +33,68 @@ public sealed class ContextUsageReportTests
         Assert.Equal(30000, other.HarnessOverhead.Median);
         Assert.Equal(40000, other.HarnessOverhead.P90);
     }
+
+    [Fact]
+    public void SplitsDeveloperRowsByReducedAndFullPackage()
+    {
+        var report = ContextUsageReport.Build([ContextUsageTestFixture.CreateMixedPackageGoal()]);
+
+        Assert.Collection(report.Rows,
+            full =>
+            {
+                Assert.Equal("Developer", full.Role);
+                Assert.Equal("full", full.Package);
+                Assert.Equal(3, full.DispatchCount);
+                Assert.Equal(70000, full.Input.Median);
+                Assert.Equal(90000, full.Input.P90);
+            },
+            reduced =>
+            {
+                Assert.Equal("Developer", reduced.Role);
+                Assert.Equal("reduced", reduced.Package);
+                Assert.Equal(2, reduced.DispatchCount);
+                Assert.Equal(20000, reduced.Input.Median);
+                Assert.Equal(30000, reduced.Input.P90);
+            });
+    }
+
+    [Fact]
+    public void UnrecordedReceiptAndNonDeveloperDispatchesReportFullPackage()
+    {
+        var report = ContextUsageReport.Build([ContextUsageTestFixture.CreateGoal()]);
+
+        var developer = Assert.Single(report.Rows, row => row.Role == "Developer");
+        Assert.Equal("full", developer.Package);
+        Assert.Equal(6, developer.DispatchCount);
+
+        var tester = Assert.Single(report.Rows, row => row.Role == "Tester");
+        Assert.Equal("full", tester.Package);
+        Assert.Equal(3, tester.DispatchCount);
+    }
 }
 
 internal static class ContextUsageTestFixture
 {
     internal static readonly DateTimeOffset Start = new(2026, 9, 15, 12, 0, 0, TimeSpan.Zero);
+
+    internal static Goal CreateMixedPackageGoal()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var developer = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
+        var goal = kernel.CreateGoal("Compare context packages", [developer]);
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+
+        (long Input, bool Reduced)[] dispatches =
+            [(10000, true), (30000, true), (50000, false), (70000, false), (90000, false)];
+        for (var i = 0; i < dispatches.Length; i++)
+        {
+            var (input, reduced) = dispatches[i];
+            Add(kernel, goal, developer, Start.AddMinutes(i), "claude-opus-5-5",
+                Receipt(input, 0, 100, 5000) with { ReducedDeveloperPackage = reduced });
+        }
+
+        return goal;
+    }
 
     internal static Goal CreateGoal()
     {

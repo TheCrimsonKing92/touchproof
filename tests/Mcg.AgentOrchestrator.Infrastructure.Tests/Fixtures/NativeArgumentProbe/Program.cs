@@ -1,9 +1,17 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 internal static class Program
 {
+    private const int TokenUser = 1;
+    private const int TokenStatistics = 10;
+    private const int TokenIntegrityLevel = 25;
+    private const uint TokenQuery = 0x0008;
+
     private static async Task<int> Main(string[] args)
     {
         if (Environment.GetEnvironmentVariable("NATIVE_ARGUMENT_PROBE_READY") is { } readyName)
@@ -20,8 +28,18 @@ internal static class Program
             }
         }
 
-        using var release = Environment.GetEnvironmentVariable("NATIVE_ARGUMENT_PROBE_RELEASE") is { } name
-            ? EventWaitHandle.OpenExisting(name) : null;
+        var releaseName = Environment.GetEnvironmentVariable("NATIVE_ARGUMENT_PROBE_RELEASE");
+        EventWaitHandle? openedRelease = null;
+        if (releaseName is not null)
+        {
+            try { openedRelease = EventWaitHandle.OpenExisting(releaseName); }
+            catch (UnauthorizedAccessException error)
+            {
+                Console.Error.WriteLine(ReleaseOpenDeniedFacts(releaseName, error));
+                return 1;
+            }
+        }
+        using var release = openedRelease;
         var consolePids = new uint[256];
         var count = GetConsoleProcessList(consolePids, (uint)consolePids.Length);
         if (count > consolePids.Length)
@@ -48,6 +66,52 @@ internal static class Program
         return int.Parse(Required("EXIT_CODE"), CultureInfo.InvariantCulture);
     }
 
+    private static string ReleaseOpenDeniedFacts(string name, UnauthorizedAccessException error) =>
+        "native_argument_probe_release_open_denied " +
+        Field("integrity", () => ReadTokenField(TokenIntegrityLevel, ReadSid)) + " " +
+        Field("user", () => ReadTokenField(TokenUser, ReadSid)) + " " +
+        // TOKEN_STATISTICS starts with TokenId followed by AuthenticationId, both LUIDs.
+        Field("logonSession", () => ReadTokenField(TokenStatistics, data => $"0x{Marshal.ReadInt64(data, sizeof(long)):X16}")) + " " +
+        Field("executable", () => Environment.ProcessPath
+            ?? throw new InvalidOperationException("The probe executable path is unavailable.")) + " " +
+        Field("event", () => name) + " " +
+        Field("exception", error.ToString);
+
+    private static string Field(string name, Func<string> read)
+    {
+        string value;
+        try { value = read(); }
+        catch (Exception error) { value = $"unavailable({error.GetType().Name}: {error.Message})"; }
+        return $"{name}={JsonSerializer.Serialize(value)}";
+    }
+
+    private static string ReadSid(IntPtr data)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        return new SecurityIdentifier(Marshal.ReadIntPtr(data)).Value;
+    }
+
+    private static string ReadTokenField(int informationClass, Func<IntPtr, string> read)
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out var token))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        using (token)
+        {
+            GetTokenInformation(token, informationClass, IntPtr.Zero, 0, out var length);
+            if (length == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            var data = Marshal.AllocHGlobal(length);
+            try
+            {
+                if (!GetTokenInformation(token, informationClass, data, length, out _))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                return read(data);
+            }
+            finally { Marshal.FreeHGlobal(data); }
+        }
+    }
+
     private static string Required(string suffix) =>
         Environment.GetEnvironmentVariable("NATIVE_ARGUMENT_PROBE_" + suffix)
         ?? throw new InvalidOperationException("Missing probe setting: " + suffix);
@@ -60,4 +124,14 @@ internal static class Program
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint GetConsoleProcessList([Out] uint[] processList, uint processCount);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
+
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int informationClass,
+        IntPtr data, int length, out int returnedLength);
 }
