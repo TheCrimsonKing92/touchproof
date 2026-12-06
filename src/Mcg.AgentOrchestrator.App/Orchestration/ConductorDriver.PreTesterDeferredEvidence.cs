@@ -164,13 +164,13 @@ internal sealed partial class ConductorDriver
                 FocusedEvidencePendingHeld(fromState, decision, kind));
             return true;
         }
-        var liveHead = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
-        if (PreTesterDeferredEvidenceReads.IsSupersededPreTesterCandidate(worktreePath, candidateSha, liveHead))
+        var liveContext = _getPreReviewEvidenceContext(goal);
+        if (PreTesterDeferredEvidenceReads.IsSupersededPreTesterCandidate(worktreePath, candidateSha, liveContext.CandidateSha?.Trim()))
         {
             decision = FailedGoalFindingObservation.Observed(
                 FailedGoalFindingObservationKind.FindingEvidencePending,
                 $"Pre-Tester focused evidence for candidate {FormatShortSha(candidateSha)} " +
-                $"superseded by live head {FormatShortSha(liveHead)}; re-running at the live head.");
+                $"superseded by live head {FormatShortSha(liveContext.CandidateSha?.Trim())}; re-running at the live head.");
             result = MakeResult(goal.Id.Value, goalPrefix, policy,
                 FocusedEvidencePendingHeld(fromState, decision, kind));
             return true;
@@ -180,7 +180,7 @@ internal sealed partial class ConductorDriver
             identity, request, new FindingEvidenceRequest(distinct), [], []);
         var (outcome, candidate, failingTests, unusable) = PreTesterApparatusReceiptClassifier.ClassifyOutcome(evidence, completed, candidateSha, distinct,
             failures => guards.EveryFailureIsInsideChanges(failures,
-                otherFailures => EveryFailingTestIsInsideCandidateChanges(goal, attributionBatch, otherFailures)));
+                otherFailures => EveryFailingTestIsInsideCandidateChanges(goal, attributionBatch, otherFailures, liveContext.FailureSourceRevisions)));
         if (attempt is not null)
             _focusedEvidenceAttemptCoordinator.RecordFocusedEvidenceRequestDispositions(attempt, requestContext.FindingRoundFingerprint, receiptId, []);
         var runEntry = new PreTesterEvidenceEntry(outcome, candidateSha!, receiptId, selectionNames, notRun, attempt?.ResultPath, failingTests);

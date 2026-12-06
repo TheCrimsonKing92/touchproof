@@ -24,7 +24,8 @@ internal static class OutsideDiffFindingRerun
         if (!driver._focusedEvidenceRunnerConfigured || developer is null || HasUnconsumedRetry(developer) ||
             tester is not { RequiredRole: AgentRole.Tester, Status: WorkTaskStatus.Failed } ||
             findings is not { Count: > 0 }) return false;
-        var sha = driver._getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var candidateContext = driver._getPreReviewEvidenceContext(goal);
+        var sha = candidateContext.CandidateSha?.Trim();
         if (!ConductorGitRevisionReader.IsValid(sha)) return false;
         var changed = driver._getLandingFileScopes(goal).Select(NormalizeFindingEvidencePath)
             .Where(path => path.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -57,11 +58,12 @@ internal static class OutsideDiffFindingRerun
         }
         if (reruns.Count == 0) return false;
 
-        var completed = new List<(Rerun Rerun, FindingEvidenceReceipt Receipt)>();
+        var completed = new List<(Rerun Rerun, FindingEvidenceReceipt Receipt, RecoveryFailureSourceVerdictMemo.RevisionPair? Revisions)>();
         foreach (var rerun in reruns)
         {
-            if (!Execute(driver, goal, policy, tester, sha!, rerun, out var receipt, out observation)) return true;
-            completed.Add((rerun, receipt!));
+            if (!Execute(driver, goal, policy, tester, sha!, rerun, candidateContext.FailureSourceRevisions,
+                    out var receipt, out var revisions, out observation)) return true;
+            completed.Add((rerun, receipt!, revisions));
         }
         // No source retry gets ahead of another eligible finding's pending reproduction.
         var unclosable = completed.Where(item => !CanResolve(sha!, item.Receipt.Arms ?? [],
@@ -72,7 +74,7 @@ internal static class OutsideDiffFindingRerun
             foreach (var item in unclosable)
             {
                 var batch = Batch(item.Rerun);
-                RouteReceipt(driver, goal, tester, developer, sha!, item.Rerun, batch, item.Receipt, out var decision);
+                RouteReceipt(driver, goal, tester, developer, sha!, item.Rerun, batch, item.Receipt, item.Revisions, out var decision);
                 decisions.Add(decision);
             }
             observation = decisions.FirstOrDefault(item => item.Kind == FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired)
@@ -93,10 +95,12 @@ internal static class OutsideDiffFindingRerun
     }
 
     private static bool Execute(ConductorDriver driver, Goal goal, ConductorAutonomyPolicy policy,
-        TaskSpec tester, string sha, Rerun rerun, out FindingEvidenceReceipt? completedReceipt,
+        TaskSpec tester, string sha, Rerun rerun, RecoveryFailureSourceVerdictMemo.RevisionPair? initialRevisions,
+        out FindingEvidenceReceipt? completedReceipt, out RecoveryFailureSourceVerdictMemo.RevisionPair? completedRevisions,
         out FailedGoalFindingObservation observation)
     {
         completedReceipt = null;
+        completedRevisions = null;
         observation = FailedGoalFindingObservation.None;
         var identity = BuildFindingEvidenceIdentity(rerun.Request);
         var dispositions = new[] { new FindingEvidenceRequestDisposition(rerun.Finding.StableId, identity,
@@ -116,6 +120,7 @@ internal static class OutsideDiffFindingRerun
             evt.Message.StartsWith(Marker("receipt", rerun.Key), StringComparison.Ordinal)))
         {
             completedReceipt = recorded;
+            completedRevisions = initialRevisions;
             return true;
         }
 
@@ -145,7 +150,8 @@ internal static class OutsideDiffFindingRerun
         }
         if (!complete) return false;
         // Recheck currency after execution; an old candidate must produce no routing or closure.
-        if (!string.Equals(driver._getPreReviewEvidenceContext(goal).CandidateSha?.Trim(), sha, StringComparison.OrdinalIgnoreCase))
+        var candidateContext = driver._getPreReviewEvidenceContext(goal);
+        if (!string.Equals(candidateContext.CandidateSha?.Trim(), sha, StringComparison.OrdinalIgnoreCase))
         {
             if (attempt is not null) driver._focusedEvidenceAttemptCoordinator.MarkReconciled(attempt);
             observation = FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
@@ -154,8 +160,10 @@ internal static class OutsideDiffFindingRerun
         }
         var initialArms = (evidence.Arms ?? []).Select(CreateFindingEvidenceArmReceipt).ToArray();
         if (!driver.TryResolveMissingBaseline(goal, tester, policy, batch, sha, rerun.Key, context,
-            evidence, initialArms, out evidence, out var arms, out _, out observation, receiptId)) return false;
-        if (!string.Equals(driver._getPreReviewEvidenceContext(goal).CandidateSha?.Trim(), sha, StringComparison.OrdinalIgnoreCase))
+            evidence, initialArms, out evidence, out var arms, out _, out observation, receiptId,
+            revisions: candidateContext.FailureSourceRevisions)) return false;
+        candidateContext = driver._getPreReviewEvidenceContext(goal);
+        if (!string.Equals(candidateContext.CandidateSha?.Trim(), sha, StringComparison.OrdinalIgnoreCase))
         {
             if (attempt is not null) driver._focusedEvidenceAttemptCoordinator.MarkReconciled(attempt);
             observation = FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
@@ -184,6 +192,7 @@ internal static class OutsideDiffFindingRerun
             $"receipt_id={receiptId}; outcome={(green ? "green" : "not-closable")}");
         driver._focusedEvidenceAttemptCoordinator.MarkReconciled(attempt);
         completedReceipt = receipt;
+        completedRevisions = candidateContext.FailureSourceRevisions;
         return true;
     }
 
@@ -196,10 +205,11 @@ internal static class OutsideDiffFindingRerun
 
     private static bool RouteReceipt(ConductorDriver driver, Goal goal, TaskSpec tester, TaskSpec developer,
         string sha, Rerun rerun, FindingEvidenceBatch batch, FindingEvidenceReceipt receipt,
+        RecoveryFailureSourceVerdictMemo.RevisionPair? revisions,
         out FailedGoalFindingObservation observation)
     {
         var arms = receipt.Arms ?? [];
-        var attribution = driver.TryAttributeActionableCandidateRed(goal, sha, arms, batch);
+        var attribution = driver.TryAttributeActionableCandidateRed(goal, sha, arms, batch, revisions);
         if (attribution is not null)
         {
             observation = BuildActionableCandidateRedDecision(goal, tester, sha, receipt.ReceiptId, attribution,

@@ -29,9 +29,9 @@ internal sealed partial class ConductorDriver
         sourceRepairSelected = false;
         var round = execution.Round;
         var mergedFindings = requestingTask.LastVerification?.MergedReviewFindings ?? [];
-        var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
-        var candidateShaAvailable = ConductorGitRevisionReader.IsValid(candidateSha);
-        var telemetryCandidateSha = candidateShaAvailable ? candidateSha! : "unavailable";
+        var candidateContext = _getPreReviewEvidenceContext(goal);
+        var candidateSha = candidateContext.CandidateSha?.Trim();
+        var telemetryCandidateSha = ConductorGitRevisionReader.IsValid(candidateSha) ? candidateSha! : "unavailable";
         var requestingFindings = round.Findings
             .Where(finding =>
                 finding.State == ReviewFindingState.Open &&
@@ -195,7 +195,7 @@ internal sealed partial class ConductorDriver
                     telemetryCandidateSha, findingRoundFingerprint, executionBasisIdentity, goal.Timeline) &&
                 TryRouteReusableRedFindingEvidence(
                     goal, requestingTask, finding, typedRequest, request, identity,
-                    telemetryCandidateSha, executionBasisIdentity, policy, findingRoundFingerprint, batchBasisIdentity,
+                    telemetryCandidateSha, candidateContext.FailureSourceRevisions, executionBasisIdentity, policy, findingRoundFingerprint, batchBasisIdentity,
                     delivery => stagePendingSuppressions(delivery, retainedRed), out var redDecision))
             {
                 if (redDecision.Kind is not (FailedGoalFindingObservationKind.FindingActionableRed or
@@ -254,7 +254,7 @@ internal sealed partial class ConductorDriver
         var reviewerRoute = hasReviewerDecision ? reviewerDecision : null;
         var homeGroups = groups.Where(group => !repositoryTargets.ContainsKey(group.Identity)).ToArray();
         if (homeGroups.Length > 0 && TryExecuteFindingEvidenceGroups(goal, requestingTask, policy, homeGroups,
-                requestingFindings, candidateSha, findingRoundFingerprint, executionBasisIdentity, findingEvidenceEngineSettings,
+                requestingFindings, candidateSha, candidateContext.FailureSourceRevisions, findingRoundFingerprint, executionBasisIdentity, findingEvidenceEngineSettings,
                 null, telemetryCandidateSha, batchBasisIdentity, groups.Except(homeGroups).ToArray(), reusedRedDecision,
                 reviewerRoute, observeDelivery, stagePendingSuppressions, out sourceRepairSelected, out decision))
             return true;
@@ -263,7 +263,7 @@ internal sealed partial class ConductorDriver
         {
             var target = repositoryTargets[partition.First().Identity];
             if (TryExecuteFindingEvidenceGroups(goal, requestingTask, policy, partition.ToArray(),
-                    partition.SelectMany(group => group.Findings).ToArray(), target.CandidateHead,
+                    partition.SelectMany(group => group.Findings).ToArray(), target.CandidateHead, null,
                     findingRoundFingerprint, FindingRoundBatchCoordinator.ExecutionContext.TargetBasis(target), target.EngineSettings,
                     target, telemetryCandidateSha, batchBasisIdentity,
                     groups.Except(partition).ToArray(), reusedRedDecision, reviewerRoute, observeDelivery, stagePendingSuppressions,
@@ -281,7 +281,7 @@ internal sealed partial class ConductorDriver
     private bool TryExecuteFindingEvidenceGroups(
         Goal goal, TaskSpec requestingTask, ConductorAutonomyPolicy policy,
         IReadOnlyList<FindingEvidenceRequestGroup> groups, IReadOnlyList<ReviewFinding> requestingFindings,
-        string? candidateSha, string findingRoundFingerprint, string executionBasisIdentity,
+        string? candidateSha, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions, string findingRoundFingerprint, string executionBasisIdentity,
         AcceptanceGateEngineSettings findingEvidenceEngineSettings, KeyedRepositoryEvidenceTarget? repositoryTarget,
         string batchCandidateSha, string batchBasisIdentity, IReadOnlyList<FindingEvidenceRequestGroup> otherRepositoryGroups,
         FailedGoalFindingObservation? reusedRedDecision, FailedGoalFindingObservation? reviewerRoute,
@@ -303,7 +303,7 @@ internal sealed partial class ConductorDriver
                 DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, telemetryCandidateSha, observedArms, batch) is { } repair)
                 return (repair, true);
 
-            return TryAttributeActionableCandidateRed(goal, telemetryCandidateSha, observedArms, batch) is { } attribution
+            return TryAttributeActionableCandidateRed(goal, telemetryCandidateSha, observedArms, batch, revisions) is { } attribution
                 ? (attribution, false)
                 : null;
         }
@@ -447,7 +447,7 @@ internal sealed partial class ConductorDriver
                 evidence, initialArmReceipts,
                 out evidence, out var armReceipts, out var receiptIdentity, out decision,
                 stageRerunSuppressions: StageRerunSuppressions,
-                allowDeveloperSourceRepair: sourceRepair && !restoredBaselineCandidate))
+                allowDeveloperSourceRepair: sourceRepair && !restoredBaselineCandidate, revisions: revisions))
         {
             decision = FindingRoundBatchCoordinator.CompleteMissingBaseline(this, goal, requestingTask, runnable,
                 batches.Count > 1, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity, decision, reusedRedDecision);
