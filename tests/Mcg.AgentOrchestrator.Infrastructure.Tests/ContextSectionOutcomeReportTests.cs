@@ -255,7 +255,7 @@ public sealed class ContextSectionOutcomeReportTests
         using var error = new StringWriter();
         Assert.Equal(0, CliContextUsageCommand.Run(["context-usage"], () => [goal], output, error));
         Assert.Equal("Context usage: dispatches=1 rows=1" + Environment.NewLine +
-            "Developer | test-model | dispatches=1 reported-input=1 | input=median=20000,p90=20000 " +
+            "Developer | test-model | dispatches=1 reported-input=1 package=full | input=median=20000,p90=20000 " +
             "cached=median=0,p90=0 uncached=median=20000,p90=20000 output=median=0,p90=0 " +
             "turns=median=unknown,p90=unknown " +
             "tool-calls=median=unknown,p90=unknown " +
@@ -265,7 +265,7 @@ public sealed class ContextSectionOutcomeReportTests
             output.ToString());
         output.GetStringBuilder().Clear();
         Assert.Equal(0, CliContextUsageCommand.Run(["context-usage", "--json"], () => [goal], output, error));
-        Assert.Equal("{\"since\":null,\"until\":null,\"role\":null,\"rows\":[{\"role\":\"Developer\",\"model\":\"test-model\"," +
+        Assert.Equal("{\"since\":null,\"until\":null,\"role\":null,\"rows\":[{\"role\":\"Developer\",\"model\":\"test-model\",\"package\":\"full\"," +
             "\"dispatchCount\":1,\"reportedInputCount\":1,\"input\":{\"median\":20000,\"p90\":20000}," +
             "\"cached\":{\"median\":0,\"p90\":0},\"uncached\":{\"median\":20000,\"p90\":20000}," +
             "\"output\":{\"median\":0,\"p90\":0},\"turns\":{\"median\":null,\"p90\":null}," +

@@ -5,7 +5,7 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class DriverUsageReportTextView
 {
-    internal static void Write(TextWriter output, DriverUsageReport report)
+    internal static void Write(TextWriter output, DriverUsageReport report, long contextTarget)
     {
         output.WriteLine($"Driver token usage for {report.Context} {Bounds(report.Window)}. Direct coverage {report.Coverage}.");
         output.WriteLine("Delegated coverage: not included. Counts cover allocated observations only. Unavailable fields and intervals are unknown; no estimates or proration.");
@@ -34,6 +34,7 @@ internal static class DriverUsageReportTextView
                     $"cache-write={Count(counts.CacheWrite)} output={Count(counts.Output)} reasoning={Count(counts.Reasoning)} " +
                     $"combined={Count(segment.CacheWriteOverlapUnknown ? null : counts.Combined(association.Surface))}");
             }
+            WriteContextPerCall(output, session, contextTarget);
         }
 
         if (report.Sessions.Count == 0) output.WriteLine("Direct token usage unknown. No associated sessions in the requested context and interval.");
@@ -74,6 +75,21 @@ internal static class DriverUsageReportTextView
             current = segment;
         }
         if (current is not null) yield return current;
+    }
+
+    private static void WriteContextPerCall(TextWriter output, DriverSessionUsage session, long target)
+    {
+        if (session.Association.Surface != DriverSurface.ClaudeCode)
+        {
+            output.WriteLine($"  Context per call: not reported for {session.Association.Surface}.");
+            return;
+        }
+
+        var summary = DriverContextPerCallSummary.Create(session.Segments, target);
+        var median = summary.Median?.ToString("0.#", CultureInfo.InvariantCulture) ?? "unknown";
+        var maximum = summary.Maximum?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
+        output.WriteLine(FormattableString.Invariant(
+            $"  Context per call (fresh input + cache reads + cache writes, allocated segments only): calls={summary.Calls} median={median} max={maximum} target={summary.Target} above-target={Count(summary.AboveTarget)} unknown-segments={summary.UnknownSegments}"));
     }
 
     private static string Count(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
