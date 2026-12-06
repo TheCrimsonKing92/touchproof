@@ -20,17 +20,27 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         if (attempt.ExecutionProtocol == "in-process")
             return attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && !IsReconciled(attempt);
         var binding = AcceptanceHolderBinding.For(attempt);
+        if (MissingHolderLeaseReservation(attempt, binding) is { } missing) return missing;
         if (attempt.HolderContractVersion == 1 || File.Exists(binding.LeasePath))
             return ReservesHolderLeaseReadOnly(attempt, binding);
         return LegacyHolderSettlementReason(attempt) is null ||
             attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && File.Exists(attempt.ResultPath);
     }
 
+    // A holder-contract attempt whose lease file is gone cannot be read. A reconciled one is
+    // settled; an unreconciled one keeps its reservation rather than being counted as free.
+    private static bool? MissingHolderLeaseReservation(ConductorParallelAcceptanceAttempt attempt,
+        AcceptanceHolderBinding binding) =>
+        attempt.HolderContractVersion == 1 && !File.Exists(binding.LeasePath)
+            ? !IsReconciled(attempt)
+            : null;
+
     internal bool OwnsWorkspaceReadOnly(ConductorParallelAcceptanceAttempt attempt)
     {
         if (attempt.ExecutionProtocol == "in-process")
             return attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && !IsReconciled(attempt);
         var binding = AcceptanceHolderBinding.For(attempt);
+        if (MissingHolderLeaseReservation(attempt, binding) is { } missing) return missing;
         if (attempt.HolderContractVersion == 1 || File.Exists(binding.LeasePath))
             return ReservesHolderLeaseReadOnly(attempt, binding);
         return LegacyHolderSettlementReason(attempt) is null;
