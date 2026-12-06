@@ -651,7 +651,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             effectivePlan.SemanticDeduplications, effectivePlan.Checks, effectiveChecks,
             deferredChecks.Count == 0 ? dispatchedChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
             engineSettings.DeclaredTestSettings, selectedExecution)
-                .WithObligationRetainedChecks(effectivePlan.ObligationRetainedChecks, dispatchedChecks), dispatchedChecks,
+                .WithObligationRetainedChecks(effectivePlan.ObligationRetainedChecks, dispatchedChecks, effectivePlan.ObligationUnresolvedSelectors), dispatchedChecks,
             goalId, EmitGateProgress, _timeProvider, worktreePath, effectivePlan.BalancedLayout);
 
         if (scopedChecks is not null)
@@ -1829,7 +1829,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 manifest.Checks,
                 worktreePath)
             : new StructuralCoverageDeclarationPlan(policyEffectiveChecks, []);
-        var obligationRetained = ResolveObligationRetainedChecks(worktreePath, dotnetShardDisposition, changedFiles,
+        var (obligationRetained, obligationUnresolved) = ResolveObligationRetainedChecks(worktreePath, dotnetShardDisposition, changedFiles,
             obligationSelectors, manifest.Checks, obligationProjectClasses);
         var semanticDeduplication = DeduplicateSemanticExecutionChecks(ApplyDotnetShardDisposition(
             ExpandBroadInfrastructureChecks(
@@ -1847,7 +1847,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             structuralCoverageDeclarations.UndeclaredProjects,
             structuralCoverageApplies,
             dotnetShardDisposition,
-            semanticDeduplication.Receipts, laneExpansion.Layout, obligationRetained.Select(item => item.Receipt).ToArray(), focusedExpansion);
+            semanticDeduplication.Receipts, laneExpansion.Layout, obligationRetained.Select(item => item.Receipt).ToArray(), obligationUnresolved, focusedExpansion);
     }
 
     internal static IReadOnlyList<AcceptanceManifestCheck> BuildRequiredPolicyChecks(
@@ -3761,7 +3761,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         bool StructuralCoverageApplies,
         DotnetShardDisposition DotnetShardDisposition,
         IReadOnlyList<SemanticExecutionDeduplicationReceipt> SemanticDeduplications, AcceptanceBalancedLaneLayout? BalancedLayout,
-        IReadOnlyList<AcceptanceObligationRetainedCheck> ObligationRetainedChecks,
+        IReadOnlyList<AcceptanceObligationRetainedCheck> ObligationRetainedChecks, IReadOnlyList<AcceptanceObligationUnresolvedSelector> ObligationUnresolvedSelectors,
         FocusedReverseDependentLaneSplitter.Expansion? FocusedReverseDependentExpansion = null);
 
     internal sealed record SemanticExecutionDeduplicationReceipt(
