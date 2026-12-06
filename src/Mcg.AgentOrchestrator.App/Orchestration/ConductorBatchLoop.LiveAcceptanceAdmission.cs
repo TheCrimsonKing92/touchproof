@@ -239,28 +239,8 @@ internal sealed partial class ConductorBatchLoop
         ConductorAutonomyPolicy policy,
         int slotIndex,
         out Exception? exception,
-        out string? declineReason)
-    {
-        exception = null;
-        declineReason = null;
-        try
-        {
-            return driver.TryBuildParallelAcceptanceCandidate(goal, policy, slotIndex, out declineReason);
-        }
-        catch (Exception ex)
-        {
-            exception = ex;
-            return null;
-        }
-    }
-
-    private static string FormatParallelAcceptanceCandidateUnavailable(Exception exception) =>
-        exception is ConductorDriver.EvidenceMutationLeaseUnavailableException
-            ? exception.Message
-            : $"parallel acceptance candidate unavailable; retry on next conduct tick: {SanitizeReason(exception.Message)}";
-
-    private static string FormatParallelAcceptanceCandidateUnavailableDetail(Exception exception) =>
-        SanitizeReason(exception.Message);
+        out string? declineReason) =>
+        SoloAcceptanceCandidatePreparation.TryBuild(driver, goal, policy, slotIndex, out exception, out declineReason);
 
     internal static IReadOnlyList<Goal> OrderParallelAcceptanceEligibleGoals(IReadOnlyList<Goal> eligible) => GoalSchedulingOrder.ForAcceptance(eligible);
 }
