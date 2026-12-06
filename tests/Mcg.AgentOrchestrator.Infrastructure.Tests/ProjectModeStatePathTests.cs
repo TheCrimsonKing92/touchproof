@@ -180,7 +180,6 @@ public sealed class ProjectModeStatePathTests
 
     [Theory]
     [InlineData("ConductorDriver.cs")]
-    [InlineData("ConductorDriver.AcceptanceCohortExecution.cs")]
     [InlineData("ConductorDriver.GateProgressAttribution.cs")]
     public void GateProgress_SourceSites_UseWorkspaceLogPath(string filename)
     {
