@@ -184,7 +184,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        var (candidate, requestContext) = RetainedFailedFocusedEvidenceReader.CreatePreReviewRequest(
+        var (candidate, requestContext) = FocusedEvidenceAttemptDeadline.CreatePreReviewRequest(
             goal, context, policy, _getFindingEvidenceEngineSettings);
         ConductorParallelAcceptanceAttemptDecision attemptDecision;
         try
@@ -218,8 +218,8 @@ internal sealed partial class ConductorDriver
                     $"pre-review-evidence:{attemptDecision.Attempt.AttemptId}", ConductorHoldOwner.BackgroundAttempt));
             return true;
         }
-
-        if (attemptDecision.Kind == ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun ||
+        var overdue = FocusedEvidenceAttemptDeadline.CreatePreReviewTimeout(attemptDecision, context.FocusedRequest);
+        if ((attemptDecision.Kind == ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun && overdue is null) ||
             attemptDecision.Run?.Exception is
                 DotnetBuildSlotsBusyException or
                 BuildLockBlockedException or
@@ -252,7 +252,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        var evidence = attemptDecision.Run?.FocusedEvidence ?? new FocusedEvidenceRunResult(
+        var evidence = overdue ?? attemptDecision.Run?.FocusedEvidence ?? new FocusedEvidenceRunResult(
             context.FocusedRequest,
             Accepted: false,
             Passed: false,

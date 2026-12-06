@@ -452,6 +452,56 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
     }
 
     [Fact]
+    public async Task LaneTimeoutAndGraceExpiryKeepBothChecksOutOfTheLocalRunner()
+    {
+        using var scenario = CreateScenario();
+        scenario.Configure(slots: 2, lease: 600, grace: 3);
+        var alpha = FocusedCheck();
+        var beta = FocusedCheck("BetaTests");
+        var alphaSubmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var betaSubmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var alphaSubmission = new TaskCompletionSource<RemoteLaneSubmission>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var betaSubmission = new TaskCompletionSource<RemoteLaneSubmission>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handle = new FakeRemoteLaneExecutor.Handle(scenario.Clock.GetUtcNow());
+        scenario.Overrides.RemoteLaneExecutorForTests = new FakeRemoteLaneExecutor
+        {
+            Submit = (request, _) =>
+            {
+                if (request.Filter == alpha.Arguments[1])
+                {
+                    alphaSubmitted.SetResult();
+                    return alphaSubmission.Task;
+                }
+                betaSubmitted.SetResult();
+                return betaSubmission.Task;
+            }
+        };
+
+        try
+        {
+            var pending = scenario.DirectAsync([alpha, beta], keepGoing: true, token: TestContext.Current.CancellationToken);
+            await Event(Task.WhenAll(alphaSubmitted.Task, betaSubmitted.Task), "both lane submissions started");
+            scenario.Clock.Advance(TimeSpan.FromSeconds(61));
+            alphaSubmission.SetResult(new(handle));
+            await Event(handle.Abandoned.Task, "Alpha's lane timeout abandoned its handle");
+            scenario.Clock.Advance(TimeSpan.FromSeconds(3));
+            await Event(pending, "Beta's submission grace expired");
+
+            Assert.Collection((await pending).Results, result => AssertTimeout(result, "lane-timeout", 61_000),
+                result => AssertTimeout(result, "cancelled-after-grace", 64_000));
+            Assert.Equal(0, scenario.LocalCalls);
+            var health = scenario.Health();
+            Assert.Contains(health, row => row.Outcome == RemoteLaneOutcomeCode.LaneTimeout);
+            Assert.Contains(health, row => row.Outcome == RemoteLaneOutcomeCode.CancelledAfterGrace);
+        }
+        finally
+        {
+            alphaSubmission.TrySetResult(new(null, "fixture-cleanup"));
+            betaSubmission.TrySetResult(new(null, "fixture-cleanup"));
+        }
+    }
+
+    [Fact]
     public async Task TimeoutAndSubmissionFailure_ContinueAfterFailure_RunsOnlyFallbackLocally()
     {
         using var scenario = CreateScenario();
