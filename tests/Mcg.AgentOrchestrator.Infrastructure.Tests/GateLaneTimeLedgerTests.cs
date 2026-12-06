@@ -20,7 +20,7 @@ public sealed class GateLaneTimeLedgerTests
             var accountant = AcceptanceGatePhaseAccountant.Start(time, "goal", progress.Add);
             using (accountant)
             {
-                accountant.BindHostHealthLedger(root, "attempt");
+                accountant.BindHostHealthLedger(root, "attempt", launchMeasurementEligible: true);
                 accountant.RecordLaneSample(TimeSpan.FromMilliseconds(400));
                 accountant.RecordLaneSample(TimeSpan.FromMilliseconds(750));
                 time.Advance(TimeSpan.FromMilliseconds(1000));
