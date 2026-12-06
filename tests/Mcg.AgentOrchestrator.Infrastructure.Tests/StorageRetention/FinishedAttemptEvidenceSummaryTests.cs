@@ -80,6 +80,101 @@ public sealed class FinishedAttemptEvidenceSummaryTests
     }
 
     [Xunit.Fact]
+    public void PreReviewFinishedAttemptIsReducedLikeAcceptanceGate()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var previous = WriteAttempt(fixture, "previous", 1, 5);
+        WriteAttempt(fixture, "final", 2, 5);
+        WriteLanePlan(previous, "fast");
+        var preReviewDirectory = Path.Combine(fixture.AttemptRoot("pre-review-evidence-attempts"), GoalId);
+        Directory.CreateDirectory(preReviewDirectory);
+        foreach (var source in Directory.EnumerateFiles(previous.Directory))
+        {
+            var copy = Path.Combine(preReviewDirectory, Path.GetFileName(source));
+            File.Copy(source, copy);
+            File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(source));
+        }
+        var preReview = previous.InDirectory(preReviewDirectory);
+        var kept = ReadFiles(previous.Keep.Concat(preReview.Keep).Concat([previous.LanePlan, preReview.LanePlan]));
+        var payload = ReadFiles(previous.Payload.Concat(preReview.Payload));
+
+        var result = Sweep(fixture, 5);
+
+        Assert.False(result.Failed);
+        AssertFilesUnchanged(kept);
+        using var gateSummary = ReadSummary(previous);
+        using var preReviewSummary = ReadSummary(preReview);
+        Assert.True(JsonElement.DeepEquals(gateSummary.RootElement, preReviewSummary.RootElement));
+        foreach (var (attempt, family, summary) in new[]
+        {
+            (previous, EvidenceArtifactFamily.AcceptanceGateAttempts, gateSummary),
+            (preReview, EvidenceArtifactFamily.PreReviewEvidenceAttempts, preReviewSummary)
+        })
+        {
+            var coverage = summary.RootElement.GetProperty("coveredFiles");
+            foreach (var path in attempt.Payload)
+            {
+                Assert.Equal(payload[path].LongLength, coverage.GetProperty(Path.GetFileName(path)).GetInt64());
+                Assert.False(File.Exists(path), path);
+                Assert.Contains(result.Decisions, decision => decision.Family == family && decision.Path == path &&
+                    decision.Action == EvidenceRetentionAction.Deleted && decision.AttemptId == attempt.Id);
+            }
+        }
+    }
+
+    [Xunit.Fact]
+    public void PreReviewProtectedAndReferencedAttemptsKeepEveryFileWithoutSummary()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var failure = WriteAttempt(fixture, "failure", 1, 5, failed: true);
+        var referenced = WriteAttempt(fixture, "referenced", 2, 5);
+        var positive = WriteAttempt(fixture, "positive", 3, 5);
+        var final = WriteAttempt(fixture, "final", 4, 5);
+        var preReviewRoot = fixture.AttemptRoot("pre-review-evidence-attempts");
+        Directory.CreateDirectory(preReviewRoot);
+        var preReviewDirectory = Path.Combine(preReviewRoot, GoalId);
+        Directory.Move(positive.Directory, preReviewDirectory);
+        var protectedOrReferenced = new[] { failure, referenced, final }
+            .Select(attempt => attempt.InDirectory(preReviewDirectory)).ToArray();
+        var kept = ReadFiles(protectedOrReferenced.SelectMany(attempt =>
+            Directory.EnumerateFiles(attempt.Directory, attempt.Id + ".*")));
+        var reduced = positive.InDirectory(preReviewDirectory);
+        var mtpRoot = Path.Combine(fixture.ExecutionDirectory, "mtp");
+        var mtpRun = Path.Combine(mtpRoot, "retained-reference");
+        Directory.CreateDirectory(mtpRun);
+        File.WriteAllText(Path.Combine(mtpRun, ".mtp-run-ownership.json"), JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            attemptId = referenced.Id,
+            machineName = Environment.MachineName,
+            ownerProcessId = 0,
+            createdAt = Now.AddDays(-1),
+            runLabel = "retention-fixture"
+        }));
+        File.WriteAllText(Path.Combine(mtpRun, "failure.trx"), "retained test result");
+
+        var goal = fixture.Goal(GoalId, GoalStatus.Completed) with { TerminalAt = Now.AddDays(-5) };
+        var result = StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory,
+            fixture.ExecutionDirectory, [goal], Now, mtpResultsRoot: mtpRoot,
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer);
+
+        Assert.False(result.Failed);
+        Assert.Contains(result.Decisions, decision => decision.Family == EvidenceArtifactFamily.MtpTestRuns &&
+            decision.Action == EvidenceRetentionAction.Preserved && decision.Path == mtpRun &&
+            decision.GoalId == GoalId && decision.AttemptId == referenced.Id);
+        Assert.Contains(result.Decisions, decision => decision.Family == EvidenceArtifactFamily.PreReviewEvidenceAttempts &&
+            decision.Path == Path.Combine(preReviewDirectory, referenced.Id + ".attempt.json") &&
+            decision.Reason == "retained-test-artifact-owner-metadata");
+        AssertFilesUnchanged(kept);
+        foreach (var attempt in protectedOrReferenced)
+            Assert.False(File.Exists(attempt.Summary), attempt.Summary);
+        Assert.DoesNotContain(result.Decisions, decision => decision.Action == EvidenceRetentionAction.Deleted &&
+            kept.ContainsKey(decision.Path));
+        Assert.True(File.Exists(reduced.Summary), reduced.Summary);
+        Assert.All(reduced.Payload, path => Assert.False(File.Exists(path), path));
+    }
+
+    [Xunit.Fact]
     public void MalformedTrxBlocksAllReclamationAndCountsRetainedBytesOnce()
     {
         using var fixture = new RetentionReclaimFixture();
@@ -382,9 +477,9 @@ public sealed class FinishedAttemptEvidenceSummaryTests
             fixture.Goal(GoalId, status) with { TerminalAt = Now.AddDays(-days) });
 
     private static Attempt WriteAttempt(RetentionReclaimFixture fixture, string id, int ordinal, int days,
-        string goalId = GoalId)
+        string goalId = GoalId, bool failed = false)
     {
-        var log = fixture.WriteFlatAttempt(goalId, id, ordinal, days);
+        var log = fixture.WriteFlatAttempt(goalId, id, ordinal, days, failed);
         var directory = Path.GetDirectoryName(log)!;
         var prefix = Path.Combine(directory, id);
         var trx = prefix + ".main.trx";
@@ -444,5 +539,12 @@ public sealed class FinishedAttemptEvidenceSummaryTests
     {
         internal string Summary => Prefix + ".finished-attempt-evidence-summary.json";
         internal string LanePlan => Prefix + ".lane-plan.json";
+
+        internal Attempt InDirectory(string directory)
+        {
+            string Rebase(string path) => Path.Combine(directory, Path.GetFileName(path));
+            return new(Id, directory, Rebase(Prefix), Rebase(Trx),
+                Payload.Select(Rebase).ToArray(), Keep.Select(Rebase).ToArray());
+        }
     }
 }
