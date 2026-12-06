@@ -1509,6 +1509,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             return attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && !IsReconciled(attempt);
         if (attempt.HolderContractVersion != 1)
             return ReservesLegacyHolder(attempt);
+        if (MissingHolderLeaseReservation(attempt, AcceptanceHolderBinding.For(attempt)) is { } missing)
+            return missing;
 
         // Capacity observation can otherwise mistake an already stopped overdue holder for a
         // generic process death if its writer lease was busy at the point of cancellation.
