@@ -141,6 +141,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         WorkerBuildRestoreFailureReader.RestoreFailure? restoreFailure = null;
         var buildReceipt = _buildLedger is null ? null : new WorkerBuildReceiptObservation(_buildLedger);
         var publication = WorkerBuildOutputPublication.SkippedCompilerFailed;
+        TreeBuildOutputRestore? outputRestore = null;
         long? outputStoreMaxBytes = null;
         var terminalSafe = true;
         var policyDigest = "unavailable";
@@ -203,79 +204,98 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 var tempRoot = Path.Combine(slot.Environment.ArtifactsPath, "tmp", invocation.Id);
                 Directory.CreateDirectory(tempRoot);
                 var (outputPlan, ineligiblePublication) = PlanOutputPublication(slot.Environment, tempRoot);
-                var compilerEnvironment = outputPlan is { SolutionTarget: null } ? outputPlan.Environment : slot.Environment;
-                if (task.LastDispatch.SandboxLowIntegrity)
-                {
-                    var labeling = new IcaclsIntegrityLabeler().SetIntegrityWithDiagnostics(
-                        slot.Environment.ArtifactsPath, "(OI)(CI)L", recursive: true);
-                    if (!labeling.Succeeded)
-                        throw new UnauthorizedAccessException($"Host compiler output LowIL preparation failed. {labeling.Diagnostic}");
-                    CheckCurrent();
-                    var prefetch = _nuGetPrefetch.Run(root, scope.Projects, slot.Environment.ArtifactsPath, logRoot, stop.Token,
-                        () => CheckCurrent(validateCandidate: false));
-                    if (prefetch.Failure is { } prefetchFailure)
-                        Complete(WorkerBuildOutcome.ApparatusFailure, null, prefetchFailure);
-                }
                 var gcEnvironment = BuildGcEnvironment.ForStatePath(_reference.StatePath);
-                ProcessStartInfo? compiler = null;
-                foreach (var project in targets)
+                var compiler = BuildStartInfo(root, targets[0], request.Configuration, slot.Environment.Arguments, tempRoot, gcEnvironment);
+                TreeBuildOutputStore? outputStore = null;
+                TreeBuildOutputIdentity? outputIdentity = null;
+                var workerOutputFiles = new HashSet<string>(PathComparer);
+                if (outputPlan is not null)
                 {
-                    if (invocation.IsTerminal) break;
-                    CheckCurrent();
-                    Advance(WorkerBuildPhase.PreparingLaunch);
-                    var info = BuildStartInfo(root, project, request.Configuration, compilerEnvironment.Arguments, tempRoot, gcEnvironment);
-                    if (_launchOverride is { } launchOverride) info = launchOverride(project, info);
-                    compiler = info;
-                    terminalSafe = false;
-                    var stdoutPath = Path.Combine(logRoot, $"{invocation.Children?.Count ?? 0}.out.log");
-                    var stderrPath = Path.Combine(logRoot, $"{invocation.Children?.Count ?? 0}.err.log");
-                    child = OwnedProcessGroup.StartSuspendedContainedWithFileCapture(info, stdoutPath, stderrPath);
-                    var read = child.ReadLifecycleIdentity(child.Process.Id);
-                    if (read.Status != ProcessInspectionStatus.Available || read.StartedAt is not { } at ||
-                        string.IsNullOrWhiteSpace(read.ExecutablePath))
-                        throw new UnauthorizedAccessException("Owned compiler process identity unavailable.");
-                    var identity = new WorkerBuildProcess(child.Process.Id, at, read.ExecutablePath);
-                    exits.Add(null);
-                    Save(invocation with { Children = (invocation.Children ?? []).Append(identity).ToArray() });
-                    Advance(WorkerBuildPhase.ChildRegistered);
-                    var started = child;
-                    qos = BuildLaunchQosSweep.Begin("worker-build", _reference.StatePath, invocation.GoalId,
-                        started.Process.Id, _ => started.Group.TryGetActiveProcessIds(out var ids) ? ids : null,
-                        _executionQosSetter, _executionQosInterval);
-                    if (task.LastDispatch.SandboxLowIntegrity) child.LowerIntegrityBeforeResume();
-                    TaskIntentAdmission.ExecuteAuthorized(_reference.Admission!, "worker-build:" + invocation.Id + ":" + identity.Pid, () =>
-                    {
-                        // Already inside the admission checkpoint. A nested checkpoint could
-                        // wait while retaining the outer mutex and prevent intent resolution.
-                        CheckWorkerCurrent();
-                        // No user code executes before durable registration and this canonical/source check.
-                        child.Resume();
-                        Advance(WorkerBuildPhase.CompilerStarted);
-                    });
-                    while (!child.WaitForOwnedExit(TimeSpan.FromMilliseconds(100))) CheckCurrent(validateCandidate: false);
-                    var exit = child.TryReadOwnedExitCode() ?? throw new InvalidOperationException("Owned compiler exit was not observed.");
-                    exits[^1] = exit;
-                    buildReceipt?.Capture(child.Group);
-                    if (!child.Group.TerminateAndConfirmEmpty(TimeSpan.FromSeconds(10)))
-                        throw new InvalidOperationException("Owned compiler descendants did not become terminal.");
-                    terminalSafe = true;
-                    qos?.Dispose();
-                    qos = null;
-                    child.Dispose();
-                    child = null;
-                    if (exit != 0)
-                    {
-                        restoreFailure = WorkerBuildRestoreFailureReader.Read(stdoutPath, stderrPath);
-                        if (selection is not null)
-                            compilerErrors = WorkerBuildLogErrorReader.Read([stdoutPath, stderrPath]);
-                    }
-                    CheckCurrent();
-                    if (exit != 0) { CompleteDecision(StopCause.None); break; }
+                    Directory.CreateDirectory(outputPlan.Environment.ArtifactsPath);
+                    (outputStore, outputIdentity, ineligiblePublication) = PrepareOutputReuse(outputPlan, compiler, workerOutputFiles);
                 }
-                if (!invocation.IsTerminal) CompleteDecision(StopCause.None);
-                if (invocation.Outcome == WorkerBuildOutcome.Success && compiler is not null &&
-                    exits.Count == targets.Count && exits.All(exit => exit == 0))
-                    publication = outputPlan is null ? ineligiblePublication : PublishOutputs(outputPlan, compiler, logRoot);
+                if (outputRestore is { Hit: true } && outputIdentity is not null)
+                {
+                    CheckCurrent();
+                    Complete(WorkerBuildOutcome.Success, null, "Host restored verified tree outputs without starting a compiler.",
+                        new(BuildReceipt.Digest(invocation.TreeDigest), TreeBuildOutputStore.IdentityKey(outputIdentity)));
+                    publication = WorkerBuildOutputPublication.SkippedAlreadyStored;
+                }
+                else
+                {
+                    if (task.LastDispatch.SandboxLowIntegrity)
+                    {
+                        var labeling = new IcaclsIntegrityLabeler().SetIntegrityWithDiagnostics(
+                            slot.Environment.ArtifactsPath, "(OI)(CI)L", recursive: true);
+                        if (!labeling.Succeeded)
+                            throw new UnauthorizedAccessException($"Host compiler output LowIL preparation failed. {labeling.Diagnostic}");
+                        CheckCurrent();
+                        var prefetch = _nuGetPrefetch.Run(root, scope.Projects, slot.Environment.ArtifactsPath, logRoot, stop.Token,
+                            () => CheckCurrent(validateCandidate: false));
+                        if (prefetch.Failure is { } prefetchFailure)
+                            Complete(WorkerBuildOutcome.ApparatusFailure, null, prefetchFailure);
+                    }
+                    foreach (var project in targets)
+                    {
+                        if (invocation.IsTerminal) break;
+                        CheckCurrent();
+                        Advance(WorkerBuildPhase.PreparingLaunch);
+                        var compilerEnvironment = outputPlan is { IsSolution: false }
+                            ? outputPlan.Environment : slot.Environment;
+                        var info = BuildStartInfo(root, project, request.Configuration, compilerEnvironment.Arguments, tempRoot, gcEnvironment);
+                        if (_launchOverride is { } launchOverride) info = launchOverride(project, info);
+                        terminalSafe = false;
+                        var stdoutPath = Path.Combine(logRoot, $"{invocation.Children?.Count ?? 0}.out.log");
+                        var stderrPath = Path.Combine(logRoot, $"{invocation.Children?.Count ?? 0}.err.log");
+                        child = OwnedProcessGroup.StartSuspendedContainedWithFileCapture(info, stdoutPath, stderrPath);
+                        var read = child.ReadLifecycleIdentity(child.Process.Id);
+                        if (read.Status != ProcessInspectionStatus.Available || read.StartedAt is not { } at ||
+                            string.IsNullOrWhiteSpace(read.ExecutablePath))
+                            throw new UnauthorizedAccessException("Owned compiler process identity unavailable.");
+                        var identity = new WorkerBuildProcess(child.Process.Id, at, read.ExecutablePath);
+                        exits.Add(null);
+                        Save(invocation with { Children = (invocation.Children ?? []).Append(identity).ToArray() });
+                        Advance(WorkerBuildPhase.ChildRegistered);
+                        var started = child;
+                        qos = BuildLaunchQosSweep.Begin("worker-build", _reference.StatePath, invocation.GoalId,
+                            started.Process.Id, _ => started.Group.TryGetActiveProcessIds(out var ids) ? ids : null,
+                            _executionQosSetter, _executionQosInterval);
+                        if (task.LastDispatch.SandboxLowIntegrity) child.LowerIntegrityBeforeResume();
+                        TaskIntentAdmission.ExecuteAuthorized(_reference.Admission!, "worker-build:" + invocation.Id + ":" + identity.Pid, () =>
+                        {
+                            // Already inside the admission checkpoint. A nested checkpoint could
+                            // wait while retaining the outer mutex and prevent intent resolution.
+                            CheckWorkerCurrent();
+                            // No user code executes before durable registration and this canonical/source check.
+                            child.Resume();
+                            Advance(WorkerBuildPhase.CompilerStarted);
+                        });
+                        while (!child.WaitForOwnedExit(TimeSpan.FromMilliseconds(100))) CheckCurrent(validateCandidate: false);
+                        var exit = child.TryReadOwnedExitCode() ?? throw new InvalidOperationException("Owned compiler exit was not observed.");
+                        exits[^1] = exit;
+                        buildReceipt?.Capture(child.Group);
+                        if (!child.Group.TerminateAndConfirmEmpty(TimeSpan.FromSeconds(10)))
+                            throw new InvalidOperationException("Owned compiler descendants did not become terminal.");
+                        terminalSafe = true;
+                        qos?.Dispose();
+                        qos = null;
+                        child.Dispose();
+                        child = null;
+                        if (exit != 0)
+                        {
+                            restoreFailure = WorkerBuildRestoreFailureReader.Read(stdoutPath, stderrPath);
+                            if (selection is not null)
+                                compilerErrors = WorkerBuildLogErrorReader.Read([stdoutPath, stderrPath]);
+                        }
+                        CheckCurrent();
+                        if (exit != 0) { CompleteDecision(StopCause.None); break; }
+                    }
+                    if (!invocation.IsTerminal) CompleteDecision(StopCause.None);
+                    if (invocation.Outcome == WorkerBuildOutcome.Success)
+                        publication = outputPlan is not null && outputIdentity is not null && outputStore is not null
+                            ? PublishOutputs(outputPlan, compiler, logRoot, outputStore, outputIdentity, workerOutputFiles)
+                            : ineligiblePublication;
+                }
             }
         }
         catch (OperationCanceledException)
@@ -307,7 +327,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         {
             qos?.Dispose();
             buildReceipt?.Record(invocation, invocation.Outcome == WorkerBuildOutcome.StaleCandidate
-                ? WorkerBuildOutputPublication.SkippedCandidateChanged : publication, outputStoreMaxBytes);
+                ? WorkerBuildOutputPublication.SkippedCandidateChanged : publication,
+                invocation.Outcome == WorkerBuildOutcome.StaleCandidate ? null : outputRestore, outputStoreMaxBytes);
             if (terminalSafe)
             {
                 child?.Dispose();
@@ -352,37 +373,23 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         {
             try
             {
-                if (targets.Count != 1) return (null, WorkerBuildOutputPublication.SkippedTargetCountNotOne);
-
-                var target = Path.GetFullPath(targets[0], root);
-                var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                var workerTargets = targets.Select(target => Path.GetFullPath(target, root)).ToArray();
                 var manifest = GoalAcceptanceVerifier.AcceptanceManifest.Load(root, changedFiles: null,
                     projectHomeDirectory: _reference.StructuralPolicy?.ProjectHomeDirectory);
-                var check = manifest.Checks.FirstOrDefault(check =>
-                    check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
-                    check.Project is { Length: > 0 } project &&
-                    string.Equals(Path.GetFullPath(project, root), target, pathComparison));
-                if (check is null) return (null, WorkerBuildOutputPublication.SkippedNoMatchingAcceptanceCheck);
-
                 var phase = CreateBuildPhase(manifest.Checks);
                 var acceptanceTarget = ResolveBuildTarget(phase);
-                string? solutionTarget = null;
-                if (!string.Equals(acceptanceTarget, target, pathComparison))
-                {
-                    if (acceptanceTarget is not null && Path.GetExtension(acceptanceTarget) is ".sln" or ".slnx")
-                    {
-                        if (!File.Exists(acceptanceTarget))
-                            return (null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
-                        solutionTarget = acceptanceTarget;
-                    }
-                    else
-                    {
-                        // Keep the existing publication path for a directly matched project.
-                        phase = CreateBuildPhase([check]);
-                        if (!string.Equals(ResolveBuildTarget(phase), target, pathComparison))
-                            return (null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
-                    }
-                }
+                var isSolution = Path.GetExtension(acceptanceTarget) is ".sln" or ".slnx";
+                var testTargets = manifest.Checks
+                    .Where(check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
+                        check.Project is { Length: > 0 })
+                    .Select(check => Path.GetFullPath(check.Project!, root));
+                if (!testTargets.Any(target => workerTargets.Contains(target, PathComparer) ||
+                    (isSolution && PathComparer.Equals(target, acceptanceTarget))))
+                    return (null, WorkerBuildOutputPublication.SkippedNoMatchingAcceptanceCheck);
+                if (acceptanceTarget is null || !File.Exists(acceptanceTarget))
+                    return (null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
+                if (!isSolution && (workerTargets.Length != 1 || !PathComparer.Equals(workerTargets[0], acceptanceTarget)))
+                    return (null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
 
                 // Acceptance may supply global properties the worker did not build with.
                 var configuration = $"-p:Configuration={request.Configuration}";
@@ -394,7 +401,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
 
                 // The goal lease can preserve previous outputs. Publish from an invocation-owned directory.
                 var freshEnvironment = environment.DeriveArtifactsPath(Path.Combine(tempRoot, "out"));
-                return (new(phase.BuildArguments, freshEnvironment, manifest.ToolHomes, target, solutionTarget), "");
+                return (new(phase.BuildArguments, freshEnvironment, manifest.ToolHomes, workerTargets, acceptanceTarget, isSolution), "");
             }
             catch (MissingAcceptanceManifestException)
             {
@@ -414,28 +421,85 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 !argument.StartsWith('-') && !argument.StartsWith('@') ? Path.GetFullPath(argument, root) : null;
         }
 
-        string PublishOutputs(OutputPublicationPlan plan, ProcessStartInfo compiler, string logRoot)
+        (TreeBuildOutputStore? Store, TreeBuildOutputIdentity? Identity, string Refusal) PrepareOutputReuse(
+            OutputPublicationPlan plan, ProcessStartInfo compiler, HashSet<string> workerOutputFiles)
         {
             try
             {
-                stop.Token.ThrowIfCancellationRequested();
-                if (plan.SolutionTarget is { } solution && !SolutionContainsWorkerTarget(solution, plan.WorkerTarget, compiler))
-                    return WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers;
+                CheckCurrent();
+                if (plan.IsSolution && !SolutionContainsWorkerTargets(plan, compiler))
+                    return (null, null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
 
                 var identity = TreeBuildOutputIdentityResolver.ResolveAsync(plan.BuildArguments, plan.Environment, root,
                     plan.ToolHomes, stop.Token, _runOutputIdentityProbe).GetAwaiter().GetResult();
                 if (identity is not { IsComplete: true } ||
-                    !string.Equals(identity.Configuration, request.Configuration, StringComparison.OrdinalIgnoreCase) ||
-                    !MatchesWorkerCompiler(plan, compiler, identity))
-                    return WorkerBuildOutputPublication.SkippedIdentityIncomplete;
+                    !string.Equals(identity.Configuration, request.Configuration, StringComparison.OrdinalIgnoreCase))
+                {
+                    outputRestore = new(TreeBuildOutputRefusal.IdentityIncomplete);
+                    return (null, null, WorkerBuildOutputPublication.SkippedIdentityIncomplete);
+                }
 
-                if (plan.SolutionTarget is not null && RunAcceptanceTargetBuild(plan, compiler, logRoot) != 0)
+                var prefix = Path.TrimEndingDirectorySeparator(plan.Environment.ArtifactsPath) + Path.DirectorySeparatorChar;
+                foreach (var target in plan.WorkerTargets)
+                {
+                    if (!MatchesWorkerCompiler(target, plan, compiler, identity, out var targetPath))
+                    {
+                        outputRestore = new(TreeBuildOutputRefusal.IdentityIncomplete);
+                        return (null, null, WorkerBuildOutputPublication.SkippedIdentityIncomplete);
+                    }
+
+                    // Solution membership alone does not prove that this configuration built the worker target.
+                    if (string.IsNullOrWhiteSpace(targetPath) || !Path.IsPathFullyQualified(targetPath))
+                        throw new WorkerBuildTargetOutputsMissingException();
+                    var fullPath = Path.GetFullPath(targetPath);
+                    if (!fullPath.StartsWith(prefix, PathComparison) || !workerOutputFiles.Add(fullPath[prefix.Length..]))
+                        throw new WorkerBuildTargetOutputsMissingException();
+                }
+
+                if (_resolveOutputStore(root) is not { } store)
+                {
+                    outputRestore = new(TreeBuildOutputRefusal.NotAttempted,
+                        Detail: TreeBuildOutputNotAttemptedReason.Detail(TreeBuildOutputNotAttemptedReason.NoStore));
+                    return (null, null, WorkerBuildOutputPublication.PublishFailed);
+                }
+                CheckCurrent();
+                outputStoreMaxBytes = store.ByteBudget;
+                outputRestore = store.TryRestore(BuildReceipt.Digest(invocation.TreeDigest), identity,
+                    plan.Environment.ArtifactsPath, stop.Token, staged =>
+                    {
+                        CheckCurrent();
+                        if (!HasWorkerOutputs(staged, workerOutputFiles))
+                            throw new WorkerBuildTargetOutputsMissingException();
+                    }, () => CheckCurrent());
+                return (store, identity, "");
+            }
+            catch (WorkerBuildTargetOutputsMissingException)
+            {
+                outputRestore = new(TreeBuildOutputRefusal.NotAttempted, Detail: "target-outputs-missing");
+                return (null, null, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers);
+            }
+            catch (Exception error) when (TreeBuildOutputStore.IsCacheFailure(error) ||
+                error is ArgumentException or System.ComponentModel.Win32Exception)
+            {
+                outputRestore = new(TreeBuildOutputRefusal.CacheIoFailure, Detail: error.GetType().Name);
+                return (null, null, WorkerBuildOutputPublication.PublishFailed);
+            }
+        }
+
+        string PublishOutputs(OutputPublicationPlan plan, ProcessStartInfo compiler, string logRoot,
+            TreeBuildOutputStore store, TreeBuildOutputIdentity identity, IReadOnlySet<string> workerOutputFiles)
+        {
+            try
+            {
+                CheckCurrent();
+                if (plan.IsSolution && RunAcceptanceTargetBuild(plan, compiler, logRoot) != 0)
                     return WorkerBuildOutputPublication.PublishFailed;
 
-                var store = _resolveOutputStore(root);
                 CheckCurrent();
-                outputStoreMaxBytes = store?.ByteBudget;
-                return store?.Publish(BuildReceipt.Digest(invocation.TreeDigest), identity, plan.Environment.ArtifactsPath, stop.Token) == true
+                if (!HasWorkerOutputs(plan.Environment.ArtifactsPath, workerOutputFiles))
+                    return WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers;
+                return store.Publish(BuildReceipt.Digest(invocation.TreeDigest), identity, plan.Environment.ArtifactsPath,
+                    stop.Token, () => CheckCurrent())
                     ? WorkerBuildOutputPublication.Published : WorkerBuildOutputPublication.PublishFailed;
             }
             catch (WorkerBuildCandidateChangedException)
@@ -448,15 +512,15 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             }
         }
 
-        bool SolutionContainsWorkerTarget(string solution, string target, ProcessStartInfo compiler)
+        bool SolutionContainsWorkerTargets(OutputPublicationPlan plan, ProcessStartInfo compiler)
         {
-            var listing = RunCompilerProbe(["sln", solution, "list"], compiler);
+            var listing = RunCompilerProbe(["sln", plan.Target, "list"], compiler);
             var lines = listing?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             if (lines is not { Length: > 2 } || !lines[1].All(character => character == '-')) return false;
 
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            return lines.Skip(2).Any(project => string.Equals(target, Path.GetFullPath(
-                project.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(solution)!), comparison));
+            var solutionProjects = lines.Skip(2).Select(project => Path.GetFullPath(
+                project.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(plan.Target)!)).ToHashSet(PathComparer);
+            return plan.WorkerTargets.All(solutionProjects.Contains);
         }
 
         int RunAcceptanceTargetBuild(OutputPublicationPlan plan, ProcessStartInfo compiler, string logRoot)
@@ -466,7 +530,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             CopyCompilerEnvironment(compiler, info);
             foreach (var argument in AcceptanceCheckCommandBuilder.WithBuildEnvironmentArguments(plan.BuildArguments, plan.Environment).Skip(1))
                 info.ArgumentList.Add(argument);
-            if (_launchOverride is { } launchOverride) info = launchOverride(plan.SolutionTarget!, info);
+            if (_launchOverride is { } launchOverride) info = launchOverride(plan.Target, info);
 
             // The worker invocation already records the scoped compiler result. Keep the supplemental
             // process in a contained job and retain custody until its termination is confirmed.
@@ -497,15 +561,17 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             }
         }
 
-        bool MatchesWorkerCompiler(OutputPublicationPlan plan, ProcessStartInfo compiler, TreeBuildOutputIdentity identity)
+        bool MatchesWorkerCompiler(string target, OutputPublicationPlan plan, ProcessStartInfo compiler,
+            TreeBuildOutputIdentity identity, out string? targetPath)
         {
             // The worker starts an absolute executable, while the acceptance probe resolves dotnet on its own.
-            string[] command = ["msbuild", plan.WorkerTarget, $"-p:Configuration={request.Configuration}",
+            string[] command = ["msbuild", target, $"-p:Configuration={request.Configuration}",
                 "-p:BuildInParallel=false", "-p:UseSharedCompilation=false",
                 .. AcceptanceCheckCommandBuilder.AnalyzersOffBuildProperties, $"-p:ArtifactsPath={plan.Environment.ArtifactsPath}",
-                "-getProperty:Configuration,NETCoreSdkVersion", "-nologo"];
+                "-getProperty:Configuration,NETCoreSdkVersion,TargetPath", "-nologo"];
+            targetPath = null;
             return RunCompilerProbe(command, compiler) is { } output &&
-                TreeBuildOutputIdentityResolver.MatchesCompilerProperties(output, identity);
+                TreeBuildOutputIdentityResolver.MatchesCompilerProperties(output, identity, out targetPath);
         }
 
         string? RunCompilerProbe(string[] command, ProcessStartInfo compiler)
@@ -545,12 +611,15 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 : result.Diagnostic;
             Complete(result.Outcome, result.CompilerExitCode, diagnostic);
         }
-        void Complete(WorkerBuildOutcome outcome, int? exit, string diagnostic)
+        void Complete(WorkerBuildOutcome outcome, int? exit, string diagnostic, WorkerBuildRestoredEntry? restoredEntry = null)
         {
             if (!terminalSafe) throw new InvalidOperationException("Compiler termination is unconfirmed; terminal obligation retained.");
             if (invocation.IsTerminal) return;
+            var at = _time.GetUtcNow();
+            var observations = restoredEntry is null ? invocation.Observations :
+                invocation.Observations.Append(new(WorkerBuildPhase.OutputsRestored, at, restoredEntry));
             Save(invocation with { Outcome = outcome, CompilerExitCode = exit, Diagnostic = diagnostic,
-                Observations = invocation.Observations.Append(new(WorkerBuildPhase.Completed, _time.GetUtcNow())).ToArray() });
+                Observations = observations.Append(new(WorkerBuildPhase.Completed, at)).ToArray() });
         }
         void CheckCurrent(bool validateCandidate = true)
         {
@@ -588,8 +657,17 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         foreach (var (name, value) in compiler.Environment) start.Environment[name] = value;
     }
 
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
+        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private static readonly StringComparer PathComparer = StringComparer.FromComparison(PathComparison);
+
+    private static bool HasWorkerOutputs(string artifactsPath, IReadOnlySet<string> files) =>
+        files.All(file => File.Exists(Path.Combine(artifactsPath, file)));
+
     private sealed record OutputPublicationPlan(string[] BuildArguments, DotnetBuildEnvironment Environment,
-        IReadOnlyList<DeclaredToolHome> ToolHomes, string WorkerTarget, string? SolutionTarget);
+        IReadOnlyList<DeclaredToolHome> ToolHomes, string[] WorkerTargets, string Target, bool IsSolution);
+
+    private sealed class WorkerBuildTargetOutputsMissingException : Exception;
 
     internal static ProcessStartInfo BuildStartInfo(string root, string project, string configuration,
         IReadOnlyList<string> isolatedArguments, string temporaryDirectory,

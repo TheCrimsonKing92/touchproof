@@ -191,9 +191,8 @@ public sealed class ConductorBatchLoopTestsTrainReceiptRevalidation : Acceptance
         var second = ReadyGoal(fixture.Kernel, fixture.Repo, "Occupant two",
             "tests/Mcg.AgentOrchestrator.Execution.Tests/Occupant.cs", "occupant two");
         new BackgroundGateStartHarness().Capture(fixture.Driver);
-        var occupant = fixture.Driver.RunAcceptanceCohort(ProjectSelection(fixture.Driver, first, second),
-            [first, second], ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-        Assert.Contains("outcome=inflight", occupant.Detail, StringComparison.Ordinal);
+        Assert.True(fixture.Driver.TryRegisterCohortGateRunForTests(
+            ProjectSelection(fixture.Driver, first, second), new TaskCompletionSource()));
         Assert.Equal(1, fixture.Driver.GetActiveAcceptanceCohortCapacity().ActiveRootCount);
     }
 

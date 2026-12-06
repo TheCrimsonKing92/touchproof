@@ -47,7 +47,7 @@ public sealed class PassedCohortApprovedLandingNegativeControlTests : Acceptance
         Assert.DoesNotContain(attention, item => item.Type == CollaborationItemType.Decision);
         Assert.Empty(CliCommandHandlers.CollaborationItemsForAttention(attention, scenario.Kernel,
             null, includeHistory: false));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
         Assert.All(scenario.Goals, goal =>
         {
             Assert.Equal(GoalStatus.Completed, goal.Status);

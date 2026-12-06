@@ -100,7 +100,7 @@ internal sealed class TreeBuildOutputStore(
     }
 
     internal bool Publish(string treeDigest, TreeBuildOutputIdentity identity, string artifactsPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action? validatePublication = null)
     {
         if (!HasTreeDigest(treeDigest) || !identity.IsComplete) return false;
         cancellationToken.ThrowIfCancellationRequested();
@@ -132,6 +132,7 @@ internal sealed class TreeBuildOutputStore(
                 File.WriteAllText(Path.Combine(staging, ManifestName),
                     JsonSerializer.Serialize(new Manifest(ManifestVersion, treeDigest, identity, hashes), Json));
                 cancellationToken.ThrowIfCancellationRequested();
+                validatePublication?.Invoke();
                 var tree = Path.GetDirectoryName(entry)!;
                 Directory.CreateDirectory(tree);
                 RequireDirectory(tree);
@@ -157,7 +158,7 @@ internal sealed class TreeBuildOutputStore(
 
     internal TreeBuildOutputRestore TryRestore(string treeDigest, TreeBuildOutputIdentity? identity,
         string targetArtifactsPath, CancellationToken cancellationToken = default,
-        Action<string>? prepareStagedTarget = null)
+        Action<string>? prepareStagedTarget = null, Action? validateTarget = null)
     {
         if (!HasTreeDigest(treeDigest)) return new(TreeBuildOutputRefusal.NotFound);
         if (identity is null || !identity.IsComplete) return new(TreeBuildOutputRefusal.IdentityIncomplete);
@@ -180,7 +181,7 @@ internal sealed class TreeBuildOutputStore(
                     result = now - Directory.GetLastWriteTimeUtc(entry) > MaxAge
                         ? new(TreeBuildOutputRefusal.Expired)
                         : RestoreEntry(entry, treeDigest, identity, targetArtifactsPath,
-                            cancellationToken, prepareStagedTarget);
+                            cancellationToken, prepareStagedTarget, validateTarget);
                 }
             }
 
@@ -206,7 +207,8 @@ internal sealed class TreeBuildOutputStore(
     }
 
     private TreeBuildOutputRestore RestoreEntry(string entry, string treeDigest, TreeBuildOutputIdentity identity,
-        string targetArtifactsPath, CancellationToken cancellationToken, Action<string>? prepareStagedTarget)
+        string targetArtifactsPath, CancellationToken cancellationToken, Action<string>? prepareStagedTarget,
+        Action? validateTarget)
     {
         var manifestPath = Path.Combine(entry, ManifestName);
         if ((Attributes(manifestPath) & FileAttributes.ReparsePoint) is not (null or 0))
@@ -230,12 +232,12 @@ internal sealed class TreeBuildOutputStore(
                 return new(TreeBuildOutputRefusal.HashMismatch);
         }
 
-        StageAndInstall(outputs, manifest.Files, targetArtifactsPath, cancellationToken, prepareStagedTarget);
+        StageAndInstall(outputs, manifest.Files, targetArtifactsPath, cancellationToken, prepareStagedTarget, validateTarget);
         return new(null, outputs.Count);
     }
 
     private void StageAndInstall(Dictionary<string, string> outputs, Dictionary<string, string> hashes,
-        string targetPath, CancellationToken cancellationToken, Action<string>? prepareStagedTarget)
+        string targetPath, CancellationToken cancellationToken, Action<string>? prepareStagedTarget, Action? validateTarget)
     {
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetPath));
         var parent = Path.GetDirectoryName(target) ?? throw new IOException("The artifacts root has no parent.");
@@ -259,7 +261,7 @@ internal sealed class TreeBuildOutputStore(
 
             prepareStagedTarget?.Invoke(payload);
             cancellationToken.ThrowIfCancellationRequested();
-            InstallFiles(ListFiles(payload), target, staging);
+            InstallFiles(ListFiles(payload), target, staging, validateTarget);
         }
         catch (RestoreRollbackException)
         {
@@ -272,7 +274,7 @@ internal sealed class TreeBuildOutputStore(
         }
     }
 
-    private static void InstallFiles(Dictionary<string, string> files, string target, string staging)
+    private static void InstallFiles(Dictionary<string, string> files, string target, string staging, Action? validateTarget)
     {
         var installed = new List<(string Destination, string? Backup)>();
         var createdDirectories = new List<string>();
@@ -300,8 +302,9 @@ internal sealed class TreeBuildOutputStore(
                     installed.Add((destination, null));
                 }
             }
+            validateTarget?.Invoke();
         }
-        catch (Exception error) when (IsCacheFailure(error))
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
             try
             {
@@ -553,10 +556,9 @@ internal sealed class TreeBuildOutputReuse(
             restoreStarted = true;
             var restore = store.TryRestore(digest, identity, artifactsPath, cancellationToken, staged =>
             {
-                if (matchesLiveTree?.Invoke(digest) == false)
-                    throw new IOException("The candidate tree changed during build output restore.");
+                ValidateTarget();
                 prepareStagedTarget?.Invoke(environment, staged);
-            });
+            }, ValidateTarget);
             phase.TreeOutputRestore = restore;
             (AcceptanceCheckResult Result, bool Retried)? buildResult = null;
             if (restore.Hit)
@@ -584,6 +586,13 @@ internal sealed class TreeBuildOutputReuse(
             phase.TreeOutputRestore = new(TreeBuildOutputRefusal.NotAttempted, Detail: detail);
             return null;
         }
+
+        void ValidateTarget()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (matchesLiveTree?.Invoke(digest) == false)
+                throw new IOException("The candidate tree changed during build output restore.");
+        }
     }
 
     internal sealed record Attempt(TreeBuildOutputStore Store, string Digest, TreeBuildOutputIdentity Identity,
@@ -596,7 +605,11 @@ internal sealed class TreeBuildOutputReuse(
                 !string.Equals(result.ArtifactsPath, ArtifactsPath, StringComparison.Ordinal)) return;
             CancellationToken.ThrowIfCancellationRequested();
             if (MatchesLiveTree?.Invoke(Digest) == false) return;
-            Store.Publish(Digest, Identity, ArtifactsPath, CancellationToken);
+            Store.Publish(Digest, Identity, ArtifactsPath, CancellationToken, () =>
+            {
+                if (MatchesLiveTree?.Invoke(Digest) == false)
+                    throw new IOException("The candidate tree changed during build output publication.");
+            });
         }
     }
 
