@@ -231,11 +231,11 @@ internal static partial class AcceptancePolicyShardPlanner
         var projects = projectPaths.Where(path => AcceptanceTestSourceResolver.IsWithinDirectory(path, worktreePath))
             .Select(readProject).OfType<ImpactReplayChangedSourceRouting.Project>()
             .ToDictionary(project => project.Path, StringComparer.OrdinalIgnoreCase);
-        // Compile Include can make a source outside any test project directory part of a test project.
+        // Linked lane files can supply constants, but their read failures belong to the projects that compile them.
         var projectSources = projects.Values.SelectMany(project => project.Sources).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return project => projects.GetValueOrDefault(Path.GetFullPath(project, worktreePath)) is { Sources.Count: > 0 } match
             ? AcceptanceTestClassSourceScanner.ScanWithLaneConstants(worktreePath, match.Sources.ToArray(),
-                sourceTexts: null, excludedProjectDirectories: projectDirectories, excludedProjectSources: projectSources)
+                sourceTexts: null, excludedProjectDirectories: projectDirectories, testProjectSources: projectSources)
             : null;
     }
 

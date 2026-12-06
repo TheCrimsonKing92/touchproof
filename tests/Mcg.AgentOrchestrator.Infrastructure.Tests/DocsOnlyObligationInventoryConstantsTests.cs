@@ -38,6 +38,15 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
     }
 
     [Fact]
+    public void DocsOnlyCandidate_LinkedSupportConstant_SchedulesOtherProject()
+    {
+        var plan = BuildPlan("Shared", [Selector], linkSupportConstant: true);
+
+        AssertSecondProjectRetained(plan);
+        Assert.Empty(plan.ObligationUnresolvedSelectors);
+    }
+
+    [Fact]
     public void DocsOnlyCandidate_UnreadableProjectInventory_KeepsOtherProjectAndNamesFailedProject()
     {
         var plan = BuildPlan("Undefined", [Selector, MissingSelector]);
@@ -105,13 +114,13 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
     }
 
     private static GoalAcceptanceVerifier.EffectiveGatePlan BuildPlan(string collectionMember, string[] selectors,
-        string? firstProjectXml = null, bool lockFirstSource = false, bool linkedSource = false)
+        string? firstProjectXml = null, bool lockFirstSource = false, bool linkedSource = false, bool linkSupportConstant = false)
     {
         using var switches = AcceptanceShardPolicySwitches.Use(new(FullShards: false, ChangeScoped: true));
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
         {
-            WriteFixture(root, collectionMember, linkedSource);
+            WriteFixture(root, collectionMember, linkedSource, linkSupportConstant);
             if (firstProjectXml is not null) File.WriteAllText(Path.Combine(root, FirstProject), firstProjectXml);
             using var lockedSource = lockFirstSource
                 ? File.Open(Path.Combine(root, linkedSource ? LinkedSource : FirstSource), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
@@ -141,7 +150,7 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
         }
     }
 
-    private static void WriteFixture(string root, string collectionMember, bool linkedSource)
+    private static void WriteFixture(string root, string collectionMember, bool linkedSource, bool linkSupportConstant)
     {
         Write("config/acceptance-manifest.json", """
             {
@@ -163,11 +172,15 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
             }
             """);
         var compileInclude = linkedSource ? """<Compile Include="../Linked/FirstSharedCollectionTests.cs" Link="FirstSharedCollectionTests.cs" />""" : "";
+        const string supportReference = """<ProjectReference Include="../Fixture.Support/Fixture.Support.csproj" />""";
+        var firstSupport = linkSupportConstant
+            ? """<Compile Include="../Fixture.Support/FixtureCollections.cs" Link="FixtureCollections.cs" />"""
+            : supportReference;
         Write(FirstProject, $$"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>
               <ItemGroup>
-                <ProjectReference Include="../Fixture.Support/Fixture.Support.csproj" />
+                {{firstSupport}}
                 {{compileInclude}}
               </ItemGroup>
             </Project>
@@ -184,9 +197,10 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
                 public void Probe() { }
             }
             """);
-        Write(SecondProject, """
+        Write(SecondProject, $$"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>
+              <ItemGroup>{{supportReference}}</ItemGroup>
             </Project>
             """);
         Write("tests/Fixture.Second.Tests/ObligatedProbeTests.cs", """
@@ -194,6 +208,7 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
 
             namespace Fixture.Second.Tests;
 
+            [Xunit.Collection(FixtureCollections.Shared)]
             public sealed class ObligatedProbeTests
             {
                 [Fact]

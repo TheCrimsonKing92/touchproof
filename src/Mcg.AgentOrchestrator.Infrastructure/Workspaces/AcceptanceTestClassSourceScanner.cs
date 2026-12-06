@@ -210,15 +210,13 @@ internal static class AcceptanceTestClassSourceScanner
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanWithLaneConstants(
         string worktreePath, string[] files, SelectionSourceTexts? sourceTexts,
-        IReadOnlySet<string>? excludedProjectDirectories = null, IReadOnlySet<string>? excludedProjectSources = null)
+        IReadOnlySet<string>? excludedProjectDirectories = null, IReadOnlySet<string>? testProjectSources = null)
     {
         if (files.Length == 0)
             return sourceTexts is null ? Scan(worktreePath, files) : [];
 
         var laneFiles = LaneTestSourceRootResolver.SourceFiles(worktreePath, LaneTestSourceRootResolver.Resolve(worktreePath),
             excludedProjectDirectories);
-        if (excludedProjectSources is not null)
-            laneFiles = laneFiles.Where(file => !excludedProjectSources.Contains(file)).ToArray();
         if (sourceTexts is not null)
         {
             var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -229,8 +227,31 @@ internal static class AcceptanceTestClassSourceScanner
 
         // Read the lane set first so a warm lane cache also serves the matched files.
         var cache = AcceptanceTestClassSourceCache.Current;
-        IReadOnlyList<FileExtract> laneExtracts = laneFiles.Length == 0 ? [] : cache.Extract(worktreePath, laneFiles);
-        return ScanExtracts(cache.Extract(worktreePath, files), laneExtracts);
+        var supportFiles = testProjectSources is null ? laneFiles :
+            laneFiles.Where(file => !testProjectSources.Contains(file)).ToArray();
+        IEnumerable<FileExtract> laneExtracts = supportFiles.Length == 0 ? [] : cache.Extract(worktreePath, supportFiles);
+        var projectExtracts = cache.Extract(worktreePath, files);
+        if (testProjectSources is not null)
+        {
+            var projectFiles = files.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // A linked file is read strictly by each project that compiles it. Other projects use any readable constants.
+            var linkedExtracts = laneFiles.Where(file => testProjectSources.Contains(file) && !projectFiles.Contains(file))
+                .Select(TryExtractLinkedLaneSource).OfType<FileExtract>();
+            laneExtracts = laneExtracts.Concat(linkedExtracts);
+        }
+        return ScanExtracts(projectExtracts, laneExtracts);
+    }
+
+    private static FileExtract? TryExtractLinkedLaneSource(string file)
+    {
+        try
+        {
+            return ExtractText(SelectionFileReadProbe.ReadAllText(file));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanSyntaxTreesForTests(IEnumerable<SyntaxTree> trees) =>
