@@ -14,6 +14,10 @@ internal sealed class AnswerApplicationRetryException(string message, Exception 
 internal sealed partial class OperatorIntentCoordinator
 {
     internal Func<Goal, string>? ScopeGrantCheckout { get; init; }
+    internal Func<BackgroundDispatchRunner> AnswerReconcileRunner { get; init; } =
+        () => new BackgroundDispatchRunner { RetryCorrectionConditionOracle = SourceSizeRatchetObligationOracle.Evaluate };
+    internal Func<int, bool>? AnswerReconcileIsProcessRunning { get; init; }
+    internal Func<int, SpawnProcessIdentity?>? AnswerReconcileReadProcessIdentity { get; init; }
 
     private void ApplyAnswer(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent)
     {
@@ -90,6 +94,9 @@ internal sealed partial class OperatorIntentCoordinator
                 : null;
             try
             {
+                if (replayRequest is { IsCompleted: false } ||
+                    payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
+                    ReconcileExitedPlannerAmendmentRound(kernel, goal, replayRequest, payload.AmendmentDisposition);
                 if (replayRequest is { IsCompleted: false })
                     kernel.SubmitHumanInput(replayRequest.Id, payload.Text,
                         amendmentDisposition: payload.AmendmentDisposition, scopeGrantEdit: replayScopeEdit);
@@ -178,6 +185,7 @@ internal sealed partial class OperatorIntentCoordinator
                     throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
                 if (request.Kind != HumanWaitKind.PlannerBriefAmendment && payload.ScopeGrant is { } humanGrant)
                     revisedBrief = PrepareScopeGrant(goal, humanGrant);
+                ReconcileExitedPlannerAmendmentRound(kernel, goal, request, payload.AmendmentDisposition);
                 if (request.IsCompleted)
                 {
                     if (TrySupersedeHeldAmendment(kernel, goal, request, payload))
@@ -313,6 +321,29 @@ internal sealed partial class OperatorIntentCoordinator
             kernel.ReviseGoalBriefForCriterionOwnerMapping(goal.Id, revisedBrief, reason!);
         else
             kernel.ReviseGoalBrief(goal.Id, revisedBrief, reason);
+    }
+
+    private void ReconcileExitedPlannerAmendmentRound(
+        AgentOrchestratorKernel kernel, Goal goal, HumanInputRequest? request,
+        PlannerBriefAmendmentDisposition? disposition)
+    {
+        if (request is not { Kind: HumanWaitKind.PlannerBriefAmendment, TaskId: { } taskId } ||
+            (request.IsCompleted && (disposition is null || request.AmendmentReplanRouted ||
+                request.AuthoritativeAnswer?.AmendmentDisposition == disposition)) ||
+            goal.Tasks.FirstOrDefault(task => task.Id == taskId) is not
+                { RequiredRole: AgentRole.Planner, LastProcess.IsRunning: true } planner)
+            return;
+
+        try
+        {
+            StaleDispatchProcessReconciler.TryReconcileTask(kernel, AnswerReconcileRunner(), goal, planner,
+                new HashSet<WorkTaskStatus> { planner.Status },
+                AnswerReconcileIsProcessRunning, AnswerReconcileReadProcessIdentity);
+        }
+        catch (Exception ex)
+        {
+            throw new AnswerApplicationRetryException("Planner dispatch reconciliation could not finish. The answer intent remains claimed.", ex);
+        }
     }
 
     private bool TrySupersedeHeldAmendment(
