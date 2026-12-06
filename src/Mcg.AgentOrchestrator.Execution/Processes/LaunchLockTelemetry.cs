@@ -182,6 +182,9 @@ internal sealed class LaunchLockAttribution
     internal IReadOnlyList<LaunchLockSiteSnapshot> SiteSnapshot() =>
         counters.SelectMany(pair => pair.Value.SiteSnapshot(pair.Key)).ToArray();
 
+    internal IReadOnlyList<LaunchLockSiteSnapshot> ShapeSnapshot() =>
+        counters.SelectMany(pair => pair.Value.ShapeSnapshot(pair.Key)).ToArray();
+
     internal IReadOnlyDictionary<string, long[]> ImageSnapshot() =>
         counters.ToDictionary(pair => pair.Key, pair => pair.Value.Images.Snapshot(), StringComparer.Ordinal);
 
@@ -196,6 +199,10 @@ internal sealed class LaunchLockAttribution
         internal void RecordSite(LaunchLockSite site) => sites.AddOrUpdate(site, 1, static (_, count) => count + 1);
 
         internal IEnumerable<LaunchLockSiteSnapshot> SiteSnapshot(string key) =>
+            sites.GroupBy(pair => new LaunchLockSite(pair.Key.Site, pair.Key.Git))
+                .Select(group => new LaunchLockSiteSnapshot(key, group.Key, group.Sum(pair => pair.Value)));
+
+        internal IEnumerable<LaunchLockSiteSnapshot> ShapeSnapshot(string key) =>
             sites.Select(pair => new LaunchLockSiteSnapshot(key, pair.Key, pair.Value));
 
         internal void Record(LaunchLockEntryPoint entry, long createTicks)
@@ -276,6 +283,8 @@ internal static class LaunchLockTelemetry
                 yield return LaunchLockImageCounters.Format(row.Key, images[row.Key], processId);
             }
             foreach (var line in LaunchLockSiteFormatter.FormatBySite(classes, attribution.SiteSnapshot(), processId))
+                yield return line;
+            foreach (var line in LaunchLockSiteFormatter.FormatByShape(classes, attribution.ShapeSnapshot(), processId))
                 yield return line;
             if (ReferenceEquals(attribution, Attribution) && attribution.IsActive)
             {
