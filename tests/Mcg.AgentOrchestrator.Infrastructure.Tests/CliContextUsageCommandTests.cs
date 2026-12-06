@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.App.Usage;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: the CLI child has its own temporary workspace and data root.
@@ -94,6 +95,32 @@ public sealed class CliContextUsageCommandTests
         }
         Assert.Equal(0, loads);
         Assert.Contains(CliCommandHelp.ContextUsageUsage, error.ToString());
+    }
+
+    [Fact]
+    public void UsageExceptionsWithSinceAndUntilPassesFlagCheckAndPrintsReport()
+    {
+        string[] args =
+        [
+            "context-usage", "--since", "2026-12-05T00:00:00Z",
+            "--until", "2026-12-05T18:30:00Z", "--usage-exceptions"
+        ];
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        CliCommandHelp.ThrowIfInvalidFlags(args);
+        var code = CliContextUsageCommand.Run(
+            args, () => throw new InvalidOperationException("Expected the exceptions loader."), output, error,
+            loadExceptions: (since, until, _) =>
+            {
+                Assert.Equal(new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero), since);
+                Assert.Equal(new DateTimeOffset(2026, 12, 5, 18, 30, 0, TimeSpan.Zero), until);
+                return new UsageCoverageExceptionReport([], [], new(0, 0, 0));
+            });
+
+        Assert.Equal(0, code);
+        Assert.Empty(error.ToString());
+        Assert.StartsWith("Usage coverage exceptions: matched=0 matched-input=0 unmatched=0", output.ToString());
     }
 
     [Fact]
