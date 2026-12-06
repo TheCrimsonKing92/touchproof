@@ -161,7 +161,7 @@ internal static class CliCommandHelp
     public const string DriverUsageUsage = """
         Usage: driver-usage register --context <context> --driver-session <label> --surface <claude-code|codex-desktop|codex-cli> --source-session <id> --source-file <path> --from <timestamp> --to <timestamp> [--model <model>] [--parent-source-session <id>] [--mixed] [--operator-actor <actor>] [--actor-kind <human|agent>]
                driver-usage collect --association <registration-intent-id> [--apply] [--operator-actor <actor>] [--actor-kind <human|agent>]
-               driver-usage report --context <context> --from <timestamp> --to <timestamp>
+               driver-usage report --context <context> --from <timestamp> --to <timestamp> [--context-target <positive-integer>]
         """;
     public const string PromotionFactsBackfillUsage = "Usage: promotion-facts-backfill [--apply] [--json]";
     public const string AuthorDraftUsage = "Usage: author-draft <backlog-id-prefix>";
