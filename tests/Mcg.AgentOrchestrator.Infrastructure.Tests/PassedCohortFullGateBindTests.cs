@@ -17,7 +17,7 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
 
         var result = ExecuteCohort(fixture);
 
-        Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+        Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
         Assert.Null(result.CriterionEvidenceBlockedGoalIds);
         Assert.DoesNotContain("commit-count-mismatch", result.Message, StringComparison.Ordinal);
         Assert.Equal(fixture.Cohort.CommitRevision, RunGitOutput(fixture.Repository, "rev-parse", "main").Trim());
@@ -102,7 +102,7 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
 
         var result = ExecuteCohort(fixture);
 
-        Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.Outcome);
+        Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
         Assert.NotNull(result.CriterionEvidenceBlockedGoalIds);
         Assert.Contains(fixture.Goal.Id, result.CriterionEvidenceBlockedGoalIds);
         Assert.Contains("reason=commit-count-mismatch", result.Message, StringComparison.Ordinal);
@@ -118,12 +118,12 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
 
         var result = ExecuteCohort(fixture);
 
-        Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.Outcome);
+        Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
         AssertDirectBinding(fixture);
         AssertOperatorBinding(fixture, CriterionEvidenceScopes.FullAcceptanceGate);
     }
 
-    private static AcceptanceCohortLandingResult ExecuteCohort(Fixture fixture) =>
+    private static GroupedLandingResult ExecuteCohort(Fixture fixture) =>
         LandingExecutor.ExecuteCohort(fixture.Kernel, fixture.Goals, fixture.Workspace,
             fixture.Receipt, fixture.Cohort.CommitRevision, fixture.Store, ConductorAutonomyPolicy.Permissive);
 

@@ -16,25 +16,6 @@ public sealed record LandingResult(
     IReadOnlyList<string>? ChangedFiles = null,
     bool StateChanged = false);
 
-internal enum AcceptanceCohortLandingOutcome
-{
-    Advanced,
-    StateInvalidated,
-    RetryableHold
-}
-
-internal sealed record AcceptanceCohortLandingResult(
-    AcceptanceCohortLandingOutcome Outcome,
-    string Message,
-    string? CommitRevision = null,
-    IReadOnlyList<AcceptanceCohortCoverage>? Coverage = null,
-    MergeTrainLandingEvidenceGaps? EvidenceGaps = null)
-{
-    public bool MainAdvanced => Outcome == AcceptanceCohortLandingOutcome.Advanced;
-    internal IReadOnlySet<GoalId>? CriterionEvidenceBlockedGoalIds { get; init; }
-    internal AcceptanceCohortReceipt? DisposedReceipt { get; init; }
-}
-
 internal static partial class LandingExecutor
 {
     public const string IntegrationBranchName = "integration";
@@ -799,7 +780,7 @@ internal static partial class LandingExecutor
             ? $"git exited {result.ExitCode}"
             : result.Error.Trim();
 
-    internal static AcceptanceCohortLandingResult ExecuteCohort(
+    internal static GroupedLandingResult ExecuteCohort(
         AgentOrchestratorKernel kernel,
         IReadOnlyList<Goal> goals,
         OrchestratorWorkspace workspace,
@@ -833,16 +814,16 @@ internal static partial class LandingExecutor
         var blockReason = mutationBlocker?.Invoke();
         if (!string.IsNullOrWhiteSpace(blockReason))
         {
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold,
                 $"Landing held at mutation boundary: {blockReason}");
         }
 
         var liveMain = GoalWorktrees.ResolveRequiredRef(executionDirectory, $"refs/heads/{workspace.IntegrationBranch}");
         if (!liveMain.Equals(receipt.Identity.ObservedMainRevision, StringComparison.Ordinal))
         {
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.StateInvalidated,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.StateInvalidated,
                 "Cohort receipt invalidated because main changed after the gate.");
         }
         var commit = AcceptanceCohortMemberBinding.NormalizeRevision(
@@ -866,8 +847,8 @@ internal static partial class LandingExecutor
             if (!liveBranch.Equals(member.BranchRevision, StringComparison.Ordinal) ||
                 !liveBranch.Equals(member.CandidateRevision, StringComparison.Ordinal))
             {
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.StateInvalidated,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.StateInvalidated,
                     $"Cohort receipt invalidated because goal {member.GoalId.Value[..8]} changed after the gate.");
             }
         }
@@ -876,7 +857,7 @@ internal static partial class LandingExecutor
             goalId => receipt.Identity.Members.Single(member => member.GoalId == goalId).CandidateRevision);
         if (pendingInput is not null)
         {
-            return new AcceptanceCohortLandingResult(AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(GroupedLandingOutcome.RetryableHold,
                 $"Cohort landing held before mutation because {pendingInput}");
         }
 
@@ -893,8 +874,8 @@ internal static partial class LandingExecutor
             executionDirectory, goalId => evidenceBlockedGoalIds.Add(goalId));
         if (evidenceDiagnostic is not null)
         {
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold,
                 $"Cohort landing held before mutation because {evidenceDiagnostic}")
             { CriterionEvidenceBlockedGoalIds = evidenceBlockedGoalIds };
         }
@@ -907,8 +888,8 @@ internal static partial class LandingExecutor
         var ownership = RepositoryOwnershipMap.GuardWriteSet(changedFiles);
         if (ownership.RequiresOperatorApproval && !policy.AllowsAutonomousHighRiskOwnership)
         {
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold,
                 "Cohort landing requires operator approval for ownership-protected paths.");
         }
 
@@ -921,7 +902,7 @@ internal static partial class LandingExecutor
         foreach (var goal in denylistHolds)
             OperatorInbox.RecordLandingEscalation(workspace, goal, denylistApprovals[goal.Id].HoldReason, IntegrationBranchName);
         if (denylistHolds.Length > 0)
-            return new AcceptanceCohortLandingResult(AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(GroupedLandingOutcome.RetryableHold,
                 string.Join("; ", denylistHolds.Select(goal => denylistApprovals[goal.Id].HoldReason)));
 
         var currentIntegration = RunGit(
@@ -933,8 +914,8 @@ internal static partial class LandingExecutor
             priorIntegrationRevision = currentIntegration.Output.Trim();
             if (RunGit(executionDirectory, "merge-base", "--is-ancestor", priorIntegrationRevision, liveMain).ExitCode != 0)
             {
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.RetryableHold,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.RetryableHold,
                     "Cohort landing held because the integration branch contains state not present on bound main.");
             }
         }
@@ -945,8 +926,8 @@ internal static partial class LandingExecutor
         {
             foreach (var goal in goals)
                 OperatorInbox.RecordLandingEscalation(workspace, goal, checkoutInspection.Reason!, IntegrationBranchName);
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold, $"Cohort landing held: {checkoutInspection.Reason}");
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold, $"Cohort landing held: {checkoutInspection.Reason}");
         }
 
         // The prepared intent captures the exact integration ref predecessor before either ref moves.
@@ -989,8 +970,8 @@ internal static partial class LandingExecutor
                     goal,
                     $"cohort landing mutation blocked after intent write: {blockReason}");
             }
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold,
                 $"Landing held at mutation boundary: {blockReason}");
         }
 
@@ -1011,8 +992,8 @@ internal static partial class LandingExecutor
                         goal,
                         $"cohort integration ref update failed: {advanceIntegration.Error}");
                 }
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.RetryableHold,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.RetryableHold,
                     $"Cohort integration ref update failed: {advanceIntegration.Error}");
             }
         }
@@ -1032,8 +1013,8 @@ internal static partial class LandingExecutor
                         goal,
                         $"cohort integration ref creation failed: {createIntegration.Error}");
                 }
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.RetryableHold,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.RetryableHold,
                     $"Cohort integration ref creation failed: {createIntegration.Error}");
             }
         }
@@ -1066,10 +1047,10 @@ internal static partial class LandingExecutor
                     goal,
                     $"cohort main compare-and-swap failed: {advanceMain.Error}; {rollbackDetail}");
             }
-            return new AcceptanceCohortLandingResult(
+            return new GroupedLandingResult(
                 rollbackIntegration.ExitCode == 0
-                    ? AcceptanceCohortLandingOutcome.StateInvalidated
-                    : AcceptanceCohortLandingOutcome.RetryableHold,
+                    ? GroupedLandingOutcome.StateInvalidated
+                    : GroupedLandingOutcome.RetryableHold,
                 $"Cohort receipt invalidated because main changed at the compare-and-swap boundary: {advanceMain.Error}; {rollbackDetail}.");
         }
         string? checkoutFailure = null;
@@ -1106,25 +1087,25 @@ internal static partial class LandingExecutor
                     denylistApprovals[goal.Id]));
             StateEffectProposalApplier.ApplyLandedProposals(kernel, goal, workspace, changedFiles, Console.WriteLine);
         }
-        return new AcceptanceCohortLandingResult(
-            AcceptanceCohortLandingOutcome.Advanced,
+        return new GroupedLandingResult(
+            GroupedLandingOutcome.Advanced,
             $"Landed exact tested cohort tree for {goals[0].Id.Value[..8]},{goals[1].Id.Value[..8]}.",
             commit,
             coverage);
     }
 
-    private static AcceptanceCohortLandingResult? CohortLandingDisposition(CohortReceiptTransition? transition)
+    private static GroupedLandingResult? CohortLandingDisposition(CohortReceiptTransition? transition)
     {
         if (transition is { State: CohortReceiptState.Invalidated or CohortReceiptState.RecoveryEscalated,
                 Receipt: { Invalidation: { } invalidation } disposedReceipt })
         {
             var outcome = transition.Value.State == CohortReceiptState.Invalidated
-                ? AcceptanceCohortLandingOutcome.StateInvalidated
-                : AcceptanceCohortLandingOutcome.RetryableHold;
+                ? GroupedLandingOutcome.StateInvalidated
+                : GroupedLandingOutcome.RetryableHold;
             return new(outcome, invalidation.Detail) { DisposedReceipt = disposedReceipt };
         }
         return transition is { Rejection: CohortReceiptRejection.EffectsLanded }
-            ? new(AcceptanceCohortLandingOutcome.RetryableHold,
+            ? new(GroupedLandingOutcome.RetryableHold,
                 "Cohort commit is already reachable. Landing effects are pending recovery.")
             : null;
     }

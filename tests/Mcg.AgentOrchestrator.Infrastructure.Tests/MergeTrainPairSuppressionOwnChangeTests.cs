@@ -22,14 +22,14 @@ public sealed class MergeTrainPairSuppressionOwnChangeTests(CohortCandidateTempl
         var advancedFirst = Projection(1, 3, advancedMain).WithOwnChangeIdentity(() => "first-change");
         var advancedSecond = Projection(2, 4, advancedMain).WithOwnChangeIdentity(() => "second-change");
 
-        var fingerprint = ConductorAcceptanceCohortSelector.PairFingerprint(first, second);
+        var fingerprint = GroupedPairFingerprint.Compute(first, second);
         Assert.Equal(
             $"{first.GoalId.Value}:first-change:{second.GoalId.Value}:second-change:{Main}",
             fingerprint);
-        Assert.Equal(fingerprint, ConductorAcceptanceCohortSelector.PairFingerprint(revisedFirst, revisedSecond));
-        Assert.NotEqual(fingerprint, ConductorAcceptanceCohortSelector.PairFingerprint(revisedFirst, differentSecond));
-        Assert.NotEqual(fingerprint, ConductorAcceptanceCohortSelector.PairFingerprint(advancedFirst, advancedSecond));
-        Assert.NotEqual(fingerprint, ConductorAcceptanceCohortSelector.PairFingerprint(second, first));
+        Assert.Equal(fingerprint, GroupedPairFingerprint.Compute(revisedFirst, revisedSecond));
+        Assert.NotEqual(fingerprint, GroupedPairFingerprint.Compute(revisedFirst, differentSecond));
+        Assert.NotEqual(fingerprint, GroupedPairFingerprint.Compute(advancedFirst, advancedSecond));
+        Assert.NotEqual(fingerprint, GroupedPairFingerprint.Compute(second, first));
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class MergeTrainPairSuppressionOwnChangeTests(CohortCandidateTempl
             $"{first.GoalId.Value}:{first.CandidateRevision}:{second.GoalId.Value}:{second.CandidateRevision}:{Main}";
         var suppressed = new HashSet<string>(StringComparer.Ordinal) { revisionKey };
 
-        Assert.Equal(revisionKey, ConductorAcceptanceCohortSelector.PairFingerprint(first, second));
+        Assert.Equal(revisionKey, GroupedPairFingerprint.Compute(first, second));
         AssertPairSuppressed(first, second, suppressed);
         AssertPairAdmitted(first, Projection(2, 3, Main), suppressed);
     }

@@ -168,7 +168,7 @@ internal static class PassedMergeTrainReceiptAdmission
                 continue;
             }
             var run = operations.Land(selection, eligible, policy);
-            if (run is { LandingOutcome: AcceptanceCohortLandingOutcome.RetryableHold, Receipt: { } pending })
+            if (run is { LandingOutcome: GroupedLandingOutcome.RetryableHold, Receipt: { } pending })
                 holds.PendingLandings.Observe(pending);
             else
                 holds.PendingLandings.Release(receipt);

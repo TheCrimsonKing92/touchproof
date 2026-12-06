@@ -26,7 +26,7 @@ internal sealed partial class ConductorDriver
         {
             return _runAcceptanceCohortOverride(selection, orderedGoals, policy);
         }
-        var pairFingerprint = ConductorAcceptanceCohortSelector.PairFingerprint(
+        var pairFingerprint = GroupedPairFingerprint.Compute(
             selection.Members[0],
             selection.Members[1]);
         var memberPairKey = CohortGateMemberPairKey(selection);
@@ -130,7 +130,7 @@ internal sealed partial class ConductorDriver
             receipt?.Outcome == AcceptanceCohortGateOutcome.Invalidated)
         {
             _cohortAcceptanceStore.SuppressPair(
-                ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+                GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
                 identity.Value);
             return CohortOrdinaryFallback(
                 receipt,
@@ -144,7 +144,7 @@ internal sealed partial class ConductorDriver
                 AcceptanceCohortInvalidationReason.InfrastructureRetryExhausted,
                 "The exact cohort identity already has an indeterminate infrastructure attempt; bounded cohort reuse is exhausted.");
             _cohortAcceptanceStore.SuppressPair(
-                ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+                GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
                 identity.Value);
             return CohortOrdinaryFallback(
                 receipt,
@@ -232,8 +232,8 @@ internal sealed partial class ConductorDriver
             receipt = _cohortAcceptanceStore.InvalidateLanding(
                 identity.Value,
                 AcceptanceCohortInvalidationReason.GoalBranchChanged,
-                $"Post-gate goal branch changed: {BoundCohortDetail(ex.Message)}");
-            return CohortReprojection(receipt, $"post-gate goal branch changed; fresh Ready projection required; detail={BoundCohortDetail(ex.Message)}");
+                $"Post-gate goal branch changed: {GroupedGateDetail.Bound(ex.Message)}");
+            return CohortReprojection(receipt, $"post-gate goal branch changed; fresh Ready projection required; detail={GroupedGateDetail.Bound(ex.Message)}");
         }
         if (receipt.Outcome is AcceptanceCohortGateOutcome.InfrastructureFailure or AcceptanceCohortGateOutcome.Invalidated)
         {
@@ -253,7 +253,7 @@ internal sealed partial class ConductorDriver
             _cohortAcceptanceStore.EnsureAttributionSideEffects(
                 identity.Value,
                 receipt.Attribution,
-                ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+                GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
                 innocentGoalId);
         }
 
@@ -280,8 +280,8 @@ internal sealed partial class ConductorDriver
                 receipt = _cohortAcceptanceStore.InvalidateLanding(
                     identity.Value,
                     AcceptanceCohortInvalidationReason.GoalBranchChanged,
-                    $"Post-gate goal branch changed: {BoundCohortDetail(ex.Message)}");
-                return CohortReprojection(receipt, $"post-gate goal branch changed; fresh Ready projection required; detail={BoundCohortDetail(ex.Message)}");
+                    $"Post-gate goal branch changed: {GroupedGateDetail.Bound(ex.Message)}");
+                return CohortReprojection(receipt, $"post-gate goal branch changed; fresh Ready projection required; detail={GroupedGateDetail.Bound(ex.Message)}");
             }
             var landing = LandingExecutor.ExecuteCohort(
                 _cohortKernel,
@@ -295,7 +295,7 @@ internal sealed partial class ConductorDriver
                 LandingMutationBlocker);
             if (!landing.MainAdvanced)
             {
-                if (landing.Outcome == AcceptanceCohortLandingOutcome.StateInvalidated)
+                if (landing.Outcome == GroupedLandingOutcome.StateInvalidated)
                 {
                     receipt = landing.DisposedReceipt ?? _cohortAcceptanceStore.InvalidateLanding(
                         identity.Value,
@@ -347,11 +347,11 @@ internal sealed partial class ConductorDriver
                 bindings,
                 selection.Members[0].MainRevision,
                 outcome,
-                BoundCohortDetail(detail));
+                GroupedGateDetail.Bound(detail));
             return new ConductorAcceptanceCohortRunResult(
                 Receipt: null,
                 new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal),
-                $"outcome=materialization-failure kind={failure.Outcome} attempt={failure.AttemptId} fallback=ordinary detail={BoundCohortDetail(failure.Detail)}");
+                $"outcome=materialization-failure kind={failure.Outcome} attempt={failure.AttemptId} fallback=ordinary detail={GroupedGateDetail.Bound(failure.Detail)}");
         }
 
         ConductorAcceptanceCohortRunResult CohortReprojection(
@@ -365,7 +365,7 @@ internal sealed partial class ConductorDriver
                 new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal),
                 $"outcome={diagnosticReceipt.Outcome} receipt={diagnosticReceipt.ReceiptId} " +
                 $"invalidation={diagnosticReceipt.Invalidation?.Reason.ToString() ?? "legacy"} fallback=ordinary " +
-                $"detail={BoundCohortDetail(detail)}");
+                $"detail={GroupedGateDetail.Bound(detail)}");
     }
 
     private AcceptanceCohortReceipt? ExecuteAcceptanceCohortGate(
@@ -449,7 +449,7 @@ internal sealed partial class ConductorDriver
             {
                 gateExitCode = deferred.ExitCode;
             }
-            failedChecks = [$"infrastructure:{ex.GetType().Name}:{BoundCohortDetail(ex.Message)}"];
+            failedChecks = [$"infrastructure:{ex.GetType().Name}:{GroupedGateDetail.Bound(ex.Message)}"];
         }
         finally
         {
@@ -585,11 +585,5 @@ internal sealed partial class ConductorDriver
                         GoalLifecycleState.Verified,
                         $"Acceptance cohort {receipt.Identity.Value}: {detail}")),
                 StringComparer.Ordinal),
-            $"outcome={receipt.Outcome} receipt={receipt.ReceiptId} attribution={receipt.Attribution} detail={BoundCohortDetail(detail)}");
-
-    private static string BoundCohortDetail(string value)
-    {
-        var singleLine = value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
-        return singleLine.Length <= 256 ? singleLine : singleLine[..256];
-    }
+            $"outcome={receipt.Outcome} receipt={receipt.ReceiptId} attribution={receipt.Attribution} detail={GroupedGateDetail.Bound(detail)}");
 }

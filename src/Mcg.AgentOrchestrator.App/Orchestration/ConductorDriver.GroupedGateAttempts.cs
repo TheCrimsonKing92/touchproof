@@ -197,7 +197,7 @@ internal sealed partial class ConductorDriver
                     : CohortGateRunIdentity(memberIds);
                 var fingerprint = current.Kind == "train"
                     ? $"train:{current.IdentityValue}"
-                    : ConductorAcceptanceCohortSelector.PairFingerprint(
+                    : GroupedPairFingerprint.Compute(
                         current.Members[0].ToProjection(current.MainRevision),
                         current.Members[1].ToProjection(current.MainRevision));
                 var run = new CohortGateRun(current.StartedAt, memberIds, fingerprint,
@@ -295,7 +295,7 @@ internal sealed partial class ConductorDriver
                 integration.TreeRevision != attempt.CombinedTreeRevision)
                 throw new InvalidOperationException("Grouped cohort gate identity changed before child execution.");
             var receipt = ExecuteAcceptanceCohortGate(integration, identity, bindings,
-                ConductorAcceptanceCohortSelector.PairFingerprint(members[0], members[1]),
+                GroupedPairFingerprint.Compute(members[0], members[1]),
                 CancellationToken.None, null, outerAttemptId: attempt.AttemptId, enterToolPreflight: EnterToolPreflight);
             return CohortChildOutcome.From(receipt, slotsBusyDeferred: receipt is null, attempt.IdentityValue);
         }

@@ -380,7 +380,7 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
                 store,
                 ConductorAutonomyPolicy.Permissive);
 
-            Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
             Assert.Contains(goals[0].Id.Value[..8], result.Message, StringComparison.Ordinal);
             Assert.Contains(
                 missingObligations ? "authoritative refined spec" : "criterion-v1-1:Operator:Pending",

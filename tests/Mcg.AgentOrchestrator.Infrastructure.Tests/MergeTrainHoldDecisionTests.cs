@@ -39,7 +39,7 @@ public sealed class MergeTrainHoldDecisionTests : AcceptanceCohortWorkflowTests
             var result = driver.RunMergeTrain(selection, goals, Policy);
 
             const string message = "Merge train landing held at mutation boundary: Operator paused landing";
-            Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.LandingOutcome);
+            Assert.Equal(GroupedLandingOutcome.RetryableHold, result.LandingOutcome);
             Assert.Equal(message, result.Detail);
             AssertMemberDecisions(result, goals, 4, "landing-did-not-advance-main", "RetryableHold", message);
         });

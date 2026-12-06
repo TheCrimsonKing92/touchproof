@@ -46,7 +46,7 @@ public sealed class MergeTrainFocusedRecheckReceiptContractTests : MergeTrainFoc
             var result = LandingExecutor.ExecuteMergeTrain(train.Kernel, train.Goals.Take(2).ToArray(),
                 OrchestratorWorkspace.ForDirectory(train.Repo), reloaded, train.TrainCommit!, train.Store,
                 ConductorAutonomyPolicy.Permissive);
-            Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
             Assert.All(train.Goals.Take(2), goal => Assert.Equal(GoalStatus.Completed, goal.Status));
             Assert.Equal(reloaded.Identity.TrainTreeRevision, RunGitOutput(train.Repo, "rev-parse", "main^{tree}").Trim());
             Assert.Empty(train.Store.ReadFinalizedLandingTrainIds());
