@@ -13,6 +13,8 @@ internal sealed record AcceptanceGateLanePlan(string SchemaVersion, string Attem
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcceptanceSelectedExecutionRecord? SelectedExecution { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AcceptanceClassOverlapRemoval>? ClassOverlapRemovals { get; init; }
     public IReadOnlyDictionary<string, string> TestSettings { get; init; } = AcceptanceDeclaredTestSettings.Empty;
     public IReadOnlyList<AcceptanceHostTestSettings.Binding> LaneTestSettings { get; init; } = [];
     internal const string CurrentSchemaVersion = "gate-lane-plan.v1";
@@ -33,3 +35,5 @@ internal sealed record AcceptanceGateLanePlan(string SchemaVersion, string Attem
         return FormattableString.Invariant($"GATE_LANE_PLAN schema={SchemaVersion} attempt={attempt} scheduled={scheduled} skipped={Skipped.Count} selected_classes={selectedClassCount} plan_bytes={planBytes.Length} sha256={digest}");
     }
 }
+
+internal sealed record AcceptanceClassOverlapRemoval(string Project, string ClassName, string RemovedFrom, string RetainedIn);

@@ -190,7 +190,8 @@ public sealed class PlannerEvidenceBatchLifecycleTests
         Assert.Contains("second-history", brief);
         Assert.Contains("owner=operator", brief);
         Assert.Contains("AlphaTests", brief);
-        Assert.Contains("identity=", brief);
+        Assert.Contains($"id={Assert.Single(f.Goal.GateTestObligations).PlannerIdentity!.StableId}", brief);
+        Assert.DoesNotContain("identity={", string.Join('\n', EvidenceSection(brief)));
         using var attention = JsonDocument.Parse(AttentionAgentReadView.Render(
             f.Kernel.GetPendingHumanInput(f.Goal.Id), [], goals: f.Kernel.Goals));
         var payload = attention.RootElement.GetProperty("payload");
@@ -519,6 +520,165 @@ public sealed class PlannerEvidenceBatchLifecycleTests
         Assert.Contains("owner=operator", brief);
         Assert.Contains("AlphaTests", brief);
         Assert.Contains("history", brief);
+    }
+
+    [Theory]
+    [InlineData(AgentRole.Developer)]
+    [InlineData(AgentRole.Tester)]
+    [InlineData(AgentRole.Reviewer)]
+    public void WorkerBriefsRenderCurrentObligationsAsCompactReferences(AgentRole role)
+    {
+        var (kernel, goal) = CompactBriefFixture();
+        var obligation = Assert.Single(goal.GateTestObligations, item => item.PlannerEvidence!.EvidenceKey == "candidate-check");
+        var brief = kernel.BuildTaskBrief(goal.Id, goal.Tasks.Single(task => task.RequiredRole == role).Id).Content;
+        var section = EvidenceSection(brief);
+        var id = obligation.PlannerIdentity!.StableId;
+
+        Assert.Contains($"Resolve evidence ids with planner-evidence {goal.Id.Value[..8]}.", section);
+        Assert.Equal($"- obligation criterion=1; key=candidate-check; owner=acceptance-gate; state=awaiting-acceptance; " +
+            $"availability=post-implementation; id={id}; selectors=AlphaTests,Beta\\,Case,Gamma\\nRow",
+            Assert.Single(section, line => line.Contains($"id={id}", StringComparison.Ordinal)));
+        Assert.All(section, line =>
+        {
+            Assert.DoesNotContain("identity={", line);
+            Assert.DoesNotContain("payload=", line);
+        });
+        foreach (var item in goal.GateTestObligations)
+        {
+            Assert.DoesNotContain(JsonSerializer.Serialize(item.PlannerIdentity), brief);
+            Assert.DoesNotContain(JsonSerializer.Serialize(item.PlannerEvidence), brief);
+        }
+    }
+
+    [Fact]
+    public void CompactBriefKeepsBlockersInlineAndHistoryByReference()
+    {
+        var (kernel, goal) = CompactBriefFixture();
+        var brief = kernel.BuildTaskBrief(goal.Id, goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer).Id).Content;
+        var section = EvidenceSection(brief);
+        var pending = Assert.Single(kernel.HumanInputRequests, request => !request.IsCompleted);
+        var answered = Assert.Single(kernel.HumanInputRequests, request => request.IsCompleted);
+        var unavailable = Assert.Single(goal.GateTestObligations, item => item.PlannerEvidence!.Availability == "never-recorded");
+        var historical = Assert.Single(goal.GateTestObligations, item => item.BriefVersion < goal.AuthoritativeBrief.Version);
+
+        Assert.Equal(8, section.Length);
+        Assert.Contains($"- request criterion=3; key=pending-check; owner=operator; state=pending; availability=retrievable; " +
+            $"id={pending.PlannerIdentity!.StableId}; needed=Fetch the receipt\\r\\nfor this candidate; " +
+            "reason=The store is offline\\; retry after maintenance; next=resume-evidence C:\\\\receipts\\n--latest", section);
+        Assert.Contains($"- request criterion=4; key=answered-check; owner=operator; state=answered; " +
+            $"availability=retrievable; id={answered.PlannerIdentity!.StableId}", section);
+        Assert.Contains($"- obligation criterion=2; key=unavailable-check; owner=acceptance-gate; state=awaiting-acceptance; " +
+            $"availability=never-recorded; id={unavailable.PlannerIdentity!.StableId}; selectors=DeferredTests; " +
+            "needed=Generate the candidate receipt; reason=The historical runner never wrote it; next=Acceptance executes exact-candidate selectors", section);
+        var historicalId = historical.PlannerIdentity!.StableId;
+        Assert.Equal($"- historical criterion=5; id={historicalId}; scope=historical",
+            Assert.Single(section, line => line.Contains($"id={historicalId}", StringComparison.Ordinal)));
+        Assert.All(section, line =>
+        {
+            Assert.DoesNotContain(historical.PlannerEvidence!.Needed, line);
+            Assert.DoesNotContain(historical.PlannerEvidence.Reason, line);
+            Assert.DoesNotContain(answered.Answer!, line);
+        });
+    }
+
+    [Fact]
+    public void PlannerBriefRetainsSerializedCurrentAndHistoricalRecords()
+    {
+        var (kernel, goal) = CompactBriefFixture();
+        var brief = kernel.BuildTaskBrief(goal.Id, goal.Tasks.Single(task => task.RequiredRole == AgentRole.Planner).Id).Content;
+        var lines = EvidenceSection(brief);
+        var records = string.Join('\n', lines).Split("\n- identity=", StringSplitOptions.None)[1..];
+        var expected = kernel.HumanInputRequests.Select(item => (item.PlannerIdentity, item.PlannerEvidence))
+            .Concat(goal.GateTestObligations.Select(item => (item.PlannerIdentity, item.PlannerEvidence))).ToArray();
+
+        Assert.Equal(expected.Length, records.Length);
+        foreach (var (identity, payload) in expected)
+        {
+            var prefix = $"{JsonSerializer.Serialize(identity)}; ";
+            var record = Assert.Single(records, record => record.StartsWith(prefix, StringComparison.Ordinal));
+            Assert.Contains($"payload={JsonSerializer.Serialize(payload)}", record);
+        }
+        Assert.Contains(lines, line => line.Contains("scope=historical;", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CompactEvidenceSectionUsesAtMostHalfTheFullCharacters()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Compare full and compact evidence sections");
+        var version = goal.AuthoritativeBrief.Version;
+        var obligations = Enumerable.Range(1, 6).Select(index => CreateObligation(goal, version, new(
+            index, $"candidate-selector-group-{index}", "post-implementation", "acceptance-gate",
+            "Run the named selectors against the exact candidate build and retain the filtered results with their matching candidate identity.",
+            "Acceptance owns this evidence because the worker cannot run the candidate test host while the conductor is preparing its assemblies.",
+            null, null, [$"CandidateLifecycleTests.Group{index}", $"CandidateCommandTests.Group{index}"]))).ToArray();
+        var saved = WithEvidence(kernel, obligations).GetGoal(goal.Id);
+
+        var compact = PlannerEvidenceBriefSection.Build(saved, AgentRole.Developer, []);
+        var full = PlannerEvidenceBriefSection.Build(saved, AgentRole.Planner, []);
+        Assert.Equal(obligations.Length, compact.Count(line => line.StartsWith("- obligation ", StringComparison.Ordinal)));
+        Assert.Equal(obligations.Length, full.Count(line => line.StartsWith("- identity=", StringComparison.Ordinal)));
+        var compactLength = string.Join('\n', compact).Length;
+        var fullLength = string.Join('\n', full).Length;
+        Assert.True(compactLength * 2 <= fullLength, $"Compact: {compactLength} characters. Full: {fullLength} characters.");
+    }
+
+    private static string[] EvidenceSection(string brief)
+    {
+        var lines = brief.ReplaceLineEndings("\n").Split('\n');
+        var start = Array.IndexOf(lines, "## Independent Planner Evidence Requirements");
+        var end = Array.IndexOf(lines, "Historical answers authorize only their bound requirement; future requirements do not block active work.");
+        Assert.True(start >= 0 && end > start, "The Planner evidence section is missing from the brief.");
+        return lines[start..(end + 1)];
+    }
+
+    private static (AgentOrchestratorKernel Kernel, Goal Goal) CompactBriefFixture()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var roles = new[] { AgentRole.Planner, AgentRole.Developer, AgentRole.Tester, AgentRole.Reviewer };
+        var goal = kernel.CreateGoal("Present stored Planner evidence", roles.Select(role => new TaskSpec(TaskId.New(), $"Run {role}", role)).ToArray());
+        var oldVersion = goal.AuthoritativeBrief.Version;
+        var historical = CreateObligation(goal, oldVersion, new(5, "old-check", "post-implementation", "acceptance-gate",
+            "Execute the previous candidate", "This was required for the previous brief", null, null, ["HistoricalTests"]));
+        kernel.ReviseGoalBrief(goal.Id, "Present evidence for the current candidate");
+        var version = goal.AuthoritativeBrief.Version;
+        var current = CreateObligation(goal, version, new(1, "candidate-check", "post-implementation", "acceptance-gate",
+            "Execute the selected tests", "The candidate build is ready", null, null, ["AlphaTests", "Beta,Case", "Gamma\nRow"]));
+        var unavailable = CreateObligation(goal, version, new(2, "unavailable-check", "never-recorded", "acceptance-gate",
+            "Generate the candidate receipt", "The historical runner never wrote it", null, null, ["DeferredTests"]));
+        var pending = Request(3, "pending-check", "Fetch the receipt\r\nfor this candidate", "The store is offline; retry after maintenance");
+        var answered = Request(4, "answered-check", "Fetch the recorded approval", "The operator owns the receipt");
+        answered.Complete("Operator approval body", DateTimeOffset.UnixEpoch, briefVersion: version);
+
+        var loaded = WithEvidence(kernel, [current, unavailable, historical], pending, answered);
+        return (loaded, loaded.GetGoal(goal.Id));
+
+        HumanInputRequest Request(int criterion, string key, string needed, string reason)
+        {
+            var task = goal.Tasks.Single(item => item.RequiredRole == AgentRole.Planner);
+            var identity = new PlannerEvidenceIdentity(goal.Id.Value, task.Id.Value, version, criterion, key);
+            return new(HumanInputRequestId.New(), goal.Id, task.Id, needed, DateTimeOffset.UnixEpoch,
+                resumeCommand: "resume-evidence C:\\receipts\n--latest", plannerIdentity: identity,
+                plannerEvidence: new(criterion, key, "retrievable", null, needed, reason, null, null, null));
+        }
+    }
+
+    private static GateTestObligation CreateObligation(Goal goal, int version, PlannerEvidencePayload payload)
+    {
+        var taskId = goal.Tasks.First().Id.Value;
+        var identity = new PlannerEvidenceIdentity(goal.Id.Value, taskId, version, payload.CriterionIndex, payload.EvidenceKey);
+        return new(identity.StableId, version, payload.Selectors ?? [], taskId, payload.Needed, DateTimeOffset.UnixEpoch, identity, payload);
+    }
+
+    private static AgentOrchestratorKernel WithEvidence(AgentOrchestratorKernel kernel,
+        IReadOnlyList<GateTestObligation> obligations, params HumanInputRequest[] requests)
+    {
+        var snapshot = kernel.ExportSnapshot();
+        return AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = [snapshot.Goals.Single() with { GateTestObligations = obligations }],
+            HumanInputRequests = requests.Select(item => item.ToSnapshot()).ToArray()
+        });
     }
 
     private sealed class Fixture : IDisposable

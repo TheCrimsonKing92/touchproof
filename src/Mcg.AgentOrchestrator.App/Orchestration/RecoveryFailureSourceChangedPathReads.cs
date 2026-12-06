@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using ChangedDeclarations = Mcg.AgentOrchestrator.App.Orchestration.RecoveryFailureSourceChangedPathResolver.ChangedDeclarations;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -11,7 +12,7 @@ internal sealed class RecoveryFailureSourceChangedPathReads
     internal sealed class Entry(RecoveryFailureSourceVerdictMemo.RevisionPair revisions)
     {
         internal RecoveryFailureSourceVerdictMemo.RevisionPair Revisions { get; } = revisions;
-        internal Task<IReadOnlyList<string>>? Read { get; set; }
+        internal Task<ChangedDeclarations>? Read { get; set; }
     }
 
     internal Entry? Observe(GoalId goalId, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions)
@@ -33,8 +34,8 @@ internal sealed class RecoveryFailureSourceChangedPathReads
         }
     }
 
-    internal IReadOnlyList<string>? TryRead(
-        GoalId goalId, Entry entry, Func<Func<IReadOnlyList<string>>> prepareRead)
+    internal ChangedDeclarations? TryRead(
+        GoalId goalId, Entry entry, Func<Func<ChangedDeclarations>> prepareRead)
     {
         lock (_gate)
         {

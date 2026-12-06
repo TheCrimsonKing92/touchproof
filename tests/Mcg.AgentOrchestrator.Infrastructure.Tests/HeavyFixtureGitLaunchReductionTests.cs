@@ -196,7 +196,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
     }
 
     [Fact]
-    public void Evaluate_Reruns_CountsEveryAttemptAndDeduplicatesReceiptPaths()
+    public void Evaluate_Reruns_CountsMaximumPerClassAcrossDistinctSidecars()
     {
         var first = Write("first", Rows(), 4000);
         var rerun = Write("rerun", Rows().Take(1), 200);
@@ -207,11 +207,12 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
             WithinAttemptRerun = new("partition", "failing-trx", "first", "within", 1, [within])
         };
         var result = Assert.IsType<AcceptanceCheckResult>(HeavyFixtureGitLaunchBoundCheck.Evaluate([check, Check(rerun)]));
-        Assert.False(result.Passed);
+        Assert.True(result.Passed);
         Assert.False(result.Advisory);
-        Assert.Equal(1, result.ExitCode);
-        Assert.Contains("launches=4358", result.ResultSummary);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("launches=4000", result.ResultSummary);
         Assert.Contains("rows=169", result.ResultSummary);
+        Assert.Contains("duplicated=AcceptanceCohortWorkflowTestsTrainRedAttribution", result.OutputTail);
     }
 
     [Fact]
@@ -285,7 +286,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
         Assert.Null(HeavyFixtureGitLaunchBoundCheck.Evaluate([]));
     }
 
-    private static IEnumerable<string> Rows() => HeavyFixtureGitLaunchBoundCheck.Baselines.SelectMany(entry =>
+    internal static IEnumerable<string> Rows() => HeavyFixtureGitLaunchBoundCheck.Baselines.SelectMany(entry =>
         entry.ClassName == "MergeTrainFocusedRecheckReceiptAcceptanceTests"
             ? ReplacementClasses.SelectMany(member =>
                 Enumerable.Range(0, member.Rows).Select(index => $"{member.ClassName}.Scenario(row: {index})"))

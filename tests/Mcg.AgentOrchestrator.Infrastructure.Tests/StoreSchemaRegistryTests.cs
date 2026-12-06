@@ -35,8 +35,7 @@ public sealed class StoreSchemaRegistryTests
                 ? "src/Mcg.AgentOrchestrator.Execution/Persistence/BoardFillStoreSetup.cs"
             : entry == StoreSchemaRegistry.RunEvents
                 ? "src/Mcg.AgentOrchestrator.Execution/Persistence/RunEventStoreSetup.cs"
-            : entry == StoreSchemaRegistry.CohortAcceptance || entry == StoreSchemaRegistry.CohortAttributionRetractions ||
-                entry == StoreSchemaRegistry.CohortSoloInheritedReceipts
+            : entry == StoreSchemaRegistry.CohortAcceptance || entry == StoreSchemaRegistry.CohortAttributionRetractions
                 ? "src/Mcg.AgentOrchestrator.Execution/Persistence/CohortAcceptanceStoreSetup.cs"
             : entry.SourceFile).Concat(fragments.Select(fragment => fragment.SourceFile))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
@@ -48,7 +47,7 @@ public sealed class StoreSchemaRegistryTests
             Assert.False(string.IsNullOrWhiteSpace(entry.Family));
         });
         Assert.Equal(new[] { StoreSchemaRegistry.Portfolio, StoreSchemaRegistry.Experiments, StoreSchemaRegistry.ExperimentReplay, StoreSchemaRegistry.Backlog, StoreSchemaRegistry.OperatorIntents, StoreSchemaRegistry.OperatorLessons,
-            StoreSchemaRegistry.OperatorEscapes, StoreSchemaRegistry.DriverUsage, StoreSchemaRegistry.OperatorDirectives, StoreSchemaRegistry.CohortAcceptance, StoreSchemaRegistry.CohortAttributionRetractions, StoreSchemaRegistry.CohortSoloInheritedReceipts, StoreSchemaRegistry.MergeTrainAcceptance, StoreSchemaRegistry.CollaborationItems, StoreSchemaRegistry.RunEvents, StoreSchemaRegistry.DogfoodLog, StoreSchemaRegistry.AuthorClaims, StoreSchemaRegistry.StewardTriggers, StoreSchemaRegistry.JudgePanel, StoreSchemaRegistry.BoardFill, StoreSchemaRegistry.ProgressiveReviewGlanceCircuit, StoreSchemaRegistry.ProgressiveReviewSteering }, entries.Where(entry => entry.CurrentVersion.HasValue).ToArray());
+            StoreSchemaRegistry.OperatorEscapes, StoreSchemaRegistry.DriverUsage, StoreSchemaRegistry.OperatorDirectives, StoreSchemaRegistry.CohortAcceptance, StoreSchemaRegistry.CohortAttributionRetractions, StoreSchemaRegistry.SoloInheritedReceipts, StoreSchemaRegistry.MergeTrainAcceptance, StoreSchemaRegistry.CollaborationItems, StoreSchemaRegistry.RunEvents, StoreSchemaRegistry.DogfoodLog, StoreSchemaRegistry.AuthorClaims, StoreSchemaRegistry.StewardTriggers, StoreSchemaRegistry.JudgePanel, StoreSchemaRegistry.BoardFill, StoreSchemaRegistry.ProgressiveReviewGlanceCircuit, StoreSchemaRegistry.ProgressiveReviewSteering }, entries.Where(entry => entry.CurrentVersion.HasValue).ToArray());
         Assert.Equal("operator-directives", StoreSchemaRegistry.OperatorDirectives.StoreName);
         Assert.Equal(1, StoreSchemaRegistry.OperatorDirectives.CurrentVersion);
         Assert.Equal("operator-directives.db", StoreSchemaRegistry.OperatorDirectives.Database);
