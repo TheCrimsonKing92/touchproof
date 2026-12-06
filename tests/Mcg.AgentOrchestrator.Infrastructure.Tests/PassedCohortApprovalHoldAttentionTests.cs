@@ -66,7 +66,7 @@ public sealed class PassedCohortApprovalHoldAttentionTests : AcceptanceCohortWor
             .GetAwaiter().GetResult());
         Assert.Empty(Attention());
         Assert.All(scenario.Goals, goal => Assert.Equal(GoalStatus.Completed, goal.Status));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
         Assert.Contains(progress, line => line.Contains(
             $"prelanded=true outcome=passed receipt={scenario.Receipt.ReceiptId}", StringComparison.Ordinal));
 

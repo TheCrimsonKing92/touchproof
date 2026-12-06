@@ -20,15 +20,22 @@ internal sealed class WorkerBuildReceiptObservation(BuildReceiptLedger ledger)
         catch (Exception) { _unavailable = true; }
     }
 
-    internal void Record(WorkerBuildInvocation invocation, string publication, long? treeOutputStoreMaxBytes = null)
+    internal void Record(WorkerBuildInvocation invocation, string publication, TreeBuildOutputRestore? restore = null,
+        long? treeOutputStoreMaxBytes = null)
     {
-        var start = invocation.Observations.FirstOrDefault(row => row.Phase == WorkerBuildPhase.CompilerStarted);
+        var restored = invocation.Outcome == WorkerBuildOutcome.Success && invocation.TryGetRestoredEntry() is not null;
+        var startPhase = restored ? WorkerBuildPhase.BuildSlotAcquired : WorkerBuildPhase.CompilerStarted;
+        var start = invocation.Observations.FirstOrDefault(row => row.Phase == startPhase);
         var end = invocation.Observations.LastOrDefault(row => row.Phase == WorkerBuildPhase.Completed);
         if (start is null || end is null) return;
+        var miss = restore?.ReceiptReason;
+        var cache = restored ? "hit" : miss is null ? "none" : "miss";
+        var reason = miss is null ? publication : $"{publication} restore={miss}";
+        var cpuUnavailable = !restored && (_unavailable || _read.Count == 0);
         ledger.Record(invocation.WorktreeRoot, new(end.At, invocation.GoalId, "worker-check", invocation.TreeDigest,
             invocation.Projects.ToArray(), Math.Max(0, (end.At - start.At).TotalMilliseconds),
-            _unavailable || _read.Count == 0 ? null : _cpu,
-            _unavailable || _read.Count == 0 ? "accounting-unavailable" : null, "none", RefusalReason: publication,
+            cpuUnavailable ? null : restored ? 0 : _cpu,
+            cpuUnavailable ? "accounting-unavailable" : null, cache, RefusalReason: reason,
             TreeOutputStoreMaxBytes: treeOutputStoreMaxBytes));
     }
 }
@@ -39,7 +46,7 @@ internal static class WorkerBuildOutputPublication
     internal const string SkippedCompilerFailed = "skipped-compiler-failed";
     internal const string SkippedCandidateChanged = "skipped-candidate-changed";
     internal const string SkippedIdentityIncomplete = "skipped-identity-incomplete";
-    internal const string SkippedTargetCountNotOne = "skipped-target-count-not-one";
+    internal const string SkippedAlreadyStored = "skipped-already-stored";
     internal const string SkippedNoMatchingAcceptanceCheck = "skipped-no-matching-acceptance-check";
     internal const string SkippedAcceptanceTargetDiffers = "skipped-acceptance-target-differs";
     internal const string PublishFailed = "publish-failed";

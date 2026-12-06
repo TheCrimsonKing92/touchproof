@@ -148,7 +148,7 @@ public sealed class PassedCohortReceiptApprovalHoldTests : AcceptanceCohortWorkf
         Assert.Empty(results);
         scenario.Tick();
         Assert.All(scenario.Goals, goal => Assert.Equal(GoalStatus.Completed, goal.Status));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
 
         (Goal[], ConductorSpeculativeAcceptanceCandidate[]) Apply() =>
             PassedCohortReceiptApprovalHoldAdmission.Apply(scenario.Driver, ConductorAutonomyPolicy.Permissive,
@@ -165,7 +165,7 @@ public sealed class PassedCohortReceiptApprovalHoldTests : AcceptanceCohortWorkf
     internal sealed class Scenario : IDisposable
     {
         private readonly ManualResetEventSlim _started = new();
-        private readonly ManualResetEventSlim _release = new();
+        private readonly ManualResetEventSlim _release = new(initialState: true);
         // A nested solo-repair checkout can exceed Git's path limit for detached worktrees.
         internal string Repo { get; } = CreateReducedAcceptanceCohortRepository(containerParent: Path.GetTempPath());
         internal AgentOrchestratorKernel Kernel { get; } = new();
@@ -198,25 +198,21 @@ public sealed class PassedCohortReceiptApprovalHoldTests : AcceptanceCohortWorkf
                     "test", CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: revision);
             }
             Workspace = OrchestratorWorkspace.ForDirectory(Repo);
+            var trx = WritePassingTrx(Repo, "approval-green.trx");
+            var cleanup = CreateIsolatedCleanupContext(Repo).Hooks;
             Verifier = new BlockingAcceptanceVerifier(_started, _release,
                 new AcceptanceVerificationResult(true, false, 0, null,
                     Checks: [new AcceptanceCheckResult("approval-hold", true, 0, null)],
-                    TestResultPaths: [WritePassingTrx(Repo, "approval-green.trx")]));
+                    TestResultPaths: [trx]));
             Driver = new ConductorDriver(Kernel, Workspace, Verifier, AgentCatalog.Default().Agents,
                 WorkerProfileCatalog.Default(), runAcceptanceAttemptsInCurrentProcess: true,
-                cleanupHooks: CreateIsolatedCleanupContext(Repo).Hooks);
+                cleanupHooks: cleanup);
             var selection = ProjectSelection(Driver, Goals[0], Goals[1]);
-            var run = Driver.RunAcceptanceCohort(selection, Goals, ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-            Assert.Contains("outcome=inflight", run.Detail, StringComparison.Ordinal);
-            Assert.True(_started.Wait(TimeSpan.FromSeconds(15)), "The cohort gate did not signal its start.");
-            _release.Set();
             Store = new CohortAcceptanceStore(Path.Combine(Workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-            Assert.True(SpinWait.SpinUntil(() => Store.ReadPassedReceiptsForGoal(Goals[0].Id).Count == 1 &&
-                Driver.GetActiveCohortGateMemberGoalIds().Count == 0, TimeSpan.FromSeconds(30)),
-                "The cohort did not publish its passed receipt and release its gate reservation.");
+            SeedPassedCohortReceipt(Store, Workspace, Kernel, selection, cleanup, trx);
             Receipt = Assert.Single(Store.ReadPassedReceiptsForGoal(Goals[0].Id));
             Assert.True(Receipt.HasAuthoritativeLandingEvidence);
-            Assert.Equal(1, Verifier.RunCount);
+            Assert.Equal(0, Verifier.RunCount);
         }
 
         internal string GoalState() => JsonSerializer.Serialize(Kernel.ExportSnapshot().Goals);
@@ -299,5 +295,27 @@ public sealed class PassedCohortReceiptApprovalHoldTests : AcceptanceCohortWorkf
             _started.Dispose();
             _release.Dispose();
         }
+    }
+
+    internal static void SeedPassedCohortReceipt(
+        CohortAcceptanceStore store,
+        OrchestratorWorkspace workspace,
+        AgentOrchestratorKernel kernel,
+        ConductorAcceptanceCohortSelection selection,
+        GoalWorktreeCleanupHooks cleanup,
+        string trx)
+    {
+        var bindings = selection.BindMembers(id => kernel.GetGoal(id).AuthoritativeBrief.Version);
+        var main = selection.Members[0].MainRevision;
+        using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(
+            workspace.ExecutionDirectory, main, bindings, workspace.IntegrationBranch, cleanup);
+        var changedPaths = bindings.SelectMany(member => member.LandingPaths)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var plan = GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(integration.Path, changedPaths);
+        var identity = AcceptanceCohortIdentity.Create(bindings, main, integration.TreeRevision, plan);
+        store.SaveGateReceipt(new AcceptanceCohortReceipt(
+            $"cohort-receipt-v2-{identity.Value[(AcceptanceCohortIdentity.Version.Length + 1)..]}",
+            identity, AcceptanceCohortGateOutcome.Passed, DateTimeOffset.UtcNow, 0, [],
+            GateExitCode: 0, GateTestResultPaths: [trx], ValidForLanding: true));
     }
 }

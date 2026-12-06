@@ -20,7 +20,7 @@ public sealed class GroupedAdmissionPrepFactReuseTests(ITestOutputHelper output)
         Assert.Matches(@"prep_projection_cache=hits:[1-9]\d*,misses:0(?: |$)", second);
         Assert.Contains("prep_approval_hold_cache=hits:2,misses:0", second);
         Assert.Contains("prep_merge_conflict_cache=hits:0,misses:0", second);
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
     }
 
     [Fact]

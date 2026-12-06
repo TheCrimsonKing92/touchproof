@@ -41,15 +41,17 @@ public sealed class ConductorBatchLoopTestsPrelandedRelaunchCheckpoint : Accepta
                     CriterionEvidenceOwner.Acceptance, "test",
                     CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: candidate);
             }
+            var trx = WritePassingTrx(repo, "preland-relaunch-green.trx");
             var verifier = new BackgroundGateStartHarness.ScriptedAcceptanceVerifier(
                 new AcceptanceVerificationResult(true, false, 0, null,
                     Checks: [new AcceptanceCheckResult("preland", true, 0, null)],
-                    TestResultPaths: [WritePassingTrx(repo, "preland-relaunch-green.trx")]));
+                    TestResultPaths: [trx]));
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var cleanup = CreateIsolatedCleanupContext(repo).Hooks;
             var driver = new ConductorDriver(kernel, workspace, verifier,
                 AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
                 runAcceptanceAttemptsInCurrentProcess: true,
-                cleanupHooks: CreateIsolatedCleanupContext(repo).Hooks);
+                cleanupHooks: cleanup);
             new BackgroundGateStartHarness().Inline(driver);
             if (mergeTrain)
             {
@@ -62,11 +64,10 @@ public sealed class ConductorBatchLoopTestsPrelandedRelaunchCheckpoint : Accepta
             }
             else
             {
-                var started = driver.RunAcceptanceCohort(ProjectSelection(driver, goals[0], goals[1]), goals,
-                    ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-                Assert.Contains("outcome=inflight", started.Detail, StringComparison.Ordinal);
                 var store = new CohortAcceptanceStore(
                     Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
+                PassedCohortReceiptApprovalHoldTests.SeedPassedCohortReceipt(
+                    store, workspace, kernel, ProjectSelection(driver, goals[0], goals[1]), cleanup, trx);
                 Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
             }
 

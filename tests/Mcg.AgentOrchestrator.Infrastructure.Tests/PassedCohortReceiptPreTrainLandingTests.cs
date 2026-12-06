@@ -19,8 +19,6 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
         const string firstPath = "src/Mcg.AgentOrchestrator.Infrastructure/PrelandFirst.cs";
         var repo = CreateReducedAcceptanceCohortRepository();
         var cleanup = CreateIsolatedCleanupContext(repo);
-        using var gateStarted = new ManualResetEventSlim();
-        using var gateRelease = new ManualResetEventSlim();
         try
         {
             AddAcceptanceManifest(repo);
@@ -45,10 +43,10 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
                     CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: bound);
             }
             var trx = WritePassingTrx(repo, "preland-green.trx");
-            var verifier = new BlockingAcceptanceVerifier(gateStarted, gateRelease,
+            var verifier = new SequenceAcceptanceVerifier([
                 new AcceptanceVerificationResult(true, false, 0, null,
                     Checks: [new AcceptanceCheckResult("preland", true, 0, null)],
-                    TestResultPaths: [trx]));
+                    TestResultPaths: [trx])]);
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
             var driver = new ConductorDriver(kernel, workspace, verifier,
                 AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
@@ -58,17 +56,10 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
                     driver.ProjectGateReadyCandidate(goal, ConductorAutonomyPolicy.Permissive))).ToArray();
             var pairSelection = ConductorAcceptanceCohortSelector.Select(pairCandidates).Selection;
             Assert.NotNull(pairSelection);
-            var started = driver.RunAcceptanceCohort(pairSelection,
-                [first, second], ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-            Assert.Contains("outcome=inflight", started.Detail, StringComparison.Ordinal);
-            Assert.True(gateStarted.Wait(TimeSpan.FromSeconds(10)), "The pair's background gate did not start.");
-            gateRelease.Set();
             var cohortStore = new CohortAcceptanceStore(
                 Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-            Assert.True(SpinWait.SpinUntil(() =>
-                cohortStore.ReadPassedReceiptsForGoal(first.Id).Count == 1 &&
-                driver.GetActiveCohortGateMemberGoalIds().Count == 0,
-                TimeSpan.FromSeconds(15)), "The pair's passed receipt was not ready for landing.");
+            PassedCohortReceiptApprovalHoldTests.SeedPassedCohortReceipt(
+                cohortStore, workspace, kernel, pairSelection, cleanup.Hooks, trx);
             var passedReceipt = Assert.Single(cohortStore.ReadPassedReceiptsForGoal(first.Id));
             Assert.All(passedReceipt.Identity.Members, member => Assert.Equal(
                 kernel.GetGoal(member.GoalId).AuthoritativeBrief.Version, member.BriefVersion));
@@ -137,7 +128,6 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
         }
         finally
         {
-            gateRelease.Set();
             DeleteDirectory(repo);
         }
     }

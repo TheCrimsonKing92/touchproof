@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -19,7 +20,7 @@ public sealed class WorkerBuildOutputPublishHostTests
         var run = await BuildAsync(fixture, [Project], reference: reference);
 
         Assert.Equal(WorkerBuildOutcome.Success, run.Response.Outcome);
-        Assert.Equal(WorkerBuildOutputPublication.Published, run.Receipt.RefusalReason);
+        Assert.Equal("published restore=not-found", run.Receipt.RefusalReason);
         Assert.Equal(0L, run.Receipt.TreeOutputStoreMaxBytes);
         Assert.Single(Directory.GetFiles(TreeBuildOutputStore.StoreDirectory(fixture.Storage.RootPath),
             "Feature.dll", SearchOption.AllDirectories));
@@ -32,7 +33,7 @@ public sealed class WorkerBuildOutputPublishHostTests
         var run = await BuildAsync(fixture, [Project], seedStaleOutputs: true);
         Assert.Equal(WorkerBuildOutcome.Success, run.Response.Outcome);
         Assert.Equal(0, run.Response.CompilerExitCode);
-        Assert.Equal(WorkerBuildOutputPublication.Published, run.Receipt.RefusalReason);
+        Assert.Equal("published restore=not-found", run.Receipt.RefusalReason);
 
         var (phase, site) = Acceptance(fixture, run.Receipt.TreeDigest, "Debug", Sdk);
         var result = await AcceptanceDotnetBuildPhase.EnsureAsync(phase, "pre-review-evidence", RestoreOnlyHooks(phase, site));
@@ -44,6 +45,23 @@ public sealed class WorkerBuildOutputPublishHostTests
     }
 
     [Fact]
+    public async Task SuccessfulSingleTargetWorkerBuild_RepeatRestoresWithoutStartingCompiler()
+    {
+        using var fixture = new WorkerBuildRequestFixture(seedRepository: SeedManifest);
+        var first = await BuildAsync(fixture, [Project]);
+        Assert.Equal(1, first.LaunchCount);
+        Assert.Equal("published restore=not-found", first.Receipt.RefusalReason);
+
+        var repeat = await BuildAsync(fixture, [Project], requestKey: "repeat");
+
+        Assert.Equal(WorkerBuildOutcome.Success, repeat.Response.Outcome);
+        Assert.Null(repeat.Response.CompilerExitCode);
+        Assert.Equal(0, repeat.LaunchCount);
+        Assert.Equal("hit", repeat.Receipt.Cache);
+        Assert.Equal(WorkerBuildOutputPublication.SkippedAlreadyStored, repeat.Receipt.RefusalReason);
+    }
+
+    [Fact]
     public async Task SuccessfulSolutionTargetBuild_PublishesAndRestoresThroughAcceptance()
     {
         using var fixture = new WorkerBuildRequestFixture(seedRepository: root => SeedSolution(root));
@@ -52,7 +70,7 @@ public sealed class WorkerBuildOutputPublishHostTests
 
         Assert.Equal(WorkerBuildOutcome.Success, run.Response.Outcome);
         Assert.Equal(0, run.Response.CompilerExitCode);
-        Assert.Equal(WorkerBuildOutputPublication.Published, run.Receipt.RefusalReason);
+        Assert.Equal("published restore=not-found", run.Receipt.RefusalReason);
         Assert.Equal(2, run.LaunchCount);
         Assert.NotNull(solutionBuild);
 
@@ -90,7 +108,7 @@ public sealed class WorkerBuildOutputPublishHostTests
                 ? WorkerBuildRequestFixture.OtherProject : "../" + Project),
             onSolutionBuild: info => builtTarget = info.ArgumentList[1]);
 
-        Assert.Equal(WorkerBuildOutputPublication.Published, run.Receipt.RefusalReason);
+        Assert.Equal("published restore=not-found", run.Receipt.RefusalReason);
         Assert.Equal(2, run.LaunchCount);
         Assert.Equal(explicitSolution, builtTarget);
     }
@@ -103,7 +121,7 @@ public sealed class WorkerBuildOutputPublishHostTests
     {
         using var fixture = new WorkerBuildRequestFixture(seedRepository: SeedManifest);
         var run = await BuildAsync(fixture, [Project]);
-        Assert.Equal(WorkerBuildOutputPublication.Published, run.Receipt.RefusalReason);
+        Assert.Equal("published restore=not-found", run.Receipt.RefusalReason);
         var digest = variation == "tree" ? BuildReceipt.Digest(new string('f', 40)) : run.Receipt.TreeDigest;
         var (phase, site) = Acceptance(fixture, digest, variation == "configuration" ? "Release" : "Debug",
             variation == "sdk" ? "10.0.101" : Sdk);
@@ -122,7 +140,6 @@ public sealed class WorkerBuildOutputPublishHostTests
     [InlineData("missing-sdk", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedIdentityIncomplete)]
     [InlineData("worker-sdk", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedIdentityIncomplete)]
     [InlineData("extra-property", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedIdentityIncomplete)]
-    [InlineData("extra-project", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedTargetCountNotOne)]
     [InlineData("unmatched-check", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedNoMatchingAcceptanceCheck)]
     [InlineData("solution-excludes-project", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.SkippedAcceptanceTargetDiffers)]
     [InlineData("cancelled", WorkerBuildOutcome.Success, 0, WorkerBuildOutputPublication.PublishFailed)]
@@ -130,36 +147,51 @@ public sealed class WorkerBuildOutputPublishHostTests
     public async Task IneligibleOrFailedPublication_PreservesCompilerOutcome(string scenario, WorkerBuildOutcome outcome,
         int compilerExit, string publication)
     {
-        using var fixture = new WorkerBuildRequestFixture(extraProject: scenario is "extra-project" or "solution-excludes-project", seedRepository: root =>
+        using var fixture = new WorkerBuildRequestFixture(extraProject: scenario == "solution-excludes-project", seedRepository: root =>
         {
             SeedManifest(root);
-            if (scenario == "solution-excludes-project") WriteSolution(root, Solution, WorkerBuildRequestFixture.OtherProject);
-            if (scenario == "extra-property")
+            if (scenario == "solution-excludes-project")
+            {
+                WriteSolution(root, Solution, WorkerBuildRequestFixture.OtherProject);
+                File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"),
+                    $$"""{"checks":[{"type":"dotnet-test","project":"{{Solution}}","arguments":["--configuration","Debug"]}]}""");
+            }
+            else if (scenario == "extra-property")
                 File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"),
                     $$"""{"checks":[{"type":"dotnet-test","project":"{{Project}}","arguments":["--configuration","Debug","-p:DefineConstants=ACCEPTANCE_ONLY"]}]}""");
             else if (scenario == "unmatched-check")
                 File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"),
                     $$"""{"checks":[{"type":"dotnet-test","project":"{{WorkerBuildRequestFixture.OtherProject}}","arguments":["--configuration","Debug"]}]}""");
         });
-        var projects = scenario == "extra-project" ? new[] { Project, WorkerBuildRequestFixture.OtherProject } : [Project];
         var probes = 0;
-        var run = await BuildAsync(fixture, projects, compilerExit, (command, _) =>
+        var run = await BuildAsync(fixture, [Project], compilerExit, (command, _) =>
         {
             probes++;
-            if (probes == 2 && scenario == "changed-tree")
-                File.AppendAllText(Path.Combine(fixture.RepositoryRoot, WorkerBuildRequestFixture.Source), "\n// changed during identity probe");
-            if (probes == 2 && scenario == "cancelled") fixture.Lifetime.Cancel();
             return Probe(command, scenario == "missing-sdk" ? "" : probes == 2 && scenario == "worker-sdk" ? "10.0.101" : Sdk,
                 scenario == "solution-excludes-project" ? WorkerBuildRequestFixture.OtherProject : Project);
-        }, scenario == "store-error" ? _ => throw new IOException("fixture store unavailable") : null);
+        }, scenario == "store-error" ? _ => throw new IOException("fixture store unavailable") : null,
+            onCompleted: () =>
+            {
+                if (scenario == "changed-tree")
+                    File.AppendAllText(Path.Combine(fixture.RepositoryRoot, WorkerBuildRequestFixture.Source), "\n// changed before publication");
+                if (scenario == "cancelled") fixture.Lifetime.Cancel();
+            });
 
         Assert.Equal(outcome, run.Response.Outcome);
         Assert.Equal(compilerExit, run.Response.CompilerExitCode);
         Assert.Equal(outcome == WorkerBuildOutcome.Success
             ? "Host observed all scoped compiler/build exits successfully."
             : "Host observed compiler/build exit failure.", run.Response.Diagnostic);
-        Assert.Equal(publication, run.Receipt.RefusalReason);
-        Assert.Equal(projects.Length, run.LaunchCount);
+        var restoreReason = scenario switch
+        {
+            "compiler-exit" or "changed-tree" or "cancelled" => "not-found",
+            "missing-sdk" or "worker-sdk" => "identity-incomplete",
+            "store-error" => "cache-io-failure:IOException",
+            _ => null,
+        };
+        Assert.Equal(restoreReason is null ? "none" : "miss", run.Receipt.Cache);
+        Assert.Equal(restoreReason is null ? publication : $"{publication} restore={restoreReason}", run.Receipt.RefusalReason);
+        Assert.Equal(1, run.LaunchCount);
         var (phase, site) = Acceptance(fixture, run.Receipt.TreeDigest, "Debug", Sdk);
         await TreeBuildOutputReuse.TryRestoreAsync(phase, site);
         Assert.Equal(new TreeBuildOutputRestore(TreeBuildOutputRefusal.NotFound), phase.TreeOutputRestore);
@@ -182,7 +214,7 @@ public sealed class WorkerBuildOutputPublishHostTests
         Assert.Equal(WorkerBuildOutcome.Success, run.Response.Outcome);
         Assert.Equal(0, run.Response.CompilerExitCode);
         Assert.Equal("Host observed all scoped compiler/build exits successfully.", run.Response.Diagnostic);
-        Assert.Equal(WorkerBuildOutputPublication.PublishFailed, run.Receipt.RefusalReason);
+        Assert.Equal("publish-failed restore=not-found", run.Receipt.RefusalReason);
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
             .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.True(invocation.CustodyReleased);
@@ -196,13 +228,16 @@ public sealed class WorkerBuildOutputPublishHostTests
         WorkerBuildRequestFixture fixture, string[] projects, int compilerExit = 0,
         Func<string[], CancellationToken, Task<string?>>? probe = null, Func<string, TreeBuildOutputStore?>? resolveStore = null,
         bool seedStaleOutputs = false, WorkerBuildHostReference? reference = null,
-        Action<ProcessStartInfo>? onSolutionBuild = null, int solutionExit = 0)
+        Action<ProcessStartInfo>? onSolutionBuild = null, int solutionExit = 0, Action? onCompleted = null,
+        string requestKey = "publish-test")
     {
         var rows = new List<string>();
         var launches = 0;
         var host = new WorkerBuildRequestHost(reference ?? fixture.Reference, fixture.Time,
             observe: invocation =>
             {
+                if (invocation.Observations.Last().Phase == WorkerBuildPhase.Completed && !invocation.CustodyReleased &&
+                    invocation.StructuralCheck is null) onCompleted?.Invoke();
                 if (!seedStaleOutputs || invocation.Phase != WorkerBuildPhase.BuildSlotAcquired) return;
                 var bin = Path.Combine(DotnetBuildEnvironmentManager.GoalArtifactsPath(fixture.GoalId, fixture.Storage), "bin");
                 Directory.CreateDirectory(bin);
@@ -222,15 +257,14 @@ public sealed class WorkerBuildOutputPublishHostTests
             resolveOutputStore: reference is null ? resolveStore ?? (_ => new TreeBuildOutputStore(StoreRoot(fixture))) : null,
             runOutputIdentityProbe: probe ?? ((command, _) => Probe(command, Sdk)));
         using var current = Process.GetCurrentProcess();
-        var response = await host.ExecuteAsync(new WorkerBuildRequest(1, "publish-test", projects, "Debug"),
+        var response = await host.ExecuteAsync(new WorkerBuildRequest(1, requestKey, projects, "Debug"),
             WorkerBuildRequestChannel.ReadIdentity(current), fixture.Lifetime.Token);
         fixture.ApplyJournals();
         Assert.True(BuildReceipt.TryParse(Assert.Single(rows), out var receipt));
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
-            .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
+            .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations, item => item.Id == response.InvocationId);
         Assert.Equal(invocation.TreeDigest, receipt!.TreeDigest);
         Assert.Equal("worker-check", receipt.Origin);
-        Assert.Equal("none", receipt.Cache);
         return (response, receipt, launches);
     }
 
@@ -287,9 +321,17 @@ public sealed class WorkerBuildOutputPublishHostTests
             return Task.FromResult<string?>($"Project(s)\n----------\n{solutionProject.Replace('/', '\\')}");
 
         var configuration = Assert.Single(command, argument => argument.StartsWith("-p:Configuration=", StringComparison.Ordinal));
-        return Task.FromResult<string?>($$$"""
-            {"Properties":{"Configuration":"{{{configuration["-p:Configuration=".Length..]}}}","NETCoreSdkVersion":"{{{sdk}}}"}}
-            """);
+        const string artifactsProperty = "-p:ArtifactsPath=";
+        var artifacts = command.FirstOrDefault(argument => argument.StartsWith(artifactsProperty, StringComparison.Ordinal));
+        return Task.FromResult<string?>(JsonSerializer.Serialize(new
+        {
+            Properties = new
+            {
+                Configuration = configuration["-p:Configuration=".Length..],
+                NETCoreSdkVersion = sdk,
+                TargetPath = artifacts is null ? null : Path.Combine(artifacts[artifactsProperty.Length..], "bin", "Feature.dll")
+            }
+        }));
     }
 
     private static void SeedSolution(string root, string project = Project)
