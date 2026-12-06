@@ -203,15 +203,16 @@ internal static partial class ProcessTreeGuiSuppression
     internal static Process? StartWithLaunchLock(ProcessStartInfo startInfo,
         LaunchLockEntryPoint entry = LaunchLockEntryPoint.Start, ErrorModeAccess? access = null,
         Action? lockContended = null) =>
-        CreateWithLaunchLock(() => Process.Start(startInfo), startInfo.UseShellExecute, entry, access, lockContended);
+        CreateWithLaunchLock(() => Process.Start(startInfo), startInfo, entry, access, lockContended);
 
     internal static bool StartWithLaunchLock(Process process) =>
         CreateWithLaunchLock(() => LaunchLockChildCpuTracker.TrackStarted(process.Start(), process),
-            process.StartInfo.UseShellExecute, LaunchLockEntryPoint.Start, null, null);
+            process.StartInfo, LaunchLockEntryPoint.Start, null, null);
 
-    private static T CreateWithLaunchLock<T>(Func<T> create, bool shellExecute, LaunchLockEntryPoint entry,
+    private static T CreateWithLaunchLock<T>(Func<T> create, ProcessStartInfo startInfo, LaunchLockEntryPoint entry,
         ErrorModeAccess? access, Action? lockContended)
     {
+        var shellExecute = startInfo.UseShellExecute;
         if (!OperatingSystem.IsWindows()) return create();
         EnsureLaunchSuppression(entry, access ?? ErrorModeAccess.Native);
         // ShellExecute does not inherit the process's inheritable handle set.
@@ -228,6 +229,7 @@ internal static partial class ProcessTreeGuiSuppression
         {
             var holdEnded = Stopwatch.GetTimestamp();
             Monitor.Exit(WindowsLaunchLock);
+            using var siteScope = LaunchLockSiteCapture.BeginLaunch(startInfo);
             LaunchLockTelemetry.Record(entry, acquired - waitStarted,
                 holdEnded - acquired, holdEnded - acquired);
         }

@@ -10,11 +10,29 @@ internal static class LaunchLockSiteCapture
     // it before draining output or invoking observers, including for nested launches.
     [ThreadStatic] private static IReadOnlyList<string>? gitArguments;
 
+    // Open only around recording so launch callbacks cannot inherit this launch's metadata.
+    [ThreadStatic] private static ProcessStartInfo? launchStartInfo;
+
     internal static IDisposable BeginGit(IReadOnlyList<string> arguments)
     {
         var scope = new GitScope(gitArguments);
         gitArguments = arguments;
         return scope;
+    }
+
+    internal static LaunchScope BeginLaunch(ProcessStartInfo startInfo)
+    {
+        var scope = new LaunchScope(launchStartInfo);
+        launchStartInfo = startInfo;
+        return scope;
+    }
+
+    internal static bool IsGitExecutable(string? fileName)
+    {
+        var name = Path.GetFileName(fileName.AsSpan().Trim().Trim('"'));
+        return OperatingSystem.IsWindows()
+            ? name.Equals("git", StringComparison.OrdinalIgnoreCase) || name.Equals("git.exe", StringComparison.OrdinalIgnoreCase)
+            : name.SequenceEqual("git");
     }
 
     internal static string GitSubcommand(IReadOnlyList<string> arguments)
@@ -31,8 +49,7 @@ internal static class LaunchLockSiteCapture
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static LaunchLockSite Capture(LaunchLockEntryPoint entry)
     {
-        var git = entry == LaunchLockEntryPoint.GitCli && gitArguments is { } arguments
-            ? GitSubcommand(arguments) : "-";
+        var git = CaptureGitSubcommand(entry);
         try
         {
             foreach (var frame in new StackTrace(false).GetFrames())
@@ -43,6 +60,21 @@ internal static class LaunchLockSiteCapture
         }
         catch { } // Attribution must not change whether a process can launch.
         return new("Unknown.Unknown", git);
+    }
+
+    private static string CaptureGitSubcommand(LaunchLockEntryPoint entry)
+    {
+        try
+        {
+            if (launchStartInfo is { } info)
+            {
+                if (!IsGitExecutable(info.FileName)) return "-";
+                if (info.ArgumentList is { Count: > 0 } effectiveArguments) return GitSubcommand(effectiveArguments);
+            }
+            return entry == LaunchLockEntryPoint.GitCli && gitArguments is { } arguments
+                ? GitSubcommand(arguments) : "-";
+        }
+        catch { return "-"; } // Keep site attribution when the launch metadata cannot be read.
     }
 
     private static bool IsPlumbing(Type type)
@@ -70,5 +102,10 @@ internal static class LaunchLockSiteCapture
     private sealed class GitScope(IReadOnlyList<string>? previous) : IDisposable
     {
         public void Dispose() => gitArguments = previous;
+    }
+
+    internal readonly struct LaunchScope(ProcessStartInfo? previous) : IDisposable
+    {
+        public void Dispose() => launchStartInfo = previous;
     }
 }

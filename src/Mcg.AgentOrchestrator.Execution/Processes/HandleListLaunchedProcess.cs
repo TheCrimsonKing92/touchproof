@@ -257,6 +257,7 @@ internal sealed class HandleListLaunchedProcess : IDisposable
         finally
         {
             foreach (var child in children) child.Dispose();
+            using var siteScope = LaunchLockSiteCapture.BeginLaunch(StartInfo);
             LaunchLockTelemetry.Record(entry, waitTicks, holdTicks ?? Stopwatch.GetTimestamp() - started, createTicks);
         }
     }

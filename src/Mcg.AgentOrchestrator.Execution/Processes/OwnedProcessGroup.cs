@@ -941,6 +941,7 @@ internal sealed class OwnedProcessGroup : IDisposable
             }
             finally
             {
+                using var siteScope = LaunchLockSiteCapture.BeginLaunch(startInfo);
                 LaunchLockTelemetry.Record(LaunchLockEntryPoint.AcquireSuppressedChildSpawn, waitTicks,
                     holdTicks ?? Stopwatch.GetTimestamp() - windowStarted, createTicks);
             }
