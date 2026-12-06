@@ -62,6 +62,9 @@ internal sealed record StorageRetentionResult(
     public IReadOnlyDictionary<string, long> RetainedBytesByReason { get; init; } =
         StorageRetentionMaintenance.SumRetainedAttemptBytes([]);
 
+    public int PreReviewDirectoriesVisited { get; init; }
+    public int PreReviewDirectoryFailures { get; init; }
+
     internal IReadOnlyDictionary<string, AcceptanceArtifactOwnerBackfill.Outcome> AcceptanceArtifactOwnerBackfills { get; init; } =
         ReadOnlyDictionary<string, AcceptanceArtifactOwnerBackfill.Outcome>.Empty;
 }
@@ -331,7 +334,9 @@ internal static partial class StorageRetentionMaintenance
             return BuildResult(sweepId, decisions, attemptDecisions.RetainedBytes()) with
             {
                 Duration = Stopwatch.GetElapsedTime(startedTimestamp),
-                AcceptanceArtifactOwnerBackfills = attemptDecisions.OwnerBackfills
+                AcceptanceArtifactOwnerBackfills = attemptDecisions.OwnerBackfills,
+                PreReviewDirectoriesVisited = attemptDecisions.PreReviewDirectoriesVisited,
+                PreReviewDirectoryFailures = attemptDecisions.PreReviewDirectoryFailures
             };
         }
         finally
@@ -472,6 +477,24 @@ internal static partial class StorageRetentionMaintenance
         internal List<EvidenceRetentionDecision> Decisions => decisions;
         internal IReadOnlyDictionary<string, AcceptanceArtifactOwnerBackfill.Outcome> OwnerBackfills =>
             _ownerBackfills.AsReadOnly();
+
+        internal int PreReviewDirectoriesVisited { get; private set; }
+        internal int PreReviewDirectoryFailures { get; private set; }
+
+        internal void RecordDirectoryVisit(EvidenceArtifactFamily family)
+        {
+            if (family == EvidenceArtifactFamily.PreReviewEvidenceAttempts)
+                PreReviewDirectoriesVisited++;
+        }
+
+        internal void RecordDirectoryFailure(EvidenceArtifactFamily family, string directory, string goalId, Exception error)
+        {
+            decisions.Add(new EvidenceRetentionDecision(
+                family, EvidenceRetentionAction.RetainedUndecidable, directory, goalId,
+                EvidenceOwnerResolution.Unrecorded, "goal-directory-sweep-failed", FailureExceptionType: error.GetType().Name));
+            if (family == EvidenceArtifactFamily.PreReviewEvidenceAttempts)
+                PreReviewDirectoryFailures++;
+        }
 
         internal void RecordOwnerBackfill(string goalDirectory, AcceptanceArtifactOwnerBackfill.Outcome outcome) =>
             _ownerBackfills[Path.GetFullPath(goalDirectory)] = outcome;
@@ -852,6 +875,12 @@ internal static partial class StorageRetentionMaintenance
         var decisions = attemptDecisions.Decisions;
         var receipts = 0;
         var deleted = 0;
+        var isPreReview = family == EvidenceArtifactFamily.PreReviewEvidenceAttempts;
+        var passInterrupted = false;
+        // These hooks simulate cuts of the whole pass. The enumerator represents directory I/O.
+        var beforeAttemptCandidateDeletion = PreservePassInterruption(beforeAttemptCandidateDeletionForTests);
+        var beforeEachAttemptCandidateDeletion = PreservePassInterruption(beforeEachAttemptCandidateDeletionForTests);
+        var attemptDirectoryPassObserver = PreservePassInterruption(attemptDirectoryPassObserverForTests);
         string? previous = null;
         foreach (var goalDirectory in Directory.EnumerateDirectories(root, "*", SearchOption.TopDirectoryOnly)
             .OrderBy(Path.GetFileName, StringComparer.Ordinal).ToArray())
@@ -860,6 +889,41 @@ internal static partial class StorageRetentionMaintenance
             if (cursor.ShouldSkip(cursorFamily, name)) continue;
             if (previous is not null) cursor.Advance(cursorFamily, previous);
             previous = name;
+            attemptDecisions.RecordDirectoryVisit(family);
+            try
+            {
+                SweepGoalDirectory(goalDirectory, name);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !passInterrupted)
+            {
+                attemptDecisions.RecordDirectoryFailure(family, goalDirectory, name, ex);
+            }
+        }
+
+        cursor.MarkFamilyComplete(cursorFamily);
+        return (receipts, deleted);
+
+        Action<T>? PreservePassInterruption<T>(Action<T>? hook)
+        {
+            if (hook is null)
+                return null;
+
+            return value =>
+            {
+                try
+                {
+                    hook(value);
+                }
+                catch
+                {
+                    passInterrupted = true;
+                    throw;
+                }
+            };
+        }
+
+        void SweepGoalDirectory(string goalDirectory, string goalId)
+        {
             using var attemptLease = MutexLease.TryAcquire(AttemptLeaseNameFor(goalDirectory));
             if (attemptLease is null)
             {
@@ -870,7 +934,7 @@ internal static partial class StorageRetentionMaintenance
                     null,
                     EvidenceOwnerResolution.Unrecorded,
                     "attempt-writer-lease-unavailable"));
-                continue;
+                return;
             }
 
             var candidates = new List<(
@@ -883,11 +947,10 @@ internal static partial class StorageRetentionMaintenance
                 bool RequireOwner,
                 bool AgesOutOfProtection,
                 FinishedAttemptEvidenceSummary.FileStamp? SummaryStamp)>();
-            var goalId = Path.GetFileName(goalDirectory);
             if (goalId.Equals("operator", StringComparison.OrdinalIgnoreCase))
             {
                 deleted += SweepOperatorAttemptEntries(goalDirectory, family, now, reclaim, attemptDecisions);
-                continue;
+                return;
             }
             var attemptRecords = new AttemptRecordPassCache(goalDirectory, goalId, attemptRecordParseObserver);
             if (attemptRecords.HolderDirectoryPreventsRetention(out var holderMetadataInvalidReason))
@@ -896,7 +959,7 @@ internal static partial class StorageRetentionMaintenance
                     holderMetadataInvalidReason is null ? EvidenceRetentionAction.Preserved : EvidenceRetentionAction.RetainedUndecidable,
                     goalDirectory, goalId, EvidenceOwnerResolution.Unrecorded,
                     holderMetadataInvalidReason ?? "acceptance-holder-unsettled"));
-                continue;
+                return;
             }
             var owners = goals.Where(goal => goal.GoalId.Equals(goalId, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (owners.Length != 1)
@@ -904,7 +967,7 @@ internal static partial class StorageRetentionMaintenance
                 if (owners.Length == 0 && goals.Any(goal => !goal.IsStoreStandIn))
                 {
                     deleted += TryReclaimUnknownGoalDirectory(goalDirectory, family, now, reclaim, attemptDecisions);
-                    continue;
+                    return;
                 }
                 attemptDecisions.AddDirectory(new EvidenceRetentionDecision(
                     family,
@@ -913,7 +976,7 @@ internal static partial class StorageRetentionMaintenance
                     null,
                     owners.Length == 0 ? EvidenceOwnerResolution.Unmatched : EvidenceOwnerResolution.AmbiguousPrefix,
                     "goal-directory-has-no-unique-full-id-owner"));
-                continue;
+                return;
             }
 
             var goal = owners[0];
@@ -922,7 +985,7 @@ internal static partial class StorageRetentionMaintenance
                 attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                     goalDirectory, goal.GoalId, EvidenceOwnerResolution.Unrecorded,
                     "goal-directory-has-no-unique-full-id-owner"));
-                continue;
+                return;
             }
             if (!goal.IsTerminal)
             {
@@ -933,7 +996,7 @@ internal static partial class StorageRetentionMaintenance
                     goal.GoalId,
                     EvidenceOwnerResolution.NonTerminal,
                     "non-terminal-evidence-unbounded-by-policy"));
-                continue;
+                return;
             }
 
             if (!attemptRecords.TryRead(out var attempts, out var invalidReason))
@@ -945,7 +1008,7 @@ internal static partial class StorageRetentionMaintenance
                     goal.GoalId,
                     EvidenceOwnerResolution.UniqueTerminal,
                     invalidReason));
-                continue;
+                return;
             }
 
             var live = attempts.FirstOrDefault(attempt => !attempt.Reconciled);
@@ -960,13 +1023,13 @@ internal static partial class StorageRetentionMaintenance
                     "attempt-is-unreconciled",
                     live.AttemptId,
                     live.Ordinal));
-                continue;
+                return;
             }
 
             var retainedAttemptIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ownerRecords = new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId);
             var pastTerminalWindow = TerminalGoalEvidenceAging.IsPastTerminalWindow(goal, attempts, now, reclaim);
-            var pastVerboseWindow = family == EvidenceArtifactFamily.AcceptanceGateAttempts &&
+            var pastVerboseWindow = (!isPreReview || !pastTerminalWindow) &&
                 TerminalGoalEvidenceAging.IsPastVerboseEvidenceWindow(goal, attempts, now, reclaim);
             if (IsReclaimableTerminalStatus(goal.Status))
             {
@@ -974,10 +1037,11 @@ internal static partial class StorageRetentionMaintenance
                 if (pastTerminalWindow || pastVerboseWindow)
                 {
                     // Before the whole-attempt window, the short window only authorizes per-file reduction.
-                    var excludedAttemptIds = pastTerminalWindow
-                        ? EvidenceRetentionPolicy.ProtectedAttemptIds(attempts)
-                        : attempts.Select(attempt => attempt.AttemptId);
-                    var exclusions = excludedAttemptIds.Select(attemptId => AttemptOwnerKey(goal.GoalId, attemptId))
+                    var protectedIds = EvidenceRetentionPolicy.ProtectedAttemptIds(attempts);
+                    var exclusions = attempts.Where(attempt => pastTerminalWindow
+                            ? protectedIds.Contains(attempt.AttemptId)
+                            : !isPreReview || !protectedIds.Contains(attempt.AttemptId))
+                        .Select(attempt => AttemptOwnerKey(goal.GoalId, attempt.AttemptId))
                         .ToHashSet(StringComparer.Ordinal);
                     exclusions.UnionWith(attempts.Select(attempt => AttemptOwnerKey(goal.GoalId, attempt.AttemptId))
                         .Where(retainedMtpAttemptOwnerKeys.Contains));
@@ -988,13 +1052,13 @@ internal static partial class StorageRetentionMaintenance
                     ownerRecords: ownerRecords);
                 if (!Directory.Exists(goalDirectory))
                 {
-                    continue;
+                    return;
                 }
                 if (!attemptRecords.TryRead(out attempts, out invalidReason))
                 {
                     attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                         goalDirectory, goal.GoalId, EvidenceOwnerResolution.UniqueTerminal, invalidReason));
-                    continue;
+                    return;
                 }
             }
 
@@ -1010,9 +1074,7 @@ internal static partial class StorageRetentionMaintenance
             var retainedTrxAttemptIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var trxPath in Directory.EnumerateFiles(goalDirectory, "*.trx", SearchOption.AllDirectories))
             {
-                var owner = finishedReductions is null
-                    ? EvidenceRetentionPolicy.ResolveOwner(attempts, trxPath, ownerRecords)
-                    : ResolveFinishedAttemptOwner(root, goal.GoalId, attempts, trxPath, ownerRecords);
+                var owner = ResolveArtifactOwner(trxPath);
                 if (owner.Attempt is null && !owner.Ambiguous)
                 {
                     owner = EvidenceRetentionPolicy.ResolveLegacyOwner(attempts, trxPath);
@@ -1174,9 +1236,7 @@ internal static partial class StorageRetentionMaintenance
                 if (AcceptanceArtifactOwnerRecord.IsCommittedPath(path))
                     continue;
 
-                var owner = finishedReductions is null
-                    ? EvidenceRetentionPolicy.ResolveOwner(attempts, path, ownerRecords)
-                    : ResolveFinishedAttemptOwner(root, goal.GoalId, attempts, path, ownerRecords);
+                var owner = ResolveArtifactOwner(path);
                 FinishedAttemptEvidenceSummary.FileStamp? summaryStamp = null;
                 if (owner.Attempt is { } summaryOwner && finishedReductions is not null &&
                     finishedReductions.TryGetValue(summaryOwner.AttemptId, out var coverage))
@@ -1312,7 +1372,7 @@ internal static partial class StorageRetentionMaintenance
                 goalDirectory, goal.GoalId, attemptDirectoryEnumeratorForTests, attemptRecords);
             var snapshotMatchesDiscovery = snapshot.AttemptFactsUnchanged(attempts);
             var directoryDeleted = 0;
-            beforeAttemptCandidateDeletionForTests?.Invoke(goalDirectory);
+            beforeAttemptCandidateDeletion?.Invoke(goalDirectory);
             var refreshedOwnerRecords = new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId);
             foreach (var candidate in candidates
                 .OrderBy(item => item.File.Extension.Equals(".json", StringComparison.OrdinalIgnoreCase) &&
@@ -1474,7 +1534,7 @@ internal static partial class StorageRetentionMaintenance
                 }
 
                 if (!snapshot.TryPrepareDeletion(candidate.File.FullName, candidate.Length,
-                    candidate.LastWriteTimeUtc, beforeEachAttemptCandidateDeletionForTests, out var refusalReason))
+                    candidate.LastWriteTimeUtc, beforeEachAttemptCandidateDeletion, out var refusalReason))
                 {
                     attemptDecisions.AddFile(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                         candidate.File.FullName, candidate.GoalId, EvidenceOwnerResolution.UniqueTerminal,
@@ -1544,12 +1604,22 @@ internal static partial class StorageRetentionMaintenance
                     goalDirectory, goal.GoalId, EvidenceOwnerResolution.UniqueTerminal,
                     "retention-facts-changed-during-sweep", FactRevision: snapshot.Revision));
             }
-            attemptDirectoryPassObserverForTests?.Invoke(new AttemptDirectoryPassStats(
+            attemptDirectoryPassObserver?.Invoke(new AttemptDirectoryPassStats(
                 goalDirectory, candidates.Count, directoryDeleted, snapshot.Enumerations, snapshot.FullPathHashes));
-        }
 
-        cursor.MarkFamilyComplete(cursorFamily);
-        return (receipts, deleted);
+            RetentionPathOwner ResolveArtifactOwner(string path)
+            {
+                if (finishedReductions is not null)
+                {
+                    var owner = ResolveFinishedAttemptOwner(root, goal.GoalId, attempts, path, ownerRecords);
+                    if (!isPreReview || (owner.Attempt is { } attempt && finishedReductions.ContainsKey(attempt.AttemptId)))
+                        return owner;
+                }
+
+                // The short window only widens owner resolution for attempts participating in summary reduction.
+                return EvidenceRetentionPolicy.ResolveOwner(attempts, path, ownerRecords);
+            }
+        }
     }
 
     private static bool CanAgeProtectedAttemptFile(
