@@ -14,9 +14,10 @@ internal sealed class OwnerGoalRangeReadCache(
 
     internal sealed record CommittedRange(string Base, string Candidate);
 
-    internal sealed class RangeRead(Task<CommittedGoalChanges> task)
+    internal sealed class RangeRead(Task<CommittedGoalChanges> task, CancellationToken initiator)
     {
         internal Task<CommittedGoalChanges> Task { get; } = task;
+        internal CancellationToken Initiator { get; } = initiator;
         internal int Users { get; set; }
     }
 
@@ -67,11 +68,12 @@ internal sealed class OwnerGoalRangeReadCache(
         lock (_cacheGate)
         {
             PruneRanges();
-            if (!_ranges.TryGetValue(range, out var read))
+            // The initiator can request cancellation after pruning, even under the cache lock.
+            if (!_ranges.TryGetValue(range, out var read) || read.Initiator.IsCancellationRequested)
             {
                 // The initiating caller owns cancellation; other callers cancel only their own wait.
-                read = new(ReadChangesAsync(range.Base, range.Candidate, token));
-                _ranges.Add(range, read);
+                read = new(ReadChangesAsync(range.Base, range.Candidate, token), token);
+                _ranges[range] = read;
             }
             if (request.Reads.Add(read)) read.Users++;
             return read.Task;
@@ -84,7 +86,7 @@ internal sealed class OwnerGoalRangeReadCache(
     {
         foreach (var (range, read) in _ranges.ToArray())
             if ((read.Users == 0 && range != _observedRange && range != _wholeRange) ||
-                read.Task.IsCanceled || read.Task.IsFaulted ||
+                read.Initiator.IsCancellationRequested || read.Task.IsCanceled || read.Task.IsFaulted ||
                 (read.Task.IsCompletedSuccessfully && !read.Task.Result.Available))
                 _ranges.Remove(range);
     }
@@ -92,7 +94,11 @@ internal sealed class OwnerGoalRangeReadCache(
     private async Task<CommittedGoalChanges> ReadChangesAsync(string basis, string candidate, CancellationToken token)
     {
         await _diffRead.WaitAsync(token).ConfigureAwait(false);
-        try { return await changes!(basis, candidate, token).ConfigureAwait(false); }
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            return await changes!(basis, candidate, token).ConfigureAwait(false);
+        }
         finally { _diffRead.Release(); }
     }
 }
