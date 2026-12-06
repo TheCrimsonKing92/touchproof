@@ -16,7 +16,7 @@ public sealed partial class GoalAcceptanceVerifier
         try
         {
             root = Path.GetFullPath(worktreePath).TrimEnd(Path.DirectorySeparatorChar);
-            var gitRoot = GitPathQuery.Run(root, () => GitCli.Run(root, "rev-parse", "--show-toplevel"), "--show-toplevel");
+            var gitRoot = ReadGateWorktreeTopLevel(root);
             if (!GitGateInspectionSucceeded(gitRoot))
             {
                 EmitGateWorktreeSkippedIfTopLevel(root, goalId, gitRoot.Error);
@@ -51,6 +51,9 @@ public sealed partial class GoalAcceptanceVerifier
             return null;
         }
     }
+
+    internal static GitCli.GitResult ReadGateWorktreeTopLevel(string root) =>
+        GitMetadataLookup.Run(root, ["rev-parse", "--show-toplevel"], GitCli.Run);
 
     private static HashSet<string>? ReadGateUntrackedPaths(string root)
     {

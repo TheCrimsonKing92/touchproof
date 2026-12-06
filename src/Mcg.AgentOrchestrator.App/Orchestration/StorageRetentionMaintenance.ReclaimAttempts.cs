@@ -144,12 +144,16 @@ internal static partial class StorageRetentionMaintenance
             if (blocksUnitReclaim)
                 continue;
 
-            var payloadDeleteFailed = false;
-            foreach (var entry in entries.OrderBy(entry =>
-                entry.Name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase) ? 1 : 0))
+            var metadataName = attempt.AttemptId + AttemptRecordGroup.MetadataSuffix;
+            var deletionOrder = entries
+                .Select(entry => (Entry: entry, Rank: AttemptRecordGroup.RemovalRank(entry.Name, metadataName)))
+                .OrderBy(item => item.Rank);
+            var deleteFailed = false;
+            foreach (var (entry, rank) in deletionOrder)
             {
-                if (payloadDeleteFailed && entry.Name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                // A failed removal protects all remaining record files, including the attempt record itself.
+                if (deleteFailed && rank > 0)
+                    break;
                 var (decision, _) = ReclaimAgedEntry(entry, family, goal.GoalId,
                     EvidenceOwnerResolution.UniqueTerminal, "terminal-goal-attempt-past-age",
                     ageLimit, now, attempt);
@@ -160,7 +164,7 @@ internal static partial class StorageRetentionMaintenance
                 }
                 else
                 {
-                    payloadDeleteFailed = true;
+                    deleteFailed = true;
                     retainedAttemptIds.Add(attempt.AttemptId);
                 }
             }
