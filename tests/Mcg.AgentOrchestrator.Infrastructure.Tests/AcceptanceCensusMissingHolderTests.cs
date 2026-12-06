@@ -35,6 +35,25 @@ public sealed class AcceptanceCensusMissingHolderTests
     }
 
     [Fact]
+    public void ReconciledStaleAttemptWithoutHolderFileStillFencesLiveOwner()
+    {
+        using var store = new AttemptStore(ownerIsAlive: true);
+        var attempt = store.WriteAttempt(reconciled: true) with
+        {
+            Outcome = ConductorParallelAcceptanceAttemptOutcome.StaleCandidate
+        };
+        store.PersistAttempt(attempt);
+        Assert.False(File.Exists(AcceptanceHolderBinding.For(attempt).LeasePath));
+
+        var census = ConductorBatchLoop.BuildActiveParallelAcceptanceReservations(store.Coordinator, [store.Goal]);
+
+        Assert.Null(census.Failure);
+        Assert.Empty(census.Attempts);
+        Assert.True(store.Coordinator.TryGetLiveInvalidatedAttempt(store.Goal.Id.Value, out var liveAttempt));
+        Assert.Equal(attempt.AttemptId, liveAttempt.AttemptId);
+    }
+
+    [Fact]
     public void UnreconciledAttemptWithoutHolderFileRetainsCapacity()
     {
         using var store = new AttemptStore();
@@ -104,9 +123,10 @@ public sealed class AcceptanceCensusMissingHolderTests
         private readonly string _root = Directory.CreateTempSubdirectory("acceptance-census-").FullName;
         private readonly SpawnProcessIdentity _holder = new(222, DateTimeOffset.UnixEpoch, "dotnet.exe");
 
-        internal AttemptStore()
+        internal AttemptStore(bool ownerIsAlive = false)
         {
-            Coordinator = new(_root, "integration", isProcessAlive: _ => false, utcNow: () => DateTimeOffset.UnixEpoch,
+            Coordinator = new(_root, "integration", isProcessAlive: pid => ownerIsAlive && pid == _holder.ProcessId,
+                utcNow: () => DateTimeOffset.UnixEpoch,
                 holderLease: new AcceptanceHolderLease(),
                 generationIdentity: new SpawnProcessIdentity(111, DateTimeOffset.UnixEpoch, "conductor.exe"));
         }

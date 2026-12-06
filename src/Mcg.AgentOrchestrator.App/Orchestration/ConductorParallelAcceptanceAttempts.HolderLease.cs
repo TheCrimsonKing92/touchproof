@@ -31,7 +31,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     // settled; an unreconciled one keeps its reservation rather than being counted as free.
     private static bool? MissingHolderLeaseReservation(ConductorParallelAcceptanceAttempt attempt,
         AcceptanceHolderBinding binding) =>
-        attempt.HolderContractVersion == 1 && !File.Exists(binding.LeasePath)
+        attempt.HolderContractVersion == 1 && AcceptanceHolderLease.IsMissing(binding)
             ? !IsReconciled(attempt)
             : null;
 

@@ -1513,7 +1513,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         (_classifyHolder(attempt) != SpawnTrackedProcessStatus.DeadOrRecycled) &&
         (attempt.SupersedingMainHeadSha is not null && !attempt.ReconciledAt.HasValue ||
          attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.StaleCandidate &&
-         attempt.ReconciledAt.HasValue && !IsHeartbeatStale(attempt) && !IsReconciledMissingHolder(attempt));
+         attempt.ReconciledAt.HasValue && !IsHeartbeatStale(attempt));
 
     private bool IsCapacityReservingAttempt(ConductorParallelAcceptanceAttempt attempt)
     {
