@@ -25,16 +25,32 @@ internal static class LaneTestSourceRootResolver
         AcceptanceGateEngineSettings.Load(worktreePath).LaneTestSourceRoots
             .Select(Normalize).Distinct(StringComparer.Ordinal).ToArray();
 
-    internal static string[] SourceFiles(string worktreePath, IReadOnlyList<string> roots) =>
+    internal static string[] SourceFiles(string worktreePath, IReadOnlyList<string> roots,
+        IReadOnlySet<string>? excludedProjectDirectories = null) =>
         roots.Select(root => Path.Combine(worktreePath, root))
             .Where(Directory.Exists)
-            .SelectMany(root => Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
+            .SelectMany(root => excludedProjectDirectories is null
+                ? Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+                : EnumerateSupportSources(root, excludedProjectDirectories))
             .Where(path => !path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 .Any(part => part is "bin" or "obj"))
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
+
+    private static IEnumerable<string> EnumerateSupportSources(string directory, IReadOnlySet<string> excludedProjectDirectories)
+    {
+        // Prune test projects before descending, including under a lane root shared by several projects.
+        if (excludedProjectDirectories.Contains(directory) ||
+            excludedProjectDirectories.Any(project => AcceptanceTestSourceResolver.IsWithinDirectory(directory, project)) ||
+            Path.GetFileName(directory) is "bin" or "obj")
+            yield break;
+
+        foreach (var path in Directory.EnumerateFiles(directory, "*.cs")) yield return path;
+        foreach (var child in Directory.EnumerateDirectories(directory))
+            foreach (var path in EnumerateSupportSources(child, excludedProjectDirectories)) yield return path;
+    }
 
     internal static IEnumerable<string> GitPathspecs(IReadOnlyList<string> roots) =>
         roots.Select(root => ":(literal)" + root);

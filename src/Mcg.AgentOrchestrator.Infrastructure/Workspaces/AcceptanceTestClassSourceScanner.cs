@@ -209,12 +209,14 @@ internal static class AcceptanceTestClassSourceScanner
         ScanExtracts(sources.Select(ExtractText).ToArray());
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanWithLaneConstants(
-        string worktreePath, string[] files, SelectionSourceTexts? sourceTexts)
+        string worktreePath, string[] files, SelectionSourceTexts? sourceTexts,
+        IReadOnlySet<string>? excludedProjectDirectories = null)
     {
         if (files.Length == 0)
             return sourceTexts is null ? Scan(worktreePath, files) : [];
 
-        var laneFiles = LaneTestSourceRootResolver.SourceFiles(worktreePath, LaneTestSourceRootResolver.Resolve(worktreePath));
+        var laneFiles = LaneTestSourceRootResolver.SourceFiles(worktreePath, LaneTestSourceRootResolver.Resolve(worktreePath),
+            excludedProjectDirectories);
         if (sourceTexts is not null)
         {
             var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;

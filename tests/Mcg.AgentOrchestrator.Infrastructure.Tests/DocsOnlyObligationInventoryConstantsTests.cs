@@ -7,6 +7,7 @@ using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.Accept
 public sealed class DocsOnlyObligationInventoryConstantsTests
 {
     private const string FirstProject = "tests/Fixture.First.Tests/Fixture.First.Tests.csproj";
+    private const string FirstSource = "tests/Fixture.First.Tests/FirstSharedCollectionTests.cs";
     private const string SecondProject = "tests/Fixture.Second.Tests/Fixture.Second.Tests.csproj";
     private const string SecondCheck = "second tests";
     private const string Selector = "ObligatedProbeTests";
@@ -50,6 +51,44 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
         Assert.DoesNotContain(SecondProject, unresolved.Detail);
     }
 
+    [Fact]
+    public void DocsOnlyCandidate_LockedLaneSource_KeepsOtherProject()
+    {
+        var plan = BuildPlan("Shared", [Selector, MissingSelector], lockFirstSource: true);
+
+        AssertSecondProjectRetained(plan);
+        var unresolved = Assert.Single(plan.ObligationUnresolvedSelectors);
+        Assert.Equal(MissingSelector, unresolved.Selector);
+        Assert.Equal("project-inventory-unavailable", unresolved.Reason);
+        Assert.NotNull(unresolved.Detail);
+        Assert.StartsWith($"{FirstProject}: IOException:", unresolved.Detail);
+        Assert.DoesNotContain(SecondProject, unresolved.Detail);
+    }
+
+    [Fact]
+    public void DocsOnlyCandidate_MalformedProject_KeepsOtherProjectAndValidatesSelectors()
+    {
+        const string malformedSelector = "FullyQualifiedName~ObligatedProbeTests";
+        var plan = BuildPlan("Shared", [Selector, MissingSelector, malformedSelector], firstProjectXml: "<Project>");
+
+        AssertSecondProjectRetained(plan);
+        Assert.Collection(plan.ObligationUnresolvedSelectors,
+            unresolved =>
+            {
+                Assert.Equal(MissingSelector, unresolved.Selector);
+                Assert.Equal("project-inventory-unavailable", unresolved.Reason);
+                Assert.NotNull(unresolved.Detail);
+                Assert.StartsWith($"{FirstProject}: XmlException:", unresolved.Detail);
+                Assert.DoesNotContain(SecondProject, unresolved.Detail);
+            },
+            unresolved =>
+            {
+                Assert.Equal(malformedSelector, unresolved.Selector);
+                Assert.Equal("no-inventoried-class-matches", unresolved.Reason);
+                Assert.Null(unresolved.Detail);
+            });
+    }
+
     private static void AssertSecondProjectRetained(GoalAcceptanceVerifier.EffectiveGatePlan plan)
     {
         Assert.Equal(DotnetShardDisposition.DocsTreeOnlyCandidate, plan.DotnetShardDisposition);
@@ -62,13 +101,18 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
         Assert.Equal(ObligatedClass, Assert.Single(retained.Classes));
     }
 
-    private static GoalAcceptanceVerifier.EffectiveGatePlan BuildPlan(string collectionMember, string[] selectors)
+    private static GoalAcceptanceVerifier.EffectiveGatePlan BuildPlan(string collectionMember, string[] selectors,
+        string? firstProjectXml = null, bool lockFirstSource = false)
     {
         using var switches = AcceptanceShardPolicySwitches.Use(new(FullShards: false, ChangeScoped: true));
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
         {
             WriteFixture(root, collectionMember);
+            if (firstProjectXml is not null) File.WriteAllText(Path.Combine(root, FirstProject), firstProjectXml);
+            using var lockedSource = lockFirstSource
+                ? File.Open(Path.Combine(root, FirstSource), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                : null;
             var manifest = new GoalAcceptanceVerifier.AcceptanceManifest
             {
                 Checks =
@@ -93,7 +137,7 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
         Write("config/acceptance-manifest.json", """
             {
               "version": 1,
-              "engine": { "laneTestSourceRoots": ["tests/Fixture.Support"] },
+              "engine": { "laneTestSourceRoots": ["tests"] },
               "checks": [],
               "forbiddenChangedPathGlobs": []
             }
@@ -111,7 +155,7 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
               <ItemGroup><ProjectReference Include="../Fixture.Support/Fixture.Support.csproj" /></ItemGroup>
             </Project>
             """);
-        Write("tests/Fixture.First.Tests/FirstSharedCollectionTests.cs", $$"""
+        Write(FirstSource, $$"""
             using Xunit;
 
             namespace Fixture.First.Tests;
