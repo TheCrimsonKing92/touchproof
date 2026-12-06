@@ -368,30 +368,35 @@ internal sealed class GitRevisionReader : IDisposable
             if ((File.GetAttributes(packedPath) & FileAttributes.ReparsePoint) != 0) return false;
             using var stream = File.OpenRead(packedPath);
             const int limit = 1024 * 1024;
-            var bytes = new byte[limit + 1];
+            var length = stream.Length;
+            if (length is <= 0 or > limit) return false;
+            var bytes = new byte[(int)length + 1];
             var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
-            if (count > limit) return false;
+            if (count != length || bytes[count - 1] != '\n') return false;
             var text = new UTF8Encoding(false, true).GetString(bytes, 0, count);
             if (text.Contains('\0') || text.Contains('\r')) return false;
             var lines = text.Split('\n');
             if (!lines[0].StartsWith("# pack-refs with:", StringComparison.Ordinal)) return false;
-            var canPeel = false;
+            var sorted = lines[0].Split(' ').Contains("sorted");
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var peelLength = 0;
             for (var i = 1; i < lines.Length; i++)
             {
                 var line = lines[i];
                 if (i == lines.Length - 1 && line.Length == 0) continue;
                 if (line.StartsWith('^'))
                 {
-                    if (!canPeel || !IsBranchObjectId(line[1..])) return false;
-                    canPeel = false;
+                    if (line.Length != peelLength + 1 || peelLength == 0 || !IsBranchObjectId(line[1..])) return false;
+                    peelLength = 0;
                     continue;
                 }
                 var separator = line.IndexOf(' ');
                 if (separator < 0 || !IsBranchObjectId(line[..separator])) return false;
                 var name = line[(separator + 1)..];
-                if (!name.StartsWith("refs/", StringComparison.Ordinal) || !IsBranchRefName(name)) return false;
+                if (!name.StartsWith("refs/", StringComparison.Ordinal) || !IsBranchRefName(name) || !names.Add(name) ||
+                    sorted && entries.Count > 0 && string.CompareOrdinal(entries[^1].Name, name) >= 0) return false;
                 entries.Add((line[..separator], name));
-                canPeel = true;
+                peelLength = separator;
             }
         }
         return true;
@@ -591,7 +596,12 @@ internal sealed class GitRevisionReader : IDisposable
 
     internal bool TryResolve(string workingDirectory, string revision, int timeoutMilliseconds, out string objectId)
     {
-        if (GitRefFileResolver.TryResolve(workingDirectory, revision, out objectId)) return true;
+        if (GitMetadataLookup.TryAnswerRead(workingDirectory, ["rev-parse", revision],
+                Environment.GetEnvironmentVariable, out var answer))
+        {
+            objectId = answer.ExitCode == 0 ? answer.Output.TrimEnd('\n') : string.Empty;
+            return IsBranchObjectId(objectId);
+        }
         var deadline = Environment.TickCount64 + timeoutMilliseconds;
         ReaderProcess? reader = null;
         string? key = null;
