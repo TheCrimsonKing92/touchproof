@@ -1879,11 +1879,14 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     lease =>
                     {
                         stableSlotLease = lease;
+                        var custody = new AcceptanceAttemptArtifactCustodyContext(
+                            attempt.AttemptId, attempt.MetadataPath, Environment.ProcessId);
                         AcceptanceAttemptArtifactCustody.Write(
                             lease.Environment.ArtifactsPath,
-                            attempt.AttemptId,
-                            attempt.MetadataPath,
-                            Environment.ProcessId);
+                            custody.AttemptId,
+                            custody.LivenessCheckHint,
+                            custody.OwnerProcessId);
+                        lease.ArtifactCustody = custody;
                     },
                     selection => gateSelection = selection);
             }

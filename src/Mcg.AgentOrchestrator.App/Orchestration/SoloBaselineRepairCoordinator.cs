@@ -932,6 +932,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             return true;
         }
 
+        RetireSuperseded(goal, _store.ReadRepairCandidates(goal.Id.Value).Active,
+            new GateReadyCandidateRevisionPair(candidate, main), readCurrentRevisions);
         var ready = _store.IsEvidenceCurrent(goal.Id.Value,
             SoloRepairFindings(_store, goal, candidate, main, ReadRecheckScope), candidate, main);
         reason = ready ? null : SoloHoldReasons.RepairPending;

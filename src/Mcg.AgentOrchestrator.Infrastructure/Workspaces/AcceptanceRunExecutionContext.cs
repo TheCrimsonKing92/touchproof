@@ -90,6 +90,7 @@ public sealed record AcceptanceRunExecutionOptions(
     internal Action<AcceptanceSelectedExecutionRecord?>? GateOutcomeSelectionSink { get; init; }
     internal bool RetainFocusedBaselineArtifacts { get; init; }
     internal long? TreeOutputStoreMaxBytes { get; init; }
+    internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; init; }
 }
 
 public sealed record AcceptanceOwnerProtectedCohortMember(GoalId GoalId, string CandidateSha);
@@ -537,6 +538,10 @@ internal sealed class AcceptanceFocusedVerificationOwner : AcceptanceRunExecutio
     {
         Identity = identity;
         RetainBaselineArtifacts = options?.RetainFocusedBaselineArtifacts == true;
+        if (options?.ArtifactCustody is { } custody && string.Equals(custody.AttemptId, RunId, StringComparison.Ordinal))
+        {
+            ArtifactCustody = custody;
+        }
     }
 
     internal AcceptanceFocusedVerificationIdentity Identity { get; }
