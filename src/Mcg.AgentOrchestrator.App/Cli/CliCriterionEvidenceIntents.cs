@@ -63,7 +63,7 @@ internal static partial class CliCriterionEvidenceIntents
             Actor: attribution.Actor,
             Channel: attribution.Channel,
             AuthenticationAssurance: attribution.AuthenticationAssurance,
-            CreatedAt: DateTimeOffset.UtcNow,
+            CreatedAt: attribution.SubmissionTime ?? DateTimeOffset.UtcNow,
             ActorKind: attribution.ActorKind,
             DriverSessionId: attribution.DriverSessionId);
         var store = SqliteOperatorIntentStore

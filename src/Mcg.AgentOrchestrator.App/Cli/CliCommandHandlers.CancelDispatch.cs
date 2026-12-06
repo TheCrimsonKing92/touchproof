@@ -35,7 +35,7 @@ internal static partial class CliCommandHandlers
         }
 
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(
-            parts, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
+            parts, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli, context.Workspace);
         var intentId = Guid.NewGuid().ToString("N");
         var payload = new CancelDispatchOperatorIntentPayload(
             identity.ProcessId, identity.StartedAt,
@@ -52,7 +52,7 @@ internal static partial class CliCommandHandlers
             attribution.Actor,
             attribution.Channel,
             attribution.AuthenticationAssurance,
-            DateTimeOffset.UtcNow,
+            attribution.SubmissionTime ?? DateTimeOffset.UtcNow,
             ActorKind: attribution.ActorKind,
             DriverSessionId: attribution.DriverSessionId);
         intentStore ??= SqliteOperatorIntentStore.ForDirectories(context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory);

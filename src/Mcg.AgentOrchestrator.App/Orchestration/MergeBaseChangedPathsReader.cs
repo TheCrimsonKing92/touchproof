@@ -6,8 +6,13 @@ internal static class MergeBaseChangedPathsReader
 {
     private const string AbsentMode = "000000";
 
-    internal static string[]? TryRead(string worktreePath, string integrationBranch)
+    internal static string[]? TryRead(string worktreePath, string integrationBranch) =>
+        TryRead(worktreePath, integrationBranch, out _);
+
+    internal static string[]? TryRead(string worktreePath, string integrationBranch,
+        out RecoveryFailureSourceVerdictMemo.RevisionPair? revisions)
     {
+        revisions = null;
         try
         {
             // BuildDiffSpec can choose another base when there is no branch by this name.
@@ -44,7 +49,9 @@ internal static class MergeBaseChangedPathsReader
                 return null;
 
             // Accepted paths are ASCII, so ordinal string order matches git's byte order.
-            return entries.Select(entry => entry.Path).Order(StringComparer.Ordinal).ToArray();
+            var paths = entries.Select(entry => entry.Path).Order(StringComparer.Ordinal).ToArray();
+            revisions = new(head, integration);
+            return paths;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or NotSupportedException or ArgumentException)

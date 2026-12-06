@@ -602,6 +602,45 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
     }
 
     [Fact]
+    public void CandidateOnlyRedReusesPreTesterAttributionWithoutGitReads()
+    {
+        using var scenario = new Scenario("deferred - DeferredAlphaTests", BaseSha, ["DeferredAlphaTests", "DeferredBetaTests"]);
+        var revisionReads = 0;
+        var guardRevisionReads = 0;
+        var sourceReads = 0;
+        var outcomes = new List<string>();
+        const string integrationTip = "ccc3333";
+        var context = NoPreReviewContext(CandidateSha) with { FailureSourceRevisions = new(CandidateSha, integrationTip) };
+        var driver = scenario.Driver(request =>
+        {
+            var red = CandidateRedFindingEvidence(request, CandidateSha, "DeferredAlphaTests.FailsOnCandidate");
+            return red with { Arms = red.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray() };
+        }, _ => { }, changedPaths: ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DeferredBetaTests.cs"],
+            preReviewContext: context);
+        driver.RecoveryCandidateRevision = _ => { revisionReads++; return CandidateSha; };
+        driver.PreTesterMainRevision = _ => { guardRevisionReads++; return integrationTip; };
+        driver.FindingFailureSources = checkout => new(checkout, read: path =>
+        {
+            sourceReads++;
+            return File.ReadAllText(path);
+        });
+        // Keep the same Tester admission input so the second advance classifies the evidence again.
+        driver.PreTesterRecorder = new((_, _, _, _) => { }, (_, _, entry, _) => outcomes.Add(entry.Outcome));
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+        Assert.Equal("red", Assert.Single(outcomes));
+        Assert.Equal(1, sourceReads);
+        Assert.Equal(2, revisionReads);
+        Assert.Equal(3, guardRevisionReads);
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+        Assert.Equal(["red", "red"], outcomes);
+        Assert.Equal(2, revisionReads);
+        Assert.Equal(4, guardRevisionReads);
+        Assert.Equal(1, sourceReads);
+    }
+
+    [Fact]
     public void InheritedRedContinuesToTesterWithoutDeveloperRetry()
     {
         using var scenario = new Scenario("deferred - DeferredAlphaTests", BaseSha, ["DeferredAlphaTests"]);
@@ -738,11 +777,12 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
             ConductorParallelAcceptanceAttemptCoordinator? coordinator = null,
             IReadOnlyList<string>? changedPaths = null,
             Action<string>? notes = null,
-            string candidateSha = CandidateSha)
+            string candidateSha = CandidateSha,
+            PreReviewEvidenceContext? preReviewContext = null)
         {
             var driver = MakeDriver(
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
-                getPreReviewEvidenceContext: _ => NoPreReviewContext(candidateSha),
+                getPreReviewEvidenceContext: _ => preReviewContext ?? NoPreReviewContext(candidateSha),
                 getLandingFileScopes: _ => changedPaths ?? [],
                 focusedEvidenceAttemptCoordinator: coordinator ?? new ConductorParallelAcceptanceAttemptCoordinator(
                     Path.Combine(Root, "attempts"), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null),

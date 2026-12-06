@@ -485,6 +485,20 @@ public sealed class InProcessGitFunnelEquivalenceTests
         // RunScript records the actual git summary for exact comparison between runs;
         // large deletions must launch git even when it does not label them a rewrite.
 
+        void AdvanceSide(string branch, string file)
+        {
+            Assert.True(RealGitWithFixedEnvironment(root, "switch", "-q", "-c", branch).Succeeded);
+            File.WriteAllText(Path.Combine(root, file), file + "\n");
+            Assert.True(RealGitWithFixedEnvironment(root, "add", file).Succeeded);
+            Assert.True(RealGitWithFixedEnvironment(root, "commit", "-qm", "Add " + file).Succeeded);
+            Assert.True(RealGitWithFixedEnvironment(root, "switch", "-q", "another").Succeeded);
+        }
+        AdvanceSide("fast-forward-side", "fast-forward.txt");
+        Call("merge", "--ff-only", "fast-forward-side");
+        AdvanceSide("merge-side", "merge.txt");
+        Call("merge", "--no-ff", "-m", "Merge side", "merge-side");
+        Call("revert", "--no-edit", "-m", "1", "HEAD");
+
         var head = RealGit(root, "rev-parse", "HEAD");
         var status = RealGit(root, "status", "--porcelain");
         var index = RealGit(root, "ls-files", "--stage");

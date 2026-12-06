@@ -47,7 +47,8 @@ internal static class ConductorStatusAgentReadView
                         commit = verification.Commit, result = verification.Result, startedAt = RoundTrip(verification.StartedAt),
                         completedAt = RoundTrip(verification.CompletedAt), durationSeconds = verification.DurationSeconds
                     }
-                    : null
+                    : null,
+                userPath = ConductorStatusUserPathView.JsonObject(snapshot.UserPath)
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web), time);
 
     private static string? RoundTrip(DateTimeOffset? at) => at?.ToString("O", CultureInfo.InvariantCulture);
