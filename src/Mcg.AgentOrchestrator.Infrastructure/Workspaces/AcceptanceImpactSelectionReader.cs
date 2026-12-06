@@ -7,7 +7,7 @@ internal static class AcceptanceImpactSelectionReader
 {
     internal static AcceptanceSelectedExecutionInput ReadLive(string checkout, IReadOnlyList<string> changedFiles,
         AcceptanceGateEngineSettings? engineSettings = null, string? integrationBranch = null,
-        SelectionSourceTexts? sourceTexts = null)
+        SelectionSourceTexts? sourceTexts = null, bool allowUnownedSupportPaths = false)
     {
         var settings = engineSettings ?? AcceptanceGateEngineSettings.Load(checkout);
         var routing = new ImpactReplayChangedSourceRouting(checkout);
@@ -37,7 +37,7 @@ internal static class AcceptanceImpactSelectionReader
             ChangedFileTestClassPathMapper.TestProjectDirectories(settings), bypassCache: false,
             changedLineRanges: changedLineRanges, scanFiles: scanFiles, scanChanges: scanChanges,
             supportClosureThreshold: settings.SupportClosureClassThreshold, scopeChangedTestsByProject: true,
-            sourceTexts: sourceTexts);
+            sourceTexts: sourceTexts, allowUnownedSupportPaths: allowUnownedSupportPaths);
         var selection = impact.Selection.Outcome == ReverseDependencySelectionOutcome.Resolved &&
             impact.ChangedTests.AbandonReason is { } reason
             ? ReverseDependencyTestSelection.Abandoned(ReverseDependencyDegradationKind.ChangedFileUnmapped, reason)
@@ -65,7 +65,8 @@ internal static class AcceptanceImpactSelectionReader
         IReadOnlyList<AssemblyScanningGuardTestClasses.ScanFile>? scanFiles = null,
         IReadOnlyList<string>? scanChanges = null,
         int supportClosureThreshold = ImpactReplayChangedSupportReferenceScan.DefaultClosureThreshold,
-        bool scopeChangedTestsByProject = false, SelectionSourceTexts? sourceTexts = null)
+        bool scopeChangedTestsByProject = false, SelectionSourceTexts? sourceTexts = null,
+        bool allowUnownedSupportPaths = false)
     {
         var changedSources = changedFiles.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -79,7 +80,7 @@ internal static class AcceptanceImpactSelectionReader
             supportClosureThreshold, sources: sources);
         selection = ImpactReplaySelectionAugmentation.Apply(selection, changedFiles, sources, classes, guards,
             out var declaredGuards, scopeChangedTestsByProject ? null : augmented.QualifiedClasses,
-            testProjectDirectories, out var assemblyScans, scanFiles, scanChanges);
+            testProjectDirectories, out var assemblyScans, scanFiles, scanChanges, allowUnownedSupportPaths);
         return (selection, declaredGuards, augmented, assemblyScans);
     }
 

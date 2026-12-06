@@ -64,11 +64,11 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData(GateStore, 10)]
+    [Xunit.InlineData(GateStore, 2)]
     [Xunit.InlineData(ReviewStore, 10)]
-    [Xunit.InlineData(GateStore, 14)]
+    [Xunit.InlineData(GateStore, 3)]
     [Xunit.InlineData(ReviewStore, 14)]
-    public void GoalTerminalTenDaysKeepsFinalAttemptTrx(string store, int terminalDays)
+    public void GoalWithinFamilyWindowKeepsFinalAttemptTrx(string store, int terminalDays)
     {
         using var fixture = new RetentionReclaimFixture();
         var failure = WriteAttempt(fixture, store, "failure", 1, failed: true);
@@ -184,7 +184,8 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
             : [(attempt.Result, attempt.Id)];
         AssertTreePreserved(before, directory, expectedOwnerRecords);
         Assert.Contains(result.Decisions, decision => decision.Path == attempt.Trx &&
-            decision.Action == EvidenceRetentionAction.Preserved && decision.Reason == "trx-is-unreadable-or-has-no-test-identities");
+            decision.Action == EvidenceRetentionAction.Preserved && decision.Reason == (declared
+                ? "finished-attempt-evidence-summary-failed" : "trx-is-unreadable-or-has-no-test-identities"));
     }
 
     [Xunit.Fact]
@@ -235,7 +236,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
     [Xunit.Theory]
     [Xunit.InlineData(GoalStatus.Failed, 20, 21)]
     [Xunit.InlineData(GoalStatus.Completed, null, 21)]
-    [Xunit.InlineData(GoalStatus.Completed, 20, 14)]
+    [Xunit.InlineData(GoalStatus.Completed, 20, 2)]
     public void MissingOrContradictoryAgeKeepsProtectedTrx(GoalStatus status, int? terminalDays, int startedDays)
     {
         using var fixture = new RetentionReclaimFixture();
@@ -272,7 +273,7 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         var goalDirectory = Path.Combine(fixture.AttemptRoot(store), GoalId);
         var directory = Path.Combine(goalDirectory, GoalId[..8] + "-acceptance-" + id);
         var trx = sharedTrx ?? Path.Combine(directory, "nested", "run.trx");
-        var result = Path.Combine(directory, "result.json");
+        var result = Path.Combine(directory, id + ".result.json");
         WriteFresh(trx, failed ? FailedTrx : PassedTrx);
         WriteFresh(result, "result");
         WriteFresh(Path.Combine(directory, "receipt.json"), "existing receipt");

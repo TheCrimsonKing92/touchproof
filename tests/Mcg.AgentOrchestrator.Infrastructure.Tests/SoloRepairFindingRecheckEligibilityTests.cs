@@ -164,24 +164,30 @@ public sealed class SoloRepairFindingRecheckEligibilityTests
     }
 
     [Theory]
-    [InlineData("tests/Sample.Tests/unmapped.txt")]
-    [InlineData("src/Unmapped.vb")]
-    [InlineData("scripts/Unmapped.psm1")]
-    [InlineData("scripts/Unmapped.psd1")]
-    public void LiveSelectionKeepsUnmappedSourceAndTestDirectoryPathsConservative(string path)
+    [InlineData("tests/Sample.Tests/unmapped.txt", true)]
+    [InlineData("tests/Sample.Tests.Other/unmapped.txt", false)]
+    [InlineData("src/Unmapped.vb", false)]
+    [InlineData("scripts/Unmapped.psm1", false)]
+    [InlineData("scripts/Unmapped.psd1", false)]
+    [InlineData("scripts/Unmapped.ps1", false)]
+    [InlineData("config/unmapped.json", false)]
+    public void LiveSelectionBoundsUnmappedPathsByTestProjectOwnership(string path, bool affectsOtherTest)
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var workspace = Workspace(fixture);
-        var (candidate, main, checkout) = CreateMappedWorktree(fixture);
+        var (_, main, checkout) = CreateMappedWorktree(fixture);
 
         var other = SoloRepairReplayTests.Finding() with { Identity = "Sample.Tests.OtherTests.Fails" };
-        candidate = AddCandidateFile(fixture, checkout, path, "No test mapping.");
+        var candidate = AddCandidateFile(fixture, checkout, path, "No test mapping.");
 
-        var unmapped = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
-        Assert.Equal($"abandoned:changed-file-unmapped:{path}", unmapped.Reason);
-        Assert.False(unmapped.CanSuppress);
-        Assert.Equal(ReverseDependencyDegradationKind.ChangedFileUnmapped, unmapped.Selection.DegradationKind);
-        Assert.True(new SoloRepairFindingRecheckEligibility(unmapped).IsAffected(other));
+        var scope = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal("resolved", scope.Reason);
+        Assert.True(scope.CanSuppress);
+        Assert.Null(scope.Selection.DegradationKind);
+        var decision = new SoloRepairFindingRecheckEligibility(scope).Decide(other);
+        Assert.Equal(affectsOtherTest, decision.Affected);
+        Assert.Equal(affectsOtherTest ? "closure-hit" : "no-hit", decision.Reason);
+        Assert.Equal(affectsOtherTest ? path : null, decision.ChangedPath);
     }
 
     [Fact]

@@ -13,6 +13,9 @@ internal sealed record SoloRepairRecheckScope(
 
     internal string Reason { get; init; } = "scope-unknown:not-read";
 
+    internal IReadOnlyDictionary<string, (string Path, string Owner)> ProjectClosureHits { get; init; } =
+        new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+
     internal bool CanSuppress => DiffKnown &&
         (ChangedPaths.Count == 0 || Selection.Outcome == ReverseDependencySelectionOutcome.Resolved);
 }
