@@ -12,7 +12,7 @@ internal static class OperatorIntentTargetPreparation
         BackgroundDispatchRunner runner,
         IDictionary<string, ConductorGoalReloadObservation> observations,
         Func<string, IReadOnlyList<string>, GitCli.GitResult>? gitRunner = null,
-        bool supersessionOnly = false)
+        bool skipGoalPreparation = false)
     {
         observations[goalId.Value] = new ConductorGoalReloadObservation.NotObserved();
         var loaded = context.LoadOperatorIntentTargets([goalId]);
@@ -25,7 +25,7 @@ internal static class OperatorIntentTargetPreparation
         }
         kernel.ReplaceGoalStateWithSnapshot(stored,
             snapshot.HumanInputRequests.Where(request => request.GoalId == goalId.Value).ToArray());
-        if (supersessionOnly) return true;
+        if (skipGoalPreparation) return true;
 
         if (stored.Status == GoalStatus.Completed)
         {

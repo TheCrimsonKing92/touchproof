@@ -106,7 +106,7 @@ internal static class ConductorOperatorIntentBoundary
             }
 
             var (preparedBatch, retryAnswerIds) = OperatorIntentBatchPolicy.SelectPreparationBatch(target);
-            var supersessionOnly = OperatorIntentBatchPolicy.IsSupersession(preparedBatch[0]);
+            var skipGoalPreparation = OperatorIntentBatchPolicy.SkipsGoalPreparation(preparedBatch[0]);
             var ids = preparedBatch.Select(intent => intent.Id).ToFrozenSet(StringComparer.Ordinal);
             IEnumerable<OperatorIntentRecord> deferredBatch = target;
             var goalId = new GoalId(target.Key);
@@ -117,11 +117,11 @@ internal static class ConductorOperatorIntentBoundary
                 // Uncommitted effects must survive target reload, including a failed completion write.
                 var hasPendingCompletion = operatorIntents.HasPendingCompletion(target.Key);
                 var prepared = hasPendingCompletion ||
-                    (prepareTarget?.Invoke(kernel, goalId, supersessionOnly) ?? goal is not null);
+                    (prepareTarget?.Invoke(kernel, goalId, skipGoalPreparation) ?? goal is not null);
                 goal = kernel.Goals.SingleOrDefault(candidate => candidate.Id == goalId);
                 if (goal is not null && before != GoalKernelChange.Capture(goal))
                     result.ChangedGoalIds.Add(goalId);
-                if (!hasPendingCompletion && !supersessionOnly && prepareTarget is not null && goal?.Status == GoalStatus.Completed)
+                if (!hasPendingCompletion && !skipGoalPreparation && prepareTarget is not null && goal?.Status == GoalStatus.Completed)
                 {
                     var answers = CompletedGoalDeferredWaitAnswer.Service(
                         kernel, goal, operatorIntents, driver.ParallelAcceptanceAttemptCoordinator, preparedBatch);
@@ -177,12 +177,12 @@ internal static class ConductorOperatorIntentBoundary
                 }
 
                 var application = OperatorIntentGoalApplication.ApplyPending(
-                    kernel, goal, operatorIntents, driver.ParallelAcceptanceAttemptCoordinator, ids, supersessionOnly, retryAnswerIds);
+                    kernel, goal, operatorIntents, driver.ParallelAcceptanceAttemptCoordinator, ids, skipGoalPreparation, retryAnswerIds);
                 goal = kernel.GetGoal(goalId);
                 result.Lines.AddRange(application.Lines);
                 if (application.Result.MutatedGoalState || application.Result.RejectedAdjudication)
                     result.ChangedGoalIds.Add(goalId);
-                if (application.Result.MutatedGoalState && !supersessionOnly && goal.Status != GoalStatus.Completed)
+                if (application.Result.MutatedGoalState && !skipGoalPreparation && goal.Status != GoalStatus.Completed)
                     result.AppliedGoalIds.Add(goalId);
             }
             catch (Exception ex)
