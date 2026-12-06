@@ -120,6 +120,8 @@ internal static partial class AcceptanceCriterionEvidenceRecovery
     {
         var usedLandingCarryRecord = TryApplyRecordedLandingCarry(
             kernel, goal, candidateSha, mainSha, executionDirectory, gitRunner, ancestryCache);
+        AcceptanceCriterionEvidence.BindPassedTerminalRecoveryFullGateObligations(
+            goal, candidateSha, kernel, $"acceptance:full-gate:terminal-recovery:{sourceKind}:{sourceId}");
         var diagnostic = AcceptanceCriterionEvidence.RebindRecordAndDescribeOutstanding(
             goal,
             candidateSha,
