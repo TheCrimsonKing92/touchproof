@@ -29,13 +29,13 @@ internal static class OperatorIntentGoalApplication
         OperatorIntentCoordinator intents,
         ConductorParallelAcceptanceAttemptCoordinator attempts,
         IReadOnlySet<string>? intentIds = null,
-        bool supersessionOnly = false,
+        bool skipGoalPreparation = false,
         IReadOnlySet<string>? retryAnswerIds = null)
     {
         var result = intents.ExecutePending(kernel, goal, intentIds, retryAnswerIds);
         goal = kernel.GetGoal(goal.Id);
         var lines = new List<string>();
-        if (result.MutatedGoalState && !result.OnlyDismissedHumanInput && !supersessionOnly && goal.Status != GoalStatus.Completed)
+        if (result.MutatedGoalState && !result.OnlyDismissedHumanInput && !skipGoalPreparation && goal.Status != GoalStatus.Completed)
         {
             var invalidation = AcceptanceAttemptRetryInvalidation.Apply(
                 kernel,
@@ -98,9 +98,12 @@ internal static class OperatorIntentGoalApplication
                     return new OperatorIntentOfflineOutcome.Refused("resolve-attribution is pending for the next conductor tick.");
                 retryAnswerIds = null;
             }
-            var supersessionOnly = batch.Count > 0 && OperatorIntentBatchPolicy.IsSupersession(batch[0]);
+            if (batch.Count == 0)
+                return new OperatorIntentOfflineOutcome.NothingPending();
+
+            var skipGoalPreparation = OperatorIntentBatchPolicy.SkipsGoalPreparation(batch[0]);
             var publicationBound = false;
-            if (!supersessionOnly && goal.OutstandingPostLandingDuties.Any(item => item.Publication is null) &&
+            if (!skipGoalPreparation && goal.OutstandingPostLandingDuties.Any(item => item.Publication is null) &&
                 await repository.ReadPromotionFactAsync(goalId) is { } publication)
             {
                 kernel.BindPostLandingPublication(goalId, publication);
@@ -108,7 +111,7 @@ internal static class OperatorIntentGoalApplication
                     baseline.CriterionEvidenceObligations?.Any(prior => prior.Id == item.Id && prior.Publication is null) == true);
             }
             var ids = batch.Select(intent => intent.Id).ToFrozenSet(StringComparer.Ordinal);
-            var application = ApplyPending(kernel, goal, intents, attempts, ids, supersessionOnly, retryAnswerIds);
+            var application = ApplyPending(kernel, goal, intents, attempts, ids, skipGoalPreparation, retryAnswerIds);
             if (!application.Result.MutatedGoalState && !publicationBound)
             {
                 return application.Lines.Count == 0
