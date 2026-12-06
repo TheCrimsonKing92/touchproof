@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -75,6 +76,71 @@ public sealed class MergeTrainMemberRecheckDiagnosticsTests : IDisposable
         return (member, new MergeTrainReproductionProvenance("main", member.CandidateRevision, "tree", "tree",
             _root, [_root], [Path.Combine(_root, "Tests.dll")]));
     }
+
+    [Theory]
+    [InlineData("build-failure", "focused check exit 1", "infrastructure-failure")]
+    [InlineData("no-checks", "no checks returned", "infrastructure-failure")]
+    [InlineData("zero-executed", "no selected tests executed", "infrastructure-failure")]
+    [InlineData("rejected", "focused selection rejected", "selection-rejected")]
+    public void RunnerEvidence_UnusableRun_ReportsUnusableReasonNotProvenance(
+        string scenario, string summary, string kind)
+    {
+        var (member, expected) = ValidProvenance();
+        var selection = new ConductorCohortFocusedSelection("FullyQualifiedName~Ns.SelectedTests", ["Ns.SelectedTests"]);
+        IReadOnlyList<AcceptanceCheckResult> checks = scenario switch
+        {
+            "build-failure" => [new("focused check", false, 1, null, ArtifactsPath: _root,
+                ResultSummary: "build phase failed", FailureClassification: AcceptanceShardCompletionPredicates.NonzeroExit)],
+            "zero-executed" => [new("focused", false, 0, null, ArtifactsPath: _root, ExecutedTestCount: 0)],
+            _ => []
+        };
+        var result = new FocusedEvidenceRunResult(selection.Request, scenario != "rejected", false, summary, checks);
+        if (scenario == "build-failure")
+            result = result with { OutcomeReason = FindingEvidenceOutcomeReason.CandidateInconclusive };
+
+        var exception = Assert.Throws<MergeTrainMemberRecheckUnavailableException>(() =>
+            MergeTrainMemberRecheckRunner.ReadEvidence(result, selection, member, expected.MainRevision,
+                expected.ExpectedTreeRevision, expected.TreeRevision, _root));
+
+        Assert.Equal("invalid-evidence", exception.Unavailable.Code);
+        Assert.Equal($"unusable-run:{kind}:{summary}", exception.Unavailable.Detail);
+    }
+
+    [Theory]
+    [InlineData(0, true, "Passed")]
+    [InlineData(1, false, "Failed")]
+    public void RunnerEvidence_UsableRun_CarriesCompleteProvenance(int exitCode, bool passed, string testOutcome)
+    {
+        var (member, expected) = ValidProvenance();
+        var selection = new ConductorCohortFocusedSelection("FullyQualifiedName~Ns.SelectedTests", ["Ns.SelectedTests"]);
+        var trx = Path.Combine(_root, "focused.trx");
+        WriteAssemblyTrx(trx, Assert.Single(expected.AssemblyPaths), testOutcome);
+        var result = new FocusedEvidenceRunResult(selection.Request, true, passed, $"focused check exit {exitCode}",
+            [new("focused check", passed, exitCode, null, ArtifactsPath: _root, TestResultPaths: [trx], ExecutedTestCount: 1)],
+            OutcomeReason: passed ? FindingEvidenceOutcomeReason.ValidEvidence : FindingEvidenceOutcomeReason.CandidateRed);
+
+        var (interpreted, provenance) = MergeTrainMemberRecheckRunner.ReadEvidence(result, selection, member,
+            expected.MainRevision, expected.ExpectedTreeRevision, expected.TreeRevision, _root);
+
+        Assert.Equal(ConductorCohortFocusedPassKind.Executed, interpreted.Kind);
+        Assert.Equal(passed, interpreted.AllChecksPassed);
+        Assert.Equal(trx, Assert.Single(interpreted.TestResultPaths));
+        Assert.Equal(expected.MainRevision, provenance.MainRevision);
+        Assert.Equal(expected.MemberRevision, provenance.MemberRevision);
+        Assert.Equal(expected.ExpectedTreeRevision, provenance.ExpectedTreeRevision);
+        Assert.Equal(expected.TreeRevision, provenance.TreeRevision);
+        Assert.Equal(expected.PartitionBuildOutputRoot, provenance.PartitionBuildOutputRoot);
+        Assert.Equal(expected.BuildOutputRoots, provenance.BuildOutputRoots);
+        Assert.Equal(expected.AssemblyPaths, provenance.AssemblyPaths);
+        Assert.Null(MergeTrainReproductionEvidenceCheck.InvalidReason(provenance, member, expected.MainRevision));
+    }
+
+    private static void WriteAssemblyTrx(string trx, string assembly, string testOutcome) =>
+        new XDocument(new XElement("TestRun",
+            new XElement("TestDefinitions", new XElement("UnitTest", new XAttribute("id", "selected"),
+                new XElement("TestMethod", new XAttribute("codeBase", new Uri(assembly).AbsoluteUri)))),
+            new XElement("Results", new XElement("UnitTestResult", new XAttribute("testId", "selected"),
+                new XAttribute("outcome", testOutcome))))).Save(trx);
 
     [Fact]
     public void RunnerThrows_ReasonNamesExceptionType()

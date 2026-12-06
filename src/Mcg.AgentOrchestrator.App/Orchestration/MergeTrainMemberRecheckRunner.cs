@@ -30,16 +30,10 @@ internal static class MergeTrainMemberRecheckRunner
                 projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
                 focusedRunBinding: new(build.Environment, runId));
             partition.AssertGoalBranchesUnchanged();
-            var interpreted = ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection) with { TreeRevision = tree };
-            if (result.OutcomeReason is FindingEvidenceOutcomeReason.CandidateInconclusive or FindingEvidenceOutcomeReason.ApparatusFailure)
-                interpreted = interpreted with { Kind = ConductorCohortFocusedPassKind.InfrastructureFailure };
-            var provenance = new MergeTrainReproductionProvenance(main, member.CandidateRevision, partition.TreeRevision, tree,
-                build.Environment.ArtifactsPath, result.Checks.Select(check => check.ArtifactsPath ?? "").ToArray(),
-                AcceptanceTrxCodeBaseReader.Read(interpreted.TestResultPaths));
             if (MergeTrainReproductionTree.Read(partition.Path) != tree)
                 throw new MergeTrainMemberRecheckUnavailableException(new("tree-mismatch", detail: "after-run"));
-            if (MergeTrainReproductionEvidenceCheck.InvalidReason(provenance, member, main) is { } invalidReason)
-                throw new MergeTrainMemberRecheckUnavailableException(new("invalid-evidence", detail: invalidReason));
+            var (interpreted, _) = ReadEvidence(result, selection, member, main, partition.TreeRevision, tree,
+                build.Environment.ArtifactsPath);
             // The decision reads these files after this scope has disposed its build output.
             var evidenceRoot = Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts", runId);
             Directory.CreateDirectory(evidenceRoot);
@@ -52,6 +46,29 @@ internal static class MergeTrainMemberRecheckRunner
             return new(runId, main, interpreted with { TestResultPaths = paths },
                 result.Arms?.Sum(arm => arm.NotRunSelections?.Count ?? 0) ?? 0, ReadCpuMilliseconds(result.Checks));
         };
+
+    internal static (ConductorCohortFocusedPassResult Interpreted, MergeTrainReproductionProvenance Provenance) ReadEvidence(
+        FocusedEvidenceRunResult result, ConductorCohortFocusedSelection selection, MergeTrainMemberBinding member,
+        string main, string expectedTree, string tree, string buildOutputRoot)
+    {
+        var interpreted = ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection) with { TreeRevision = tree };
+        if (interpreted.Kind != ConductorCohortFocusedPassKind.Executed)
+        {
+            var kind = interpreted.Kind == ConductorCohortFocusedPassKind.SelectionRejected
+                ? "selection-rejected" : "infrastructure-failure";
+            throw new MergeTrainMemberRecheckUnavailableException(
+                new("invalid-evidence", detail: $"unusable-run:{kind}:{interpreted.Detail}"));
+        }
+
+        if (result.OutcomeReason is FindingEvidenceOutcomeReason.CandidateInconclusive or FindingEvidenceOutcomeReason.ApparatusFailure)
+            interpreted = interpreted with { Kind = ConductorCohortFocusedPassKind.InfrastructureFailure };
+        var provenance = new MergeTrainReproductionProvenance(main, member.CandidateRevision, expectedTree, tree,
+            buildOutputRoot, result.Checks.Select(check => check.ArtifactsPath ?? "").ToArray(),
+            AcceptanceTrxCodeBaseReader.Read(interpreted.TestResultPaths));
+        if (MergeTrainReproductionEvidenceCheck.InvalidReason(provenance, member, main) is { } invalidReason)
+            throw new MergeTrainMemberRecheckUnavailableException(new("invalid-evidence", detail: invalidReason));
+        return (interpreted, provenance);
+    }
 
     internal static DotnetBuildEnvironmentLease AcquireLease(
         Func<string, CancellationToken, DotnetBuildEnvironmentLease> acquireLease, string runId, CancellationToken token)
