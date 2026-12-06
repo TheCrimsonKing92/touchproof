@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: each test owns its repository, worktree, counters and injected delegates.
+[Collection(CommitPairReadMemoGitConfigCollection.Name)]
 public sealed class GateReadyChangedFilesMemoTests
 {
     private const string Workers = "src/Mcg.AgentOrchestrator.Execution/Workers/";
@@ -102,6 +102,7 @@ public sealed class GateReadyChangedFilesMemoTests
     [InlineData("goal")]
     public void Project_UnresolvedPair_UsesSharedDiffWithoutRememberingProjectionRead(string unresolved)
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = CleanFixture();
         var counter = new DiffCounter();
         var resolutionDeclines = 0;
@@ -154,6 +155,7 @@ public sealed class GateReadyChangedFilesMemoTests
     [Fact]
     public void Project_TwoInstances_ShareOneDiff()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = CleanFixture();
         var counter = new DiffCounter();
         var first = Projector(fixture, counter);

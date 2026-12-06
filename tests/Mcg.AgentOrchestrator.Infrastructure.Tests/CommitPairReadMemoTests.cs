@@ -4,12 +4,13 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: each case owns its repository, and the launch observer is thread-local.
+[Collection(CommitPairReadMemoGitConfigCollection.Name)]
 public sealed class CommitPairReadMemoTests
 {
     [Fact]
     public void ChangeRiskAndWorktrees_SamePair_ShareOneDiffAndEqualFiles()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var repo = new Repository();
         var goal = GoalId.New();
         var branch = GoalWorktrees.BranchName(goal);
@@ -145,12 +146,14 @@ public sealed class CommitPairReadMemoTests
     [Fact]
     public void ChangedFiles_OrderFileOverride_UsesCurrentConfiguredOrder()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var repo = new Repository();
         repo.Commit("z.txt");
         var tip = repo.Commit("a.txt");
         var memo = new CommitPairReadMemo(8);
         repo.Launches.Clear();
-        Assert.Equal(new[] { "a.txt", "z.txt" }, memo.ChangedFiles(repo.Root, repo.Base, tip).Value.AsEnumerable());
+        for (var attempt = 0; attempt < 2; attempt++)
+            Assert.Equal(new[] { "a.txt", "z.txt" }, memo.ChangedFiles(repo.Root, repo.Base, tip).Value.AsEnumerable());
         Assert.Equal("diff", Assert.Single(repo.Launches)[0]);
 
         var orderFile = Path.Combine(repo.Root, "order.txt");

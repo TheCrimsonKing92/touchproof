@@ -3221,17 +3221,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             project,
             destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
 
-    private static string[] ResolveDeletedTestFilesCore(
-        string worktreePath,
-        string project,
-        Func<string, string[], string?> resolveGitText)
-    {
-        return AcceptanceStructuralCoverageInputs.ParseDeletedTestFiles(
-            AcceptanceStructuralCoverageInputs.ResolveDeletedTestFileDiff(worktreePath, TrunkBranchName.Default, resolveGitText) ?? "",
-            project,
-            destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
-    }
-
     internal static string[] ParseDeletedTestFilesForTests(
         string output,
         string project,
