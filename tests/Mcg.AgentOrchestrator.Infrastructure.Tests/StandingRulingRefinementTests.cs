@@ -32,6 +32,12 @@ public sealed class StandingRulingRefinementTests
         Assert.Contains(ruling.Scope.Description, decision.Rationale, StringComparison.Ordinal);
         Assert.Contains(ruling.SourceGoalId, decision.Rationale, StringComparison.Ordinal);
         Assert.Single(scenario.PolicyMessages(), message => message.Contains(ruling.Id, StringComparison.Ordinal));
+
+        var applied = Assert.Single(await scenario.Activity.ListAllAsync());
+        Assert.Equal(StandingRulingActivityKind.Applied, applied.Kind);
+        Assert.Equal(scenario.GoalId.Value, applied.GoalId);
+        Assert.Equal(ruling.Id, applied.RulingId);
+        Assert.Null(applied.CorrelationKey);
     }
 
     [Theory]
@@ -130,11 +136,13 @@ public sealed class StandingRulingRefinementTests
             GoalId = _kernel.CreateGoal(Objective).Id;
             Store = new CollaborationItemStore(Path.Combine(_root, "collaboration-items.db"));
             Rulings = new StandingRulingStore(Path.Combine(_root, "standing-rulings.json"));
+            Activity = new StandingRulingActivityLog(OrchestratorWorkspace.ForDirectory(_root).StandingRulingActivityPath);
         }
 
         public GoalId GoalId { get; }
         public CollaborationItemStore Store { get; }
         public StandingRulingStore Rulings { get; }
+        public StandingRulingActivityLog Activity { get; }
 
         public async Task RecordAsync(StandingRuling ruling)
         {
@@ -167,7 +175,7 @@ public sealed class StandingRulingRefinementTests
             ]);
             var service = new GoalRefinementService(new InMemoryModelProviderRegistry([provider]),
                 catalog, Store, new SpecRefinerPrecedentStore(Path.Combine(_root, "precedents.json")),
-                rawOutputDirectory: Path.Combine(_root, "logs"), standingRulings: Rulings);
+                rawOutputDirectory: Path.Combine(_root, "logs"), standingRulings: Rulings, standingRulingActivity: Activity);
 
             var result = await service.RefineAsync(_kernel, GoalId);
 
