@@ -11,6 +11,7 @@ internal sealed record ContextUsageWtCalls(int ReportedDispatchCount, IReadOnlyD
 internal sealed record ContextUsageRow(
     string Role,
     string Model,
+    string Package,
     int DispatchCount,
     int ReportedInputCount,
     ContextUsageStat Input,
@@ -49,6 +50,7 @@ internal static class ContextUsageReport
     {
         var groups = population.Dispatches
             .GroupBy(item => (item.Role,
+                Package: item.Dispatch.ContextPackageReceipt?.ReducedDeveloperPackage == true ? "reduced" : "full",
                 Model: string.IsNullOrWhiteSpace(item.Dispatch.ModelName) ? "unknown" : item.Dispatch.ModelName!));
 
         var rows = groups.Select(group =>
@@ -62,6 +64,7 @@ internal static class ContextUsageReport
             return new ContextUsageRow(
                 group.Key.Role.ToString(),
                 group.Key.Model,
+                group.Key.Package,
                 group.Count(),
                 usage.Count(value => value?.InputTokens.State == ProviderUsageState.Reported),
                 Stat(usage.Select(value => DispatchUsageValues.ReportedCount(value?.InputTokens))),
@@ -75,6 +78,7 @@ internal static class ContextUsageReport
                 reasons, WorkerToolsPromptSection.AppliesTo(group.Key.Role) ? WtCallStats(usage) : null);
         })
         .OrderBy(row => row.Role, StringComparer.Ordinal)
+        .ThenBy(row => row.Package, StringComparer.Ordinal)
         .ThenBy(row => row.Model == "unknown" ? 1 : 0)
         .ThenBy(row => row.Model, StringComparer.Ordinal)
         .ToArray();
