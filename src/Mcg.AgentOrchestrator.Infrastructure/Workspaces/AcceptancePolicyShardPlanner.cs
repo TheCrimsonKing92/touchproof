@@ -138,13 +138,18 @@ internal static partial class AcceptancePolicyShardPlanner
             _ => "run-dotnet-shards"
         };
 
-    internal static IReadOnlyList<(AcceptanceManifestCheck Check, AcceptanceObligationRetainedCheck Receipt)> ResolveObligationRetainedChecks(
+    internal static (IReadOnlyList<(AcceptanceManifestCheck Check, AcceptanceObligationRetainedCheck Receipt)> Retained,
+        IReadOnlyList<AcceptanceObligationUnresolvedSelector> Unresolved) ResolveObligationRetainedChecks(
         string worktreePath, DotnetShardDisposition disposition, IReadOnlyList<string>? changedFiles,
         IReadOnlyList<string>? obligationSelectors, IReadOnlyList<AcceptanceManifestCheck> manifestChecks,
         Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>>? projectClasses)
     {
         if (disposition == DotnetShardDisposition.RunDotnetShards || obligationSelectors is not { Count: > 0 })
-            return [];
+            return ([], []);
+
+        IReadOnlyList<AcceptanceObligationUnresolvedSelector> ExplainAll(string reason, string? detail = null) =>
+            obligationSelectors.Distinct(StringComparer.Ordinal)
+                .Select(selector => new AcceptanceObligationUnresolvedSelector(selector, reason) { Detail = detail }).ToArray();
 
         // Use the project path as the resolver's coverage key. The manifest check keeps its name.
         var projects = manifestChecks.Where(check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
@@ -152,7 +157,7 @@ internal static partial class AcceptancePolicyShardPlanner
             .Select(check => (Path: Path.GetFullPath(check.Project!, worktreePath), Check: check))
             .DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(item => item.Path, item => item.Check, StringComparer.OrdinalIgnoreCase);
-        if (projects.Count == 0) return [];
+        if (projects.Count == 0) return ([], ExplainAll("no-whole-project-dotnet-check"));
 
         Dictionary<string, AcceptanceWholeProjectCheckInventory> inventories;
         try
@@ -161,18 +166,20 @@ internal static partial class AcceptancePolicyShardPlanner
             inventories = projects.ToDictionary(item => item.Key, item => new AcceptanceWholeProjectCheckInventory(
                 item.Key, item.Value.Project!, readClasses(item.Value.Project!)), StringComparer.OrdinalIgnoreCase);
         }
-        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or System.Xml.XmlException)
         {
-            // An incomplete inventory cannot determine which projects cover the selectors.
-            return [];
+            return ([], ExplainAll("project-inventory-unavailable", $"{error.GetType().Name}: {error.Message}"));
         }
+
+        var classes = inventories.Values.SelectMany(item => item.Classes).ToArray();
+        if (classes.Length == 0) return ([], ExplainAll("project-inventory-empty"));
 
         // The resolver only checks this input for a nonempty change set. The disposition already proves the empty set is known.
         var resolverChanges = changedFiles is { Count: > 0 } ? changedFiles : [DotnetShardDispositionReason(disposition)];
         var selection = AcceptanceSelectedExecutionPlan.Create(resolverChanges, ReverseDependencyTestSelection.Resolved([]),
-            [], inventories.Values.SelectMany(item => item.Classes).ToArray(), [], [], obligationSelectors,
+            [], classes, [], [], obligationSelectors,
             wholeProjectChecks: () => inventories.Values.ToArray(), selectableProjectChecks: () => []);
-        return selection.WholeProjectCoverage.GroupBy(item => item.CheckName, StringComparer.OrdinalIgnoreCase).Select(group =>
+        var retained = selection.WholeProjectCoverage.GroupBy(item => item.CheckName, StringComparer.OrdinalIgnoreCase).Select(group =>
         {
             var check = projects[group.Key];
             var names = group.Select(item => item.ClassFullName).ToHashSet(StringComparer.Ordinal);
@@ -180,6 +187,12 @@ internal static partial class AcceptancePolicyShardPlanner
             var selectors = group.Select(item => item.Selector).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             return (narrowed.Apply(check), new AcceptanceObligationRetainedCheck(check.Name, check.Project!, selectors, narrowed.Lane.SelectedClasses));
         }).ToArray();
+        var unresolved = selection.UnresolvedObligationSelectors.Select(item =>
+            new AcceptanceObligationUnresolvedSelector(item.Selector, "no-inventoried-class-matches")
+            {
+                ClosestCandidateClassNames = item.ClosestCandidateClassNames
+            }).ToArray();
+        return (retained, unresolved);
     }
 
     private static Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>> CreateObligationProjectInventoryReader(string worktreePath)

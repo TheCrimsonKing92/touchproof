@@ -176,26 +176,30 @@ internal static partial class StorageRetentionMaintenance
         }
     }
 
-    private static Dictionary<string, IReadOnlyDictionary<string, FinishedAttemptEvidenceSummary.FileStamp>?>
+    private static Dictionary<string, IReadOnlyDictionary<string, FinishedAttemptEvidenceSummary.FileStamp>?>?
         PrepareFinishedAttemptSummaries(
             string root, string directory, EvidenceArtifactFamily family, StorageRetentionGoal goal,
             IReadOnlyCollection<RetentionAttemptIdentity> attempts, IReadOnlySet<string> protectedAttemptIds,
             IReadOnlySet<string> retainedMtpAttemptOwnerKeys, bool pastTerminalWindow,
             AcceptanceArtifactOwnerRecord.ReadScope ownerRecords, AttemptRetentionDecisions decisions)
     {
+        var isPreReview = family == EvidenceArtifactFamily.PreReviewEvidenceAttempts;
+        var eligibleAttempts = attempts.Where(attempt =>
+            !retainedMtpAttemptOwnerKeys.Contains(AttemptOwnerKey(goal.GoalId, attempt.AttemptId)) &&
+            (!isPreReview || !protectedAttemptIds.Contains(attempt.AttemptId)) &&
+            (!pastTerminalWindow || protectedAttemptIds.Contains(attempt.AttemptId))).ToArray();
+        if (isPreReview && eligibleAttempts.Length == 0)
+            return null;
+
         var reductions = new Dictionary<string, IReadOnlyDictionary<string, FinishedAttemptEvidenceSummary.FileStamp>?>(
             StringComparer.OrdinalIgnoreCase);
         var inventory = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
             .Select(path => (Path: path, Owner: ResolveFinishedAttemptOwner(root, goal.GoalId, attempts, path, ownerRecords)))
             .Where(item => item.Owner.Attempt is not null)
             .ToLookup(item => item.Owner.Attempt!.AttemptId, StringComparer.OrdinalIgnoreCase);
-        foreach (var attempt in attempts)
+        foreach (var attempt in eligibleAttempts)
         {
             var attemptId = attempt.AttemptId;
-            if ((pastTerminalWindow && !protectedAttemptIds.Contains(attemptId)) ||
-                retainedMtpAttemptOwnerKeys.Contains(AttemptOwnerKey(goal.GoalId, attemptId)))
-                continue;
-
             var artifacts = inventory[attemptId];
             var reclaimablePaths = artifacts.Select(item => item.Path).Where(path =>
                 IsFinishedAttemptPayload(attemptId, path));
