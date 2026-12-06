@@ -9,6 +9,73 @@ public sealed class MergeTrainMemberRecheckDiagnosticsTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("member-recheck-diagnostics-").FullName;
     private string Database => Path.Combine(_root, "train.db");
 
+    [Theory]
+    [InlineData("tree-revision")]
+    [InlineData("expected-tree-revision")]
+    [InlineData("partition-build-output-root")]
+    [InlineData("build-output-roots")]
+    [InlineData("assembly-paths")]
+    public void InvalidReason_OneEmptyField_NamesThatField(string field)
+    {
+        var (member, evidence) = ValidProvenance();
+        evidence = field switch
+        {
+            "tree-revision" => evidence with { TreeRevision = " " },
+            "expected-tree-revision" => evidence with { ExpectedTreeRevision = "" },
+            "partition-build-output-root" => evidence with { PartitionBuildOutputRoot = "" },
+            "build-output-roots" => evidence with { BuildOutputRoots = [] },
+            "assembly-paths" => evidence with { AssemblyPaths = [] },
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown provenance field.")
+        };
+
+        Assert.Equal("missing-provenance:" + field,
+            MergeTrainReproductionEvidenceCheck.InvalidReason(evidence, member, evidence.MainRevision));
+    }
+
+    [Fact]
+    public void InvalidReason_TwoEmptyFields_NamesBothInDeclarationOrder()
+    {
+        var (member, evidence) = ValidProvenance();
+        evidence = evidence with { PartitionBuildOutputRoot = "", AssemblyPaths = [] };
+
+        Assert.Equal("missing-provenance:partition-build-output-root+assembly-paths",
+            MergeTrainReproductionEvidenceCheck.InvalidReason(evidence, member, evidence.MainRevision));
+    }
+
+    [Fact]
+    public void InvalidReason_NullEvidence_NamesAllFiveFields()
+    {
+        var (member, evidence) = ValidProvenance();
+
+        Assert.Equal("missing-provenance:tree-revision+expected-tree-revision+partition-build-output-root+build-output-roots+assembly-paths",
+            MergeTrainReproductionEvidenceCheck.InvalidReason(null, member, evidence.MainRevision));
+    }
+
+    [Fact]
+    public void InvalidReason_ValidEvidence_ReturnsNull()
+    {
+        var (member, evidence) = ValidProvenance();
+
+        Assert.Null(MergeTrainReproductionEvidenceCheck.InvalidReason(evidence, member, evidence.MainRevision));
+    }
+
+    [Fact]
+    public void InvalidReason_TreeRevisionMismatch_ReturnsTreeMismatch()
+    {
+        var (member, evidence) = ValidProvenance();
+        evidence = evidence with { TreeRevision = "other-tree" };
+
+        Assert.Equal("tree-mismatch",
+            MergeTrainReproductionEvidenceCheck.InvalidReason(evidence, member, evidence.MainRevision));
+    }
+
+    private (MergeTrainMemberBinding Member, MergeTrainReproductionProvenance Evidence) ValidProvenance()
+    {
+        var member = MergeTrainPrefixBisectionTests.Members(1)[0];
+        return (member, new MergeTrainReproductionProvenance("main", member.CandidateRevision, "tree", "tree",
+            _root, [_root], [Path.Combine(_root, "Tests.dll")]));
+    }
+
     [Fact]
     public void RunnerThrows_ReasonNamesExceptionType()
     {

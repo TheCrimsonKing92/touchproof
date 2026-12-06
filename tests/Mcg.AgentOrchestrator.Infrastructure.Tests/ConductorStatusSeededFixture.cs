@@ -10,6 +10,8 @@ using Microsoft.Data.Sqlite;
 // Each instance owns its workspace and databases; no ambient clock, git or process lookup.
 internal sealed class ConductorStatusSeededFixture : IDisposable
 {
+    internal static IUserPathReader UnavailableUserPath { get; } = new UnavailableUserPathReader();
+
     internal const int CompletedCount = 200;
     internal const int PayloadCharacters = 32_768;
     internal const string Failed = "11111111111111111111111111111111";
@@ -75,9 +77,15 @@ internal sealed class ConductorStatusSeededFixture : IDisposable
         using var error = new StringWriter(CultureInfo.InvariantCulture);
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
             Workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => DateTimeOffset.UnixEpoch,
-            mainCommit: () => "fixture", output: output, error: error, time: new FixedTime(), readObserver: observer));
+            mainCommit: () => "fixture", output: output, error: error, time: new FixedTime(), readObserver: observer,
+            userPathReader: UnavailableUserPath));
         Assert.Equal("", error.ToString());
         return output.ToString();
+    }
+
+    private sealed class UnavailableUserPathReader : IUserPathReader
+    {
+        public UserPathReading Read() => UserPathReading.Unavailable("fixture");
     }
 
     private static GoalSnapshot Snapshot(string id, GoalStatus status, string description, DateTimeOffset? exhaustedAt)

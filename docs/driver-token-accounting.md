@@ -4,6 +4,8 @@ Run `mcg-orchestrator.cmd conductor setup` for the selected project to prepare i
 
 1. Register a known driving session and the interval you can attribute to driving. Supply its stable source session ID and the exact local JSONL path. Use a distinct `--driver-session` label for each driving session and reuse that label on goal-scoped operator intents to associate those goals with the session.
 
+   Agent-kind goal-scoped intents inherit the label when exactly one distinct label has a registered interval containing the submission time. The interval includes `--from` and excludes `--to`. Overlapping registrations for the same label count once. Overlapping registrations for different labels leave the default unset. An explicit `--driver-session` overrides the default for either actor kind. Human-kind intents require the flag to record a label.
+
    ```text
    mcg-orchestrator.cmd driver-usage register --context release --driver-session release-driver-1 --surface claude-code --source-session <source-id> --source-file <absolute-jsonl-path> --from 2026-11-26T12:00:00Z --to 2026-11-26T14:00:00Z
    ```

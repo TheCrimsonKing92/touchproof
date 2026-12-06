@@ -43,7 +43,7 @@ internal static class CliOperatorIntentRoute
                 ?? throw new KeyNotFoundException($"Goal '{goalId.Value}' was not found.");
             var goal = AgentOrchestratorKernel.FromSnapshot(new OrchestratorSnapshot([snapshot], [])).GetGoal(goalId);
             CliCriterionEvidenceIntents.Submit(args, workspace, goal,
-                CliPersistentStateRunner.ResolveOperatorIntentAttribution(args, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli));
+                CliPersistentStateRunner.ResolveOperatorIntentAttribution(args, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli, workspace));
             return 0;
         }
         catch (CliExitException ex)
