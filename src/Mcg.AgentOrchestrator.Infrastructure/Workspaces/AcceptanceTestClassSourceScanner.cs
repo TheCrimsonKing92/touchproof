@@ -210,13 +210,15 @@ internal static class AcceptanceTestClassSourceScanner
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanWithLaneConstants(
         string worktreePath, string[] files, SelectionSourceTexts? sourceTexts,
-        IReadOnlySet<string>? excludedProjectDirectories = null)
+        IReadOnlySet<string>? excludedProjectDirectories = null, IReadOnlySet<string>? excludedProjectSources = null)
     {
         if (files.Length == 0)
             return sourceTexts is null ? Scan(worktreePath, files) : [];
 
         var laneFiles = LaneTestSourceRootResolver.SourceFiles(worktreePath, LaneTestSourceRootResolver.Resolve(worktreePath),
             excludedProjectDirectories);
+        if (excludedProjectSources is not null)
+            laneFiles = laneFiles.Where(file => !excludedProjectSources.Contains(file)).ToArray();
         if (sourceTexts is not null)
         {
             var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;

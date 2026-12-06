@@ -157,21 +157,31 @@ internal static partial class AcceptancePolicyShardPlanner
             return ([], obligationSelectors.Distinct(StringComparer.Ordinal)
                 .Select(selector => new AcceptanceObligationUnresolvedSelector(selector, "no-whole-project-dotnet-check")).ToArray());
 
-        var readClasses = projectClasses ?? CreateObligationProjectInventoryReader(worktreePath, projects.Keys);
-        var inventories = new Dictionary<string, AcceptanceWholeProjectCheckInventory>(StringComparer.OrdinalIgnoreCase);
         var inventoryFailures = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (path, check) in projects)
+        T? ReadProjectInventory<T>(string path, Func<T?> read) where T : class
         {
             try
             {
-                inventories.Add(path, new(path, check.Project!, readClasses(check.Project!)));
+                return read();
             }
             catch (Exception error) when (error is InvalidDataException or System.Xml.XmlException ||
                 AcceptanceTestSourceResolver.IsResolutionFailure(error))
             {
                 var relativePath = Path.GetRelativePath(worktreePath, path).Replace('\\', '/');
                 inventoryFailures.Add(relativePath, $"{error.GetType().Name}: {error.Message}");
+                return null;
             }
+        }
+
+        Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>?>? readClasses = projectClasses;
+        readClasses ??= CreateObligationProjectInventoryReader(worktreePath, projects.Keys,
+            path => ReadProjectInventory(path, () => ImpactReplayChangedSourceRouting.ReadTestProject(path)));
+        var inventories = new Dictionary<string, AcceptanceWholeProjectCheckInventory>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, check) in projects)
+        {
+            var classesForProject = ReadProjectInventory(path, () => readClasses(check.Project!));
+            if (classesForProject is not null)
+                inventories.Add(path, new(path, check.Project!, classesForProject));
         }
 
         var failureDetail = inventoryFailures.Count == 0 ? null :
@@ -212,20 +222,21 @@ internal static partial class AcceptancePolicyShardPlanner
         return (retained, unresolved);
     }
 
-    private static Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>> CreateObligationProjectInventoryReader(
-        string worktreePath, IEnumerable<string> projectPaths)
+    private static Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>?> CreateObligationProjectInventoryReader(
+        string worktreePath, IEnumerable<string> projectPaths,
+        Func<string, ImpactReplayChangedSourceRouting.Project?> readProject)
     {
         var projectDirectories = projectPaths.Select(path => Path.GetDirectoryName(path)!)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return project =>
-        {
-            var path = Path.GetFullPath(project, worktreePath);
-            if (!AcceptanceTestSourceResolver.IsWithinDirectory(path, worktreePath)) return [];
-            return ImpactReplayChangedSourceRouting.ReadTestProject(path) is { Sources.Count: > 0 } match
-                ? AcceptanceTestClassSourceScanner.ScanWithLaneConstants(worktreePath, match.Sources.ToArray(),
-                    sourceTexts: null, excludedProjectDirectories: projectDirectories)
-                : [];
-        };
+        var projects = projectPaths.Where(path => AcceptanceTestSourceResolver.IsWithinDirectory(path, worktreePath))
+            .Select(readProject).OfType<ImpactReplayChangedSourceRouting.Project>()
+            .ToDictionary(project => project.Path, StringComparer.OrdinalIgnoreCase);
+        // Compile Include can make a source outside any test project directory part of a test project.
+        var projectSources = projects.Values.SelectMany(project => project.Sources).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return project => projects.GetValueOrDefault(Path.GetFullPath(project, worktreePath)) is { Sources.Count: > 0 } match
+            ? AcceptanceTestClassSourceScanner.ScanWithLaneConstants(worktreePath, match.Sources.ToArray(),
+                sourceTexts: null, excludedProjectDirectories: projectDirectories, excludedProjectSources: projectSources)
+            : null;
     }
 
     internal static IReadOnlyList<AcceptanceManifestCheck> ApplyDotnetShardDisposition(

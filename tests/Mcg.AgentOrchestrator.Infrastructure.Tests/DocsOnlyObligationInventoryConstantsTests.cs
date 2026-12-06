@@ -8,6 +8,7 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
 {
     private const string FirstProject = "tests/Fixture.First.Tests/Fixture.First.Tests.csproj";
     private const string FirstSource = "tests/Fixture.First.Tests/FirstSharedCollectionTests.cs";
+    private const string LinkedSource = "tests/Linked/FirstSharedCollectionTests.cs";
     private const string SecondProject = "tests/Fixture.Second.Tests/Fixture.Second.Tests.csproj";
     private const string SecondCheck = "second tests";
     private const string Selector = "ObligatedProbeTests";
@@ -51,10 +52,12 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
         Assert.DoesNotContain(SecondProject, unresolved.Detail);
     }
 
-    [Fact]
-    public void DocsOnlyCandidate_LockedLaneSource_KeepsOtherProject()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DocsOnlyCandidate_LockedLaneSource_KeepsOtherProject(bool linkedSource)
     {
-        var plan = BuildPlan("Shared", [Selector, MissingSelector], lockFirstSource: true);
+        var plan = BuildPlan("Shared", [Selector, MissingSelector], lockFirstSource: true, linkedSource: linkedSource);
 
         AssertSecondProjectRetained(plan);
         var unresolved = Assert.Single(plan.ObligationUnresolvedSelectors);
@@ -102,16 +105,16 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
     }
 
     private static GoalAcceptanceVerifier.EffectiveGatePlan BuildPlan(string collectionMember, string[] selectors,
-        string? firstProjectXml = null, bool lockFirstSource = false)
+        string? firstProjectXml = null, bool lockFirstSource = false, bool linkedSource = false)
     {
         using var switches = AcceptanceShardPolicySwitches.Use(new(FullShards: false, ChangeScoped: true));
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
         {
-            WriteFixture(root, collectionMember);
+            WriteFixture(root, collectionMember, linkedSource);
             if (firstProjectXml is not null) File.WriteAllText(Path.Combine(root, FirstProject), firstProjectXml);
             using var lockedSource = lockFirstSource
-                ? File.Open(Path.Combine(root, FirstSource), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                ? File.Open(Path.Combine(root, linkedSource ? LinkedSource : FirstSource), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
                 : null;
             var manifest = new GoalAcceptanceVerifier.AcceptanceManifest
             {
@@ -122,9 +125,15 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
                     new Check { Name = SecondCheck, Type = "dotnet-test", Project = SecondProject, Runner = "mtp" }
                 ]
             };
-            return GoalAcceptanceVerifier.CreateEffectiveGatePlan(root, ["docs/operator-runbook.md"],
-                new AcceptanceGateEngineSettings { EnforceStructuralCoverage = false }, Path.Combine(root, "project-home"),
-                infrastructureLaneExpansion: new([], null), obligationSelectors: selectors, manifest: manifest);
+            var projectHome = Path.Combine(root, "project-home");
+            var changes = new[] { "docs/operator-runbook.md" };
+            var settings = AcceptanceGateEngineSettings.Load(root, projectHome);
+            Assert.NotNull(settings.BalancedLanePool);
+            var plan = GoalAcceptanceVerifier.CreateEffectiveGatePlan(root, changes, settings, projectHome,
+                balanceFocusedSelection: true, obligationSelectors: selectors, manifest: manifest);
+            if (lockFirstSource)
+                Assert.NotEmpty(GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(root, changes, projectHome));
+            return plan;
         }
         finally
         {
@@ -132,12 +141,16 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
         }
     }
 
-    private static void WriteFixture(string root, string collectionMember)
+    private static void WriteFixture(string root, string collectionMember, bool linkedSource)
     {
         Write("config/acceptance-manifest.json", """
             {
               "version": 1,
-              "engine": { "laneTestSourceRoots": ["tests"] },
+              "engine": {
+                "laneTestSourceRoots": ["tests"],
+                "balancedLanePool": { "laneCount": 1 },
+                "enforceStructuralCoverage": false
+              },
               "checks": [],
               "forbiddenChangedPathGlobs": []
             }
@@ -149,13 +162,17 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
                 public const string Shared = "fixture collection";
             }
             """);
-        Write(FirstProject, """
+        var compileInclude = linkedSource ? """<Compile Include="../Linked/FirstSharedCollectionTests.cs" Link="FirstSharedCollectionTests.cs" />""" : "";
+        Write(FirstProject, $$"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>
-              <ItemGroup><ProjectReference Include="../Fixture.Support/Fixture.Support.csproj" /></ItemGroup>
+              <ItemGroup>
+                <ProjectReference Include="../Fixture.Support/Fixture.Support.csproj" />
+                {{compileInclude}}
+              </ItemGroup>
             </Project>
             """);
-        Write(FirstSource, $$"""
+        Write(linkedSource ? LinkedSource : FirstSource, $$"""
             using Xunit;
 
             namespace Fixture.First.Tests;
