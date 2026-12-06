@@ -39,7 +39,7 @@ public sealed class GateLaneTimeLedgerWriterFailureTests
         var progress = new List<AcceptanceGateProgress>();
         using (var accountant = AcceptanceGatePhaseAccountant.Start(time, "goal", progress.Add))
         {
-            accountant.BindHostHealthLedger(root, "attempt");
+            accountant.BindHostHealthLedger(root, "attempt", launchMeasurementEligible: true);
             accountant.TransitionTo("lanes");
             accountant.RecordLaneSample(TimeSpan.FromMilliseconds(300));
             accountant.RecordLaneSample(TimeSpan.FromMilliseconds(900));

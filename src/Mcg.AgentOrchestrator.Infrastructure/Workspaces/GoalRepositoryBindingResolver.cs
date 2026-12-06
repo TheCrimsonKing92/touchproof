@@ -68,7 +68,7 @@ public static class GoalRepositoryBindingResolver
     // Match the provisioner's branch lookup and git failure diagnostics.
     private static string Read(string checkout, params string[] args)
     {
-        var result = GitCli.Run(checkout, args);
+        var result = GitMetadataLookup.Run(checkout, args, GitCli.Run);
         if (!Succeeded(result)) throw new InvalidOperationException(Detail(result));
         return result.Output.TrimEnd('\r', '\n');
     }
