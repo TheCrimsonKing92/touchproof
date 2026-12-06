@@ -200,6 +200,37 @@ public sealed class AcceptanceCohortWorkflowTestsSoloMainSuspect : AcceptanceCoh
     }
 
     [Fact]
+    public async Task SoloInheritedReceipts_AfterMigration_WriteAndReadOnlyOwnStore()
+    {
+        using var scenario = CreateScenario();
+        scenario.Complete(0, scenario.Summary(0, [TestA]));
+        Assert.True(File.Exists(scenario.StorePath));
+        Assert.Equal(scenario.Goals[0].Id, Assert.Single(scenario.ReadReceipts()).GoalId);
+        Assert.Empty(await scenario.Events.ReadAllAsync());
+
+        var cohortPath = Path.Combine(scenario.Workspace.OrchestratorDirectory, "cohort-acceptance.db");
+        using (var cohort = new SqliteConnection(new SqliteConnectionStringBuilder
+               { DataSource = cohortPath, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString()))
+        {
+            cohort.Open();
+            using var command = cohort.CreateCommand();
+            command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='solo_inherited_receipts';";
+            Assert.Null(command.ExecuteScalar());
+            command.CommandText = "CREATE TABLE solo_inherited_receipts(broken TEXT);";
+            command.ExecuteNonQuery();
+        }
+
+        scenario.RestartDriver();
+        scenario.Complete(1, scenario.Summary(1, [TestA]));
+
+        var failure = Assert.Single(await scenario.Events.ReadAllAsync());
+        Assert.Equal(ConductorAcceptanceCohortMainSuspect.FailureToken, failure.Payload.FailureReason);
+        Assert.Equal(new[] { TestA }, failure.Payload.SharedFailingTests);
+        Assert.Equal(scenario.Goals.Select(goal => goal.Id), scenario.ReadReceipts().Select(receipt => receipt.GoalId));
+        Assert.DoesNotContain(scenario.ReadLog(), evt => evt.EventKind == "solo-main-suspect");
+    }
+
+    [Fact]
     public async Task OneSoloGoal_InheritedFailure_PreservesHoldAndHealthyCircuit()
     {
         using var scenario = CreateScenario();
@@ -247,13 +278,13 @@ public sealed class AcceptanceCohortWorkflowTestsSoloMainSuspect : AcceptanceCoh
     public async Task ReceiptStorageFault_PreservesHold_ReportsError()
     {
         using var scenario = CreateScenario();
+        SoloInheritedReceiptStore.Setup(scenario.StorePath);
         using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-               { DataSource = scenario.StorePath, Pooling = false }.ToString()))
+               { DataSource = scenario.StorePath, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString()))
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            // Replace the eagerly initialized schema with the deliberate storage fault.
-            command.CommandText = "DROP TABLE IF EXISTS solo_inherited_receipts; CREATE TABLE solo_inherited_receipts(broken TEXT);";
+            command.CommandText = "DROP TABLE solo_inherited_receipts; CREATE TABLE solo_inherited_receipts(broken TEXT);";
             command.ExecuteNonQuery();
         }
 
@@ -324,7 +355,7 @@ public sealed class AcceptanceCohortWorkflowTestsSoloMainSuspect : AcceptanceCoh
             MainSha = mainSha;
             Workspace = OrchestratorWorkspace.ForDirectory(repo);
             InfrastructureTestSupport.SetUpStateDatabase(Workspace.SqliteStatePath);
-            StorePath = Path.Combine(Workspace.OrchestratorDirectory, "cohort-acceptance.db");
+            StorePath = Path.Combine(Workspace.OrchestratorDirectory, "solo-inherited-receipts.db");
             Events = new(new SqliteRunEventStore(Workspace.RunEventStorePath), Workspace.RunEventStorePath);
             Circuit = new(Events);
             _verifier = verifier ?? new(repo);
@@ -393,14 +424,12 @@ public sealed class AcceptanceCohortWorkflowTestsSoloMainSuspect : AcceptanceCoh
 
         internal IReadOnlyList<Receipt> ReadReceipts()
         {
-            // Inspect the durable artifact independently of the new store API, so these tests
-            // also compile with the production source reverted for the negative control.
+            // Inspect the durable artifact independently of the store API.
+            if (!File.Exists(StorePath)) return [];
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-                { DataSource = StorePath, Pooling = false }.ToString());
+                { DataSource = StorePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name='solo_inherited_receipts';";
-            if (command.ExecuteScalar() is null) return [];
             command.CommandText = """
                 SELECT goal_id, candidate_revision, observed_main_revision, merge_base_revision,
                     inherited_tests_json, changed_paths_json

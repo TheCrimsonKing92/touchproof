@@ -27,7 +27,7 @@ internal static class MainBranchGitRepositoryTemplate
             Directory.CreateDirectory(root);
             if (includeSkillCatalog)
                 InfrastructureTestSupport.SeedLocalSkillCatalog(root);
-            RunGit(root, "init");
+            RunGit(root, "init", "--template=");
             RunGit(root, "checkout", "-b", "main");
             RunGit(root, "config", "user.email", "test@example.com");
             RunGit(root, "config", "user.name", "Test User");

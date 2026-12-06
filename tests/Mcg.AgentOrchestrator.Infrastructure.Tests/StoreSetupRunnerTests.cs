@@ -139,6 +139,9 @@ public sealed class StoreSetupRunnerTests
         var mergeTrain = Assert.Single(results, result => result.StoreName == "merge-train-acceptance");
         Assert.Equal(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"), mergeTrain.DatabasePath);
         Assert.Equal(2, mergeTrain.Version);
+        var soloReceipts = Assert.Single(results, result => result.StoreName == "solo-inherited-receipts");
+        Assert.Equal(Path.Combine(workspace.OrchestratorDirectory, "solo-inherited-receipts.db"), soloReceipts.DatabasePath);
+        Assert.Equal(1, soloReceipts.Version);
         var dogfood = Assert.Single(results, result => result.StoreName == "dogfood-log");
         Assert.Equal(workspace.DogfoodLogStorePath, dogfood.DatabasePath);
         Assert.Equal(1, dogfood.Version);
@@ -175,6 +178,7 @@ public sealed class StoreSetupRunnerTests
                 "experiments.db", "experiment-replay.db", "backlog.db", "backlog.db-wal", "backlog.db-shm",
                 "operator-intents.db", "operator-intents.db-wal", "operator-intents.db-shm",
                 "operator-lessons.db", "operator-escapes.db", "driver-usage.db", "operator-directives.db", "cohort-acceptance.db", "merge-train-acceptance.db",
+                "solo-inherited-receipts.db",
                 "collaboration-items.db", "collaboration-items.db-wal", "collaboration-items.db-shm",
                 "run-events.db", "run-events.db-wal", "run-events.db-shm",
                 "dogfood-log.db", "dogfood-log.db-wal", "dogfood-log.db-shm", "author-claims.db", "steward-triggers.db", "judge-panel.db", "board-fill.db", "progressive-review-glance-circuit.db", "progressive-review-steering.db" }));

@@ -38,7 +38,7 @@ internal sealed class DeferredNoChangeContextFixture : IDisposable
             Directory.CreateDirectory(project);
             File.WriteAllText(Path.Combine(project, "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
             File.WriteAllText(Path.Combine(project, "DeferredAlphaTests.cs"), "public class DeferredAlphaTests {}\n");
-            GitIn(Root, "init", "-b", TrunkBranchName.Default);
+            GitIn(Root, "init", "-b", TrunkBranchName.Default, "--template=");
             GitIn(Root, "add", "tests");
             GitIn(Root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture");
             GitIn(Root, "worktree", "add", "-b", GoalWorktrees.BranchName(goal.Id), Worktree);

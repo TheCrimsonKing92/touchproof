@@ -38,7 +38,7 @@ public sealed class CliUsageFlagAllowListConventionTests
 
         Assert.Contains("context-usage --usage-exceptions", checkedFlags);
         Assert.Contains(checkedFlags, check => check.StartsWith("directive ", StringComparison.Ordinal));
-        Assert.Contains(checkedFlags, check => check.StartsWith("driver-usage ", StringComparison.Ordinal));
+        Assert.Contains("driver-usage report --context-target", checkedFlags);
         Assert.True(rejected.Count == 0, string.Join(Environment.NewLine, rejected));
     }
 
