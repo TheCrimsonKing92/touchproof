@@ -158,5 +158,5 @@ public sealed class GitLaunchShapeAttributionTests : IDisposable
         return output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
     }
 
-    public void Dispose() => Directory.Delete(root, recursive: true);
+    public void Dispose() => SharedTestSupport.RemoveTempDirectory(root);
 }
