@@ -272,17 +272,27 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
         scenario.Overrides.RemoteLaneExecutorForTests = new FakeRemoteLaneExecutor
         { Submit = (_, _) => Task.FromResult(new RemoteLaneSubmission(handle)) };
         var result = Assert.Single((await scenario.DirectAsync([FocusedCheck()])).Results);
-        Assert.True(result.Passed);
-        Assert.Equal(1, scenario.LocalCalls);
         var row = Assert.Single(scenario.Health());
         Assert.Equal(Enum.Parse<RemoteLaneOutcomeCode>(expected), row.Outcome);
-        Assert.StartsWith("remote-first-fallback", row.Reason);
-        if (!fresh) Assert.Equal("remote-first-fallback: lease-expired", row.Reason);
+        if (fresh)
+        {
+            AssertTimeout(result, "lane-timeout", 61_000);
+            Assert.Equal(0, scenario.LocalCalls);
+            Assert.Equal("lane-timeout", row.Reason);
+        }
+        else
+        {
+            Assert.True(result.Passed);
+            Assert.Equal("local-passed", result.OutputTail);
+            Assert.Equal(1, scenario.LocalCalls);
+            Assert.Equal("remote-first-fallback: lease-expired", row.Reason);
+        }
+        Assert.DoesNotContain(scenario.Progress, IsPhaseBoundLine);
         await Event(handle.Abandoned.Task, "timed out handle abandoned");
     }
 
     [Fact]
-    public async Task NonCooperativeSubmit_GraceExpired_FallsBackAndFencesLateResult()
+    public async Task NonCooperativeSubmit_GraceExpired_FailsWithTimeoutAndFencesLateResult()
     {
         using var scenario = CreateScenario();
         scenario.Configure(grace: 3);
@@ -291,18 +301,226 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
         scenario.Overrides.RemoteLaneExecutorForTests = new FakeRemoteLaneExecutor
         { Submit = (_, _) => { submitted.TrySetResult(); return late.Task; } };
         var pending = scenario.DirectAsync([FocusedCheck()]);
-        await Event(submitted.Task, "non-cooperative submission started");
-        await Event(scenario.Clock.TimerCreated.Task, "grace timer created");
+        await Event(submitted.Task, "non-cooperative submission started with its grace timer armed");
         scenario.Clock.Advance(TimeSpan.FromSeconds(64));
-        await Event(pending, "grace fallback completed");
-        Assert.Equal(1, scenario.LocalCalls);
+        await Event(pending, "grace timeout completed");
+        AssertTimeout(Assert.Single((await pending).Results), "cancelled-after-grace", 64_000);
+        Assert.Equal(0, scenario.LocalCalls);
         var row = Assert.Single(scenario.Health());
         Assert.Equal(RemoteLaneOutcomeCode.CancelledAfterGrace, row.Outcome);
-        Assert.StartsWith("remote-first-fallback", row.Reason);
+        Assert.Equal("cancelled-after-grace", row.Reason);
+        Assert.DoesNotContain(scenario.Progress, IsPhaseBoundLine);
         var handle = new FakeRemoteLaneExecutor.Handle(scenario.Clock.GetUtcNow());
         late.SetResult(new(handle));
         await Event(handle.Abandoned.Task, "late handle abandoned");
         Assert.Single(scenario.Health());
+    }
+
+    [Fact]
+    public async Task NeverCompletingSubmitAndBlockingRelease_PhaseBound_Returns()
+    {
+        using var scenario = CreateScenario();
+        scenario.Configure(grace: 3);
+        var submitted = new TaskCompletionSource<RemoteLaneRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var never = new TaskCompletionSource<RemoteLaneSubmission>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new FakeRemoteLaneExecutor
+        { Submit = (request, _) => { submitted.TrySetResult(request); return never.Task; } };
+        scenario.Overrides.RemoteLaneExecutorForTests = fake;
+        var waitingCheck = FocusedCheck("BetaTests");
+        var waitingLane = RemoteFocusedEvidenceShadow.LaneName(Project, waitingCheck.Arguments[1]);
+        var waitingTimeoutRecorded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var phaseLine = WatchPhaseBound(scenario, waitingLane, waitingTimeoutRecorded);
+        var checks = new FocusedEvidenceCheckPlan([FocusedCheck(), waitingCheck], new HeavyCheckHistory());
+        var releaseEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var localCalls = 0;
+        var pending = RunDirectAsync(scenario, Local, checks, releaseExecutor: async (_, release) =>
+        {
+            releaseEntered.TrySetResult();
+            await releaseGate.Task;
+            release();
+            released.TrySetResult();
+        });
+        try
+        {
+            await Event(submitted.Task, "non-cooperative submission started with its grace timer armed");
+            var running = await submitted.Task;
+            Assert.Equal("FullyQualifiedName~AlphaTests", running.Filter);
+            scenario.Clock.Advance(TimeSpan.FromSeconds(64));
+            await Event(releaseEntered.Task, "executor release entered after grace");
+            // test-design-discipline: allow-negative-wait - the release gate is closed and the phase deadline has not been advanced.
+            Assert.False(pending.IsCompleted);
+            scenario.Clock.Advance(TimeSpan.FromSeconds(4));
+            await Event(pending, "whole remote phase returned with executor release and a queued lane still pending");
+            Assert.Collection((await pending).Results,
+                result => AssertTimeout(result, "cancelled-after-grace", 64_000),
+                result => AssertTimeout(result, "cancelled-after-grace", 68_000));
+            Assert.Equal(0, localCalls);
+            Assert.Single(fake.Requests);
+            await Event(phaseLine.Task, "whole-phase deadline progress");
+            await Event(waitingTimeoutRecorded.Task, "queued lane recorded its phase timeout");
+            var rows = scenario.Health();
+            Assert.Equal(2, rows.Count);
+            Assert.All(rows, row => Assert.Equal(RemoteLaneOutcomeCode.CancelledAfterGrace, row.Outcome));
+            var lanes = new[] { $"{running.Lane}:cleanup-pending", $"{waitingLane}:finalized" }.Order(StringComparer.Ordinal);
+            Assert.Equal($"REMOTE_FIRST_FOCUSED_EVIDENCE_PHASE_BOUND elapsed_ms=68000 bound_ms=68000 lanes={string.Join(",", lanes)}",
+                Assert.Single(scenario.Progress.Where(IsPhaseBoundLine)));
+        }
+        finally
+        {
+            releaseGate.TrySetResult();
+            if (releaseEntered.Task.IsCompleted) await Event(released.Task, "background executor release finished");
+        }
+
+        Task<IReadOnlyList<AcceptanceCheckResult>> Local(IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> checks)
+        {
+            localCalls += checks.Count;
+            return Task.FromResult<IReadOnlyList<AcceptanceCheckResult>>(checks.Select(check =>
+                new AcceptanceCheckResult(check.Name, true, 0, "local-passed")).ToArray());
+        }
+    }
+
+    [Fact]
+    public async Task PhaseBound_FinalizesUnfinishedLaneAndNamesItInProgress()
+    {
+        using var scenario = CreateScenario();
+        scenario.Configure(grace: 3);
+        var fake = scenario.CompletedExecutor();
+        var lane = RemoteFocusedEvidenceShadow.LaneName(Project, "FullyQualifiedName~AlphaTests");
+        var timeoutRecorded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var phaseLine = WatchPhaseBound(scenario, lane, timeoutRecorded);
+        var permitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var permitGate = new ManualResetEventSlim();
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = RunDirectAsync(scenario, _ => throw new InvalidOperationException("Timed out lane ran locally"),
+            releasePermit: () =>
+            {
+                permitEntered.SetResult();
+                permitGate.Wait();
+            },
+            releaseExecutor: (_, release) =>
+            {
+                release();
+                released.SetResult();
+                return Task.CompletedTask;
+            });
+        try
+        {
+            await Event(permitEntered.Task, "claimed lane blocked before submission");
+            scenario.Clock.Advance(TimeSpan.FromSeconds(68));
+            await Event(pending, "phase bound finalized the lane before its submission");
+            var result = Assert.Single((await pending).Results);
+            AssertTimeout(result, "cancelled-after-grace", 68_000);
+            await Event(phaseLine.Task, "progress named the force-finalized lane");
+            Assert.Equal($"REMOTE_FIRST_FOCUSED_EVIDENCE_PHASE_BOUND elapsed_ms=68000 bound_ms=68000 lanes={lane}:finalized",
+                Assert.Single(scenario.Progress.Where(IsPhaseBoundLine)));
+            await Event(timeoutRecorded.Task, "force-finalized lane recorded its outcome");
+            Assert.Equal(RemoteLaneOutcomeCode.CancelledAfterGrace, Assert.Single(scenario.Health()).Outcome);
+        }
+        finally
+        {
+            permitGate.Set();
+            if (permitEntered.Task.IsCompleted) await Event(released.Task, "force-finalized lane released its claim");
+        }
+        Assert.Empty(fake.Requests);
+    }
+
+    [Theory]
+    [InlineData("not-eligible", "NotEligibleExclusiveResource")]
+    [InlineData("no-idle-executor", "ShadowSkippedNoExecutor")]
+    [InlineData("fixture-unreachable", "Unreachable")]
+    [InlineData("executor-busy", "ExecutorBusy")]
+    [InlineData("executor-tools-mismatch", "ExecutorToolsMismatch")]
+    public async Task FallbackReason_RunsLocalAndReturnsLocalVerdict(string reason, string expected)
+    {
+        using var scenario = CreateScenario();
+        using var claim = reason == "no-idle-executor"
+            ? RemoteExecutorOccupancy.TryClaimExclusive(AcceptancePartitionVerdictCache.ResolveHostStateRoot(scenario.Root), "fixture-executor")
+            : null;
+        if (reason == "no-idle-executor") Assert.NotNull(claim);
+        var fake = new FakeRemoteLaneExecutor { Submit = (_, _) => Task.FromResult(new RemoteLaneSubmission(null, reason)) };
+        scenario.Overrides.RemoteLaneExecutorForTests = fake;
+        var check = reason == "not-eligible" ? FocusedCheck(keys: ["foreign-key"]) : FocusedCheck();
+        var result = Assert.Single((await scenario.DirectAsync([check])).Results);
+        Assert.True(result.Passed);
+        Assert.Equal("local-passed", result.OutputTail);
+        Assert.Equal(1, scenario.LocalCalls);
+        var row = Assert.Single(scenario.Health());
+        Assert.Equal(Enum.Parse<RemoteLaneOutcomeCode>(expected), row.Outcome);
+        Assert.StartsWith("remote-first-fallback", row.Reason);
+    }
+
+    [Fact]
+    public async Task TimeoutAndSubmissionFailure_ContinueAfterFailure_RunsOnlyFallbackLocally()
+    {
+        using var scenario = CreateScenario();
+        scenario.Configure(slots: 2, lease: 600);
+        var handle = new FakeRemoteLaneExecutor.Handle(scenario.Clock.GetUtcNow());
+        handle.OnHeartbeatRead = () => scenario.Clock.Advance(TimeSpan.FromSeconds(61));
+        var timeoutCheck = FocusedCheck();
+        var fallbackCheck = FocusedCheck("BetaTests");
+        scenario.Overrides.RemoteLaneExecutorForTests = new FakeRemoteLaneExecutor
+        {
+            Submit = (request, _) => Task.FromResult(request.Filter == timeoutCheck.Arguments[1]
+                ? new RemoteLaneSubmission(handle)
+                : new RemoteLaneSubmission(null, "fixture-unreachable"))
+        };
+        var pending = scenario.DirectAsync([timeoutCheck, fallbackCheck], keepGoing: true, local: checks =>
+        {
+            Assert.Same(fallbackCheck, Assert.Single(checks));
+            return Task.FromResult<IReadOnlyList<AcceptanceCheckResult>>([new(fallbackCheck.Name, true, 0, "local-passed")]);
+        });
+        await Event(pending, "remote timeout returned alongside the local fallback verdict");
+        var results = (await pending).Results;
+        Assert.Collection(results, result => AssertTimeout(result, "lane-timeout", 61_000),
+            result => Assert.Equal("local-passed", result.OutputTail));
+        await Event(handle.Abandoned.Task, "mixed attempt abandoned the timed out handle");
+    }
+
+    private static bool IsPhaseBoundLine(string line) =>
+        line.StartsWith("REMOTE_FIRST_FOCUSED_EVIDENCE_PHASE_BOUND ", StringComparison.Ordinal);
+
+    private static TaskCompletionSource<string> WatchPhaseBound(Scenario scenario, string timeoutLane, TaskCompletionSource timeoutRecorded)
+    {
+        var phaseLine = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        scenario.Overrides.OnRemoteLaneProgressLineForTests = line =>
+        {
+            scenario.Progress.Enqueue(line);
+            if (IsPhaseBoundLine(line)) phaseLine.TrySetResult(line);
+            if (line.StartsWith($"REMOTE_FIRST_FOCUSED_EVIDENCE lane={timeoutLane} outcome=cancelled-after-grace ", StringComparison.Ordinal))
+                timeoutRecorded.TrySetResult();
+        };
+        return phaseLine;
+    }
+
+    private static async Task<RemoteFirstFocusedEvidence.Outcome> RunDirectAsync(Scenario scenario,
+        Func<IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck>, Task<IReadOnlyList<AcceptanceCheckResult>>> local,
+        IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck>? checks = null, Action? releasePermit = null,
+        Func<string, Action, Task>? releaseExecutor = null)
+    {
+        await using var owner = AcceptanceExecutionOwners.CreateFocusedVerification(scenario.Root, scenario.Goal, null,
+            options: new(RunId: "phase-bound", ResultsPrefix: scenario.Prefix));
+        return await RemoteFirstFocusedEvidence.RunAsync(scenario.Overrides, scenario.Clock, scenario.Root,
+            checks ?? [FocusedCheck()], scenario.Goal, (IAcceptanceRunExecutionContext)owner, true, local, TestContext.Current.CancellationToken,
+            releasePermit, releaseExecutorForTests: releaseExecutor);
+    }
+
+    private sealed class HeavyCheckHistory : IClassDurationHistory
+    {
+        public double? PredictSeconds(string key) => 600;
+    }
+
+    private static void AssertTimeout(AcceptanceCheckResult result, string outcome, long elapsedMilliseconds)
+    {
+        Assert.False(result.Passed);
+        Assert.StartsWith("acceptance-check-timeout:", result.Name);
+        Assert.Equal(AcceptanceShardCompletionPredicates.TimedOut, result.FailureClassification);
+        Assert.True(result.CompletionDecision?.TimedOut);
+        Assert.Contains(outcome, result.OutputTail);
+        Assert.Contains("elapsed=", result.OutputTail);
+        Assert.Contains("budget=1m", result.OutputTail);
+        Assert.Equal(elapsedMilliseconds, result.DurationMilliseconds);
     }
 
     [Fact]

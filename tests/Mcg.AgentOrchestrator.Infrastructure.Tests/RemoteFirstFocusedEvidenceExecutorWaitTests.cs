@@ -6,6 +6,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 [Xunit.Trait("Isolation", "ProcessSpawning")]
 public sealed class RemoteFirstFocusedEvidenceExecutorWaitTests : RemoteFirstFocusedEvidenceFixture
 {
+    private const int HeavyWaitSeconds = 330;
+
     [Fact]
     public async Task HeavyRun_SlotFreedAfterTenSeconds_UsesRemoteAndRecordsWait()
     {
@@ -15,7 +17,7 @@ public sealed class RemoteFirstFocusedEvidenceExecutorWaitTests : RemoteFirstFoc
         var clock = new WaitClock(scenario.Clock);
         using var cancellation = new CancellationTokenSource();
         var started = clock.GetUtcNow();
-        var pending = Run(scenario, clock, 600, cancellation.Token);
+        var pending = Run(scenario, clock, HeavyWaitSeconds, cancellation.Token);
         try
         {
             await Event(clock.WaitRegistered.Task, "heavy wait registered after unsuccessful claim");
@@ -35,7 +37,7 @@ public sealed class RemoteFirstFocusedEvidenceExecutorWaitTests : RemoteFirstFoc
             Assert.Equal("FullyQualifiedName~AlphaTests", request.Filter);
             AssertWait(scenario, started, 10, "acquired", "fixture-executor");
             Assert.Contains(scenario.Progress, line => line.Contains("lane=" + request.Lane, StringComparison.Ordinal));
-            Assert.Contains(scenario.Progress, line => line.Contains("predicted_seconds=600 heavy=true", StringComparison.Ordinal));
+            Assert.Contains(scenario.Progress, line => line.Contains("predicted_seconds=330 heavy=true", StringComparison.Ordinal));
             using var released = Occupy(scenario);
         }
         finally { await CancelAndDrain(cancellation, pending); }
@@ -78,21 +80,21 @@ public sealed class RemoteFirstFocusedEvidenceExecutorWaitTests : RemoteFirstFoc
         var clock = new WaitClock(scenario.Clock);
         using var cancellation = new CancellationTokenSource();
         var started = clock.GetUtcNow();
-        var pending = Run(scenario, clock, 600, cancellation.Token);
+        var pending = Run(scenario, clock, HeavyWaitSeconds, cancellation.Token);
         try
         {
             await Event(clock.WaitRegistered.Task, "heavy wait registered");
             Assert.False(pending.IsCompleted);
             Assert.Equal(0, scenario.LocalCalls);
-            clock.Advance(TimeSpan.FromSeconds(600));
+            clock.Advance(TimeSpan.FromSeconds(HeavyWaitSeconds));
             await Event(pending, "expired heavy wait returned local verdict");
             Assert.Equal("local-passed", Assert.Single((await pending).Results).OutputTail);
             Assert.Equal(1, scenario.LocalCalls);
             Assert.Empty(fake.Requests);
-            AssertWait(scenario, started, 600, "expired-local-fallback", "none");
+            AssertWait(scenario, started, HeavyWaitSeconds, "expired-local-fallback", "none");
             var row = Assert.Single(scenario.Health());
             Assert.Equal(RemoteLaneOutcomeCode.ShadowSkippedNoExecutor, row.Outcome);
-            Assert.Contains("wait-expired waited_ms=600000 bound_ms=600000 initial=no-idle-executor", row.Reason);
+            Assert.Contains("wait-expired waited_ms=330000 bound_ms=330000 initial=no-idle-executor", row.Reason);
         }
         finally { await CancelAndDrain(cancellation, pending); }
     }
@@ -127,7 +129,7 @@ public sealed class RemoteFirstFocusedEvidenceExecutorWaitTests : RemoteFirstFoc
         Assert.Equal(started, DateTimeOffset.Parse(fields["started"], CultureInfo.InvariantCulture));
         Assert.Equal(started.AddSeconds(elapsed), DateTimeOffset.Parse(fields["ended"], CultureInfo.InvariantCulture));
         Assert.Equal(elapsed * 1000, double.Parse(fields["elapsed_ms"], CultureInfo.InvariantCulture));
-        Assert.Equal(600000, double.Parse(fields["bound_ms"], CultureInfo.InvariantCulture));
+        Assert.Equal(HeavyWaitSeconds * 1000, double.Parse(fields["bound_ms"], CultureInfo.InvariantCulture));
         Assert.Equal(outcome, fields["outcome"]);
         Assert.Equal(executor, fields["executor"]);
     }
@@ -155,7 +157,7 @@ public sealed class RemoteFirstFocusedEvidenceExecutorWaitTests : RemoteFirstFoc
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = _timers.CreateTimer(callback, state, dueTime, period);
-            if (dueTime == TimeSpan.FromSeconds(600) && period == Timeout.InfiniteTimeSpan)
+            if (dueTime == TimeSpan.FromSeconds(HeavyWaitSeconds) && period == Timeout.InfiniteTimeSpan)
                 WaitRegistered.TrySetResult();
             return timer;
         }

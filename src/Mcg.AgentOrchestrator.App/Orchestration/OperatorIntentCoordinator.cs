@@ -27,6 +27,7 @@ internal sealed partial class OperatorIntentCoordinator
     internal MultiRepositoryLandingRepair? LandingRepair { get; init; }
     internal CohortMemberReopenedGateAbandonment? ReopenedMemberGateAbandonment { get; init; }
     internal Func<Goal, GoalLifecycleState>? ResolveLifecycleState { get; init; }
+    internal Func<GoalId, GoalPromotionFact?>? ReadPromotionFact { get; init; }
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<GoalId, string?>? _goalHeadResolver;
     private readonly Func<GoalId, string, string?>? _policyChangeFingerprintResolver;
@@ -102,6 +103,7 @@ internal sealed partial class OperatorIntentCoordinator
         var refinement = new GoalRefinementService(
             new InMemoryModelProviderRegistry([]), ModelFunctionCatalog.Empty, collaboration,
             new SpecRefinerPrecedentStore(workspace.SpecRefinerPrecedentsPath));
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         return new(
             SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory),
             orchestratorDirectory: workspace.OrchestratorDirectory,
@@ -148,6 +150,7 @@ internal sealed partial class OperatorIntentCoordinator
                 goal => ConductorGitRevisionReader.TryReadGoalPair(workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id)),
             LandingRepair = new(workspace, OrchestratorProjectRegistry.CreateDefault()),
             ReopenedMemberGateAbandonment = new(grouped, events),
+            ReadPromotionFact = goalId => repository.ReadPromotionFactAsync(goalId).GetAwaiter().GetResult(),
             ResolveLifecycleState = goal => GoalLifecycle.ResolveState(goal,
                 GoalLifecycleFactsReader.Read(workspace, goal, rejectMalformedJournalEntries: true)),
             CancelLatestProcess = (kernel, goalId, taskId) =>
@@ -531,6 +534,7 @@ internal sealed partial class OperatorIntentCoordinator
         if (goal.Status == GoalStatus.Completed &&
             intent.Verb != OperatorIntentVerbs.HumanInputDismiss &&
             intent.Verb != OperatorIntentVerbs.CriterionEvidenceSupersede &&
+            intent.Verb != OperatorIntentVerbs.CriterionEvidenceBindPublication &&
             (intent.Verb != OperatorIntentVerbs.CriterionEvidenceRecord ||
              !goal.CriterionEvidenceObligations.Any(item => item.Id ==
                  Deserialize<CriterionEvidenceReceiptOperatorIntentPayload>(intent).ObligationId && item.IsValidatedPostLanding)))
@@ -656,6 +660,12 @@ internal sealed partial class OperatorIntentCoordinator
                 kernel.RephaseCriterionEvidenceObligation(goal.Id, rephase.ObligationId,
                     new CriterionObservationScope(rephase.ScopeKind, rephase.Condition, rephase.Target),
                     intent.Actor, rephase.Reason);
+                return;
+            case OperatorIntentVerbs.CriterionEvidenceBindPublication:
+                var binding = Deserialize<CriterionEvidenceBindPublicationOperatorIntentPayload>(intent);
+                var publication = ReadPromotionFact?.Invoke(goal.Id)
+                    ?? throw new InvalidOperationException($"Goal '{goal.Id.Value}' has no stored promotion fact.");
+                goal.BindPostLandingDutyToPublication(binding.ObligationId, publication, intent.Actor, binding.Reason, _utcNow());
                 return;
             case OperatorIntentVerbs.CriterionEvidenceRepair:
                 var repair = Deserialize<CriterionEvidenceRepairOperatorIntentPayload>(intent);
