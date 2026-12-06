@@ -143,6 +143,15 @@ internal static class CliCommandHelp
     public const string LessonUsage = "Usage: lesson record --situation <text> --rule <text> --evidence <ref>... [--applies-to <tag>...] [--goal <goal-prefix>] [--until-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json] | lesson retire <lesson-id> --reason <text> [--evidence <ref>...] [--wait[=<seconds>]] [--json]" +
         " [--operator-actor <actor>] [--idempotency-key <key>]";
     public const string LessonsUsage = "Usage: lessons [--all] [--applies-to <tag>] [--json]";
+    public const string StandingRulingsUsage = "Usage: standing-rulings [--all] [--json]";
+    public const string StandingRulingUsage =
+        "Usage: standing-ruling record --question-pattern <text> --decision <text> --scope <description> " +
+        "--fork-kind <kind> [--fork-kind <kind> ...] [--topic-key <key> ...] --source-answer <id> " +
+        "--source-goal <id> --decider <name> [--id <ruling-id>]" +
+        " | standing-ruling supersede <ruling-id> --by <replacement-id> --reason <text>" +
+        " | standing-ruling retire <ruling-id> --reason <text>" +
+        " | standing-ruling seed" +
+        " | standing-rulings [--all] [--json]";
     public const string DirectiveUsage = "Usage: directive record --kind intake|pacing|scope --text-file <path> [--expires-at <utc> | --until-handoff] [--actor-kind human|agent] [--operator-actor <actor>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json] | directive retire <id> --reason <text> [--wait[=<seconds>]] [--json] | directive handoff [--note <text>] [--wait[=<seconds>]] [--json]";
     public const string DirectivesUsage = "Usage: directives [--json]";
     public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json]" +
@@ -724,6 +733,14 @@ internal static class CliCommandHelp
         LessonsUsage,
         "List active or retired operator lessons without running a conductor.");
 
+    private static readonly CommandHelpEntry StandingRuling = new(
+        StandingRulingUsage,
+        "Record, supersede, retire or seed workspace standing rulings.");
+
+    private static readonly CommandHelpEntry StandingRulings = new(
+        StandingRulingsUsage,
+        "List active standing rulings. Use --all to include superseded and retired rulings.");
+
     private static readonly CommandHelpEntry Directive = new(
         DirectiveUsage,
         "Queue an owner directive record, retirement or handoff as a workspace intent.");
@@ -924,6 +941,8 @@ internal static class CliCommandHelp
         Console.WriteLine("  brief-export      Export the current goal brief to a new file.");
         Console.WriteLine("  planner-evidence  Print stored Planner evidence request lines.");
         Console.WriteLine("  status            Show goal or orchestrator status.");
+        Console.WriteLine("  standing-ruling   Record, supersede, retire or seed standing rulings.");
+        Console.WriteLine("  standing-rulings  List workspace standing rulings.");
         Console.WriteLine("  impact-replay     Measure historical lane savings and missed failures.");
         Console.WriteLine($"  {CliShadowStartCommand.Name,-17}{CliShadowStartCommandHelp.Description}");
         Console.WriteLine("  experiment-replay Import recorded rounds; register, execute and report the paired pilot.");
@@ -1498,6 +1517,18 @@ internal static class CliCommandHelp
         if (args[0].Equals("lessons", StringComparison.OrdinalIgnoreCase))
         {
             entry = Lessons;
+            return true;
+        }
+
+        if (args[0].Equals("standing-ruling", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = StandingRuling;
+            return true;
+        }
+
+        if (args[0].Equals("standing-rulings", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = StandingRulings;
             return true;
         }
 

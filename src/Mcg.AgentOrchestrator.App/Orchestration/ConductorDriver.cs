@@ -103,6 +103,7 @@ internal sealed partial class ConductorDriver
     private readonly Func<WorkerSandboxPrepRecoverableAction, bool> _recoverSandboxPrep;
     private readonly Action<Goal, string> _recordMissingBranchRetirement;
     internal readonly Func<Goal, IReadOnlyList<string>> _getLandingFileScopes;
+    private readonly Func<Goal, Func<IReadOnlyList<string>>> _prepareRecoveryFailureSourceChangedPaths;
     private readonly Func<Goal, bool> _isVerificationGateSatisfied;
     private readonly GateReadyCandidateProjector? _gateReadyCandidateProjector;
     internal readonly AgentOrchestratorKernel? _cohortKernel;
@@ -872,16 +873,8 @@ internal sealed partial class ConductorDriver
         _emptyOutputBackoffDelay = Thread.Sleep;
         _recoverSandboxPrep = action => action.Execute();
         _evaluateReadiness = goal => EvaluateConductorReadiness(kernel, goal, agents, profiles, DateTimeOffset.UtcNow, Application.InventoryAssignedDispatchAgents.LoadForGoal(workspace, goal), dir, integrationBranch: workspace.IntegrationBranch);
-        _getLandingFileScopes = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-changed-files", () =>
-        {
-            var worktreePath = GoalWorktrees.TryResolve(dir, goal.Id);
-            var changedFiles = worktreePath is null
-                ? Array.Empty<string>()
-                : GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktreePath, workspace.IntegrationBranch);
-            return changedFiles.Length == 0
-                ? InferRecordedFileScopes(goal)
-                : changedFiles;
-        });
+        (_getLandingFileScopes, _prepareRecoveryFailureSourceChangedPaths) =
+            LandingFileScopeLoaders.Create(dir, workspace.IntegrationBranch, InferRecordedFileScopes);
         EnvironmentGate = EnvironmentContractGate.ForWorkspace(kernel, workspace, agents, profiles);
         FailureDiagnosis = AttributedFailureDiagnosisCoordinator.ForWorkspace(kernel, workspace, agents);
         SliceBatchAdmissionEvaluator = new SliceBatchAdmissionEvaluator(
@@ -1164,6 +1157,7 @@ internal sealed partial class ConductorDriver
         _recoverSandboxPrep = recoverSandboxPrep ?? (action => action.Execute());
         _recordMissingBranchRetirement = recordMissingBranchRetirement ?? ((_, _) => { });
         _getLandingFileScopes = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-changed-files", () => (getLandingFileScopes ?? InferRecordedFileScopes)(goal));
+        _prepareRecoveryFailureSourceChangedPaths = goal => () => _getLandingFileScopes(goal);
         _isVerificationGateSatisfied = isVerificationGateSatisfied ?? (_ => false);
         _gateReadyCandidateProjector = gateReadyCandidateProjector;
         _runAcceptanceCohortOverride = runAcceptanceCohort;
@@ -1216,6 +1210,8 @@ internal sealed partial class ConductorDriver
     internal void BeginTick(AgentOrchestratorKernel? kernel, int tick)
     {
         (_isConductorTick, _conductorTickKernel, _conductorTick) = (true, kernel, tick);
+        if (kernel is not null)
+            _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);
         _buildServerShutdownRanThisTick = false;
         SliceBatchParentExecutionGuard?.BeginTick();
         SliceBatchAdmissionEvaluator?.BeginTick();
