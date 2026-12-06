@@ -16,7 +16,7 @@ public sealed class PassedCohortOwnerApprovalPartnerReleaseTests : Xunit.IClassF
         var partner = scenario.Goals[1 - heldIndex];
         Assert.True(scenario.Receipt.HasAuthoritativeLandingEvidence);
         Assert.Equal(2, scenario.Receipt.Identity.Members.Count);
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
         var candidates = scenario.Goals.Select(goal => new ConductorSpeculativeAcceptanceCandidate(goal.Id,
             scenario.Driver.ProjectGroupedAdmissionCandidate(goal, ConductorAutonomyPolicy.Permissive,
                 scenario.Kernel))).ToArray();
@@ -43,7 +43,7 @@ public sealed class PassedCohortOwnerApprovalPartnerReleaseTests : Xunit.IClassF
         Assert.Null(ConductorAcceptanceCohortSelector.Select(candidates).Selection);
         Assert.Empty(ConductorSpeculativeAcceptanceCohortPlanner.Plan(candidates).Cohorts);
         Assert.Empty(scenario.Driver.FindLandablePassedCohortSelections(admittedCandidates));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
         Assert.All(scenario.Goals, goal =>
         {
             Assert.Equal(GoalStatus.Verified, goal.Status);
@@ -65,6 +65,6 @@ public sealed class PassedCohortOwnerApprovalPartnerReleaseTests : Xunit.IClassF
             Assert.Equal(scenario.Receipt.ReceiptId,
                 Assert.Single(scenario.Store.ReadFinalizedLandingsForGoal(goal.Id)).ReceiptId);
         });
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
     }
 }

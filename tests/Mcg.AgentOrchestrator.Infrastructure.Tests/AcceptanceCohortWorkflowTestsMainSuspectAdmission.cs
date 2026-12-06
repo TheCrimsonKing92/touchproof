@@ -14,7 +14,14 @@ public sealed class AcceptanceCohortWorkflowTestsMainSuspectAdmission : Conducto
     public async Task MainSuspect_HoldsAdmissionUntilOperatorClear()
     {
         using var scenario = AcceptanceCohortWorkflowTestsMainSuspect.CreateScenario();
-        scenario.Run();
+        var main = scenario.Selection.Members[0].MainRevision;
+        var now = DateTimeOffset.UtcNow;
+        const string failingTest = AcceptanceCohortWorkflowTestsMainSuspect.TestA;
+        await scenario.Events.AppendOnceAsync(PostLandingCanaryEventKind.Failed,
+            new(PostLandingCanaryEventPayload.CanaryTag, main, [],
+                ConductorAcceptanceCohortMainSuspect.FailureToken, 1, failingTest, null, now,
+                SharedFailingTests: [failingTest]),
+            ConductorAcceptanceCohortMainSuspect.EventId(main, "fixture"), now);
         Assert.Equal(AcceptanceEngineHealth.Unhealthy, (await scenario.Circuit.ReadAsync()).Health);
         var verifierRuns = scenario.RunCount;
         MergeTrainAdmissionTestContext.Refine(scenario.Kernel, scenario.Goals);
@@ -95,7 +102,7 @@ public sealed class AcceptanceCohortWorkflowTestsMainSuspectAdmission : Conducto
             record.Detail.StartsWith("ACCEPTANCE_COHORT_ENTRY", StringComparison.Ordinal));
         Assert.DoesNotContain(admittedTick.ProgressLines!, line =>
             line.Contains("reason=acceptance-engine-circuit", StringComparison.Ordinal));
-        // Admission reaches only the controlled train runner; the recorded cohort is not rerun.
+        // Admission reaches only the controlled train runner.
         Assert.Equal(verifierRuns, scenario.RunCount);
         AcceptanceCohortWorkflowTestsMainSuspect.AssertMembersUnrouted(scenario);
     }

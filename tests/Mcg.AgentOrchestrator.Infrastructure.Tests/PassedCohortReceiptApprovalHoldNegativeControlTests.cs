@@ -39,7 +39,7 @@ public sealed class PassedCohortReceiptApprovalHoldNegativeControlTests : Accept
         scenario.BlockNextGate();
         var progress = scenario.Tick();
         scenario.AssertGateStarted();
-        Assert.Equal(2, scenario.Verifier.RunCount);
+        Assert.Equal(1, scenario.Verifier.RunCount);
         Assert.All(scenario.Goals, goal =>
         {
             Assert.Contains(goal.Id.Value, scenario.Driver.GetActiveCohortGateMemberGoalIds());
@@ -92,7 +92,7 @@ public sealed class PassedCohortReceiptApprovalHoldNegativeControlTests : Accept
         Assert.Empty(progress);
         Assert.Equal(beforeGoals, scenario.GoalState());
         Assert.Equal(beforeReceipt, JsonSerializer.Serialize(scenario.Store.TryReadReceipt(scenario.Receipt.Identity.Value)));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
         Assert.All(scenario.Goals, goal => Assert.Empty(scenario.Store.ReadFinalizedLandingsForGoal(goal.Id)));
     }
 

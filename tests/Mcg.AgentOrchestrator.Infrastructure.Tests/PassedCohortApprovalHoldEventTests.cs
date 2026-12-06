@@ -21,7 +21,7 @@ public sealed class PassedCohortApprovalHoldEventTests : AcceptanceCohortWorkflo
         Assert.Single(events);
         AssertHeldLines(scenario, events.Select(record => record.Detail).ToArray());
         Assert.Equal(scenario.Goals[1].Id.Value[..8], events[0].GoalId);
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class PassedCohortApprovalHoldEventTests : AcceptanceCohortWorkflo
         var events = ReadHeldEvents(scenario.Workspace.ConductEventsLogPath);
         Assert.Equal(2, events.Length);
         Assert.All(events, record => Assert.Equal(scenario.Goals[1].Id.Value[..8], record.GoalId));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
     }
 
     private static List<ProgressEvent> HeldDecisions(Goal goal) => goal.Timeline
