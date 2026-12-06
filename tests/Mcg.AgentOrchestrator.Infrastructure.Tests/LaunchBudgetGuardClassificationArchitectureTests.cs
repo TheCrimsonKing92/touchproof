@@ -66,6 +66,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(InProcessGitFunnelCensusShapeFallbackTests), "Pins census behavior for scoped Git observation and a single status launch."),
         new(typeof(InProcessGitFunnelEquivalenceTests), "Checks that modeled Git operations avoid the probe launches used by the oracle."),
         new(typeof(InProcessGitFunnelGeneralFormsLaunchScopeTests), "Checks that the funnel launches Git only within the expected observation scope."),
+        new(typeof(InProcessGitFunnelMergeRevertFormsParityTests), "Checks that merge and revert launch Git in measurement scopes and on fallback, and stay in process for eligible calls outside those scopes."),
         new(typeof(InProcessGitFunnelShowFormsParityTests), "Checks zero Git launches when the funnel serves show or show-ref and one launch per fallback."),
         new(typeof(InProcessGitFunnelWorktreeFormsParityTests), "Pins served worktree shapes at zero launches through the funnel and one launch with real Git."),
         new(typeof(LandingExecutorGitRunnerScopeTests), "Pins the single update-ref launch attributed to the default landing runner."),
