@@ -92,7 +92,7 @@ internal static class CliContextUsageCommand
                 output.WriteLine($"Context usage{window}: dispatches={report.Rows.Sum(row => row.DispatchCount)} rows={report.Rows.Count}");
                 foreach (var row in report.Rows)
                 {
-                    output.WriteLine($"{row.Role} | {row.Model} | dispatches={row.DispatchCount} reported-input={row.ReportedInputCount} | " +
+                    output.WriteLine($"{row.Role} | {row.Model} | dispatches={row.DispatchCount} reported-input={row.ReportedInputCount} package={row.Package} | " +
                         $"input={Format(row.Input)} cached={Format(row.Cached)} uncached={Format(row.Uncached)} " +
                         $"output={Format(row.Output)} turns={Format(row.Turns)} tool-calls={Format(row.ToolCalls)} " +
                         $"harness-overhead={Format(row.HarnessOverhead)} | " +

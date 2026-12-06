@@ -31,6 +31,31 @@ public sealed class CliContextUsageCommandTests
     }
 
     [Fact]
+    public void TextAndJsonReportReducedAndFullDeveloperRows()
+    {
+        var goal = ContextUsageTestFixture.CreateMixedPackageGoal();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        Assert.Equal(0, CliContextUsageCommand.Run(["context-usage"], () => [goal], output, error));
+        var text = output.ToString();
+        Assert.Contains("Developer | claude-opus-5-5 | dispatches=3 reported-input=3 package=full |", text);
+        Assert.Contains("Developer | claude-opus-5-5 | dispatches=2 reported-input=2 package=reduced |", text);
+
+        output.GetStringBuilder().Clear();
+        Assert.Equal(0, CliContextUsageCommand.Run(["context-usage", "--json"], () => [goal], output, error));
+        Assert.Empty(error.ToString());
+        using var document = JsonDocument.Parse(output.ToString());
+        var rows = document.RootElement.GetProperty("rows").EnumerateArray().ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row => Assert.Equal("Developer", row.GetProperty("role").GetString()));
+        var full = Assert.Single(rows, row => row.GetProperty("package").GetString() == "full");
+        var reduced = Assert.Single(rows, row => row.GetProperty("package").GetString() == "reduced");
+        Assert.Equal(3, full.GetProperty("dispatchCount").GetInt32());
+        Assert.Equal(2, reduced.GetProperty("dispatchCount").GetInt32());
+    }
+
+    [Fact]
     public void JsonMatchesComputedFiguresAndKeepsUnavailableStatisticsNull()
     {
         var goal = ContextUsageTestFixture.CreateGoal();
