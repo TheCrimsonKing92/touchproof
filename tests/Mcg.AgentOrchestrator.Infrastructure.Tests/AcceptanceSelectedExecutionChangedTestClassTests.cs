@@ -30,6 +30,23 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     }
 
     [Fact]
+    public void LiveSession_MixedTestAndHelperSource_NarrowsToDeclaredClassAndHelperReach()
+    {
+        using var repository = Repository();
+        var mixedFile = WriteMixedTests(repository);
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, [mixedFile]);
+        var lane = Transform(session);
+
+        Assert.Equal("narrowed", lane.Disposition);
+        Assert.Equal(new[] { "Candidate.HelperConsumerTests", "Candidate.MixedTests" }, lane.SelectedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SkippedClasses);
+        Assert.Equal("(FullyQualifiedName=Candidate.HelperConsumerTests|FullyQualifiedName=Candidate.MixedTests)", lane.Filter);
+        var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
+        Assert.Equal(lane.Filter, check.Arguments[^1]);
+    }
+
+    [Fact]
     public void LiveSession_TestReach_RetainsReaderReachedClassAndSkipsUnreachedClass()
     {
         using var repository = Repository();
@@ -58,11 +75,13 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     [Theory]
     [InlineData("project")]
     [InlineData("linked")]
-    [InlineData("unresolved")]
+    [InlineData("syntax-error")]
+    [InlineData("helper-only")]
     public void LiveSession_MappedAndUnmappableChanges_RetainsWholeProject(string kind)
     {
         using var repository = Repository();
         WriteTests(repository);
+        const string syntaxControlSource = "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() { } }";
         var extraChange = OwnerConsoleTestsProject;
         if (kind == "linked")
         {
@@ -73,14 +92,15 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
             repository.Write(OwnerConsoleTestsProject, projectText.Replace("</Project>",
                 $"<ItemGroup><Compile Include=\"{include}\" /></ItemGroup></Project>", StringComparison.Ordinal));
         }
-        else if (kind == "unresolved")
+        else if (kind == "syntax-error")
         {
-            extraChange = Path.Combine(OwnerDirectory, "PartialInventoryTests.cs");
-            repository.Write(extraChange, """
-                namespace Candidate;
-                public class PartialInventoryTests { [Xunit.Fact] public void Runs() { } }
-                internal class NonTestHelper { }
-                """);
+            extraChange = Path.Combine(OwnerDirectory, "MalformedTests.cs");
+            repository.Write(extraChange, syntaxControlSource);
+        }
+        else if (kind == "helper-only")
+        {
+            extraChange = Path.Combine(OwnerDirectory, "OnlyHelper.cs");
+            repository.Write(extraChange, "namespace Candidate; internal class OnlyHelper { }");
         }
 
         var mappedOnly = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, [ChangedFile]);
@@ -88,6 +108,12 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
 
         var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
             [ChangedFile, extraChange]);
+        if (kind == "syntax-error")
+        {
+            // Load the lane inventory while the source is valid so project seed classification sees the error.
+            Assert.Empty(session.ReadSupportFallbacks());
+            repository.Write(extraChange, syntaxControlSource.Replace("Runs() { }", "Runs() { int value = ; }", StringComparison.Ordinal));
+        }
         var lane = Transform(session);
 
         Assert.Equal("retained", lane.Disposition);
@@ -113,6 +139,25 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
         Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
     }
 
+    [Fact]
+    public void LiveSession_MixedSourceTestReachUnavailable_RetainsWholeChangedProject()
+    {
+        using var repository = Repository();
+        string[] changes = [WriteMixedTests(repository)];
+        var mapped = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        Assert.Equal("narrowed", Transform(mapped).Disposition);
+
+        File.Delete(Path.Combine(repository.Root, CliTestsProject));
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        var lane = Transform(session);
+
+        Assert.Equal("retained", lane.Disposition);
+        Assert.Null(lane.Filter);
+        Assert.Empty(lane.SkippedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+    }
+
     private static AcceptanceSelectedExecutionLane Transform(AcceptanceSelectedExecutionSession session)
     {
         session.Transform(AcceptanceSelectedExecutionFixture.Lanes, Scheduled);
@@ -133,5 +178,21 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
             "namespace Candidate; public class ReachedTests { private ChangedFirstTests value; [Xunit.Fact] public void Runs() { } }");
         repository.Write(Path.Combine(OwnerDirectory, "UnrelatedTests.cs"),
             "namespace Candidate; public class UnrelatedTests { [Xunit.Fact] public void Runs() { } }");
+    }
+
+    private static string WriteMixedTests(RepositoryTestReachTests.RepositoryFixture repository)
+    {
+        WriteTests(repository);
+        var mixedFile = Path.Combine(OwnerDirectory, "MixedTests.cs");
+        repository.Write(mixedFile, """
+            namespace Candidate;
+            public class MixedTests { [Xunit.Fact] public void Runs() { } }
+            internal class MixedHelper { }
+            """);
+        repository.Write(Path.Combine(OwnerDirectory, "HelperConsumerTests.cs"), """
+            namespace Candidate;
+            public class HelperConsumerTests { private MixedHelper value; [Xunit.Fact] public void Runs() { } }
+            """);
+        return mixedFile;
     }
 }

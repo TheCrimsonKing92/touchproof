@@ -456,7 +456,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         ArgumentException.ThrowIfNullOrWhiteSpace(worktreePath);
         var engineSettings = AcceptanceGateEngineSettings.Load(worktreePath, projectHomeDirectory);
         var plan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings, projectHomeDirectory,
-            AcceptanceInfrastructureLaneResolver.ResolveIdentity(engineSettings, worktreePath));
+            ClassifyDotnetShardDisposition(changedFiles) == DotnetShardDisposition.RunDotnetShards
+                ? AcceptanceInfrastructureLaneResolver.ResolveIdentity(engineSettings, worktreePath) : null);
         return ComputeEffectiveAcceptanceManifestIdentity(plan.Checks, engineSettings);
     }
 
@@ -573,7 +574,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var selectedExecution = await AcceptanceSelectedExecutionSession.CreateAsync(engineSettings, worktreePath, changedFiles,
             executionOwner.AttributionLaneScope is not null, _testOverrides, executionOwner.ProjectHomeDirectory, executionOwner.GateTestObligationSelectors, IntegrationBranch).ConfigureAwait(false);
         var effectivePlan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings,
-            executionOwner.ProjectHomeDirectory, selectedExecution: selectedExecution,
+            executionOwner.ProjectHomeDirectory, executionOwner.AttributionLaneScope is null ? null :
+                AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath), selectedExecution: selectedExecution,
             balanceFocusedSelection: true, obligationSelectors: executionOwner.GateTestObligationSelectors);
         if (effectivePlan.UndeclaredTestProjects.Count > 0)
         {
@@ -1797,7 +1799,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         policyShardPlan = ApplyGateProjectRequirements(policyShardPlan, dotnetShardDisposition, manifest.Checks,
             selectedExecution?.ReadSupportFallbacks() ?? []);
 
-        var laneExpansion = infrastructureLaneExpansion ?? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath);
+        // Omitted shards need no repository-wide lane scan. Obligations read each project independently.
+        var laneExpansion = infrastructureLaneExpansion ?? (dotnetShardDisposition == DotnetShardDisposition.RunDotnetShards
+            ? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath) : new([], null));
         var candidateLanes = laneExpansion.Lanes;
         var infrastructureTestLanes = SelectInfrastructureTestLanes(
             candidateLanes,
