@@ -356,6 +356,11 @@ if (CliLessonCommands.IsCommand(startupArgs))
     return ExitCompletedStartupCommand(CliLessonCommands.Run(startupArgs, workspace));
 }
 
+if (CliStandingRulingCommands.IsCommand(startupArgs))
+{
+    return ExitCompletedStartupCommand(CliStandingRulingCommands.Run(startupArgs, workspace));
+}
+
 if (CliDirectiveCommands.IsCommand(startupArgs))
 {
     return ExitCompletedStartupCommand(CliDirectiveCommands.Run(startupArgs, workspace));
