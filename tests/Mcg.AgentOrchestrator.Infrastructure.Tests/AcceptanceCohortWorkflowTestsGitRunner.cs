@@ -50,7 +50,7 @@ public sealed class AcceptanceCohortWorkflowTestsGitRunner : AcceptanceCohortWor
                 kernel, [firstGoal, secondGoal], workspace, receipt, integration.CommitRevision, store,
                 ConductorAutonomyPolicy.Conservative);
 
-            Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
             Assert.False(result.MainAdvanced);
             Assert.Equal(main, RunGitOutput(repo, "rev-parse", "main").Trim());
             Assert.False(GitCli.Run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/integration").Succeeded);
@@ -119,7 +119,7 @@ public sealed class AcceptanceCohortWorkflowTestsGitRunner : AcceptanceCohortWor
                 ConductorAutonomyPolicy.Conservative);
 
             Assert.True(moved);
-            Assert.Equal(AcceptanceCohortLandingOutcome.StateInvalidated, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.StateInvalidated, result.Outcome);
             Assert.False(result.MainAdvanced);
             Assert.Equal(first.Revision, RunGitOutput(repo, "rev-parse", "main").Trim());
             Assert.Equal(

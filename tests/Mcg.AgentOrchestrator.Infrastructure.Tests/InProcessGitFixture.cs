@@ -13,7 +13,9 @@ internal sealed class InProcessGitFixture : IDisposable
         Repository = Path.Combine(root, "repo");
         Directory.CreateDirectory(Repository);
         Worktree = Repository;
-        Git("init", "-b", "trunk");
+        Git("init", "-b", "trunk", "--template=");
+        // Keep the parent directory available for consumers that write info/exclude.
+        Directory.CreateDirectory(Path.Combine(Repository, ".git", "info"));
         Git("config", "user.email", "in-process@example.invalid");
         Git("config", "user.name", "In Process Fixture");
         if (!commit) return;

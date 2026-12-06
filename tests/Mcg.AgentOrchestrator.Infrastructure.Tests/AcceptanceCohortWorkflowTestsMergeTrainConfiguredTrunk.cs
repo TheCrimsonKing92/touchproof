@@ -67,7 +67,7 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrainConfiguredTrunk : Acc
             var result = LandingExecutor.ExecuteMergeTrain(kernel, goals, workspace, receipt, commit,
                 store, ConductorAutonomyPolicy.Permissive, promotionClock: new PromotionClock());
 
-            Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
             var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
             repository.SaveAsync(kernel).GetAwaiter().GetResult();
             var facts = repository.ListGoalMetadataAsync().GetAwaiter().GetResult();

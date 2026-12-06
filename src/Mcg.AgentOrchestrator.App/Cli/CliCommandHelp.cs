@@ -143,6 +143,15 @@ internal static class CliCommandHelp
     public const string LessonUsage = "Usage: lesson record --situation <text> --rule <text> --evidence <ref>... [--applies-to <tag>...] [--goal <goal-prefix>] [--until-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json] | lesson retire <lesson-id> --reason <text> [--evidence <ref>...] [--wait[=<seconds>]] [--json]" +
         " [--operator-actor <actor>] [--idempotency-key <key>]";
     public const string LessonsUsage = "Usage: lessons [--all] [--applies-to <tag>] [--json]";
+    public const string StandingRulingsUsage = "Usage: standing-rulings [--all] [--json]";
+    public const string StandingRulingUsage =
+        "Usage: standing-ruling record --question-pattern <text> --decision <text> --scope <description> " +
+        "--fork-kind <kind> [--fork-kind <kind> ...] [--topic-key <key> ...] --source-answer <id> " +
+        "--source-goal <id> --decider <name> [--id <ruling-id>]" +
+        " | standing-ruling supersede <ruling-id> --by <replacement-id> --reason <text>" +
+        " | standing-ruling retire <ruling-id> --reason <text>" +
+        " | standing-ruling seed" +
+        " | standing-rulings [--all] [--json]";
     public const string DirectiveUsage = "Usage: directive record --kind intake|pacing|scope --text-file <path> [--expires-at <utc> | --until-handoff] [--actor-kind human|agent] [--operator-actor <actor>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json] | directive retire <id> --reason <text> [--wait[=<seconds>]] [--json] | directive handoff [--note <text>] [--wait[=<seconds>]] [--json]";
     public const string DirectivesUsage = "Usage: directives [--json]";
     public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json]" +
@@ -157,6 +166,7 @@ internal static class CliCommandHelp
     public const string PromotionFactsBackfillUsage = "Usage: promotion-facts-backfill [--apply] [--json]";
     public const string AuthorDraftUsage = "Usage: author-draft <backlog-id-prefix>";
     public const string HostExclusionsUsage = "Usage: host-exclusions [--apply]";
+    public const string UserPathSweepUsage = "Usage: " + CliUserPathSweepCommand.Name + " [--apply]";
     private const string ConductorStartSyntax = "conductor start [--clear-stop]";
     private const string ConductorOperationsSyntax = "conductor stop [--drain [--drain-timeout-seconds <n>]] | conductor setup [--plan] | conductor apply-intents <goal-prefix|--workspace>";
     public const string ConductorUsage = "Usage: " + ConductorStartSyntax + " | conductor status [--json] | " + ConductorOperationsSyntax;
@@ -724,6 +734,14 @@ internal static class CliCommandHelp
         LessonsUsage,
         "List active or retired operator lessons without running a conductor.");
 
+    private static readonly CommandHelpEntry StandingRuling = new(
+        StandingRulingUsage,
+        "Record, supersede, retire or seed workspace standing rulings.");
+
+    private static readonly CommandHelpEntry StandingRulings = new(
+        StandingRulingsUsage,
+        "List active standing rulings. Use --all to include superseded and retired rulings.");
+
     private static readonly CommandHelpEntry Directive = new(
         DirectiveUsage,
         "Queue an owner directive record, retirement or handoff as a workspace intent.");
@@ -754,6 +772,10 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry HostExclusions = new(
         HostExclusionsUsage,
         "Report required Windows Defender exclusions; add missing roots only with --apply while elevated.");
+
+    private static readonly CommandHelpEntry UserPathSweep = new(
+        UserPathSweepUsage,
+        "Report stale sandbox entries in the user PATH. Use --apply to back up the original value and remove those entries from the current user's registry PATH.");
 
     private static readonly CommandHelpEntry PushAdopted = new(
         CliPushAdoptedCommand.Usage,
@@ -924,6 +946,8 @@ internal static class CliCommandHelp
         Console.WriteLine("  brief-export      Export the current goal brief to a new file.");
         Console.WriteLine("  planner-evidence  Print stored Planner evidence request lines.");
         Console.WriteLine("  status            Show goal or orchestrator status.");
+        Console.WriteLine("  standing-ruling   Record, supersede, retire or seed standing rulings.");
+        Console.WriteLine("  standing-rulings  List workspace standing rulings.");
         Console.WriteLine("  impact-replay     Measure historical lane savings and missed failures.");
         Console.WriteLine($"  {CliShadowStartCommand.Name,-17}{CliShadowStartCommandHelp.Description}");
         Console.WriteLine("  experiment-replay Import recorded rounds; register, execute and report the paired pilot.");
@@ -946,6 +970,7 @@ internal static class CliCommandHelp
         Console.WriteLine("  conduct           Drive one goal or the autonomous loop.");
         Console.WriteLine("  conductor         Start, report or stop the conductor.");
         Console.WriteLine("  host-exclusions   Report or explicitly apply host scan exclusions.");
+        Console.WriteLine("  user-path-sweep   Report stale sandbox entries in the Windows user PATH.");
         Console.WriteLine("  push-adopted      Scan and publish an exact adopted commit, fast-forward only.");
         Console.WriteLine("  help <command>    Show command-specific help.");
     }
@@ -1501,9 +1526,27 @@ internal static class CliCommandHelp
             return true;
         }
 
+        if (args[0].Equals("standing-ruling", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = StandingRuling;
+            return true;
+        }
+
+        if (args[0].Equals("standing-rulings", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = StandingRulings;
+            return true;
+        }
+
         if (args[0].Equals("host-exclusions", StringComparison.OrdinalIgnoreCase))
         {
             entry = HostExclusions;
+            return true;
+        }
+
+        if (CliUserPathSweepCommand.IsCommand(args))
+        {
+            entry = UserPathSweep;
             return true;
         }
 
@@ -1978,6 +2021,9 @@ internal static class CliCommandHelp
     {
         // A token such as "--help" can be the exact command text or a TRX path.
         if (RecordControlReceiptCommand.IsCommand(args))
+            return args.Count == 2 && IsHelpFlag(args[1]);
+
+        if (CliUserPathSweepCommand.IsCommand(args))
             return args.Count == 2 && IsHelpFlag(args[1]);
 
         return args.Any(IsHelpFlag) ||

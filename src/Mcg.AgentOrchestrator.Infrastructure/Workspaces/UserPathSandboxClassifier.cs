@@ -4,7 +4,29 @@ internal sealed class UserPathSandboxClassifier(UserPathSandboxRoots roots, Func
 {
     private const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
 
-    internal UserPathAssessment Classify(string rawPath)
+    internal UserPathAssessment Classify(string rawPath) => Classify(rawPath, null);
+
+    internal UserPathAssessment Classify(string rawPath, ICollection<string>? staleEntries)
+    {
+        var entryCount = 0;
+        var staleCount = 0;
+        foreach (var (raw, empty, stale) in InspectEntries(rawPath))
+        {
+            if (!empty) entryCount++;
+            if (stale)
+            {
+                staleCount++;
+                staleEntries?.Add(raw);
+            }
+        }
+
+        return new(rawPath.Length, entryCount, staleCount);
+    }
+
+    internal string RemoveStaleEntries(string rawPath) =>
+        string.Join(';', InspectEntries(rawPath).Where(entry => !entry.Stale).Select(entry => entry.Raw));
+
+    private IEnumerable<(string Raw, bool Empty, bool Stale)> InspectEntries(string rawPath)
     {
         var testsRoot = NormalizeAbsolutePath(roots.LowTempTestsRoot)
             ?? throw new ArgumentException("The Low temp test root must be an absolute Windows path.");
@@ -12,23 +34,17 @@ internal sealed class UserPathSandboxClassifier(UserPathSandboxRoots roots, Func
             ?? throw new ArgumentException("The Low application data root must be an absolute Windows path.");
         var testsPrefix = testsRoot.TrimEnd('\\') + "\\";
         var localLowPrefix = localLowRoot.TrimEnd('\\') + "\\";
-        var entryCount = 0;
-        var staleCount = 0;
-        foreach (var entry in rawPath.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var raw in rawPath.Split(';'))
         {
-            entryCount++;
+            var entry = raw.Trim();
             var unquoted = entry.Length >= 2 && entry[0] == '"' && entry[^1] == '"' ? entry[1..^1] : entry;
-            if (NormalizeAbsolutePath(unquoted) is { } path &&
+            var stale = NormalizeAbsolutePath(unquoted) is { } path &&
                 (path.Equals(testsRoot, Comparison) || path.StartsWith(testsPrefix, Comparison) ||
                  (path.StartsWith(localLowPrefix, Comparison) &&
                   path.AsSpan(localLowPrefix.Length).StartsWith("cbe-p-", Comparison))) &&
-                !directoryExists(path))
-            {
-                staleCount++;
-            }
+                !directoryExists(path);
+            yield return (raw, entry.Length == 0, stale);
         }
-
-        return new(rawPath.Length, entryCount, staleCount);
     }
 
     // Normalize drive and UNC paths lexically. Path.GetFullPath on Windows can look up short file names.

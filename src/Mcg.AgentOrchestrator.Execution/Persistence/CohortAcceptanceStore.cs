@@ -13,12 +13,6 @@ public sealed record CohortAdmissionFairnessTransition(
     bool OldestAdmitted,
     IReadOnlyList<GoalId> AdmittedGoalIds);
 
-public sealed record AcceptanceCohortCoverage(
-    GoalId GoalId,
-    string CohortId,
-    string ReceiptId,
-    bool Landed);
-
 public sealed record AcceptanceCohortMaterializationFailure(
     string AttemptId,
     AcceptanceCohortMaterializationFailureKind Outcome,
@@ -28,7 +22,7 @@ public sealed record AcceptanceCohortMaterializationFailure(
 public sealed record AcceptanceCohortLandingRecovery(
     AcceptanceCohortReceipt Receipt,
     string CombinedCommitRevision,
-    IReadOnlyList<AcceptanceCohortCoverage> Coverage);
+    IReadOnlyList<GroupedGateCoverage> Coverage);
 
 public sealed partial class CohortAcceptanceStore
 {
@@ -532,7 +526,7 @@ public sealed partial class CohortAcceptanceStore
             _ = CohortReceiptTransitions.Apply(this, deadline, _clock);
     }
 
-    public IReadOnlyList<AcceptanceCohortCoverage> FinalizeLanding(string cohortId, string receiptId)
+    public IReadOnlyList<GroupedGateCoverage> FinalizeLanding(string cohortId, string receiptId)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
@@ -1195,7 +1189,7 @@ public sealed partial class CohortAcceptanceStore
         }
     }
 
-    private static IReadOnlyList<AcceptanceCohortCoverage> ReadCoverage(
+    private static IReadOnlyList<GroupedGateCoverage> ReadCoverage(
         SqliteConnection connection,
         string cohortId,
         string receiptId,
@@ -1206,10 +1200,10 @@ public sealed partial class CohortAcceptanceStore
         command.CommandText = "SELECT goal_id, landed FROM cohort_members WHERE cohort_id=$cohort ORDER BY member_ordinal;";
         command.Parameters.AddWithValue("$cohort", cohortId);
         using var reader = command.ExecuteReader();
-        var values = new List<AcceptanceCohortCoverage>(2);
+        var values = new List<GroupedGateCoverage>(2);
         while (reader.Read())
         {
-            values.Add(new AcceptanceCohortCoverage(
+            values.Add(new GroupedGateCoverage(
                 new GoalId(reader.GetString(0)), cohortId, receiptId, reader.GetInt32(1) == 1));
         }
         return values;

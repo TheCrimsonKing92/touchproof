@@ -23,7 +23,7 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
             foreach (var eventWriter in new GoalLifecycleEventWriter?[] { null, writer })
             {
                 var held = scenario.Land(eventWriter);
-                Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, held.Outcome);
+                Assert.Equal(GroupedLandingOutcome.RetryableHold, held.Outcome);
                 Assert.Contains(scenario.Goals[0].Id.Value[..8], held.Message, StringComparison.Ordinal);
                 Assert.Contains($"rule=git-mutation path={Watched}", held.Message, StringComparison.Ordinal);
                 Assert.Equal(scenario.Main, RunGitOutput(repo, "rev-parse", "main").Trim());
@@ -36,7 +36,7 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
             }
             Approve(scenario.Workspace, scenario.Goals[0], scenario.CandidateRevisions[0]);
             var landed = scenario.Land(writer);
-            Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, landed.Outcome);
+            Assert.Equal(GroupedLandingOutcome.Advanced, landed.Outcome);
             Assert.Equal(scenario.Commit, RunGitOutput(repo, "rev-parse", "main").Trim());
             for (var index = 0; index < scenario.Goals.Length; index++)
             {
@@ -62,7 +62,7 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
             var decisions = CollaborationItemStore.ForDirectory(scenario.Workspace.OrchestratorDirectory);
             Assert.Empty(decisions.GetAttentionQueueAsync().GetAwaiter().GetResult());
             var result = scenario.Land(new GoalLifecycleEventWriter(scenario.Workspace.GoalLifecycleEventsDirectory));
-            Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
             Assert.Equal(scenario.Commit, RunGitOutput(repo, "rev-parse", "main").Trim());
             foreach (var goal in scenario.Goals)
             {
@@ -153,7 +153,7 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
 
     internal sealed record Scenario(
         OrchestratorWorkspace Workspace, Goal[] Goals, string[] CandidateRevisions, string Main, string Commit,
-        Func<GoalLifecycleEventWriter?, AcceptanceCohortLandingResult> Land, IDisposable Integration) : IDisposable
+        Func<GoalLifecycleEventWriter?, GroupedLandingResult> Land, IDisposable Integration) : IDisposable
     {
         public void Dispose() => Integration.Dispose();
     }

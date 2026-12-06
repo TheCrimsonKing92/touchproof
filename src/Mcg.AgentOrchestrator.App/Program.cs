@@ -121,6 +121,10 @@ if (CliHostExclusionsCommand.IsCommand(args) && !CliCommandHelp.IsCommandSpecifi
 {
     return CliHostExclusionsCommand.Run(args);
 }
+if (CliUserPathSweepCommand.IsCommand(args) && !CliCommandHelp.IsCommandSpecificHelp(args))
+{
+    return CliUserPathSweepCommand.Run(args);
+}
 
 var executionDirectory = Environment.GetEnvironmentVariable(OrchestratorWorkspace.RepoRootEnvironmentVariable);
 WorkspaceInvocationBinding invocationBinding;
@@ -354,6 +358,11 @@ if (CliOwnerDigestCommand.IsCommand(startupArgs))
 if (CliLessonCommands.IsCommand(startupArgs))
 {
     return ExitCompletedStartupCommand(CliLessonCommands.Run(startupArgs, workspace));
+}
+
+if (CliStandingRulingCommands.IsCommand(startupArgs))
+{
+    return ExitCompletedStartupCommand(CliStandingRulingCommands.Run(startupArgs, workspace));
 }
 
 if (CliDirectiveCommands.IsCommand(startupArgs))

@@ -1,11 +1,13 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 
 // Parallel-safe: private source trees and worktree markers, with no Git processes or cache resets.
 public sealed class RecoveryFailureSourceAttributionReuseTests
 {
+    private static readonly TimeSpan ReadHangLimit = TimeSpan.FromSeconds(30);
     private const int SourceFileCount = 360;
     private const int MethodsPerFile = 100;
     private const string Project = "tests/P/P.csproj";
@@ -165,6 +167,145 @@ public sealed class RecoveryFailureSourceAttributionReuseTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("N.Candidate0.Fact0", true)]
+    [InlineData("N.Unchanged.Fact0", false)]
+    public async Task ChangedPathRead_DefersOffThreadAndMatchesSynchronousVerdict(string failure, bool expected)
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var started = new ManualResetEventSlim();
+        try
+        {
+            var goal = CreateGoal("aaaaaaaa");
+            var batch = PrepareBackgroundRead(root, goal);
+            var paths = Enumerable.Range(0, 1_999).Select(index => $"tests/P/Changed{index}.cs")
+                .Append(FirstChangedPath).ToArray();
+            var revisions = new RecoveryFailureSourceVerdictMemo.RevisionPair("candidate-1", "integration-1");
+            var callingThread = Environment.CurrentManagedThreadId;
+            var loaderThread = 0;
+            var driver = MakeDriver(executionDirectory: root, getLandingFileScopes: _ =>
+            {
+                loaderThread = Environment.CurrentManagedThreadId;
+                started.Set();
+                release.Task.WaitAsync(ReadHangLimit).GetAwaiter().GetResult();
+                return paths;
+            });
+            var synchronous = MakeDriver(executionDirectory: root, getLandingFileScopes: _ => paths);
+            var synchronousVerdict = synchronous.EveryFailingTestIsInsideCandidateChanges(goal, batch, [failure], revisions);
+            Assert.Equal(expected, synchronousVerdict);
+
+            Assert.Null(driver.TryEveryFailingTestIsInsideCandidateChanges(goal, batch, [failure], revisions));
+            Assert.True(started.Wait(ReadHangLimit), "The background changed-path loader did not start.");
+            Assert.NotEqual(callingThread, loaderThread);
+            var read = Assert.IsAssignableFrom<Task>(driver.FailureSourceChangedPathReadForTests(goal.Id));
+
+            var red = CandidateRedFindingEvidence(batch.Request, revisions.Candidate, failure);
+            var candidateArm = red.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray();
+            var evidence = red with { Arms = candidateArm };
+            Assert.False(driver.TryResolveMissingBaseline(goal, goal.Tasks.Single(), ConductorAutonomyPolicy.Permissive,
+                batch, revisions.Candidate, "round", new("round", "batch", []), evidence,
+                candidateArm.Select(ConductorDriver.CreateFindingEvidenceArmReceipt).ToArray(),
+                out _, out _, out _, out var decision, revisions: revisions));
+            Assert.Equal(FailedGoalFindingObservationKind.FindingEvidencePending, decision.Kind);
+            Assert.False(driver.HasFailureSourceVerdictForTests(goal.Id));
+
+            release.SetResult();
+            await read.WaitAsync(ReadHangLimit);
+            Assert.Equal(synchronousVerdict,
+                driver.TryEveryFailingTestIsInsideCandidateChanges(goal, batch, [failure], revisions));
+            Assert.True(driver.HasFailureSourceVerdictForTests(goal.Id));
+        }
+        finally
+        {
+            release.TrySetResult();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ChangedPathRead_SharesOneReadPerPairAndDiscardsSupersededWork()
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var goal = CreateGoal("aaaaaaaa");
+            var batch = PrepareBackgroundRead(root, goal);
+            var first = new RecoveryFailureSourceVerdictMemo.RevisionPair("candidate-1", "integration-1");
+            var second = first with { Candidate = "candidate-2" };
+            var current = first;
+            var reads = 0;
+            var driver = MakeDriver(executionDirectory: root, getLandingFileScopes: _ =>
+            {
+                switch (Interlocked.Increment(ref reads))
+                {
+                    case 1:
+                        firstStarted.SetResult();
+                        releaseFirst.Task.WaitAsync(ReadHangLimit).GetAwaiter().GetResult();
+                        return [FirstChangedPath];
+                    case 2:
+                        secondStarted.SetResult();
+                        releaseSecond.Task.WaitAsync(ReadHangLimit).GetAwaiter().GetResult();
+                        return [SecondChangedPath];
+                    default:
+                        throw new InvalidOperationException("The same revision pair started another changed-path read.");
+                }
+            });
+            driver.RecoveryCandidateRevision = _ => current.Candidate;
+            driver.PreTesterMainRevision = _ => current.IntegrationTip;
+
+            bool? Check(string failure = "N.Candidate0.Fact0") =>
+                driver.TryEveryFailingTestIsInsideCandidateChanges(goal, batch, [failure], current);
+
+            Assert.Null(Check());
+            await firstStarted.Task.WaitAsync(ReadHangLimit);
+            var firstRead = Assert.IsAssignableFrom<Task>(driver.FailureSourceChangedPathReadForTests(goal.Id));
+            Assert.Null(Check());
+            Assert.Same(firstRead, driver.FailureSourceChangedPathReadForTests(goal.Id));
+            Assert.Equal(1, Volatile.Read(ref reads));
+
+            current = second;
+            Assert.Null(Check());
+            await secondStarted.Task.WaitAsync(ReadHangLimit);
+            var secondRead = Assert.IsAssignableFrom<Task>(driver.FailureSourceChangedPathReadForTests(goal.Id));
+            Assert.NotSame(firstRead, secondRead);
+
+            releaseFirst.SetResult();
+            await firstRead.WaitAsync(ReadHangLimit);
+            Assert.Null(Check());
+            Assert.Same(secondRead, driver.FailureSourceChangedPathReadForTests(goal.Id));
+            Assert.False(driver.HasFailureSourceVerdictForTests(goal.Id));
+
+            releaseSecond.SetResult();
+            await secondRead.WaitAsync(ReadHangLimit);
+            Assert.False(Check());
+            Assert.False(Check("N.Candidate0.Fact1"));
+            Assert.Same(secondRead, driver.FailureSourceChangedPathReadForTests(goal.Id));
+            Assert.Equal(2, Volatile.Read(ref reads));
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+            releaseSecond.TrySetResult();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static FindingEvidenceBatch PrepareBackgroundRead(string root, Goal goal)
+    {
+        var worktree = GoalWorktreeLayout.WorktreePath(root, goal.Id);
+        Directory.CreateDirectory(Path.Combine(worktree, "tests/P"));
+        File.WriteAllText(Path.Combine(worktree, ".git"), "gitdir: synthetic");
+        File.WriteAllText(Path.Combine(worktree, FirstChangedPath), Source(0, "Candidate0"));
+        File.WriteAllText(Path.Combine(worktree, SecondChangedPath), Source(1, "Unrelated1"));
+        return new("failure-source", "synthetic selection",
+            new FindingEvidenceRequest([new(Project, "Candidate0")]), [], []);
     }
 
     private static Goal CreateGoal(string id) =>

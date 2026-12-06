@@ -58,8 +58,8 @@ public sealed class ConductorMergeTrainTests
         var right = ((GateReadyCandidateProjectionResult.Ready)second.ProjectionResult).Projection;
         var suppressed = new HashSet<string>(StringComparer.Ordinal)
         {
-            ConductorAcceptanceCohortSelector.PairFingerprint(left, right),
-            ConductorAcceptanceCohortSelector.PairFingerprint(right, left)
+            GroupedPairFingerprint.Compute(left, right),
+            GroupedPairFingerprint.Compute(right, left)
         };
 
         Assert.NotNull(ConductorMergeTrainSelector.Select([first, second]));

@@ -345,9 +345,6 @@ internal static class ConductorAcceptanceCohortSelector
         return null;
     }
 
-    internal static string PairFingerprint(GateReadyCandidateProjection first, GateReadyCandidateProjection second) =>
-        $"{first.GoalId.Value}:{first.OwnChangeIdentity ?? first.CandidateRevision}:{second.GoalId.Value}:{second.OwnChangeIdentity ?? second.CandidateRevision}:{first.MainRevision}";
-
     private static ConductorAcceptanceCohortPairExclusion? FindExclusion(
         GateReadyCandidateProjection first,
         GateReadyCandidateProjection second,
@@ -411,7 +408,7 @@ internal static class ConductorAcceptanceCohortSelector
                 ConductorAcceptanceCohortPairExclusionReason.SerializedResourceOverlap,
                 sharedResource);
         }
-        if (suppressedPairFingerprints is { Count: > 0 } && suppressedPairFingerprints.Contains(PairFingerprint(first, second)))
+        if (suppressedPairFingerprints is { Count: > 0 } && suppressedPairFingerprints.Contains(GroupedPairFingerprint.Compute(first, second)))
         {
             return Excluded(first, second, ConductorAcceptanceCohortPairExclusionReason.SuppressedInteraction);
         }
@@ -578,7 +575,7 @@ internal sealed partial class ConductorDriver
         var run = new CohortGateRun(
             _utcNow(),
             selection.Members.Select(member => member.GoalId.Value).ToHashSet(StringComparer.Ordinal),
-            ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+            GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
             completion);
         return TryRegisterCohortGateRun(CohortGateMemberPairKey(selection), run, out _, afterSweep);
     }
@@ -645,7 +642,7 @@ internal sealed partial class ConductorDriver
         _cohortGateRuns[CohortGateMemberPairKey(selection)] = new CohortGateRun(
             _utcNow(),
             selection.Members.Select(member => member.GoalId.Value).ToHashSet(StringComparer.Ordinal),
-            ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+            GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
             completion);
     }
 
@@ -657,7 +654,7 @@ internal sealed partial class ConductorDriver
         var goals = orderedGoals.Where(goal => fault.MemberGoalIds.Contains(goal.Id.Value)).ToArray();
         var detail =
             $"outcome=gate-fault fingerprint={fault.PairFingerprint} fault={fault.FaultType} " +
-            $"detail={BoundCohortDetail(fault.Message)}";
+            $"detail={GroupedGateDetail.Bound(fault.Message)}";
         return new ConductorAcceptanceCohortRunResult(
             Receipt: null,
             goals.ToDictionary(
