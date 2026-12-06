@@ -180,6 +180,50 @@ public sealed class CliCommandTestsHumanInputSupersede : CliCommandTestBase
         Assert.Equal(current.BriefVersion, precedent.OriginBriefVersion);
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(true)]
+    [Xunit.InlineData(false)]
+    public async Task SupersedeCommand_RecordsCorrectionsForMatchingApplications(bool hasMatchingApplication)
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(CreateTempDirectory());
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Choose a billing provider.");
+        var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        var key = $"spec-clarification:{goal.Id.Value}:billing-provider";
+        var item = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+            "Billing provider", "Stripe or Paddle?", key);
+        Assert.True(await store.TryResolveAsync(key, "Stripe", briefVersion: goal.AuthoritativeBrief.Version));
+
+        var log = new StandingRulingActivityLog(workspace.StandingRulingActivityPath);
+        var appliedKey = hasMatchingApplication ? key : $"{key}-other";
+        var seeded = await log.AppendAsync([
+            StandingRulingActivity.Applied(goal.Id.Value, "ruling-a", appliedKey, "Author answer."),
+            StandingRulingActivity.Applied(goal.Id.Value, "ruling-b", appliedKey, "Author answer."),
+            StandingRulingActivity.Applied(goal.Id.Value, "ruling-a", appliedKey, "Another Author answer."),
+            StandingRulingActivity.Applied("other-goal", "ruling-c", key, "Another goal."),
+            StandingRulingActivity.Applied(goal.Id.Value, "ruling-refiner", null, "Refiner answer.")]);
+        Assert.True(seeded.Succeeded, seeded.Failure);
+        var originalActivity = await log.ListAllAsync();
+        const string replacement = "Use Paddle.\nKeep Stripe for existing subscriptions.";
+
+        ExecuteCliAndCapture(["supersede", goal.Id.Value[..8], item.Id[..8], replacement], kernel, workspace);
+
+        var updated = Assert.Single(await store.ListAsync(goal.Id.Value));
+        Assert.Equal(replacement, updated.AuthoritativeAnswer?.Text);
+        var history = await log.ListAllAsync();
+        Assert.Equal(originalActivity, history.Take(originalActivity.Count));
+        var corrections = history.Skip(originalActivity.Count).ToArray();
+        string[] expectedRulings = hasMatchingApplication ? ["ruling-a", "ruling-b"] : [];
+        Assert.Equal(expectedRulings, corrections.Select(entry => entry.RulingId));
+        Assert.All(corrections, entry =>
+        {
+            Assert.Equal(StandingRulingActivityKind.Corrected, entry.Kind);
+            Assert.Equal(goal.Id.Value, entry.GoalId);
+            Assert.Equal(key, entry.CorrelationKey);
+            Assert.Equal(replacement, entry.Detail);
+        });
+    }
+
     [Xunit.Fact]
     public async Task SupersedeCommand_WhenPrecedentSnapshotRefreshFails_LiveConsumptionUsesAuthoritativeAnswer()
     {

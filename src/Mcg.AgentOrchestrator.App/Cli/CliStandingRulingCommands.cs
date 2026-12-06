@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -22,7 +24,11 @@ internal static class CliStandingRulingCommands
             var store = new StandingRulingStore(workspace.StandingRulingsPath, utcNow);
             if (args[0].Equals("standing-rulings", StringComparison.OrdinalIgnoreCase))
             {
-                WriteList(store, Parse(args, 1, valueless: true, "--all", "--json"), writer);
+                var options = Parse(args, 1, valueless: true, "--all", "--json", "--activity");
+                if (options.Has("--activity"))
+                    WriteActivity(workspace, store, options, writer);
+                else
+                    WriteList(store, options, writer);
                 return 0;
             }
 
@@ -134,6 +140,32 @@ internal static class CliStandingRulingCommands
                 writer.WriteLine($"{ruling.Id} | {StatusText(ruling)} | scope={ruling.Scope.Description} | " +
                     $"decider={ruling.DecidedBy} | source-goal={ruling.SourceGoalId} | {ruling.Decision}");
         }
+    }
+
+    private static void WriteActivity(
+        OrchestratorWorkspace workspace, StandingRulingStore store, Options options, TextWriter writer)
+    {
+        var rulings = store.ListAllAsync().GetAwaiter().GetResult();
+        var history = new StandingRulingActivityLog(workspace.StandingRulingActivityPath).ListAllAsync().GetAwaiter().GetResult();
+        IReadOnlyList<CollaborationItem> items = File.Exists(Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db"))
+            ? CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory).ListAsync().GetAwaiter().GetResult()
+            : [];
+        var report = StandingRulingActivityReport.Build(rulings, items, history);
+
+        if (options.Has("--json"))
+        {
+            writer.WriteLine(JsonSerializer.Serialize(report, OperatorIntentJson.Options));
+            return;
+        }
+
+        writer.WriteLine($"firstRulingRecordedAt={report.FirstRulingRecordedAt?.ToString("O") ?? "none"}");
+        foreach (var goal in report.Goals)
+        {
+            writer.WriteLine($"goalId={goal.GoalId} | clarificationsBefore={goal.ClarificationsBefore} | " +
+                $"clarificationsAfter={goal.ClarificationsAfter} | applied={goal.Applied} | corrected={goal.Corrected}");
+        }
+        foreach (var ruling in report.Rulings)
+            writer.WriteLine($"rulingId={ruling.RulingId} | corrected={ruling.Corrected}");
     }
 
     private static string StatusText(StandingRuling ruling) => ruling.Status.ToString().ToLowerInvariant();

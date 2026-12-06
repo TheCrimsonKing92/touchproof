@@ -370,8 +370,7 @@ public static partial class WorkerProfileDispatcher
                 workingDirectory, excerptScope, reviewerScopeTotalChangedFileCount, available) };
         }
         var contextPackageReceipt = contextPackage is null ? null :
-            WorkerContextPackageBuilder.CreateReceipt(contextPackage, budgetedBrief.Content)
-                with { ReducedDeveloperPackage = reducedDeveloperPackage };
+            CreateDispatchReceipt(contextPackage, budgetedBrief.Content, task.RequiredRole, reducedDeveloperPackage);
         var findingContractVersion = AgentOutputDirectives.GetFindingContractVersion(briefSource, budgetedBrief);
         var workerProviderKind = DefaultProviders.ResolveProfile(profile.Name).Identity.Kind;
         var preparation = WorkerDispatchPromptPreparation.Prepare(

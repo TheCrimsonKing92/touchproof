@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -7,7 +8,11 @@ internal sealed record ConductorAuthorItem(
     string Question, string? ForkKind)
 {
     internal string Identity => $"{GoalId}:{TargetKind}:{TargetId}";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AuthorStandingRulingCoverage? StandingRulingCoverage { get; init; }
 }
+
+internal sealed record AuthorStandingRulingCoverage(string CorrelationKey, IReadOnlyList<string> RulingIds);
 
 internal static class ConductorAuthorItems
 {

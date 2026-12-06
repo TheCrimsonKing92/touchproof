@@ -233,6 +233,7 @@ public sealed record OrchestratorWorkspace(
     public string SpecRefinerPrecedentsPath => Path.Combine(OrchestratorDirectory, "spec-refiner-precedents.json");
 
     public string StandingRulingsPath => Path.Combine(OrchestratorDirectory, "standing-rulings.json");
+    public string StandingRulingActivityPath => Path.Combine(OrchestratorDirectory, "standing-ruling-activity.json");
 
     public string SpecRefinementLaunchAttemptsDirectory =>
         Path.Combine(OrchestratorDirectory, "spec-refinement-launch-attempts");

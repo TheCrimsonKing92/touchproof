@@ -13,6 +13,7 @@ internal sealed partial class ConductorAuthorHost
     private readonly IOperatorIntentStore _intents;
     private readonly SpecRefinerPrecedentStore _precedents;
     private readonly StandingRulingStore? _standingRulings;
+    private readonly StandingRulingActivityLog? _standingRulingActivity;
     private readonly Func<Goal, string> _workingDirectory;
     private readonly IGoalLifecycleEventWriter _lifecycle;
     private readonly ConductEventLogWriter _conduct;
@@ -30,7 +31,7 @@ internal sealed partial class ConductorAuthorHost
         IGoalLifecycleEventWriter lifecycle, ConductEventLogWriter conduct,
         Func<DateTimeOffset>? utcNow = null, bool enabled = true,
         ConductorLessonSelector? lessons = null, Func<TimeSpan?>? recommendationWait = null,
-        StandingRulingStore? standingRulings = null)
+        StandingRulingStore? standingRulings = null, StandingRulingActivityLog? standingRulingActivity = null)
     {
         _claims = claims;
         _collaboration = collaboration;
@@ -38,6 +39,7 @@ internal sealed partial class ConductorAuthorHost
         _intents = intents;
         _precedents = precedents;
         _standingRulings = standingRulings;
+        _standingRulingActivity = standingRulingActivity;
         _workingDirectory = workingDirectory;
         _lifecycle = lifecycle;
         _conduct = conduct;
@@ -67,22 +69,26 @@ internal sealed partial class ConductorAuthorHost
             message => new ConductEventLogWriter(workspace.ConductEventsLogPath)
                 .Append("author-lessons", null, message)),
         recommendationWait: () => AuthorRecommendationApplication.LoadWait(workspace.OrchestratorDirectory),
-        standingRulings: new StandingRulingStore(workspace.StandingRulingsPath));
+        standingRulings: new StandingRulingStore(workspace.StandingRulingsPath),
+        standingRulingActivity: new StandingRulingActivityLog(workspace.StandingRulingActivityPath));
 
     private IReadOnlyList<StandingRuling> FindCoveringRulings(
-        Goal goal, ConductorAuthorItem item, IReadOnlyList<CollaborationItem> collaborationItems)
+        Goal goal, ConductorAuthorItem item, IReadOnlyList<CollaborationItem> collaborationItems,
+        out string? correlationKey)
     {
+        correlationKey = null;
         if (_standingRulings is null || item.TargetKind != OperatorAnswerTargetKind.Clarification)
             return [];
 
-        var correlationKey = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId)?.CorrelationKey;
+        correlationKey = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId)?.CorrelationKey;
         if (correlationKey is null)
             return [];
 
         // Model forks that retain the original topic also retain their blast radius.
         // Older questions only stored the routing topic. Criterion questions also use routing topics.
+        var forkId = correlationKey;
         var fork = goal.RefinedSpec?.OpenQuestions.FirstOrDefault(question =>
-            question.Id == correlationKey &&
+            question.Id == forkId &&
             string.Equals(question.Status, "Open", StringComparison.OrdinalIgnoreCase) &&
             question is { Criterion: null, BlastRadius: not null });
         if (fork is null)
@@ -114,7 +120,7 @@ internal sealed partial class ConductorAuthorHost
                 {
                     var precedent = string.IsNullOrWhiteSpace(item.ForkKind) ? null :
                         _precedents.TryGetPrecedentAsync(item.ForkKind).GetAwaiter().GetResult();
-                    var coveringRulings = FindCoveringRulings(goal, item, items);
+                    var coveringRulings = FindCoveringRulings(goal, item, items, out var correlationKey);
                     var attempt = _claims.Attempt(item.Identity);
                     var input = new ConductorAuthorRoundInput(item, goal.Objective,
                         JsonSerializer.Serialize(goal.RefinedSpec, Json), precedent,
@@ -122,7 +128,11 @@ internal sealed partial class ConductorAuthorHost
                         () => _claims.TryConsumeFallbackAttempt(item.Identity, attempt), coveringRulings);
                     var directory = _workingDirectory(goal);
                     var round = Task.Run(() => _model.DispatchAsync(input, directory, _shutdown.Token), _shutdown.Token);
-                    _rounds.Add(item.Identity, (item, round));
+                    var runningItem = correlationKey is not null && coveringRulings.Count > 0
+                        ? item with { StandingRulingCoverage = new(correlationKey,
+                            coveringRulings.Select(ruling => ruling.Id).ToArray()) }
+                        : item;
+                    _rounds.Add(item.Identity, (runningItem, round));
                 }
                 catch (Exception ex)
                 {
@@ -308,6 +318,16 @@ internal sealed partial class ConductorAuthorHost
         {
             _claims.Complete(item.Identity, "submit-failed");
             throw;
+        }
+
+        if (_standingRulingActivity is not null && item.StandingRulingCoverage is { } coverage)
+        {
+            var entries = coverage.RulingIds.Where(id => StandingRulingActivityLog.CitesRulingId(text, id))
+                .Select(id => StandingRulingActivity.Applied(item.GoalId, id, coverage.CorrelationKey,
+                    "Author submitted an answer citing the ruling.")).ToArray();
+            var recorded = _standingRulingActivity.AppendAsync(entries).GetAwaiter().GetResult();
+            if (!recorded.Succeeded)
+                Console.Error.WriteLine(recorded.Failure);
         }
     }
 
