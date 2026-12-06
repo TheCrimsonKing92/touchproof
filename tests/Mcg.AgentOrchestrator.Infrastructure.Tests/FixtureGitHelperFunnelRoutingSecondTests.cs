@@ -1,8 +1,11 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: each replay owns its repository and uses an async-flow Git observation.
+[Collection(TestCollections.CliProcessEnvironment)]
 public sealed class FixtureGitHelperFunnelRoutingSecondTests
 {
+    private static readonly string[] GitIdentityVariables =
+        ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"];
+
     [Fact]
     public void FixtureGit_ServesSetupAndMatchesRealGit()
     {
@@ -93,18 +96,31 @@ public sealed class FixtureGitHelperFunnelRoutingSecondTests
         if (!OperatingSystem.IsWindows())
             return;
 
-        string[] routed;
-        using (var observation = InProcessGitFunnel.Observe())
+        // Real Git inherits the gate's identity overrides. Give both replays the fixture's local identity.
+        var inheritedIdentity = GitIdentityVariables.ToDictionary(name => name, Environment.GetEnvironmentVariable);
+        try
         {
-            routed = sequence();
-            Assert.Equal(expectedShapes, observation.Served);
-            foreach (var fallback in expectedFallbacks)
-                Assert.Contains(fallback, observation.Launched);
-        }
+            foreach (var name in GitIdentityVariables)
+                Environment.SetEnvironmentVariable(name, null);
 
-        using var realOnly = InProcessGitFunnel.Observe(realOnly: true);
-        Assert.Equal(sequence(), routed);
-        Assert.Empty(realOnly.Served);
+            string[] routed;
+            using (var observation = InProcessGitFunnel.Observe())
+            {
+                routed = sequence();
+                Assert.Equal(expectedShapes, observation.Served);
+                foreach (var fallback in expectedFallbacks)
+                    Assert.Contains(fallback, observation.Launched);
+            }
+
+            using var realOnly = InProcessGitFunnel.Observe(realOnly: true);
+            Assert.Equal(sequence(), routed);
+            Assert.Empty(realOnly.Served);
+        }
+        finally
+        {
+            foreach (var (name, value) in inheritedIdentity)
+                Environment.SetEnvironmentVariable(name, value);
+        }
     }
 
     private static string[] Snapshot(string repo, params string[] branches)
