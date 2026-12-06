@@ -239,6 +239,20 @@ public sealed class WorkerBuildProjectScopeTests
         Assert.Equal(["Core/Core.csproj", "Tests/Tests.csproj"], WorkerBuildProjectScope.Resolve(fixture.Root, ["Tests/Tests.csproj"]).Projects);
     }
 
+    [Xunit.Fact]
+    public void FixtureHeadOracleLaunchesGit()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        using var fixture = new Fixture();
+        using var observation = InProcessGitFunnel.Observe();
+        using var capture = LaunchLockTelemetry.BeginCapture();
+
+        Assert.Equal(fixture.Metadata().GoalBaseline, fixture.Git("rev-parse", "HEAD").Trim());
+        Assert.Equal(1L, capture.Snapshot().ByEntry[(int)LaunchLockEntryPoint.GitCli]);
+        Assert.Empty(observation.Launched);
+    }
+
     internal sealed class Fixture : IDisposable
     {
         internal static readonly string[] AllProjects = ["App/App.csproj", "Core/Core.csproj", "Execution/Execution.csproj", "Tests/Tests.csproj"];
@@ -255,9 +269,9 @@ public sealed class WorkerBuildProjectScopeTests
                 Write($"{name}/{name}.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
                 Write($"{name}/{name}.cs", $"public class {name} {{ }}");
             }
-            Git("init", "--initial-branch=landing");
+            Setup("init", "--initial-branch=landing");
             Commit();
-            Git("checkout", "-b", "goal/" + Prefix);
+            Setup("checkout", "-b", "goal/" + Prefix);
             WorkerBuildProjectScope.Prepare(Root, GoalId, "initial", "landing");
         }
         internal void Write(string path, string text)
@@ -269,17 +283,23 @@ public sealed class WorkerBuildProjectScopeTests
         internal void Change(string name) => Write($"{name}/{name}.cs", $"public class {name} {{ public int Changed => 1; }}");
         internal void Commit(bool allowEmpty = false)
         {
-            Git("add", "-A");
+            Setup("add", "-A");
             var arguments = new List<string> { "-c", "user.name=Scope Fixture", "-c", "user.email=scope@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "-m", "fixture" };
             if (allowEmpty) arguments.Add("--allow-empty");
-            Git(arguments.ToArray());
+            Setup(arguments.ToArray());
         }
+        // The legacy repository-facts assertions use this as their Git oracle.
         internal string Git(params string[] arguments)
+        {
+            var result = GitCli.RunForRepository(Root, arguments);
+            Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
+            return result.Output;
+        }
+        private void Setup(params string[] arguments)
         {
             var result = InfrastructureTestSupport.RunFixtureGit(Root, arguments,
                 () => GitCli.RunForRepository(Root, arguments));
             Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
-            return result.Output;
         }
         internal WorkerBuildProjectScope.Metadata Metadata() => JsonSerializer.Deserialize<WorkerBuildProjectScope.Metadata>(File.ReadAllBytes(WorkerBuildProjectScope.MetadataPath(Root)))!;
         internal void SetMetadata(WorkerBuildProjectScope.Metadata metadata) => File.WriteAllText(WorkerBuildProjectScope.MetadataPath(Root), JsonSerializer.Serialize(metadata));
