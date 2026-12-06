@@ -75,6 +75,7 @@ internal static partial class StorageRetentionMaintenance
     internal static readonly TimeSpan MtpUnattributedMaxAge = TimeSpan.FromHours(48);
     internal static readonly TimeSpan MtpUnattributedMinAge = TimeSpan.FromMinutes(30);
     private const string ProtectedVerboseReclaimReason = "protected-attempt-verbose-past-terminal-window";
+    private const string HostSharedCacheSkipReason = "host-shared-cache-owned-by-other-workspace";
     internal const long AcceptanceArtifactMaxBytesPerGoal = 256L * 1024 * 1024;
     internal const long MtpUnattributedMaxBytes = 2L * 1024 * 1024 * 1024;
     internal const int MtpResultMaxRetainedDirectories = 100;
@@ -267,12 +268,11 @@ internal static partial class StorageRetentionMaintenance
                 }
                 else
                 {
-                    const string reason = "host-shared-cache-owned-by-other-workspace";
                     var owner = hostSharedCacheOwnership.OwnerRoot ?? "none";
                     decisions.Add(new(EvidenceArtifactFamily.RelaunchBuildCaches, EvidenceRetentionAction.Preserved,
-                        owner, null, EvidenceOwnerResolution.Unrecorded, reason));
+                        owner, null, EvidenceOwnerResolution.Unrecorded, HostSharedCacheSkipReason));
                     decisions.Add(new(EvidenceArtifactFamily.WorkerBuildScopeToolCaches, EvidenceRetentionAction.Preserved,
-                        owner, null, EvidenceOwnerResolution.Unrecorded, reason));
+                        owner, null, EvidenceOwnerResolution.Unrecorded, HostSharedCacheSkipReason));
                 }
                 LogDirectoryFamilyRetention.Sweep(logDirectory, goals, now, reclaim.ProtectedOperatorLogPaths, decisions);
                 LandedMergeTrainEvidenceRetention.Sweep(orchestratorDirectory, goals, now, decisions);
@@ -283,6 +283,7 @@ internal static partial class StorageRetentionMaintenance
                     orchestratorDirectory,
                     goals,
                     now,
+                    hostSharedCacheOwnership,
                     beforeMtpCandidateDeletionForTests,
                     mtpUnattributedMaxBytesForTests ?? MtpUnattributedMaxBytes,
                     mtpUnattributedReclaimsPerSweepForTests ?? MtpUnattributedReclaimsPerSweep,
@@ -1563,6 +1564,7 @@ internal static partial class StorageRetentionMaintenance
         string orchestratorDirectory,
         IReadOnlyCollection<StorageRetentionGoal> goals,
         DateTimeOffset now,
+        HostSharedCacheOwnership? hostSharedCacheOwnership,
         Action<string>? beforeCandidateDeletionForTests,
         long unattributedMaxBytes,
         int unattributedReclaimsPerSweep,
@@ -1818,13 +1820,22 @@ internal static partial class StorageRetentionMaintenance
                 deletion.ExceptionType));
         }
 
-        SweepUnattributedMtpRuns(
-            unattributed,
-            now,
-            Math.Max(0, unattributedMaxBytes),
-            Math.Max(0, unattributedReclaimsPerSweep),
-            processHasExitedForTests,
-            decisions);
+        if (hostSharedCacheOwnership is null or { OwnsHostSharedCaches: true })
+        {
+            SweepUnattributedMtpRuns(
+                unattributed,
+                now,
+                Math.Max(0, unattributedMaxBytes),
+                Math.Max(0, unattributedReclaimsPerSweep),
+                processHasExitedForTests,
+                decisions);
+        }
+        else
+        {
+            decisions.Add(new(EvidenceArtifactFamily.MtpTestRuns, EvidenceRetentionAction.Preserved,
+                hostSharedCacheOwnership.OwnerRoot ?? "none", null, EvidenceOwnerResolution.Unrecorded,
+                HostSharedCacheSkipReason));
+        }
 
         return retainedAttemptOwnerKeys;
     }
