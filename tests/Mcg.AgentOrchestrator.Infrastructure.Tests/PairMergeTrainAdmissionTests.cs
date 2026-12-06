@@ -186,6 +186,9 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
                     AcceptanceCriteria = [.. spec.AcceptanceCriteria, operatorCriterion],
                     OperatorOwnedAcceptanceCriteria = [operatorCriterion]
                 }).Version;
+                // A passed solo attempt rebinds stale Acceptance-owned full-gate obligations to the tested SHA
+                // (src/Mcg.AgentOrchestrator.App/Orchestration/AcceptanceCriterionEvidence.cs:306), then satisfies them.
+                // That left Held at 0. The Operator obligation holds the first tick so we can rebind after the pass.
                 var operatorObligation = scenario.Kernel.MapCriterionEvidenceOwner(oldest.Id,
                     spec.AcceptanceCriteria.Count, version, CriterionEvidenceOwner.Operator, "operator",
                     expectedCandidateSha: branch);

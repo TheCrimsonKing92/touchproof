@@ -7,7 +7,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // Remote evidence and spent remote budgets own their checks. Other outcomes can fall back locally.
 internal static class RemoteFirstFocusedEvidence
 {
-    private static readonly TimeSpan PhaseCleanupMargin = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan PhaseCleanupMargin = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 2);
 
     internal sealed record Outcome(IReadOnlyList<AcceptanceCheckResult> Results);
