@@ -159,7 +159,7 @@ public sealed class CliConductorStatusAgentReadEnvelopeContractTests
         Assert.Equal("2026-10-01T12:00:00.0000000Z", Text(root, "generatedAt"));
         var payload = root.GetProperty("payload");
         Names(payload, "conductor", "since", "supervisorBuild", "loopBuild", "generation", "latestTick", "goals",
-            "mostRecentLanding", "workerAdoption", "pendingIntents", "providerHolds", "mainFullVerification");
+            "mostRecentLanding", "workerAdoption", "pendingIntents", "providerHolds", "mainFullVerification", "userPath");
         Names(payload.GetProperty("conductor"), "state", "pid");
         Names(payload.GetProperty("since"), "kind", "at", "reason", "previous");
         Names(payload.GetProperty("loopBuild"), "commit", "source");
@@ -225,7 +225,8 @@ public sealed class CliConductorStatusAgentReadEnvelopeContractTests
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
             workspace, lockProbe: new FixedProbe(owner), bootTime: () => boot ?? Start.AddDays(-1),
-            mainCommit: () => main, output: output, error: error, time: new FixedTimeProvider()));
+            mainCommit: () => main, output: output, error: error, time: new FixedTimeProvider(),
+            userPathReader: new ConductorStatusUserPathTests.FakeUserPathReader(UserPathReading.Unavailable("fixture"))));
         Assert.Equal("", error.ToString());
         if (json) Assert.Single(output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
         return output.ToString();

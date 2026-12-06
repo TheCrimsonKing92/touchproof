@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -18,7 +19,8 @@ internal sealed record ConductorStatusSnapshot(
     ProcessJobReading? SupervisorJob = null,
     ConductorStatusSnapshot.LoopBuildObservation? LoopBuild = null,
     ConductorStatusSnapshot.LateFleetAdoptionObservation? LateFleetAdoption = null,
-    ConductorStatusSnapshot.MainFullVerificationObservation? MainFullVerification = null)
+    ConductorStatusSnapshot.MainFullVerificationObservation? MainFullVerification = null,
+    ConductorStatusSnapshot.UserPathObservation? UserPath = null)
 {
     internal string ConductorState => OwnerPid is null ? "stopped" : Since.Kind == "starting" ? "starting" : "running";
 
@@ -29,6 +31,7 @@ internal sealed record ConductorStatusSnapshot(
     internal sealed record LateFleetAdoptionObservation(string Commit, DateTimeOffset AdoptedAt, TimeSpan Elapsed);
     internal sealed record MainFullVerificationObservation(string Commit, string Result,
         DateTimeOffset? StartedAt, DateTimeOffset CompletedAt, double DurationSeconds);
+    internal sealed record UserPathObservation(UserPathAssessment? Assessment, string? UnavailableReason);
     internal sealed record GoalObservation(string Id, string Status, string Role, GoalLandingBlocker? LandingBlocker = null,
         IReadOnlyList<ConductorStatusClarification>? Clarifications = null,
         PlannerBriefAmendmentRevisionPendingHold? AmendmentRevisionPending = null);

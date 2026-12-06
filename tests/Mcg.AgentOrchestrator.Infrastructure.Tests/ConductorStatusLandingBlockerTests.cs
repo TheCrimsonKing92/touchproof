@@ -31,7 +31,7 @@ public sealed class ConductorStatusLandingBlockerTests
             Assert.Equal(0, CliConductorCommand.Run(arguments, fixture.Workspace,
                 lockProbe: new ConductorVerbStartTests.FixedProbe(null),
                 bootTime: () => DateTimeOffset.UnixEpoch, mainCommit: () => "def456",
-                output: output, error: error));
+                output: output, error: error, userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
             Assert.Equal("", error.ToString());
             return output.ToString();
         }
@@ -43,6 +43,7 @@ public sealed class ConductorStatusLandingBlockerTests
             "Loop build: unavailable",
             "Generation: unavailable (no supervisor build recorded)",
             "Latest tick: unavailable",
+            "User PATH: unavailable (fixture)",
             "Non-terminal goals: 2",
             "  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | Verified | role=Researcher",
             "    landing-blocker: landing-completion/criterion-evidence-hold since=2026-10-24T09:00:00.0000000-05:00 next=evidence-owner verb=criterion-evidence-record detail=operator evidence outstanding",

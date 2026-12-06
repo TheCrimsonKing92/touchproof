@@ -24,6 +24,7 @@ public sealed class ConductorStatusHumanOutputPinTests
             "Loop build: abc123 (supervisor build; no activation since supervisor start)",
             "Generation: differs from main (running abc123, main def456)",
             "Latest tick: 2026-09-26T09:00:00.0000000+00:00",
+            "User PATH: unavailable (fixture)",
             "Non-terminal goals: 2",
             "  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | WaitingForHuman | role=Researcher",
             "  cccccccccccccccccccccccccccccccc | WaitingForHuman | role=Researcher",
@@ -51,6 +52,7 @@ public sealed class ConductorStatusHumanOutputPinTests
             "Loop build: unavailable",
             "Generation: unavailable (no supervisor build recorded)",
             "Latest tick: unavailable",
+            "User PATH: unavailable (fixture)",
             "Goals: unavailable (state database missing)",
             "Pending clarifications: unavailable; human waits: unavailable",
             "Most recent landing: unavailable",
@@ -72,6 +74,7 @@ public sealed class ConductorStatusHumanOutputPinTests
             "Loop build: unavailable",
             "Generation: unavailable (no supervisor build recorded)",
             "Latest tick: unavailable",
+            "User PATH: unavailable (fixture)",
             "Goals: unavailable (state database missing)",
             "Pending clarifications: unavailable; human waits: unavailable",
             "Most recent landing: unavailable",
@@ -90,7 +93,8 @@ public sealed class ConductorStatusHumanOutputPinTests
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], workspace,
             lockProbe: new ConductorVerbStartTests.FixedProbe(owner), bootTime: () => Start.AddDays(-1),
-            mainCommit: () => "def456", output: output, error: error));
+            mainCommit: () => "def456", output: output, error: error,
+            userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
         Assert.Equal("", error.ToString());
         return output.ToString();
     }
