@@ -527,8 +527,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     {
         using var phaseAccountant = AcceptanceGatePhaseAccountant.Start(
             _timeProvider, goalId?.Value, EmitGateProgress, cancellationToken);
-        phaseAccountant.BindHostHealthLedger(worktreePath,
-            (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId);
+        phaseAccountant.BindHostHealthLedger(_executionContext as AcceptanceAttemptExecutionOwner, worktreePath);
         AcceptanceGatePhaseAccountant.RecordCurrentSlotWait(stableSlotLease?.SlotWaitDuration);
         var untrackedSnapshot = CaptureGateWorktreeUntrackedSnapshot(worktreePath, goalId);
         try
