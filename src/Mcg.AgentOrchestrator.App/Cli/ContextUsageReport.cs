@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Usage;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json.Serialization;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -50,7 +51,8 @@ internal static class ContextUsageReport
     {
         var groups = population.Dispatches
             .GroupBy(item => (item.Role,
-                Package: item.Dispatch.ContextPackageReceipt?.ReducedDeveloperPackage == true ? "reduced" : "full",
+                Package: DeveloperReducedPackagePolicy.AppliesToRole(
+                    item.Role, item.Dispatch.ContextPackageReceipt?.ReducedDeveloperPackage == true) ? "reduced" : "full",
                 Model: string.IsNullOrWhiteSpace(item.Dispatch.ModelName) ? "unknown" : item.Dispatch.ModelName!));
 
         var rows = groups.Select(group =>
