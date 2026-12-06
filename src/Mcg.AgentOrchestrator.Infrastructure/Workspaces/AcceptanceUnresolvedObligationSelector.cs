@@ -1,9 +1,15 @@
+using System.Text.RegularExpressions;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Suggestions explain failed resolution; they never contribute obligation classes.
 internal sealed record AcceptanceUnresolvedObligationSelector(
     string Selector, IReadOnlyList<string> ClosestCandidateClassNames)
 {
+    internal static bool IsWellFormed(string selector) => Regex.IsMatch(selector,
+        @"\A[_\p{L}\p{Nl}][_\p{L}\p{Nl}\p{Nd}\p{Pc}\p{Mn}\p{Mc}\p{Cf}]*(?:[.+][_\p{L}\p{Nl}][_\p{L}\p{Nl}\p{Nd}\p{Pc}\p{Mn}\p{Mc}\p{Cf}]*)*\z",
+        RegexOptions.CultureInvariant);
+
     internal static AcceptanceUnresolvedObligationSelector Create(string selector,
         IReadOnlyList<AcceptanceTestClassDescriptor> candidates, bool wellFormed)
     {
