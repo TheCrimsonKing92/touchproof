@@ -8,11 +8,15 @@ internal static class MergeTrainReproductionEvidenceCheck
         MergeTrainMemberBinding member, string mainRevision)
     {
         if (evidence?.ValidationFailure is { } failure) return failure;
-        if (evidence is null || string.IsNullOrWhiteSpace(evidence.TreeRevision) ||
-            string.IsNullOrWhiteSpace(evidence.ExpectedTreeRevision) ||
-            string.IsNullOrWhiteSpace(evidence.PartitionBuildOutputRoot) ||
-            evidence.BuildOutputRoots.Count == 0 || evidence.AssemblyPaths.Count == 0)
-            return "missing-provenance";
+
+        var missing = new List<string>();
+        if (string.IsNullOrWhiteSpace(evidence?.TreeRevision)) missing.Add("tree-revision");
+        if (string.IsNullOrWhiteSpace(evidence?.ExpectedTreeRevision)) missing.Add("expected-tree-revision");
+        if (string.IsNullOrWhiteSpace(evidence?.PartitionBuildOutputRoot)) missing.Add("partition-build-output-root");
+        if (evidence?.BuildOutputRoots is null or { Count: 0 }) missing.Add("build-output-roots");
+        if (evidence?.AssemblyPaths is null or { Count: 0 }) missing.Add("assembly-paths");
+        if (evidence is null || missing.Count > 0) return "missing-provenance:" + string.Join('+', missing);
+
         if (evidence.MainRevision != mainRevision || evidence.MemberRevision != member.CandidateRevision ||
             evidence.TreeRevision != evidence.ExpectedTreeRevision) return "tree-mismatch";
         try
