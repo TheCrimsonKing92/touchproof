@@ -47,7 +47,7 @@ public sealed class ConductorDriverTestsPreReviewEvidenceHoldDecision
     {
         var attempt = fixture.UnreconciledAttempt();
         Assert.Equal($"PRE_REVIEW_FOCUSED_EVIDENCE_RUNNING: attempt {attempt.Ordinal}, " +
-            $"0m0s elapsed (attempt={attempt.AttemptId})", held.Reason);
+            $"0m0s elapsed of 55m5s bound (attempt={attempt.AttemptId})", held.Reason);
         Assert.Equal($"pre-review-evidence:{attempt.AttemptId}", held.StableIdentity);
         Assert.Equal(ConductorHoldOwner.BackgroundAttempt, held.Owner);
         AssertDecision(fixture.Goal, attempt, held, "attempt-running", 2, "attempt-running");

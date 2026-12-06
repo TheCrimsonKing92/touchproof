@@ -334,6 +334,18 @@ internal sealed record ConductorParallelAcceptanceAttempt(
     // rewrites the heads to the integrated candidate, which must not change the lease identity.
     public string? HolderCandidateKey { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FocusedEvidenceDeadlineCheckTimeoutSeconds { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FocusedEvidenceDeadlineGraceSeconds { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FocusedEvidenceDeadlineCleanupMarginSeconds { get; init; }
+
+    internal bool RunsFocusedEvidenceBaselineArm => FocusedEvidenceRunsBaselineArm ||
+        FocusedEvidenceBatchId?.EndsWith("-baseline-arm", StringComparison.Ordinal) == true;
+
     public string CandidateKey => $"{GoalId}:{BranchHeadSha ?? "unknown-branch"}:{MainHeadSha ?? "unknown-main"}";
 }
 
@@ -347,7 +359,10 @@ internal sealed record ConductorFocusedEvidenceRequestContext(
     IReadOnlyList<string>? RevertPaths = null, FindingEvidenceMutation? Mutation = null,
     string? ExecutionBasisIdentity = null, string? ReceiptId = null,
     KeyedRepositoryEvidenceTarget? RepositoryTarget = null,
-    AcceptanceGateEngineSettings? ProjectResolutionSettings = null);
+    AcceptanceGateEngineSettings? ProjectResolutionSettings = null)
+{
+    internal AcceptanceGateEngineSettings? DeadlineEngineSettings { get; init; }
+}
 
 internal sealed record ConductorParallelAcceptanceAttemptDecision(
     ConductorParallelAcceptanceAttemptDecisionKind Kind,
@@ -768,6 +783,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             current.ExecutionProtocol == "out-of-process" && IsReconciled(current))
             return ConductorParallelAcceptanceAttemptDecision.Running(current);
 
+        if (TryStopOverdueFocusedEvidence(current) is { } overdue)
+            return overdue;
+
         if (current.HolderContractVersion == 1 && IsCapacityReservingAttempt(current))
         {
             var binding = AcceptanceHolderBinding.For(current);
@@ -818,6 +836,89 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             Attempt = decision.Attempt with { MetadataPath = current.MetadataPath }
         };
     }
+
+    private ConductorParallelAcceptanceAttemptDecision? TryStopOverdueFocusedEvidence(
+        ConductorParallelAcceptanceAttempt attempt)
+    {
+        if (attempt.Kind != PreReviewEvidenceDispatchKind || attempt.HolderContractVersion != 1 ||
+            attempt.ExecutionProtocol != "out-of-process" || IsReconciled(attempt))
+            return null;
+
+        var now = _utcNow();
+        var cancellationRecorded = FocusedEvidenceAttemptDeadline.IsOverdueCancellation(attempt);
+        if (!cancellationRecorded && (attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running ||
+            !FocusedEvidenceAttemptDeadline.IsOverdue(attempt, now, out _, out _)))
+            return null;
+        if (HasPublishedFocusedEvidence(attempt))
+            return null;
+
+        if (!cancellationRecorded)
+        {
+            var binding = AcceptanceHolderBinding.For(attempt);
+            try
+            {
+                var lease = HolderLease;
+                var identity = attempt.OwnerProcessStartedAt is { } started && attempt.OwnerExecutablePath is { } image
+                    ? new SpawnProcessIdentity(attempt.OwnerProcessId, started, image)
+                    : null;
+                if (identity is not null) lease.ValidateRecordedHolder(binding, identity);
+                if (HasPublishedFocusedEvidence(attempt) ||
+                    !lease.Cancel(binding, _generationIdentity, FocusedEvidenceAttemptDeadline.OverdueDetailPrefix, identity))
+                    return null;
+                // Cancel also succeeds for a lease already settled by another path.
+                var settled = lease.Read(binding);
+                if (settled.Phase != "Cancelled" ||
+                    settled.Receipts.LastOrDefault()?.Reason.StartsWith(
+                        FocusedEvidenceAttemptDeadline.OverdueDetailPrefix + ":", StringComparison.Ordinal) != true)
+                    return null;
+            }
+            catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
+            {
+                RecordHolderHold(attempt, fault);
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                RecordHolderHold(attempt, $"holder-lease-unavailable:{ex.GetType().Name}");
+                return null;
+            }
+        }
+
+        // The child owns its writer lease while running. Cancel and settle the job before
+        // acquiring the writer so that a stopped holder can no longer publish artifacts.
+        using var writer = _tryAcquireAttemptWriterLease(Path.GetDirectoryName(attempt.MetadataPath)!, TimeSpan.Zero);
+        if (writer is null)
+            return ConductorParallelAcceptanceAttemptDecision.Running(attempt);
+
+        lock (MetadataWriteGate)
+        {
+            var current = ReadCanonicalAttempt(attempt.MetadataPath, attempt.GoalId);
+            if (current.AttemptId != attempt.AttemptId || IsReconciled(current) || HasPublishedFocusedEvidence(current))
+                return null;
+
+            if (current.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running &&
+                FocusedEvidenceAttemptDeadline.IsOverdue(current, now, out var elapsed, out var bound))
+            {
+                current = current with
+                {
+                    Outcome = ConductorParallelAcceptanceAttemptOutcome.Cancelled,
+                    CompletedAt = current.CompletedAt ?? now,
+                    Detail = $"{FocusedEvidenceAttemptDeadline.OverdueDetailPrefix} " +
+                        $"elapsed={FormatElapsed(elapsed)} bound={FormatElapsed(bound)} started={current.StartedAt:O}"
+                };
+                WriteAttemptFile(current);
+            }
+            if (!FocusedEvidenceAttemptDeadline.IsOverdueCancellation(current))
+                return null;
+
+            // Also finishes the exit artifact if a preceding observer wrote the metadata and stopped here.
+            File.WriteAllText(current.ExitCodePath, "1");
+            return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(current);
+        }
+    }
+
+    private static bool HasPublishedFocusedEvidence(ConductorParallelAcceptanceAttempt attempt) =>
+        File.Exists(attempt.ResultPath) || File.Exists(attempt.ExitCodePath);
 
     internal DotnetBuildEnvironmentLease AcquireCohortStableSlotLease(
         string cohortId,
@@ -880,6 +981,12 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         AcceptanceStableSlotExhaustionPolicy stableSlotExhaustionPolicy)
     {
         var current = TryReadLatest(candidate.Goal.Id.Value);
+        if (current is not null && TryStopOverdueFocusedEvidence(current) is { } overdue)
+        {
+            if (overdue.Kind == ConductorParallelAcceptanceAttemptDecisionKind.Running)
+                return overdue;
+            current = overdue.Attempt;
+        }
         if (current is not null && (IsLiveInvalidatedAttempt(current) || IsLiveAttempt(current)))
         {
             return ConductorParallelAcceptanceAttemptDecision.Running(current);
@@ -1364,7 +1471,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         var humanElapsed = elapsed is double seconds
             ? FormatElapsed(TimeSpan.FromSeconds(seconds))
             : "unknown";
-        return $"PRE_REVIEW_FOCUSED_EVIDENCE_RUNNING: attempt {attempt.Ordinal}, {humanElapsed} elapsed (attempt={attempt.AttemptId})";
+        var bound = FormatElapsed(FocusedEvidenceAttemptDeadline.BoundFor(attempt));
+        return $"PRE_REVIEW_FOCUSED_EVIDENCE_RUNNING: attempt {attempt.Ordinal}, {humanElapsed} elapsed of {bound} bound (attempt={attempt.AttemptId})";
     }
 
     private static string FormatElapsed(TimeSpan elapsed)
@@ -1393,14 +1501,23 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
          attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.StaleCandidate &&
          attempt.ReconciledAt.HasValue && !IsHeartbeatStale(attempt));
 
-    private bool IsCapacityReservingAttempt(ConductorParallelAcceptanceAttempt attempt) =>
+    private bool IsCapacityReservingAttempt(ConductorParallelAcceptanceAttempt attempt)
+    {
         // Results, reconciliation, heartbeat age and lease expiry are not holder settlement.
         // Unknown includes legacy/missing identity and inspection failure, so it retains capacity.
-        attempt.ExecutionProtocol == "in-process"
-            ? attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && !IsReconciled(attempt)
-            : attempt.HolderContractVersion == 1
-                ? ReservesHolderLease(attempt)
-                : ReservesLegacyHolder(attempt);
+        if (attempt.ExecutionProtocol == "in-process")
+            return attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && !IsReconciled(attempt);
+        if (attempt.HolderContractVersion != 1)
+            return ReservesLegacyHolder(attempt);
+        if (MissingHolderLeaseReservation(attempt, AcceptanceHolderBinding.For(attempt)) is { } missing)
+            return missing;
+
+        // Capacity observation can otherwise mistake an already stopped overdue holder for a
+        // generic process death if its writer lease was busy at the point of cancellation.
+        return TryStopOverdueFocusedEvidence(attempt) is { } overdue
+            ? overdue.Kind == ConductorParallelAcceptanceAttemptDecisionKind.Running
+            : ReservesHolderLease(attempt);
+    }
 
     private bool IsCapacityReservingInvalidatedAttempt(ConductorParallelAcceptanceAttempt attempt) =>
         attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.StaleCandidate &&
@@ -1478,6 +1595,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         {
             var attempt = CreateAttempt(candidate, policy, dispatchKind, focusedEvidenceRequest, requestContext,
                 stableSlotExhaustionPolicy, relaunchProvenance);
+            if (dispatchKind == PreReviewEvidenceDispatchKind && attempt.HolderContractVersion == 1 &&
+                attempt.ExecutionProtocol == "out-of-process")
+                attempt = CaptureFocusedEvidenceDeadline(attempt, candidate.Goal.Id, requestContext);
             if (supersededAttempt is not null)
                 CompleteSupersession(supersededAttempt, attempt);
             return attempt;
@@ -1487,6 +1607,51 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             ReleaseUnusedGateTicket(candidate.Goal.Id);
             throw;
         }
+    }
+
+    private ConductorParallelAcceptanceAttempt CaptureFocusedEvidenceDeadline(
+        ConductorParallelAcceptanceAttempt attempt,
+        GoalId goalId,
+        ConductorFocusedEvidenceRequestContext? requestContext)
+    {
+        var target = requestContext?.RepositoryTarget;
+        var worktree = target?.WorktreePath ?? (_executionDirectory is null ? null :
+            GoalWorktrees.TryResolve(_executionDirectory, goalId) ?? _executionDirectory);
+        var settings = target?.EngineSettings ?? requestContext?.DeadlineEngineSettings ?? requestContext?.ProjectResolutionSettings;
+        TimeSpan? selectedTimeout = null;
+        var grace = FocusedEvidenceAttemptDeadline.DefaultGraceSeconds;
+        if (worktree is not null)
+        {
+            grace = RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(
+                RemoteLaneExecutorConfiguration.ResolveStorePath(worktree)).FocusedEvidence.GraceSeconds;
+            try
+            {
+                settings ??= AcceptanceGateEngineSettings.Load(worktree,
+                    target?.ProjectHomeDirectory ?? ProjectHomeDirectory);
+                if (attempt.FocusedEvidenceRequest is { } request &&
+                    GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(request, settings, worktree, out var checks, out _, out _) &&
+                    checks.Count > 0)
+                    selectedTimeout = checks.Max(check => settings.ResolveCheckTimeout(check.TimeoutMinutes));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                JsonException or InvalidDataException or InvalidOperationException or ArgumentException)
+            {
+                // Selection planning can be unavailable at launch. The holder owns execution
+                // diagnostics, while the configured timeout bounds its custody.
+            }
+        }
+        var checkTimeout = selectedTimeout ?? (settings is null
+            ? AcceptanceCheckTimeouts.DefaultTimeout
+            : settings.DeclaredDotnetTestChecks.Select(check => check.TimeoutMinutes)
+                .Concat([settings.DeclaredGoTestCheck?.TimeoutMinutes, settings.DeclaredCrosswalkTestCheck?.TimeoutMinutes,
+                    settings.DeclaredRustNextestCheck?.TimeoutMinutes, null])
+                .Distinct().Max(settings.ResolveCheckTimeout));
+        return attempt with
+        {
+            FocusedEvidenceDeadlineCheckTimeoutSeconds = checkTimeout.TotalSeconds,
+            FocusedEvidenceDeadlineGraceSeconds = grace,
+            FocusedEvidenceDeadlineCleanupMarginSeconds = RemoteFirstFocusedEvidence.PhaseCleanupMargin.TotalSeconds
+        };
     }
 
     private ConductorParallelAcceptanceAttemptDecision Launch(
@@ -1790,8 +1955,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             throw new InvalidOperationException("pre-review evidence attempt metadata did not contain a request");
         }
 
-        var runBaselineArm = attempt.FocusedEvidenceRunsBaselineArm ||
-            (attempt.FocusedEvidenceBatchId?.EndsWith("-baseline-arm", StringComparison.Ordinal) ?? false);
+        var runBaselineArm = attempt.RunsFocusedEvidenceBaselineArm;
         coordinator.RunAttempt(
             attempt, candidate, policy,
             (attemptCandidate, _, lease, cancellationToken, _) =>
@@ -1879,11 +2043,14 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     lease =>
                     {
                         stableSlotLease = lease;
+                        var custody = new AcceptanceAttemptArtifactCustodyContext(
+                            attempt.AttemptId, attempt.MetadataPath, Environment.ProcessId);
                         AcceptanceAttemptArtifactCustody.Write(
                             lease.Environment.ArtifactsPath,
-                            attempt.AttemptId,
-                            attempt.MetadataPath,
-                            Environment.ProcessId);
+                            custody.AttemptId,
+                            custody.LivenessCheckHint,
+                            custody.OwnerProcessId);
+                        lease.ArtifactCustody = custody;
                     },
                     selection => gateSelection = selection);
             }

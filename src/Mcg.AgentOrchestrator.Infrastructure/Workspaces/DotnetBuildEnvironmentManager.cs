@@ -1987,6 +1987,7 @@ public sealed class DotnetBuildEnvironmentLease : IDisposable
 
     public DotnetBuildEnvironment Environment { get; }
     public TimeSpan? SlotWaitDuration { get; }
+    internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; set; }
 
     internal bool IsExecutionLockHeld => Volatile.Read(ref _state) == 0;
 
