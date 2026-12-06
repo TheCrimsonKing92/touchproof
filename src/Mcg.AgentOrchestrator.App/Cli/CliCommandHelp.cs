@@ -166,6 +166,7 @@ internal static class CliCommandHelp
     public const string PromotionFactsBackfillUsage = "Usage: promotion-facts-backfill [--apply] [--json]";
     public const string AuthorDraftUsage = "Usage: author-draft <backlog-id-prefix>";
     public const string HostExclusionsUsage = "Usage: host-exclusions [--apply]";
+    public const string UserPathSweepUsage = "Usage: " + CliUserPathSweepCommand.Name + " [--apply]";
     private const string ConductorStartSyntax = "conductor start [--clear-stop]";
     private const string ConductorOperationsSyntax = "conductor stop [--drain [--drain-timeout-seconds <n>]] | conductor setup [--plan] | conductor apply-intents <goal-prefix|--workspace>";
     public const string ConductorUsage = "Usage: " + ConductorStartSyntax + " | conductor status [--json] | " + ConductorOperationsSyntax;
@@ -772,6 +773,10 @@ internal static class CliCommandHelp
         HostExclusionsUsage,
         "Report required Windows Defender exclusions; add missing roots only with --apply while elevated.");
 
+    private static readonly CommandHelpEntry UserPathSweep = new(
+        UserPathSweepUsage,
+        "Report stale sandbox entries in the user PATH. Use --apply to back up the original value and remove those entries from the current user's registry PATH.");
+
     private static readonly CommandHelpEntry PushAdopted = new(
         CliPushAdoptedCommand.Usage,
         "Publish one adopted commit after a leak scan, fast-forward only; holds raise operator attention.");
@@ -965,6 +970,7 @@ internal static class CliCommandHelp
         Console.WriteLine("  conduct           Drive one goal or the autonomous loop.");
         Console.WriteLine("  conductor         Start, report or stop the conductor.");
         Console.WriteLine("  host-exclusions   Report or explicitly apply host scan exclusions.");
+        Console.WriteLine("  user-path-sweep   Report stale sandbox entries in the Windows user PATH.");
         Console.WriteLine("  push-adopted      Scan and publish an exact adopted commit, fast-forward only.");
         Console.WriteLine("  help <command>    Show command-specific help.");
     }
@@ -1538,6 +1544,12 @@ internal static class CliCommandHelp
             return true;
         }
 
+        if (CliUserPathSweepCommand.IsCommand(args))
+        {
+            entry = UserPathSweep;
+            return true;
+        }
+
         if (args[0].Equals("push-adopted", StringComparison.OrdinalIgnoreCase))
         {
             entry = PushAdopted;
@@ -2009,6 +2021,9 @@ internal static class CliCommandHelp
     {
         // A token such as "--help" can be the exact command text or a TRX path.
         if (RecordControlReceiptCommand.IsCommand(args))
+            return args.Count == 2 && IsHelpFlag(args[1]);
+
+        if (CliUserPathSweepCommand.IsCommand(args))
             return args.Count == 2 && IsHelpFlag(args[1]);
 
         return args.Any(IsHelpFlag) ||

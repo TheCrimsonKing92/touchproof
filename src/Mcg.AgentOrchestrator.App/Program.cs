@@ -121,6 +121,10 @@ if (CliHostExclusionsCommand.IsCommand(args) && !CliCommandHelp.IsCommandSpecifi
 {
     return CliHostExclusionsCommand.Run(args);
 }
+if (CliUserPathSweepCommand.IsCommand(args) && !CliCommandHelp.IsCommandSpecificHelp(args))
+{
+    return CliUserPathSweepCommand.Run(args);
+}
 
 var executionDirectory = Environment.GetEnvironmentVariable(OrchestratorWorkspace.RepoRootEnvironmentVariable);
 WorkspaceInvocationBinding invocationBinding;

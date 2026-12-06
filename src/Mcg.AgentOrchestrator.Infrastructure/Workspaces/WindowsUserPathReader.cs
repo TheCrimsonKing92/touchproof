@@ -11,11 +11,16 @@ internal sealed class WindowsUserPathReader : IUserPathReader
         {
             // The user-scoped Environment API expands REG_EXPAND_SZ values.
             using var environment = Registry.CurrentUser.OpenSubKey("Environment", writable: false);
-            var value = environment?.GetValue("PATH", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-            return value switch
+            if (environment is null) return UserPathReading.Available(string.Empty);
+
+            var value = environment.GetValue("PATH", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (value is null) return UserPathReading.Available(string.Empty);
+            if (value is not string path) return UserPathReading.Unavailable("user-path-invalid-value");
+
+            return environment.GetValueKind("PATH") switch
             {
-                null => UserPathReading.Available(string.Empty),
-                string path => UserPathReading.Available(path),
+                RegistryValueKind.String => UserPathReading.Available(path, UserPathValueKind.String),
+                RegistryValueKind.ExpandString => UserPathReading.Available(path, UserPathValueKind.ExpandString),
                 _ => UserPathReading.Unavailable("user-path-invalid-value")
             };
         }
