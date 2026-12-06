@@ -19,11 +19,16 @@ internal static class CliPlannerEvidenceQueryCommand
             throw new ArgumentException(CliCommandHelp.PlannerEvidenceUsage);
 
         var goal = CliTaskQueryCommand.ResolveGoalByPrefix(stateQueries, args[1]);
-        var evidence = goal.GateTestObligations
-            .Select(obligation => obligation.PlannerEvidence)
-            .OfType<PlannerEvidencePayload>()
-            .OrderBy(payload => payload.CriterionIndex)
-            .ThenBy(payload => payload.EvidenceKey, StringComparer.Ordinal)
+        var kernel = stateQueries.LoadGoalsAsync([goal.Id]).GetAwaiter().GetResult();
+        var obligations = kernel.GetGoal(goal.Id).GateTestObligations
+            .Where(item => item.PlannerEvidence is not null)
+            .Select(item => (Payload: item.PlannerEvidence!, Id: item.PlannerIdentity?.StableId ?? item.Id, Kind: "obligation"));
+        var requests = kernel.HumanInputRequests
+            .Where(item => item.GoalId == goal.Id && item.PlannerEvidence is not null)
+            .Select(item => (Payload: item.PlannerEvidence!, Id: item.PlannerIdentity?.StableId ?? item.Id.Value, Kind: "request"));
+        var evidence = obligations.Concat(requests)
+            .OrderBy(item => item.Payload.CriterionIndex)
+            .ThenBy(item => item.Payload.EvidenceKey, StringComparer.Ordinal)
             .ToArray();
         if (evidence.Length == 0)
         {
@@ -31,11 +36,13 @@ internal static class CliPlannerEvidenceQueryCommand
             return;
         }
 
-        foreach (var payload in evidence)
+        foreach (var (payload, id, kind) in evidence)
         {
             var reference = payload.StoreReference;
             var json = JsonSerializer.Serialize(new
             {
+                stable_id = id,
+                record = kind,
                 criterion_index = payload.CriterionIndex,
                 evidence_key = payload.EvidenceKey,
                 availability = payload.Availability,
