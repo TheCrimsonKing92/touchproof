@@ -12,13 +12,12 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
     private readonly string root = Path.Combine(Path.GetTempPath(), "cohort-setup-" + Guid.NewGuid().ToString("N"));
     private string Db => Path.Combine(root, "cohort-acceptance.db");
     private static readonly string[] StoreNames =
-        ["cohort-acceptance", "cohort-attribution-retractions", "cohort-solo-inherited-receipts"];
+        ["cohort-acceptance", "cohort-attribution-retractions"];
     private static readonly string[] Tables =
     [
         "cohort_receipts", "cohort_members", "cohort_landing_intents", "cohort_partition_receipts",
         "cohort_fairness", "cohort_pair_suppressions", "cohort_attribution_effects", "cohort_outcome_consumptions",
-        "cohort_materialization_failures", "cohort_invalidations", "cohort_attribution_retractions",
-        "solo_inherited_receipts"
+        "cohort_materialization_failures", "cohort_invalidations", "cohort_attribution_retractions"
     ];
     private static readonly string[] SeededTables =
         ["cohort_receipts", "cohort_members", "cohort_landing_intents", "cohort_partition_receipts"];
@@ -33,7 +32,7 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
         AcceptanceCohortIdentity.Create(Members, new string('e', 40), new string('f', 40), "manifest-original");
 
     [Fact]
-    public void Setup_FreshDirectory_CreatesTwelveTablesTwoIndexesAndThreeVersions()
+    public void Setup_FreshDirectory_CreatesElevenTablesOneIndexAndTwoVersions()
     {
         Assert.False(Directory.Exists(root));
 
@@ -44,7 +43,7 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
         AssertVersions(connection, 1);
         Assert.Equal(Tables.Order(StringComparer.Ordinal), Names(connection, "table")
             .Where(name => !name.StartsWith("sqlite_", StringComparison.Ordinal) && name != StoreSchemaVersions.TableName));
-        Assert.Equal(new[] { "ix_cohort_invalidations_cohort", "ix_solo_inherited_receipts_main" },
+        Assert.Equal(new[] { "ix_cohort_invalidations_cohort" },
             Names(connection, "index").Where(name => !name.StartsWith("sqlite_", StringComparison.Ordinal)));
     }
 
@@ -71,7 +70,7 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
         {
             AssertVersions(connection, 1);
             Assert.Equal(before, SeededTables.Select(table => Rows(connection, table)).ToArray());
-            Assert.Contains("solo_inherited_receipts", Names(connection, "table"));
+            Assert.DoesNotContain("solo_inherited_receipts", Names(connection, "table"));
             Assert.NotEqual(schema, Schema(connection));
             // Migration preserves the requested single member row. Receipt reads require a
             // canonical pair, so complete the pair only after all migration comparisons.
@@ -169,9 +168,8 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
         using var readBack = Open();
         Assert.Equal(version, StoreSchemaVersions.Read(readBack, StoreNames[0]));
         Assert.Equal(1, StoreSchemaVersions.Read(readBack, StoreNames[1]));
-        Assert.Equal(1, StoreSchemaVersions.Read(readBack, StoreNames[2]));
         Assert.Equal(before, Rows(readBack, StoreSchemaVersions.TableName, "WHERE store_name='cohort-acceptance'"));
-        Assert.Contains("solo_inherited_receipts", Names(readBack, "table"));
+        Assert.DoesNotContain("solo_inherited_receipts", Names(readBack, "table"));
     }
 
     [Fact]
@@ -181,7 +179,7 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
         string before;
         using (var connection = Open(SqliteOpenMode.ReadWrite))
         {
-            Execute(connection, "DROP TABLE solo_inherited_receipts; UPDATE store_schema_versions SET applied_at='original';");
+            Execute(connection, "DROP INDEX ix_cohort_invalidations_cohort; UPDATE store_schema_versions SET applied_at='original';");
             before = Snapshot(connection);
         }
 
@@ -189,23 +187,28 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
 
         using var readBack = Open();
         Assert.Equal(before, Snapshot(readBack));
-        Assert.DoesNotContain("solo_inherited_receipts", Names(readBack, "table"));
+        Assert.DoesNotContain("ix_cohort_invalidations_cohort", Names(readBack, "index"));
     }
 
     [Fact]
-    public void Setup_LateSchemaFailure_RollsBackAllEarlierChangesAndRethrows()
+    public void Setup_LateVersionWriteFailure_RollsBackAllEarlierChangesAndRethrows()
     {
         Directory.CreateDirectory(root);
         string before;
         using (var connection = Open(SqliteOpenMode.ReadWriteCreate))
         {
-            Execute(connection, "CREATE TABLE solo_inherited_receipts(unrelated TEXT); INSERT INTO solo_inherited_receipts VALUES('untouched');");
+            RecordVersion(connection, "fixture", 1);
+            Execute(connection, """
+                CREATE TRIGGER fail_retraction_version BEFORE INSERT ON store_schema_versions
+                WHEN NEW.store_name = 'cohort-attribution-retractions'
+                BEGIN SELECT RAISE(ABORT, 'blocked retraction version'); END;
+                """);
             before = Snapshot(connection);
         }
 
         var failure = Assert.Throws<SqliteException>(() => CohortAcceptanceStoreSetup.Setup(Db));
 
-        Assert.Contains("observed_main_revision", failure.Message);
+        Assert.Contains("blocked retraction version", failure.Message);
         using var readBack = Open();
         Assert.Equal(before, Snapshot(readBack));
         Assert.Null(StoreSchemaVersions.Read(readBack, StoreNames[0]));

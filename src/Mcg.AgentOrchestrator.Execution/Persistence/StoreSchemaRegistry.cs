@@ -53,8 +53,8 @@ public static class StoreSchemaRegistry
     public static StoreSchemaEntry CohortAttributionRetractions { get; } =
         new("cohort-attribution-retractions", Persistence + "CohortAcceptanceStore.AttributionRetractions.cs", "cohort-acceptance.db", "cohort", 1);
 
-    public static StoreSchemaEntry CohortSoloInheritedReceipts { get; } =
-        new("cohort-solo-inherited-receipts", Persistence + "CohortAcceptanceStore.SoloInheritedReceipts.cs", "cohort-acceptance.db", "cohort", 1);
+    public static StoreSchemaEntry SoloInheritedReceipts { get; } =
+        new("solo-inherited-receipts", Persistence + "SoloInheritedReceiptStore.cs", SoloInheritedReceiptStore.FileName, "landing", 1);
 
     public static StoreSchemaEntry MergeTrainAcceptance { get; } =
         new("merge-train-acceptance", Persistence + "MergeTrainAcceptanceStore.cs", "merge-train-acceptance.db", "cohort", 2);
@@ -108,7 +108,7 @@ public static class StoreSchemaRegistry
         OperatorDirectives,
         CohortAcceptance,
         CohortAttributionRetractions,
-        CohortSoloInheritedReceipts,
+        SoloInheritedReceipts,
         new("solo-baseline-repair", Persistence + "SoloBaselineRepairStore.cs", SoloBaselineRepairStore.FileName, "landing", null),
         MergeTrainAcceptance,
         MultiRepositoryLandings,

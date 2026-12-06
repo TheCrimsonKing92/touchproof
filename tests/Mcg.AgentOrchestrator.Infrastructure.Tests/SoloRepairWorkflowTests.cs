@@ -1519,8 +1519,9 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(1, SoloRepairReplayTests.Count(storePath, "solo_repair_group"));
         Assert.Equal(4, SoloRepairReplayTests.Count(storePath, "solo_repair_dependency"));
         Assert.Equal(0, SoloRepairReplayTests.Count(storePath, "solo_repair_check"));
-        var corroboration = new CohortAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-        Assert.Equal(4, corroboration.ReadSoloInheritedReceipts(oldMain, repair.Id, oldMain).Count);
+        var corroboration = new SoloInheritedReceiptStore(
+            Path.Combine(workspace.OrchestratorDirectory, "solo-inherited-receipts.db"));
+        Assert.Equal(4, corroboration.Read(oldMain, repair.Id, oldMain).Count);
         Assert.Equal(AcceptanceEngineHealth.Healthy, PostLandingCanaryFactory.CreateCircuit(workspace).Read().Health);
         Assert.Equal(firstEpic.Id, (await portfolio.GetGoalMembershipAsync(first.Id.Value))?.EpicId);
         Assert.Equal(secondEpic.Id, (await portfolio.GetGoalMembershipAsync(second.Id.Value))?.EpicId);

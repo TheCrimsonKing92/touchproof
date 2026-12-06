@@ -80,6 +80,7 @@ internal static class OrchestratorArtifactRegistry
         Source("remote-executor-occupancy", "Infrastructure/Workspaces/RemoteExecutorOccupancy.cs"),
         Source("test-reuse-shadow", "Infrastructure/Workspaces/AcceptanceTestReuseShadow.cs"),
         Source("cohort-acceptance.db", "App/Orchestration/ConductorDriver.cs"),
+        Source("solo-inherited-receipts.db", "Execution/Persistence/SoloInheritedReceiptStore.cs"),
         Source("merge-train-acceptance.db", "App/Orchestration/ConductorDriver.cs"),
         Retired("follower-gate-acceptance.db", "Follower gate writer removed; existing database remains unmanaged and untouched."),
         Source("judge-panel.db", "App/Orchestration/ConductorJudgePanelHost.Default.cs"),

@@ -7,8 +7,7 @@ public static class CohortAcceptanceStoreSetup
     private static readonly StoreSchemaEntry[] Entries =
     [
         StoreSchemaRegistry.CohortAcceptance,
-        StoreSchemaRegistry.CohortAttributionRetractions,
-        StoreSchemaRegistry.CohortSoloInheritedReceipts
+        StoreSchemaRegistry.CohortAttributionRetractions
     ];
 
     public static void Setup(string dbPath)
@@ -183,7 +182,6 @@ public static class CohortAcceptanceStoreSetup
         EnsureReusablePartitionReceiptSchema(connection);
         EnsureColumn(connection, "cohort_partition_receipts", "failed_checks_json", "TEXT NULL");
         EnsureColumn(connection, "cohort_partition_receipts", "failing_test_identities_json", "TEXT NULL");
-        EnsureSoloInheritedReceiptSchema(connection);
     }
 
     private static void EnsureReusablePartitionReceiptSchema(SqliteConnection connection)
@@ -253,22 +251,4 @@ public static class CohortAcceptanceStoreSetup
         command.ExecuteNonQuery();
     }
 
-    private static void EnsureSoloInheritedReceiptSchema(SqliteConnection connection)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            CREATE TABLE IF NOT EXISTS solo_inherited_receipts(
-                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                goal_id TEXT NOT NULL,
-                candidate_revision TEXT NOT NULL,
-                observed_main_revision TEXT NOT NULL,
-                merge_base_revision TEXT NOT NULL,
-                inherited_tests_json TEXT NOT NULL,
-                changed_paths_json TEXT NOT NULL,
-                UNIQUE(goal_id, candidate_revision, observed_main_revision));
-            CREATE INDEX IF NOT EXISTS ix_solo_inherited_receipts_main
-                ON solo_inherited_receipts(observed_main_revision, sequence);
-            """;
-        command.ExecuteNonQuery();
-    }
 }
