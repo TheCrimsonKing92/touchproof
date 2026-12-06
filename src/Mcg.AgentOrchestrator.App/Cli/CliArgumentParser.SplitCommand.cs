@@ -211,7 +211,8 @@ public static IReadOnlyList<string> SplitCommand(string line)
             "--text-file",
             "--reason",
             "--reason-file",
-            "--supersede-answer");
+            "--supersede-answer",
+            "--correct-ruling");
     }
 
     if (command.Equals("backlog-close", StringComparison.OrdinalIgnoreCase))
