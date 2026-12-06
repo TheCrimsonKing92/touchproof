@@ -28,30 +28,7 @@ internal sealed class ImpactReplayChangedSourceRouting
                         "false", StringComparison.OrdinalIgnoreCase))
                 .SelectMany(e => (e.Attribute("Include")?.Value ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
                 .Select(include => System.IO.Path.GetFullPath(include.Replace('\\', '/'), directory)).ToArray();
-            var infrastructure = System.IO.Path.GetFileName(path).Equals(
-                "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj", StringComparison.OrdinalIgnoreCase);
-            if (!infrastructure && !System.IO.Path.GetFileNameWithoutExtension(path).EndsWith(".Tests", StringComparison.OrdinalIgnoreCase) &&
-                !document.Descendants().Any(e => e.Name.LocalName == "IsTestProject" && e.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase))) continue;
-            var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!document.Descendants().Any(e => e.Name.LocalName == "EnableDefaultCompileItems" && e.Value.Trim() == "false"))
-                sources.UnionWith(FileSystemTestClassDeclarationReader.EnumerateProjectSourceFiles(directory));
-            foreach (var item in document.Descendants().Where(e => e.Name.LocalName == "Compile"))
-            {
-                foreach (var include in (item.Attribute("Include")?.Value ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var full = System.IO.Path.GetFullPath(include.Replace('\\', '/'), directory);
-                    if (!full.Contains('*')) sources.Add(full);
-                    else
-                    {
-                        var wildcard = full.IndexOf('*');
-                        var parent = System.IO.Path.GetDirectoryName(full[..wildcard])!;
-                        if (Directory.Exists(parent)) sources.UnionWith(Enumerate(parent, "*.cs").Where(source => Matches(full, source)));
-                    }
-                }
-                foreach (var remove in (item.Attribute("Remove")?.Value ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
-                    sources.RemoveWhere(source => Matches(remove, System.IO.Path.GetRelativePath(directory, source)));
-            }
-            projects.Add(new(path, infrastructure, sources.Order(StringComparer.OrdinalIgnoreCase).ToArray()));
+            if (ReadTestProject(path, document) is { } project) projects.Add(project);
         }
         TestProjects = projects.Select(project => project with { References = ReachableProjects(project.Path) }).ToArray();
 
@@ -64,6 +41,44 @@ internal sealed class ImpactReplayChangedSourceRouting
                     foreach (var reference in next) pending.Enqueue(reference);
             return reached;
         }
+    }
+
+    internal static Project? ReadTestProject(string path)
+    {
+        var document = XDocument.Load(path);
+        if (document.Root?.Name.LocalName != "Project")
+            throw new InvalidDataException($"Invalid test project '{path}'.");
+        return ReadTestProject(path, document);
+    }
+
+    private static Project? ReadTestProject(string path, XDocument document)
+    {
+        var infrastructure = System.IO.Path.GetFileName(path).Equals(
+            "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj", StringComparison.OrdinalIgnoreCase);
+        if (!infrastructure && !System.IO.Path.GetFileNameWithoutExtension(path).EndsWith(".Tests", StringComparison.OrdinalIgnoreCase) &&
+            !document.Descendants().Any(e => e.Name.LocalName == "IsTestProject" && e.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase))) return null;
+
+        var directory = System.IO.Path.GetDirectoryName(path)!;
+        var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!document.Descendants().Any(e => e.Name.LocalName == "EnableDefaultCompileItems" && e.Value.Trim() == "false"))
+            sources.UnionWith(FileSystemTestClassDeclarationReader.EnumerateProjectSourceFiles(directory));
+        foreach (var item in document.Descendants().Where(e => e.Name.LocalName == "Compile"))
+        {
+            foreach (var include in (item.Attribute("Include")?.Value ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var full = System.IO.Path.GetFullPath(include.Replace('\\', '/'), directory);
+                if (!full.Contains('*')) sources.Add(full);
+                else
+                {
+                    var wildcard = full.IndexOf('*');
+                    var parent = System.IO.Path.GetDirectoryName(full[..wildcard])!;
+                    if (Directory.Exists(parent)) sources.UnionWith(Enumerate(parent, "*.cs").Where(source => Matches(full, source)));
+                }
+            }
+            foreach (var remove in (item.Attribute("Remove")?.Value ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+                sources.RemoveWhere(source => Matches(remove, System.IO.Path.GetRelativePath(directory, source)));
+        }
+        return new(path, infrastructure, sources.Order(StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
     internal bool IsTestSource(string relativePath)

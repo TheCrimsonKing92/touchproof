@@ -666,7 +666,7 @@ internal static class SourceSizeRatchet
             // Goal 0bc1199a: one added receipt-site binding line across the existing partials.
             // Goal e7e044fe: four net integration lines, no additional partial type.
             // Goal dc0983d8 adds seven lines in the existing planning and lane publication partial.
-            new SourceClassCeiling("GoalAcceptanceVerifier", 6594, 17),
+            new SourceClassCeiling("GoalAcceptanceVerifier", 6597, 17),
             // Goal d647b5f3 extracts premise-invalid clarification construction to PremiseInvalidClarification.
             // Goal 439c80ae extracts Reviewer evidence brief projection to ReviewerEvidenceBriefSection;
             // measured 9319 total lines across the existing 27 partial files, with no extra headroom.

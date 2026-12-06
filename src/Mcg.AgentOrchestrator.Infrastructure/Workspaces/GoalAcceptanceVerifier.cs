@@ -456,7 +456,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         ArgumentException.ThrowIfNullOrWhiteSpace(worktreePath);
         var engineSettings = AcceptanceGateEngineSettings.Load(worktreePath, projectHomeDirectory);
         var plan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings, projectHomeDirectory,
-            AcceptanceInfrastructureLaneResolver.ResolveIdentity(engineSettings, worktreePath));
+            ClassifyDotnetShardDisposition(changedFiles) == DotnetShardDisposition.RunDotnetShards
+                ? AcceptanceInfrastructureLaneResolver.ResolveIdentity(engineSettings, worktreePath) : null);
         return ComputeEffectiveAcceptanceManifestIdentity(plan.Checks, engineSettings);
     }
 
@@ -572,7 +573,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var selectedExecution = await AcceptanceSelectedExecutionSession.CreateAsync(engineSettings, worktreePath, changedFiles,
             executionOwner.AttributionLaneScope is not null, _testOverrides, executionOwner.ProjectHomeDirectory, executionOwner.GateTestObligationSelectors, IntegrationBranch).ConfigureAwait(false);
         var effectivePlan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings,
-            executionOwner.ProjectHomeDirectory, selectedExecution: selectedExecution,
+            executionOwner.ProjectHomeDirectory, executionOwner.AttributionLaneScope is null ? null :
+                AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath), selectedExecution: selectedExecution,
             balanceFocusedSelection: true, obligationSelectors: executionOwner.GateTestObligationSelectors);
         if (effectivePlan.UndeclaredTestProjects.Count > 0)
         {
@@ -1796,7 +1798,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         policyShardPlan = ApplyGateProjectRequirements(policyShardPlan, dotnetShardDisposition, manifest.Checks,
             selectedExecution?.ReadSupportFallbacks() ?? []);
 
-        var laneExpansion = infrastructureLaneExpansion ?? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath);
+        // Omitted shards need no repository-wide lane scan. Obligations read each project independently.
+        var laneExpansion = infrastructureLaneExpansion ?? (dotnetShardDisposition == DotnetShardDisposition.RunDotnetShards
+            ? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath) : new([], null));
         var candidateLanes = laneExpansion.Lanes;
         var infrastructureTestLanes = SelectInfrastructureTestLanes(
             candidateLanes,
@@ -3260,12 +3264,10 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
     internal static string? ResolveGitScalar(string worktreePath, params string[] arguments)
     {
+        var handled = GitMetadataLookup.TryAnswerRead(worktreePath, arguments, Environment.GetEnvironmentVariable, out var answer);
         if (arguments is ["rev-parse", var revision] && !revision.StartsWith('-'))
-        {
-            var resolved = GitRefFileResolver.TryResolve(worktreePath, revision, out var id);
-            GitAncestryMemo.RecordResolverResult(resolved);
-            if (resolved) return id;
-        }
+            GitAncestryMemo.RecordResolverResult(handled);
+        if (handled) return answer.ExitCode == 0 ? ParseSha(answer.Output) : null;
         try
         {
             var startInfo = new ProcessStartInfo
@@ -3287,17 +3289,15 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 try { process.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
-            if (process.ExitCode != 0)
-            {
-                return null;
-            }
-            var sha = process.StandardOutput.ReadToEnd().Trim();
-            return sha.Length >= 7 && sha.All(Uri.IsHexDigit) ? sha : null;
+            return process.ExitCode == 0 ? ParseSha(process.StandardOutput.ReadToEnd()) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             return null;
         }
+
+        static string? ParseSha(string output) => output.Trim() is { Length: >= 7 } sha && sha.All(Uri.IsHexDigit)
+            ? sha : null;
     }
 
     private static bool GateUsesStableSlot(int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease) =>

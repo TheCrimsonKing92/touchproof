@@ -3,6 +3,9 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // Each answer is proved from current metadata. A decline belongs to the caller's normal Git path.
 internal static class GitMetadataLookup
 {
+    internal readonly record struct Answer(int ExitCode, string Output, string Error);
+
+    // Keep the general GitCli interception limited to its existing argument shapes.
     internal static bool IsLookupShape(IReadOnlyList<string> arguments)
     {
         if (arguments.Count == 2 && arguments[0] == "branch" && arguments[1] == "--show-current") return true;
@@ -19,61 +22,95 @@ internal static class GitMetadataLookup
         Func<string, string?> environment, out string output)
     {
         output = string.Empty;
-        if (!IsLookupShape(arguments)) return false;
-        var verify = arguments.Count == 3 && arguments[0] == "rev-parse" && arguments[1] == "--verify";
-        var branch = arguments.Count == 2 && arguments[0] == "branch" && arguments[1] == "--show-current";
+        if (!IsLookupShape(arguments) || !TryAnswerRead(directory, arguments, environment, out var answer) ||
+            answer.ExitCode != 0) return false;
+        output = answer.Output;
+        return true;
+    }
+
+    internal static GitCli.GitResult Run(string directory, string[] arguments,
+        Func<string, string[], GitCli.GitResult> runner)
+    {
+        if (runner == GitCli.Run && TryAnswerRead(directory, arguments, Environment.GetEnvironmentVariable, out var answer))
+            // Legacy callers use ProcessStarted as part of their success contract, as in GitCli.Run.
+            return new GitCli.GitResult(answer.ExitCode, answer.Output, answer.Error);
+        return runner(directory, arguments);
+    }
+
+    internal static bool TryAnswerRead(string directory, IReadOnlyList<string> arguments,
+        Func<string, string?> environment, out Answer answer)
+    {
+        answer = default;
         try
         {
-            // The path proof owns the twelve environment refusals and checkout-root layout policy.
-            IReadOnlyList<string> pathArguments = verify || branch
-                ? ["--git-common-dir"] : arguments.Skip(1).ToArray();
-            if (!GitPathQuery.TryQuery(directory, pathArguments, environment, out var path, out _, out var common) ||
-                PackedRefsOnly(common)) return false;
+            if (arguments is ["rev-parse", var revision] && !revision.StartsWith('-'))
+                return TryAnswerRevision(directory, revision, verify: false, environment, out answer);
+            if (arguments is ["rev-parse", "--verify", var verifiedRevision])
+                return TryAnswerRevision(directory, verifiedRevision, verify: true, environment, out answer);
+            if (arguments.Count > 0 && arguments[0] == "symbolic-ref")
+                return TryAnswerSymbolicHead(directory, arguments, environment, out answer);
+            if (!IsLookupShape(arguments)) return false;
 
-            if (verify)
-            {
-                if (!GitRefFileResolver.TryResolveFullReference(directory, arguments[2], out var id, environment))
-                    return false;
-                output = id + "\n";
-                return true;
-            }
-            if (branch)
+            if (arguments is ["branch", "--show-current"])
             {
                 if (!GitRefFileResolver.TryResolveFullReference(directory, "HEAD", out _, environment) ||
                     !GitRevisionReader.TryReadCurrentBranch(directory, out var name, environment) ||
                     name is not null && !name.All(char.IsAscii)) return false;
-                output = name is null ? string.Empty : name + "\n";
+                answer = new Answer(0, name is null ? string.Empty : name + "\n", string.Empty);
                 return true;
             }
             // Git's native output encoding and canonical Windows path spelling must be proved.
-            if (!path.All(char.IsAscii) || !HasExactDirectorySpelling(directory)) return false;
-            output = path + "\n";
+            if (!GitPathQuery.TryQuery(directory, arguments.Skip(1).ToArray(), environment, out var path) ||
+                !path.All(char.IsAscii) || OperatingSystem.IsWindows() && !GitWindowsDirectoryPath.HasExactSpelling(directory))
+                return false;
+            answer = new Answer(0, path + "\n", string.Empty);
             return true;
         }
         catch (Exception)
         {
-            output = string.Empty;
             return false;
         }
     }
 
-    private static bool PackedRefsOnly(string common)
+    private static bool TryAnswerRevision(string directory, string revision, bool verify,
+        Func<string, string?> environment, out Answer answer)
     {
-        if (!GitLookupDirectoryProbe.EntryExists(Path.Combine(common, "packed-refs"))) return false;
-        foreach (var family in new[] { "heads", "tags" })
+        answer = default;
+        var resolved = verify
+            ? GitRefFileResolver.TryResolveFullReference(directory, revision, out var id, environment)
+            : GitRefFileResolver.TryResolve(directory, revision, out id, environment);
+        if (resolved)
         {
-            var path = Path.Combine(common, "refs", family);
-            if (Directory.Exists(path) && Directory.EnumerateFiles(path, "*", new EnumerationOptions
-                { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint })
-                .Any(file => !file.EndsWith(".lock", StringComparison.Ordinal)))
-                return false;
+            answer = new Answer(0, id + "\n", string.Empty);
+            return true;
         }
+        if (revision != "HEAD" || environment("LC_ALL") is not ("C" or "POSIX") ||
+            !GitRefFileResolver.TryConfirmUnbornHead(directory, environment) ||
+            !verify && GitLookupDirectoryProbe.EntryExists(Path.Combine(directory, "HEAD"))) return false;
+
+        // In the C locale these are Git's diagnostics for a single unresolved HEAD.
+        answer = verify ? new Answer(128, string.Empty, "fatal: Needed a single revision\n") :
+            new Answer(128, "HEAD\n", "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.\n" +
+                "Use '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n");
         return true;
     }
 
-    private static bool HasExactDirectorySpelling(string directory)
+    private static bool TryAnswerSymbolicHead(string directory, IReadOnlyList<string> arguments,
+        Func<string, string?> environment, out Answer answer)
     {
-        if (!OperatingSystem.IsWindows()) return true;
-        return GitWindowsDirectoryPath.HasExactSpelling(directory);
+        answer = default;
+        if (arguments.Count is < 3 or > 4 || arguments[^1] != "HEAD") return false;
+        var quiet = false;
+        var shortName = false;
+        for (var i = 1; i < arguments.Count - 1; i++)
+        {
+            if (arguments[i] is "-q" or "--quiet" && !quiet) quiet = true;
+            else if (arguments[i] == "--short" && !shortName) shortName = true;
+            else return false;
+        }
+        if (!GitRefFileResolver.TryReadSymbolicHead(directory, environment, shortName, out var head)) return false;
+        if (head is null && !quiet) return false;
+        answer = head is null ? new Answer(1, string.Empty, string.Empty) : new Answer(0, head + "\n", string.Empty);
+        return true;
     }
 }

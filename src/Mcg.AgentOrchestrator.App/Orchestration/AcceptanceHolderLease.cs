@@ -5,10 +5,34 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
+internal static class AttemptRecordGroup
+{
+    internal const string MetadataSuffix = ".attempt.json";
+    internal const string LeaseSuffix = ".holder.json";
+    internal const string SettlementSuffix = ".holder-settled.json";
+    internal const string LockSuffix = ".lock";
+
+    internal static int RemovalRank(string entryName, string metadataName)
+    {
+        if (!entryName.StartsWith(metadataName, StringComparison.OrdinalIgnoreCase))
+            return 0;
+
+        var suffix = entryName.AsSpan(metadataName.Length);
+        if (suffix.IsEmpty)
+            return 2;
+
+        if (suffix.EndsWith(LockSuffix, StringComparison.OrdinalIgnoreCase))
+            suffix = suffix[..^LockSuffix.Length];
+
+        return suffix.IsEmpty || suffix.Equals(LeaseSuffix, StringComparison.OrdinalIgnoreCase) ||
+            suffix.Equals(SettlementSuffix, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+    }
+}
+
 internal sealed record AcceptanceHolderBinding(string AttemptId, string MetadataPath, string Candidate, string Slot)
 {
-    internal string LeasePath => MetadataPath + ".holder.json";
-    internal string SettlementPath => MetadataPath + ".holder-settled.json";
+    internal string LeasePath => MetadataPath + AttemptRecordGroup.LeaseSuffix;
+    internal string SettlementPath => MetadataPath + AttemptRecordGroup.SettlementSuffix;
     internal string JobName => "Local\\mcg-acceptance-" + Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes($"{Path.GetFullPath(MetadataPath).ToUpperInvariant()}:{AttemptId}:{Candidate}:{Slot}")));
     internal static AcceptanceHolderBinding For(ConductorParallelAcceptanceAttempt attempt)
@@ -381,5 +405,5 @@ internal sealed class AcceptanceHolderLease
     }
 
     private static FileStream Lock(AcceptanceHolderBinding binding) =>
-        new(binding.LeasePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        new(binding.LeasePath + AttemptRecordGroup.LockSuffix, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 }
