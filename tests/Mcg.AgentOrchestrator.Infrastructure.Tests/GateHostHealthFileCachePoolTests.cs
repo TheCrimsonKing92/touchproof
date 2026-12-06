@@ -85,7 +85,7 @@ public sealed class GateHostHealthFileCachePoolTests
             var progress = new List<AcceptanceGateProgress>();
             using (var accountant = AcceptanceGatePhaseAccountant.Start(new FixedClock(), "goal", progress.Add))
             {
-                accountant.BindHostHealthLedger(root, "attempt");
+                accountant.BindHostHealthLedger(root, "attempt", launchMeasurementEligible: true);
                 accountant.MarkCompleted(true);
             }
             Assert.Equal("completed", Assert.Single(progress).PhaseBreakdown!.Outcome);
