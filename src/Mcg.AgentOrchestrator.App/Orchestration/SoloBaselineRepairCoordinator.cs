@@ -908,13 +908,14 @@ internal sealed class SoloBaselineRepairCoordinator(
         IReadOnlyList<SoloRepairFindingRetirement> retirements, Lazy<SoloRepairFindingRecheckEligibility?> eligibility) =>
         retirements.Where(retirement => eligibility.Value?.IsAffected(retirement.Finding) != false);
 
-    internal bool HasObligations(Goal goal)
+    internal bool HasObligations(Goal goal) => HasObligations(goal, readCurrentRevisions(goal));
+
+    internal bool HasObligations(Goal goal, GateReadyCandidateRevisionPair? current)
     {
         var (active, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
         if (active.Count > 0) return true;
         if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null) return true;
         if (focusedRetired.Count == 0 && !SoloBaselineRepairTransitions.HasEscalatedAttribution(_store, goal.Id.Value)) return false;
-        var current = readCurrentRevisions(goal);
         if (SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value,
             current?.BranchRevision, current?.MainRevision) is not null) return true;
         if (focusedRetired.Count == 0) return false;
@@ -960,11 +961,11 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal ConductorAdvanceResult? HoldIfUnprepared(Goal goal, string prefix, ConductorAutonomyPolicy policy)
     {
+        var current = readCurrentRevisions(goal);
         if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is { } escalatedMissing)
             return HoldForEscalatedRevisionWait(goal, prefix, policy, escalatedMissing);
 
-        if (!HasObligations(goal) && _store.ReadFindings(goal.Id.Value, introduced: true).Count == 0) return null;
-        var current = readCurrentRevisions(goal);
+        if (!HasObligations(goal, current) && _store.ReadFindings(goal.Id.Value, introduced: true).Count == 0) return null;
         if (HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision) is { } attributionHold)
             return attributionHold;
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, current?.BranchRevision, current?.MainRevision);
