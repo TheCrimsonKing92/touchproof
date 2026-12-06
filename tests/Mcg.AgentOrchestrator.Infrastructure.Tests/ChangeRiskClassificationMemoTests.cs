@@ -3,13 +3,13 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: each integration case owns its repository and reader handle;
-// launch counts use the current test's census window without replacing global observers.
+[Collection(CommitPairReadMemoGitConfigCollection.Name)]
 public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflowTests
 {
     [Fact]
     public void Classify_UnchangedCommits_LaunchesOneDiff()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         fixture.Commit("src/Feature.cs");
         var classify = fixture.NewClassifier();
@@ -26,6 +26,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_GoalCommitMoves_RecomputesBuildTier()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         fixture.Commit("src/Feature.cs");
         var classify = fixture.NewClassifier();
@@ -44,6 +45,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_IntegrationCommitMoves_RecomputesDocsTier()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         var sourceCommit = fixture.Commit("src/Feature.cs");
         fixture.Commit("docs/feature.md");
@@ -64,6 +66,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_UnresolvedGoalBranch_RetriesOriginalBranchDiff()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         RunGit(fixture.Repo, "checkout", fixture.IntegrationBranch);
         RunGit(fixture.Repo, "branch", "-D", fixture.GoalBranch);
@@ -86,6 +89,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_EmptyDiff_ReturnsNullAndSharesReadUntilCommitMoves()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         var classify = fixture.NewClassifier();
         Assert.Null(fixture.PreviousResult());
@@ -103,6 +107,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_FailedDiffWithResolvedRefs_ReturnsNullAndRetries()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         RunGit(fixture.Repo, "checkout", "--orphan", "unrelated");
         fixture.Commit("docs/unrelated.md");
@@ -125,6 +130,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_TwoDrivers_ShareOneDiff()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         fixture.Commit("src/Feature.cs");
         var first = fixture.NewClassifier();
