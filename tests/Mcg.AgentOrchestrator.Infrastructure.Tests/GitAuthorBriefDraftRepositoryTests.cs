@@ -126,7 +126,7 @@ public sealed class GitAuthorBriefDraftRepositoryTests
 
         internal string Git(params string[] arguments)
         {
-            var result = GitCli.Run(Root, arguments);
+            var result = InfrastructureTestSupport.RunFixtureGit(Root, arguments);
             Assert.True(result.Succeeded && !result.DrainTimedOut,
                 $"git {string.Join(' ', arguments)} failed: exit={result.ExitCode}; stderr={result.Error}");
             return result.Output.Trim();

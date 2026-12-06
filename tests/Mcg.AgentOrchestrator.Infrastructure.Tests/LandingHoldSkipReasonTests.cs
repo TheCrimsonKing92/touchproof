@@ -291,7 +291,7 @@ public sealed class LandingHoldSkipReasonTests
 
         private string Git(params string[] arguments)
         {
-            var result = GitCli.Run(Root, arguments);
+            var result = InfrastructureTestSupport.RunFixtureGit(Root, arguments);
             Assert.True(result.Succeeded && !result.DrainTimedOut,
                 $"git {string.Join(' ', arguments)} failed: {result.ExitCode} {result.Error}");
             return result.Output.Trim();
