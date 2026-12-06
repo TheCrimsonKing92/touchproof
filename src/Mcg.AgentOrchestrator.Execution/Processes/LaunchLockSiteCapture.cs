@@ -37,44 +37,94 @@ internal static class LaunchLockSiteCapture
 
     internal static string GitSubcommand(IReadOnlyList<string> arguments)
     {
+        var index = FindGitSubcommand(arguments, skipWorkingDirectory: false);
+        return index < 0 ? "-" : arguments[index];
+    }
+
+    internal static string GitShape(IReadOnlyList<string> arguments)
+    {
+        var index = FindGitSubcommand(arguments, skipWorkingDirectory: true);
+        if (index < 0 || arguments[index].Length == 0) return "-";
+
+        var tokens = new string[arguments.Count - index];
+        tokens[0] = arguments[index];
+        var options = true;
+        for (var i = index + 1; i < arguments.Count; i++)
+        {
+            var argument = arguments[i];
+            string token;
+            if (options && argument.StartsWith('-'))
+            {
+                var equals = argument.IndexOf('=');
+                token = equals < 0 ? argument : argument[..equals] + "=<value>";
+                options = argument != "--";
+            }
+            else
+            {
+                token = argument switch
+                {
+                    { Length: 40 or 64 } when argument.All(char.IsAsciiHexDigit) => "<sha>",
+                    "HEAD" or "FETCH_HEAD" or "ORIG_HEAD" or "MERGE_HEAD" => "<ref>",
+                    _ when argument.StartsWith("refs/", StringComparison.Ordinal) => "<ref>",
+                    _ when argument.AsSpan().ContainsAny('^', '~', ':') ||
+                        argument.Contains("@{", StringComparison.Ordinal) ||
+                        argument.Contains("..", StringComparison.Ordinal) => "<rev-expr>",
+                    _ => "<value>"
+                };
+            }
+            tokens[i - index] = token;
+        }
+        return string.Join(' ', tokens);
+    }
+
+    private static int FindGitSubcommand(IReadOnlyList<string> arguments, bool skipWorkingDirectory)
+    {
         for (var i = 0; i < arguments.Count; i++)
         {
             var argument = arguments[i];
-            if (argument == "-c") { i++; continue; }
-            if (!argument.StartsWith('-')) return argument;
+            if (argument == "-c" || (skipWorkingDirectory && argument == "-C")) { i++; continue; }
+            if (!argument.StartsWith('-')) return i;
         }
-        return "-";
+        return -1;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static LaunchLockSite Capture(LaunchLockEntryPoint entry)
     {
-        var git = CaptureGitSubcommand(entry);
+        var arguments = CaptureGitArguments(entry);
+        var git = "-";
+        var shape = "-";
+        if (arguments is not null)
+        {
+            try { git = GitSubcommand(arguments); }
+            catch { } // Keep site attribution when launch metadata cannot be read.
+            try { shape = GitShape(arguments); }
+            catch { } // Keep the existing subcommand even when shape capture fails.
+        }
         try
         {
             foreach (var frame in new StackTrace(false).GetFrames())
             {
                 if (frame.GetMethod() is not { DeclaringType: { } type } method || IsPlumbing(type)) continue;
-                return new(CallerName(type, method), git);
+                return new(CallerName(type, method), git, shape);
             }
         }
         catch { } // Attribution must not change whether a process can launch.
-        return new("Unknown.Unknown", git);
+        return new("Unknown.Unknown", git, shape);
     }
 
-    private static string CaptureGitSubcommand(LaunchLockEntryPoint entry)
+    private static IReadOnlyList<string>? CaptureGitArguments(LaunchLockEntryPoint entry)
     {
         try
         {
             if (launchStartInfo is { } info)
             {
-                if (!IsGitExecutable(info.FileName)) return "-";
-                if (info.ArgumentList is { Count: > 0 } effectiveArguments) return GitSubcommand(effectiveArguments);
+                if (!IsGitExecutable(info.FileName)) return null;
+                if (info.ArgumentList is { Count: > 0 } effectiveArguments) return effectiveArguments;
             }
-            return entry == LaunchLockEntryPoint.GitCli && gitArguments is { } arguments
-                ? GitSubcommand(arguments) : "-";
+            return entry == LaunchLockEntryPoint.GitCli ? gitArguments : null;
         }
-        catch { return "-"; } // Keep site attribution when the launch metadata cannot be read.
+        catch { return null; } // Keep site attribution when the launch metadata cannot be read.
     }
 
     private static bool IsPlumbing(Type type)
