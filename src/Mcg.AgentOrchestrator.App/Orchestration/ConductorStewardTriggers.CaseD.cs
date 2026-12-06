@@ -11,7 +11,14 @@ internal sealed partial class ConductorStewardTriggerDetector
     internal const string AcceptanceRetryPrefix = "Acceptance criteria unmet; retrying task with feedback";
 
     // The same state predicate owns detection and apply-time admission. A case label is not proof.
-    internal static bool IsCaseDTask(Goal goal, TaskSpec task, string? currentHead)
+    internal static bool IsCaseDTask(Goal goal, TaskSpec task, string? currentHead) =>
+        IsCaseDState(goal, task) &&
+        !string.IsNullOrWhiteSpace(currentHead) &&
+        string.Equals(currentHead, task.LastDispatch!.BaseCommit, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(currentHead, goal.RetainedAcceptanceFailure!.BranchHeadSha, StringComparison.OrdinalIgnoreCase) &&
+        !TryFindConfirmedRed(goal, currentHead, out _, out _);
+
+    internal static bool IsCaseDState(Goal goal, TaskSpec task)
     {
         var failure = goal.RetainedAcceptanceFailure;
         var dispatch = task.LastDispatch;
@@ -19,9 +26,7 @@ internal sealed partial class ConductorStewardTriggerDetector
         if (goal.IsTerminal || task != goal.Tasks.LastOrDefault(item => item.RequiredRole == AgentRole.Developer) ||
             task.RequiredRole != AgentRole.Developer || task.Status != WorkTaskStatus.Failed ||
             task.LatestRetryAt is null || task.LatestRetryInherited || dispatch is null || verification is null || failure is null ||
-            string.IsNullOrWhiteSpace(currentHead) || string.IsNullOrWhiteSpace(dispatch.BaseCommit) ||
-            !string.Equals(currentHead, dispatch.BaseCommit, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(currentHead, failure.BranchHeadSha, StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(dispatch.BaseCommit) ||
             verification.HasCommittedChanges ||
             (!string.IsNullOrWhiteSpace(dispatch.ResultCommit) &&
              !string.Equals(dispatch.ResultCommit, dispatch.BaseCommit, StringComparison.OrdinalIgnoreCase)))
@@ -30,8 +35,7 @@ internal sealed partial class ConductorStewardTriggerDetector
         var retry = goal.Timeline.LastOrDefault(item => item.TaskId == task.Id && item.Kind == ProgressKind.TaskRetried);
         if (retry is null || !retry.Message.StartsWith(AcceptanceRetryPrefix, StringComparison.Ordinal) ||
             retry.OccurredAt < failure.OccurredAt || retry.OccurredAt < task.LatestRetryAt ||
-            retry.OccurredAt > dispatch.DispatchedAt ||
-            TryFindConfirmedRed(goal, currentHead, out _, out _))
+            retry.OccurredAt > dispatch.DispatchedAt)
             return false;
 
         if (IsNoCommitRejection(verification)) return true;
@@ -51,8 +55,10 @@ internal sealed partial class ConductorStewardTriggerDetector
     {
         if (caseDSources is null) return;
         var task = goal.Tasks.LastOrDefault(item => item.RequiredRole == AgentRole.Developer);
+        if (task is null || !IsCaseDState(goal, task)) return;
+
         var head = caseDSources.ResolveHead(goal);
-        if (task is null || !IsCaseDTask(goal, task, head) ||
+        if (!IsCaseDTask(goal, task, head) ||
             !(needsInspection?.Invoke(ConductorStewardTriggerKind.DeveloperGateReopenNoCommit, task.Id.Value, head!) ?? true))
             return;
 
