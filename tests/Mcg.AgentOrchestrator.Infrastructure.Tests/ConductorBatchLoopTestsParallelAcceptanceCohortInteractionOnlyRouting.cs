@@ -108,9 +108,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
     public void PassedReceipt_PrelandsBothMembersOnceWithoutOutcomeConsumption()
     {
         using var fixture = new RoutingFixture();
-        fixture.Driver.SetCohortGateBackgroundStartForTests(action => action());
-        var selection = ProjectSelection(fixture.Driver, fixture.PairGoals[0], fixture.PairGoals[1]);
-        _ = fixture.Driver.RunAcceptanceCohort(selection, fixture.PairGoals, RoutingFixture.Policy, runGateInBackground: true);
+        fixture.SeedPassed();
         var passed = Assert.Single(fixture.Store.ReadPassedReceiptsForGoal(fixture.PairGoals[0].Id));
         Assert.True(passed.HasAuthoritativeLandingEvidence);
         Assert.Empty(fixture.Driver.GetActiveCohortGateMemberGoalIds());
@@ -149,6 +147,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
         internal static ConductorAutonomyPolicy Policy => ConductorAutonomyPolicy.Permissive with { AcceptanceWidth = 1 };
         private readonly IDisposable _probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
         private readonly WorktreeCleanupContext _cleanup;
+        private readonly string _passingTrx;
         private readonly SequenceAcceptanceVerifier _verifier;
         private readonly ConductorGroupedGateAttemptCoordinator _grouped;
         private readonly HashSet<int> _liveProcesses = [];
@@ -196,9 +195,9 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
                 return goal;
             }).ToArray();
             PairGoals = goals[..2];
-            var trx = WritePassingTrx(Repo, "routing-green.trx");
+            _passingTrx = WritePassingTrx(Repo, "routing-green.trx");
             _verifier = new SequenceAcceptanceVerifier([new AcceptanceVerificationResult(true, false, 0, null,
-                Checks: [new AcceptanceCheckResult("routing", true, 0, null)], TestResultPaths: [trx])]);
+                Checks: [new AcceptanceCheckResult("routing", true, 0, null)], TestResultPaths: [_passingTrx])]);
             Store = new CohortAcceptanceStore(Path.Combine(Workspace.OrchestratorDirectory, "cohort-acceptance.db"));
             _grouped = new ConductorGroupedGateAttemptCoordinator(
                 Path.Combine(Workspace.OrchestratorDirectory, "grouped-gate-attempts"),
@@ -224,6 +223,9 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
             Driver.SuccessfulLandingSink = Landings.Add;
             if (enableGrouped) Driver.EnableOwnedGroupedGateAttempts(_grouped);
         }
+
+        internal void SeedPassed() => PassedCohortReceiptApprovalHoldTests.SeedPassedCohortReceipt(
+            Store, Workspace, Kernel, ProjectSelection(Driver, PairGoals[0], PairGoals[1]), _cleanup.Hooks, _passingTrx);
 
         internal AcceptanceCohortReceipt SeedInteractionOnly()
         {

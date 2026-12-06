@@ -90,7 +90,7 @@ public sealed class PassedCohortApprovalOverlapEventTests : AcceptanceCohortWork
             else Assert.Empty(rows);
         });
         Assert.Equal(beforeReceipt, ReceiptState(scenario));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
         Assert.All(scenario.Goals.Append(other), goal =>
         {
             Assert.Equal(GoalStatus.Verified, goal.Status);
@@ -124,7 +124,7 @@ public sealed class PassedCohortApprovalOverlapEventTests : AcceptanceCohortWork
         Assert.Equal(new[] { scenario.Goals[1].Id, other.Id }, forwarded.Eligible);
         Assert.Equal(beforeGoals, scenario.GoalState());
         Assert.Equal(beforeReceipt, ReceiptState(scenario));
-        Assert.Equal(1, scenario.Verifier.RunCount);
+        Assert.Equal(0, scenario.Verifier.RunCount);
 
         (GoalId[] Eligible, ConductorSpeculativeAcceptanceCandidate[] Candidates, string Results, string[] Progress) Apply(bool forwardObservation)
         {

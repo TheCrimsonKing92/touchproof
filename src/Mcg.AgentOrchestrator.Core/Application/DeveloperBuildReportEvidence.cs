@@ -76,7 +76,8 @@ internal static class DeveloperBuildReportEvidence
             if (invocation.GoalId != goal.Id.Value || invocation.TaskId != task.Id.Value ||
                 invocation.DispatchAt != dispatch.DispatchedAt || invocation.DispatchId != proof.DispatchId)
                 return $"build-invocation-round-differs:{id}";
-            if (invocation.Outcome != WorkerBuildOutcome.Success || invocation.CompilerExitCode != 0 || !invocation.CustodyReleased)
+            if (invocation.Outcome != WorkerBuildOutcome.Success || !invocation.CustodyReleased ||
+                (invocation.TryGetRestoredEntry() is null && invocation.CompilerExitCode != 0))
                 return $"build-compiler-not-successful:{id}";
             if (invocation.Observations.Any(item => item.At < dispatch.DispatchedAt || item.At > verification.CompletedAt))
                 return $"build-invocation-report-time-differs:{id}";

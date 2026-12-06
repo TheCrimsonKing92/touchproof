@@ -160,9 +160,10 @@ internal static class TreeBuildOutputIdentityResolver
         return stderr[..Math.Min(stderr.Length, limit)].Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
     }
 
-    internal static bool MatchesCompilerProperties(string evaluated, TreeBuildOutputIdentity identity)
+    internal static bool MatchesCompilerProperties(string evaluated, TreeBuildOutputIdentity identity, out string? targetPath)
     {
         using var json = JsonDocument.Parse(evaluated);
+        targetPath = ReadProperty(json.RootElement, "TargetPath");
         return string.Equals(ReadProperty(json.RootElement, "Configuration"), identity.Configuration, StringComparison.Ordinal) &&
             string.Equals(ReadProperty(json.RootElement, "NETCoreSdkVersion"), identity.SdkVersion, StringComparison.Ordinal);
     }

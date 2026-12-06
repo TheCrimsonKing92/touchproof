@@ -72,13 +72,13 @@ public sealed class CohortMemberReopenedGateAbandonmentScenarioTests(MergeTrainD
         intents.CompletePersisted([reopened.Id]);
         Assert.Equal(OperatorIntentStatus.Applied, (await store.GetAsync(intent.Id))!.Status);
 
-        var second = driver.RunAcceptanceCohort(ProjectSelection(driver, goals[1], goals[2]), goals.Skip(1).ToArray(),
+        var second = driver.RunMergeTrain(ProjectTrainSelection(driver, goals[1], goals[2]), goals.Skip(1).ToArray(),
             ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
 
         Assert.Contains("outcome=inflight", second.Detail);
         Assert.Equal(2, launches.Count);
         Assert.NotEqual(attempt.AttemptId, launches[1].AttemptId);
-        Assert.Equal("cohort", launches[1].Kind);
+        Assert.Equal("train", launches[1].Kind);
         Assert.Equal(goals.Skip(1).Select(goal => goal.Id.Value).Order(StringComparer.Ordinal),
             launches[1].Members.Select(member => member.GoalId).Order(StringComparer.Ordinal));
         Assert.Equal(new[] { attempt.AttemptId }, stops);
