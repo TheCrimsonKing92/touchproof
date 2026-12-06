@@ -15,6 +15,7 @@ internal static class CliGateStatsLaunchesCommand
     {
         var flags = new Dictionary<string, int>(StringComparer.Ordinal);
         var bySite = false;
+        var byShape = false;
         var byImage = false;
         string? classFilter = null;
         for (var i = 2; i < args.Count; i++)
@@ -32,6 +33,12 @@ internal static class CliGateStatsLaunchesCommand
                 bySite = true;
                 continue;
             }
+            if (flag == "--by-shape")
+            {
+                if (byShape) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
+                byShape = true;
+                continue;
+            }
             if (flag == "--class")
             {
                 if (classFilter is not null || ++i >= args.Count || string.IsNullOrWhiteSpace(args[i]) ||
@@ -45,8 +52,9 @@ internal static class CliGateStatsLaunchesCommand
                 value <= 0 || !flags.TryAdd(flag, value))
                 throw new ArgumentException(CliCommandHelp.GateStatsUsage);
         }
-        if (classFilter is not null && !bySite) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
-        if (byImage && bySite) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
+        if (classFilter is not null && !bySite && !byShape) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
+        if ((byImage && (bySite || byShape)) || (bySite && byShape))
+            throw new ArgumentException(CliCommandHelp.GateStatsUsage);
 
         var skipped = 0;
         var files = new List<(string Path, string Attempt, DateTimeOffset Time)>();
@@ -66,6 +74,7 @@ internal static class CliGateStatsLaunchesCommand
         var totals = new Dictionary<string, ClassTotal>(StringComparer.Ordinal);
         var siteTotals = new Dictionary<(string Site, string Git), long>();
         // Decimal keeps sums exact even when several valid Int64 fields exceed Int64 in aggregate.
+        var shapeTotals = new Dictionary<(string Site, string Git, string Shape), decimal>();
         var imageTotals = new Dictionary<string, decimal[]>(StringComparer.Ordinal);
         foreach (var attempt in attempts)
         foreach (var file in attempt)
@@ -95,6 +104,15 @@ internal static class CliGateStatsLaunchesCommand
                         siteTotals[(site, subcommand)] = siteTotals.GetValueOrDefault((site, subcommand)) + count;
                     continue;
                 }
+                if (byShape)
+                {
+                    if (!line.StartsWith("LAUNCH_LOCK_BY_SHAPE", StringComparison.Ordinal)) continue;
+                    if (!TryParseShape(line, out var className, out var key, out var count))
+                    { skipped++; continue; }
+                    if (classFilter is null || string.Equals(classFilter, className, StringComparison.Ordinal))
+                        shapeTotals[key] = shapeTotals.GetValueOrDefault(key) + count;
+                    continue;
+                }
                 if (!line.StartsWith("LAUNCH_LOCK_BY_CLASS", StringComparison.Ordinal)) continue;
                 if (!TryParse(line, out var name, out var launches, out var git, out var createMs))
                 { skipped++; continue; }
@@ -121,6 +139,15 @@ internal static class CliGateStatsLaunchesCommand
                          .ThenBy(pair => pair.Key.Git, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
                 output.WriteLine(FormattableString.Invariant(
                     $"site={pair.Key.Site}\tgit={pair.Key.Git}\tlaunches={pair.Value}"));
+        }
+        else if (byShape)
+        {
+            foreach (var pair in shapeTotals.OrderByDescending(pair => pair.Value)
+                         .ThenBy(pair => pair.Key.Site, StringComparer.Ordinal)
+                         .ThenBy(pair => pair.Key.Git, StringComparer.Ordinal)
+                         .ThenBy(pair => pair.Key.Shape, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
+                output.WriteLine(FormattableString.Invariant(
+                    $"site={pair.Key.Site}\tgit={pair.Key.Git}\tshape={pair.Key.Shape}\tlaunches={pair.Value}"));
         }
         else foreach (var pair in totals.OrderByDescending(pair => pair.Value.Launches)
                      .ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
@@ -219,6 +246,33 @@ internal static class CliGateStatsLaunchesCommand
         name = className;
         site = caller;
         git = subcommand;
+        return true;
+    }
+
+    private static bool TryParseShape(string line, out string name,
+        out (string Site, string Git, string Shape) key, out long launches)
+    {
+        name = "";
+        key = default;
+        launches = 0;
+        var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length != 7 || tokens[0] != "LAUNCH_LOCK_BY_SHAPE") return false;
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var token in tokens.Skip(1))
+        {
+            var separator = token.IndexOf('=');
+            if (separator <= 0 || separator == token.Length - 1 || token.Any(char.IsWhiteSpace) ||
+                !fields.TryAdd(token[..separator], token[(separator + 1)..])) return false;
+        }
+        if (!fields.TryGetValue("pid", out var pid) ||
+            !int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
+            !fields.TryGetValue("class", out var className) ||
+            !fields.TryGetValue("site", out var caller) ||
+            !fields.TryGetValue("git", out var subcommand) ||
+            !fields.TryGetValue("shape", out var shape) ||
+            !fields.TryGetValue("launches", out var count) || !Count(count, out launches)) return false;
+        name = className;
+        key = (caller, subcommand, shape);
         return true;
     }
 

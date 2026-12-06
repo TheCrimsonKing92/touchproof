@@ -16,6 +16,10 @@ internal static class AcceptanceExecutionRunner
         return TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes);
     }
 
+    internal static AcceptanceRunExecutionOptions WithFocusedArtifactCustody(
+        AcceptanceRunExecutionOptions options, AcceptanceAttemptArtifactCustodyContext? custody) =>
+        custody is null ? options : options with { RunId = custody.AttemptId, ArtifactCustody = custody };
+
     internal static AcceptanceVerificationResult RunAttempt(
         IGoalAcceptanceVerifier verifier,
         string worktreePath,
@@ -67,17 +71,18 @@ internal static class AcceptanceExecutionRunner
         Action<FocusedEvidenceRunResult>? observeFocusedResult = null)
     {
         ArgumentNullException.ThrowIfNull(verifier);
+        var options = new AcceptanceRunExecutionOptions(ProjectHomeDirectory: projectHomeDirectory,
+            IntegrationBranch: integrationBranch, ProgressSink: progressSink, FocusedRunBinding: focusedRunBinding)
+        {
+            RetainFocusedBaselineArtifacts = retainFocusedBaselineArtifacts,
+            TreeOutputStoreMaxBytes = ResolveWorkspaceBudget(orchestratorDirectory)
+        };
         var executionOwner = AcceptanceExecutionOwners.CreateFocusedVerification(
             worktreePath,
             goalId,
             stableSlotIndex,
             cancellationToken,
-            new AcceptanceRunExecutionOptions(ProjectHomeDirectory: projectHomeDirectory, IntegrationBranch: integrationBranch,
-                ProgressSink: progressSink, FocusedRunBinding: focusedRunBinding)
-            {
-                RetainFocusedBaselineArtifacts = retainFocusedBaselineArtifacts,
-                TreeOutputStoreMaxBytes = ResolveWorkspaceBudget(orchestratorDirectory)
-            });
+            WithFocusedArtifactCustody(options, stableSlotLease?.ArtifactCustody));
         if (continuation is not null && verifier is GoalAcceptanceVerifier concrete &&
             executionOwner is IAcceptanceRunExecutionContext context)
             verifier = new GoalAcceptanceVerifier(concrete, context) { SourceRevertedContinuation = continuation };
