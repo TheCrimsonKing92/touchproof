@@ -68,6 +68,99 @@ internal sealed class StandingRulingActivityLog(string filePath, Func<DateTimeOf
             warnings.WriteLine(result.Failure);
     }
 
+    public async Task<StandingRulingMutationResult> RecordRulingCorrectionAsync(
+        string goalId, string rulingId, string replacementText, CancellationToken cancellationToken = default)
+    {
+        var eligible = false;
+        var result = await AppendAsync(history =>
+        {
+            eligible = HasRefinerApplication(history, goalId, rulingId);
+            return eligible
+                ? [new(StandingRulingActivityKind.Corrected, goalId, rulingId, null, default, replacementText)]
+                : [];
+        }, cancellationToken).ConfigureAwait(false);
+
+        return result.Succeeded && !eligible ? new(false, MissingRefinerApplication(goalId, rulingId)) : result;
+    }
+
+    public IReadOnlyDictionary<string, string> PrepareRulingCorrections(string goalId, IReadOnlyList<string> parts)
+    {
+        var corrections = ParseRulingCorrections(parts);
+        if (corrections.Count == 0)
+            return corrections;
+
+        IReadOnlyList<StandingRulingActivity> history;
+        try
+        {
+            history = LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (IsStorageFailure(ex))
+        {
+            throw new InvalidOperationException($"Could not read standing ruling activity at '{filePath}'. {ex.Message}", ex);
+        }
+
+        foreach (var rulingId in corrections.Keys)
+        {
+            if (!HasRefinerApplication(history, goalId, rulingId))
+                throw new ArgumentException(MissingRefinerApplication(goalId, rulingId));
+        }
+
+        return corrections;
+    }
+
+    public void RecordRulingCorrections(
+        string goalId, IReadOnlyDictionary<string, string> corrections, TextWriter output, TextWriter warnings)
+    {
+        foreach (var (rulingId, replacement) in corrections)
+        {
+            var result = RecordRulingCorrectionAsync(goalId, rulingId, replacement).GetAwaiter().GetResult();
+            if (result.Succeeded)
+                output.WriteLine($"Recorded standing ruling correction: goal={goalId} ruling={rulingId}.");
+            else
+                warnings.WriteLine(result.Failure);
+        }
+    }
+
+    private static Dictionary<string, string> ParseRulingCorrections(IReadOnlyList<string> parts)
+    {
+        const string usage = "--correct-ruling requires <ruling-id>=<replacement>.";
+        var corrections = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var index = 2; index < parts.Count; index++)
+        {
+            if (!parts[index].Equals("--correct-ruling", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (++index == parts.Count || parts[index].StartsWith("--", StringComparison.Ordinal))
+                throw new ArgumentException(usage);
+
+            var value = parts[index];
+            var separator = value.IndexOf('=');
+            if (separator <= 0)
+                throw new ArgumentException(usage);
+
+            var rulingId = value[..separator];
+            var replacement = value[(separator + 1)..];
+            if (string.IsNullOrWhiteSpace(rulingId) || string.IsNullOrWhiteSpace(replacement))
+                throw new ArgumentException(usage);
+
+            if (corrections.TryAdd(rulingId, replacement) || corrections[rulingId] == replacement)
+                continue;
+
+            throw new ArgumentException($"--correct-ruling specifies different replacements for standing ruling {rulingId}.");
+        }
+
+        return corrections;
+    }
+
+    private static bool HasRefinerApplication(IReadOnlyList<StandingRulingActivity> history, string goalId, string rulingId) =>
+        history.Any(entry => entry.Kind == StandingRulingActivityKind.Applied &&
+            string.Equals(entry.GoalId, goalId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(entry.RulingId, rulingId, StringComparison.Ordinal) &&
+            entry.CorrelationKey is null);
+
+    private static string MissingRefinerApplication(string goalId, string rulingId) =>
+        $"Goal {goalId} has no refiner-applied entry for standing ruling {rulingId} with a null correlation key.";
+
     internal static bool CitesRulingId(string text, string rulingId)
     {
         for (var index = text.IndexOf(rulingId, StringComparison.Ordinal); index >= 0;

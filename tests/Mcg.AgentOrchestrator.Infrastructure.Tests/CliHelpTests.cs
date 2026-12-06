@@ -29,6 +29,7 @@ public sealed class CliHelpTests
     [Xunit.InlineData(new[] { "recover", "--help" }, "recover", "--text-file")]
     [Xunit.InlineData(new[] { "answer", "--help" }, "answer", "--text-file")]
     [Xunit.InlineData(new[] { "supersede", "--help" }, "supersede", "--text-file")]
+    [Xunit.InlineData(new[] { "revise", "--help" }, "revise", "--correct-ruling <ruling-id>=<replacement>")]
     [Xunit.InlineData(new[] { "add-task", "--help" }, "add-task", "--text-file")]
     [Xunit.InlineData(new[] { "abandon-goal", "--help" }, "abandon-goal", "--text-file")]
     [Xunit.InlineData(new[] { "unpark-goal", "--help" }, "unpark-goal", "--confirm-goal-unpark")]
@@ -74,6 +75,27 @@ public sealed class CliHelpTests
         Xunit.Assert.Contains(optionToken, output);
         Xunit.Assert.False(File.Exists(workspace.BacklogStorePath));
         Xunit.Assert.Empty(kernel.Goals);
+    }
+
+    [Xunit.Fact]
+    public void ReviseUsageDocumentsRulingCorrectionForBothBriefForms()
+    {
+        Xunit.Assert.Equal(
+            "Usage: revise <goal-prefix> <new-brief> [--reason <reason>] [--supersede-answer <clarification-id>=<replacement>...] " +
+            "[--correct-ruling <ruling-id>=<replacement>...] | revise <goal-prefix> --brief-file <path|-> " +
+            "[--reason <reason>|--reason-file <path|->] [--supersede-answer <clarification-id>=<replacement>...] " +
+            "[--correct-ruling <ruling-id>=<replacement>...] | revise <goal-prefix> --history (- reads stdin for revise file flags)",
+            CliCommandHelp.ReviseUsage);
+    }
+
+    [Xunit.Fact]
+    public void ReviseNormalizersJoinRulingCorrectionValues()
+    {
+        string[] expected = ["revise", "abc", "brief", "--correct-ruling", "ruling-a=Use Paddle"];
+        Xunit.Assert.Equal(expected,
+            CliArgumentParser.NormalizeArgs(["revise", "abc", "brief", "--correct-ruling", "ruling-a=Use", "Paddle"]));
+        Xunit.Assert.Equal(expected, CliArgumentParser.SplitCommand("revise abc brief --correct-ruling ruling-a=Use Paddle"));
+        CliCommandHelp.ThrowIfInvalidFlags(expected);
     }
 
     [Xunit.Fact(DisplayName = "CliCommandHelp_GoalsBoard_accepts_board_selector")]

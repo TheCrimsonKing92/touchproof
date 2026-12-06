@@ -31,6 +31,40 @@ public sealed class StandingRulingActivityLogTests
         Assert.Equal("Corrected", json.RootElement[1].GetProperty("Kind").GetString());
     }
 
+    [Fact]
+    public async Task RecordRulingCorrectionAsync_AppendsOneNullKeyCorrectionForMatchingApplications()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.AppendAsync(
+            StandingRulingActivity.Applied("GOAL-A", "ruling-a", null, "First fork."),
+            StandingRulingActivity.Applied("goal-a", "ruling-a", null, "Second fork."));
+
+        var result = await fixture.Log.RecordRulingCorrectionAsync("goal-a", "ruling-a", " Use Paddle = monthly ");
+
+        Assert.True(result.Succeeded, result.Failure);
+        var correction = Assert.Single(await fixture.Log.ListAllAsync(), entry => entry.Kind == StandingRulingActivityKind.Corrected);
+        Assert.Equal(new StandingRulingActivity(
+            StandingRulingActivityKind.Corrected, "goal-a", "ruling-a", null, Cutoff, " Use Paddle = monthly "), correction);
+    }
+
+    [Fact]
+    public async Task RecordRulingCorrectionAsync_RejectsHistoryWithoutAnExactRefinerApplication()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.AppendAsync(
+            StandingRulingActivity.Applied("goal-b", "ruling-a", null, "Other goal."),
+            StandingRulingActivity.Applied("goal-a", "RULING-A", null, "Other ruling."),
+            StandingRulingActivity.Applied("goal-a", "ruling-a", "fork-a", "Clarification."),
+            new(StandingRulingActivityKind.Corrected, "goal-a", "ruling-a", null, default, "Earlier correction."));
+        var original = await fixture.Log.ListAllAsync();
+
+        var result = await fixture.Log.RecordRulingCorrectionAsync("goal-a", "ruling-a", "Use Paddle.");
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Goal goal-a has no refiner-applied entry for standing ruling ruling-a", result.Failure, StringComparison.Ordinal);
+        Assert.Equal(original, await fixture.Log.ListAllAsync());
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("invalid JSON")]

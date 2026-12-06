@@ -15,6 +15,8 @@ internal sealed record AcceptanceGateLanePlan(string SchemaVersion, string Attem
     public AcceptanceSelectedExecutionRecord? SelectedExecution { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AcceptanceClassOverlapRemoval>? ClassOverlapRemovals { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AcceptanceObligationRetainedCheck>? ObligationRetainedChecks { get; init; }
     public IReadOnlyDictionary<string, string> TestSettings { get; init; } = AcceptanceDeclaredTestSettings.Empty;
     public IReadOnlyList<AcceptanceHostTestSettings.Binding> LaneTestSettings { get; init; } = [];
     internal const string CurrentSchemaVersion = "gate-lane-plan.v1";
@@ -24,6 +26,20 @@ internal sealed record AcceptanceGateLanePlan(string SchemaVersion, string Attem
 
     internal string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
     internal string FormatEventTarget() => FormatEventTarget(ToJson());
+
+    internal AcceptanceGateLanePlan WithObligationRetainedChecks(IReadOnlyList<AcceptanceObligationRetainedCheck> retained,
+        IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> dispatched)
+    {
+        if (retained.Count == 0) return this;
+
+        var scheduled = retained.Where(item => dispatched.Any(check => check.Name == item.CheckName &&
+            check.Project == item.Project && check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase))).ToArray();
+        return scheduled.Length == 0 ? this : this with
+        {
+            Scheduled = Scheduled.Concat(scheduled.Select(item => item.CheckName)).Distinct(StringComparer.Ordinal).ToArray(),
+            ObligationRetainedChecks = scheduled
+        };
+    }
 
     internal string FormatEventTarget(string json)
     {
@@ -37,3 +53,9 @@ internal sealed record AcceptanceGateLanePlan(string SchemaVersion, string Attem
 }
 
 internal sealed record AcceptanceClassOverlapRemoval(string Project, string ClassName, string RemovedFrom, string RetainedIn);
+
+internal sealed record AcceptanceObligationRetainedCheck(string CheckName, string Project,
+    IReadOnlyList<string> Selectors, IReadOnlyList<string> Classes)
+{
+    public string Reason => "gate-test-obligation-selector";
+}

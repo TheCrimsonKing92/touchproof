@@ -138,9 +138,62 @@ internal static partial class AcceptancePolicyShardPlanner
             _ => "run-dotnet-shards"
         };
 
+    internal static IReadOnlyList<(AcceptanceManifestCheck Check, AcceptanceObligationRetainedCheck Receipt)> ResolveObligationRetainedChecks(
+        string worktreePath, DotnetShardDisposition disposition, IReadOnlyList<string>? changedFiles,
+        IReadOnlyList<string>? obligationSelectors, IReadOnlyList<AcceptanceManifestCheck> manifestChecks,
+        Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>>? projectClasses)
+    {
+        if (disposition == DotnetShardDisposition.RunDotnetShards || obligationSelectors is not { Count: > 0 })
+            return [];
+
+        // Use the project path as the resolver's coverage key. The manifest check keeps its name.
+        var projects = manifestChecks.Where(check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
+                check.Project?.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) == true && !IsFocusedProjectDotnetCheck(check))
+            .Select(check => (Path: Path.GetFullPath(check.Project!, worktreePath), Check: check))
+            .DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(item => item.Path, item => item.Check, StringComparer.OrdinalIgnoreCase);
+        if (projects.Count == 0) return [];
+
+        Dictionary<string, AcceptanceWholeProjectCheckInventory> inventories;
+        try
+        {
+            var readClasses = projectClasses ?? CreateObligationProjectInventoryReader(worktreePath);
+            inventories = projects.ToDictionary(item => item.Key, item => new AcceptanceWholeProjectCheckInventory(
+                item.Key, item.Value.Project!, readClasses(item.Value.Project!)), StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            // An incomplete inventory cannot determine which projects cover the selectors.
+            return [];
+        }
+
+        // The resolver only checks this input for a nonempty change set. The disposition already proves the empty set is known.
+        var resolverChanges = changedFiles is { Count: > 0 } ? changedFiles : [DotnetShardDispositionReason(disposition)];
+        var selection = AcceptanceSelectedExecutionPlan.Create(resolverChanges, ReverseDependencyTestSelection.Resolved([]),
+            [], inventories.Values.SelectMany(item => item.Classes).ToArray(), [], [], obligationSelectors,
+            wholeProjectChecks: () => inventories.Values.ToArray(), selectableProjectChecks: () => []);
+        return selection.WholeProjectCoverage.GroupBy(item => item.CheckName, StringComparer.OrdinalIgnoreCase).Select(group =>
+        {
+            var check = projects[group.Key];
+            var names = group.Select(item => item.ClassFullName).ToHashSet(StringComparer.Ordinal);
+            var narrowed = AcceptanceSelectedExecutionProjectCheckEntry.Create(inventories[group.Key], names, []);
+            var selectors = group.Select(item => item.Selector).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            return (narrowed.Apply(check), new AcceptanceObligationRetainedCheck(check.Name, check.Project!, selectors, narrowed.Lane.SelectedClasses));
+        }).ToArray();
+    }
+
+    private static Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>> CreateObligationProjectInventoryReader(string worktreePath)
+    {
+        var routing = new ImpactReplayChangedSourceRouting(worktreePath);
+        return project => routing.TestProjects.FirstOrDefault(item => item.Path.Equals(
+            Path.GetFullPath(project, worktreePath), StringComparison.OrdinalIgnoreCase)) is { } match
+            ? AcceptanceTestClassSourceScanner.Scan(match.Path, match.Sources.ToArray()) : [];
+    }
+
     internal static IReadOnlyList<AcceptanceManifestCheck> ApplyDotnetShardDisposition(
         IReadOnlyList<AcceptanceManifestCheck> checks,
-        DotnetShardDisposition disposition)
+        DotnetShardDisposition disposition,
+        IReadOnlyList<(AcceptanceManifestCheck Check, AcceptanceObligationRetainedCheck Receipt)> retained)
     {
         if (disposition == DotnetShardDisposition.RunDotnetShards)
             return checks;
@@ -151,6 +204,7 @@ internal static partial class AcceptancePolicyShardPlanner
             .. checks.Where(check =>
                 !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
                 !check.Name.Equals(reason, StringComparison.Ordinal)),
+            .. retained.Select(item => item.Check),
             new AcceptanceManifestCheck
             {
                 Name = reason,
