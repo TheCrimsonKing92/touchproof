@@ -72,34 +72,45 @@ internal sealed class RecoveryFailureSourceVerdictMemo
         // Caller observations can precede the diff. Verify a miss still uses that pair before publishing it.
         var canStore = key is not null &&
             (observedRevisions is null || readRevisions is null || readRevisions() == observedRevisions);
-        if (read is not null && !canStore)
-        {
-            changedPathReads!.Discard(goalId, read);
-            return null;
-        }
-
-        var paths = read is null ? prepareChangedPaths()() : changedPathReads!.TryRead(goalId, read, prepareChangedPaths);
-        if (paths is null)
-            return null;
-
-        var verdict = RecoveryFailureSourceChangedPathResolver.EveryIdentityDeclaredInChangedFiles(
-            sourceRoot, goalWorktree, rootProjects, worktreeProjects, paths, identities, openCheckout);
-        // A movement during the diff or source reads must not publish a verdict for the old pair.
         if (read is not null)
         {
-            if (readRevisions is not null && readRevisions() != revisions)
+            if (!canStore)
             {
                 changedPathReads!.Discard(goalId, read);
                 return null;
             }
 
-            return changedPathReads!.TryPublish(goalId, read, () => _latest[goalId] = (key!, verdict))
+            var declarations = changedPathReads!.TryRead(goalId, read, () =>
+            {
+                var readPaths = prepareChangedPaths();
+                return () => RecoveryFailureSourceChangedPathResolver.CollectChangedDeclarations(
+                    sourceRoot, goalWorktree, readPaths(), openCheckout);
+            });
+            if (declarations is null)
+                return null;
+
+            var verdict = RecoveryFailureSourceChangedPathResolver.EveryIdentityDeclared(
+                declarations, rootProjects, worktreeProjects, identities);
+            // A movement during the diff or source reads must not publish a verdict for the old pair.
+            if (readRevisions is not null && readRevisions() != revisions)
+            {
+                changedPathReads.Discard(goalId, read);
+                return null;
+            }
+
+            return changedPathReads.TryPublish(goalId, read, () => _latest[goalId] = (key!, verdict))
                 ? verdict : null;
         }
 
+        var paths = prepareChangedPaths()();
+        if (paths is null)
+            return null;
+
+        var synchronousVerdict = RecoveryFailureSourceChangedPathResolver.EveryIdentityDeclaredInChangedFiles(
+            sourceRoot, goalWorktree, rootProjects, worktreeProjects, paths, identities, openCheckout);
         if (canStore && (readRevisions is null || readRevisions() == revisions))
-            _latest[goalId] = (key!, verdict);
-        return verdict;
+            _latest[goalId] = (key!, synchronousVerdict);
+        return synchronousVerdict;
     }
 
     internal bool HasVerdictForTests(GoalId goalId) => _latest.ContainsKey(goalId);
