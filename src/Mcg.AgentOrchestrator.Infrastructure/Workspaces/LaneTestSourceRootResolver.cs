@@ -31,7 +31,7 @@ internal static class LaneTestSourceRootResolver
             .Where(Directory.Exists)
             .SelectMany(root => excludedProjectDirectories is null
                 ? Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-                : EnumerateSupportSources(root, excludedProjectDirectories))
+                : EnumerateSupportSources(Path.GetFullPath(root), excludedProjectDirectories))
             .Where(path => !path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 .Any(part => part is "bin" or "obj"))
             .Select(Path.GetFullPath)

@@ -16,6 +16,28 @@ public sealed class DocsOnlyObligationInventoryConstantsTests
     private const string MissingSelector = "MissingProbeTests";
 
     [Fact]
+    public void DedicatedProjectLaneRoot_IsPrunedFromSupportSources()
+    {
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            WriteFixture(root, "Shared", linkedSource: false, linkSupportConstant: false);
+            var projectDirectories = new[] { FirstProject, SecondProject }
+                .Select(project => Path.GetDirectoryName(Path.GetFullPath(project, root))!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var sources = LaneTestSourceRootResolver.SourceFiles(root,
+                ["tests/Fixture.First.Tests", "tests/Fixture.Support"], projectDirectories);
+
+            Assert.Equal(Path.GetFullPath("tests/Fixture.Support/FixtureCollections.cs", root), Assert.Single(sources));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void DocsOnlyCandidate_SharedSupportCollectionConstant_SchedulesObligatedClassInOtherProject()
     {
         var plan = BuildPlan("Shared", [Selector]);
