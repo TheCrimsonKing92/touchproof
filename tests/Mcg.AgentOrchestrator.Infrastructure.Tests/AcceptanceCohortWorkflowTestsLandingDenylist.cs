@@ -63,7 +63,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingDenylist : AcceptanceCoh
                 {
                     var result = LandingExecutor.ExecuteMergeTrain(kernel, goals, workspace, receipt, commit,
                         store, ConductorAutonomyPolicy.Permissive, eventWriter: writer);
-                    Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+                    Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
                 }
             }
             else
@@ -90,7 +90,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingDenylist : AcceptanceCoh
                 {
                     var result = LandingExecutor.ExecuteCohort(kernel, goals, workspace, receipt, commit,
                         store, ConductorAutonomyPolicy.Permissive, eventWriter: writer);
-                    Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+                    Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
                 }
             }
             if (recover)

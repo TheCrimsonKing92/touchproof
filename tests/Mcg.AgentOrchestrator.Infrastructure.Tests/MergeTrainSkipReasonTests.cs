@@ -53,7 +53,7 @@ public sealed class MergeTrainSkipReasonTests
         var first = Ready(1);
         var second = Ready(2);
         var skipped = Ready(3, paths: ["src/2.cs"]);
-        var suppressed = new HashSet<string> { ConductorAcceptanceCohortSelector.PairFingerprint(Projection(first), Projection(skipped)) };
+        var suppressed = new HashSet<string> { GroupedPairFingerprint.Compute(Projection(first), Projection(skipped)) };
         var skips = new List<ConductorMergeTrainSkipReason>();
         ConductorMergeTrainSelector.Select([first, second, skipped], suppressed, onSkipped: (_, reason) => skips.Add(reason));
         // Suppression against the first member wins over overlap against the second.
@@ -87,7 +87,7 @@ public sealed class MergeTrainSkipReasonTests
             Ineligible.Add(ineligible.GoalId.Value);
             Attributed.Add(Key(attributed));
             Implicated.Add(Key(implicated));
-            Suppressed.Add(ConductorAcceptanceCohortSelector.PairFingerprint(Projection(first), Projection(suppressed)));
+            Suppressed.Add(GroupedPairFingerprint.Compute(Projection(first), Projection(suppressed)));
             ConductorSpeculativeAcceptanceCandidate[] skipped =
                 [ineligible, attributed, implicated, mismatch, empty, noResources, docs, protectedGoal, main, overlap, suppressed];
             ConductorMergeTrainSkipReason[] reasons =
@@ -141,7 +141,7 @@ public sealed class MergeTrainSkipReasonTests
                 selected.Any(existing =>
                     existing.ResourceKeys.Intersect(projection.ResourceKeys, StringComparer.OrdinalIgnoreCase).Any() ||
                     existing.LandingPaths.Any(left => projection.LandingPaths.Any(right => RepositoryPathOverlap.Overlaps(left, right))) ||
-                    suppressed.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(existing, projection)))) continue;
+                    suppressed.Contains(GroupedPairFingerprint.Compute(existing, projection)))) continue;
             selected.Add(projection);
             if (selected.Count == 3) break;
         }

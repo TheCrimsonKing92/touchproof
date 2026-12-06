@@ -25,7 +25,7 @@ internal sealed record ConductorMergeTrainRunResult(
     IReadOnlyDictionary<string, ConductorAdvanceResult> MemberResults,
     IReadOnlyList<MergeTrainEjection> Ejections,
     string Detail,
-    AcceptanceCohortLandingOutcome? LandingOutcome = null)
+    GroupedLandingOutcome? LandingOutcome = null)
 {
     // The last recorded gate receipt is separate from the passed receipt eligible for landing.
     internal MergeTrainReceipt? RecordedReceipt { get; init; } = Receipt;
@@ -99,7 +99,7 @@ internal static class ConductorMergeTrainSelector
         {
             if (Overlaps(existing, projection)) return ConductorMergeTrainSkipReason.OverlapsSelectedMember;
             if (suppressedPairFingerprints is { Count: > 0 } suppressed &&
-                suppressed.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(existing, projection)))
+                suppressed.Contains(GroupedPairFingerprint.Compute(existing, projection)))
                 return ConductorMergeTrainSkipReason.SuppressedPair;
         }
         return null;

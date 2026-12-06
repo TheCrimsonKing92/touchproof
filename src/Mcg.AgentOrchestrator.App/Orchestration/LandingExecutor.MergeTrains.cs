@@ -6,7 +6,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static partial class LandingExecutor
 {
-    internal static AcceptanceCohortLandingResult ExecuteMergeTrain(
+    internal static GroupedLandingResult ExecuteMergeTrain(
         AgentOrchestratorKernel kernel,
         IReadOnlyList<Goal> goals,
         OrchestratorWorkspace workspace,
@@ -38,15 +38,15 @@ internal static partial class LandingExecutor
         var blockReason = mutationBlocker?.Invoke();
         if (!string.IsNullOrWhiteSpace(blockReason))
         {
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold,
                 $"Merge train landing held at mutation boundary: {blockReason}");
         }
         var liveMain = GoalWorktrees.ResolveRequiredRef(executionDirectory, $"refs/heads/{workspace.IntegrationBranch}");
         if (!liveMain.Equals(receipt.Identity.ObservedMainRevision, StringComparison.Ordinal))
         {
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.StateInvalidated,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.StateInvalidated,
                 "Merge train receipt invalidated because main changed after the gate.");
         }
         var commit = MergeTrainMemberBinding.NormalizeRevision(trainCommitRevision, nameof(trainCommitRevision));
@@ -69,8 +69,8 @@ internal static partial class LandingExecutor
             if (!liveBranch.Equals(member.BranchRevision, StringComparison.Ordinal) ||
                 !liveBranch.Equals(member.CandidateRevision, StringComparison.Ordinal))
             {
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.StateInvalidated,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.StateInvalidated,
                     $"Merge train receipt invalidated because goal {member.GoalId.Value[..8]} changed after the gate.");
             }
         }
@@ -123,8 +123,8 @@ internal static partial class LandingExecutor
         var ownership = RepositoryOwnershipMap.GuardWriteSet(changedFiles);
         if (ownership.RequiresOperatorApproval && !policy.AllowsAutonomousHighRiskOwnership)
         {
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold,
                 "Merge train landing requires operator approval for ownership-protected paths.");
         }
 
@@ -137,7 +137,7 @@ internal static partial class LandingExecutor
         foreach (var goal in denylistHolds)
             OperatorInbox.RecordLandingEscalation(workspace, goal, denylistApprovals[goal.Id].HoldReason, IntegrationBranchName);
         if (denylistHolds.Length > 0)
-            return new AcceptanceCohortLandingResult(AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(GroupedLandingOutcome.RetryableHold,
                 string.Join("; ", denylistHolds.Select(goal => denylistApprovals[goal.Id].HoldReason)));
 
         var currentIntegration = RunGit(
@@ -149,8 +149,8 @@ internal static partial class LandingExecutor
             priorIntegrationRevision = currentIntegration.Output.Trim();
             if (RunGit(executionDirectory, "merge-base", "--is-ancestor", priorIntegrationRevision, liveMain).ExitCode != 0)
             {
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.RetryableHold,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.RetryableHold,
                     "Merge train landing held because integration contains state not present on bound main.");
             }
         }
@@ -161,13 +161,13 @@ internal static partial class LandingExecutor
         {
             foreach (var goal in goals)
                 OperatorInbox.RecordLandingEscalation(workspace, goal, checkoutInspection.Reason!, IntegrationBranchName);
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold, $"Merge train landing held: {checkoutInspection.Reason}");
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold, $"Merge train landing held: {checkoutInspection.Reason}");
         }
 
         // Whole-train blockers take precedence over actionable member attribution.
         if (evidenceGaps.Count > 0)
-            return new AcceptanceCohortLandingResult(AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(GroupedLandingOutcome.RetryableHold,
                 $"Merge train landing held before mutation because {string.Join("; ", evidenceGaps.Select(item => item.Value))}",
                 EvidenceGaps: new MergeTrainLandingEvidenceGaps(evidenceGaps));
 
@@ -175,7 +175,7 @@ internal static partial class LandingExecutor
         if (!preparation.LandingEligible && preparation.Result != MergeTrainReceiptTransitions.Result.Replay)
         {
             var outcome = preparation.Invalidation is not null
-                ? AcceptanceCohortLandingOutcome.StateInvalidated : AcceptanceCohortLandingOutcome.RetryableHold;
+                ? GroupedLandingOutcome.StateInvalidated : GroupedLandingOutcome.RetryableHold;
             return new(outcome, preparation.Reason);
         }
         foreach (var goal in goals)
@@ -204,8 +204,8 @@ internal static partial class LandingExecutor
                     goal,
                     $"merge train landing mutation blocked after intent write: {blockReason}");
             }
-            return new AcceptanceCohortLandingResult(
-                AcceptanceCohortLandingOutcome.RetryableHold,
+            return new GroupedLandingResult(
+                GroupedLandingOutcome.RetryableHold,
                 $"Merge train landing held at mutation boundary: {blockReason}");
         }
 
@@ -217,7 +217,7 @@ internal static partial class LandingExecutor
                 foreach (var goal in goals)
                     GoalOperationJournal.TombstoneLandingIntent(executionDirectory, goal,
                         "merge train prepared intent is unavailable for ref mutation");
-                return new AcceptanceCohortLandingResult(AcceptanceCohortLandingOutcome.RetryableHold,
+                return new GroupedLandingResult(GroupedLandingOutcome.RetryableHold,
                     "Merge train landing held for prepared-intent recovery.");
             }
 
@@ -232,8 +232,8 @@ internal static partial class LandingExecutor
                         goal,
                         $"merge train integration ref update failed: {integrationUpdate.Error}");
                 }
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.RetryableHold,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.RetryableHold,
                     $"Merge train integration ref update failed: {integrationUpdate.Error}");
             }
 
@@ -250,8 +250,8 @@ internal static partial class LandingExecutor
                         goal,
                         $"merge train main compare-and-swap failed: {mainUpdate.Error}");
                 }
-                return new AcceptanceCohortLandingResult(
-                    AcceptanceCohortLandingOutcome.StateInvalidated,
+                return new GroupedLandingResult(
+                    GroupedLandingOutcome.StateInvalidated,
                     $"Merge train receipt invalidated at the main compare-and-swap boundary: {mainUpdate.Error}");
             }
         }
@@ -298,11 +298,11 @@ internal static partial class LandingExecutor
                 $"Landed by merge train receipt {receipt.ReceiptId}.");
             StateEffectProposalApplier.ApplyLandedProposals(kernel, goal, workspace, changedFiles, Console.WriteLine);
         }
-        return new AcceptanceCohortLandingResult(
-            AcceptanceCohortLandingOutcome.Advanced,
+        return new GroupedLandingResult(
+            GroupedLandingOutcome.Advanced,
             $"Landed exact tested merge train tree for {string.Join(',', goals.Select(goal => goal.Id.Value[..8]))}.",
             commit,
-            coverage.Select(item => new AcceptanceCohortCoverage(item.GoalId, item.TrainId, item.ReceiptId, item.Landed)).ToArray());
+            coverage.Select(item => new GroupedGateCoverage(item.GoalId, item.TrainId, item.ReceiptId, item.Landed)).ToArray());
     }
 }
 
@@ -322,7 +322,7 @@ internal static class MergeTrainLandingCompletion
     }
 
     internal static ConductorMergeTrainRunResult Complete(
-        MergeTrainReceipt receipt, AcceptanceCohortLandingResult landing, IReadOnlyList<Goal> goals,
+        MergeTrainReceipt receipt, GroupedLandingResult landing, IReadOnlyList<Goal> goals,
         IReadOnlyList<string> changedFiles, MergeTrainAcceptanceStore store, ConductorAutonomyPolicy policy,
         int attempt, IReadOnlyList<MergeTrainEjection> ejections, Action<ConductorLandingReceipt>? landingSink,
         Action<Goal, LandingResult> afterSuccessfulLanding)
@@ -372,9 +372,9 @@ internal sealed class MergeTrainLandingEvidenceGapRetry
     internal IReadOnlySet<GoalId> Survivors { get; }
 
     internal static MergeTrainLandingEvidenceGapRetry? TryCreate(
-        AcceptanceCohortLandingResult landing, IReadOnlyList<MergeTrainMemberBinding> members)
+        GroupedLandingResult landing, IReadOnlyList<MergeTrainMemberBinding> members)
     {
-        if (landing.Outcome != AcceptanceCohortLandingOutcome.RetryableHold ||
+        if (landing.Outcome != GroupedLandingOutcome.RetryableHold ||
             landing.EvidenceGaps is not { ByGoal.Count: > 0 } gaps ||
             !gaps.ByGoal.Keys.All(id => members.Any(member => member.GoalId == id)))
             return null;

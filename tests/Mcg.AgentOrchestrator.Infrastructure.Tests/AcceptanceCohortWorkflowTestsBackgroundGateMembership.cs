@@ -52,7 +52,7 @@ public sealed class AcceptanceCohortWorkflowTestsBackgroundGateMembership : Acce
                 WorkerProfileCatalog.Default(),
                 cleanupHooks: cleanupContext.Hooks);
             var selection = ProjectSelection(driver, firstGoal, secondGoal);
-            var originalPairFingerprint = ConductorAcceptanceCohortSelector.PairFingerprint(
+            var originalPairFingerprint = GroupedPairFingerprint.Compute(
                 selection.Members[0],
                 selection.Members[1]);
 
@@ -76,7 +76,7 @@ public sealed class AcceptanceCohortWorkflowTestsBackgroundGateMembership : Acce
             Assert.NotEqual(selection.Members[0].MainRevision, revisedSelection.Members[0].MainRevision);
             Assert.NotEqual(
                 originalPairFingerprint,
-                ConductorAcceptanceCohortSelector.PairFingerprint(
+                GroupedPairFingerprint.Compute(
                     revisedSelection.Members[0],
                     revisedSelection.Members[1]));
 

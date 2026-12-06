@@ -88,7 +88,7 @@ internal sealed partial class ConductorDriver
                     null,
                     new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal),
                     [],
-                    $"gate infrastructure failure: {fault.FaultType}: {BoundCohortDetail(fault.Message)}");
+                    $"gate infrastructure failure: {fault.FaultType}: {GroupedGateDetail.Bound(fault.Message)}");
             }
         }
         IReadOnlyList<MergeTrainMemberBinding> composition = originalBindings;
@@ -119,10 +119,10 @@ internal sealed partial class ConductorDriver
                     member.GoalId,
                     reason,
                     [],
-                    BoundCohortDetail(ex.Message))).ToArray();
+                    GroupedGateDetail.Bound(ex.Message))).ToArray();
                 allEjections.AddRange(ejections);
                 _mergeTrainAcceptanceStore.RecordEjections(attemptId, ejections);
-                return Fallback($"materialization fallback: {reason}: {BoundCohortDetail(ex.Message)}");
+                return Fallback($"materialization fallback: {reason}: {GroupedGateDetail.Bound(ex.Message)}");
             }
 
             using var workspaceScope = workspace;
@@ -145,7 +145,7 @@ internal sealed partial class ConductorDriver
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
-                return Fallback($"manifest fallback: {ex.GetType().Name}: {BoundCohortDetail(ex.Message)}");
+                return Fallback($"manifest fallback: {ex.GetType().Name}: {GroupedGateDetail.Bound(ex.Message)}");
             }
             var identity = MergeTrainIdentity.Create(
                 members,
@@ -264,7 +264,7 @@ internal sealed partial class ConductorDriver
                     NotSupportedException)
                 {
                     if (gateOnly && !MergeTrainBisectRedRetention.KeepsFailedReceipt(lastRecordedReceipt)) throw;
-                    return Fallback($"gate infrastructure failure: {ex.GetType().Name}: {BoundCohortDetail(ex.Message)}");
+                    return Fallback($"gate infrastructure failure: {ex.GetType().Name}: {GroupedGateDetail.Bound(ex.Message)}");
                 }
                 finally
                 {
@@ -300,7 +300,7 @@ internal sealed partial class ConductorDriver
                 }
                 catch (InvalidOperationException ex)
                 {
-                    var detail = $"post-gate goal branch changed; fresh Ready projection required; detail={BoundCohortDetail(ex.Message)}";
+                    var detail = $"post-gate goal branch changed; fresh Ready projection required; detail={GroupedGateDetail.Bound(ex.Message)}";
                     var decision = MergeTrainHoldPolicy.Evaluate(new(
                         MergeTrainHoldPolicy.PostGateBranchChanged, identity.Value, detail)).ToRecord();
                     return new ConductorMergeTrainRunResult(receipt, Hold(goals, detail, decision), allEjections, detail);
@@ -320,7 +320,7 @@ internal sealed partial class ConductorDriver
                     if (MergeTrainLandingEvidenceGapRetry.TryCreate(landing, members) is { } retry)
                     {
                         if (retry.Survivors.Count < 2 || attempt == 1)
-                            return Fallback($"landing evidence gap fallback=ordinary: {BoundCohortDetail(landing.Message)}",
+                            return Fallback($"landing evidence gap fallback=ordinary: {GroupedGateDetail.Bound(landing.Message)}",
                                 new(composed, receipt));
 
                         retry.RecordEjections(receipt, _mergeTrainAcceptanceStore, allEjections, (evidenceAttemptId, ejection) =>

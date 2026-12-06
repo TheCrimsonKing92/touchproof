@@ -236,7 +236,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
                 $"partition-{ordinal}", member.GoalId, ordinal, member.CandidateRevision, identity.ObservedMainRevision,
                 new string('e', 40), identity.ManifestIdentity, AcceptanceCohortGateOutcome.Passed, 0, [])).ToArray();
             receipt = Store.SaveAttribution(identity.Value, AcceptanceCohortAttributionOutcome.InteractionOnly,
-                partitions, ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]), null);
+                partitions, GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]), null);
             Assert.Equal(2, Store.ReadPartitionReceipts(identity.Value).Count);
             Assert.Single(Store.ReadSuppressedPairs());
             var attempt = _grouped.Create("cohort", selection.Members, identity.ObservedMainRevision,

@@ -375,7 +375,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             });
             Assert.Equal(integration.CommitRevision, RunGitOutput(repo, "rev-parse", "main").Trim());
             Assert.Equal(integration.TreeRevision, RunGitOutput(repo, "rev-parse", "main^{tree}").Trim());
-            Assert.Equal(2, Assert.IsAssignableFrom<IReadOnlyList<AcceptanceCohortCoverage>>(result.Coverage).Count);
+            Assert.Equal(2, Assert.IsAssignableFrom<IReadOnlyList<GroupedGateCoverage>>(result.Coverage).Count);
             Assert.All(result.Coverage!, coverage =>
             {
                 Assert.True(coverage.Landed);
@@ -595,7 +595,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             var result = LandingExecutor.ExecuteCohort(kernel, [first, second], workspace, receipt,
                 integration.CommitRevision, store, ConductorAutonomyPolicy.Permissive);
 
-            Assert.Equal(canRestore ? AcceptanceCohortLandingOutcome.StateInvalidated : AcceptanceCohortLandingOutcome.RetryableHold,
+            Assert.Equal(canRestore ? GroupedLandingOutcome.StateInvalidated : GroupedLandingOutcome.RetryableHold,
                 result.Outcome);
             Assert.Equal(main, RunGitOutput(repo, "rev-parse", "main").Trim());
             Assert.Equal(canRestore ? main : integration.CommitRevision,

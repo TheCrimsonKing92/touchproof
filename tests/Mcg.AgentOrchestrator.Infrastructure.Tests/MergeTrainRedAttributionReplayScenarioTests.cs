@@ -469,8 +469,8 @@ public sealed class MergeTrainRedAttributionReplayScenarioTests(CohortCandidateT
     {
         var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
         Assert.Equal(2, pairs.Count);
-        Assert.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(scenario.Selection.Members[0], scenario.Selection.Members[1]), pairs);
-        Assert.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(scenario.Selection.Members[1], scenario.Selection.Members[0]), pairs);
+        Assert.Contains(GroupedPairFingerprint.Compute(scenario.Selection.Members[0], scenario.Selection.Members[1]), pairs);
+        Assert.Contains(GroupedPairFingerprint.Compute(scenario.Selection.Members[1], scenario.Selection.Members[0]), pairs);
     }
 
     private static void AssertPersistedEjection(Scenario scenario, GoalId goal, string reason)
