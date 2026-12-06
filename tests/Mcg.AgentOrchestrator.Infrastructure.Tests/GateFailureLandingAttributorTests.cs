@@ -332,7 +332,7 @@ public sealed class GateFailureLandingAttributorTests : IClassFixture<GateFailur
 
         private string Git(params string[] args)
         {
-            var result = GitCli.Run(Root, args);
+            var result = InfrastructureTestSupport.RunFixtureGit(Root, args);
             Assert.True(result.Succeeded && !result.DrainTimedOut && result.ProcessStarted,
                 $"git {string.Join(' ', args)} failed: exit={result.ExitCode}; stderr={result.Error}");
             return result.Output.Trim();

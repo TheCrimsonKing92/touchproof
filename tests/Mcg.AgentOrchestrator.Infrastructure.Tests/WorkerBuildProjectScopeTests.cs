@@ -276,7 +276,8 @@ public sealed class WorkerBuildProjectScopeTests
         }
         internal string Git(params string[] arguments)
         {
-            var result = GitCli.RunForRepository(Root, arguments);
+            var result = InfrastructureTestSupport.RunFixtureGit(Root, arguments,
+                () => GitCli.RunForRepository(Root, arguments));
             Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
             return result.Output;
         }

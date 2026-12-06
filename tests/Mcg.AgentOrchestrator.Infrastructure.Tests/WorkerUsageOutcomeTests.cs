@@ -232,7 +232,8 @@ public sealed class WorkerUsageOutcomeTests
 
         private string Git(params string[] args)
         {
-            var result = GitCli.RunForRepository(root, args);
+            var result = InfrastructureTestSupport.RunFixtureGit(root, args,
+                () => GitCli.RunForRepository(root, args));
             Assert.True(result.ExitCode == 0, result.Error);
             return result.Output.Trim();
         }

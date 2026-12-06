@@ -180,7 +180,7 @@ internal sealed class FindingBaselineProbeFixture : IDisposable
 
     private static void Git(string root, params string[] arguments)
     {
-        var result = GitCli.Run(root, arguments);
+        var result = InfrastructureTestSupport.RunFixtureGit(root, arguments);
         Assert.True(result.Succeeded, $"git {string.Join(' ', arguments)} failed: {result.Error}");
     }
 }
