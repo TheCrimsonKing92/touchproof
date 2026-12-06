@@ -34,7 +34,9 @@ internal static class FocusedReverseDependentLaneSplitter
                 };
             }
             if (Checks.Count <= 1) return plan;
-            var scheduled = Checks.Where(dispatched.Contains).Select(check => check.Name[ShardNamePrefix.Length..]).ToArray();
+            var scheduled = Checks.Where(check => dispatched.Any(item =>
+                item.Name == check.Name && ProjectMatches(item.Project, check.Project!)))
+                .Select(check => check.Name[ShardNamePrefix.Length..]).ToArray();
             return plan with
             {
                 Scheduled = plan.Scheduled.Concat(scheduled).Distinct(StringComparer.Ordinal).ToArray(),

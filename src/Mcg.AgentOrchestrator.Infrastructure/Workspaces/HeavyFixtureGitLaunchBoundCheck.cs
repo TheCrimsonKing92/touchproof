@@ -38,6 +38,8 @@ internal static class HeavyFixtureGitLaunchBoundCheck
         var coverage = Baselines.ToDictionary(entry => entry.ClassName,
             _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         var launches = Baselines.ToDictionary(entry => entry.ClassName, _ => 0L, StringComparer.Ordinal);
+        var maximumByClass = new Dictionary<string, long>(StringComparer.Ordinal);
+        var duplicates = new SortedSet<string>(StringComparer.Ordinal);
         var incomplete = new List<string>();
         var malformed = new List<string>();
         var relevant = false;
@@ -50,6 +52,7 @@ internal static class HeavyFixtureGitLaunchBoundCheck
             foreach (var identity in identities) coverage[ClassFor(identity)!].Add(identity);
             var fileRelevant = identities.Length > 0;
             var timingCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var sidecarLaunches = new Dictionary<string, long>(StringComparer.Ordinal);
             var fileIncomplete = new List<string>();
             var fileMalformed = new List<string>();
             var sidecar = LaneSlotTimingReader.PathFor(path);
@@ -71,8 +74,9 @@ internal static class HeavyFixtureGitLaunchBoundCheck
                             continue;
                         }
                         var identity = AcceptanceTrxTestIdentityResolver.NormalizeSelector(name.GetString()!);
-                        var className = ClassFor(identity);
-                        if (className is null) continue;
+                        if (ClassFor(identity) is null) continue;
+                        var className = SelectionClassFor(identity)!;
+                        sidecarLaunches.TryAdd(className, 0);
                         fileRelevant = true;
                         if (!row.TryGetProperty("git_launches", out var count))
                         {
@@ -84,7 +88,7 @@ internal static class HeavyFixtureGitLaunchBoundCheck
                             fileMalformed.Add($"invalid git_launches: {sidecar}:{lineNumber}");
                             continue;
                         }
-                        launches[className] = checked(launches[className] + value);
+                        sidecarLaunches[className] = checked(sidecarLaunches[className] + value);
                         timingCounts[identity] = checked(timingCounts.GetValueOrDefault(identity) + 1);
                     }
                     catch (Exception error) when (error is JsonException or OverflowException)
@@ -99,6 +103,14 @@ internal static class HeavyFixtureGitLaunchBoundCheck
             }
             if (!fileRelevant) continue;
             relevant = true;
+            foreach (var (className, count) in sidecarLaunches)
+            {
+                if (!maximumByClass.TryAdd(className, count))
+                {
+                    duplicates.Add(className);
+                    maximumByClass[className] = Math.Max(maximumByClass[className], count);
+                }
+            }
             incomplete.AddRange(fileIncomplete);
             malformed.AddRange(fileMalformed);
             // Timing identities omit theory arguments. Require a measured window for each executed row,
@@ -110,10 +122,21 @@ internal static class HeavyFixtureGitLaunchBoundCheck
         if (!relevant) return null;
 
         long total = 0;
-        try { foreach (var count in launches.Values) total = checked(total + count); }
+        try
+        {
+            foreach (var baseline in Baselines)
+                foreach (var (className, _) in baseline.Classes)
+                {
+                    var count = maximumByClass.GetValueOrDefault(className);
+                    launches[baseline.ClassName] = checked(launches[baseline.ClassName] + count);
+                    total = checked(total + count);
+                }
+        }
         catch (OverflowException) { malformed.Add("aggregate launch count overflow"); }
         var detail = string.Join("; ", Baselines.Select(entry =>
             $"{entry.ClassName}: rows={coverage[entry.ClassName].Count}/{entry.Rows}, launches={launches[entry.ClassName]}"));
+        if (duplicates.Count > 0)
+            detail += "; duplicated=" + string.Join(", ", duplicates);
         foreach (var entry in Baselines)
         {
             foreach (var member in entry.Classes)

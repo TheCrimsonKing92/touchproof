@@ -592,23 +592,40 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var policyRequiredChecks = effectivePlan.PolicyRequiredChecks;
         var (effectiveChecks, structuralCoverageApplies) = AcceptanceAttributionLaneScope.Apply(effectivePlan.Checks,
             executionOwner.AttributionLaneScope is null ? [] : ExpandBroadInfrastructureChecks(manifest.Checks, effectivePlan.CandidateLanes), effectivePlan.StructuralCoverageApplies && !selectedExecution.Applied, executionOwner.AttributionLaneScope, Console.Out);
+        // The solution can supply results for project checks without launching them.
+        var solutionCheck = effectiveChecks.FirstOrDefault(c =>
+            c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(c.Project) || c.Project.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)));
+        var focusedExpansion = effectivePlan.FocusedReverseDependentExpansion;
+        var scopedChecks = GoalAcceptanceVerifierHomeImpactScope.Applies(executionOwner.ProjectHomeDirectory) ? BuildChangeScopedChecks(worktreePath, solutionCheck, effectiveChecks, manifest.Checks, changedFiles, policyShardPlan, infrastructureTestLanes, focusedExpansion) : null;
+        var deferredChecks = solutionCheck is not null && scopedChecks is null
+            ? BuildDeferredChecks(solutionCheck, effectiveChecks, worktreePath, focusedExpansion?.FullGateReason is not null)
+            : [];
+        var scopedNames = scopedChecks?.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
+        var scopedDispatch = scopedNames is null ? effectiveChecks : effectiveChecks.Where(check =>
+            !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) || scopedNames.Contains(check.Name)).ToArray();
+        var deferredNames = deferredChecks.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
+        var executableChecks = deferredNames.Count == 0 ? scopedDispatch : scopedDispatch.Where(check => !deferredNames.Contains(check.Name)).ToArray();
+        var (dispatchedChecks, dispatchedLanes) = selectedExecution.RemoveClassOverlap(executableChecks,
+            infrastructureTestLanes, policyRequiredChecks, structuralCoverageApplies);
         var (partitionVerdictCache, remoteLanes) = CreatePartitionVerdictCacheAndRemoteLanes(
-            goalId, worktreePath, effectiveChecks, engineSettings, executionOwner,
+            goalId, worktreePath, dispatchedChecks, engineSettings, executionOwner,
             engineSettings.BalancedLanePool is null ? null : ComputeEffectiveAcceptancePlanIdentity(
                 worktreePath, changedFiles, executionOwner.ProjectHomeDirectory));
         using var remoteLaneScope = remoteLanes;
         var dotnetTestBuildPhase = GateUsesStableSlot(stableSlotIndex, stableSlotLease)
-            ? CreateDotnetTestBuildPhase(worktreePath, effectiveChecks, changedFiles, policyShardPlan)
+            ? CreateDotnetTestBuildPhase(worktreePath, dispatchedChecks, changedFiles, policyShardPlan)
             : null;
 
         var advisoryChecks = LoadAdvisoryChecks(worktreePath);
         var sanctionedRemovedTests = ResolveSanctionedTestRemovals(worktreePath, executionOwner);
         if (structuralCoverageApplies)
         {
-            _coverageHasIndependentChecks = effectiveChecks.Any(check =>
+            _coverageHasIndependentChecks = dispatchedChecks.Any(check =>
                 !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase));
             _coveragePreparationFactory = token => PrepareStructuralCoverageCheckAsync(
-                effectiveChecks, infrastructureTestLanes, worktreePath, goalId, stableSlotIndex,
+                ReferenceEquals(dispatchedChecks, executableChecks) ? effectiveChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
+                dispatchedLanes, worktreePath, goalId, stableSlotIndex,
                 stableSlotLease, partitionVerdictCache?.AttemptId, sanctionedRemovedTests,
                 manifest.Checks, engineSettings, ownerProtectedDecision.OwnerApprovalSatisfied, token);
         }
@@ -627,30 +644,13 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var retried = false;
         phaseAccountant.TransitionTo(AcceptanceGatePhaseNames.CheckExecution);
 
-        // When the manifest has both a solution-wide dotnet-test check and granular
-        // per-project .csproj checks covered by it, run the solution once and synthesize
-        // results for the granular checks so the policy gate finds all required names
-        // without re-running the full test suite.
-        var solutionCheck = effectiveChecks.FirstOrDefault(c =>
-            c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
-            (string.IsNullOrWhiteSpace(c.Project) || c.Project.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)));
-
-        var focusedExpansion = effectivePlan.FocusedReverseDependentExpansion;
-        var scopedChecks = GoalAcceptanceVerifierHomeImpactScope.Applies(executionOwner.ProjectHomeDirectory) ? BuildChangeScopedChecks(worktreePath, solutionCheck, effectiveChecks, manifest.Checks, changedFiles, policyShardPlan, infrastructureTestLanes, focusedExpansion) : null;
-        var runSolutionCheck = solutionCheck is not null && scopedChecks is null;
-        var deferredChecks = runSolutionCheck
-            ? BuildDeferredChecks(solutionCheck, effectiveChecks, worktreePath, focusedExpansion?.FullGateReason is not null)
-            : [];
-
-        var scopedNames = scopedChecks?.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
-        var dispatchedChecks = scopedNames is null ? effectiveChecks : effectiveChecks.Where(check =>
-            !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) || scopedNames.Contains(check.Name)).ToArray();
         phaseAccountant.BalancedPlan = executionOwner.PublishGateLanePlan(focusedExpansion,
             AcceptanceGateLanePlanPublisher.Classify(
-            executionOwner.Identity.AttemptId, effectivePlan.CandidateLanes, infrastructureTestLanes,
+            executionOwner.Identity.AttemptId, effectivePlan.CandidateLanes, dispatchedLanes,
             manifest.Checks, policyRequiredChecks, policyShardPlan, effectivePlan.DotnetShardDisposition,
             effectivePlan.SemanticDeduplications, effectivePlan.Checks, effectiveChecks,
-            dispatchedChecks, engineSettings.DeclaredTestSettings, selectedExecution), dispatchedChecks,
+            deferredChecks.Count == 0 ? dispatchedChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
+            engineSettings.DeclaredTestSettings, selectedExecution), dispatchedChecks,
             goalId, EmitGateProgress, _timeProvider, worktreePath, effectivePlan.BalancedLayout);
 
         if (scopedChecks is not null)
@@ -671,10 +671,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         }
         else if (deferredChecks.Count > 0)
         {
-            var deferredNames = deferredChecks.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
-
             var nonDotnetPassed = true;
-            foreach (var check in effectiveChecks.Where(c =>
+            foreach (var check in dispatchedChecks.Where(c =>
                 !c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase)))
             {
                 var checkResult = await RunCheckWithPartitionVerdictCacheAsync(check, partitionVerdictCache, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
@@ -713,10 +711,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 if (slnRun.Result.Passed)
                 {
                     var batch = await RunCheckBatchAsync(
-                        effectiveChecks.Where(c =>
+                        dispatchedChecks.Where(c =>
                             c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
-                            !c.Name.Equals(solutionCheck!.Name, StringComparison.Ordinal) &&
-                            !deferredNames.Contains(c.Name)).ToArray(),
+                            !c.Name.Equals(solutionCheck!.Name, StringComparison.Ordinal)).ToArray(),
                         partitionVerdictCache,
                         worktreePath,
                         goalId,
@@ -734,7 +731,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         else
         {
             var batch = await RunCheckBatchAsync(
-                effectiveChecks,
+                dispatchedChecks,
                 partitionVerdictCache,
                 worktreePath,
                 goalId,
@@ -751,6 +748,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         phaseAccountant.TransitionTo(AcceptanceGatePhaseNames.PolicySynthesis);
         if (partitionVerdictCache?.CompleteAttempt() is { } partitionCacheReceipt) checks.Add(partitionCacheReceipt);
         partitionVerdictCache?.RecordSemanticDeduplications(effectivePlan.SemanticDeduplications);
+        selectedExecution.AddOverlapCoverageResults(checks);
 
         if (effectivePlan.DotnetShardDisposition == DotnetShardDisposition.RunDotnetShards)
         {
