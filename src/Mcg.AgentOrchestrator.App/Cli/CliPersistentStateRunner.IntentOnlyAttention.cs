@@ -18,24 +18,8 @@ internal static partial class CliPersistentStateRunner
         ref IReadOnlyList<AgentDefinition> agents,
         IModelProviderRegistry providers,
         ref WorkerProfileCatalog workerProfiles,
-        ref Goal? currentGoal)
-    {
-        var kernel = stateRepository.LoadAsync().GetAwaiter().GetResult();
-        currentGoal = ResolveCurrentGoal(kernel, currentGoal?.Id.Value);
-        var changed = CliCommandDispatcher.ExecuteCommand(
-            args,
-            kernel,
-            workspace,
-            ref agents,
-            providers,
-            ref workerProfiles,
-            ref currentGoal,
+        ref Goal? currentGoal) =>
+        IntentOnlyAttentionRoute.Execute(args, stateRepository, workspace, ref agents, providers,
+            ref workerProfiles, ref currentGoal, ResolveCurrentGoal,
             () => stateRepository.LoadAsync().GetAwaiter().GetResult());
-
-        if (changed)
-            throw new InvalidOperationException(
-                $"'{args[0]} {args[1]}' reported a state change on the intent-only route; nothing was saved.");
-
-        return false;
-    }
 }

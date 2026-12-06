@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class CliProviderResetCommand
 {
-    internal const string Usage = "Usage: provider-reset <agent-id|provider|binding-key> <ISO-8601 instant with Z or offset> --text-file <path> [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
+    internal const string Usage = "Usage: provider-reset <agent-id|provider|binding-key> <ISO-8601 instant with Z or offset> --text-file <path> [--idempotency-key <key>] [--wait[=<seconds>]] [--json]" +
+        " [--operator-actor <actor>] [--actor-kind <human|agent>]";
 
     internal static bool IsCommand(IReadOnlyList<string> args) =>
         args.Count > 0 && args[0].Equals(OperatorIntentVerbs.ProviderReset, StringComparison.OrdinalIgnoreCase);

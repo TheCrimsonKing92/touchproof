@@ -23,6 +23,7 @@ internal static class AcceptancePolicyShardPlannerLinkedSources
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GitProbeRefFileFastPath.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitFunnel.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitShowReadForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
+            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitMergeRevertForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupport.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupportGitCommit.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupportGitProbeSeam.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],

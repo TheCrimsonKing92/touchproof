@@ -22,6 +22,7 @@
     <Compile Include="..\FixtureRepositoryWriter.cs" Link="FixtureRepositoryWriter.cs" />
     <Compile Include="..\InProcessGitFunnel.cs" Link="InProcessGitFunnel.cs" />
     <Compile Include="..\InProcessGitShowReadForms.cs" Link="InProcessGitShowReadForms.cs" />
+    <Compile Include="..\InProcessGitMergeRevertForms.cs" Link="InProcessGitMergeRevertForms.cs" />
     <Compile Include="..\ConsoleCapture.cs" Link="ConsoleCapture.cs" />
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.cs" />
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" />

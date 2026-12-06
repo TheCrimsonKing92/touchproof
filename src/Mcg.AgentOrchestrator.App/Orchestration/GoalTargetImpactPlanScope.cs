@@ -11,16 +11,21 @@ internal static class GoalTargetImpactPlanScope
     {
         var worktreePath = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
         var candidateSha = worktreePath is null ? null : ConductorDriver.TryResolveGitHead(worktreePath);
+        RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null;
         var changedFiles = worktreePath is null
             ? Array.Empty<string>()
-            : GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktreePath, integrationBranch);
+            : GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktreePath, integrationBranch, out revisions);
         var candidate = memo is not null && worktreePath is not null && candidateSha is not null
             ? TickTestImpactPlanMemo.Candidate.Read(worktreePath, integrationBranch) : null;
         Func<RepositoryChangeSummary, string, RepositoryTestImpactPlan>? plan = candidate is not null && candidate.Head == candidateSha
             ? (summary, _) => memo!.Plan(candidate, summary) : null;
         var evidenceDirectory = orchestratorDirectory ?? targetHome?.ProjectHomeDirectory ??
             OrchestratorWorkspace.ForDirectory(executionDirectory).OrchestratorDirectory;
-        return BuildEvidenceContext(candidateSha, changedFiles, worktreePath, targetHome, evidenceDirectory, goal, plan);
+        return BuildEvidenceContext(candidateSha, changedFiles, worktreePath, targetHome, evidenceDirectory, goal, plan) with
+        {
+            FailureSourceRevisions = string.Equals(revisions?.Candidate, candidateSha, StringComparison.OrdinalIgnoreCase)
+                ? revisions : null
+        };
     }
 
     internal static PreReviewEvidenceContext BuildEvidenceContext(

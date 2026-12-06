@@ -7,6 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed partial class ConductorDriver
 {
     private readonly HashSet<(TaskId Task, string Guard)> _resolvedMissingBaselineRequests = [];
+    private readonly RecoveryFailureSourceVerdictMemo _recoveryFailureSourceVerdicts = new();
     internal Action<GoalId, TaskId, FindingEvidenceRequestReceipt, string>? FindingEvidenceRequestReceiptRecorder { get; set; }
     internal SelectedExecutionGateMissDetector? GateMissDetector { get; set; }
     internal (System.Reflection.Assembly App, System.Reflection.Assembly Infrastructure)? ReceiptVerifierHostForTests { get; set; }
@@ -101,7 +102,7 @@ internal sealed partial class ConductorDriver
         out FailedGoalFindingObservation decision,
         string? existingCandidateReceiptId = null,
         Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions = null,
-        bool allowDeveloperSourceRepair = false)
+        bool allowDeveloperSourceRepair = false, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null)
     {
         evidence = initialEvidence;
         arms = initialArms;
@@ -111,7 +112,7 @@ internal sealed partial class ConductorDriver
             (allowDeveloperSourceRepair && !initialEvidence.IsValidEvidence &&
              DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, candidateSha, initialArms, batch) is not null) ||
             EveryFailingTestIsInsideCandidateChanges(
-                goal, batch, candidateOnlyRed.FailingTestIdentities ?? []))
+                goal, batch, candidateOnlyRed.FailingTestIdentities ?? [], revisions))
         {
             return true;
         }
@@ -497,9 +498,9 @@ internal sealed partial class ConductorDriver
         Goal goal,
         string candidateSha,
         IReadOnlyList<FindingEvidenceArmReceipt> arms,
-        FindingEvidenceBatch batch) =>
+        FindingEvidenceBatch batch, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null) =>
         FindingEvidenceCandidateAttribution.TryAttribute(candidateSha, arms, batch,
-            failures => EveryFailingTestIsInsideCandidateChanges(goal, batch, failures));
+            failures => EveryFailingTestIsInsideCandidateChanges(goal, batch, failures, revisions));
 
     private bool TryRouteReusableRedFindingEvidence(
         Goal goal,
@@ -508,7 +509,7 @@ internal sealed partial class ConductorDriver
         FindingEvidenceRequest request,
         string executorRequest,
         string requestIdentity,
-        string candidateSha,
+        string candidateSha, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions,
         string executionBasisIdentity,
         ConductorAutonomyPolicy policy,
         string findingRoundFingerprint,
@@ -525,7 +526,7 @@ internal sealed partial class ConductorDriver
             requestIdentity, executorRequest, request, [finding], [group]);
         ActionableCandidateRedAttribution? Attribute(string receiptId, IReadOnlyList<FindingEvidenceArmReceipt> evidenceArms) =>
             TryAttributeActionableCandidateRed(goal, candidateSha,
-                SelectedExecutionGateMissDetector.Observe(GateMissDetector, goal.Id, requestingTask.Id, receiptId, evidenceArms, _recordTaskNote), batch);
+                SelectedExecutionGateMissDetector.Observe(GateMissDetector, goal.Id, requestingTask.Id, receiptId, evidenceArms, _recordTaskNote), batch, revisions);
         FailedGoalFindingObservation Route(string receiptId, ActionableCandidateRedAttribution attribution)
         {
             FindingRoundBatchCoordinator.RecordCoverage(this, goal, requestingTask, candidateSha,
@@ -575,7 +576,7 @@ internal sealed partial class ConductorDriver
                 goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint, requestContext,
                 retainedEvidence, arms,
                 out var evidence, out var resolvedArms, out var receiptIdentity, out decision,
-                existingCandidateReceiptId: receipt.ReceiptId, stageRerunSuppressions: stageRerunSuppressions))
+                existingCandidateReceiptId: receipt.ReceiptId, stageRerunSuppressions: stageRerunSuppressions, revisions: revisions))
         {
             if (decision.Kind == FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired)
                 FindingRoundBatchCoordinator.RecordOutcome(this, goal, requestingTask, candidateSha,
@@ -682,36 +683,27 @@ internal sealed partial class ConductorDriver
     internal bool EveryFailingTestIsInsideCandidateChanges(
         Goal goal,
         FindingEvidenceBatch batch,
-        IReadOnlyList<string> failingTestIdentities) => ConductorTickStepLedger.MeasureWithinWalk("walk-recovery-failure-source",
-            () => EveryFailingTestIsInsideCandidateChangesCore(goal, batch, failingTestIdentities));
+        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null) =>
+        ConductorTickStepLedger.MeasureWithinWalk("walk-recovery-failure-source",
+            () => EveryFailingTestIsInsideCandidateChangesCore(goal, batch, failingTestIdentities, revisions));
 
-    private bool EveryFailingTestIsInsideCandidateChangesCore(Goal goal, FindingEvidenceBatch batch, IReadOnlyList<string> failingTestIdentities)
+    private bool EveryFailingTestIsInsideCandidateChangesCore(Goal goal, FindingEvidenceBatch batch,
+        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions)
     {
         // The home change/source inventory cannot attribute a failure in another repository.
         // Keyed requests need their selected repository's baseline arm instead.
-        if (!FindingEvidenceRequestNormalization.IsHomeRepository(batch.TypedRequest.Repository)) return false;
-        var changedPaths = _getLandingFileScopes(goal)
-            .Select(NormalizeFindingEvidencePath)
-            .Where(path => path.Length > 0)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (changedPaths.Count == 0 || failingTestIdentities.Count == 0)
-        {
-            return false;
-        }
+        if (!FindingEvidenceRequestNormalization.IsHomeRepository(batch.TypedRequest.Repository) ||
+            failingTestIdentities.Count == 0) return false;
 
-        var sourceRoot = string.IsNullOrWhiteSpace(_executionDirectory)
-            ? Directory.GetCurrentDirectory()
-            : _executionDirectory;
-        var goalWorktree = GoalWorktrees.TryResolve(sourceRoot, goal.Id);
-        // Resolve the repository first to skip Roslyn parsing of worktree files identical to their indexed repository copies.
-        var goalSources = goalWorktree is null ? null : FindingFailureSources(goalWorktree);
-        var rootSources = FindingFailureSources(sourceRoot);
-        return failingTestIdentities.All(identity =>
-            batch.TypedRequest.Selections.Any(selection =>
-                rootSources.ResolveSourcePaths(selection.TestProject, identity)
-                    .Concat(goalSources?.ResolveSourcePaths(selection.TestProject, identity) ?? [])
-                    .Select(NormalizeFindingEvidencePath)
-                    .Any(changedPaths.Contains)));
+        var sourceRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(_executionDirectory)
+            ? Directory.GetCurrentDirectory() : _executionDirectory);
+        var goalWorktree = revisions is null ? GoalWorktrees.TryResolve(sourceRoot, goal.Id)
+            : GoalWorktrees.WorktreePath(sourceRoot, goal.Id);
+        return _recoveryFailureSourceVerdicts.GetVerdict(goal.Id, sourceRoot, goalWorktree, batch.TypedRequest.Selections,
+            failingTestIdentities, () => _getLandingFileScopes(goal), FindingFailureSources, revisions,
+            revisions is not null && _cohortWorkspace is null && (RecoveryCandidateRevision is null || PreTesterMainRevision is null) ? null : () =>
+                RecoveryFailureSourceVerdictMemo.ReadRevisions(goalWorktree, _cohortWorkspace?.IntegrationBranch,
+                RecoveryCandidateRevision is null ? null : () => ReadRecoveryCandidateRevision(goal), PreTesterMainRevision));
     }
 
     internal static string NormalizeFindingEvidencePath(string? path) =>

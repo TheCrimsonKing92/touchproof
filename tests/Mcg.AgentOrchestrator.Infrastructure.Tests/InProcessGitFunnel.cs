@@ -5,9 +5,10 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static FixtureRepositoryWriter;
 using static WorkerDispatchTestsSeededRepositoryFactory;
 
-// The hand-written fixture funnel also serves bounded show-ref and show reads using
-// the existing loose repository model. Real-Git parity tests cover the read and write
-// formats we maintain. Unsupported forms fall through to Git.
+// The hand-written fixture funnel serves bounded show reads and clean merge and
+// revert forms using the loose repository writer. Real Git parity tests pin the
+// maintained forms, and the equivalence script covers every registered shape.
+// Unsupported forms fall through to Git before any write.
 // Test-host-only controls. No product component reads these variables or this mutable scope.
 internal static class InProcessGitFunnel
 {
@@ -21,7 +22,7 @@ internal static class InProcessGitFunnel
     internal static readonly string[] ServedShapes = ["init", "config-set", "add-all", "add-paths", "commit-message", "commit-pathspec",
         "checkout-new", "switch-new", "branch-create", "update-ref", "rev-parse", "add-detached-path",
         "worktree-list-porcelain", "worktree-add", "status-porcelain", "diff-head-clean",
-        "show-ref-verify", "show-blob", "show-commit-date"];
+        "show-ref-verify", "show-blob", "show-commit-date", "merge-fast-forward", "merge-commit", "revert"];
     private static readonly HashSet<string> EnvironmentKeys = new(StringComparer.Ordinal)
     {
         "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
@@ -51,6 +52,7 @@ internal static class InProcessGitFunnel
         internal bool PreservesCensusLaunches { get; }
         internal string[] Served { get { lock (sync) return served.ToArray(); } }
         internal string[] Launched { get { lock (sync) return launched.ToArray(); } }
+        internal event Action? Launching;
         internal Scope(bool realOnly, bool preserveCensusLaunches = false)
         {
             previous = CurrentScope.Value;
@@ -59,7 +61,12 @@ internal static class InProcessGitFunnel
             CurrentScope.Value = this;
         }
         internal void Record(string shape) { lock (sync) served.Add(shape); previous?.Record(shape); }
-        internal void RecordLaunch(string command) { lock (sync) launched.Add(command); previous?.RecordLaunch(command); }
+        internal void RecordLaunch(string command)
+        {
+            Launching?.Invoke();
+            lock (sync) launched.Add(command);
+            previous?.RecordLaunch(command);
+        }
         public void Dispose()
         {
             if (ReferenceEquals(CurrentScope.Value, this)) CurrentScope.Value = previous;
@@ -173,7 +180,8 @@ internal static class InProcessGitFunnel
         var censusShapeEligible = OperatingSystem.IsWindows() && CurrentScope.Value?.PreservesCensusLaunches != true;
         var detached = writer.IsLinkedWorktree && writer.HeadReference() is null;
         var showRead = args[0] is "show-ref" or "show";
-        var censusCommand = showRead || args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
+        var mergeOrRevert = args[0] is "merge" or "revert";
+        var censusCommand = showRead || mergeOrRevert || args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
         if (censusCommand && !censusShapeEligible) return false;
         if (writer.IsLinkedWorktree && !showRead &&
             args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
@@ -224,6 +232,9 @@ internal static class InProcessGitFunnel
             return true;
         }
         if (!writer.TryReadIndex(out var staged)) return false;
+        if (mergeOrRevert)
+            return InProcessGitMergeRevertForms.TryPlan(writer, args, environment, config, staged,
+                out action, out shape, out readOutput);
         if (args[0] == "add")
         {
             if (detached)
@@ -806,7 +817,7 @@ internal static class InProcessGitFunnel
             !HasCommitInProgress(git, allowAutoMergeTree) && !HasCommitInProgress(common, allowAutoMergeTree);
     }
 
-    private static bool HasCommitInProgress(string git, bool allowAutoMergeTree = false) =>
+    internal static bool HasCommitInProgress(string git, bool allowAutoMergeTree = false) =>
         // A successful revert can leave AUTO_MERGE. Index operations and comparisons
         // against HEAD do not use that tree, and still refuse active operation markers.
         (!allowAutoMergeTree && Path.Exists(Path.Combine(git, "AUTO_MERGE"))) ||
@@ -1029,7 +1040,7 @@ internal static class InProcessGitFunnel
         while (length < 40 && names.Any(name => name.StartsWith(id[..length], StringComparison.Ordinal))) length++;
         return id[..length];
     }
-    private static bool TryIdentity(string kind, IReadOnlyDictionary<string, string>? env,
+    internal static bool TryIdentity(string kind, IReadOnlyDictionary<string, string>? env,
         Dictionary<string, string> config, out FixtureRepositoryWriter.Identity identity)
     {
         identity = null!;
@@ -1056,13 +1067,13 @@ internal static class InProcessGitFunnel
     }
     private static string CleanMessage(string message) => Regex.Replace(
         string.Join('\n', message.Split('\n').Select(line => line.TrimEnd(' ', '\t'))).Trim('\n'), "\n{3,}", "\n\n");
-    private static bool EqualFiles(Dictionary<string, string> a, Dictionary<string, string> b) =>
+    internal static bool EqualFiles(Dictionary<string, string> a, Dictionary<string, string> b) =>
         a.Count == b.Count && a.All(pair => b.TryGetValue(pair.Key, out var id) && id == pair.Value);
     private static bool RefExists(FixtureRepositoryWriter writer, string reference) =>
         !SafeLocation(writer.CommonDirectory, reference) || File.Exists(Path.Combine(writer.CommonDirectory, reference)) ||
         File.Exists(Path.Combine(writer.CommonDirectory, "packed-refs"));
 
-    private static bool SafeFileLocation(string directory, string relative) =>
+    internal static bool SafeFileLocation(string directory, string relative) =>
         !Directory.Exists(Path.Combine(directory, relative)) && SafeLocation(directory, relative);
 
     private static bool SafeLocation(string directory, string relative)
@@ -1099,7 +1110,7 @@ internal static class InProcessGitFunnel
         }
         return string.Join('\n', lines) + "\n";
     }
-    private static bool TryLineChange(byte[] before, byte[] after, out int plus, out int minus)
+    internal static bool TryLineChange(byte[] before, byte[] after, out int plus, out int minus)
     {
         plus = minus = 0;
         if (before.Contains((byte)0) || after.Contains((byte)0)) return false;

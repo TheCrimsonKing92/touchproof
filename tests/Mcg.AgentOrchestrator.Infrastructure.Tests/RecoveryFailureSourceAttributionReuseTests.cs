@@ -13,7 +13,7 @@ public sealed class RecoveryFailureSourceAttributionReuseTests
     private const string SecondChangedPath = "tests/P/Test1.cs";
 
     [Fact]
-    public void Check_MirroredAndRepeatedWorktrees_BoundsIndexReadsAndSeesChanges()
+    public void Check_RecordedSizeWorktrees_ParseOnlyChangedPathsWithoutEnumeration()
     {
         var root = ConductorDriverTests.CreateTempDirectory();
         try
@@ -37,8 +37,8 @@ public sealed class RecoveryFailureSourceAttributionReuseTests
             foreach (var worktree in new[] { firstWorktree, secondWorktree })
             {
                 File.WriteAllText(Path.Combine(worktree, ".git"), "gitdir: synthetic");
-                WriteCandidateSource(worktree, FirstChangedPath, Source(0, "Candidate0"));
-                WriteCandidateSource(worktree, SecondChangedPath, Source(1, "Candidate1"));
+                File.WriteAllText(Path.Combine(worktree, FirstChangedPath), Source(0, "Candidate0"));
+                File.WriteAllText(Path.Combine(worktree, SecondChangedPath), Source(1, "Candidate1"));
             }
             Assert.Equal(firstWorktree, GoalWorktreeLayout.TryResolve(root, first.Id));
             Assert.Equal(secondWorktree, GoalWorktreeLayout.TryResolve(root, second.Id));
@@ -48,47 +48,117 @@ public sealed class RecoveryFailureSourceAttributionReuseTests
             var driver = MakeDriver(executionDirectory: root,
                 getLandingFileScopes: _ => [FirstChangedPath, SecondChangedPath]);
             var requests = new Dictionary<string, AcceptanceTestSourceResolver.Request>();
+            var reads = new List<string>();
             driver.FindingFailureSources = checkout =>
             {
-                var request = new AcceptanceTestSourceResolver.Request(checkout);
+                var request = new AcceptanceTestSourceResolver.Request(checkout,
+                    enumerate: _ => throw new InvalidOperationException("Attribution must not enumerate source files."),
+                    read: path =>
+                    {
+                        reads.Add(path);
+                        return File.ReadAllText(path);
+                    });
                 requests.Add(checkout, request);
                 return request;
             };
 
-            // One enumeration per declared project per request. Only loads that need Roslyn
-            // parsing are counted as reads, so a hash-only mirror comparison is outside this bound.
-            Check(first, firstWorktree, expected: true, repositoryReads: SourceFileCount, worktreeReads: 2);
-            Check(second, secondWorktree, expected: true, repositoryReads: 0, worktreeReads: 2);
-            Check(first, firstWorktree, expected: true, repositoryReads: 0, worktreeReads: 0);
-            Check(second, secondWorktree, expected: true, repositoryReads: 0, worktreeReads: 0);
+            Check(first, firstWorktree, expected: true);
+            Check(second, secondWorktree, expected: true);
 
-            var changedFile = Path.Combine(firstWorktree, FirstChangedPath);
-            var indexedWrite = File.GetLastWriteTimeUtc(changedFile);
-            File.WriteAllText(changedFile, Source(0, "Unrelated0"));
-            File.SetLastWriteTimeUtc(changedFile, indexedWrite.AddMinutes(1));
-            Check(first, firstWorktree, expected: false, repositoryReads: 0, worktreeReads: 1);
-            Check(second, secondWorktree, expected: true, repositoryReads: 0, worktreeReads: 0);
-            Check(first, firstWorktree, expected: false, repositoryReads: 0, worktreeReads: 0);
+            File.WriteAllText(Path.Combine(firstWorktree, FirstChangedPath), Source(0, "Unrelated0"));
+            Check(first, firstWorktree, expected: false);
+            Check(second, secondWorktree, expected: true);
 
-            void Check(Goal goal, string worktree, bool expected, int repositoryReads, int worktreeReads)
+            void Check(Goal goal, string worktree, bool expected)
             {
                 requests.Clear();
+                reads.Clear();
                 Assert.Equal(expected, driver.EveryFailingTestIsInsideCandidateChanges(
                     goal, batch, ["N.Candidate0.Fact0", "N.Synthetic1.Fact0"]));
                 Assert.Equal(2, requests.Count);
-                Assert.Equal(repositoryReads, requests[root].ReadCount);
-                Assert.Equal(worktreeReads, requests[worktree].ReadCount);
-                Assert.All(requests.Values, request => Assert.Equal(1, request.EnumerationCount));
+                var eligible = new[] { root, worktree }
+                    .SelectMany(checkout => new[] { FirstChangedPath, SecondChangedPath }
+                        .Select(path => Path.GetFullPath(Path.Combine(checkout, path))))
+                    .Where(File.Exists).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                Assert.All(requests.Values, request => Assert.Equal(0, request.EnumerationCount));
+                Assert.InRange(requests.Values.Sum(request => request.ReadCount), 1, eligible.Count);
+                Assert.Equal(requests.Values.Sum(request => request.ReadCount), reads.Count);
+                Assert.All(reads, path => Assert.Contains(path, eligible));
             }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
-            void WriteCandidateSource(string worktree, string relativePath, string source)
+    [Fact]
+    public void Check_RevisionPair_ReusesVerdictsAndRecomputesWhenEitherRevisionChanges()
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            var goal = CreateGoal("aaaaaaaa");
+            var worktree = GoalWorktreeLayout.WorktreePath(root, goal.Id);
+            Directory.CreateDirectory(Path.Combine(worktree, "tests/P"));
+            File.WriteAllText(Path.Combine(worktree, ".git"), "gitdir: synthetic");
+            var changedFile = Path.Combine(worktree, FirstChangedPath);
+            File.WriteAllText(changedFile, Source(0, "Candidate0"));
+            Assert.Equal(worktree, GoalWorktreeLayout.TryResolve(root, goal.Id));
+
+            var selections = new FindingEvidenceSelection[] { new(Project, "Candidate0"), new("tests/Q/Q.csproj", "Other") };
+            var batch = new FindingEvidenceBatch("failure-source", "synthetic selection",
+                new FindingEvidenceRequest(selections), [], []);
+            string[] failures = ["N.Candidate0.Fact0", "N.Candidate0.Fact1"];
+            var candidate = "candidate-1";
+            var integrationBase = "integration-1";
+            var revisionReads = 0;
+            var landingReads = 0;
+            var sourceRequests = 0;
+            var sourceReads = 0;
+            var driver = MakeDriver(executionDirectory: root, getLandingFileScopes: _ =>
             {
-                var candidate = Path.Combine(worktree, relativePath);
-                var baseline = Path.Combine(root, relativePath);
-                File.WriteAllText(candidate, source);
-                File.SetLastWriteTimeUtc(candidate, File.GetLastWriteTimeUtc(baseline));
-                Assert.Equal(new FileInfo(baseline).Length, new FileInfo(candidate).Length);
-                Assert.Equal(File.GetLastWriteTimeUtc(baseline), File.GetLastWriteTimeUtc(candidate));
+                landingReads++;
+                return [FirstChangedPath];
+            });
+            driver.RecoveryCandidateRevision = _ => { revisionReads++; return candidate; };
+            driver.PreTesterMainRevision = _ => { revisionReads++; return integrationBase; };
+            driver.FindingFailureSources = checkout =>
+            {
+                sourceRequests++;
+                return new(checkout, read: path =>
+                {
+                    sourceReads++;
+                    return File.ReadAllText(path);
+                });
+            };
+
+            Check(batch, failures, expected: true, computes: true);
+            var reordered = batch with
+            {
+                TypedRequest = new FindingEvidenceRequest([selections[1], new("tests/P/./P.csproj", "Candidate0")])
+            };
+            Check(reordered, failures.Reverse().ToArray(), expected: true, computes: false);
+            File.WriteAllText(changedFile, Source(0, "Unrelated0"));
+            Check(batch, failures, expected: true, computes: false);
+
+            candidate = "candidate-2";
+            Check(batch, failures, expected: false, computes: true);
+            File.WriteAllText(changedFile, Source(0, "Candidate0"));
+            Check(batch, failures, expected: false, computes: false);
+
+            integrationBase = "integration-2";
+            Check(batch, failures, expected: true, computes: true);
+
+            void Check(FindingEvidenceBatch request, IReadOnlyList<string> identities, bool expected, bool computes)
+            {
+                landingReads = sourceRequests = sourceReads = revisionReads = 0;
+                Assert.Equal(expected, driver.EveryFailingTestIsInsideCandidateChanges(
+                    goal, request, identities, new(candidate, integrationBase)));
+                Assert.Equal(computes ? 4 : 0, revisionReads);
+                Assert.Equal(computes ? 1 : 0, landingReads);
+                Assert.Equal(computes ? 2 : 0, sourceRequests);
+                Assert.Equal(computes ? 1 : 0, sourceReads);
             }
         }
         finally

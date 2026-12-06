@@ -13,5 +13,6 @@ internal sealed record PreReviewEvidenceContext(
     RepositoryTestImpactDegradation? TestImpactDegradation = null,
     RepositoryTestImpactHeadroom? TestImpactHeadroom = null)
 {
+    internal RecoveryFailureSourceVerdictMemo.RevisionPair? FailureSourceRevisions { get; init; }
     public bool RequiresSourceCleanup => SourceCleanupPaths is { Count: > 0 };
 }
