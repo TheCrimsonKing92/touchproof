@@ -208,6 +208,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "criterion-evidence-supersede",
     "criterion-evidence-repair",
     "criterion-evidence-rephase",
+    "criterion-evidence-bind-publication",
     "verifications",
     "tasks",
     "task",
