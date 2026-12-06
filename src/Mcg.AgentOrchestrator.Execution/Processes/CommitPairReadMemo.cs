@@ -55,7 +55,8 @@ internal sealed class CommitPairReadMemo
         Func<string, string[], GitCli.GitResult>? runner = null) =>
         Read(directory, ancestor, descendant, Operation.IsAncestor, runner ?? GitCli.Run,
             static (first, second) => ["merge-base", "--is-ancestor", first, second],
-            static result => (result.ExitCode is 0 or 1, result.Succeeded));
+            // GitCli also reports exit 1 with an error diagnostic for process or pipe failures.
+            static result => (result.Succeeded || (result.ExitCode == 1 && string.IsNullOrEmpty(result.Error)), result.Succeeded));
 
     internal Answer<int> MergeCommitCount(string directory, string baseline, string candidate,
         Func<string, string[], GitCli.GitResult>? runner = null) =>

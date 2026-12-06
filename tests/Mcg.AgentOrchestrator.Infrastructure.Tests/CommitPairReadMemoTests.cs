@@ -89,28 +89,28 @@ public sealed class CommitPairReadMemoTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Ancestry_IncompleteDrainOrExit128_RelaunchesAndCachesFalse(bool drainTimedOut)
+    [InlineData(1, "", true)]
+    [InlineData(128, "injected git failure", false)]
+    [InlineData(1, "git stdout read failed: injected pipe failure", false)]
+    public void Ancestry_FailedOrIncompleteRead_RelaunchesAndCachesTrue(int exitCode, string error, bool drainTimedOut)
     {
         using var repo = new Repository();
         var tip = repo.Commit("downstream.txt");
         var memo = new CommitPairReadMemo(8);
         repo.Launches.Clear();
 
-        var failed = memo.IsAncestor(repo.Root, tip, repo.Base, (_, _) => drainTimedOut
-            ? new GitCli.GitResult(1, "", "", DrainTimedOut: true)
-            : new GitCli.GitResult(128, "", "injected git failure"));
-        Assert.NotNull(failed.UncacheableCommand);
+        var failure = new GitCli.GitResult(exitCode, "", error, DrainTimedOut: drainTimedOut);
+        var failed = memo.IsAncestor(repo.Root, repo.Base, tip, (_, _) => failure);
+        Assert.Equal(failure, Assert.IsType<GitCli.GitResult>(failed.UncacheableCommand));
         Assert.Empty(repo.Launches);
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var answer = memo.IsAncestor(repo.Root, tip, repo.Base);
+            var answer = memo.IsAncestor(repo.Root, repo.Base, tip);
             Assert.Null(answer.UncacheableCommand);
-            Assert.False(answer.Value);
+            Assert.True(answer.Value);
         }
-        Assert.Equal(new[] { "merge-base", "--is-ancestor", tip, repo.Base }, Assert.Single(repo.Launches));
+        Assert.Equal(new[] { "merge-base", "--is-ancestor", repo.Base, tip }, Assert.Single(repo.Launches));
     }
 
     [Fact]
