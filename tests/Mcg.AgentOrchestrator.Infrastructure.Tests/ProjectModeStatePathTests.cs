@@ -181,7 +181,7 @@ public sealed class ProjectModeStatePathTests
     [Theory]
     [InlineData("ConductorDriver.cs")]
     [InlineData("ConductorDriver.GateProgressAttribution.cs")]
-    public void GateProgress_SourceSites_UseWorkspaceLogPath_AfterCohortRetirement(string filename)
+    public void GateProgress_DriverSourceSites_UseWorkspaceLogPath(string filename)
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         var source = File.ReadAllText(Path.Combine(root, "src", "Mcg.AgentOrchestrator.App",

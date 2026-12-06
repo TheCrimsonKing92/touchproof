@@ -69,7 +69,7 @@ public sealed class SourceSizeLandingPreflightExecutorTests
     }
 
     [Xunit.Fact]
-    public void AllPaths_CompliantAuthority_ReturnNullWithoutSavingReceipts_AfterCohortRetirement()
+    public void InlineParallelAndTrainPaths_CompliantAuthority_ReturnNullWithoutSavingReceipts()
     {
         using var fixture = new Fixture(3);
         var train = TrainIdentity();

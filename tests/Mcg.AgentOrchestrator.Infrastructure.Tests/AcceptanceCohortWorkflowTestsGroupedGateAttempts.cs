@@ -59,7 +59,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void AdmissionWritesOwnedAttemptBeforeReturningWithoutRunningVerifier_AfterCohortRetirement()
+    public void TrainAdmissionWritesOwnedAttemptBeforeReturningWithoutRunningVerifier()
     {
         var (repo, kernel, goals) = CreateReadyMembers(3);
         var cleanup = CreateIsolatedCleanupContext(repo);
@@ -120,7 +120,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void SuccessorAdoptsMatchingLiveAttemptAndReplaysPublishedReceipt_AfterCohortRetirement()
+    public void SuccessorAdoptsMatchingLiveTrainAttemptAndReplaysPublishedReceipt()
     {
         var (repo, kernel, goals) = CreateReadyMembers(3);
         var cleanup = CreateIsolatedCleanupContext(repo);
@@ -175,7 +175,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void AdoptedAttemptIsNotReinspectedAfterMainMoves_AfterCohortRetirement()
+    public void AdoptedTrainAttemptIsNotReinspectedAfterMainMoves()
     {
         var (repo, kernel, goals) = CreateReadyMembers(3);
         var cleanup = CreateIsolatedCleanupContext(repo);
@@ -215,7 +215,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void OwnedGateResolvesRelativePathFromLaneWorktreeAndPersistsDeferral_AfterCohortRetirement()
+    public void OwnedTrainGateResolvesRelativePathFromLaneWorktreeAndPersistsDeferral()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows bare command resolution.");
         var (repo, kernel, goals) = CreateReadyMembers(3);
@@ -267,7 +267,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void OwnedAttributionLaneReceiptsRetainGateToolResolution_AfterCohortRetirement()
+    public void OwnedTrainAttributionLaneReceiptsRetainGateToolResolution()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows bare command resolution.");
         var (repo, kernel, goals) = CreateReadyMembers(3);

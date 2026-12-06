@@ -8,7 +8,7 @@ public sealed class AcceptanceCohortSlotsBusyDeferralTests : AcceptanceCohortWor
 {
     [Theory]
     [InlineData("identity", "completed", "deferred-slots-busy", "", "train", true)]
-    public void RecoveryRequiresMatchingCompletedDeferral_AfterCohortRetirement(
+    public void TrainRecoveryRequiresMatchingCompletedDeferral(
         string identity, string status, string verdict, string receipt, string kind, bool expected)
     {
         var root = CreateTempDirectory();
