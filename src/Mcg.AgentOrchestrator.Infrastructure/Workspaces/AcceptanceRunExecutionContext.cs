@@ -366,10 +366,12 @@ internal sealed class AcceptanceAttemptExecutionOwner : AcceptanceRunExecutionOw
         AcceptanceRunExecutionOptions? options = null,
         AcceptanceAttemptIdentityResolvers? identityResolvers = null,
         bool publishResultsPrefix = true,
-        bool writesResultRecord = false)
+        bool writesResultRecord = false,
+        bool launchMeasurementEligible = false)
         : base(identity.AttemptId, identity.ResultsPrefix, settings, cancellationToken, options)
     {
         Identity = identity;
+        LaunchMeasurementEligible = launchMeasurementEligible;
         _writesResultRecord = writesResultRecord;
         _gateOutcomeSelectionSink = options?.GateOutcomeSelectionSink;
         _identityResolvers = identityResolvers ?? new AcceptanceAttemptIdentityResolvers(
@@ -386,6 +388,7 @@ internal sealed class AcceptanceAttemptExecutionOwner : AcceptanceRunExecutionOw
     }
 
     internal AcceptanceAttemptIdentity Identity { get; }
+    internal bool LaunchMeasurementEligible { get; }
     public override string? TreeRevision => Identity.CandidateTreeSha;
     internal string? ArtifactResultsPrefix { get; }
 
@@ -632,7 +635,17 @@ public static partial class AcceptanceExecutionOwners
         GoalId? goalId = null,
         int? stableSlotIndex = null,
         CancellationToken cancellationToken = default,
-        AcceptanceRunExecutionOptions? options = null)
+        AcceptanceRunExecutionOptions? options = null) =>
+        CreateAttempt(worktreePath, goalId, stableSlotIndex, cancellationToken, options, identityResolvers: null);
+
+    internal static AcceptanceAttemptExecutionOwner CreateAttempt(
+        string worktreePath,
+        GoalId? goalId,
+        int? stableSlotIndex,
+        CancellationToken cancellationToken,
+        AcceptanceRunExecutionOptions? options,
+        AcceptanceAttemptIdentityResolvers? identityResolvers,
+        AcceptanceGateEngineSettings? settings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(worktreePath);
         options ??= new AcceptanceRunExecutionOptions();
@@ -645,7 +658,7 @@ public static partial class AcceptanceExecutionOwners
                 resultsPrefix.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         }
 
-        var identityResolvers = CreateGitIdentityResolvers(TrunkBranchName.Resolve(options.IntegrationBranch));
+        identityResolvers ??= CreateGitIdentityResolvers(TrunkBranchName.Resolve(options.IntegrationBranch));
         if (options.PinnedMainCommit is { } pinnedMain)
         {
             if (!string.Equals(identityResolvers.ResolveVerifyingCommitSha(worktreePath), pinnedMain, StringComparison.OrdinalIgnoreCase))
@@ -660,8 +673,9 @@ public static partial class AcceptanceExecutionOwners
             options,
             resultsPrefix,
             attemptId,
-            AcceptanceGateEngineSettings.Load(worktreePath, options.ProjectHomeDirectory),
+            settings ?? AcceptanceGateEngineSettings.Load(worktreePath, options.ProjectHomeDirectory),
             identityResolvers,
+            launchMeasurementEligible: true,
             writesResultRecord: options.ResultsPrefix is null);
     }
 
@@ -697,7 +711,8 @@ public static partial class AcceptanceExecutionOwners
             attemptId,
             settings,
             identityResolvers,
-            publishResultsPrefix);
+            launchMeasurementEligible: false,
+            publishResultsPrefix: publishResultsPrefix);
     }
 
     private static AcceptanceAttemptExecutionOwner CreateAttemptCore(
@@ -710,6 +725,7 @@ public static partial class AcceptanceExecutionOwners
         string attemptId,
         AcceptanceGateEngineSettings settings,
         AcceptanceAttemptIdentityResolvers identityResolvers,
+        bool launchMeasurementEligible,
         bool publishResultsPrefix = true,
         bool writesResultRecord = false)
     {
@@ -731,7 +747,8 @@ public static partial class AcceptanceExecutionOwners
             options,
             identityResolvers,
             publishResultsPrefix,
-            writesResultRecord);
+            writesResultRecord,
+            launchMeasurementEligible);
     }
 
     private static AcceptanceAttemptIdentityResolvers CreateGitIdentityResolvers(string integrationBranch) =>
