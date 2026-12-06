@@ -304,6 +304,7 @@ internal static class CliCommandHelp
         " [--driver-session <label>]";
 
     public const string CriterionEvidenceRephaseUsage = "Usage: criterion-evidence-rephase --goal <goal-prefix> <obligation-id> <repositorystate|runtime> <condition> <target> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
+    public const string CriterionEvidenceBindPublicationUsage = "Usage: criterion-evidence-bind-publication --goal <goal-prefix> <obligation-id> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
 
     private static readonly CommandHelpEntry CriterionEvidenceMap = new(
         CriterionEvidenceMapUsage,
@@ -324,6 +325,10 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry CriterionEvidenceRephase = new(
         CriterionEvidenceRephaseUsage + " [--wait[=<seconds>]] [--actor-kind <human|agent>] [--driver-session <label>]",
         "Queue an attributed decision to move one pending Operator obligation to PostLanding with an explicit observation scope.");
+
+    private static readonly CommandHelpEntry CriterionEvidenceBindPublication = new(
+        CriterionEvidenceBindPublicationUsage + " [--wait[=<seconds>]] [--actor-kind <human|agent>] [--driver-session <label>]",
+        "Queue a request to bind one pending, receipt-free post-landing duty on a completed goal to its stored landing publication.");
 
     private static readonly CommandHelpEntry Recover = new(
         RecoverUsage +
@@ -1277,6 +1282,12 @@ internal static class CliCommandHelp
         if (args[0].Equals("criterion-evidence-rephase", StringComparison.OrdinalIgnoreCase))
         {
             entry = CriterionEvidenceRephase;
+            return true;
+        }
+
+        if (args[0].Equals(OperatorIntentVerbs.CriterionEvidenceBindPublication, StringComparison.OrdinalIgnoreCase))
+        {
+            entry = CriterionEvidenceBindPublication;
             return true;
         }
 

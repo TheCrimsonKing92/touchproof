@@ -12,7 +12,8 @@ public static class OperatorIntentBatchPolicy
         OperatorIntentVerbs.CriterionEvidenceRecord or
         OperatorIntentVerbs.CriterionEvidenceSupersede or
         OperatorIntentVerbs.CriterionEvidenceRepair or
-        OperatorIntentVerbs.CriterionEvidenceRephase;
+        OperatorIntentVerbs.CriterionEvidenceRephase or
+        OperatorIntentVerbs.CriterionEvidenceBindPublication;
 
     internal static bool IsClarificationAnswer(OperatorIntentRecord intent)
     {

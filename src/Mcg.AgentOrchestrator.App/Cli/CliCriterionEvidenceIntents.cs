@@ -30,6 +30,7 @@ internal static partial class CliCriterionEvidenceIntents
                 OperatorIntentVerbs.CriterionEvidenceRecord => CliCommandHelp.CriterionEvidenceRecordUsage,
                 OperatorIntentVerbs.CriterionEvidenceRepair => CliCommandHelp.CriterionEvidenceRepairUsage,
                 OperatorIntentVerbs.CriterionEvidenceRephase => CliCommandHelp.CriterionEvidenceRephaseUsage,
+                OperatorIntentVerbs.CriterionEvidenceBindPublication => CliCommandHelp.CriterionEvidenceBindPublicationUsage,
                 _ => CliCommandHelp.CriterionEvidenceSupersedeUsage
             });
         if (CliCriterionNumberList.TrySubmit(args, workspace, goal, attribution, emitAgentReadEnvelope, waitSeconds)) return;
@@ -48,6 +49,7 @@ internal static partial class CliCriterionEvidenceIntents
             },
             OperatorIntentVerbs.CriterionEvidenceRepair => BuildCriterionEvidenceRepairPayload(values, target!.Value.Index, target.Value.Version),
             OperatorIntentVerbs.CriterionEvidenceRephase => BuildCriterionEvidenceRephasePayload(values),
+            OperatorIntentVerbs.CriterionEvidenceBindPublication => BuildCriterionEvidenceBindPublicationPayload(values),
             OperatorIntentVerbs.CriterionEvidenceSupersede => BuildCriterionEvidenceSupersedePayload(values, capturedReason),
             _ => throw new ArgumentException($"Unsupported criterion evidence command '{args[0]}'.")
         };
@@ -220,6 +222,15 @@ internal static partial class CliCriterionEvidenceIntents
             throw new ArgumentException(CliCommandHelp.CriterionEvidenceRephaseUsage);
 
         return new CriterionEvidenceRephaseOperatorIntentPayload(values[0], kind, values[2], values[3], values[4]);
+    }
+
+    private static CriterionEvidenceBindPublicationOperatorIntentPayload BuildCriterionEvidenceBindPublicationPayload(
+        IReadOnlyList<string> values)
+    {
+        if (values.Count != 2 || string.IsNullOrWhiteSpace(values[0]) || string.IsNullOrWhiteSpace(values[1]))
+            throw new ArgumentException(CliCommandHelp.CriterionEvidenceBindPublicationUsage);
+
+        return new CriterionEvidenceBindPublicationOperatorIntentPayload(values[0], values[1]);
     }
 
     private static CriterionEvidenceSupersedeOperatorIntentPayload BuildCriterionEvidenceSupersedePayload(
