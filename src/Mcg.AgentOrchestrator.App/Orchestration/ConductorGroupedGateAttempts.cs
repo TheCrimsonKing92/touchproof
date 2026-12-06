@@ -523,7 +523,7 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
                 _ = HolderLease.ReconcileUnclaimed(binding, new(attempt.OwnerProcessId, started, image));
             }
             observation = HolderLease.Observe(binding);
-            if (observation.CanAdopt && attempt.Kind != "cohort") _ = HolderLease.Adopt(binding, _generationIdentity);
+            if (observation.CanAdopt) _ = HolderLease.Adopt(binding, _generationIdentity);
         }
         catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
         {
