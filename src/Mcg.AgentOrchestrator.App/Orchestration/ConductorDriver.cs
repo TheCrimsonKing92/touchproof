@@ -152,6 +152,7 @@ internal sealed partial class ConductorDriver
     private Action<ConductorLandingReceipt>? _successfulLandingSink;
     internal bool _buildServerShutdownRanThisTick;
     private bool _isConductorTick;
+    private readonly SoloRepairTickRevisionMemo _soloRepairTickRevisions = new();
     internal AgentOrchestratorKernel? _conductorTickKernel;
     internal int _conductorTick;
 
@@ -252,7 +253,7 @@ internal sealed partial class ConductorDriver
         ConfigureCandidateIdentity(kernel, workspace);
         _cohortWorkspace = workspace;
         PreTesterPlanningAttempts = runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreatePreTesterTestImpactPlan(workspace);
-        _soloBaselineRepair = new(workspace, kernel, acceptanceVerifier, ReadCurrentCohortAttributionRevisions,
+        _soloBaselineRepair = new(workspace, kernel, acceptanceVerifier, _soloRepairTickRevisions.WrapReader(ReadCurrentCohortAttributionRevisions),
             ReadSoloAcceptanceContext, () => SoloAcceptanceFailure, GetFacts, WriteEscalation,
             (key, token) => CohortPartitionStableSlotLeaseSource?.Invoke(key, token) ?? _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(key, token),
             PrepareSoloRepairAttribution, repairIntake, runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreateSoloRepairCheck(workspace, _cohortCleanupHooks.BuildStorageRoot));
@@ -1205,11 +1206,10 @@ internal sealed partial class ConductorDriver
 
     internal int GetAcceptanceSlotCount(Goal goal) => _getAcceptanceSlotCount(goal);
 
-    internal void BeginTick() => BeginTick(kernel: null, tick: 0);
-
-    internal void BeginTick(AgentOrchestratorKernel? kernel, int tick)
+    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0)
     {
         (_isConductorTick, _conductorTickKernel, _conductorTick) = (true, kernel, tick);
+        _soloRepairTickRevisions.BeginTick(tick);
         if (kernel is not null)
             _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);
         _buildServerShutdownRanThisTick = false;
@@ -1217,7 +1217,7 @@ internal sealed partial class ConductorDriver
         SliceBatchAdmissionEvaluator?.BeginTick();
     }
 
-    internal IDisposable BeginTestImpactPlanTick() => TickTestImpactPlanMemo.ActivateForTick(TestImpactPlanMemoFactory(), memo => _testImpactPlanMemo = memo);
+    internal IDisposable BeginTestImpactPlanTick() => _soloRepairTickRevisions.ActivateForTick(TestImpactPlanMemoFactory(), memo => _testImpactPlanMemo = memo);
 
     internal static DispatchStartOutcome ClassifySubscriptionStartForConductor(SubscriptionStartResult result)
     {
