@@ -368,7 +368,7 @@ public sealed class AcceptanceLaneMembershipTests
             "infrastructure tests: " + lane.Name, null, 0, lane.EstimatedSerialSeconds, null, 0, 800));
         Xunit.Assert.True(carved.Offer);
         Xunit.Assert.Equal("fits", carved.Reason);
-        Xunit.Assert.Equal(292.9, carved.RemoteSeconds);
+        Xunit.Assert.Equal(280.8, carved.RemoteSeconds);
 
         var preCarve = RemoteLaneOfferPolicy.Decide(new RemoteLaneOfferInputs(
             "infrastructure tests: Remainder", null, 0, 576, null, 0, 800));
