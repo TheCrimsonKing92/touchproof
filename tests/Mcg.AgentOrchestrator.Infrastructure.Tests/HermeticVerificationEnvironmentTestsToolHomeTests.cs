@@ -40,9 +40,14 @@ public sealed class HermeticVerificationEnvironmentTestsToolHomeTests
             AcceptanceHermeticEnvironment.IsHermeticVerificationEnvironmentVariable(name), name));
     }
 
-    private static Dictionary<string, string?> InheritedEnvironment() => new(StringComparer.OrdinalIgnoreCase)
+    private static Dictionary<string, string?> InheritedEnvironment()
     {
-        ["RUSTUP_HOME"] = "inherited-toolchains", ["CARGO_HOME"] = "inherited-packages",
-        ["HOME"] = "inherited-profile", ["USERPROFILE"] = "inherited-profile"
-    };
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["RUSTUP_HOME"] = "inherited-toolchains", ["CARGO_HOME"] = "inherited-packages",
+            ["HOME"] = "inherited-profile", ["USERPROFILE"] = "inherited-profile"
+        };
+        DotnetChildProfileEnvironment.Apply(environment);
+        return environment;
+    }
 }

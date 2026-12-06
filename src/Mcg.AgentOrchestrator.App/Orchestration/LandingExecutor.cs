@@ -881,6 +881,10 @@ internal static partial class LandingExecutor
         }
 
         var evidenceBlockedGoalIds = new HashSet<GoalId>();
+        foreach (var goal in goals)
+        {
+            AcceptanceCriterionEvidence.BindPassedCohortFullGateObligations(goal, receipt, kernel);
+        }
         var evidenceDiagnostic = AcceptanceCriterionEvidence.RebindRecordAndDescribeOutstanding(
             goals,
             goalId => receipt.Identity.Members.Single(member => member.GoalId == goalId).CandidateRevision,

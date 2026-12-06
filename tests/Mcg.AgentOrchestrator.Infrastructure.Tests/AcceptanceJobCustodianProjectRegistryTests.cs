@@ -51,6 +51,7 @@ public sealed class AcceptanceJobCustodianProjectRegistryTests
         var profile = Directory.CreateDirectory(Path.Combine(fixture.Root, "profile")).FullName;
         info.Environment["USERPROFILE"] = profile;
         info.Environment["HOME"] = profile;
+        DotnetChildProfileEnvironment.Apply(info.Environment);
         using var custodian = ProcessTreeGuiSuppression.Start(info)!;
         var output = custodian.StandardOutput.ReadToEndAsync();
         var error = custodian.StandardError.ReadToEndAsync();

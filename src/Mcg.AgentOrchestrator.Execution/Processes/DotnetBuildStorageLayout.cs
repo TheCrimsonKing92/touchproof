@@ -66,12 +66,15 @@ public static class DotnetBuildStorageLayout
                 : localAppDataVariable;
             if (!string.IsNullOrWhiteSpace(localAppData))
             {
-                return Path.GetFullPath(Path.Combine(localAppData, "..", "LocalLow", RootDirectoryName));
+                return Path.Combine(ResolveLowLocalApplicationDataRoot(localAppData), RootDirectoryName);
             }
         }
 
         return Path.Combine(tempPath, RootDirectoryName);
     }
+
+    internal static string ResolveLowLocalApplicationDataRoot(string localApplicationData) =>
+        Path.GetFullPath(Path.Combine(localApplicationData, "..", "LocalLow"));
 
     internal static string? TryReadArtifactsPath(string metadataPath)
     {

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
@@ -17,7 +18,8 @@ internal static class CliCommandHelp
     public const string OperatorIntentStatusUsage = "Usage: operator-intent-status <intent-id> [<intent-id> ...] [--json] [--wait [seconds]] (with --json: exactly one id, mcg.operator-intent envelope; default 300 seconds; with --wait: exit 0 all Applied, 2 any Rejected, 3 any Pending/Claimed at shared deadline; Rejected takes precedence; without --wait: one read per id, exit 0)";
     public const string GoalBoardUsage = GoalBoardOptions.Usage;
     public const string GoalReplaceUsage = "Usage: goal-replace <predecessor-goal-id> --brief-file <path> --reason-file <path> --request-id <guid> --disposition <zero-work-correction|abandon-failed-attempt|supersede-unlanded-attempt> --confirm-goal-replace [--epic <id-or-title>] [--pipeline <auto|scout|developer-reviewer|developer-only>] [--ideation <agent>|--researcher <agent>|--planner <agent>|--developer <agent>|--tester <agent>|--reviewer <agent>]";
-    public const string AddTaskUsage = "Usage: add-task [--goal <goal-prefix>] <role> <description> [--before-role <role>] [--wait[=<seconds>]] | add-task [--goal <goal-prefix>] <role> --text-file <path> [--before-role <role>] [--wait[=<seconds>]]";
+    public const string AddTaskUsage = "Usage: add-task [--goal <goal-prefix>] <role> <description> [--before-role <role>] [--wait[=<seconds>]] | add-task [--goal <goal-prefix>] <role> --text-file <path> [--before-role <role>] [--wait[=<seconds>]]" +
+        " [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--json]";
     public const string RetryUsage = "Usage: retry [--goal <goal-prefix>] <task-number> <message> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--json] | retry [--goal <goal-prefix>] <task-number> --text-file <path> [--cause <cause>] [--goal <goal-prefix>] [--mechanical] [--wait[=<seconds>]] [--json]";
     public const string NoteUsage = "Usage: note <task-number> <message> [--gate-deliverable <id>...] | note <goal-prefix> <task-number> <message> [--gate-deliverable <id>...] | note --goal <goal-prefix> <task-number> <message> [--gate-deliverable <id>...] | note <task-number> --text-file <path> [--gate-deliverable <id>...]";
     public const string ProgressUsage = "Usage: progress [--goal <goal-prefix>] <task-number> <status> <message> [--goal <goal-prefix>] [--json] | progress [--goal <goal-prefix>] <task-number> <status> --text-file <path> [--goal <goal-prefix>] [--wait[=<seconds>]] [--json]";
@@ -31,9 +33,25 @@ internal static class CliCommandHelp
     public const string AnswerUsage = "Usage: answer <request-id> <answer> [--gate-deliverable <id>...] | answer <request-id> --text-file <path> [--gate-deliverable <id>...]";
     public const string SupersedeUsage = "Usage: supersede <goal-id> <clarification-id> <answer> | supersede <goal-id> <clarification-id> --text-file <path>";
     public const string GateSatisfiedUsage = "Usage: gate-satisfied <request-id|task-note-record-id> <deliverable-id> <evidence> | gate-satisfied <request-id|task-note-record-id> <deliverable-id> --text-file <path>";
-    private const string AttentionShowSyntax = "attention show [--all|--include-parked] [--limit <n>] [[--goal] <goal-id-prefix>]";
+    private const string AttentionHistorySyntax = "attention show [--all|--include-parked]";
+    private const string AttentionShowTargetSyntax = "[[--goal] <goal-id-prefix>]";
+    private const string AttentionShowSyntax = AttentionHistorySyntax + " [--limit <n>] " + AttentionShowTargetSyntax;
+    private const string AttentionDismissSyntax = "attention dismiss --item <item-id or full human-input request id> | attention dismiss [--goal] <goal-id-prefix> (collaboration items and human-input requests)";
+    private const string AttentionInlineAnswerSyntax = "attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> <answer> [--amendment accept|decline]";
+    private const string AttentionFileAnswerSyntax = "attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline]";
+    private const string AttentionGrantSyntax = " [--grant-file <path> --grant-purpose <text> [--grant-new]]";
+    private const string AttentionMapSyntax = " [--map-criterion <number> --map-owner <acceptance|operator>]";
+    private const string AttentionRoutingSyntax = " [--route developer [--cause <RetryCause>]] [--idempotency-key <key>]";
+    private const string AttentionWaitSyntax = " [--wait[=<seconds>]]";
+    private const string AttentionTextActionSyntax = AttentionDismissSyntax + " | " +
+        AttentionInlineAnswerSyntax + " | " + AttentionFileAnswerSyntax + AttentionRoutingSyntax;
+    private const string AttentionTextUsage = "Usage: " + AttentionHistorySyntax + " " + AttentionShowTargetSyntax +
+        " | " + AttentionTextActionSyntax;
+
     internal const string AttentionShowUsage = "Usage: " + AttentionShowSyntax;
-    public const string AttentionUsage = "Usage: attention [list] --json | attention list --summary --json | attention list --json --summary | attention show [--goal] [<goal-id-prefix>] --json | " + AttentionShowSyntax + " | attention dismiss --item <item-id or full human-input request id> | attention dismiss [--goal] <goal-id-prefix> (collaboration items and human-input requests) | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> <answer> [--amendment accept|decline] [--grant-file <path> --grant-purpose <text> [--grant-new]] [--json] | attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline] [--grant-file <path> --grant-purpose <text> [--grant-new]] [--route developer [--cause <RetryCause>]] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
+    public const string AttentionUsage = "Usage: attention [list] --json | attention list --summary --json | attention list --json --summary | attention show [--goal] [<goal-id-prefix>] --json | " +
+        AttentionShowSyntax + " | " + AttentionDismissSyntax + " | " + AttentionInlineAnswerSyntax + AttentionGrantSyntax + AttentionMapSyntax + " [--json] | " +
+        AttentionFileAnswerSyntax + AttentionGrantSyntax + AttentionMapSyntax + AttentionRoutingSyntax + AttentionWaitSyntax + " [--json]";
     public const string AbandonGoalUsage = "Usage: abandon-goal <goal-id-prefix> <reason> [--confirm-goal-abandon] | abandon-goal <goal-id-prefix> --text-file <path> [--confirm-goal-abandon]";
     public const string CancelGoalUsage = "Usage: cancel-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | cancel-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";
     public const string SupersedeGoalUsage = "Usage: supersede-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | supersede-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";
@@ -94,8 +112,7 @@ internal static class CliCommandHelp
     public const string ProjectAddUsage = "Usage: project-add <title> | project-add --text-file <path>";
     private static readonly CommandHelpEntry ProjectEventSources = new(
         ProjectEventSourcesCommand.Usage,
-        "Export registered fleet conduct-tail sources as UTF-8 label=absolute-path records. Read-only; independent of project selection. Missing log files are valid.",
-        ["--help", "-h"]);
+        "Export registered fleet conduct-tail sources as UTF-8 label=absolute-path records. Read-only; independent of project selection. Missing log files are valid.");
     public const string ProjectAssignUsage = "Usage: project-assign <epic> <project>";
     public const string PortfolioUsage = "Usage: portfolio | portfolio-view";
     public const string DogfoodLogUsage = "Usage: dogfood-log list [--limit <n>] | dogfood-log add [goal-prefix]";
@@ -123,582 +140,463 @@ internal static class CliCommandHelp
     public const string ExecutorSetEnabledUsage = "Usage: executor-set-enabled <executor-id> <true|false> [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string FocusedEvidenceSetUsage = "Usage: focused-evidence-set [--mode off|shadow|remote-first] [--sample-every <n>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     public const string RoundValueUsage = "Usage: round-value [--since <ISO-8601-with-offset>] [--until <ISO-8601-with-offset>] [--json] [--by-skill] [--by-check] [--by-goal [--goal <goal-id-prefix>]] [--baseline-since <ISO-8601-with-offset> --baseline-until <ISO-8601-with-offset>]";
-    public const string LessonUsage = "Usage: lesson record --situation <text> --rule <text> --evidence <ref>... [--applies-to <tag>...] [--goal <goal-prefix>] [--until-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json] | lesson retire <lesson-id> --reason <text> [--evidence <ref>...] [--wait[=<seconds>]] [--json]";
+    public const string LessonUsage = "Usage: lesson record --situation <text> --rule <text> --evidence <ref>... [--applies-to <tag>...] [--goal <goal-prefix>] [--until-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json] | lesson retire <lesson-id> --reason <text> [--evidence <ref>...] [--wait[=<seconds>]] [--json]" +
+        " [--operator-actor <actor>] [--idempotency-key <key>]";
     public const string LessonsUsage = "Usage: lessons [--all] [--applies-to <tag>] [--json]";
     public const string DirectiveUsage = "Usage: directive record --kind intake|pacing|scope --text-file <path> [--expires-at <utc> | --until-handoff] [--actor-kind human|agent] [--operator-actor <actor>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json] | directive retire <id> --reason <text> [--wait[=<seconds>]] [--json] | directive handoff [--note <text>] [--wait[=<seconds>]] [--json]";
     public const string DirectivesUsage = "Usage: directives [--json]";
-    public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json]";
+    public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json]" +
+        " [--operator-actor <actor>] [--idempotency-key <key>]";
     public const string ContextUsageUsage = "Usage: context-usage [--since <ISO-8601-with-offset>] [--role <role>] [--json] [--sections | [--until <ISO-8601-with-offset>] [--rework [--top <positive-int>] | --usage-exceptions]]";
     public const string ClaudeUsageBackfillUsage = "Usage: claude-usage-backfill [--since <ISO-8601-with-offset>] [--goal <goal-prefix>] [--apply] [--wait[=<seconds>]] [--json]";
     public const string DriverUsageUsage = """
-        Usage: driver-usage register --context <context> --driver-session <label> --surface <claude-code|codex-desktop|codex-cli> --source-session <id> --source-file <path> --from <timestamp> --to <timestamp> [--model <model>] [--parent-source-session <id>] [--mixed]
-               driver-usage collect --association <registration-intent-id> [--apply]
+        Usage: driver-usage register --context <context> --driver-session <label> --surface <claude-code|codex-desktop|codex-cli> --source-session <id> --source-file <path> --from <timestamp> --to <timestamp> [--model <model>] [--parent-source-session <id>] [--mixed] [--operator-actor <actor>] [--actor-kind <human|agent>]
+               driver-usage collect --association <registration-intent-id> [--apply] [--operator-actor <actor>] [--actor-kind <human|agent>]
                driver-usage report --context <context> --from <timestamp> --to <timestamp>
         """;
     public const string PromotionFactsBackfillUsage = "Usage: promotion-facts-backfill [--apply] [--json]";
     public const string AuthorDraftUsage = "Usage: author-draft <backlog-id-prefix>";
     public const string HostExclusionsUsage = "Usage: host-exclusions [--apply]";
-    public const string ConductorUsage = "Usage: conductor start [--clear-stop] | conductor status [--json] | conductor stop [--drain [--drain-timeout-seconds <n>]] | conductor setup | conductor apply-intents <goal-prefix|--workspace>";
+    private const string ConductorStartSyntax = "conductor start [--clear-stop]";
+    private const string ConductorOperationsSyntax = "conductor stop [--drain [--drain-timeout-seconds <n>]] | conductor setup [--plan] | conductor apply-intents <goal-prefix|--workspace>";
+    public const string ConductorUsage = "Usage: " + ConductorStartSyntax + " | conductor status [--json] | " + ConductorOperationsSyntax;
 
     private static readonly CommandHelpEntry Conduct = new(
-        ConductUsage,
-        "Drive one goal or run the autonomous conductor loop.",
-        [
-            "--policy",
-            "--loop",
-            CliShadowStartCommand.NoDispatchFlag,
-            "--max-iterations",
-            "--max-duration",
-            "--watch",
-            "--daemon",
-            "--poll-seconds",
-            "--watch-interval",
-            "--quiet",
-            "--stall-warning-seconds",
-            "--stall-warning-minutes",
-            "--unscoped-stall-ticks",
-            "--home-build-blocked-commit",
-            ConductorContinuitySupervisor.ChildFlag,
-            ConductorContinuitySupervisor.ExitArtifactFlag,
-            ConductorContinuitySupervisor.ResolverObservationHandoffPrefix[..^1],
-            "--help",
-            "-h"
-        ]);
+        ConductUsage +
+        " [--watch-interval <seconds>] [--quiet] [--stall-warning-seconds <seconds>] [--stall-warning-minutes <minutes>]" +
+        $" [--home-build-blocked-commit <sha>] [{ConductorContinuitySupervisor.ChildFlag}]" +
+        $" [{ConductorContinuitySupervisor.ExitArtifactFlag} <path>] [{ConductorContinuitySupervisor.ResolverObservationHandoffPrefix}<checkpoint>]",
+        "Drive one goal or run the autonomous conductor loop.");
 
     private static readonly CommandHelpEntry ShadowStart = new(
-        CliShadowStartCommandHelp.Usage, CliShadowStartCommandHelp.Description,
-        CliShadowStartCommandHelp.Flags, CliShadowStartCommandHelp.DetailLines);
-
-    private static readonly string[] HelpFlags = ["--help", "-h"];
-
-    private static readonly string[] GoalRoleOverrideFlags =
-        ["--ideation", "--researcher", "--planner", "--developer", "--tester", "--reviewer", "--profile"];
-
-    private static readonly string[] GoalOwnFlags =
-    [
-        "--pipeline", "--simple", "--from-backlog", "--run", "--confirm-batch-start", "--summary",
-        "--backlog-item", "--backlog-coverage", "--request-key", "--text-file", "--brief-file", "--epic", "--depends-on", "--repositories", "--override-draft-checks",
-        ..GoalRoleOverrideFlags,
-        ..HelpFlags
-    ];
-
-    private static readonly string[] SimpleGoalOwnFlags =
-    [
-        "--pipeline", "--brief-file", "--text-file", "--backlog-item", "--backlog-coverage",
-        "--request-key", "--dispatch", "--confirm-dispatch-start", "--epic",
-        ..GoalRoleOverrideFlags,
-        ..HelpFlags
-    ];
-
-    private static readonly string[] BacklogIntakeOwnFlags =
-    [
-        "--create-goal", "--create-simple-goal", "--force-reclaim", "--pipeline",
-        "--backlog-item", "--backlog-coverage", "--request-key", "--epic",
-        ..HelpFlags
-    ];
-
-    private static readonly string[] AcceptanceOwnFlags =
-    [
-        "--skip-verify", "--keep-workspace", "--no-record", "--autonomy", "--autonomy-policy",
-        ..HelpFlags
-    ];
-
-    private static readonly string[] RunGoalOwnFlags =
-    [
-        "--confirm-batch-start", "--confirm-large-paid-subscription-start", "--confirm-readiness-risk",
-        "--autonomy", "--autonomy-policy",
-        ..HelpFlags
-    ];
+        CliShadowStartCommandHelp.Usage, CliShadowStartCommandHelp.Description, CliShadowStartCommandHelp.DetailLines);
 
     private static readonly CommandHelpEntry SimpleGoal = new(
-        SimpleGoalUsage,
-        "Create a developer-only goal. Supply an epic id or title or link a source backlog item assigned to an epic.",
-        SimpleGoalOwnFlags);
+        SimpleGoalUsage +
+        " [--ideation <agent>] [--researcher <agent>] [--planner <agent>] [--developer <agent>] [--tester <agent>] [--reviewer <agent>] [--profile <name>]" +
+        " (--pipeline is invalid for simple goals)",
+        "Create a developer-only goal. Supply an epic id or title or link a source backlog item assigned to an epic.");
 
     private static readonly CommandHelpEntry BacklogIntake = new(
         BacklogIntakeUsage,
-        "Plan or create goals from matching backlog items.",
-        BacklogIntakeOwnFlags);
+        "Plan or create goals from matching backlog items.");
 
     private static readonly CommandHelpEntry Acceptance = new(
-        AcceptanceUsage,
-        "Run acceptance evidence and merge for a verified goal.",
-        AcceptanceOwnFlags);
+        AcceptanceUsage +
+        " [--autonomy-policy <policy>]",
+        "Run acceptance evidence and merge for a verified goal.");
 
     private static readonly CommandHelpEntry RunGoal = new(
-        RunGoalUsage,
-        "Drive an existing goal through subscription dispatch until it is verified or blocked.",
-        RunGoalOwnFlags);
+        RunGoalUsage +
+        " [--autonomy-policy <policy>]",
+        "Drive an existing goal through subscription dispatch until it is verified or blocked.");
 
     private static readonly CommandHelpEntry Goal = new(
-        GoalUsage,
-        "Create a goal. --summary prints a compact receipt for standalone creation; it cannot accompany --simple, --run or --from-backlog. Before authoring criteria, assign evidence owners using docs/role-capability-matrix.md.",
-        UnionFlags(GoalOwnFlags, SimpleGoal.Flags, BacklogIntake.Flags, RunGoal.Flags));
+        GoalUsage +
+        " [--summary] [--ideation <agent>] [--researcher <agent>] [--planner <agent>] [--developer <agent>] [--tester <agent>] [--reviewer <agent>] [--profile <name>]" +
+        " [--dispatch] [--confirm-dispatch-start] [--create-goal] [--create-simple-goal] [--force-reclaim]" +
+        " [--confirm-large-paid-subscription-start] [--confirm-readiness-risk] [--autonomy <policy>] [--autonomy-policy <policy>]",
+        "Create a goal. --summary prints a compact receipt for standalone creation; it cannot accompany --simple, --run or --from-backlog. Before authoring criteria, assign evidence owners using docs/role-capability-matrix.md.");
 
     private static readonly CommandHelpEntry GoalIntakeStatus = new(
         GoalIntakeStatusUsage,
-        "Poll a keyed goal-intake request without starting or retrying work.",
-        ["--help", "-h"]);
+        "Poll a keyed goal-intake request without starting or retrying work.");
 
     private static readonly CommandHelpEntry OperatorIntentStatus = new(
         OperatorIntentStatusUsage,
-        "Read an operator intent once, or wait silently for Applied, Rejected or the deadline. Accepts --wait=seconds.",
-        ["--wait", "--json", "--help", "-h"]);
+        "Read an operator intent once, or wait silently for Applied, Rejected or the deadline. Accepts --wait=seconds.");
 
     private static readonly CommandHelpEntry GoalReplace = new(
-        GoalReplaceUsage,
-        "Atomically replace an eligible terminal goal while preserving source history.",
-        [
-            "--brief-file", "--reason-file", "--request-id", "--disposition", "--confirm-goal-replace", "--pipeline", "--epic",
-            "--ideation", "--researcher", "--planner", "--developer", "--tester", "--reviewer", "--profile", "--help", "-h"
-        ]);
+        GoalReplaceUsage +
+        " [--profile <name>]",
+        "Atomically replace an eligible terminal goal while preserving source history.");
 
     private static readonly CommandHelpEntry GoalsSubscribe = new(
         GoalMonitoringSubscriptionCommand.GoalsSubscribeUsage,
-        "Monitor goal lifecycle events. Example: goals subscribe --goal-prefix abc123 --event-kind conductor:dispatch --wait-terminal --once --timeout 5m",
-        ["--goal-prefix", "--from-cursor", "--since", "--task", "--event-kind", "--once", "--wait-terminal", "--format", "--timeout", "--help", "-h"]);
+        "Monitor goal lifecycle events. Example: goals subscribe --goal-prefix abc123 --event-kind conductor:dispatch --wait-terminal --once --timeout 5m");
 
     private static readonly CommandHelpEntry GoalsBoard = new(
         GoalBoardUsage,
-        "Show the read-only operational goal board for takeover and loop supervision.",
-        ["--board", "--limit", "--all", "--help", "-h"]);
+        "Show the read-only operational goal board for takeover and loop supervision.");
 
     private static readonly CommandHelpEntry Goals = new(
         GoalsUsage,
-        "List goals, optionally restricted to members of an epic. --json emits the mcg.goals agent envelope for the bare form and the --epic <ref> form. --no-epic lists only goals without an epic and cannot be combined with --epic. --active lists only non-terminal goals and can be combined with --json and --no-epic.",
-        ["--epic", "--json", "--no-epic", "--active", "--help", "-h"]);
+        "List goals, optionally restricted to members of an epic. --json emits the mcg.goals agent envelope for the bare form and the --epic <ref> form. --no-epic lists only goals without an epic and cannot be combined with --epic. --active lists only non-terminal goals and can be combined with --json and --no-epic.");
 
     private static readonly CommandHelpEntry Tasks = new(
         CliArgumentParser.TaskQueryUsage(),
-        "List tasks for a selected goal or the current or newest goal.",
-        GoalScopedTaskFlags());
+        "List tasks for a selected goal or the current or newest goal.");
 
     private static readonly CommandHelpEntry BriefExport = new(
         BriefExportUsage,
-        "Export the current goal brief to a new file for reuse with revise.",
-        Flags("--file"));
+        "Export the current goal brief to a new file for reuse with revise.");
 
     private static readonly CommandHelpEntry PlannerEvidence = new(
         PlannerEvidenceUsage,
-        "Print stored Planner evidence as re-emittable request lines.",
-        Flags());
+        "Print stored Planner evidence as re-emittable request lines.");
 
     private static readonly CommandHelpEntry AddTask = new(
         AddTaskUsage,
-        "Enqueue a task insertion; poll the returned intent identity for application. Bare replay returns the same operation; a fresh --idempotency-key requests a distinct insertion.",
-        ["--goal", "--before-role", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Enqueue a task insertion; poll the returned intent identity for application. Bare replay returns the same operation; a fresh --idempotency-key requests a distinct insertion.");
 
     private static readonly CommandHelpEntry TaskGraphRepair = new(
         CliTaskGraphRepairCommand.Usage,
-        "Enqueue one atomic ordered plan. The conductor validates and applies it; expectedFinalRoleOrder is optional. Poll the intent id. Bare replay is stable across restart; use a fresh --idempotency-key for a distinct operation.",
-        ["--goal", "--plan-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Enqueue one atomic ordered plan. The conductor validates and applies it; expectedFinalRoleOrder is optional. Poll the intent id. Bare replay is stable across restart; use a fresh --idempotency-key for a distinct operation.");
 
     private static readonly CommandHelpEntry Retry = new(
-        RetryUsage,
-        "Retry a task with operator feedback.",
-        ["--goal", "--text-file", "--cause", "--mechanical", "--autonomy", "--autonomy-policy", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        RetryUsage +
+        " [--autonomy <policy>] [--autonomy-policy <policy>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--driver-session <label>]",
+        "Retry a task with operator feedback.");
 
     private static readonly CommandHelpEntry Note = new(
         NoteUsage,
-        "Record a status-neutral task note.",
-        ["--goal", "--text-file", "--gate-deliverable", "--help", "-h"]);
+        "Record a status-neutral task note.");
 
     private static readonly CommandHelpEntry Progress = new(
-        ProgressUsage,
-        "Record task progress.",
-        ["--goal", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        ProgressUsage +
+        " [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--driver-session <label>]",
+        "Record task progress.");
 
     private static readonly CommandHelpEntry VerifyManual = new(
-        VerifyManualUsage,
-        "Record manual verification evidence for a task.",
-        ["--goal", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        VerifyManualUsage +
+        " [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--driver-session <label>]",
+        "Record manual verification evidence for a task.");
 
     private static readonly CommandHelpEntry Adjudicate = new(
-        AdjudicateUsage,
-        "Atomically close, reopen for a gate, or route a task with decision evidence. Evidence may be ref or id=hash.",
-        ["--goal", "--text-file", "--ruling-text-file", "--evidence", "--cause", "--reversibility", "--precedent", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        AdjudicateUsage +
+        " [--idempotency-key <key>] [--operator-actor <actor>] [--driver-session <label>]",
+        "Atomically close, reopen for a gate, or route a task with decision evidence. Evidence may be ref or id=hash.");
 
-    private static readonly CommandHelpEntry RecordControlReceipt = new(
+    private static readonly CommandHelpEntry RecordControlReceipt = CommandHelpEntry.WithoutFlagValidation(
         RecordControlReceiptCommand.Usage,
         "Record an operator control result and print its receipt id.",
-        new HashSet<string>(["--goal", "--obligation", "--kind", "--command", "--exit-status", "--passed", "--failed", "--candidate-sha", "--trx", "--json", "--help", "-h"], StringComparer.OrdinalIgnoreCase),
-        [], ValidateFlags: false);
+        new HashSet<string>(["--goal", "--obligation", "--kind", "--command", "--exit-status", "--passed", "--failed", "--candidate-sha", "--trx", "--json", "--help", "-h"], StringComparer.OrdinalIgnoreCase));
 
-    public const string IntegrationScopeUsage = "Usage: integration-scope <goal-prefix> <round-id> <full-original-sha> <full-main-sha> <approve|original-only|revoke> --text-file <reason-path> --idempotency-key <key> [--path <exact-file> ...] [--approval <intent-id>] [--wait[=<seconds>]] [--json]";
+    public const string IntegrationScopeUsage = "Usage: integration-scope <goal-prefix> <round-id> <full-original-sha> <full-main-sha> <approve|original-only|revoke> --text-file <reason-path> --idempotency-key <key> [--path <exact-file> ...] [--approval <intent-id>] [--wait[=<seconds>]] [--json]" +
+        " [--operator-actor <actor>] [--actor-kind <human|agent>]";
     private static readonly CommandHelpEntry IntegrationScope = new(IntegrationScopeUsage,
-        "Confirm exact integration scope for one open round; revoke names an approval intent id.",
-        ["--text-file", "--idempotency-key", "--path", "--approval", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Confirm exact integration scope for one open round; revoke names an approval intent id.");
 
     private static readonly CommandHelpEntry ApprovePolicyChange = new(
-        ApprovePolicyChangeUsage,
-        "Record a human candidate-bound approval for acceptance policy changes.",
-        ["--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        ApprovePolicyChangeUsage +
+        " [--operator-actor <actor>] [--actor-kind <human|agent>]",
+        "Record a human candidate-bound approval for acceptance policy changes.");
 
-    public const string CriterionEvidenceMapUsage = "Usage: criterion-evidence-map --goal <goal-prefix> --criterion <brief-number>[,<brief-number>...] [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
-    public const string CriterionEvidenceRecordUsage = "Usage: criterion-evidence-record --goal <goal-prefix> <obligation-id> operator <candidate-sha> <receipt-id> <scope> <passed|failed> <detail> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
-    public const string CriterionEvidenceSupersedeUsage = "Usage: criterion-evidence-supersede --goal <goal-prefix> <obligation-id> --reason-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
-    public const string CriterionEvidenceRepairUsage = "Usage: criterion-evidence-repair --goal <goal-prefix> <malformed-obligation-id> --criterion <brief-number> [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]";
+    public const string CriterionEvidenceMapUsage = "Usage: criterion-evidence-map --goal <goal-prefix> --criterion <brief-number>[,<brief-number>...] [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]" +
+        " [--driver-session <label>]";
+    public const string CriterionEvidenceRecordUsage = "Usage: criterion-evidence-record --goal <goal-prefix> <obligation-id> operator <candidate-sha> <receipt-id> <scope> <passed|failed> <detail> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]" +
+        " [--actor-kind <human|agent>] [--driver-session <label>] [--observation-json <json>]";
+    public const string CriterionEvidenceSupersedeUsage = "Usage: criterion-evidence-supersede --goal <goal-prefix> <obligation-id> --reason-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]" +
+        " [--actor-kind <human|agent>] [--driver-session <label>]";
+    public const string CriterionEvidenceRepairUsage = "Usage: criterion-evidence-repair --goal <goal-prefix> <malformed-obligation-id> --criterion <brief-number> [--version <criterion-version>] <acceptance|operator> <required-scope> <finding-stable-id> <candidate-sha> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--wait[=<seconds>]] [--json]" +
+        " [--driver-session <label>]";
 
     public const string CriterionEvidenceRephaseUsage = "Usage: criterion-evidence-rephase --goal <goal-prefix> <obligation-id> <repositorystate|runtime> <condition> <target> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
 
     private static readonly CommandHelpEntry CriterionEvidenceMap = new(
         CriterionEvidenceMapUsage,
-        "Queue a candidate-bound criterion ownership mapping for the conductor.",
-        ["--goal", "--criterion", "--version", "--idempotency-key", "--operator-actor", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
+        "Queue a candidate-bound criterion ownership mapping for the conductor.");
 
     private static readonly CommandHelpEntry CriterionEvidenceRecord = new(
         CriterionEvidenceRecordUsage,
-        "Queue operator evidence for a mapped criterion. Acceptance evidence comes from the acceptance executor. For a post-landing duty add --observation-json with GoalId, ObligationId, PromotedMainRevision, Scope (Kind, Condition, Target), ActivationIdentity, ActivationEvidence, ActivatedAt, ObservedAt and ActivationAttested. Scope.Kind accepts Runtime (1) or RepositoryState (0), with names in any letter case. For Runtime activation, the recording actor (human or agent) attests verified activation with ActivationAttested=true. The observation records the actor kind and identity.",
-        ["--goal", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--observation-json", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
+        "Queue operator evidence for a mapped criterion. Acceptance evidence comes from the acceptance executor. For a post-landing duty add --observation-json with GoalId, ObligationId, PromotedMainRevision, Scope (Kind, Condition, Target), ActivationIdentity, ActivationEvidence, ActivatedAt, ObservedAt and ActivationAttested. Scope.Kind accepts Runtime (1) or RepositoryState (0), with names in any letter case. For Runtime activation, the recording actor (human or agent) attests verified activation with ActivationAttested=true. The observation records the actor kind and identity.");
 
     private static readonly CommandHelpEntry CriterionEvidenceRepair = new(
         CriterionEvidenceRepairUsage,
-        "Queue an attributed repair that rebinds one malformed Unknown claim; the replacement remains pending until valid evidence arrives.",
-        ["--goal", "--criterion", "--version", "--idempotency-key", "--operator-actor", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
+        "Queue an attributed repair that rebinds one malformed Unknown claim; the replacement remains pending until valid evidence arrives.");
 
     private static readonly CommandHelpEntry CriterionEvidenceSupersede = new(
         CriterionEvidenceSupersedeUsage,
-        "Queue an attributed retirement of a pending Operator-owned post-landing duty on a completed or cleaned-up goal.",
-        ["--goal", "--reason-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
+        "Queue an attributed retirement of a pending Operator-owned post-landing duty on a completed or cleaned-up goal.");
 
     private static readonly CommandHelpEntry CriterionEvidenceRephase = new(
-        CriterionEvidenceRephaseUsage + " [--wait[=<seconds>]]",
-        "Queue an attributed decision to move one pending Operator obligation to PostLanding with an explicit observation scope.",
-        ["--goal", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--help", "-h", "--json", OperatorIntentSubmissionWait.Flag]);
+        CriterionEvidenceRephaseUsage + " [--wait[=<seconds>]] [--actor-kind <human|agent>] [--driver-session <label>]",
+        "Queue an attributed decision to move one pending Operator obligation to PostLanding with an explicit observation scope.");
 
     private static readonly CommandHelpEntry Recover = new(
-        RecoverUsage,
-        "Recover stuck goal/task state with an operator note.",
-        ["--text-file", "--autonomy", "--autonomy-policy", "--help", "-h"]);
+        RecoverUsage +
+        " [--autonomy <policy>] [--autonomy-policy <policy>]",
+        "Recover stuck goal/task state with an operator note.");
 
     private static readonly CommandHelpEntry AcceptanceRetry = new(
         AcceptanceRetryUsage,
-        "Re-run an environmentally failed acceptance gate without retrying worker tasks.",
-        ["--confirm-acceptance-retry", "--help", "-h"]);
+        "Re-run an environmentally failed acceptance gate without retrying worker tasks.");
 
     private static readonly CommandHelpEntry GoalAmend = new(
-        GoalAmendUsage,
-        "Waive one acceptance criterion on an in-flight goal with durable audit provenance.",
-        ["--waive", "--reason", "--reason-file", "--text-file", "--disposition", "--disposition-file", "--actor", "--help", "-h"]);
+        GoalAmendUsage +
+        " [--text-file <path>]",
+        "Waive one acceptance criterion on an in-flight goal with durable audit provenance.");
 
     private static readonly CommandHelpEntry Revise = new(
-        ReviseUsage,
-        "Replace an active goal's authoritative brief while retaining its version history.",
-        ["--brief-file", "--text-file", "--reason", "--reason-file", "--supersede-answer", "--history", "--help", "-h"]);
+        ReviseUsage +
+        " [--text-file <path>]",
+        "Replace an active goal's authoritative brief while retaining its version history.");
 
     public const string AskGoalUsage = "Usage: ask-goal [--goal <goal-prefix>] <question>";
 
     private static readonly CommandHelpEntry AskGoal = new(
         AskGoalUsage,
-        "Request human input for the selected goal, or the current goal when --goal is omitted.",
-        ["--goal", "--help", "-h"]);
+        "Request human input for the selected goal, or the current goal when --goal is omitted.");
 
     private static readonly CommandHelpEntry Answer = new(
         AnswerUsage,
-        "Submit an answer to a human-input request.",
-        ["--text-file", "--gate-deliverable", "--help", "-h"]);
+        "Submit an answer to a human-input request.");
 
     private static readonly CommandHelpEntry Supersede = new(
         SupersedeUsage,
-        "Replace a closed clarification answer while retaining its retracted audit history.",
-        ["--text-file", "--help", "-h"]);
+        "Replace a closed clarification answer while retaining its retracted audit history.");
 
     private static readonly CommandHelpEntry GateSatisfied = new(
         GateSatisfiedUsage,
-        "Explicitly lift a structured operator gate with durable evidence.",
-        ["--text-file", "--help", "-h"]);
+        "Explicitly lift a structured operator gate with durable evidence.");
 
     private static readonly CommandHelpEntry Attention = new(
         AttentionUsage + " | attention fleet [--json] [--limit N]",
         $"Show, dismiss, or answer operator attention items. Both dismiss forms cover collaboration items and human-input requests. Use top-level `answer` when supplying --gate-deliverable evidence. --json on the bare and list forms emits the mcg.attention agent envelope; on show (no-goal or goal-scoped) it emits the mcg.attention-show agent envelope; --all history has no JSON form yet. For show, --limit <n> requires --all or --include-parked and keeps the newest n rows per history section (default {AttentionHistoryLimit.DefaultRows}). list --summary --json (either flag order) emits mcg.attention-summary with gateEvidence explicitly omitted. " +
-        "Bare and list JSON omit completed-goal gate evidence and open post-landing follow-up waits and report their counts in payload.omitted when rows are omitted. Use attention show <goal> --json to read those rows.",
-        ["--all", "--include-parked", "--goal", "--item", "--text-file", "--operator-actor", "--actor-kind", "--evidence", "--precedent", "--amendment", "--route", "--cause", "--idempotency-key", "--help", "-h"]);
+        "Bare and list JSON omit completed-goal gate evidence and open post-landing follow-up waits and report their counts in payload.omitted when rows are omitted. Use attention show <goal> --json to read those rows.");
 
-    private static readonly CommandHelpEntry AttentionShow = Attention with
-    {
-        Flags = Attention.Flags.Append("--limit").ToHashSet(StringComparer.OrdinalIgnoreCase)
-    };
+    // The combined help includes forms routed before text flag validation.
+    private static readonly CommandHelpEntry AttentionText = new(AttentionTextUsage, Attention.Description);
 
-    private static readonly CommandHelpEntry AttentionAnswer = Attention with
-    {
-        Flags = Attention.Flags.Concat([OperatorIntentSubmissionWait.Flag, "--json", "--grant-file", "--grant-purpose", "--grant-new"])
-            .ToHashSet(StringComparer.OrdinalIgnoreCase)
-    };
+    private static readonly CommandHelpEntry AttentionShow = new(
+        AttentionShowUsage + " | " + AttentionTextActionSyntax, Attention.Description);
+
+    private static readonly CommandHelpEntry AttentionAnswer = new(
+        AttentionTextUsage + AttentionGrantSyntax + AttentionMapSyntax + AttentionWaitSyntax + " [--json]", Attention.Description);
 
     private static readonly CommandHelpEntry FleetCapacity = new(
         CliFleetCapacityQueryCommand.Usage,
-        "Report recorded task-worker occupancy and configured local limits across the fleet.",
-        ["--json", "--help", "-h"]);
+        "Report recorded task-worker occupancy and configured local limits across the fleet.");
 
     private static readonly CommandHelpEntry AbandonGoal = new(
         AbandonGoalUsage,
-        "Abandon a goal after preview or confirmation.",
-        ["--text-file", "--confirm-goal-abandon", "--help", "-h"]);
+        "Abandon a goal after preview or confirmation.");
 
     private static readonly CommandHelpEntry CancelGoal = new(
         CancelGoalUsage,
-        "Cancel a goal.",
-        ["--text-file", "--confirm-goal-stop", "--help", "-h"]);
+        "Cancel a goal.");
 
     private static readonly CommandHelpEntry SupersedeGoal = new(
         SupersedeGoalUsage,
-        "Supersede a goal.",
-        ["--text-file", "--confirm-goal-stop", "--help", "-h"]);
+        "Supersede a goal.");
 
     private static readonly CommandHelpEntry ParkGoal = new(
         ParkGoalUsage,
-        "Park a goal. Use unpark-goal to resume it later.",
-        ["--text-file", "--confirm-goal-park", "--help", "-h"]);
+        "Park a goal. Use unpark-goal to resume it later.");
 
     private static readonly CommandHelpEntry UnparkGoal = new(
         UnparkGoalUsage,
-        "Resume a Parked goal.",
-        ["--text-file", "--confirm-goal-unpark", "--help", "-h"]);
+        "Resume a Parked goal.");
 
     private static readonly CommandHelpEntry Stop = new(
-        StopUsage,
-        "Route a goal stop disposition to cancel, park, abandon, or supersede.",
-        ["--text-file", "--as", "--confirm-goal-stop", "--confirm-goal-park", "--confirm-goal-abandon", "--help", "-h"]);
+        StopUsage +
+        " [--confirm-goal-stop] [--confirm-goal-park] [--confirm-goal-abandon]",
+        "Route a goal stop disposition to cancel, park, abandon, or supersede.");
 
     private static readonly CommandHelpEntry SubscriptionDispatch = new(
-        SubscriptionDispatchUsage,
-        "Prepare a subscription-backed task dispatch.",
-        ["--goal", "--confirm-limit-review", "--text-file", "--subscription-model", "--subscription", "--subscription-reasoning", "--allow-git-reference", "--confirm-dispatch-start", "--confirm-large-paid-subscription-start", "--autonomy", "--autonomy-policy", "--confirm-readiness-risk", "--help", "-h"]);
+        SubscriptionDispatchUsage +
+        " [--confirm-dispatch-start] [--confirm-large-paid-subscription-start] [--autonomy <policy>] [--autonomy-policy <policy>] [--confirm-readiness-risk]",
+        "Prepare a subscription-backed task dispatch.");
 
     private static readonly CommandHelpEntry RefreshDispatch = new(
-        RefreshDispatchUsage,
-        "Reconcile one dispatch and print a compact decision surface; request durable task history explicitly.",
-        ["--goal", "--history", "--history-limit", "--autonomy", "--autonomy-policy", "--help", "-h"]);
+        RefreshDispatchUsage +
+        " [--autonomy <policy>] [--autonomy-policy <policy>]",
+        "Reconcile one dispatch and print a compact decision surface; request durable task history explicitly.");
 
     private static readonly CommandHelpEntry Inquiry = new(
         InquiryUsage,
-        "Ask a post-hoc question of a completed worker dispatch and write an advisory inquiry receipt.",
-        ["--text-file", "--help", "-h"]);
+        "Ask a post-hoc question of a completed worker dispatch and write an advisory inquiry receipt.");
 
     private static readonly CommandHelpEntry Agent = new(
         AgentUsage,
-        "Replace the primary worker agent for a role.",
-        ["--complex-model", "--subscription-model", "--subscription-reasoning", "--help", "-h"]);
+        "Replace the primary worker agent for a role.");
 
     private static readonly CommandHelpEntry AgentAdd = new(
         AgentAddUsage,
-        "Add or replace a same-role alternate worker agent by id.",
-        ["--complex-model", "--subscription-model", "--subscription-reasoning", "--allow-unlisted", "--help", "-h"]);
+        "Add or replace a same-role alternate worker agent by id.");
 
     private static readonly CommandHelpEntry Models = new(
         CliModelsCommand.Usage,
-        "Show the model inventory, refresh provider listings, or manage probe declarations.",
-        ["--profile", "--help", "-h"]);
+        "Show the model inventory, refresh provider listings, or manage probe declarations.");
 
     private static readonly CommandHelpEntry Workspace = new(
-        WorkspaceUsage,
-        "Manage goal worktrees for create, merge, rebase, and remove operations.",
-        ["--autonomy", "--force-terminal-cleanup", "--help", "-h"]);
+        WorkspaceUsage +
+        " [--autonomy <policy>]",
+        "Manage goal worktrees for create, merge, rebase, and remove operations.");
 
     private static readonly CommandHelpEntry WorkspaceCreate = new(
-        WorkspaceCreateUsage,
-        "Create or reuse the worktree for a goal.",
-        ["--autonomy", "--help", "-h"]);
+        WorkspaceCreateUsage +
+        " [--autonomy <policy>]",
+        "Create or reuse the worktree for a goal.");
 
     private static readonly CommandHelpEntry ReassignAgent = new(
         ReassignAgentUsage,
-        "Persist an exact roster-agent or inventory-model assignment for a task.",
-        ["--goal", "--model", "--effort", "--profile", "--help", "-h"]);
+        "Persist an exact roster-agent or inventory-model assignment for a task.");
 
     private static readonly CommandHelpEntry BacklogList = new(
         BacklogListUsage,
-        "List every backlog item with its status and linked goal id. --newest-first orders matches by creation time descending, then id ascending, before --limit. --json emits the mcg.backlog-list agent envelope. --no-epic lists only items without an epic before applying --limit.",
-        ["--all", "--newest-first", "--limit", "--status", "--text", "--help", "-h", "--json", "--no-epic"]);
+        "List every backlog item with its status and linked goal id. --newest-first orders matches by creation time descending, then id ascending, before --limit. --json emits the mcg.backlog-list agent envelope. --no-epic lists only items without an epic before applying --limit.");
 
     private static readonly CommandHelpEntry BacklogTriage = new(
         BacklogTriageUsage,
-        "Print compact backlog triage buckets for daemon curation.",
-        ["--limit", "--stale-days", "--help", "-h"]);
+        "Print compact backlog triage buckets for daemon curation.");
 
     private static readonly CommandHelpEntry BacklogPremiseCheck = new(
         BacklogPremiseCheckUsage,
-        "Propose closes for stale backlog items with deterministic evidence and print an owner skim list. Writes nothing.",
-        ["--min-age-days", "--help", "-h"]);
+        "Propose closes for stale backlog items with deterministic evidence and print an owner skim list. Writes nothing.");
 
     private static readonly CommandHelpEntry BacklogPremiseClose = new(
         BacklogPremiseCloseUsage,
-        "Re-evaluate premise evidence and close only confirmed, named proposals.",
-        ["--min-age-days", "--confirm-backlog-premise-close", "--help", "-h"]);
+        "Re-evaluate premise evidence and close only confirmed, named proposals.");
 
     private static readonly CommandHelpEntry BacklogAdd = new(
         BacklogAddUsage,
-        "Add a backlog item. Prints advisory similarity pointers unless suppressed.",
-        ["--title", "--text-file", "--body-file", "--bundled-reason", "--depends-on", "--no-similar", "--epic", "--help", "-h"]);
+        "Add a backlog item. Prints advisory similarity pointers unless suppressed.");
 
     private static readonly CommandHelpEntry BacklogUpdate = new(
         BacklogUpdateUsage,
-        "Update user-settable backlog item fields by id prefix.",
-        ["--title", "--description", "--text-file", "--body-file", "--bundled-reason", "--priority", "--tags", "--status", "--next", "--no-next", "--help", "-h"]);
+        "Update user-settable backlog item fields by id prefix.");
 
     private static readonly CommandHelpEntry BacklogShow = new(
         BacklogShowUsage,
-        "Show a backlog item by id prefix. --json emits the mcg.backlog-item agent envelope. --summary omits body and history; with --json it emits mcg.backlog-item-summary version 1.",
-        ["--help", "-h", "--json", "--summary"]);
+        "Show a backlog item by id prefix. --json emits the mcg.backlog-item agent envelope. --summary omits body and history; with --json it emits mcg.backlog-item-summary version 1.");
 
     private static readonly CommandHelpEntry BacklogSimilar = new(
         BacklogSimilarUsage,
-        "Rank related backlog items and completed goals using an invocation-local FTS5 index.",
-        ["--id", "--limit", "--status", "--excerpt", "--help", "-h"]);
+        "Rank related backlog items and completed goals using an invocation-local FTS5 index.");
 
     private static readonly CommandHelpEntry BacklogAnnotate = new(
         BacklogAnnotateUsage,
-        "Append a timestamped note to a backlog item by id prefix.",
-        ["--text-file", "--help", "-h"]);
+        "Append a timestamped note to a backlog item by id prefix.");
 
     private static readonly CommandHelpEntry BacklogClose = new(
         BacklogCloseUsage,
-        "Close a backlog item by id prefix.",
-        ["--reason-file", "--text-file", "--help", "-h"]);
+        "Close a backlog item by id prefix.");
 
     private static readonly CommandHelpEntry BacklogSupersede = new(
         BacklogSupersedeUsage,
-        "Mark one backlog item as superseded by another existing item.",
-        ["--help", "-h"]);
+        "Mark one backlog item as superseded by another existing item.");
 
     private static readonly CommandHelpEntry BacklogUnsupersede = new(
         BacklogUnsupersedeUsage,
-        "Clear a backlog item's supersede metadata.",
-        ["--help", "-h"]);
+        "Clear a backlog item's supersede metadata.");
 
     private static readonly CommandHelpEntry BacklogLink = new(
         BacklogLinkUsage,
-        "Link duplicate, related, or suspected same-cause backlog items.",
-        ["--related", "--related-cause", "--help", "-h"]);
+        "Link duplicate, related, or suspected same-cause backlog items.");
 
     private static readonly CommandHelpEntry BacklogDepends = new(
         BacklogDependsUsage,
-        "Add, remove, or clear directional backlog prerequisites.",
-        ["--on", "--remove", "--clear", "--help", "-h"]);
+        "Add, remove, or clear directional backlog prerequisites.");
 
     private static readonly CommandHelpEntry BacklogReopen = new(
         BacklogReopenUsage,
-        "Reopen a backlog item by id prefix.",
-        ["--help", "-h"]);
+        "Reopen a backlog item by id prefix.");
 
     private static readonly CommandHelpEntry BacklogView = new(
         BacklogViewUsage,
-        "Render all backlog items as markdown.",
-        ["--help", "-h"]);
+        "Render all backlog items as markdown.");
 
     private const string ExperimentOverlapHelp = "Overlap means an exact shared metric across metrics plus guardrail and intersecting active windows, from baseline end (or creation) to decided-at (or open-ended). Boundary touches and empty or inverted windows do not overlap. Overlap only warns and never refuses an add or changes an outcome.";
 
     private static readonly CommandHelpEntry ExperimentAdd = new(
-        ExperimentAddUsage, "Register an experiment from a JSON spec; typed boolean policy flags can be applied through experiment-apply-flag. Prints overlap: warnings before the new id. " + ExperimentOverlapHelp, ["--spec", "--help", "-h"]);
+        ExperimentAddUsage, "Register an experiment from a JSON spec; typed boolean policy flags can be applied through experiment-apply-flag. Prints overlap: warnings before the new id. " + ExperimentOverlapHelp);
     private static readonly CommandHelpEntry ExperimentShow = new(
-        ExperimentShowUsage, "Show an experiment, a freshly computed reading, and its separate stored outcome; append overlaps: entries or overlaps: none. " + ExperimentOverlapHelp, ["--as-of", "--help", "-h"]);
+        ExperimentShowUsage, "Show an experiment, a freshly computed reading, and its separate stored outcome; append overlaps: entries or overlaps: none. " + ExperimentOverlapHelp);
     private static readonly CommandHelpEntry ExperimentDecide = new(
-        ExperimentDecideUsage, "Record evidence and action once on an open experiment.", ["--outcome", "--evidence", "--action", "--help", "-h"]);
+        ExperimentDecideUsage, "Record evidence and action once on an open experiment.");
     private static readonly CommandHelpEntry ExperimentExtend = new(
-        ExperimentExtendUsage, "Record a longer stop target and reason on an open experiment.", ["--count", "--reason", "--help", "-h"]);
+        ExperimentExtendUsage, "Record a longer stop target and reason on an open experiment.");
     private static readonly CommandHelpEntry ExperimentAddPair = new(
-        ExperimentAddPairUsage, "Append an undispatched matched goal pair to an open incremental goal-cohort experiment.", ["--baseline", "--comparison", "--reason-file", "--help", "-h"]);
-    private static readonly CommandHelpEntry ExperimentTrainBacktest = new(ExperimentTrainBacktestUsage, "Read stored merge train receipts and compare drop policies.", ["--since", "--training-count", "--help", "-h"]);
+        ExperimentAddPairUsage, "Append an undispatched matched goal pair to an open incremental goal-cohort experiment.");
+    private static readonly CommandHelpEntry ExperimentTrainBacktest = new(ExperimentTrainBacktestUsage, "Read stored merge train receipts and compare drop policies.");
     private static readonly CommandHelpEntry ExperimentApplyFlag = new(
-        ExperimentApplyFlagUsage, "Queue a workspace Mutate-tier intent to apply a boolean policy flag. The conductor captures its prior value; an eligible keep reading at the stop rule records confirmed and files a make-permanent backlog item.",
-        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        ExperimentApplyFlagUsage, "Queue a workspace Mutate-tier intent to apply a boolean policy flag. The conductor captures its prior value; an eligible keep reading at the stop rule records confirmed and files a make-permanent backlog item.");
 
     private static readonly CommandHelpEntry EpicAdd = new(
         EpicAddUsage,
-        "Add a portfolio epic.",
-        ["--title", "--body-file", "--text-file", "--help", "-h"]);
+        "Add a portfolio epic.");
 
     private static readonly CommandHelpEntry EpicShow = new(
-        EpicShowUsage,
-        "Show an epic's description, members and progress rollup, followed by goal status, last update and title; in-flight goals come first.",
-        ["--json", "--help", "-h"]);
+        EpicShowUsage +
+        " [--json]",
+        "Show an epic's description, members and progress rollup, followed by goal status, last update and title; in-flight goals come first.");
 
     private static readonly CommandHelpEntry EpicRename = new(
         EpicRenameUsage,
-        "Rename a portfolio epic.",
-        ["--help", "-h"]);
+        "Rename a portfolio epic.");
 
     private static readonly CommandHelpEntry EpicDescribe = new(
         EpicDescribeUsage,
-        "Replace an epic's description; blank text clears it.",
-        ["--text-file", "--help", "-h"]);
+        "Replace an epic's description; blank text clears it.");
 
-    private static readonly CommandHelpEntry EpicPlan = new(EpicPlanUsage,
-        "Show purpose, bar, ordered plan with current status, decisions, next step and unplanned members.", ["--json", "--help", "-h"]);
+    private static readonly CommandHelpEntry EpicPlan = new(EpicPlanUsage +
+        " [--json]",
+        "Show purpose, bar, ordered plan with current status, decisions, next step and unplanned members.");
     private static readonly CommandHelpEntry EpicPlanAdd = new(EpicPlanAddUsage,
-        "Add a backlog slice or a step; --at is a 1-based insertion position, omitted to append.", ["--backlog", "--step-file", "--at", "--help", "-h"]);
+        "Add a backlog slice or a step; --at is a 1-based insertion position, omitted to append.");
     private static readonly CommandHelpEntry EpicPlanMove = new(EpicPlanMoveUsage,
-        "Move the item at 1-based position n to position m.", ["--help", "-h"]);
+        "Move the item at 1-based position n to position m.");
     private static readonly CommandHelpEntry EpicPlanRemove = new(EpicPlanRemoveUsage,
-        "Remove only the plan item; keep its backlog item and epic membership.", ["--help", "-h"]);
+        "Remove only the plan item; keep its backlog item and epic membership.");
     private static readonly CommandHelpEntry EpicPlanDone = new(EpicPlanDoneUsage,
-        "Mark a step done; slice status follows its backlog item and goal.", ["--help", "-h"]);
+        "Mark a step done; slice status follows its backlog item and goal.");
     private static readonly CommandHelpEntry EpicDecide = new(EpicDecideUsage,
-        "Append a decision dated with the current UTC time and optional attribution.", ["--text-file", "--by", "--help", "-h"]);
-    private static readonly CommandHelpEntry EpicBar = new(EpicBarUsage,
-        "Set legacy bar text; changed text invalidates structured proof. An empty file clears it.", ["--text-file", "--operator-actor", "--actor-kind", "--help", "-h"]);
+        "Append a decision dated with the current UTC time and optional attribution.");
+    private static readonly CommandHelpEntry EpicBar = new(EpicBarUsage +
+        " [--operator-actor <actor>] [--actor-kind <human|agent>]",
+        "Set legacy bar text; changed text invalidates structured proof. An empty file clears it.");
     internal const string EpicOutcomeDefineUsage = "Usage: epic-outcome-define <epic> --text-file <definition.json> [--operator-actor <name>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry EpicOutcomeDefine = new(
         EpicOutcomeDefineUsage,
-        "Queue a versioned outcome definition; application requires Mutate authorization. See docs/epic-outcome-migration.md for the strict JSON contract.",
-        ["--text-file", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Queue a versioned outcome definition; application requires Mutate authorization. See docs/epic-outcome-migration.md for the strict JSON contract.");
     internal const string EpicOutcomeRecordUsage = "Usage: epic-outcome-record <epic> --text-file <evidence.json> [--operator-actor <name>] [--actor-kind <human|agent>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry EpicOutcomeRecord = new(
         EpicOutcomeRecordUsage,
-        "Queue attributed evidence for an exact bar version and requirement; submission is pending until applied.",
-        ["--text-file", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Queue attributed evidence for an exact bar version and requirement; submission is pending until applied.");
     private static readonly CommandHelpEntry EpicOutcomeProposals = new(
-        "Usage: epic-outcome-proposals [--json]", "Read one migration proposal per actual epic; retain unknown until an explicit owner decision.",
-        ["--json", "--help", "-h"]);
+        "Usage: epic-outcome-proposals [--json]", "Read one migration proposal per actual epic; retain unknown until an explicit owner decision.");
 
     private static readonly CommandHelpEntry EpicAssign = new(
         EpicAssignUsage,
-        "Assign a goal or backlog item to one epic.",
-        ["--help", "-h"]);
+        "Assign a goal or backlog item to one epic.");
 
     private static readonly CommandHelpEntry EpicAssignMany = new(
         EpicAssignManyUsage,
-        "Assign goals and backlog items in one transaction; supply at least one id or an ids file.",
-        ["--ids-file", "--dry-run", "--help", "-h"]);
+        "Assign goals and backlog items in one transaction; supply at least one id or an ids file.");
 
     private static readonly CommandHelpEntry EpicList = new(
-        EpicListUsage,
-        "List epics with every goal status bucket and open/done backlog counts; newest is the latest member-goal metadata update (UpdatedAt). Use --since with positive Nh or Nd durations (24h, 7d) or an absolute timestamp to show window counts. window-landed uses the original successful promotion time inclusively; unknown landing dates are excluded from dated windows.",
-        ["--since", "--json", "--help", "-h"]);
+        EpicListUsage +
+        " [--json]",
+        "List epics with every goal status bucket and open/done backlog counts; newest is the latest member-goal metadata update (UpdatedAt). Use --since with positive Nh or Nd durations (24h, 7d) or an absolute timestamp to show window counts. window-landed uses the original successful promotion time inclusively; unknown landing dates are excluded from dated windows.");
 
     private static readonly CommandHelpEntry EpicMembers = new(
         EpicMembersUsage,
-        "List an epic's goal and backlog item members.",
-        ["--help", "-h"]);
+        "List an epic's goal and backlog item members.");
 
     private static readonly CommandHelpEntry EpicSuggest = new(
         EpicSuggestUsage,
-        "Refresh or list advisory relatedness cluster suggestions.",
-        ["--help", "-h"]);
+        "Refresh or list advisory relatedness cluster suggestions.");
 
     private static readonly CommandHelpEntry ProjectAdd = new(
         ProjectAddUsage,
-        "Add a portfolio project.",
-        ["--text-file", "--help", "-h"]);
+        "Add a portfolio project.");
 
     private static readonly CommandHelpEntry ProjectAssign = new(
         ProjectAssignUsage,
-        "Assign an epic to one project.",
-        ["--help", "-h"]);
+        "Assign an epic to one project.");
 
     private static readonly CommandHelpEntry Portfolio = new(
         PortfolioUsage,
-        "Render the project to epic to goal portfolio hierarchy.",
-        ["--help", "-h"]);
+        "Render the project to epic to goal portfolio hierarchy.");
 
     private static readonly CommandHelpEntry DogfoodLog = new(
         DogfoodLogUsage,
-        "Read or add dogfood goal-boundary entries in the SQLite dogfood log store.",
-        ["--limit", "--help", "-h"]);
+        "Read or add dogfood goal-boundary entries in the SQLite dogfood log store.");
 
     private static readonly CommandHelpEntry OperatorCommands = new(
         OperatorCommandsUsage,
         "List approved repo-bounded command prefixes for the normal operator loop.",
-        ["--help", "-h"],
         [
             "Observe: .\\scripts\\Invoke-RepoScript.ps1 scripts\\Get-OrchestratorSnapshot.ps1 -GoalPrefix <goal>",
             "Wait: .\\scripts\\Invoke-RepoScript.ps1 scripts\\Wait-RepoInterval.ps1 -Seconds <n>",
@@ -715,319 +613,269 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry GateStatus = new(
         GateStatusUsage,
-        "List acceptance gate heartbeat status for stable build slots. --json prints the versioned mcg.gate-status envelope.",
-        ["--help", "-h"]);
+        "List acceptance gate heartbeat status for stable build slots. --json prints the versioned mcg.gate-status envelope.");
 
     private static readonly CommandHelpEntry AcceptanceEngine = new(
         AcceptanceEngineUsage,
-        "Show or explicitly clear the post-landing canary circuit breaker.",
-        ["--help", "-h"]);
+        "Show or explicitly clear the post-landing canary circuit breaker.");
 
     private static readonly CommandHelpEntry RunEventsMaintenance = new(
         RunEventsMaintenanceUsage,
-        "Prune high-churn run-events.db conductor tick rows and optionally reclaim free pages when idle.",
-        ["--tick-max-age-days", "--keep-tick-rows", "--payload-max-bytes", "--batch-size", "--legacy-purge-oversized-ticks", "--vacuum", "--help", "-h"]);
+        "Prune high-churn run-events.db conductor tick rows and optionally reclaim free pages when idle.");
 
     private static readonly CommandHelpEntry SelectedExecutionBackstopPrune = new(
         SelectedExecutionBackstopPruneUsage,
         "Preview pruning older selected-execution backstop snapshots and their legacy landing markers. "
-        + "--confirm-prune applies the plan and reports deleted payload bytes. Database compaction is a separate operation.",
-        ["--confirm-prune", "--help", "-h"]);
+        + "--confirm-prune applies the plan and reports deleted payload bytes. Database compaction is a separate operation.");
 
     private static readonly CommandHelpEntry StateDatabaseMaintenance = new(
         StateDatabaseMaintenanceUsage,
-        "Plan/execute bounded reclamation, create a validated conversion copy, or explicitly replace state.db during an off-peak exclusive-maintenance window.",
-        ["--confirm-offline", "--confirm-live-replacement", "--output", "--help", "-h"]);
+        "Plan/execute bounded reclamation, create a validated conversion copy, or explicitly replace state.db during an off-peak exclusive-maintenance window.");
 
     private static readonly CommandHelpEntry RunEvent = new(
         RunEventUsage,
-        "Show one stored run event by sequence, including goal-less event receipt text.",
-        ["--format", "--help", "-h"]);
+        "Show one stored run event by sequence, including goal-less event receipt text.");
 
     private static readonly CommandHelpEntry FlakeCensus = new(
         FlakeCensusUsage,
-        "Summarize recurring test failures from the retained acceptance failing-test index.",
-        ["--min-goals", "--since", "--help", "-h"]);
+        "Summarize recurring test failures from the retained acceptance failing-test index.");
 
     private static readonly CommandHelpEntry OwnerConsole = new(
         OwnerConsoleInputTraceOptions.Usage,
-        "Open the owner console; --plain uses line mode (also selected for redirected input or output). --input-trace writes bounded input/draw diagnostics to a new JSON file after exit (interactive mode only).",
-        ["--plain", "--input-trace", "--help", "-h"]);
+        "Open the owner console; --plain uses line mode (also selected for redirected input or output). --input-trace writes bounded input/draw diagnostics to a new JSON file after exit (interactive mode only).");
 
     private static readonly CommandHelpEntry OwnerDigest = new(
         OwnerDigestUsage,
-        "Report interventions, landings, escapes, tail time and mechanical hours.",
-        ["--since", "--until", "--json", "--rounds", "--relaunch", "--help", "-h"]);
+        "Report interventions, landings, escapes, tail time and mechanical hours.");
 
     private static readonly CommandHelpEntry FailureClusters = new(
         FailureClustersUsage,
-        "Rank recurring failure families by paid rounds, knock-on rounds, operator touches and gate minutes; default window is 14 days.",
-        ["--since", "--until", "--top", "--json", "--help", "-h"]);
+        "Rank recurring failure families by paid rounds, knock-on rounds, operator touches and gate minutes; default window is 14 days.");
 
     private static readonly CommandHelpEntry StorageHealth = new(
         StorageHealthUsage,
-        "Report artifact storage sizes, retention policies, advisory budgets and unregistered entries without writes.",
-        ["--json", "--help", "-h"]);
+        "Report artifact storage sizes, retention policies, advisory budgets and unregistered entries without writes.");
 
     private static readonly CommandHelpEntry GateStats = new(
         GateStatsUsage,
-        "Read gate timings (default last=10, top=20), test flakes (default last=20, top=20), and failures (default last=20). Drill into one failure with --attempt. Lane timings use recorded observations; classes use TRX lane slugs. P90 is nearest rank; ISO times require Z or an offset.",
-        ["--last", "--last-hours", "--lane", "--top", "--before", "--after", "--attempt", "--gate", "--json", "--by-site", "--by-image", "--class", "--help", "-h"]);
+        "Read gate timings (default last=10, top=20), test flakes (default last=20, top=20), and failures (default last=20). Drill into one failure with --attempt. Lane timings use recorded observations; classes use TRX lane slugs. P90 is nearest rank; ISO times require Z or an offset.");
 
     private static readonly CommandHelpEntry BuildAttribution = new(
         BuildAttributionUsage,
-        "Report build-slot consumer shares and duplicate compiles per tree; default window is 24 hours.",
-        ["--since", "--until", "--json", "--help", "-h"]);
+        "Report build-slot consumer shares and duplicate compiles per tree; default window is 24 hours.");
     private static readonly CommandHelpEntry IntentCoverage = new(
         IntentCoverageUsage,
-        "Score recorded human intents against typed Steward and Author coverage; default window is 7 days.",
-        ["--since", "--until", "--min-cases", "--json", "--help", "-h"]);
+        "Score recorded human intents against typed Steward and Author coverage; default window is 7 days.");
 
     private static readonly CommandHelpEntry RemoteExecutors = new(
-        RemoteExecutorsUsage, "Read recent remote executor outcomes and advisory probes.",
-        ["--since", "--last", "--json", "--help", "-h"]);
+        RemoteExecutorsUsage, "Read recent remote executor outcomes and advisory probes.");
     private static readonly CommandHelpEntry ProviderConnections = new(
         CliProviderConnectionsCommand.Usage,
-        "List prior provider observations, or run one bounded host status check without login or model requests.",
-        ["--profile", "--json", "--help", "-h"]);
+        "List prior provider observations, or run one bounded host status check without login or model requests.");
     private static readonly CommandHelpEntry RemoteLaneSelfTest = new(
-        RemoteLaneSelfTestUsage, "Operator-only self-test that pushes to the executor and runs one real SSH lane job.",
-        ["--executor", "--timeout-minutes", "--help", "-h"]);
+        RemoteLaneSelfTestUsage, "Operator-only self-test that pushes to the executor and runs one real SSH lane job.");
     private static readonly CommandHelpEntry ExecutorScreen = new(
-        ExecutorScreenUsage, "Screen a candidate on an idle executor. Use --wait to retry when a slot is busy. --whole-gate requires --executor and selects passed local gates. Use --goal for a specific goal and --max-lanes to cap lane submissions.",
-        ["--max-candidates", "--executor", "--wait", "--whole-gate", "--goal", "--max-lanes", "--help", "-h"]);
+        ExecutorScreenUsage, "Screen a candidate on an idle executor. Use --wait to retry when a slot is busy. --whole-gate requires --executor and selects passed local gates. Use --goal for a specific goal and --max-lanes to cap lane submissions.");
     private static readonly CommandHelpEntry ImpactReplay = new(
-        ImpactReplayUsage + "\n" + ImpactReplayStatusUsage, "Replay historical gate lane impact without changing orchestrator state. Repeated --floor replaces the default floor. Use --attempts-file to select listed attempt ids. It cannot be combined with --since or --limit.",
-        ["--since", "--limit", "--attempts-file", "--out", "--floor", "--status", "--checkpoint-file", "--help", "-h"]);
+        ImpactReplayUsage + "\n" + ImpactReplayStatusUsage, "Replay historical gate lane impact without changing orchestrator state. Repeated --floor replaces the default floor. Use --attempts-file to select listed attempt ids. It cannot be combined with --since or --limit.");
     private static readonly CommandHelpEntry ExperimentReplay = new(
-        CliExperimentReplayCommand.Usage, "Operator-only fixed-sample paired replay of recorded Developer rounds.",
-        ["--registration", "--run", "--seed", "--value-bound", "--spec", "--json", "--help", "-h"]);
+        CliExperimentReplayCommand.Usage, "Operator-only fixed-sample paired replay of recorded Developer rounds.");
     internal const string CancelDispatchUsage = "Usage: cancel-dispatch [options] [--wait[=<seconds>]] [--json]";
     public const string GateCancelUsage = "Usage: gate-cancel <goal-prefix> --text-file <path> [--attempt <attempt-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     public const string ResolveAttributionUsage = "Usage: resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <ref> [--evidence <ref>...] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry ResolveAttribution = new(
-        ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's escalated attribution on the next conductor tick.",
-        ["--evidence", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's escalated attribution on the next conductor tick.");
     public const string ObligationRebindUsage = "Usage: obligation-rebind <goal-prefix> <OldClass> <NewClass> --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
         "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --to \"<new selector>\" --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
         "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --drop --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry ObligationRebind = new(
-        ObligationRebindUsage, "Queue an operator class rebind for a pending gate test obligation at the current brief on the next tick.",
-        ["--selector", "--to", "--drop", "--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        ObligationRebindUsage, "Queue an operator class rebind for a pending gate test obligation at the current brief on the next tick.");
     public const string MultiRepositoryLandingRepairUsage = "Usage: repair-multi-repository-landing <goal-prefix> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry MultiRepositoryLandingRepair = new(
-        MultiRepositoryLandingRepairUsage, "Queue repair of a compensated tuple landing on the next conductor tick; re-gating is required.",
-        ["--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        MultiRepositoryLandingRepairUsage, "Queue repair of a compensated tuple landing on the next conductor tick; re-gating is required.");
     private static readonly CommandHelpEntry GateCancel = new(
-        GateCancelUsage, "Queue a typed request that stops the goal's live gate attempt without a verdict on the next tick.",
-        ["--text-file", "--attempt", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        GateCancelUsage, "Queue a typed request that stops the goal's live gate attempt without a verdict on the next tick.");
     private static readonly CommandHelpEntry ExecutorSetSlots = new(
-        ExecutorSetSlotsUsage, "Queue an audited host executor slot change for the next tick.",
-        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        ExecutorSetSlotsUsage, "Queue an audited host executor slot change for the next tick.");
     private static readonly CommandHelpEntry ExecutorSetEnabled = new(
-        ExecutorSetEnabledUsage, "Queue an audited executor admission change for future configuration snapshots.",
-        ["--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        ExecutorSetEnabledUsage, "Queue an audited executor admission change for future configuration snapshots.");
     private static readonly CommandHelpEntry FocusedEvidenceSet = new(
-        FocusedEvidenceSetUsage, "Queue an audited focused-evidence setting change for the next tick.",
-        ["--mode", "--sample-every", "--operator-actor", "--actor-kind", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        FocusedEvidenceSetUsage, "Queue an audited focused-evidence setting change for the next tick.");
 
     public const string BoardSimulateUsage = "Usage: board-simulate [--day <yyyy-MM-dd>] [--width <1-4>] [--train-size <0|3|4>] [--cohorts on|off] [--drop newest|lowest-pass-rate] [--seed <n>] [--json]";
 
     private static readonly CommandHelpEntry BoardSimulate = new(
         BoardSimulateUsage,
-        "Replay a recorded UTC day of gate scheduling offline and compare landings.",
-        ["--day", "--width", "--train-size", "--cohorts", "--drop", "--seed", "--json", "--help", "-h"]);
+        "Replay a recorded UTC day of gate scheduling offline and compare landings.");
 
     private static readonly CommandHelpEntry RoundValue = new(
         RoundValueUsage,
-        "Report productive, expected overhead and wasted rounds by terminal goal cohort; default window is 7 days.",
-        ["--since", "--until", "--json", "--by-skill", "--by-check", "--by-goal", "--goal", "--baseline-since", "--baseline-until", "--help", "-h"]);
+        "Report productive, expected overhead and wasted rounds by terminal goal cohort; default window is 7 days.");
 
     private static readonly CommandHelpEntry Lesson = new(
         LessonUsage,
-        "Queue an evidence-backed lesson record or retirement for the conductor tick.",
-        ["--situation", "--rule", "--evidence", "--applies-to", "--goal", "--until-goal", "--actor-kind",
-         "--operator-actor", "--idempotency-key", "--reason", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Queue an evidence-backed lesson record or retirement for the conductor tick.");
 
     private static readonly CommandHelpEntry Escape = new(
         EscapeUsage,
-        "Queue an evidence-backed post-landing escape record for the conductor tick.",
-        ["--goal", "--reason", "--evidence", "--found-by-goal", "--actor-kind",
-         "--operator-actor", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Queue an evidence-backed post-landing escape record for the conductor tick.");
 
     private static readonly CommandHelpEntry Lessons = new(
         LessonsUsage,
-        "List active or retired operator lessons without running a conductor.",
-        ["--all", "--applies-to", "--json", "--help", "-h"]);
+        "List active or retired operator lessons without running a conductor.");
 
     private static readonly CommandHelpEntry Directive = new(
         DirectiveUsage,
-        "Queue an owner directive record, retirement or handoff as a workspace intent.",
-        ["--kind", "--text-file", "--expires-at", "--until-handoff", "--reason", "--note",
-         "--actor-kind", "--operator-actor", "--idempotency-key", "--json", OperatorIntentSubmissionWait.Flag, "--help", "-h"]);
+        "Queue an owner directive record, retirement or handoff as a workspace intent.");
 
     private static readonly CommandHelpEntry Directives = new(
         DirectivesUsage,
-        "List non-retired owner directives, including expired entries.",
-        ["--json", "--help", "-h"]);
+        "List non-retired owner directives, including expired entries.");
 
     private static readonly CommandHelpEntry ContextUsage = new(
         ContextUsageUsage,
-        "Report worker context usage by role and model, or retry usage by role, cause and finding class.",
-        ["--since", "--role", "--json", "--sections", "--rework", "--until", "--top", "--help", "-h"]);
+        "Report worker context usage by role and model, or retry usage by role, cause and finding class.");
 
     private static readonly CommandHelpEntry ClaudeUsageBackfill = new(
         ClaudeUsageBackfillUsage,
-        "Report historical Claude transcript usage fills; --apply queues a workspace intent for the conductor tick.",
-        ["--since", "--goal", "--apply", OperatorIntentSubmissionWait.Flag, "--json", "--help", "-h"]);
+        "Report historical Claude transcript usage fills; --apply queues a workspace intent for the conductor tick.");
 
     private static readonly CommandHelpEntry DriverUsage = new(
         DriverUsageUsage,
-        "Associate local driving sessions, collect source-backed token records, and report direct driver usage by interval.",
-        ["--context", "--driver-session", "--surface", "--source-session", "--source-file", "--from", "--to", "--model",
-            "--parent-source-session", "--mixed", "--association", "--apply", "--operator-actor", "--actor-kind", "--help", "-h"]);
+        "Associate local driving sessions, collect source-backed token records, and report direct driver usage by interval.");
 
     private static readonly CommandHelpEntry PromotionFactsBackfill = new(
         PromotionFactsBackfillUsage,
-        "Plan original promotion facts from landing events; --apply records unambiguous reconstructed facts.",
-        ["--apply", "--json", "--help", "-h"]);
+        "Plan original promotion facts from landing events; --apply records unambiguous reconstructed facts.");
 
     private static readonly CommandHelpEntry AuthorDraft = new(
         AuthorDraftUsage,
-        "Draft and check a goal brief from a backlog item without filing a goal.",
-        ["--help", "-h"]);
+        "Draft and check a goal brief from a backlog item without filing a goal.");
     private static readonly CommandHelpEntry HostExclusions = new(
         HostExclusionsUsage,
-        "Report required Windows Defender exclusions; add missing roots only with --apply while elevated.",
-        ["--apply", "--help", "-h"]);
+        "Report required Windows Defender exclusions; add missing roots only with --apply while elevated.");
 
     private static readonly CommandHelpEntry PushAdopted = new(
         CliPushAdoptedCommand.Usage,
-        "Publish one adopted commit after a leak scan, fast-forward only; holds raise operator attention.",
-        ["--remote", "--branch", "--help", "-h"]);
+        "Publish one adopted commit after a leak scan, fast-forward only; holds raise operator attention.");
 
     private static readonly CommandHelpEntry Conductor = new(
         ConductorUsage,
-        "Start, report or stop the conductor, set up versioned stores, or apply pending goal or workspace operator intents while no conductor runs. Plain stop detaches immediately. Drain waits for admitted work and detaches on timeout (default 1800 seconds). status --json prints the versioned mcg.conductor-status envelope.",
-        ["--clear-stop", "--drain", "--drain-timeout-seconds", "--plan", "--workspace", "--help", "-h"]);
+        "Start, report or stop the conductor, set up versioned stores, or apply pending goal or workspace operator intents while no conductor runs. Plain stop detaches immediately. Drain waits for admitted work and detaches on timeout (default 1800 seconds). status --json prints the versioned mcg.conductor-status envelope.");
 
-    private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> GenericCommandFlags =
-        new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+    private static readonly CommandHelpEntry ConductorText = new(
+        "Usage: " + ConductorStartSyntax + " | conductor status | " + ConductorOperationsSyntax, Conductor.Description);
+
+    private const string LifecycleGoalUsageArguments =
+        "<objective> --confirm-batch-start [--confirm-large-paid-subscription-start] [--confirm-readiness-risk]" +
+        " [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--epic <id-or-title>] [--autonomy <policy>] [--autonomy-policy <policy>]";
+
+    private static readonly IReadOnlyDictionary<string, string> GenericCommandUsages =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["project"] = Flags("--root"),
-            ["branch-report"] = Flags("--json"),
-            ["push-adopted"] = Flags("--remote", "--branch"),
-            ["status"] = Flags("--tasks-only"),
-            ["trial-compare"] = Flags("--spec", "--receipts", "--timeout-seconds", "--format"),
-            ["hermes-acp-trial"] = Flags(
-                "--confirm-live-hermes-start", "--prompt", "--prompt-sha256", "--workspace",
-                "--sandbox", "--provider", "--model", "--role", "--receipt"),
-            ["hermes-acp-verify-identity"] = Flags(
-                "--executable", "--working-directory", "--hermes-home", "--receipt"),
-            ["provider-smoke"] = Flags("--confirm-all", "--confirm-paid-smoke"),
-            ["monitor-goal"] = Flags(
-                "--event-kind", "--format", "--from-cursor", "--goal-prefix", "--once", "--since",
-                "--task", "--timeout", "--wait-terminal"),
-            ["goal-events"] = Flags("--follow"),
-            ["goal-timing"] = Flags("--all"),
-            ["dispatch-value"] = Flags("--since"),
-            ["durations"] = Flags("--by-model", "--since"),
-            ["loop-health"] = Flags("--last"),
-            ["repo-process-info"] = Flags(
-                "--command-contains", "--conduct-loop", "--dispatch-host", "--id", "--include-children",
-                "--locks", "--name", "--newest", "--parent-id"),
-            ["repo-process-stop"] = Flags("--command-contains", "--force", "--id"),
-            ["console-ownership"] = Flags("--harness-pid", "--snapshot", "--receipts", "--json"),
-            ["worker-build-request"] = Flags("--configuration", "--request-key", "--busy-timeout-seconds"),
-            ["submit-worker-result"] = Flags("--worktree", "--task", "--path", "--input"),
-            ["failure-triage"] = Flags("--autonomy", "--autonomy-policy", "--policy"),
-            ["build-lease-cleanup"] = Flags("--confirm-build-lease-cleanup"),
-            ["acceptance-queue"] = Flags(
-                "--apply", "--autonomy", "--autonomy-policy", "--confirm-acceptance-queue"),
-            ["drain-goals"] = Flags(
-                "--apply", "--autonomy", "--autonomy-policy", "--confirm-batch-start", "--confirm-goal-drain",
-                "--confirm-large-paid-subscription-start", "--confirm-readiness-risk"),
-            ["operator-inbox"] = Flags("--show-acknowledged"),
-            ["operator-inbox-ack"] = Flags("--goal"),
-            ["next"] = Flags("--autonomy", "--autonomy-policy", "--full"),
-            ["advance-subscription"] = Flags(
-                "--autonomy", "--autonomy-policy", "--confirm-large-paid-subscription-start",
-                "--confirm-subscription-advance"),
-            ["lifecycle-simple-goal"] = LifecycleGoalFlags(),
-            ["lifecycle-goal"] = LifecycleGoalFlags(),
-            ["goal-depends"] = Flags("--clear", "--on", "--remove"),
-            ["goal-plan"] = Flags("--backlog-coverage", "--create-goals", "--create-simple-goals", "--epic"),
-            ["plan"] = Flags("--backlog-item", "--brief-file", "--confirm-plan", "--epic", "--slice-batch", "--text-file"),
-            ["ideate"] = Flags("--append-backlog"),
-            ["intent-template"] = Flags("--backlog-item", "--create-goal", "--create-simple-goal", "--epic"),
-            ["goal-mark-landed"] = Flags("--confirm-goal-mark-landed", "--force"),
-            ["acceptance-repair"] = Flags("--confirm-acceptance-repair"),
-            ["rollback-goal"] = Flags("--confirm-goal-rollback", "--text-file"),
-            ["goal-changes"] = Flags("--all", "--committed", "--flat", "--json", "--role", "--task", "--working"),
-            ["goals-prune"] = Flags("--confirm-prune"),
-            ["model-function-add"] = Flags("--subscription", "--subscription-model", "--subscription-reasoning"),
-            ["task"] = GoalScopedTaskFlags(),
-            ["finding"] = GoalScopedTaskFlags(),
-            ["verification-plan"] = GoalScopedTaskFlags(),
-            ["brief"] = GoalScopedTaskFlags(),
-            ["task-timeline"] = GoalScopedTaskFlags(),
-            ["verifications"] = GoalScopedTaskFlags(),
-            ["run"] = ApiRunFlags(),
-            ["api-run"] = ApiRunFlags(),
-            ["re-delegate"] = Flags("--autonomy", "--autonomy-policy", "--goal"),
-            ["redelegate"] = Flags("--autonomy", "--autonomy-policy", "--goal"),
-            ["profile-dispatch"] = DispatchStartFlags("--confirm-dispatch-start"),
-            ["profile-dispatch-ready"] = Flags("--goal"),
-            ["subscription-dispatch-ready"] = Flags("--goal"),
-            ["cross-goal-start-plan"] = Flags("--confirm-large-paid-subscription-start"),
-            ["start-subscription-ready-goals"] = BatchStartFlags(includeGoal: false),
-            ["start-subscription-ready"] = BatchStartFlags(includeGoal: true),
-            ["execute-dispatch"] = DispatchStartFlags("--confirm-dispatch-start"),
-            ["start-dispatch"] = DispatchStartFlags("--confirm-dispatch-start"),
-            ["start-dispatches"] = BatchStartFlags(includeGoal: true),
-            ["refresh-dispatches"] = Flags("--autonomy", "--autonomy-policy", "--goal"),
-            ["logs"] = GoalScopedTaskFlags(),
-            ["cancel-dispatch"] = Flags("--goal", "--completion-build-operation", "--idempotency-key", "--operator-actor", "--actor-kind", "--driver-session", "--json", OperatorIntentSubmissionWait.Flag),
-            ["goal-priority"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
-            ["goal-branch-commit"] = Flags("--message", "--resume", "--wait", "--operator-actor", "--actor-kind"),
-            ["provider-reset"] = Flags("--text-file", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
-            ["goal-isolation"] = Flags("--reason", "--idempotency-key", "--operator-actor", "--actor-kind", "--json", OperatorIntentSubmissionWait.Flag),
-            ["accept"] = Flags(
-                "--autonomy", "--autonomy-policy", "--keep-workspace", "--no-record", "--skip-verify")
+            ["project"] = "Usage: project [options] [--root <path>]",
+            ["branch-report"] = CliBranchReportCommand.Usage,
+            ["push-adopted"] = "Usage: push-adopted [options] [--remote <name>] [--branch <name>]",
+            ["status"] = "Usage: status [options] [--tasks-only]",
+            ["trial-compare"] = "Usage: trial-compare [options] [--spec <path>] [--receipts <directory>] [--timeout-seconds <seconds>] [--format text|json]",
+            ["hermes-acp-trial"] =
+                "Usage: hermes-acp-trial [options] [--confirm-live-hermes-start] [--prompt <path>] [--prompt-sha256 <sha256>]" +
+                " [--workspace <path>] [--sandbox <path>] [--provider <provider>] [--model <model>] [--role <role>] [--receipt <path>]",
+            ["hermes-acp-verify-identity"] =
+                "Usage: hermes-acp-verify-identity [options] [--executable <path>] [--working-directory <path>]" +
+                " [--hermes-home <path>] [--receipt <path>]",
+            ["provider-smoke"] = "Usage: provider-smoke [options] [--confirm-all] [--confirm-paid-smoke]",
+            ["monitor-goal"] =
+                "Usage: monitor-goal [options] [--event-kind <kind,...>] [--format <sse|ndjson|human>] [--from-cursor <cursor>]" +
+                " [--goal-prefix <prefix>] [--once] [--since <event-id>] [--task <task-id>] [--timeout <duration>]" +
+                " [--wait-terminal]",
+            ["goal-events"] = "Usage: goal-events [options] [--follow]",
+            ["goal-timing"] = "Usage: goal-timing [options] [--all]",
+            ["dispatch-value"] = "Usage: dispatch-value [options] [--since <timestamp>]",
+            ["durations"] = "Usage: durations [options] [--by-model] [--since <timestamp>]",
+            ["loop-health"] = "Usage: loop-health [options] [--last <n>]",
+            ["repo-process-info"] =
+                "Usage: repo-process-info [options] [--command-contains <text>] [--conduct-loop] [--dispatch-host] [--id <pid>]" +
+                " [--include-children] [--locks] [--name <name>] [--newest <n>] [--parent-id <pid>]",
+            ["repo-process-stop"] = "Usage: repo-process-stop [options] [--command-contains <text>] [--force] [--id <pid>]",
+            ["console-ownership"] = "Usage: console-ownership [options] [--harness-pid <pid>] [--snapshot <path>] [--receipts <directory>] [--json]",
+            ["worker-build-request"] = "Usage: worker-build-request [options] [--configuration <name>] [--request-key <key>] [--busy-timeout-seconds <n>]",
+            ["submit-worker-result"] = "Usage: submit-worker-result [options] [--worktree <path>] [--task <task-id>] [--path <path>] [--input <path>]",
+            ["failure-triage"] = "Usage: failure-triage [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--policy <policy>]",
+            ["build-lease-cleanup"] = "Usage: build-lease-cleanup [options] [--confirm-build-lease-cleanup]",
+            ["acceptance-queue"] = "Usage: acceptance-queue [options] [--apply] [--autonomy <policy>] [--autonomy-policy <policy>] [--confirm-acceptance-queue]",
+            ["drain-goals"] =
+                "Usage: drain-goals [options] [--apply] [--autonomy <policy>] [--autonomy-policy <policy>]" +
+                " [--confirm-batch-start] [--confirm-goal-drain] [--confirm-large-paid-subscription-start]" +
+                " [--confirm-readiness-risk]",
+            ["operator-inbox"] = "Usage: operator-inbox [options] [--show-acknowledged]",
+            ["operator-inbox-ack"] = "Usage: operator-inbox-ack [options] [--goal <goal-prefix>]",
+            ["next"] = "Usage: next [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--full]",
+            ["advance-subscription"] =
+                "Usage: advance-subscription [options] [--autonomy <policy>] [--autonomy-policy <policy>]" +
+                " [--confirm-large-paid-subscription-start] [--confirm-subscription-advance]",
+            ["lifecycle-simple-goal"] = "Usage: lifecycle-simple-goal " + LifecycleGoalUsageArguments,
+            ["lifecycle-goal"] = "Usage: lifecycle-goal " + LifecycleGoalUsageArguments,
+            ["goal-depends"] = "Usage: goal-depends [options] [--clear] [--on <goal-prefix>] [--remove <goal-prefix>]",
+            ["goal-plan"] = "Usage: goal-plan [options] [--backlog-coverage <full|slice>] [--create-goals] [--create-simple-goals] [--epic <id-or-title>]",
+            ["plan"] =
+                "Usage: plan [options] [--backlog-item <id-prefix>] [--brief-file <path>] [--confirm-plan]" +
+                " [--epic <id-or-title>] [--slice-batch] [--text-file <path>]",
+            ["ideate"] = "Usage: ideate [options] [--append-backlog]",
+            ["intent-template"] = "Usage: intent-template [options] [--backlog-item <id-prefix>] [--create-goal] [--create-simple-goal] [--epic <id-or-title>]",
+            ["goal-mark-landed"] = "Usage: goal-mark-landed [options] [--confirm-goal-mark-landed] [--force]",
+            ["acceptance-repair"] = "Usage: acceptance-repair [options] [--confirm-acceptance-repair]",
+            ["rollback-goal"] = "Usage: rollback-goal [options] [--confirm-goal-rollback] [--text-file <path>]",
+            ["goal-changes"] = "Usage: goal-changes [options] [--all] [--committed] [--flat] [--json] [--role <role>] [--task <task-id>] [--working]",
+            ["goals-prune"] = "Usage: goals-prune [options] [--confirm-prune]",
+            ["model-function-add"] = "Usage: model-function-add [options] [--subscription <worker-profile>] [--subscription-model <alias>] [--subscription-reasoning <effort>]",
+            ["task"] = "Usage: task [options] [--goal <goal-prefix>]",
+            ["finding"] = $"Usage: {CliFindingQueryCommand.Usage}",
+            ["verification-plan"] = "Usage: verification-plan [options] [--goal <goal-prefix>]",
+            ["brief"] = "Usage: brief [options] [--goal <goal-prefix>]",
+            ["task-timeline"] = "Usage: task-timeline [options] [--goal <goal-prefix>]",
+            ["verifications"] = "Usage: verifications [options] [--goal <goal-prefix>]",
+            ["run"] =
+                "Usage: run [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--confirm-large-paid-api-prompt]" +
+                " [--confirm-paid-api-run] [--goal <goal-prefix>]",
+            ["api-run"] =
+                "Usage: api-run [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--confirm-large-paid-api-prompt]" +
+                " [--confirm-paid-api-run] [--goal <goal-prefix>]",
+            ["re-delegate"] = "Usage: re-delegate [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--goal <goal-prefix>]",
+            ["redelegate"] = "Usage: redelegate [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--goal <goal-prefix>]",
+            ["profile-dispatch"] =
+                "Usage: profile-dispatch [options] [--autonomy <policy>] [--autonomy-policy <policy>]" +
+                " [--confirm-large-paid-subscription-start] [--confirm-dispatch-start] [--goal <goal-prefix>]",
+            ["profile-dispatch-ready"] = "Usage: profile-dispatch-ready [options] [--goal <goal-prefix>]",
+            ["subscription-dispatch-ready"] = "Usage: subscription-dispatch-ready [options] [--goal <goal-prefix>]",
+            ["cross-goal-start-plan"] = "Usage: cross-goal-start-plan [options] [--confirm-large-paid-subscription-start]",
+            ["start-subscription-ready-goals"] =
+                "Usage: start-subscription-ready-goals [options] [--autonomy <policy>] [--autonomy-policy <policy>]" +
+                " [--confirm-batch-start] [--confirm-large-paid-subscription-start] [--confirm-readiness-risk]",
+            ["start-subscription-ready"] =
+                "Usage: start-subscription-ready [options] [--autonomy <policy>] [--autonomy-policy <policy>]" +
+                " [--confirm-batch-start] [--confirm-large-paid-subscription-start] [--confirm-readiness-risk]" +
+                " [--goal <goal-prefix>]",
+            ["execute-dispatch"] =
+                "Usage: execute-dispatch [options] [--autonomy <policy>] [--autonomy-policy <policy>]" +
+                " [--confirm-large-paid-subscription-start] [--confirm-dispatch-start] [--goal <goal-prefix>]",
+            ["start-dispatch"] =
+                "Usage: start-dispatch [options] [--autonomy <policy>] [--autonomy-policy <policy>]" +
+                " [--confirm-large-paid-subscription-start] [--confirm-dispatch-start] [--goal <goal-prefix>]",
+            ["start-dispatches"] =
+                "Usage: start-dispatches [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--confirm-batch-start]" +
+                " [--confirm-large-paid-subscription-start] [--confirm-readiness-risk] [--goal <goal-prefix>]",
+            ["refresh-dispatches"] = "Usage: refresh-dispatches [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--goal <goal-prefix>]",
+            ["logs"] = "Usage: logs [options] [--goal <goal-prefix>]",
+            ["cancel-dispatch"] = CancelDispatchUsage +
+                " [--goal <goal-prefix>] [--completion-build-operation <operation-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--driver-session <label>]",
+            ["goal-priority"] = CliGoalPriorityCommand.Usage,
+            ["goal-branch-commit"] = CliGoalBranchCommitCommand.Usage +
+                " [--operator-actor <actor>] [--actor-kind <human|agent>]",
+            ["provider-reset"] = CliProviderResetCommand.Usage,
+            ["goal-isolation"] = CliGoalIsolationCommand.Usage,
+            ["accept"] = "Usage: accept [options] [--autonomy <policy>] [--autonomy-policy <policy>] [--keep-workspace] [--no-record] [--skip-verify]",
         };
-
-    private static IReadOnlySet<string> Flags(params string[] flags) =>
-        flags.Concat(["--help", "-h"]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-    private static IReadOnlySet<string> LifecycleGoalFlags() =>
-        Flags(
-            "--autonomy", "--autonomy-policy", "--backlog-coverage", "--backlog-item", "--confirm-batch-start",
-            "--confirm-large-paid-subscription-start", "--confirm-readiness-risk", "--epic");
-
-    private static IReadOnlySet<string> GoalScopedTaskFlags() => Flags("--goal");
-
-    private static IReadOnlySet<string> ApiRunFlags() =>
-        Flags(
-            "--autonomy", "--autonomy-policy", "--confirm-large-paid-api-prompt", "--confirm-paid-api-run", "--goal");
-
-    private static IReadOnlySet<string> DispatchStartFlags(string confirmationFlag) =>
-        Flags(
-            "--autonomy", "--autonomy-policy", "--confirm-large-paid-subscription-start", confirmationFlag, "--goal");
-
-    private static IReadOnlySet<string> BatchStartFlags(bool includeGoal)
-    {
-        var flags = new List<string>
-        {
-            "--autonomy", "--autonomy-policy", "--confirm-batch-start",
-            "--confirm-large-paid-subscription-start", "--confirm-readiness-risk"
-        };
-        if (includeGoal)
-        {
-            flags.Add("--goal");
-        }
-
-        return Flags([.. flags]);
-    }
 
     private static readonly IReadOnlySet<string> InlineValueFlags =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -1036,7 +884,7 @@ internal static class CliCommandHelp
             "--backlog-item", "--backlog-coverage", "--ideation", "--researcher", "--planner",
             "--developer", "--tester", "--reviewer", "--wait", "--epic", "--since", "--backlog", "--step-file", "--at", "--by",
             "--home-build-blocked-commit", "--override-draft-checks", "--bundled-reason", "--model", "--profile", "--effort",
-            "--candidate-arg", "--grant-file", "--grant-purpose"
+            "--candidate-arg", "--grant-file", "--grant-purpose", "--map-criterion", "--map-owner"
         };
 
     public static bool TryPrintStartupHelp(IReadOnlyList<string> args)
@@ -1153,6 +1001,31 @@ internal static class CliCommandHelp
             return;
         }
 
+        var flagEntry = entry;
+        var attentionShow = false;
+        if (args[0].Equals("attention", StringComparison.OrdinalIgnoreCase))
+        {
+            var form = args.Count > 1 ? args[1] : string.Empty;
+            attentionShow = form.Equals("show", StringComparison.OrdinalIgnoreCase);
+            flagEntry = attentionShow ? AttentionShow
+                : form.Equals("answer", StringComparison.OrdinalIgnoreCase) ? AttentionAnswer : AttentionText;
+        }
+        else if (args[0].Equals("conductor", StringComparison.OrdinalIgnoreCase))
+        {
+            flagEntry = ConductorText;
+        }
+
+        ThrowIfInvalidFlags(args, flagEntry, entry.Usage);
+
+        if (attentionShow)
+        {
+            _ = AttentionReadGoalSelection.ParseShowArgs(args);
+        }
+    }
+
+    internal static void ThrowIfInvalidFlags(
+        IReadOnlyList<string> args, CommandHelpEntry entry, string? diagnosticUsage = null)
+    {
         for (var index = 1; index < args.Count; index++)
         {
             var arg = args[index];
@@ -1174,12 +1047,9 @@ internal static class CliCommandHelp
                 var suggestionText = suggestions.Count > 0
                     ? $"{Environment.NewLine}Did you mean: {string.Join(", ", suggestions)}?"
                     : string.Empty;
-                throw new ArgumentException($"Unknown option '{arg}'.{escapeHint}{suggestionText}{Environment.NewLine}{entry.Usage}");
+                throw new ArgumentException($"Unknown option '{arg}'.{escapeHint}{suggestionText}{Environment.NewLine}{diagnosticUsage ?? entry.Usage}");
             }
         }
-
-        if (entry == AttentionShow)
-            _ = AttentionReadGoalSelection.ParseShowArgs(args);
     }
 
     internal static void ValidateGoalCreationOptions(IReadOnlyList<string> args)
@@ -1461,15 +1331,7 @@ internal static class CliCommandHelp
         }
         if (args[0].Equals("attention", StringComparison.OrdinalIgnoreCase))
         {
-            if (args.Count > 1 && args[1].Equals("answer", StringComparison.OrdinalIgnoreCase))
-            {
-                entry = AttentionAnswer;
-                return true;
-            }
-
-            entry = args.Count > 1 && args[1].Equals("show", StringComparison.OrdinalIgnoreCase)
-                ? AttentionShow
-                : Attention;
+            entry = Attention;
             return true;
         }
 
@@ -2159,67 +2021,52 @@ internal static class CliCommandHelp
         arg.StartsWith("-", StringComparison.Ordinal) &&
         !int.TryParse(arg, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out _);
 
-    private readonly record struct CommandHelpEntry(
-        string Usage,
-        string Description,
-        IReadOnlySet<string> Flags,
-        IReadOnlyList<string> ExtraLines,
-        bool ValidateFlags)
+    internal readonly struct CommandHelpEntry
     {
-        public CommandHelpEntry(string usage, string description, IEnumerable<string> flags)
-            : this(usage, description, flags.ToHashSet(StringComparer.OrdinalIgnoreCase), [], ValidateFlags: true)
+        private static readonly Regex UsageFlagPattern = new(@"(?<![\w-])--[A-Za-z0-9][A-Za-z0-9-]*");
+
+        public string Usage { get; private init; }
+        public string Description { get; private init; }
+        public IReadOnlySet<string> Flags { get; private init; }
+        public IReadOnlyList<string> ExtraLines { get; private init; }
+        public bool ValidateFlags { get; private init; }
+
+        public CommandHelpEntry(string usage, string description, IReadOnlyList<string>? extraLines = null)
         {
+            Usage = usage;
+            Description = description;
+            Flags = UsageFlagPattern.Matches(usage)
+                .Select(match => match.Value)
+                .Concat(["--help", "-h"])
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            ExtraLines = extraLines ?? [];
+            ValidateFlags = true;
         }
 
-        public CommandHelpEntry(string usage, string description, IEnumerable<string> flags, IReadOnlyList<string> extraLines)
-            : this(usage, description, flags.ToHashSet(StringComparer.OrdinalIgnoreCase), extraLines, ValidateFlags: true)
+        public static CommandHelpEntry WithoutFlagValidation(
+            string usage, string description, IReadOnlySet<string> flags) => new()
         {
-        }
-
-        public CommandHelpEntry(string usage, string description, IReadOnlySet<string> flags, bool ValidateFlags)
-            : this(usage, description, flags, [], ValidateFlags)
-        {
-        }
+            Usage = usage,
+            Description = description,
+            Flags = flags,
+            ExtraLines = [],
+            ValidateFlags = false
+        };
 
         public static CommandHelpEntry Generic(string command)
         {
-            // stable-slot-dotnet forwards every argument after the command to dotnet, whose option domain
-            // is intentionally open. Those tokens are not orchestrator flags and cannot be enumerated here.
-            var forwardsArbitraryDotnetOptions = command.Equals("stable-slot-dotnet", StringComparison.OrdinalIgnoreCase);
-            return new CommandHelpEntry(
-                command.Equals("lifecycle-goal", StringComparison.OrdinalIgnoreCase) ||
-                command.Equals("lifecycle-simple-goal", StringComparison.OrdinalIgnoreCase)
-                    ? $"Usage: {command} <objective> --confirm-batch-start [--confirm-large-paid-subscription-start] [--confirm-readiness-risk] [--backlog-item <id-prefix> --backlog-coverage <full|slice>] [--epic <id-or-title>] [--autonomy <policy>]"
-                    : command.Equals("cancel-dispatch", StringComparison.OrdinalIgnoreCase)
-                    ? CancelDispatchUsage
-                    : command.Equals("goal-isolation", StringComparison.OrdinalIgnoreCase)
-                    ? CliGoalIsolationCommand.Usage
-                    : command.Equals("goal-priority", StringComparison.OrdinalIgnoreCase)
-                    ? CliGoalPriorityCommand.Usage
-                    : command.Equals("goal-branch-commit", StringComparison.OrdinalIgnoreCase)
-                    ? CliGoalBranchCommitCommand.Usage
-                    : command.Equals("provider-reset", StringComparison.OrdinalIgnoreCase)
-                    ? CliProviderResetCommand.Usage
-                    : command.Equals("finding", StringComparison.OrdinalIgnoreCase)
-                    ? $"Usage: {CliFindingQueryCommand.Usage}"
-                    : command.Equals("branch-report", StringComparison.OrdinalIgnoreCase)
-                    ? CliBranchReportCommand.Usage
-                    : $"Usage: {command} [options]",
-                "Run this operator command.",
-                GenericCommandFlags.TryGetValue(command, out var flags) ? flags : CliCommandHelp.Flags(),
-                [],
-                ValidateFlags: !forwardsArbitraryDotnetOptions);
-        }
-    }
+            const string description = "Run this operator command.";
+            // stable-slot-dotnet forwards the remaining arguments to dotnet, including its options.
+            if (command.Equals("stable-slot-dotnet", StringComparison.OrdinalIgnoreCase))
+            {
+                return WithoutFlagValidation($"Usage: {command} [options]", description,
+                    new HashSet<string>(["--help", "-h"], StringComparer.OrdinalIgnoreCase));
+            }
 
-    private static HashSet<string> UnionFlags(params IEnumerable<string>[] parts)
-    {
-        var flags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var part in parts)
-        {
-            flags.UnionWith(part);
+            var usage = GenericCommandUsages.TryGetValue(command, out var documentedUsage)
+                ? documentedUsage
+                : $"Usage: {command} [options]";
+            return new CommandHelpEntry(usage, description);
         }
-
-        return flags;
     }
 }

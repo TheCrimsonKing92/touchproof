@@ -72,6 +72,7 @@ internal static class GitExecutable
                 else if (!string.IsNullOrEmpty(Value("USERPROFILE")))
                     environment["HOME"] = environment["USERPROFILE"];
             }
+            DotnetChildProfileEnvironment.Apply(environment);
 
             var prefix = MsystemBin + ";" + Path.Combine(Root, "usr", "bin") + ";";
             var effectiveHome = Value("HOME");

@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Text;
 
@@ -79,6 +80,7 @@ public sealed class LauncherDanglingStandardInputTests
                 info.Environment.Clear();
                 foreach (var name in new[] { "SystemRoot", "WINDIR", "COMSPEC", "PATH", "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
                     info.Environment[name] = Environment.GetEnvironmentVariable(name);
+                DotnetChildProfileEnvironment.Apply(info.Environment);
                 info.Environment["TEMP"] = root;
                 info.Environment["TMP"] = root;
                 info.Environment["MCG_ORCHESTRATOR_LAUNCHER_INTREE"] = "0";

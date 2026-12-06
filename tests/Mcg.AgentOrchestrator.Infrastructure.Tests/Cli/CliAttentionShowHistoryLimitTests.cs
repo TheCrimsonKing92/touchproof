@@ -129,6 +129,7 @@ public sealed class CliAttentionShowHistoryLimitTests : CliTaskQueryTestSupport,
             "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
             if (Environment.GetEnvironmentVariable(name) is { } value)
                 start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = _root;
 
         var result = await CliChildProcessRunner.RunAsync(start);

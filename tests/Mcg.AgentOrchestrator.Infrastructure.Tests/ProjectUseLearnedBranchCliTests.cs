@@ -284,6 +284,7 @@ public sealed class ProjectUseLearnedBranchCliTests : CliCommandTestBase
         {
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
         }
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = ProjectRoot;
         start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = registry.RegistryDirectory;
         start.Environment[OrchestratorDataRoot.EnvironmentVariable] = registry.DataRootDirectory;

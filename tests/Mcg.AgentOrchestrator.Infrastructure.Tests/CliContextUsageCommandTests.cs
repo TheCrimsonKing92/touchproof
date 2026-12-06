@@ -1,6 +1,11 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.App.Usage;
+using Mcg.AgentOrchestrator.Infrastructure;
 
+// Parallel-safe: the CLI child has its own temporary workspace and data root.
 public sealed class CliContextUsageCommandTests
 {
     [Fact]
@@ -90,5 +95,85 @@ public sealed class CliContextUsageCommandTests
         }
         Assert.Equal(0, loads);
         Assert.Contains(CliCommandHelp.ContextUsageUsage, error.ToString());
+    }
+
+    [Fact]
+    public void UsageExceptionsWithSinceAndUntilPassesFlagCheckAndPrintsReport()
+    {
+        string[] args =
+        [
+            "context-usage", "--since", "2026-12-05T00:00:00Z",
+            "--until", "2026-12-05T18:30:00Z", "--usage-exceptions"
+        ];
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        CliCommandHelp.ThrowIfInvalidFlags(args);
+        var code = CliContextUsageCommand.Run(
+            args, () => throw new InvalidOperationException("Expected the exceptions loader."), output, error,
+            loadExceptions: (since, until, _) =>
+            {
+                Assert.Equal(new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero), since);
+                Assert.Equal(new DateTimeOffset(2026, 12, 5, 18, 30, 0, TimeSpan.Zero), until);
+                return new UsageCoverageExceptionReport([], [], new(0, 0, 0));
+            });
+
+        Assert.Equal(0, code);
+        Assert.Empty(error.ToString());
+        Assert.StartsWith("Usage coverage exceptions: matched=0 matched-input=0 unmatched=0", output.ToString());
+    }
+
+    [Fact]
+    public void StartupAcceptsUsageExceptionsWithAndWithoutUntil()
+    {
+        var root = Directory.CreateTempSubdirectory("context-usage-cli-");
+        try
+        {
+            foreach (var args in new string[][]
+            {
+                ["context-usage", "--usage-exceptions"],
+                ["context-usage", "--usage-exceptions", "--until", "2026-12-05T18:00:00+00:00"]
+            })
+            {
+                var result = RunContextUsageCli(root.FullName, args);
+                Assert.DoesNotContain("Unknown option", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("Unknown option", result.StandardError, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(CliCommandHelp.ContextUsageUsage, result.StandardError, StringComparison.Ordinal);
+                Assert.True(result.ExitCode == 0 || result.StandardError.Contains("State database is missing.", StringComparison.Ordinal),
+                    $"The app did not reach context usage. Exit {result.ExitCode}\n{result.StandardOutput}\n{result.StandardError}");
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static CliChildProcessResult RunContextUsageCli(string workingDirectory, IReadOnlyList<string> args)
+    {
+        var appPath = Path.Combine(AppContext.BaseDirectory, "Mcg.AgentOrchestrator.App.dll");
+        Assert.True(File.Exists(appPath), $"Missing CLI assembly at {appPath}");
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = workingDirectory,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        startInfo.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = workingDirectory;
+        startInfo.Environment[OrchestratorDataRoot.EnvironmentVariable] = Path.Combine(workingDirectory, "data");
+        startInfo.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] =
+            Path.Combine(workingDirectory, ".orchestrator", "test-dotnet");
+        startInfo.Environment.Remove(OrchestratorProjectSelection.ProjectEnvironmentVariable);
+        startInfo.Environment.Remove(OrchestratorTenantSelection.TenantEnvironmentVariable);
+        startInfo.ArgumentList.Add("exec");
+        startInfo.ArgumentList.Add(appPath);
+        foreach (var arg in args)
+            startInfo.ArgumentList.Add(arg);
+
+        return CliChildProcessRunner.Run(startInfo);
     }
 }

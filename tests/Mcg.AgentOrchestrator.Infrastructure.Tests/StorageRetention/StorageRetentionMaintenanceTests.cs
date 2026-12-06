@@ -425,11 +425,12 @@ public sealed class StorageRetentionMaintenanceTests
         var result = fixture.Run(TerminalGoal(WorkTaskStatus.Completed));
 
         Assert.False(File.Exists(disposable));
+        // The per-file pass records the exact declaration before applying the same deletion rule.
         Assert.Contains(result.Decisions, decision =>
             decision.Path == disposable &&
             decision.Action == EvidenceRetentionAction.Deleted &&
             decision.AttemptId == "old" &&
-            decision.OwnershipSource == EvidenceOwnershipSource.Declared &&
+            decision.OwnershipSource == EvidenceOwnershipSource.RecordedAtCreation &&
             decision.BytesReclaimed == expectedReclaimedBytes &&
             !string.IsNullOrWhiteSpace(decision.FactRevision));
     }

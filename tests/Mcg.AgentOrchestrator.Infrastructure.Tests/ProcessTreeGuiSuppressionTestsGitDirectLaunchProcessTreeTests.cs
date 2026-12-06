@@ -58,6 +58,7 @@ internal static class GitDirectLaunchTestHarness
             info.Environment["PATH"] = string.Join(';', Path.GetDirectoryName(shim), Path.GetDirectoryName(dotnet), Environment.SystemDirectory);
             info.Environment["MSYSTEM"] = "inherited-invalid-system";
             info.Environment["HOME"] = directory;
+            DotnetChildProfileEnvironment.Apply(info.Environment);
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(directory, "absent-global-config");
             var stdout = Path.Combine(directory, "stdout.txt");
@@ -70,8 +71,8 @@ internal static class GitDirectLaunchTestHarness
             try
             {
                 await start.WaitForOwnedExitAsync(guard.Token);
-                var output = File.ReadAllText(stdout);
-                var errors = File.ReadAllText(stderr);
+                var output = ReadProbeCapture(stdout);
+                var errors = ReadProbeCapture(stderr);
                 Assert.True(File.Exists(reportPath), $"Git launch probe report missing: stdout={output} stderr={errors}");
                 var json = File.ReadAllText(reportPath);
                 Assert.True(start.TryReadOwnedExitCode() == 0, $"Git launch probe failed: {json} stdout={output} stderr={errors}");
@@ -92,6 +93,13 @@ internal static class GitDirectLaunchTestHarness
             }
         }
         finally { SharedTestSupport.RemoveTempDirectory(directory); }
+    }
+
+    private static string ReadProbeCapture(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
     }
 
     internal static void AssertWindowless(JsonElement report)

@@ -22,6 +22,28 @@ public sealed record GoalBriefRevisionResult(
     bool RefinedCriteriaReDerived)
 {
     public IReadOnlyList<HumanInputRequestId> ClosedPlannerEvidenceRequestIds { get; init; } = [];
+
+    internal static GoalBriefRevisionResult Capture(Goal goal, GoalBriefVersion version, int? refinedCriteriaCount,
+        bool refinedCriteriaReDerived, IReadOnlyList<HumanInputRequestId> closedPlannerEvidenceRequestIds)
+    {
+        var notYetStarted = goal.Tasks
+            .Where(task => task.Status is WorkTaskStatus.Pending or WorkTaskStatus.Assigned)
+            .Select(task => task.Id)
+            .ToArray();
+        var inFlight = goal.Tasks
+            .Where(task => task.Status is WorkTaskStatus.Running or WorkTaskStatus.WaitingForHuman)
+            .Select(task => task.Id)
+            .ToArray();
+        var completed = goal.Tasks
+            .Where(task => task.Status == WorkTaskStatus.Completed)
+            .Select(task => task.Id)
+            .ToArray();
+        return new GoalBriefRevisionResult(goal.Id, version, notYetStarted, inFlight, completed,
+            refinedCriteriaCount, refinedCriteriaReDerived)
+        {
+            ClosedPlannerEvidenceRequestIds = closedPlannerEvidenceRequestIds
+        };
+    }
 }
 
 public sealed record GoalBriefAnswerSupersession(

@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Xunit;
@@ -215,6 +216,7 @@ public sealed class CandidateManifestIdentityMemoTests
                 ["GIT_CONFIG_NOSYSTEM"] = "1",
                 ["GIT_ATTR_NOSYSTEM"] = "1"
             };
+            DotnetChildProfileEnvironment.Apply(_gitEnvironment!);
             try
             {
                 Directory.CreateDirectory(Worktree);

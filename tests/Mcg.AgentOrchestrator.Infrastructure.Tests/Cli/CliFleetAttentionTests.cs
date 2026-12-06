@@ -881,6 +881,7 @@ public sealed class CliFleetAttentionTests
             start.Environment.Clear();
             foreach (var key in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "DOTNET_ROOT", "ProgramFiles", "USERPROFILE", "LOCALAPPDATA" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = Repository;
             start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Registry.RegistryDirectory;
             start.Environment["MCG_ORCHESTRATOR_DATA"] = Data;

@@ -120,6 +120,7 @@ public sealed class WorkerBuildSeedTests
                 ["GIT_CONFIG_NOSYSTEM"] = "0",
                 ["GIT_ATTR_NOSYSTEM"] = "1"
             };
+            DotnetChildProfileEnvironment.Apply(environment);
 
             File.WriteAllText(systemConfig, "[core]\n\tautocrlf = false\n");
             Assert.Null(WorkerBuildRepositorySeed.ReadGitInputs(executable, environment, out _));
@@ -153,6 +154,7 @@ public sealed class WorkerBuildSeedTests
                 ["GIT_CONFIG_NOSYSTEM"] = "1",
                 ["GIT_ATTR_NOSYSTEM"] = "1"
             };
+            DotnetChildProfileEnvironment.Apply(environment);
 
             File.WriteAllText(configPath, config, new UTF8Encoding(encoderShouldEmitUTF8Identifier: withBom));
             Assert.Equal("false", Git(profile.FullName, "config", "--file", configPath, "--get", "core.autocrlf"));
@@ -194,6 +196,7 @@ public sealed class WorkerBuildSeedTests
                 ["GIT_CONFIG_NOSYSTEM"] = "1",
                 ["GIT_ATTR_NOSYSTEM"] = "1"
             };
+            DotnetChildProfileEnvironment.Apply(environment);
             File.WriteAllText(configPath, $"[core]\n{setting}\n");
 
             var result = GitCli.RunProgressExecutable(executable, profile.FullName, ["init", "-b", "main"],

@@ -44,6 +44,7 @@ public sealed class GitExecutableResolutionTests : IDisposable
             ["PATH"] = "caller-path", ["HOME"] = root, ["PLINK_PROTOCOL"] = "custom",
             ["MSYSTEM"] = "wrong-system", ["MSYS"] = "caller-msys", ["GIT_INDEX_FILE"] = "owned-index"
         };
+        DotnetChildProfileEnvironment.Apply(environment);
         installation.ApplyEnvironment(environment);
         Assert.Equal("MINGW64", environment["MSYSTEM"]);
         Assert.Equal("custom", environment["PLINK_PROTOCOL"]);
@@ -55,6 +56,7 @@ public sealed class GitExecutableResolutionTests : IDisposable
         Assert.False(environment.ContainsKey("EXEPATH"));
 
         var later = new Dictionary<string, string?> { ["PATH"] = "later-path", ["HOME"] = "later-home" };
+        DotnetChildProfileEnvironment.Apply(later);
         installation.ApplyEnvironment(later);
         Assert.EndsWith("later-home\\bin;later-path", later["PATH"]);
         Assert.Equal("ssh", later["PLINK_PROTOCOL"]);
@@ -70,6 +72,7 @@ public sealed class GitExecutableResolutionTests : IDisposable
             ["HOMEDRIVE"] = Path.GetPathRoot(root), ["HOMEPATH"] = root[Path.GetPathRoot(root)!.Length..],
             ["USERPROFILE"] = "profile-fallback"
         };
+        DotnetChildProfileEnvironment.Apply(environment);
         installation.ApplyEnvironment(environment);
         Assert.Equal(root, environment["HOME"]);
         environment.Remove("HOME");

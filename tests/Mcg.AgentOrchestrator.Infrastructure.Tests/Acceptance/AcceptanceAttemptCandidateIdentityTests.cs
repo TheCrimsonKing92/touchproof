@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Runtime.Loader;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -211,6 +212,7 @@ public sealed class AcceptanceAttemptCandidateIdentityTests : IDisposable
                 ["GIT_CONFIG_NOSYSTEM"] = "1",
                 ["GIT_ATTR_NOSYSTEM"] = "1"
             };
+            DotnetChildProfileEnvironment.Apply(environment!);
             var result = GitCli.RunDirect(directory, 15_000, environment, args);
             Assert.True(result.ProcessStarted && !result.DrainTimedOut && result.ExitCode == 0,
                 $"git {string.Join(' ', args)}: {result.Error}{result.Output}");

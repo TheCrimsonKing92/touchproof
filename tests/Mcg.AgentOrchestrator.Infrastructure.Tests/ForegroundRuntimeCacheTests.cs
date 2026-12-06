@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -296,6 +297,7 @@ public sealed class ForegroundRuntimeCacheTests
             start.Environment.Clear();
             foreach (var name in new[] { "SystemRoot", "WINDIR", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
                 start.Environment[name] = Environment.GetEnvironmentVariable(name);
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             start.Environment["OS"] = "Windows_NT";
             start.Environment["PATH"] = ShimDirectory + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
             start.Environment["PATHEXT"] = ".COM;.EXE;.BAT;.CMD";

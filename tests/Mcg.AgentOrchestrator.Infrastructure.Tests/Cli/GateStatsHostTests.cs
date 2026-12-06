@@ -24,8 +24,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         var lines = Lines(Dispatch());
         Assert.Equal(new[]
         {
-            "attemptId=g2\toutcome=cancelled\tsampleCount=12\tlaunchesPerSecond=1.25\tcommittedBytes.peak=200\tcommittedBytes.p95=175\tfutureCounter.peak=18446744073709551615\tfutureCounter.p95=9007199254740993\tpeakJobBytes.peak=40\tpeakJobBytes.p95=35",
-            "attemptId=g1\toutcome=completed\tsampleCount=1\tlaunchesPerSecond=-\tbusyMillicores.peak=1250\tbusyMillicores.p95=1250\tcommitLimitBytes.peak=1000\tcommitLimitBytes.p95=1000\tcommittedBytes.peak=150\tcommittedBytes.p95=150",
+            "attemptId=g2\toutcome=cancelled\tsampleCount=12\tlaunchesPerSecond=1.25\tcommittedBytes.peak=200\tcommittedBytes.p95=175\tfutureCounter.peak=18446744073709551615\tfutureCounter.p95=9007199254740993\tpeakJobBytes.peak=40\tpeakJobBytes.p95=35\tkernelCoreSeconds=-",
+            "attemptId=g1\toutcome=completed\tsampleCount=1\tlaunchesPerSecond=-\tbusyMillicores.peak=1250\tbusyMillicores.p95=1250\tcommitLimitBytes.peak=1000\tcommitLimitBytes.p95=1000\tcommittedBytes.peak=150\tcommittedBytes.p95=150\tkernelCoreSeconds=-",
             "resource=busyCores\tstatus=unavailable",
             "resource=committedBytes\tstatus=available\tB=160\tD=40\tC=1000\tlimit=800\tpredictedUsage=240\theadroom=560",
             "resource=spawnLatency\tstatus=unavailable",
@@ -41,6 +41,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 ("peakJobBytes", 40, 35)),
             gate => AssertGate(gate, "g1", "completed", 1, null,
                 ("busyMillicores", 1250, 1250), ("commitLimitBytes", 1000, 1000), ("committedBytes", 150, 150)));
+        Assert.All(report.GetProperty("gates").EnumerateArray(),
+            gate => Assert.Equal(JsonValueKind.Null, gate.GetProperty("kernelCoreSeconds").ValueKind));
         var headroom = report.GetProperty("headroom");
         AssertUnavailable(headroom.GetProperty("busyCores"));
         AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
@@ -153,7 +155,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "\tdiskQueueDepthMilli.peak=2500\tdiskQueueDepthMilli.p95=1250" +
             "\twaitP95Ticks.peak=7500\twaitP95Ticks.p95=125" +
             "\tcreateP50Ms.peak=2.5\tcreateP50Ms.p95=1.2345" +
-            "\tcreateP95Ms.peak=5\tcreateP95Ms.p95=3.75\twaitP95Ms.peak=0.75\twaitP95Ms.p95=0.0125",
+            "\tcreateP95Ms.peak=5\tcreateP95Ms.p95=3.75\twaitP95Ms.peak=0.75\twaitP95Ms.p95=0.0125" +
+            "\tkernelCoreSeconds=-",
             Lines(Dispatch())[0]);
 
         using var json = JsonDocument.Parse(Dispatch("--json"));
@@ -349,6 +352,40 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         Assert.Equal(0.5, spawn.GetProperty("headroomMs").GetDouble());
         Assert.Equal(soloRate == "-" ? "null" : soloRate, spawn.GetProperty("soloLaunchesPerSecond").GetRawText());
         Assert.Equal(pairedRate == "-" ? "null" : pairedRate, spawn.GetProperty("pairedLaunchesPerSecond").GetRawText());
+    }
+
+    [Fact]
+    public void HostReport_PrintsKernelPeakCoreSecondsInTextAndJson()
+    {
+        WriteStore(
+            Summary("capacity", """
+                "busyMillicores":{"peak":4500,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000},
+                "committedBytes":{"peak":5000000000,"p95":4000000000},
+                "peakJobBytes":{"peak":1000000000,"p95":800000000},
+                "commitLimitBytes":{"peak":9000000000,"p95":8000000000}
+                """),
+            Summary("fractional", """
+                "kernelTimeTicks":{"peak":12345678,"p95":10000000}
+                """));
+
+        var lines = Lines(Report(10));
+        Assert.EndsWith("\tkernelCoreSeconds=1.2345678", lines[0], StringComparison.Ordinal);
+        Assert.EndsWith("\tkernelCoreSeconds=60", lines[1], StringComparison.Ordinal);
+
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        Assert.Equal(new[] { "fractional", "capacity" }, Attempts(report));
+        Assert.Collection(report.GetProperty("gates").EnumerateArray(),
+            gate => Assert.Equal(1.2345678, gate.GetProperty("kernelCoreSeconds").GetDouble()),
+            gate => Assert.Equal(60, gate.GetProperty("kernelCoreSeconds").GetDouble()));
+
+        var headroom = report.GetProperty("headroom");
+        AssertPrediction(headroom.GetProperty("busyCores"), 1.5, 3, 10, 8, 7.5, 0.5);
+        AssertPrediction(headroom.GetProperty("committedBytes"), 4000000000, 1000000000, 9000000000,
+            7200000000, 6000000000, 1200000000);
+        Assert.Equal("busyCores", report.GetProperty("binding").GetString());
     }
 
     [Fact]

@@ -355,6 +355,7 @@ public sealed class WorkspaceInvocationStartupTests
             start.Environment.Clear();
             foreach (var key in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "DOTNET_ROOT", "ProgramFiles", "USERPROFILE", "LOCALAPPDATA" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             // PowerShell needs .EXE in PATHEXT to invoke and wait for the configured native host.
             // Without it the host can outlive the shell and retain the fixture's current directory.
             start.Environment["PATHEXT"] = ".COM;.EXE;.BAT;.CMD";

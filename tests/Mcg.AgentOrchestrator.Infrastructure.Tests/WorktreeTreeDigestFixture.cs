@@ -20,6 +20,7 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
             if (Environment.GetEnvironmentVariable(name) is { } value) childEnvironment[name] = value;
         childEnvironment["HOME"] = Root;
         childEnvironment["USERPROFILE"] = Root;
+        DotnetChildProfileEnvironment.Apply(childEnvironment!);
         childEnvironment["XDG_CONFIG_HOME"] = Root;
         childEnvironment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         if (globalConfig is not null)

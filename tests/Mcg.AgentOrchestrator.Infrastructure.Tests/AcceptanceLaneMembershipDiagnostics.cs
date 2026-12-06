@@ -17,8 +17,9 @@ internal static class AcceptanceLaneMembershipDiagnostics
             $"baseline={Lanes(item.BaselineLanes)} | resolved={Lanes(item.ResolvedLanes)}"));
         lines.Add("Repair: rename each class so its name contains one of its owning lane's " +
             "FullyQualifiedName~ substrings in config/acceptance-manifest.json " +
-            "(for example ConductorBatchLoopTests<Suffix> for the DotnetBuildSlots collection); " +
-            "do not edit the manifest.");
+            "(for example ConductorBatchLoopTests<Suffix> for the DotnetBuildSlots collection). " +
+            "For explicit placement, edit config/acceptance-manifest.json and pin the class in " +
+            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs together.");
         return string.Join(Environment.NewLine, lines);
     }
 

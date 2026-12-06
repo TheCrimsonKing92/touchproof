@@ -86,6 +86,8 @@ internal static class AcceptanceCohortVerificationClassifier
                 ? InfrastructureClassification(
                     AcceptanceCohortInfrastructureReasonCodes.OwnerProtectedConfiguration,
                     ownerProtectedCheck.OutputTail ?? result.OutputTail ?? ownerProtectedCheck.Name)
+                : result.ExitCode != 0 && AcceptanceCohortBuildDiagnostics.FindCompilerErrorLines(result).Count > 0
+                ? new AcceptanceCohortGateClassification(AcceptanceCohortGateOutcome.Failed)
                 : InfrastructureClassification(
                     AcceptanceCohortInfrastructureReasonCodes.TrxEvidenceIncoherent,
                     result.OutputTail ?? "Acceptance verification did not produce coherent TRX evidence.");

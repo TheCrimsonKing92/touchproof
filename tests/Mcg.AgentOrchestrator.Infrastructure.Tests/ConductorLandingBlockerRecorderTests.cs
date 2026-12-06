@@ -8,30 +8,49 @@ public sealed class ConductorLandingBlockerRecorderTests
     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
 
     [Fact]
-    public void ObserveDependencyWait_VerifiedDependent_RecordsTypedKindWithFullIds()
+    public void ReconcilerWait_ReplaysPersistedClock_AndStartsNewClockForNextDependency()
     {
         var original = new AgentOrchestratorKernel();
-        var goal = original.CreateGoal("verified dependent");
+        var first = original.CreateGoal("first dependency").Id;
+        var second = original.CreateGoal("second dependency").Id;
+        var id = original.CreateGoal("verified dependent").Id;
         var snapshot = original.ExportSnapshot();
         var kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
         {
-            Goals = [snapshot.Goals.Single() with { Status = GoalStatus.Verified }]
+            Goals = snapshot.Goals.Select(goal => goal.Id == id.Value
+                ? goal with { Status = GoalStatus.Verified, DependsOn = [first.Value, second.Value] }
+                : goal).ToArray()
         });
-        GoalId[] dependencies = [new("abcdef01000000000000000000000002"), new("abcdef01000000000000000000000001")];
-        const string ids = "abcdef01000000000000000000000002,abcdef01000000000000000000000001";
-        const string reason = "waiting on dependency abcdef01";
-        var kind = $"dependency:{ids}/dependency-wait";
         HashSet<GoalId> changed = [];
+        var kind = $"dependency:{first.Value}/dependency-wait";
 
-        ConductorLandingBlockerRecorder.ObserveDependencyWait(kernel, goal, dependencies, reason, Start, changed);
+        Evaluate(Start);
 
-        Assert.Equal(new GoalLandingBlocker(kind, reason, $"{kind}:{ids}", Start, "conductor", "next-tick"),
-            kernel.GetGoal(goal.Id).LandingBlocker);
-        Assert.Equal(goal.Id, Assert.Single(changed));
+        var blocker = new GoalLandingBlocker(kind, $"waiting on dependency {first.Value[..8]}",
+            $"{kind}:{first.Value}", Start, "conductor", "next-tick");
+        Assert.Equal(blocker, kernel.GetGoal(id).LandingBlocker);
+        Assert.Equal(id, Assert.Single(changed));
+        kernel = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot());
         changed.Clear();
-        ConductorLandingBlockerRecorder.ObserveDependencyWait(kernel, goal, dependencies, reason, Start.AddHours(1), changed);
-        Assert.Equal(Start, kernel.GetGoal(goal.Id).LandingBlocker!.Since);
+        var restarted = kernel.GetGoal(id);
+        ConductorLandingBlockerRecorder.Observe(kernel, restarted, TypedHold("criterion-evidence-hold"),
+            Start.AddHours(1), changed);
+        ConductorLandingBlockerRecorder.Observe(kernel, restarted,
+            new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, "advance"), Start.AddHours(1), changed);
+        Evaluate(Start.AddHours(1));
+        Assert.Equal(blocker, restarted.LandingBlocker);
         Assert.Empty(changed);
+
+        kernel.MarkKnownCompletedDependencyGoals([first]);
+        Evaluate(Start.AddHours(2));
+
+        Assert.Equal(id, Assert.Single(changed));
+        var replacement = Assert.IsType<GoalLandingBlocker>(restarted.LandingBlocker);
+        Assert.Equal($"dependency:{second.Value}/dependency-wait", replacement.Kind);
+        Assert.Equal(Start.AddHours(2), replacement.Since);
+
+        void Evaluate(DateTimeOffset now) => ConductorDependencyEdgeReconciler.Evaluate(
+            kernel.GetGoal(id), [], [], kernel, out _, new HashSet<string>(), changed, now);
     }
 
     [Fact]
@@ -67,6 +86,45 @@ public sealed class ConductorLandingBlockerRecorderTests
             out _, new HashSet<string>(), changed, observedAt: Start.AddMinutes(1)));
         Assert.Null(goal.LandingBlocker);
         Assert.Equal(dependentId, Assert.Single(changed));
+    }
+
+    [Fact]
+    public void LandingSideWait_UsesPersistedClockAtDeadline()
+    {
+        var original = new AgentOrchestratorKernel();
+        var dependency = original.CreateGoal("active dependency").Id;
+        var dependent = original.CreateGoal("verified dependent").Id;
+        var snapshot = original.ExportSnapshot();
+        var kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = snapshot.Goals.Select(goal => goal.Id == dependent.Value
+                ? goal with { Status = GoalStatus.Verified, DependsOn = [dependency.Value] }
+                : goal).ToArray()
+        });
+        kernel.GetGoal(dependency).ObserveLandingBlocker(
+            new("landing/review", "proof missing", "review", Start, "operator", "review"));
+        var goal = kernel.GetGoal(dependent);
+        ConductorDependencyEdgeReconciler.Evaluate(goal, [], [], kernel, out _, new HashSet<string>(), [],
+            observedAt: Start);
+        var wait = Assert.IsType<GoalLandingBlocker>(goal.LandingBlocker);
+        Assert.Equal(Start, wait.Since);
+
+        var deadline = Start.AddHours(24);
+        var beforeDeadline = ConductorDependencyHoldEvaluator.Evaluate(goal, [], [], kernel,
+            out var requiredBeforeDeadline, observedAt: deadline.AddTicks(-1));
+        Assert.Equal($"waiting on dependency {dependency.Value[..8]}", beforeDeadline);
+        Assert.False(requiredBeforeDeadline);
+
+        var atDeadline = ConductorDependencyHoldEvaluator.Evaluate(goal, [], [], kernel,
+            out var requiredAtDeadline, observedAt: deadline);
+        Assert.True(requiredAtDeadline);
+        Assert.Equal($"dependency escalated: {dependency.Value[..8]} dependency-wait-aged-out after 24h; " +
+            $"dependency={dependency.Value}; blocker=landing/review: proof missing", atDeadline);
+        Assert.Equal(wait, goal.LandingBlocker);
+
+        Assert.Null(ConductorDependencyHoldEvaluator.Evaluate(goal, [dependency.Value], [], kernel,
+            out var requiredAfterLanding, observedAt: deadline));
+        Assert.False(requiredAfterLanding);
     }
 
     [Fact]

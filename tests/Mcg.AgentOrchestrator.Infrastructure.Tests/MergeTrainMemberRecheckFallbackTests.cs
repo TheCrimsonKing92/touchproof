@@ -90,23 +90,79 @@ public sealed class MergeTrainMemberRecheckFallbackTests
             };
         })!;
         AssertFallback(fixture, outcome, "execution-failure");
-        Assert.Equal(2, fixture.Calls.Count);
-        Assert.Equal(new[] { "fail", "unavailable", "unrun" }, outcome.Members.Select(member => member.Result));
-        Assert.Null(outcome.CpuMillisecondsTotal);
-        Assert.Equal("train-attribution", Assert.Single(fixture.Events).Kind);
-        Assert.Contains("result=unavailable", fixture.Events[0].Detail);
-        Assert.Contains("result=unrun cpu_ms=unavailable", fixture.Events[0].Detail);
+        Assert.Equal(fixture.Members, fixture.Calls);
+        Assert.Equal(new[] { "fail", "unavailable", "unavailable" }, outcome.Members.Select(member => member.Result));
+        Assert.Equal(mode is "null" or "throw" ? (long?)null : 30L, outcome.CpuMillisecondsTotal);
+        var logged = Assert.Single(fixture.Events);
+        Assert.Equal("train-attribution", logged.Kind);
+        Assert.Equal(2, logged.Detail.Split("result=unavailable").Length - 1);
+    }
+
+    [Fact]
+    public void InvalidEvidenceFirstMember_ContinuesAndImplicatesFailingMember()
+    {
+        using var fixture = new MergeTrainMemberRecheckFixture();
+        var outcome = fixture.Run((member, _, selection, _) =>
+        {
+            if (member == fixture.Members[0])
+                throw new MergeTrainMemberRecheckUnavailableException(new("invalid-evidence", detail: "missing-provenance"));
+            return fixture.Execution(selection, fails: member == fixture.Members[2]);
+        })!;
+
+        Assert.Equal(fixture.Members, fixture.Calls);
+        Assert.Equal(new[] { "unavailable", "pass", "fail" }, outcome.Members.Select(member => member.Result));
+        Assert.Equal("execution-failure", outcome.FallbackReason);
+        Assert.Equal(fixture.Members[2], Assert.Single(outcome.Implicated(fixture.Receipt)));
+        var implicated = Assert.Single(fixture.Implicated);
+        Assert.Equal(fixture.Members[2].GoalId, implicated.Key);
+        Assert.Equal("member-recheck", implicated.Value);
+        var ejection = Assert.Single(fixture.Ejections);
+        Assert.Equal(fixture.Members[2].GoalId, ejection.GoalId);
+        Assert.Equal(MergeTrainEjectionReason.RedAttributedMember, ejection.Reason);
+        Assert.Equal(fixture.Members[..2], outcome.Remaining(fixture.Receipt));
+        var logged = Assert.Single(fixture.Events);
+        Assert.Equal("train-attribution", logged.Kind);
+        Assert.Contains("unavailable_reason=invalid-evidence detail=\"missing-provenance\"", logged.Detail);
+    }
+
+    [Theory]
+    [InlineData(true, "fail")]
+    [InlineData(false, "pass")]
+    public void UnavailableMemberWithoutMixedResults_ImplicatesNobody(bool fails, string completedResult)
+    {
+        using var fixture = new MergeTrainMemberRecheckFixture();
+        var outcome = fixture.Run((member, _, selection, _) =>
+            member == fixture.Members[0] ? null : fixture.Execution(selection, fails))!;
+
+        AssertFallback(fixture, outcome, "execution-failure");
+        Assert.Equal(fixture.Members, fixture.Calls);
+        Assert.Equal(new[] { "unavailable", completedResult, completedResult }, outcome.Members.Select(member => member.Result));
     }
 
     [Fact]
     public void NoCompletedMember_UsesAttemptEvent_WithoutAttributionEvent()
     {
         using var fixture = new MergeTrainMemberRecheckFixture();
-        var outcome = fixture.Run((_, _, _, _) => null)!;
+        var outcome = fixture.Run((member, _, _, _) =>
+        {
+            if (member == fixture.Members[0])
+                throw new MergeTrainMemberRecheckUnavailableException(new("invalid-evidence", detail: "missing-provenance"));
+            if (member == fixture.Members[1])
+                throw new MergeTrainMemberRecheckUnavailableException(new("tree-mismatch", detail: "before-run"));
+            return null;
+        })!;
         AssertFallback(fixture, outcome, "execution-failure");
-        Assert.Single(fixture.Calls);
-        Assert.Equal("train-member-recheck", Assert.Single(fixture.Events).Kind);
-        Assert.Equal(new[] { "unavailable", "unrun", "unrun" }, outcome.Members.Select(member => member.Result));
+        Assert.Equal(fixture.Members, fixture.Calls);
+        Assert.All(outcome.Members, member => Assert.Equal("unavailable", member.Result));
+        var logged = Assert.Single(fixture.Events);
+        Assert.Equal("train-member-recheck", logged.Kind);
+        Assert.StartsWith("MEMBER_RECHECK ", logged.Detail);
+        Assert.Contains($"member={fixture.Members[0].GoalId.Value} candidate_revision={fixture.Members[0].CandidateRevision} " +
+            "result=unavailable cpu_ms=unavailable unavailable_reason=invalid-evidence detail=\"missing-provenance\"", logged.Detail);
+        Assert.Contains($"member={fixture.Members[1].GoalId.Value} candidate_revision={fixture.Members[1].CandidateRevision} " +
+            "result=unavailable cpu_ms=unavailable unavailable_reason=tree-mismatch detail=\"before-run\"", logged.Detail);
+        Assert.Contains($"member={fixture.Members[2].GoalId.Value} candidate_revision={fixture.Members[2].CandidateRevision} " +
+            "result=unavailable cpu_ms=unavailable unavailable_reason=no-run", logged.Detail);
     }
 
     [Fact]

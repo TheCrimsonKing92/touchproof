@@ -72,6 +72,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsAnalyzerAuthority
             "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT", "NUGET_PACKAGES" })
             if (Environment.GetEnvironmentVariable(key) is { } value)
                 info.Environment[key] = value;
+        DotnetChildProfileEnvironment.Apply(info.Environment);
         var temporary = Path.Combine(Path.GetDirectoryName(projectRoot)!, "temp");
         Directory.CreateDirectory(temporary);
         info.Environment["TEMP"] = temporary;

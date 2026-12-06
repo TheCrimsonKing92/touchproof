@@ -80,6 +80,7 @@ public sealed class BuildReceiptLedgerScriptTests
         info.Environment.Clear();
         foreach (var key in new[] { "PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "HOME", "ProgramFiles", "PSModulePath" })
             if (Environment.GetEnvironmentVariable(key) is { } value) info.Environment[key] = value;
+        DotnetChildProfileEnvironment.Apply(info.Environment);
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
             "-File", driver, Path.Combine(RepositoryRoot(), "scripts", "BuildReceiptLedger.psm1"), root, tree })
             info.ArgumentList.Add(argument);

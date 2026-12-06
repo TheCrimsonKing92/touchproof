@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class CliGoalIsolationCommand
 {
-    internal const string Usage = "Usage: goal-isolation <goal-prefix> <solo|none> [--reason <text>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
+    internal const string Usage = "Usage: goal-isolation <goal-prefix> <solo|none> [--reason <text>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]" +
+        " [--operator-actor <actor>] [--actor-kind <human|agent>]";
 
     internal static bool IsCommand(IReadOnlyList<string> args) =>
         args.Count > 0 && args[0].Equals(OperatorIntentVerbs.GoalIsolation, StringComparison.OrdinalIgnoreCase);

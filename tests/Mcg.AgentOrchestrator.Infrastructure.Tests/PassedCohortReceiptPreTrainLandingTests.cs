@@ -11,7 +11,7 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
         RunPassedReceiptPrelanding(refuseCarry: false);
 
     [Fact]
-    public void LateCohortBindingRefusal_ReservesTrainForPeerAndThirdGoal() =>
+    public void PassedCohortReceipt_RebindsStaleFullGateAndLandsPairBeforeTrainSelection() =>
         RunPassedReceiptPrelanding(refuseCarry: true);
 
     private static void RunPassedReceiptPrelanding(bool refuseCarry)
@@ -93,15 +93,16 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
                 "The completed pair was discarded before the pre-landing pass despite its current passed receipt.");
             var landings = new List<ConductorLandingReceipt>();
             driver.SuccessfulLandingSink = landings.Add;
-            var reservations = new List<ConductorAcceptanceCapacitySnapshot>();
-            using var emptyCensus = refuseCarry ? GateLoadContextProbe.PushLiveGateOccupantProbe(() => []) : null;
             if (refuseCarry)
             {
                 Assert.True(passedReceipt.HasAuthoritativeLandingEvidence);
                 Assert.Equal(firstCandidate, passedReceipt.Identity.Members.Single(member => member.GoalId == first.Id).CandidateRevision);
-                Assert.Empty(GoalOperationJournal.ReadRefusedCarryHolds(repo, first.Id));
-                // The runner has reserved capacity by this point. Observe it without launching the gate.
-                driver.SetCohortGateBackgroundStartForTests(_ => reservations.Add(driver.GetActiveAcceptanceCohortCapacity()));
+                var obligation = Assert.Single(first.GetLandingPrerequisiteObligations(firstCandidate));
+                Assert.Equal(firstBound, obligation.ExpectedCandidateSha);
+                Assert.False(GoalWorktrees.TryComputePatchEquivalence(repo, firstBound, firstCandidate, "main",
+                    boundCandidateCarry: true, out _, out _, out _));
+                Assert.False(IntegrationOnlyCandidateDrift.TryProve(repo, firstBound, firstCandidate, "main",
+                    GoalWorktrees.BranchName(first.Id), out _));
             }
             var logPath = Path.Combine(workspace.OrchestratorDirectory, "logs", "preland.jsonl");
             BatchTickSummary? observedTick = null;
@@ -112,24 +113,6 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
                 onTick: summary => observedTick = summary);
 
             var progress = string.Join(" | ", observedTick?.ProgressLines ?? []);
-            if (refuseCarry)
-            {
-                var refusal = Assert.Single(GoalOperationJournal.ReadRefusedCarryHolds(repo, first.Id));
-                var binding = Assert.Single(refusal.Bindings);
-                Assert.Equal(firstCandidate, refusal.BranchSha);
-                Assert.Equal(firstBound, binding.BoundSha);
-                var reservation = Assert.Single(Assert.Single(reservations).ActiveRoots);
-                Assert.True(reservation.MemberGoalIds.SetEquals([second.Id.Value, third.Id.Value]));
-                Assert.Contains(observedTick!.ProgressLines!, line =>
-                    line.Contains("result=held reason=criterion-binding-refused-carry", StringComparison.Ordinal) &&
-                    line.Contains($"goal={first.Id.Value[..8]} gatesLaunched=0", StringComparison.Ordinal) &&
-                    line.Contains(binding.ObligationId, StringComparison.Ordinal));
-                Assert.Null(driver.ParallelAcceptanceAttemptCoordinator.TryReadLatest(first.Id.Value));
-                Assert.Equal(1, verifier.RunCount);
-                Assert.Empty(landings);
-                return;
-            }
-
             Assert.Contains($"prelanded=true outcome=passed receipt={passedReceipt.ReceiptId}", progress);
             Assert.True(first.Status == GoalStatus.Completed,
                 $"Expected first cohort member to land; status={first.Status}; progress={progress}");
@@ -137,6 +120,13 @@ public sealed class PassedCohortReceiptPreTrainLandingTests : AcceptanceCohortWo
                 $"Expected second cohort member to land; status={second.Status}; progress={progress}");
             Assert.Contains(landings, landing => landing.GoalId == first.Id.Value);
             Assert.Contains(landings, landing => landing.GoalId == second.Id.Value);
+            if (refuseCarry)
+            {
+                var obligation = Assert.Single(first.CriterionEvidenceObligations);
+                Assert.Equal(firstCandidate, obligation.ExpectedCandidateSha);
+                Assert.True(obligation.HasSatisfiedEvidenceFor(firstCandidate));
+                Assert.Empty(GoalOperationJournal.ReadRefusedCarryHolds(repo, first.Id));
+            }
             Assert.DoesNotContain(File.ReadAllLines(logPath), line =>
                 line.Contains("ACCEPTANCE_TRAIN", StringComparison.Ordinal) &&
                 (line.Contains(first.Id.Value[..8], StringComparison.Ordinal) ||

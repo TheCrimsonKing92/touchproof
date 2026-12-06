@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.IO.Enumeration;
@@ -60,6 +61,9 @@ internal sealed record StorageRetentionResult(
     // Counts only bytes observed under a writer lease and covered by decisions for the two attempt families.
     public IReadOnlyDictionary<string, long> RetainedBytesByReason { get; init; } =
         StorageRetentionMaintenance.SumRetainedAttemptBytes([]);
+
+    internal IReadOnlyDictionary<string, AcceptanceArtifactOwnerBackfill.Outcome> AcceptanceArtifactOwnerBackfills { get; init; } =
+        ReadOnlyDictionary<string, AcceptanceArtifactOwnerBackfill.Outcome>.Empty;
 }
 
 internal static partial class StorageRetentionMaintenance
@@ -325,7 +329,8 @@ internal static partial class StorageRetentionMaintenance
 
             return BuildResult(sweepId, decisions, attemptDecisions.RetainedBytes()) with
             {
-                Duration = Stopwatch.GetElapsedTime(startedTimestamp)
+                Duration = Stopwatch.GetElapsedTime(startedTimestamp),
+                AcceptanceArtifactOwnerBackfills = attemptDecisions.OwnerBackfills
             };
         }
         finally
@@ -457,8 +462,15 @@ internal static partial class StorageRetentionMaintenance
     {
         private readonly Dictionary<string, (EvidenceRetentionDecision Decision, long Bytes)> _observations =
             new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, AcceptanceArtifactOwnerBackfill.Outcome> _ownerBackfills =
+            new(StringComparer.OrdinalIgnoreCase);
 
         internal List<EvidenceRetentionDecision> Decisions => decisions;
+        internal IReadOnlyDictionary<string, AcceptanceArtifactOwnerBackfill.Outcome> OwnerBackfills =>
+            _ownerBackfills.AsReadOnly();
+
+        internal void RecordOwnerBackfill(string goalDirectory, AcceptanceArtifactOwnerBackfill.Outcome outcome) =>
+            _ownerBackfills[Path.GetFullPath(goalDirectory)] = outcome;
 
         internal IReadOnlyDictionary<string, long> RetainedBytes() =>
             SumRetainedAttemptBytes(_observations.Values);
@@ -1094,7 +1106,22 @@ internal static partial class StorageRetentionMaintenance
                 }
             }
 
-            foreach (var path in Directory.EnumerateFiles(goalDirectory, "*", SearchOption.AllDirectories))
+            IEnumerable<string> artifactPaths;
+            try
+            {
+                var files = Directory.GetFiles(goalDirectory, "*", SearchOption.AllDirectories);
+                var backfill = AcceptanceArtifactOwnerBackfill.RunInventory(goalDirectory, goal.GoalId, attempts, files);
+                attemptDecisions.RecordOwnerBackfill(goalDirectory, backfill);
+                ownerRecords = new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId);
+                artifactPaths = files;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // If the snapshot fails, let the existing per-file sweep enumerate without backfilling.
+                artifactPaths = Directory.EnumerateFiles(goalDirectory, "*", SearchOption.AllDirectories);
+            }
+
+            foreach (var path in artifactPaths)
             {
                 // The records remain evidence for subsequent sweeps, including when an artifact is published again.
                 if (AcceptanceArtifactOwnerRecord.IsCommittedPath(path))

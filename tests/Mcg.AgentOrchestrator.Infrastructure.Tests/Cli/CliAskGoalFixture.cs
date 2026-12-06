@@ -111,6 +111,7 @@ internal sealed class CliAskGoalFixture : IDisposable
         foreach (var name in new[] { "PATH", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "DOTNET_ROOT",
             "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = Root;
         start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(Root, "registry");
         start.Environment[OrchestratorDataRoot.EnvironmentVariable] = Path.Combine(Root, "data");

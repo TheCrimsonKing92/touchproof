@@ -1437,7 +1437,8 @@ public sealed class Goal
         ImmutableInterlocked.Update(ref _timeline, timeline =>
             timeline.Remove(progressEvent, ReferenceEqualityComparer.Instance));
 
-    internal GoalBriefVersion ReviseBrief(string newBrief, string? reason, DateTimeOffset recordedAt)
+    internal GoalBriefVersion ReviseBrief(
+        string newBrief, string? reason, DateTimeOffset recordedAt, bool allowUnchanged = false)
     {
         if (IsTerminal)
         {
@@ -1452,7 +1453,8 @@ public sealed class Goal
 
         var normalizedBrief = newBrief.Trim();
         var current = AuthoritativeBrief;
-        if (string.Equals(NormalizeLineEndings(current.Text), NormalizeLineEndings(normalizedBrief), StringComparison.Ordinal))
+        if (!allowUnchanged &&
+            string.Equals(NormalizeLineEndings(current.Text), NormalizeLineEndings(normalizedBrief), StringComparison.Ordinal))
         {
             throw new GoalBriefRevisionNoChangeException(
                 $"Submitted brief is identical to authoritative brief v{current.Version} after line-ending normalization.");

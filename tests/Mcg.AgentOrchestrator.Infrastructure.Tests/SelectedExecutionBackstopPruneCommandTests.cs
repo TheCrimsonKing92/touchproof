@@ -141,6 +141,7 @@ public sealed class SelectedExecutionBackstopPruneCommandTests : IDisposable
             if (Environment.GetEnvironmentVariable(name) is { } value)
                 start.Environment[name] = value;
         }
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(_root, "registry");
         start.Environment[OrchestratorDataRoot.EnvironmentVariable] = Path.Combine(_root, "data");
         start.Environment["OLLAMA_BASE_URL"] = "http://127.0.0.1:1";

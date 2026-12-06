@@ -20,7 +20,7 @@ public sealed class MergeTrainMemberRecheckDiagnosticsTests : IDisposable
         Assert.Contains("exception=IOException message=\"cannot materialise\"", fixture.Events[0].Detail);
         fixture.Run((_, _, _, _) => throw new InvalidOperationException("replay must not run"));
         Assert.Single(fixture.Events);
-        Assert.Single(fixture.Calls);
+        Assert.Equal(3, fixture.Calls.Count);
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public sealed class MergeTrainMemberRecheckDiagnosticsTests : IDisposable
             }, "member-run", token);
             throw new InvalidOperationException("acquisition must fail");
         })!;
-        Assert.Equal(1, acquisitions);
+        Assert.Equal(3, acquisitions);
         var reason = AssertUnavailable(fixture, outcome, "build-lease-not-acquired");
         Assert.Equal(nameof(DotnetBuildSlotsBusyException), reason.ExceptionType);
         Assert.Equal(exception.Message, reason.Message);
@@ -154,10 +154,10 @@ public sealed class MergeTrainMemberRecheckDiagnosticsTests : IDisposable
         using var fixture = new MergeTrainMemberRecheckFixture();
         var outcome = fixture.Run((member, _, selection, _) =>
             member == fixture.Members[0] ? fixture.Execution(selection, true) : null)!;
-        Assert.Equal(new[] { "fail", "unavailable", "unrun" }, outcome.Members.Select(member => member.Result));
+        Assert.Equal(new[] { "fail", "unavailable", "unavailable" }, outcome.Members.Select(member => member.Result));
         Assert.Null(outcome.Members[0].Unavailable);
-        Assert.Null(outcome.Members[2].Unavailable);
-        Assert.Equal(1, fixture.Events[0].Detail.Split("unavailable_reason=").Length - 1);
+        Assert.Equal("no-run", Assert.IsType<MergeTrainMemberRecheckUnavailable>(outcome.Members[2].Unavailable).Code);
+        Assert.Equal(2, fixture.Events[0].Detail.Split("unavailable_reason=").Length - 1);
         using var passing = new MergeTrainMemberRecheckFixture();
         var complete = passing.Run((member, _, selection, _) => passing.Execution(selection, member == passing.Members[0]))!;
         Assert.All(complete.Members, member => Assert.Null(member.Unavailable));
@@ -333,12 +333,13 @@ public sealed class MergeTrainMemberRecheckDiagnosticsTests : IDisposable
         Assert.Equal(code, reason.Code);
         Assert.All(outcome.Members.Skip(1), member =>
         {
-            Assert.Equal("unrun", member.Result);
-            Assert.Null(member.Unavailable);
+            Assert.Equal("unavailable", member.Result);
+            Assert.Equal(code, Assert.IsType<MergeTrainMemberRecheckUnavailable>(member.Unavailable).Code);
         });
         var logged = Assert.Single(fixture.Events).Detail;
         Assert.Contains($"member={fixture.Members[0].GoalId.Value} candidate_revision={fixture.Members[0].CandidateRevision} result=unavailable ", logged);
         Assert.Contains($" unavailable_reason={code}", logged);
+        Assert.Equal(3, logged.Split("unavailable_reason=").Length - 1);
         Assert.Empty(fixture.Implicated);
         Assert.Empty(fixture.Ejections);
         return reason;

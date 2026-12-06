@@ -310,11 +310,13 @@ internal sealed class ImpactReplayFixture : IDisposable
 
     public string Git(params string[] args)
     {
-        var result = InfrastructureTestSupport.RunGitProbe(_root, args, new Dictionary<string, string>
+        var environment = new Dictionary<string, string>
         {
             ["HOME"] = _root,
             ["USERPROFILE"] = _root
-        });
+        };
+        DotnetChildProfileEnvironment.Apply(environment!);
+        var result = InfrastructureTestSupport.RunGitProbe(_root, args, environment);
         InfrastructureTestSupport.RequireCompleteGitOutput(result);
         Assert.True(result.Succeeded, result.ToString());
         return result.StandardOutput;
