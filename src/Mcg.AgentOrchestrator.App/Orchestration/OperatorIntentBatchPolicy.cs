@@ -12,7 +12,8 @@ public static class OperatorIntentBatchPolicy
         OperatorIntentVerbs.CriterionEvidenceRecord or
         OperatorIntentVerbs.CriterionEvidenceSupersede or
         OperatorIntentVerbs.CriterionEvidenceRepair or
-        OperatorIntentVerbs.CriterionEvidenceRephase;
+        OperatorIntentVerbs.CriterionEvidenceRephase or
+        OperatorIntentVerbs.CriterionEvidenceBindPublication;
 
     internal static bool IsClarificationAnswer(OperatorIntentRecord intent)
     {
@@ -37,12 +38,12 @@ public static class OperatorIntentBatchPolicy
         SelectPreparationBatch(IEnumerable<OperatorIntentRecord> target)
     {
         var intents = target.ToArray();
-        if (!intents.Any(IsSupersession)) return (intents, null);
+        if (!intents.Any(SkipsGoalPreparation)) return (intents, null);
 
         // Match claim priority and stop when the next intent needs different preparation.
         var inClaimOrder = intents.OrderBy(intent => intent.Status != OperatorIntentStatus.Claimed).ToArray();
-        var supersessionOnly = IsSupersession(inClaimOrder[0]);
-        var prepared = inClaimOrder.TakeWhile(intent => IsSupersession(intent) == supersessionOnly).ToArray();
+        var skipGoalPreparation = SkipsGoalPreparation(inClaimOrder[0]);
+        var prepared = inClaimOrder.TakeWhile(intent => SkipsGoalPreparation(intent) == skipGoalPreparation).ToArray();
         if (!prepared.Any(intent => intent.Verb == OperatorIntentVerbs.Retry)) return (prepared, null);
 
         // A retry can claim an answer past the preparation boundary while it waits.
@@ -51,8 +52,9 @@ public static class OperatorIntentBatchPolicy
         return (prepared, retryAnswerIds);
     }
 
-    internal static bool IsSupersession(OperatorIntentRecord intent) =>
-        intent.Verb == OperatorIntentVerbs.CriterionEvidenceSupersede;
+    // These intents edit a named duty and must see its stored state before any bulk publication bind.
+    internal static bool SkipsGoalPreparation(OperatorIntentRecord intent) => intent.Verb is
+        OperatorIntentVerbs.CriterionEvidenceSupersede or OperatorIntentVerbs.CriterionEvidenceBindPublication;
 
     // Clarification answers may share a pass because each writes rows keyed by its own item or intent.
     // retry reads retry-cause clarification and task lifecycle state changed by sibling intents.
