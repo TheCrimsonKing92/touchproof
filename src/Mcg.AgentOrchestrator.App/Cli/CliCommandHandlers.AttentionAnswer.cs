@@ -7,7 +7,11 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 internal static partial class CliCommandHandlers
 {
     private static bool HandleAttentionAnswer(
-        IReadOnlyList<string> parts, CliExecutionContext context, CollaborationItemStore store)
+        IReadOnlyList<string> parts, CliExecutionContext context, CollaborationItemStore store) =>
+        HandleAttentionAnswer(parts, store, (_, _) => context);
+
+    internal static bool HandleAttentionAnswer(IReadOnlyList<string> parts, CollaborationItemStore store,
+        Func<string, CollaborationItem?, CliExecutionContext> loadContext)
     {
         parts = AttentionAnswerMetadata.StripBriefEdits(parts, out var scopeGrant, out var criterionOwnerMapping);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
@@ -25,6 +29,7 @@ internal static partial class CliCommandHandlers
         var globalClarification = ResolveClarificationByExactShortId(
             clarifications, clarifications, idOrGoal,
             $"Id '{idOrGoal}' is ambiguous ({{0}} matches); use a goal-scoped id from `attention show <goal-id>` or a full correlation key.");
+        var context = loadContext(idOrGoal, globalClarification);
         var globalHumanRequest = globalClarification is null && context.Kernel.HumanInputRequests.Any(request =>
             request.Id.Value.StartsWith(idOrGoal, StringComparison.OrdinalIgnoreCase));
         if (globalClarification is null && !globalHumanRequest &&
@@ -97,13 +102,7 @@ internal static partial class CliCommandHandlers
             JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
             attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance,
             DateTimeOffset.UtcNow, ActorKind: attribution.ActorKind);
-        var intentStore = SqliteOperatorIntentStore.ForDirectories(
-            context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory);
-        var persisted = intentStore.EnqueueAsync(intent).GetAwaiter().GetResult();
-        OperatorIntentSubmissionOutput.PrintAnswer(persisted, context.Workspace.OrchestratorDirectory, goal.Id.Value, emitAgentReadEnvelope);
-        var exitCode = OperatorIntentSubmissionWait.RunIfRequested(persisted.Id, intentStore, Console.Out, waitSeconds);
-        if (exitCode != 0)
-            throw new CliExitException(exitCode);
+        IntentOnlyAttentionRoute.EnqueueAnswer(context.Workspace, intent, goal.Id.Value, emitAgentReadEnvelope, waitSeconds);
         return false;
     }
 }
