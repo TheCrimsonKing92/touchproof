@@ -49,7 +49,7 @@ internal static class RootCheckoutLandingGuard
 
     internal static string? ReadSymbolicHead(Func<string, string[], GitCli.GitResult> runGit, string root)
     {
-        var result = runGit(root, ["symbolic-ref", "-q", "HEAD"]);
+        var result = GitMetadataLookup.Run(root, ["symbolic-ref", "-q", "HEAD"], runGit);
         return Complete(result) && result.Output.Trim().StartsWith("refs/heads/", StringComparison.Ordinal)
             ? result.Output.Trim() : null;
     }

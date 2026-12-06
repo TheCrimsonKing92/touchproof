@@ -34,11 +34,12 @@ internal sealed record AcceptanceChangedTestClassSeeds(
                 if (classes.Length > 0)
                 {
                     inventory ??= inventoryFor(check).Classes.Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
-                    if (inventory.IsSupersetOf(classes))
+                    var present = classes.Where(inventory.Contains).ToArray();
+                    if (present.Length > 0)
                     {
                         if (!declaredClasses.TryGetValue(check.Project, out var names))
                             declaredClasses.Add(check.Project, names = new(StringComparer.Ordinal));
-                        names.UnionWith(classes);
+                        names.UnionWith(present);
                         mappedSources.Add(Path.GetRelativePath(worktreePath, path));
                         continue;
                     }

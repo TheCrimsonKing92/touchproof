@@ -1,6 +1,10 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -20,6 +24,10 @@ internal static class TestTamperAnalysis
 
     private static readonly Regex TautologyPattern = new(
         @"Assert\.True\(\s*true\s*\)|Assert\.False\(\s*false\s*\)|Assert\.Equal\(\s*(?<v>\w+)\s*,\s*\k<v>\s*\)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex HunkRangePattern = new(
+        @"^@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? \+([0-9]{1,9})(?:,([0-9]{1,9}))? @@",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static string[] DiffBaseArgs(string integrationBranch) => ["git", "diff", "--unified=0", $"{integrationBranch}...HEAD"];
@@ -45,26 +53,60 @@ internal static class TestTamperAnalysis
         if (result.ExitCode != 0)
             return new AcceptanceCheckResult(CheckName, true, 0, null, Advisory: true, ResultSummary: "diff unavailable");
 
-        var signals = AnalyzeTestFileDiff(FilterTestFileDiffSections(result.Output), sanctionedRemovedTests);
-
-        if (signals.Count == 0)
-            return new AcceptanceCheckResult(CheckName, true, 0, null, Advisory: true, ResultSummary: "no test degradation detected");
+        var diff = FilterTestFileDiffSections(GitOutput(result));
+        var lines = diff.Split('\n');
+        var patches = ReadSourcePatches(lines);
+        var names = PossibleHelperNames(patches, lines);
+        var sources = names.Count == 0 || result.CaptureLimited
+            ? null
+            : await ReadBaseTestSourcesAsync(args => runner(
+                args, worktreePath, engineSettings.ResolveCheckTimeout(null), cancellationToken),
+                integrationBranch, diff, patches, names, lines).ConfigureAwait(false);
+        var analysis = AnalyzeTestFileDiff(lines, sanctionedRemovedTests, patches, names, sources);
+        var degradationCount = analysis.Degradations.Count;
+        var summary = degradationCount == 0
+            ? "no test degradation detected"
+            : $"{degradationCount} test degradation signal(s)";
+        if (analysis.HelperCredits.Count > 0 && degradationCount == 0)
+            summary += $"; {analysis.HelperCredits.Count} helper credit(s)";
 
         return new AcceptanceCheckResult(
-            CheckName, false, 1,
-            string.Join(Environment.NewLine, signals),
+            CheckName, degradationCount == 0, degradationCount == 0 ? 0 : 1,
+            degradationCount + analysis.HelperCredits.Count == 0 ? null :
+                string.Join(Environment.NewLine, analysis.Degradations.Concat(analysis.HelperCredits)),
             Advisory: true,
-            ResultSummary: $"{signals.Count} test degradation signal(s)");
+            ResultSummary: summary);
     }
 
     internal static bool IsTestFile(string path) =>
         path.Contains("Tests", StringComparison.OrdinalIgnoreCase);
 
-    private static List<string> AnalyzeTestFileDiff(
+    internal sealed record TestTamperDiffAnalysis(
+        IReadOnlyList<string> Degradations,
+        IReadOnlyList<string> HelperCredits);
+
+    internal static TestTamperDiffAnalysis AnalyzeTestFileDiff(
         string diff,
-        IReadOnlyList<string> sanctionedRemovedTests)
+        IReadOnlyList<string> sanctionedRemovedTests,
+        IReadOnlyDictionary<string, string>? baseTestSources)
+    {
+        var lines = diff.Split('\n');
+        var patches = ReadSourcePatches(lines);
+        return AnalyzeTestFileDiff(lines, sanctionedRemovedTests, patches, PossibleHelperNames(patches, lines), baseTestSources);
+    }
+
+    private static TestTamperDiffAnalysis AnalyzeTestFileDiff(
+        string[] diffLines,
+        IReadOnlyList<string> sanctionedRemovedTests,
+        IReadOnlyList<SourcePatch> patches,
+        HashSet<string> possibleNames,
+        IReadOnlyDictionary<string, string>? baseTestSources)
     {
         var signals = new List<string>();
+        var helperCredits = new List<string>();
+        HashSet<int> helperAssertionLines = baseTestSources is null || possibleNames.Count == 0
+            ? []
+            : FindHelperAssertionCredits(diffLines, patches, possibleNames, baseTestSources, sanctionedRemovedTests, helperCredits);
         var fileStats = new List<TestFileDiffStats>();
         string? currentFile = null;
         string? pendingFile = null;
@@ -108,9 +150,9 @@ internal static class TestTamperAnalysis
             tautologies.Clear();
         }
 
-        foreach (var rawLine in diff.Split('\n'))
+        for (var diffIndex = 0; diffIndex < diffLines.Length; diffIndex++)
         {
-            var line = rawLine.TrimEnd('\r');
+            var line = diffLines[diffIndex].TrimEnd('\r');
 
             if (line.StartsWith("--- a/", StringComparison.Ordinal))
             {
@@ -150,7 +192,7 @@ internal static class TestTamperAnalysis
                     if (trimmed.StartsWith("Assert.", StringComparison.Ordinal))
                     {
                         assertRemoved++;
-                        if (inSanctionedRemovedMethod)
+                        if (inSanctionedRemovedMethod || helperAssertionLines.Contains(diffIndex))
                             sanctionedAssertRemoved++;
                     }
                     if (TestAttrPattern.IsMatch(trimmed))
@@ -223,7 +265,7 @@ internal static class TestTamperAnalysis
                 $"diff-wide {netTestAttrRemoved} test method(s) removed ({FormatTestFileDiffDetails(fileStats)})");
         }
 
-        return signals;
+        return new TestTamperDiffAnalysis(signals, helperCredits);
     }
 
     private static bool TryGetTestMethodName(string line, out string methodName)
@@ -281,6 +323,478 @@ internal static class TestTamperAnalysis
         int AssertAdded,
         int TestAttrRemoved,
         int TestAttrAdded);
+
+    private sealed record SourcePatch(string? Before, string? After, int Start, int End, IReadOnlyList<SourceHunk> Hunks);
+
+    private sealed record SourceHunk(int OldStart, int OldCount, int NewStart, int NewCount, int Header, int End);
+
+    private sealed record PatchedSource(SyntaxNode BaseRoot, SyntaxNode? CandidateRoot, Dictionary<int, int> RemovedLines);
+
+    private sealed record RemovedDeclaration(SyntaxNode Node, string Path, string Name, string Identity, bool DeclaredTest);
+
+    private static List<SourcePatch> ReadSourcePatches(string[] lines)
+    {
+        var patches = new List<SourcePatch>();
+        for (var start = 0; start < lines.Length;)
+        {
+            if (!lines[start].StartsWith("diff --git ", StringComparison.Ordinal))
+            {
+                start++;
+                continue;
+            }
+
+            var end = start + 1;
+            while (end < lines.Length && !lines[end].StartsWith("diff --git ", StringComparison.Ordinal))
+                end++;
+
+            string? before = null, after = null;
+            var i = start + 1;
+            for (; i < end && !lines[i].StartsWith("@@", StringComparison.Ordinal); i++)
+            {
+                var line = lines[i].TrimEnd('\r', '\t');
+                if (line.StartsWith("--- ", StringComparison.Ordinal))
+                    before = DecodeDiffSidePath(line[4..], "a/");
+                else if (line.StartsWith("+++ ", StringComparison.Ordinal))
+                    after = DecodeDiffSidePath(line[4..], "b/");
+            }
+
+            if (IsCSharpTestFile(before) || IsCSharpTestFile(after))
+            {
+                var hunks = new List<SourceHunk>();
+                while (i < end)
+                {
+                    var header = i++;
+                    while (i < end && !lines[i].StartsWith("@@", StringComparison.Ordinal))
+                        i++;
+
+                    var match = HunkRangePattern.Match(lines[header]);
+                    if (!match.Success)
+                    {
+                        hunks.Clear();
+                        break;
+                    }
+
+                    var oldCount = Count(2);
+                    var newCount = Count(4);
+                    hunks.Add(new SourceHunk(Number(1) - Math.Sign(oldCount), oldCount,
+                        Number(3) - Math.Sign(newCount), newCount, header, i));
+
+                    int Count(int group) => match.Groups[group].Success ? Number(group) : 1;
+                    int Number(int group) => int.Parse(match.Groups[group].Value, System.Globalization.CultureInfo.InvariantCulture);
+                }
+
+                patches.Add(new SourcePatch(before, after, start, end, hunks));
+            }
+
+            start = end;
+        }
+
+        return patches;
+    }
+
+    private static HashSet<string> PossibleHelperNames(IReadOnlyList<SourcePatch> patches, string[] lines)
+    {
+        // A snippet only selects files for reading. The complete base and patched sources prove removal.
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var patch in patches.Where(patch => IsCSharpTestFile(patch.Before)))
+        {
+            foreach (var hunk in patch.Hunks.Where(hunk => hunk.OldCount > 0))
+            {
+                var removed = lines[(hunk.Header + 1)..hunk.End]
+                    .Where(line => line.StartsWith('-')).Select(line => line[1..]);
+                var snippet = string.Join('\n', removed);
+                if (hunk.OldStart != 0)
+                    snippet = "class DiffSnippet {\n" + snippet + "\n}";
+
+                foreach (var node in CSharpSyntaxTree.ParseText(snippet).GetRoot().DescendantNodes())
+                {
+                    if (node is MethodDeclarationSyntax method && MethodBody(method) is not null && !IsTestMethod(method))
+                        names.Add(method.Identifier.ValueText);
+                    else if (node is TypeDeclarationSyntax { Parent: TypeDeclarationSyntax } type &&
+                             type.Identifier.ValueText != "DiffSnippet")
+                        names.Add(type.Identifier.ValueText);
+                }
+            }
+        }
+
+        names.Remove(string.Empty);
+        return names;
+    }
+
+    private static async Task<Dictionary<string, string>?> ReadBaseTestSourcesAsync(
+        Func<string[], Task<GoalAcceptanceVerifier.CommandResult>> runGit,
+        string integrationBranch,
+        string filteredDiff,
+        IReadOnlyList<SourcePatch> patches,
+        HashSet<string> names,
+        string[] diffLines)
+    {
+        var mergeBase = await runGit(["git", "merge-base", integrationBranch, "HEAD"]).ConfigureAwait(false);
+        var revision = GitOutput(mergeBase).Trim();
+        if (!Succeeded(mergeBase) || revision.Length is not (40 or 64) || !revision.All(Uri.IsHexDigit))
+            return null;
+
+        var pinnedDiff = await runGit(["git", "diff", "--unified=0", revision, "HEAD"]).ConfigureAwait(false);
+        if (!Succeeded(pinnedDiff) || !filteredDiff.Equals(FilterTestFileDiffSections(GitOutput(pinnedDiff)), StringComparison.Ordinal))
+            return null;
+
+        // Search the whole pinned tree. Include C# identifier escapes in the prefilter;
+        // Roslyn resolves the identifier text and discards comments and literals below.
+        var patterns = names.Order(StringComparer.Ordinal).Append(@"\u").Append(@"\U")
+            .SelectMany(name => new[] { "-e", name });
+        var grep = await runGit(["git", "grep", "--full-name", "-l", "-z", "-F", "-I", .. patterns,
+            revision, "--", ":(icase,glob)**/*.cs"]).ConfigureAwait(false);
+        if (grep.ExitCode is not (0 or 1) || grep.CaptureLimited || grep.TimedOut)
+            return null;
+
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var matches = GitOutput(grep);
+        var prefix = revision + ":";
+        if (grep.ExitCode == 0)
+        {
+            if (!matches.EndsWith('\0'))
+                return null;
+
+            foreach (var entry in matches[..^1].Split('\0'))
+            {
+                if (!entry.StartsWith(prefix, StringComparison.Ordinal))
+                    return null;
+                var path = entry[prefix.Length..];
+                if (IsCSharpTestFile(path))
+                    paths.Add(path);
+            }
+        }
+        else if (matches.Length != 0)
+        {
+            return null;
+        }
+
+        // A new declaration can be added to a file whose base version contained none of the names.
+        foreach (var patch in patches)
+        {
+            if (patch.Before is { } path && HasRelevantAddition(patch, names, diffLines))
+                paths.Add(path);
+        }
+
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var path in paths.Order(StringComparer.Ordinal))
+        {
+            var source = await runGit(["git", "show", $"{revision}:{path}"]).ConfigureAwait(false);
+            if (!Succeeded(source))
+                return null;
+            sources.Add(path, GitOutput(source));
+        }
+
+        return sources;
+
+        static bool Succeeded(GoalAcceptanceVerifier.CommandResult result) =>
+            result.ExitCode == 0 && !result.CaptureLimited && !result.TimedOut;
+    }
+
+    private static string GitOutput(GoalAcceptanceVerifier.CommandResult result) => result.StandardOutput ?? result.Output;
+
+    private static bool IsCSharpTestFile(string? path) => path is not null &&
+        path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && IsTestFile(path);
+
+    private static bool HasRelevantAddition(SourcePatch patch, HashSet<string> names, string[] lines)
+    {
+        for (var i = patch.Start + 1; i < patch.End; i++)
+        {
+            var line = lines[i];
+            if (line.StartsWith('+') && !line.StartsWith("+++ ", StringComparison.Ordinal) &&
+                (line.Contains(@"\u", StringComparison.Ordinal) || line.Contains(@"\U", StringComparison.Ordinal) ||
+                 names.Any(name => line.Contains(name, StringComparison.Ordinal))))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static PatchedSource? ApplySourcePatch(SourcePatch patch, string source, string[] diffLines)
+    {
+        var baseTree = CSharpSyntaxTree.ParseText(source.TrimStart('\uFEFF'));
+        var textLines = baseTree.GetText().Lines;
+        var lineCount = textLines.Count - (textLines[^1].Span.IsEmpty ? 1 : 0);
+        var nextLine = 0;
+        var candidate = new List<string>();
+        var removedLines = new Dictionary<int, int>();
+        foreach (var hunk in patch.Hunks)
+        {
+            if (hunk.OldStart < nextLine || hunk.OldStart > lineCount)
+                return null;
+
+            while (nextLine < hunk.OldStart)
+                candidate.Add(textLines[nextLine++].ToString());
+            if (candidate.Count != hunk.NewStart)
+                return null;
+
+            for (var i = hunk.Header + 1; i < hunk.End; i++)
+            {
+                var line = diffLines[i].TrimEnd('\r');
+                if (line.Length == 0 || line.StartsWith("\\ No newline at end of file", StringComparison.Ordinal))
+                    continue;
+
+                var content = i == hunk.Header + 1 && hunk.OldStart == 0 ? line[1..].TrimStart('\uFEFF') : line[1..];
+                switch (line[0])
+                {
+                    case '+':
+                        candidate.Add(content);
+                        continue;
+                    case '-':
+                    case ' ':
+                        if (nextLine == lineCount || !content.Equals(textLines[nextLine].ToString(), StringComparison.Ordinal))
+                            return null;
+                        if (line[0] == '-')
+                            removedLines.Add(nextLine, i);
+                        else
+                            candidate.Add(content);
+                        nextLine++;
+                        break;
+                    default:
+                        return null;
+                }
+            }
+
+            if (nextLine - hunk.OldStart != hunk.OldCount || candidate.Count - hunk.NewStart != hunk.NewCount)
+                return null;
+        }
+
+        while (nextLine < lineCount)
+            candidate.Add(textLines[nextLine++].ToString());
+
+        if (patch.After is null && candidate.Count != 0)
+            return null;
+        var candidateRoot = patch.After is null ? null : CSharpSyntaxTree.ParseText(string.Join('\n', candidate)).GetRoot();
+        return new PatchedSource(baseTree.GetRoot(), candidateRoot, removedLines);
+    }
+
+    private static HashSet<int> FindHelperAssertionCredits(
+        string[] diffLines,
+        IReadOnlyList<SourcePatch> patches,
+        HashSet<string> possibleNames,
+        IReadOnlyDictionary<string, string> baseSources,
+        IReadOnlyList<string> sanctionedRemovedTests,
+        List<string> signals)
+    {
+        var patchedSources = new Dictionary<string, PatchedSource>(StringComparer.Ordinal);
+        var patchedCandidates = new List<SyntaxNode>();
+        var patchedPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var patch in patches)
+        {
+            var relevantAddition = HasRelevantAddition(patch, possibleNames, diffLines);
+            if (patch.Before is null && !relevantAddition)
+                continue;
+
+            var source = string.Empty;
+            if (patch.Before is { } path && !baseSources.TryGetValue(path, out source))
+            {
+                if (relevantAddition)
+                    return [];
+                continue;
+            }
+
+            var patched = ApplySourcePatch(patch, source, diffLines);
+            if (patched is null)
+                return [];
+
+            if (patch.Before is not null)
+            {
+                patchedPaths.Add(patch.Before);
+                if (IsCSharpTestFile(patch.Before))
+                    patchedSources[patch.Before] = patched;
+            }
+            if (patched.CandidateRoot is { } candidate)
+                patchedCandidates.Add(candidate);
+        }
+
+        var roots = baseSources.Where(source => IsCSharpTestFile(source.Key)).ToDictionary(
+            source => source.Key,
+            source => patchedSources.TryGetValue(source.Key, out var patch) ? patch.BaseRoot :
+                CSharpSyntaxTree.ParseText(source.Value.TrimStart('\uFEFF')).GetRoot(),
+            StringComparer.Ordinal);
+        var candidateDeclarations = patchedCandidates.Concat(roots.Where(file => !patchedPaths.Contains(file.Key)).Select(file => file.Value))
+            .SelectMany(root => root.DescendantNodes())
+            .Where(node => node is MethodDeclarationSyntax or TypeDeclarationSyntax)
+            .Select(DeclarationIdentity).ToHashSet(StringComparer.Ordinal);
+
+        var removed = new List<RemovedDeclaration>();
+        var testLines = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
+        foreach (var (path, patch) in patchedSources)
+        {
+            var protectedLines = new HashSet<int>();
+            testLines.Add(path, protectedLines);
+            foreach (var node in patch.BaseRoot.DescendantNodes())
+            {
+                var isTest = node is MethodDeclarationSyntax test && IsTestMethod(test);
+                if (isTest)
+                    protectedLines.UnionWith(SourceLines(node));
+
+                if (node is not (MethodDeclarationSyntax or TypeDeclarationSyntax { Parent: TypeDeclarationSyntax }) ||
+                    node.ContainsDiagnostics || !SourceLines(node).All(patch.RemovedLines.ContainsKey))
+                    continue;
+
+                if (node is MethodDeclarationSyntax method && MethodBody(method) is null)
+                    continue;
+
+                var name = DeclarationName(node);
+                var identity = DeclarationIdentity(node);
+                if (candidateDeclarations.Contains(identity))
+                    continue;
+
+                var declaredTest = isTest && node is MethodDeclarationSyntax removedTest &&
+                    removedTest.AttributeLists.Any(list => TestAttrPattern.IsMatch(list.ToString())) &&
+                    sanctionedRemovedTests.Any(declaration => DeclaredIdentityMatchesMethod(
+                        declaration, path, (node.Parent as TypeDeclarationSyntax)?.Identifier.ValueText, name));
+                if (declaredTest || !isTest && possibleNames.Contains(name))
+                    removed.Add(new RemovedDeclaration(node, path, name, identity, declaredTest));
+            }
+        }
+
+        var helpers = removed.Where(declaration => !declaration.DeclaredTest).ToHashSet();
+        if (helpers.Count == 0)
+            return [];
+
+        var references = FindHelperReferences(roots, removed, helpers);
+        // Monotone elimination retains recursive components when all of their callers qualify.
+        while (helpers.RemoveWhere(helper => references[helper.Name].Any(owner =>
+                   owner is null || !owner.DeclaredTest && !helpers.Contains(owner))) > 0)
+        {
+        }
+
+        var creditedLines = new HashSet<int>();
+        foreach (var helper in helpers.OrderBy(helper => helper.Node is TypeDeclarationSyntax)
+                     .ThenBy(helper => helper.Path, StringComparer.Ordinal).ThenBy(helper => helper.Node.SpanStart))
+        {
+            var declaredTests = FindDeclaringTests(helper, references);
+            var count = 0;
+            foreach (var line in SourceLines(helper.Node))
+            {
+                var diffIndex = patchedSources[helper.Path].RemovedLines[line];
+                if (!testLines[helper.Path].Contains(line) &&
+                    diffLines[diffIndex].AsSpan(1).TrimStart().StartsWith("Assert.", StringComparison.Ordinal) &&
+                    creditedLines.Add(diffIndex))
+                    count++;
+            }
+
+            var provenance = declaredTests.Count == 0 ? "none" : string.Join(", ", declaredTests);
+            signals.Add($"helper-credit: {helper.Path}::{helper.Identity} (assertions credited: {count}; declared tests: {provenance})");
+        }
+
+        return creditedLines;
+    }
+
+    private static Dictionary<string, HashSet<RemovedDeclaration?>> FindHelperReferences(
+        IReadOnlyDictionary<string, SyntaxNode> roots,
+        IReadOnlyList<RemovedDeclaration> removed,
+        HashSet<RemovedDeclaration> helpers)
+    {
+        var references = helpers.Select(helper => helper.Name).Distinct(StringComparer.Ordinal)
+            .ToDictionary(name => name, _ => new HashSet<RemovedDeclaration?>(), StringComparer.Ordinal);
+        var methodsByPath = removed.Where(declaration => declaration.Node is MethodDeclarationSyntax)
+            .ToLookup(declaration => declaration.Path, StringComparer.Ordinal);
+        foreach (var (path, root) in roots)
+        {
+            var methods = methodsByPath[path].ToDictionary(declaration => declaration.Node);
+            foreach (var name in root.DescendantNodes().OfType<SimpleNameSyntax>())
+            {
+                if (!references.TryGetValue(name.Identifier.ValueText, out var owners) || IsDeclarationName(name))
+                    continue;
+
+                var method = name.FirstAncestorOrSelf<MethodDeclarationSyntax>();
+                var owner = method is not null && MethodBody(method) is { } body && body.Span.Contains(name.Span) &&
+                    methods.TryGetValue(method, out var removedMethod) ? removedMethod : null;
+                owners.Add(owner);
+            }
+
+            // Disabled and malformed code cannot establish a credited caller.
+            foreach (var trivia in root.DescendantTrivia().Where(trivia =>
+                         trivia.IsKind(SyntaxKind.DisabledTextTrivia) || trivia.IsKind(SyntaxKind.SkippedTokensTrivia)))
+            {
+                foreach (var token in SyntaxFactory.ParseTokens(trivia.ToString()))
+                {
+                    if (token.IsKind(SyntaxKind.IdentifierToken) && references.TryGetValue(token.ValueText, out var owners))
+                        owners.Add(null);
+                }
+            }
+        }
+
+        return references;
+    }
+
+    private static SortedSet<string> FindDeclaringTests(
+        RemovedDeclaration helper,
+        IReadOnlyDictionary<string, HashSet<RemovedDeclaration?>> references)
+    {
+        var tests = new SortedSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<RemovedDeclaration>();
+        var pending = new Queue<RemovedDeclaration>();
+        pending.Enqueue(helper);
+        while (pending.TryDequeue(out var declaration))
+        {
+            if (!visited.Add(declaration))
+                continue;
+            if (declaration.DeclaredTest)
+            {
+                tests.Add($"{declaration.Path}::{declaration.Identity}");
+                continue;
+            }
+
+            foreach (var caller in references[declaration.Name].OfType<RemovedDeclaration>())
+                pending.Enqueue(caller);
+        }
+
+        return tests;
+    }
+
+    private static IEnumerable<int> SourceLines(SyntaxNode node)
+    {
+        var span = node.SyntaxTree.GetLineSpan(TextSpan.FromBounds(node.SpanStart, node.Span.End - 1));
+        return Enumerable.Range(span.StartLinePosition.Line, span.EndLinePosition.Line - span.StartLinePosition.Line + 1);
+    }
+
+    private static SyntaxNode? MethodBody(MethodDeclarationSyntax method) => (SyntaxNode?)method.Body ?? method.ExpressionBody?.Expression;
+
+    private static bool IsTestMethod(MethodDeclarationSyntax method) => method.AttributeLists.SelectMany(list => list.Attributes)
+        .Any(attribute =>
+        {
+            var name = attribute.Name switch
+            {
+                SimpleNameSyntax simple => simple.Identifier.ValueText,
+                QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+                AliasQualifiedNameSyntax alias => alias.Name.Identifier.ValueText,
+                _ => string.Empty
+            };
+            // Recognize conventional xUnit-derived attributes before considering helper credit.
+            return name.EndsWith("Fact", StringComparison.Ordinal) || name.EndsWith("FactAttribute", StringComparison.Ordinal) ||
+                name.EndsWith("Theory", StringComparison.Ordinal) || name.EndsWith("TheoryAttribute", StringComparison.Ordinal);
+        });
+
+    private static bool IsDeclarationName(SimpleNameSyntax name) =>
+        name.FirstAncestorOrSelf<BaseNamespaceDeclarationSyntax>() is { } ns && ns.Name.Span.Contains(name.Span) ||
+        name.Parent is NameEqualsSyntax { Parent: UsingDirectiveSyntax };
+
+    private static string DeclarationName(SyntaxNode node) => node is MethodDeclarationSyntax method
+        ? method.Identifier.ValueText
+        : ((TypeDeclarationSyntax)node).Identifier.ValueText;
+
+    private static string DeclarationIdentity(SyntaxNode node)
+    {
+        var parents = node.Ancestors().Reverse().Select(parent => parent switch
+        {
+            BaseNamespaceDeclarationSyntax ns => TokenText(ns.Name),
+            TypeDeclarationSyntax type => GenericName(type.Identifier.ValueText, type.Arity),
+            _ => null
+        }).OfType<string>();
+        var name = node is MethodDeclarationSyntax method
+            ? GenericName(method.Identifier.ValueText, method.Arity) + "(" + string.Join(",", method.ParameterList.Parameters
+                .Select(parameter => string.Concat(parameter.Modifiers.Select(token => token.ValueText)) + TokenText(parameter.Type))) + ")"
+            : GenericName(DeclarationName(node), ((TypeDeclarationSyntax)node).Arity);
+        return string.Join('.', parents.Append(name));
+
+        static string GenericName(string name, int arity) => arity == 0 ? name : $"{name}`{arity}";
+        static string TokenText(SyntaxNode? syntax) => syntax is null ? string.Empty :
+            string.Concat(syntax.DescendantTokens().Select(token => token.ValueText));
+    }
 
     internal static string FilterTestFileDiffSections(string diff)
     {

@@ -70,9 +70,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
         foreach (var selector in obligationSelectors ?? [])
         {
             // Validate shape before matching: filters and paths must never certify a partial gate.
-            var wellFormed = Regex.IsMatch(selector,
-                @"\A[_\p{L}\p{Nl}][_\p{L}\p{Nl}\p{Nd}\p{Pc}\p{Mn}\p{Mc}\p{Cf}]*(?:[.+][_\p{L}\p{Nl}][_\p{L}\p{Nl}\p{Nd}\p{Pc}\p{Mn}\p{Mc}\p{Cf}]*)*\z",
-                RegexOptions.CultureInvariant);
+            var wellFormed = AcceptanceUnresolvedObligationSelector.IsWellFormed(selector);
             var matches = wellFormed ? Resolve(selector) : [];
             var methodForm = false;
             var separator = selector.LastIndexOf('.');
