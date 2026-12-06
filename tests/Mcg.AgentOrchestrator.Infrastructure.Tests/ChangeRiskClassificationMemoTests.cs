@@ -1,4 +1,3 @@
-using System.Reflection;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -85,13 +84,13 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     }
 
     [Fact]
-    public void Classify_EmptyDiff_ReturnsNullAndRetries()
+    public void Classify_EmptyDiff_ReturnsNullAndSharesReadUntilCommitMoves()
     {
         using var fixture = new Fixture();
         var classify = fixture.NewClassifier();
         Assert.Null(fixture.PreviousResult());
 
-        AssertDiffLaunches(2, () =>
+        AssertDiffLaunches(1, () =>
         {
             Assert.Null(classify(fixture.Goal));
             Assert.Null(classify(fixture.Goal));
@@ -124,43 +123,20 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     }
 
     [Fact]
-    public void Classify_TwoDrivers_DoNotShareResults()
+    public void Classify_TwoDrivers_ShareOneDiff()
     {
         using var fixture = new Fixture();
         fixture.Commit("src/Feature.cs");
         var first = fixture.NewClassifier();
         var second = fixture.NewClassifier();
 
-        AssertDiffLaunches(2, () =>
+        AssertDiffLaunches(1, () =>
         {
             Assert.Equal(ChangeRiskTier.Behavior, first(fixture.Goal));
             Assert.Equal(ChangeRiskTier.Behavior, second(fixture.Goal));
             Assert.Equal(ChangeRiskTier.Behavior, first(fixture.Goal));
             Assert.Equal(ChangeRiskTier.Behavior, second(fixture.Goal));
         });
-    }
-
-    [Fact]
-    public void GetOrAdd_257thKey_EvictsOldestDespiteRecentHit()
-    {
-        var memo = new ChangeRiskClassificationMemo();
-        var computations = 0;
-        ChangeRiskTier? Compute() { computations++; return ChangeRiskTier.Behavior; }
-        ChangeRiskTier? Read(int key) => memo.GetOrAdd("integration", key.ToString("x40"), Compute);
-
-        for (var key = 0; key < 256; key++) Assert.Equal(ChangeRiskTier.Behavior, Read(key));
-        Assert.Equal(256, memo.Count);
-        Assert.Equal(ChangeRiskTier.Behavior, Read(0));
-        Assert.Equal(256, computations);
-        Assert.Null(memo.GetOrAdd("integration", "failed", () => null));
-        Assert.Equal(ChangeRiskTier.Behavior, Read(256));
-        Assert.Equal(256, memo.Count);
-        Assert.Equal(257, computations);
-        Assert.Equal(ChangeRiskTier.Behavior, Read(1));
-        Assert.Equal(257, computations);
-        Assert.Equal(ChangeRiskTier.Behavior, Read(0));
-        Assert.Equal(258, computations);
-        Assert.Equal(256, memo.Count);
     }
 
     private static void AssertDiffLaunches(int expected, Action action)

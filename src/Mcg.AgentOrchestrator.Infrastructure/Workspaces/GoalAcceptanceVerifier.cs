@@ -3269,6 +3269,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         }
         try
         {
+            if (arguments is ["merge-base", var first, var second] && !first.StartsWith('-') && !second.StartsWith('-'))
+                return CommitPairReadMemo.Shared.ResolveMergeBaseScalar(worktreePath, first, second);
             var startInfo = new ProcessStartInfo
             {
                 FileName = "git",
@@ -3288,10 +3290,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 try { process.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
-            if (process.ExitCode != 0)
-            {
-                return null;
-            }
+            if (process.ExitCode != 0) return null;
             var sha = process.StandardOutput.ReadToEnd().Trim();
             return sha.Length >= 7 && sha.All(Uri.IsHexDigit) ? sha : null;
         }

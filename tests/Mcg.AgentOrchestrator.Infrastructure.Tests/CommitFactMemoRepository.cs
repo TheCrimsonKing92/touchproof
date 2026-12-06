@@ -12,7 +12,6 @@ internal sealed class CommitFactMemoRepository : IDisposable
         Git("config", "user.name", "Memo fixture");
         Git("config", "user.email", "memo@example.test");
         Git("config", "commit.gpgSign", "false");
-        Git("config", "core.hooksPath", Path.Combine(Root, "no-hooks"));
         Git("commit", "--allow-empty", "-m", "base");
         Base = Git("rev-parse", "HEAD");
     }
@@ -21,6 +20,10 @@ internal sealed class CommitFactMemoRepository : IDisposable
 
     internal static string GitAt(string root, params string[] args)
     {
+        // Keep hooks disabled during fixture writes without making read proofs
+        // decline on a repository-local hooksPath override.
+        if (args[0] is "commit" or "merge" or "checkout" or "reset" or "fetch")
+            args = ["-c", $"core.hooksPath={Path.Combine(root, "no-hooks")}", .. args];
         var result = InfrastructureTestSupport.RunGitProbe(root, args);
         Assert.True(result.Succeeded, result.StandardError);
         return result.StandardOutput.Trim();

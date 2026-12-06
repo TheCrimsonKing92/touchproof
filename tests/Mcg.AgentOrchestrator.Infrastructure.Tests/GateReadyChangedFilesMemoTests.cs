@@ -14,13 +14,13 @@ public sealed class GateReadyChangedFilesMemoTests
         using var fixture = CleanFixture();
         var counter = new DiffCounter();
         var projector = Projector(fixture, counter);
-        var expected = Uncached(fixture);
-        Assert.NotEmpty(expected.Files);
+        var expected = DirectDiff(fixture);
+        Assert.NotEmpty(expected);
 
         var first = Ready(projector, fixture);
         var second = Ready(projector, fixture);
 
-        Assert.Equal(expected.Files, first.LandingPaths);
+        Assert.Equal(expected, first.LandingPaths);
         Assert.Equal(first, second);
         Assert.Equal(1, counter.Count);
     }
@@ -39,7 +39,7 @@ public sealed class GateReadyChangedFilesMemoTests
         var changed = Ready(projector, fixture);
 
         Assert.Contains(Workers + "Added.cs", changed.LandingPaths);
-        Assert.Equal(Uncached(fixture).Files, changed.LandingPaths);
+        Assert.Equal(DirectDiff(fixture), changed.LandingPaths);
         Assert.Equal(2, counter.Count);
         Assert.Equal(changed, Ready(projector, fixture));
         Assert.Equal(2, counter.Count);
@@ -62,7 +62,7 @@ public sealed class GateReadyChangedFilesMemoTests
             projector.Project(Input(fixture)));
 
         Assert.Equal(GateReadyCandidateExclusionReason.ScopeEmpty, changed.Reason);
-        Assert.Empty(Uncached(fixture).Files);
+        Assert.Empty(DirectDiff(fixture));
         Assert.Equal(2, counter.Count);
         Assert.Equal(changed, projector.Project(Input(fixture)));
         Assert.Equal(2, counter.Count);
@@ -100,19 +100,26 @@ public sealed class GateReadyChangedFilesMemoTests
     [Theory]
     [InlineData("HEAD")]
     [InlineData("goal")]
-    public void Project_UnresolvedButSuccessfulDiff_DoesNotRemember(string unresolved)
+    public void Project_UnresolvedPair_UsesSharedDiffWithoutRememberingProjectionRead(string unresolved)
     {
         using var fixture = CleanFixture();
         var counter = new DiffCounter();
+        var resolutionDeclines = 0;
         var projector = GateReadyCandidateProjector.CreateForRepository(fixture.Repository, "main",
             changedFilesGitRunner: counter.Run,
             changedFilesCommitResolver: (directory, revision) =>
-                (unresolved == "HEAD" ? revision == "HEAD" : revision.StartsWith("refs/heads/goal/"))
-                    ? null : ResolveCommit(directory, revision));
+            {
+                if (!(unresolved == "HEAD" ? revision == "HEAD" : revision.StartsWith("refs/heads/goal/")))
+                    return ResolveCommit(directory, revision);
+                resolutionDeclines++;
+                return null;
+            });
 
-        Assert.Equal(Uncached(fixture).Files, Ready(projector, fixture).LandingPaths);
-        Assert.Equal(Uncached(fixture).Files, Ready(projector, fixture).LandingPaths);
-        Assert.Equal(2, counter.Count);
+        var expected = DirectDiff(fixture);
+        Assert.Equal(expected, Ready(projector, fixture).LandingPaths);
+        Assert.Equal(expected, Ready(projector, fixture).LandingPaths);
+        Assert.Equal(2, resolutionDeclines);
+        Assert.Equal(1, counter.Count);
     }
 
     [Theory]
@@ -137,14 +144,15 @@ public sealed class GateReadyChangedFilesMemoTests
         var failed = Assert.IsType<GateReadyCandidateProjectionResult.Excluded>(
             projector.Project(Input(fixture)));
         Assert.Equal(GateReadyCandidateExclusionReason.ScopeResolutionFailed, failed.Reason);
-        Assert.Equal(Uncached(fixture).Files, Ready(projector, fixture).LandingPaths);
-        Assert.Equal(Uncached(fixture).Files, Ready(projector, fixture).LandingPaths);
+        var expected = DirectDiff(fixture);
+        Assert.Equal(expected, Ready(projector, fixture).LandingPaths);
+        Assert.Equal(expected, Ready(projector, fixture).LandingPaths);
         Assert.Equal(2, attempts);
         Assert.Equal(1, counter.Count);
     }
 
     [Fact]
-    public void Project_TwoInstances_EachComputesItsOwnDiff()
+    public void Project_TwoInstances_ShareOneDiff()
     {
         using var fixture = CleanFixture();
         var counter = new DiffCounter();
@@ -153,7 +161,7 @@ public sealed class GateReadyChangedFilesMemoTests
 
         Assert.Equal(Ready(first, fixture), Ready(second, fixture));
         Assert.Equal(Ready(first, fixture), Ready(second, fixture));
-        Assert.Equal(2, counter.Count);
+        Assert.Equal(1, counter.Count);
     }
 
     [Fact]
@@ -204,15 +212,15 @@ public sealed class GateReadyChangedFilesMemoTests
 
         var observed = memo.Resolve(fixture.Repository, fixture.GoalId);
         Assert.True(observed.Succeeded);
-        Assert.Equal(Uncached(fixture).Files, observed.Files);
+        Assert.Equal(DirectDiff(fixture), observed.Files);
         Assert.Equal(1, counter.Count);
         // Restore the old pair. A result saved under it would now contain the wrong observation.
         var reference = moveMain ? "refs/heads/main" : "refs/heads/" + GoalWorktrees.BranchName(fixture.GoalId);
         AdditiveConflictGitFixture.Git(fixture.Repository, "update-ref", reference,
             moveMain ? fixture.MainHead : fixture.OriginalHead);
-        Assert.Equal(Uncached(fixture).Files, memo.Resolve(fixture.Repository, fixture.GoalId).Files);
+        Assert.Equal(DirectDiff(fixture), memo.Resolve(fixture.Repository, fixture.GoalId).Files);
         Assert.Equal(2, counter.Count);
-        Assert.Equal(Uncached(fixture).Files, memo.Resolve(fixture.Repository, fixture.GoalId).Files);
+        Assert.Equal(DirectDiff(fixture), memo.Resolve(fixture.Repository, fixture.GoalId).Files);
         Assert.Equal(2, counter.Count);
     }
 
@@ -254,7 +262,7 @@ public sealed class GateReadyChangedFilesMemoTests
         var second = memo.Resolve(fixture.Repository, alias);
 
         Assert.True(first.Succeeded);
-        Assert.Equal(Uncached(fixture).Files, first.Files);
+        Assert.Equal(DirectDiff(fixture), first.Files);
         Assert.Equal(first, second);
         Assert.Equal(1, counter.Count);
     }
@@ -294,11 +302,14 @@ public sealed class GateReadyChangedFilesMemoTests
         GateReadyCandidateProjector projector, AdditiveConflictGitFixture fixture) =>
         Assert.IsType<GateReadyCandidateProjectionResult.Ready>(projector.Project(Input(fixture))).Projection;
 
-    private static GoalWorktreeChangedFilesResult Uncached(AdditiveConflictGitFixture fixture)
+    private static string[] DirectDiff(AdditiveConflictGitFixture fixture)
     {
-        var result = GoalWorktrees.ResolveChangedFilesAgainstHead(fixture.Repository, fixture.GoalId);
-        Assert.True(result.Succeeded, result.FailureReason);
-        return result;
+        var result = GitCli.RunDirect(fixture.Repository, "diff", "--name-only", $"HEAD...{GoalWorktrees.BranchName(fixture.GoalId)}");
+        Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
+        return result.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 
     private static string? ResolveCommit(string directory, string revision) =>
