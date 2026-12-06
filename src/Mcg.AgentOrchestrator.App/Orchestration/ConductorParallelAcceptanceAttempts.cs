@@ -579,6 +579,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     private readonly ConductEventLogWriter? _conductEventLogWriter;
     private readonly DotnetBuildStorageRoot? _buildStorageRoot;
     internal Func<string?>? GetMainFullVerificationRunId { get; set; }
+    internal Action<Exception>? ReportAdmissionCensusFailure { get; set; }
     private readonly int _conductorGenerationId;
     private readonly Func<string, TimeSpan, IDisposable?> _tryAcquireAttemptWriterLease;
     private readonly Func<string, string, CancellationToken, DotnetBuildEnvironmentLease> _acquireCohortStableSlotRound;
@@ -791,9 +792,15 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             var binding = AcceptanceHolderBinding.For(current);
             try
             {
+                if (AcceptanceHolderLease.IsMissing(binding))
+                    return ConductorParallelAcceptanceAttemptDecision.Running(current);
                 if (current.OwnerProcessStartedAt is { } started && current.OwnerExecutablePath is { } image)
                     HolderLease.ValidateRecordedHolder(binding, new(current.OwnerProcessId, started, image));
                 _ = HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(current.Kind));
+            }
+            catch (Exception ex) when (IsMissingHolderRead(ex, binding))
+            {
+                _ = MissingHolderReservesCapacity(current);
             }
             catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
             {
@@ -802,6 +809,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             return ConductorParallelAcceptanceAttemptDecision.Running(current);
         }
         current = ReadCanonicalAttempt(attempt.MetadataPath, attempt.GoalId);
+        // A stale census selection can outlive its holder. Defer to the next census without replaying its verdict.
+        if (IsReconciledMissingHolder(current))
+            return ConductorParallelAcceptanceAttemptDecision.Running(current);
+
         if (current.SupersedingMainHeadSha is not null)
         {
             return TryCompleteSupersededAttempt(current, candidate) ??
@@ -850,6 +861,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             !FocusedEvidenceAttemptDeadline.IsOverdue(attempt, now, out _, out _)))
             return null;
         if (HasPublishedFocusedEvidence(attempt))
+            return null;
+        // Without the holder file, unfinished cancellation publication must keep fencing capacity.
+        if (cancellationRecorded && AcceptanceHolderLease.IsMissing(AcceptanceHolderBinding.For(attempt)))
             return null;
 
         if (!cancellationRecorded)
@@ -3242,11 +3256,17 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         if (attempt.HolderContractVersion == 1)
         {
             var binding = AcceptanceHolderBinding.For(attempt);
+            if (AcceptanceHolderLease.IsMissing(binding)) return null;
+
             try
             {
                 if (attempt.OwnerProcessStartedAt is { } started && attempt.OwnerExecutablePath is { } image)
                     HolderLease.ValidateRecordedHolder(binding, new(attempt.OwnerProcessId, started, image));
                 if (!HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind))) return null;
+            }
+            catch (Exception ex) when (IsMissingHolderRead(ex, binding))
+            {
+                return null;
             }
             catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
             {
