@@ -138,9 +138,18 @@ public sealed class CandidateMergeBaseResolverParityTests
         repo.Run("merge-base", "--all", "refs/heads/main", "refs/heads/goal/candidate")
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
+    internal static (bool Resolved, string MergeBase) ReadGitMergeBase(string worktree, string integrationBranch)
+    {
+        // Query Git directly so the parity baseline leaves the resolver's memo cold.
+        var result = GitCli.Run(worktree, GitCli.DefaultTimeoutMilliseconds, "merge-base",
+            $"refs/heads/{integrationBranch}", "HEAD");
+        var mergeBase = result.Output.Trim();
+        return (result.Succeeded && result.ProcessStarted && !result.DrainTimedOut && mergeBase.Length != 0, mergeBase);
+    }
+
     private static (bool Resolved, string MergeBase) ResolveAndAssertParity(string worktree, int expectedFallbacks)
     {
-        var expected = GoalWorktrees.TryResolveCandidateMergeBase(worktree, "main", out var expectedBase);
+        var (expected, expectedBase) = ReadGitMergeBase(worktree, "main");
         using var census = GitLaunchWindowCensus.Install();
         using var window = census.OpenWindow("tick");
         var resolved = CandidateMergeBaseResolver.TryResolve(worktree, "main", out var mergeBase);
