@@ -25,8 +25,9 @@ public sealed class GitLaunchSubcommandAttributionTests : IDisposable
         var row = Assert.Single(LaunchesSince(before));
         Assert.Equal(new LaunchLockSite(ProbeSite, "rev-parse"), row.Site);
         Assert.Equal(1L, row.Launches);
-        Assert.Contains($"site={ProbeSite} git=rev-parse", LaunchLockSiteFormatter.FormatBySite(
-            Attribution.Snapshot().Where(row => row.Key == ClassKey).ToArray(), Attribution.SiteSnapshot(), 42));
+        var formattedRows = LaunchLockSiteFormatter.FormatBySite(
+            Attribution.Snapshot().Where(row => row.Key == ClassKey).ToArray(), Attribution.SiteSnapshot(), 42);
+        Assert.Contains(formattedRows, line => line.Contains($" site={ProbeSite} git=rev-parse ", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -57,8 +58,14 @@ public sealed class GitLaunchSubcommandAttributionTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
 
         var before = SiteCounts();
-        var git = new ProcessStartInfo("git") { ArgumentList = { "status" } };
-        using (LaunchLockSiteCapture.BeginLaunch(git))
+        var (gitExecutable, _) = InfrastructureTestSupport.CapturePreparedGitEnvironment();
+        var gitMetadata = new ProcessStartInfo(gitExecutable)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            ArgumentList = { "status" }
+        };
+        using (LaunchLockSiteCapture.BeginLaunch(gitMetadata))
         {
             var probeStart = CommandInterpreter(redirectOutput: false);
             var probe = InfrastructureTestSupport.RunGitProbeWithOwnedFileCapture(probeStart, root,
@@ -98,8 +105,8 @@ public sealed class GitLaunchSubcommandAttributionTests : IDisposable
     private ProcessStartInfo CommandInterpreter(bool redirectOutput) => new(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
     {
         WorkingDirectory = root,
-        CreateNoWindow = true,
         UseShellExecute = false,
+        CreateNoWindow = true,
         RedirectStandardOutput = redirectOutput,
         RedirectStandardError = redirectOutput,
         ArgumentList = { "/d", "/c", "exit", "0" }
