@@ -8,6 +8,7 @@ internal sealed partial class ConductorDriver
 {
     private readonly HashSet<(TaskId Task, string Guard)> _resolvedMissingBaselineRequests = [];
     private readonly RecoveryFailureSourceVerdictMemo _recoveryFailureSourceVerdicts = new();
+    private readonly RecoveryFailureSourceChangedPathReads _recoveryFailureSourceChangedPaths = new();
     internal Action<GoalId, TaskId, FindingEvidenceRequestReceipt, string>? FindingEvidenceRequestReceiptRecorder { get; set; }
     internal SelectedExecutionGateMissDetector? GateMissDetector { get; set; }
     internal (System.Reflection.Assembly App, System.Reflection.Assembly Infrastructure)? ReceiptVerifierHostForTests { get; set; }
@@ -110,11 +111,19 @@ internal sealed partial class ConductorDriver
         decision = FailedGoalFindingObservation.None;
         if (!FindingEvidenceCandidateAttribution.IsCandidateOnlyRed(candidateSha, initialArms, out var candidateOnlyRed) ||
             (allowDeveloperSourceRepair && !initialEvidence.IsValidEvidence &&
-             DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, candidateSha, initialArms, batch) is not null) ||
-            EveryFailingTestIsInsideCandidateChanges(
-                goal, batch, candidateOnlyRed.FailingTestIdentities ?? [], revisions))
+             DeveloperSourceRepairEligibility.Attribute(goal, requestingTask, candidateSha, initialArms, batch) is not null))
         {
             return true;
+        }
+
+        switch (TryEveryFailingTestIsInsideCandidateChanges(goal, batch, candidateOnlyRed.FailingTestIdentities ?? [], revisions))
+        {
+            case true:
+                return true;
+            case null:
+                decision = FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
+                    $"Failure-source attribution for candidate {candidateSha} is pending a current changed-file read.");
+                return false;
         }
 
         var candidateReceiptId = existingCandidateReceiptId ?? CreateFindingEvidenceReceiptId(
@@ -680,31 +689,24 @@ internal sealed partial class ConductorDriver
         (baselineFailingTestIdentities is null ? "" : $"; baseline_failures={CandidateRedBaselineInheritance.FormatIdentities(baselineFailingTestIdentities)}") +
         $". {additionalDetail} Repair the Developer-owned source/test anchor before any remaining focused evidence or downstream verification runs.";
 
-    internal bool EveryFailingTestIsInsideCandidateChanges(
-        Goal goal,
-        FindingEvidenceBatch batch,
+    internal bool EveryFailingTestIsInsideCandidateChanges(Goal goal, FindingEvidenceBatch batch,
         IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null) =>
+        MeasureFailureSource(goal, batch, failingTestIdentities, revisions, () => () => _getLandingFileScopes(goal), null)!.Value;
+
+    internal bool? TryEveryFailingTestIsInsideCandidateChanges(Goal goal, FindingEvidenceBatch batch,
+        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null) =>
+        MeasureFailureSource(goal, batch, failingTestIdentities, revisions,
+            () => _prepareRecoveryFailureSourceChangedPaths(goal), _recoveryFailureSourceChangedPaths);
+    internal Task? FailureSourceChangedPathReadForTests(GoalId goalId) => _recoveryFailureSourceChangedPaths.ReadForTests(goalId);
+    internal bool HasFailureSourceVerdictForTests(GoalId goalId) => _recoveryFailureSourceVerdicts.HasVerdictForTests(goalId);
+
+    private bool? MeasureFailureSource(Goal goal, FindingEvidenceBatch batch, IReadOnlyList<string> failingTestIdentities,
+        RecoveryFailureSourceVerdictMemo.RevisionPair? revisions, Func<Func<IReadOnlyList<string>>> prepareChangedPaths,
+        RecoveryFailureSourceChangedPathReads? changedPathReads) =>
         ConductorTickStepLedger.MeasureWithinWalk("walk-recovery-failure-source",
-            () => EveryFailingTestIsInsideCandidateChangesCore(goal, batch, failingTestIdentities, revisions));
-
-    private bool EveryFailingTestIsInsideCandidateChangesCore(Goal goal, FindingEvidenceBatch batch,
-        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions)
-    {
-        // The home change/source inventory cannot attribute a failure in another repository.
-        // Keyed requests need their selected repository's baseline arm instead.
-        if (!FindingEvidenceRequestNormalization.IsHomeRepository(batch.TypedRequest.Repository) ||
-            failingTestIdentities.Count == 0) return false;
-
-        var sourceRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(_executionDirectory)
-            ? Directory.GetCurrentDirectory() : _executionDirectory);
-        var goalWorktree = revisions is null ? GoalWorktrees.TryResolve(sourceRoot, goal.Id)
-            : GoalWorktrees.WorktreePath(sourceRoot, goal.Id);
-        return _recoveryFailureSourceVerdicts.GetVerdict(goal.Id, sourceRoot, goalWorktree, batch.TypedRequest.Selections,
-            failingTestIdentities, () => _getLandingFileScopes(goal), FindingFailureSources, revisions,
-            revisions is not null && _cohortWorkspace is null && (RecoveryCandidateRevision is null || PreTesterMainRevision is null) ? null : () =>
-                RecoveryFailureSourceVerdictMemo.ReadRevisions(goalWorktree, _cohortWorkspace?.IntegrationBranch,
-                RecoveryCandidateRevision is null ? null : () => ReadRecoveryCandidateRevision(goal), PreTesterMainRevision));
-    }
+            () => _recoveryFailureSourceVerdicts.GetVerdict(goal.Id, _executionDirectory, batch.TypedRequest,
+                failingTestIdentities, prepareChangedPaths, FindingFailureSources, revisions, _cohortWorkspace?.IntegrationBranch,
+                RecoveryCandidateRevision is null ? null : () => ReadRecoveryCandidateRevision(goal), PreTesterMainRevision, changedPathReads));
 
     internal static string NormalizeFindingEvidencePath(string? path) =>
         (path ?? string.Empty).Replace('\\', '/').Trim().TrimStart('.', '/');
