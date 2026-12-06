@@ -7,10 +7,12 @@ public sealed class WorkerBuildRepositoryFactsInProcessIdentityTests
     [Theory]
     [InlineData("loose")]
     [InlineData("packed")]
+    [InlineData("packed-only")]
     [InlineData("linked")]
     public void Identity_MatchesCombinedGitWithoutRevParse(string layout)
     {
-        using var fixture = new InProcessGitFixture(layout);
+        using var fixture = new InProcessGitFixture(layout == "packed-only" ? "loose" : layout);
+        if (layout == "packed-only") fixture.Git("pack-refs", "--all");
         var expected = LegacyIdentity(fixture.Worktree);
         var launches = new LaunchRecording();
         Assert.Equal(expected, WorkerBuildRepositoryFacts.ReadIdentity(fixture.Worktree));
@@ -39,14 +41,12 @@ public sealed class WorkerBuildRepositoryFactsInProcessIdentityTests
     [Theory]
     [InlineData("unsupported-config")]
     [InlineData("shadow-tag")]
-    [InlineData("packed-only")]
     [InlineData("top-level")]
     public void AnyMissOrTopLevel_UsesOriginalCombinedProcess(string shape)
     {
         using var fixture = new InProcessGitFixture();
         if (shape == "unsupported-config") fixture.Git("config", "core.hooksPath", "unused-hooks");
         if (shape == "shadow-tag") fixture.Git("tag", "trunk");
-        if (shape == "packed-only") fixture.Git("pack-refs", "--all");
         var includeTopLevel = shape == "top-level";
         var expected = LegacyIdentity(fixture.Worktree, includeTopLevel);
         var launches = new LaunchRecording();

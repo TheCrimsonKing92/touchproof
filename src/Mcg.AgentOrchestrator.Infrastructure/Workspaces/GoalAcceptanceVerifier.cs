@@ -3265,12 +3265,10 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
     internal static string? ResolveGitScalar(string worktreePath, params string[] arguments)
     {
+        var handled = GitMetadataLookup.TryAnswerRead(worktreePath, arguments, Environment.GetEnvironmentVariable, out var answer);
         if (arguments is ["rev-parse", var revision] && !revision.StartsWith('-'))
-        {
-            var resolved = GitRefFileResolver.TryResolve(worktreePath, revision, out var id);
-            GitAncestryMemo.RecordResolverResult(resolved);
-            if (resolved) return id;
-        }
+            GitAncestryMemo.RecordResolverResult(handled);
+        if (handled) return answer.ExitCode == 0 ? ParseSha(answer.Output) : null;
         try
         {
             if (arguments is ["merge-base", var first, var second] && !first.StartsWith('-') && !second.StartsWith('-'))
@@ -3294,14 +3292,15 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 try { process.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
-            if (process.ExitCode != 0) return null;
-            var sha = process.StandardOutput.ReadToEnd().Trim();
-            return sha.Length >= 7 && sha.All(Uri.IsHexDigit) ? sha : null;
+            return process.ExitCode == 0 ? ParseSha(process.StandardOutput.ReadToEnd()) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             return null;
         }
+
+        static string? ParseSha(string output) => output.Trim() is { Length: >= 7 } sha && sha.All(Uri.IsHexDigit)
+            ? sha : null;
     }
 
     private static bool GateUsesStableSlot(int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease) =>

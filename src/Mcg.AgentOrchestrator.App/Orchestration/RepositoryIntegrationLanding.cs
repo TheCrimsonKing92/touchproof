@@ -35,7 +35,7 @@ internal static class RepositoryIntegrationLanding
 
     internal static string Git(string root, params string[] arguments)
     {
-        var result = LandingExecutor.GitRunner(root, arguments);
+        var result = GitMetadataLookup.Run(root, arguments, LandingExecutor.GitRunner);
         if (!result.Succeeded || !result.ProcessStarted || result.DrainTimedOut)
             throw new InvalidOperationException($"git {arguments[0]}: {result.Output} {result.Error}");
         return result.Output.Trim();

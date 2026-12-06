@@ -46,7 +46,7 @@ public sealed class GitMetadataLookupSeamFallbackTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void SubdirectoryAndPackedOnly_AllFormsLaunchExactlyOnce(bool linked)
+    public void SubdirectoryLaunchesExactlyOnce_PackedOnlyUsesMetadata(bool linked)
     {
         using var fixture = new GitMetadataLookupFixture();
         var directory = linked ? fixture.Linked : fixture.Main;
@@ -58,7 +58,7 @@ public sealed class GitMetadataLookupSeamFallbackTests
         Assert.True(File.Exists(Path.Combine(fixture.Main, ".git", "packed-refs")));
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(fixture.Main, ".git", "refs"), "*", SearchOption.AllDirectories));
         foreach (var arguments in GitMetadataLookupFixture.Forms())
-            GitMetadataLookupFixture.Fallback(directory, arguments, checkHelper: true);
+            GitMetadataLookupFixture.AssertInProcess(directory, arguments);
     }
 
     [Theory]
