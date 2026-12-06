@@ -32,7 +32,7 @@ public sealed class AcceptanceCohortWorkflowTestsNoIdentityAttributionSkip : Acc
         }
         Assert.All(result.MemberResults.Values, member => Assert.Contains("deterministic RED; attribution=InteractionOnly",
             Assert.IsType<ConductorAdvanceOutcome.Held>(member.Outcome).Reason));
-        Assert.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(scenario.Selection.Members[0], scenario.Selection.Members[1]), scenario.Store.ReadSuppressedPairs());
+        Assert.Contains(GroupedPairFingerprint.Compute(scenario.Selection.Members[0], scenario.Selection.Members[1]), scenario.Store.ReadSuppressedPairs());
         Assert.Equal(receipt.Identity.Members.Select(member => $"{member.GoalId.Value}:{member.CandidateRevision}").Order(StringComparer.Ordinal),
             scenario.Store.ReadInteractionOnlyMemberKeys().Order(StringComparer.Ordinal));
         Assert.Equal(2, scenario.VerdictLines.Count);

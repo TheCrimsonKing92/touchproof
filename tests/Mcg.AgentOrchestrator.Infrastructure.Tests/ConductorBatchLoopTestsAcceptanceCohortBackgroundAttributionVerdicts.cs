@@ -273,7 +273,7 @@ public sealed class ConductorBatchLoopTestsAcceptanceCohortBackgroundAttribution
             }).ToArray();
             var guilty = identity.Members[0];
             receipt = Store.SaveAttribution(identity.Value, AcceptanceCohortAttributionOutcome.FirstMemberFailed,
-                partitions, ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+                partitions, GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
                 PairGoals[1].Id,
                 attributedMembers: [new AcceptanceCohortAttributedMember(
                     guilty.GoalId, 0, guilty.CandidateRevision, [FailingTest])]);

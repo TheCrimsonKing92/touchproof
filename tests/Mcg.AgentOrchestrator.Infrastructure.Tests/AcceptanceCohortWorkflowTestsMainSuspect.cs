@@ -71,7 +71,7 @@ public sealed class AcceptanceCohortWorkflowTestsMainSuspect : AcceptanceCohortW
         Assert.Equal(2, receipt.AttributedMembers.Count);
         var persisted = Assert.IsType<AcceptanceCohortReceipt>(scenario.Store.TryReadReceipt(receipt.Identity.Value));
         Assert.Equal(2, persisted.AttributedMembers.Count);
-        Assert.Equal(ConductorAcceptanceCohortSelector.PairFingerprint(
+        Assert.Equal(GroupedPairFingerprint.Compute(
             scenario.Selection.Members[0], scenario.Selection.Members[1]),
             Assert.Single(scenario.Store.ReadSuppressedPairs()));
         Assert.Empty((await scenario.Events.ReadAllAsync()).Where(evt => evt.Payload.FailureReason == "main-suspect"));

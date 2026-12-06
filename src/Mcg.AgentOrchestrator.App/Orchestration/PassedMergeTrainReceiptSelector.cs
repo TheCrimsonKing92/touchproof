@@ -126,7 +126,7 @@ internal static class PassedMergeTrainReceiptSelector
                 }
                 var members = receipt.Identity.Members.Select(member => ready[member.GoalId]).ToArray();
                 if (suppressed.Count > 0 && members.SelectMany((member, index) => members.Skip(index + 1).Select(peer =>
-                        ConductorAcceptanceCohortSelector.PairFingerprint(member, peer)))
+                        GroupedPairFingerprint.Compute(member, peer)))
                     .Any(suppressed.Contains))
                 {
                     continue;

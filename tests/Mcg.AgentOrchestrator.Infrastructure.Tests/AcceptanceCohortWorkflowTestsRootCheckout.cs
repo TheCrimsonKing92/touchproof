@@ -43,7 +43,7 @@ public sealed class AcceptanceCohortWorkflowTestsRootCheckout : AcceptanceCohort
                 kernel, [firstGoal, secondGoal], workspace, receipt, integration.CommitRevision, store,
                 ConductorAutonomyPolicy.Conservative);
 
-            Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
             Assert.False(result.MainAdvanced);
             Assert.Contains("config/acceptance-manifest.json", result.Message);
             Assert.Equal(main, RunGitOutput(repo, "rev-parse", "main").Trim());

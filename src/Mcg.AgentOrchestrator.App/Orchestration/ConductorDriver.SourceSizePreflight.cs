@@ -22,12 +22,12 @@ internal sealed partial class ConductorDriver
         AcceptanceCohortIdentity identity,
         CohortAcceptanceStore store) =>
         SourceSizeLandingPreflightExecutor.RunAcceptanceCohortSourceSizePreflight(
-            integrationPath, identity, store, BoundCohortDetail, _utcNow());
+            integrationPath, identity, store, GroupedGateDetail.Bound, _utcNow());
 
     private static MergeTrainReceipt? RunMergeTrainSourceSizePreflight(
         string integrationPath,
         MergeTrainIdentity identity,
         MergeTrainAcceptanceStore store) =>
         SourceSizeLandingPreflightExecutor.RunMergeTrainSourceSizePreflight(
-            integrationPath, identity, store, BoundCohortDetail);
+            integrationPath, identity, store, GroupedGateDetail.Bound);
 }

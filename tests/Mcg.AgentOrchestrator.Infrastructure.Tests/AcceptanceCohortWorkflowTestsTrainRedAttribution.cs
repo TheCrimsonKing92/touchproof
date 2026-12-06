@@ -526,9 +526,9 @@ public sealed class AcceptanceCohortWorkflowTestsTrainRedAttribution(CohortCandi
     {
         var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
         Assert.Equal(2, pairs.Count);
-        Assert.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(
+        Assert.Contains(GroupedPairFingerprint.Compute(
             scenario.Selection.Members[first], scenario.Selection.Members[second]), pairs);
-        Assert.Contains(ConductorAcceptanceCohortSelector.PairFingerprint(
+        Assert.Contains(GroupedPairFingerprint.Compute(
             scenario.Selection.Members[second], scenario.Selection.Members[first]), pairs);
     }
 

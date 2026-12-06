@@ -91,7 +91,7 @@ public sealed class AcceptanceCohortWorkflowTestsCheckoutSynchronization : Accep
                 }
             }
 
-            void Verify(Func<AcceptanceCohortLandingResult> land)
+            void Verify(Func<GroupedLandingResult> land)
             {
                 if (failFact)
                 {

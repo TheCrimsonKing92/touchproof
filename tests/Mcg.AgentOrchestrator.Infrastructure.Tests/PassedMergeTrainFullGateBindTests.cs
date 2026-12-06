@@ -18,7 +18,7 @@ public sealed class PassedMergeTrainFullGateBindTests : AcceptanceCohortWorkflow
 
         var result = ExecuteTrain(fixture);
 
-        Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+        Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
         Assert.Null(result.EvidenceGaps);
         Assert.Equal(fixture.Train.CommitRevision, RunGitOutput(fixture.Repository, "rev-parse", "main").Trim());
         AssertDirectBinding(fixture);
@@ -34,7 +34,7 @@ public sealed class PassedMergeTrainFullGateBindTests : AcceptanceCohortWorkflow
 
         var result = ExecuteTrain(fixture);
 
-        Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.Outcome);
+        Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
         Assert.NotNull(result.EvidenceGaps);
         Assert.Contains("reason=commit-count-mismatch", result.Message, StringComparison.Ordinal);
         Assert.Equal(fixture.Main, RunGitOutput(fixture.Repository, "rev-parse", "main").Trim());
@@ -53,7 +53,7 @@ public sealed class PassedMergeTrainFullGateBindTests : AcceptanceCohortWorkflow
 
         var result = ExecuteTrain(fixture);
 
-        Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.Outcome);
+        Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
         AssertDirectBinding(fixture);
         var control = Assert.Single(fixture.Goal.GetLandingPrerequisiteObligations(fixture.Candidate));
         Assert.Equal(CriterionEvidenceOwner.Operator, control.Owner);
@@ -99,7 +99,7 @@ public sealed class PassedMergeTrainFullGateBindTests : AcceptanceCohortWorkflow
         });
     }
 
-    private static AcceptanceCohortLandingResult ExecuteTrain(Fixture fixture) =>
+    private static GroupedLandingResult ExecuteTrain(Fixture fixture) =>
         LandingExecutor.ExecuteMergeTrain(fixture.Kernel, fixture.Goals, fixture.Workspace,
             fixture.Receipt, fixture.Train.CommitRevision, fixture.Store, ConductorAutonomyPolicy.Permissive);
 

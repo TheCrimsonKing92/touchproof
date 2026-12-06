@@ -63,7 +63,7 @@ public sealed class MergeTrainLandingEvidenceEjectionTests(
             Assert.Equal(MergeTrainGateOutcome.Passed, result.Receipt?.Outcome);
             Assert.True(result.Receipt?.HasAuthoritativeLandingEvidence);
             Assert.Equal(3, result.Receipt!.Identity.Members.Count);
-            Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, result.LandingOutcome);
+            Assert.Equal(GroupedLandingOutcome.RetryableHold, result.LandingOutcome);
             Assert.Contains(LandingDenylistOwnerGate.HoldReasonPrefix, result.Detail, StringComparison.Ordinal);
             Assert.Equal(goals.Select(goal => goal.Id.Value).Order(), result.MemberResults.Keys.Order());
             Assert.All(result.MemberResults.Values, member => Assert.IsType<ConductorAdvanceOutcome.Held>(member.Outcome));

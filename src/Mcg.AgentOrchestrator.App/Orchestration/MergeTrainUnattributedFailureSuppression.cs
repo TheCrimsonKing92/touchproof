@@ -62,8 +62,8 @@ internal static class MergeTrainUnattributedFailureSuppression
             {
                 var first = selectedMembers[i];
                 var second = selectedMembers[j];
-                fingerprints.Add(ConductorAcceptanceCohortSelector.PairFingerprint(first, second));
-                fingerprints.Add(ConductorAcceptanceCohortSelector.PairFingerprint(second, first));
+                fingerprints.Add(GroupedPairFingerprint.Compute(first, second));
+                fingerprints.Add(GroupedPairFingerprint.Compute(second, first));
             }
         }
         return fingerprints;

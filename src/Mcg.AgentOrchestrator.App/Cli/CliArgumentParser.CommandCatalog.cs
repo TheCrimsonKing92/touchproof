@@ -95,6 +95,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "promotion-facts-backfill",
     "author-draft",
     "host-exclusions",
+    CliUserPathSweepCommand.Name,
     "push-adopted",
     "conductor",
     "retention-plan",

@@ -159,19 +159,28 @@ internal static class InProcessGitFunnel
                     (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)) return false;
             var quiet = false;
             var branch = "master";
+            var emptyTemplate = false;
             for (var i = 1; i < args.Count; i++)
             {
                 if (args[i] is "-q" or "--quiet") quiet = true;
                 else if (args[i] is "-b" or "--initial-branch" && i + 1 < args.Count) branch = args[++i];
                 else if (args[i].StartsWith("--initial-branch=", StringComparison.Ordinal)) branch = args[i][17..];
+                else if (args[i] == "--template=") emptyTemplate = true;
                 else return false;
             }
             FixtureRepositoryWriter.ValidateRef("refs/heads/" + branch);
             if (!ValidBranch(branch)) return false;
-            var install = Path.GetDirectoryName(Path.GetDirectoryName(nativeGit()));
-            var templates = Path.Combine(install ?? "", "mingw64", "share", "git-core", "templates");
-            if (!Directory.Exists(templates) || File.Exists(Path.Combine(templates, "config"))) return false;
-            action = () => writer.Initialize(branch, templates);
+            if (emptyTemplate)
+            {
+                action = () => writer.Initialize(branch);
+            }
+            else
+            {
+                var install = Path.GetDirectoryName(Path.GetDirectoryName(nativeGit()));
+                var templates = Path.Combine(install ?? "", "mingw64", "share", "git-core", "templates");
+                if (!Directory.Exists(templates) || File.Exists(Path.Combine(templates, "config"))) return false;
+                action = () => writer.Initialize(branch, templates);
+            }
             output = quiet ? "" : "Initialized empty Git repository in " + writer.DotGit.Replace('\\', '/') + "/\n";
             shape = "init";
             return true;

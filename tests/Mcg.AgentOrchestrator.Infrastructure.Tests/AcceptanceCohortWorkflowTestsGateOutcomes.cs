@@ -220,7 +220,7 @@ public sealed class AcceptanceCohortWorkflowTestsGateOutcomes : AcceptanceCohort
             var store = new CohortAcceptanceStore(
                 Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
             Assert.Contains(
-                ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+                GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
                 store.ReadSuppressedPairs());
             using var connection = new SqliteConnection(
                 $"Data Source={Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db")};Pooling=False");
@@ -286,7 +286,7 @@ public sealed class AcceptanceCohortWorkflowTestsGateOutcomes : AcceptanceCohort
             store.EnsureAttributionSideEffects(
                 result.Receipt!.Identity.Value,
                 result.Receipt.Attribution,
-                ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+                GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
                 secondGoal.Id);
             Assert.Equal(1, store.ReadOvertakeCount(secondGoal.Id));
         }
@@ -353,7 +353,7 @@ public sealed class AcceptanceCohortWorkflowTestsGateOutcomes : AcceptanceCohort
             Assert.Empty(result.MemberResults);
             Assert.Contains("fallback=ordinary", result.Detail, StringComparison.Ordinal);
             Assert.Contains(
-                ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+                GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
                 store.ReadSuppressedPairs());
             Assert.Equal(0, verifier.RunCount);
         }

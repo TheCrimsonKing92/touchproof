@@ -124,7 +124,7 @@ internal sealed partial class ConductorDriver
         catch (Exception ex)
         {
             return ConductorAcceptanceCohortFocusedAttribution.Unusable(
-                ConductorCohortFocusedPassKind.InfrastructureFailure, $"{ex.GetType().Name}:{BoundCohortDetail(ex.Message)}");
+                ConductorCohortFocusedPassKind.InfrastructureFailure, $"{ex.GetType().Name}:{GroupedGateDetail.Bound(ex.Message)}");
         }
     }
 
