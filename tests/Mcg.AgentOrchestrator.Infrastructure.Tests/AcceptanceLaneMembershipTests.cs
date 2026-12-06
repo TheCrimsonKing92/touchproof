@@ -359,7 +359,7 @@ public sealed class AcceptanceLaneMembershipTests
     }
 
     [Xunit.Fact]
-    public void CarvedRemainderLaneIsOfferableFromAColdStart()
+    public void CarvedRemainderLaneIsOfferableFromAColdStart_AfterCohortRetirement()
     {
         var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot()).InfrastructureTestLanes;
         var lane = Xunit.Assert.Single(lanes, lane => lane.Name == "Remainder merge train and ratchet");

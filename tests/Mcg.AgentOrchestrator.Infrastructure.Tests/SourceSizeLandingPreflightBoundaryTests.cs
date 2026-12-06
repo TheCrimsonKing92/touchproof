@@ -2,7 +2,7 @@
 public sealed class SourceSizeLandingPreflightBoundaryTests
 {
     [Xunit.Fact]
-    public void Driver_AllLandingPaths_DelegateToExecutor()
+    public void Driver_AllLandingPaths_DelegateToExecutor_AfterCohortRetirement()
     {
         var driver = ReadSource("ConductorDriver.SourceSizePreflight.cs");
 
@@ -24,7 +24,7 @@ public sealed class SourceSizeLandingPreflightBoundaryTests
     [Xunit.InlineData("ConductorDriver.ParallelAcceptance.cs", "RunParallelLandingSourceSizePreflight(")]
     [Xunit.InlineData("ConductorDriver.AcceptanceLanding.cs", "RunInlineLandingSourceSizePreflight(")]
     [Xunit.InlineData("ConductorDriver.MergeTrains.cs", "RunMergeTrainSourceSizePreflight(")]
-    public void CallSite_LandingPath_RetainsDriverEntryPoint(string file, string method)
+    public void CallSite_LandingPath_RetainsDriverEntryPoint_AfterCohortRetirement(string file, string method)
     {
         Assert.Contains(method, ReadSource(file), StringComparison.Ordinal);
     }

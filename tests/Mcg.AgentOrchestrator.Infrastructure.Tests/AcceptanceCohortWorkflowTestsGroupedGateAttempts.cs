@@ -59,7 +59,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void AdmissionWritesOwnedAttemptBeforeReturningWithoutRunningVerifier()
+    public void AdmissionWritesOwnedAttemptBeforeReturningWithoutRunningVerifier_AfterCohortRetirement()
     {
         var (repo, kernel, goals) = CreateReadyMembers(3);
         var cleanup = CreateIsolatedCleanupContext(repo);
@@ -120,7 +120,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void SuccessorAdoptsMatchingLiveAttemptAndReplaysPublishedReceipt()
+    public void SuccessorAdoptsMatchingLiveAttemptAndReplaysPublishedReceipt_AfterCohortRetirement()
     {
         var (repo, kernel, goals) = CreateReadyMembers(3);
         var cleanup = CreateIsolatedCleanupContext(repo);
@@ -175,7 +175,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void AdoptedAttemptIsNotReinspectedAfterMainMoves()
+    public void AdoptedAttemptIsNotReinspectedAfterMainMoves_AfterCohortRetirement()
     {
         var (repo, kernel, goals) = CreateReadyMembers(3);
         var cleanup = CreateIsolatedCleanupContext(repo);
@@ -215,7 +215,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void OwnedGateResolvesRelativePathFromLaneWorktreeAndPersistsDeferral()
+    public void OwnedGateResolvesRelativePathFromLaneWorktreeAndPersistsDeferral_AfterCohortRetirement()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows bare command resolution.");
         var (repo, kernel, goals) = CreateReadyMembers(3);
@@ -267,7 +267,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
     }
 
     [Fact]
-    public void OwnedAttributionLaneReceiptsRetainGateToolResolution()
+    public void OwnedAttributionLaneReceiptsRetainGateToolResolution_AfterCohortRetirement()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows bare command resolution.");
         var (repo, kernel, goals) = CreateReadyMembers(3);
@@ -303,7 +303,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
                 }), (_, _) => Stream.Null));
 
             Assert.Equal(1, preflightCount);
-            Assert.Single(verifier.AttributionReceipts);
+            Assert.Equal(1, verifier.AttributionReceipts.Count);
             Assert.All(verifier.AttributionReceipts, receipt =>
             {
                 Assert.Equal(attempt.MainRevision, receipt.ObservedMainSha);

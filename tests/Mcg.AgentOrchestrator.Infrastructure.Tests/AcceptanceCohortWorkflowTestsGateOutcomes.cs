@@ -83,7 +83,7 @@ public sealed class AcceptanceCohortWorkflowTestsGateOutcomes : AcceptanceCohort
     }
 
     [Fact]
-    public void PersistedInfrastructureFailure_UsesBoundedHoldThenOrdinaryFallback()
+    public void PersistedInfrastructureFailure_UsesBoundedHoldThenOrdinaryFallback_AfterCohortRetirement()
     {
         var repo = CreateReducedAcceptanceCohortRepository();
         try

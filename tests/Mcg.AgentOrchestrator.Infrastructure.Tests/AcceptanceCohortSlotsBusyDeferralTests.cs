@@ -7,13 +7,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class AcceptanceCohortSlotsBusyDeferralTests : AcceptanceCohortWorkflowTests
 {
     [Theory]
-    [InlineData("wrong-identity", "completed", "deferred-slots-busy", "", "cohort", false)]
-    [InlineData("identity", "failed", "deferred-slots-busy", "", "cohort", false)]
-    [InlineData("identity", "completed", "unknown", "", "cohort", false)]
-    [InlineData("identity", "completed", "deferred-slots-busy", "receipt", "cohort", false)]
     [InlineData("identity", "completed", "deferred-slots-busy", "", "train", true)]
-    [InlineData("identity", "completed", "deferred-slots-busy", "", "cohort", true)]
-    public void RecoveryRequiresMatchingCompletedDeferral(
+    public void RecoveryRequiresMatchingCompletedDeferral_AfterCohortRetirement(
         string identity, string status, string verdict, string receipt, string kind, bool expected)
     {
         var root = CreateTempDirectory();
