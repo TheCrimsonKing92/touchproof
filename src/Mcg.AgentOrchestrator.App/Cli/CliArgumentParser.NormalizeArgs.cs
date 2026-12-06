@@ -190,7 +190,8 @@ public static IReadOnlyList<string> NormalizeArgs(string[] args)
             "--text-file",
             "--reason",
             "--reason-file",
-            "--supersede-answer");
+            "--supersede-answer",
+            "--correct-ruling");
     }
 
     if (command.Equals("backlog-close", StringComparison.OrdinalIgnoreCase))

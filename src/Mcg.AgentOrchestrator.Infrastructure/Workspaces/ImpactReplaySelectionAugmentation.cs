@@ -25,11 +25,12 @@ internal static class ImpactReplaySelectionAugmentation
         out ImpactReplayDeclaredGuardReport declaredGuards, IReadOnlyList<string>? additionalClasses,
         IReadOnlyList<string> testProjectDirectories, out AssemblyScanningGuardTestClasses.SelectionReason[] assemblyScans,
         IReadOnlyList<AssemblyScanningGuardTestClasses.ScanFile>? scanFiles = null,
-        IReadOnlyList<string>? scanChanges = null)
+        IReadOnlyList<string>? scanChanges = null, bool allowUnownedSupportPaths = false)
     {
         var changed = changedFiles.ToArray();
         declaredGuards = ImpactReplayDeclaredGuardSelection.Read(changed, sources, classes);
-        var mapped = ChangedFileTestClassPathMapper.Read(changed, sources, classes, testProjectDirectories);
+        var mapped = ChangedFileTestClassPathMapper.Read(changed, sources, classes, testProjectDirectories,
+            allowUnownedSupportPaths);
         scanChanges ??= changed;
         assemblyScans = sources.RepositoryRoot is not null && sources.Projects is { Count: > 0 } &&
             scanChanges.Any(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))

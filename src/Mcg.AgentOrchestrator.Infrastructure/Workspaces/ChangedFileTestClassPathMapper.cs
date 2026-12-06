@@ -12,7 +12,7 @@ internal static class ChangedFileTestClassPathMapper
 
     internal static ReverseDependencyTestSelection Read(IEnumerable<string> changedFiles,
         ImpactReplayTestSourceIndex sources, IReadOnlyList<AcceptanceTestClassDescriptor> classes,
-        IReadOnlyList<string> testProjectDirectories)
+        IReadOnlyList<string> testProjectDirectories, bool allowUnownedSupportPaths = false)
     {
         var changed = changedFiles.Select(Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // Literal readers cannot prove coverage of the manifest's lane membership and filters.
@@ -42,7 +42,8 @@ internal static class ChangedFileTestClassPathMapper
             if (literals.TryGetValue(path.Split('/').Last(), out var byName)) matches.UnionWith(byName);
             if (matches.Count == 0 && !IsInsideTestProject(path, testProjectDirectories))
             {
-                var projectSelection = ReadOwningProjectClasses(path, sources, known, testProjectDirectories);
+                var projectSelection = ReadOwningProjectClasses(path, sources, known, testProjectDirectories,
+                    allowUnownedSupportPaths);
                 if (projectSelection.Outcome != ReverseDependencySelectionOutcome.Resolved) return projectSelection;
                 matches.UnionWith(projectSelection.TestClassNames);
             }
@@ -52,7 +53,8 @@ internal static class ChangedFileTestClassPathMapper
     }
 
     private static ReverseDependencyTestSelection ReadOwningProjectClasses(string path,
-        ImpactReplayTestSourceIndex sources, HashSet<string> known, IReadOnlyList<string> testProjectDirectories)
+        ImpactReplayTestSourceIndex sources, HashSet<string> known, IReadOnlyList<string> testProjectDirectories,
+        bool allowUnownedSupportPaths)
     {
         if (sources.RepositoryRoot is not { } root || sources.Projects is not { } projects)
             return Unmapped();
@@ -66,7 +68,10 @@ internal static class ChangedFileTestClassPathMapper
             return Unsupported("Declared test project inventory is incomplete.");
         if (!ChangedFileOwningProjectResolver.TryResolve(root, path, declared.Select(project => project.Path).ToArray(),
                 out var referencing, out var failure))
-            return failure is null ? Unmapped() : Unsupported(failure);
+        {
+            if (failure is not null) return Unsupported(failure);
+            return allowUnownedSupportPaths ? ReverseDependencyTestSelection.Resolved([]) : Unmapped();
+        }
         var selected = new HashSet<string>(StringComparer.Ordinal);
         foreach (var project in declared.Where(project => referencing.Contains(project.Path, StringComparer.OrdinalIgnoreCase)))
         {

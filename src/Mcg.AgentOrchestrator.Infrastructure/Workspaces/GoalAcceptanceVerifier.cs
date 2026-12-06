@@ -574,7 +574,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             executionOwner.AttributionLaneScope is not null, _testOverrides, executionOwner.ProjectHomeDirectory, executionOwner.GateTestObligationSelectors, IntegrationBranch).ConfigureAwait(false);
         var effectivePlan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings,
             executionOwner.ProjectHomeDirectory, selectedExecution: selectedExecution,
-            balanceFocusedSelection: true);
+            balanceFocusedSelection: true, obligationSelectors: executionOwner.GateTestObligationSelectors);
         if (effectivePlan.UndeclaredTestProjects.Count > 0)
         {
             var message = StructuralCoverageFailureMessage.Build(worktreePath, executionOwner.ProjectHomeDirectory,
@@ -650,7 +650,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             manifest.Checks, policyRequiredChecks, policyShardPlan, effectivePlan.DotnetShardDisposition,
             effectivePlan.SemanticDeduplications, effectivePlan.Checks, effectiveChecks,
             deferredChecks.Count == 0 ? dispatchedChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
-            engineSettings.DeclaredTestSettings, selectedExecution), dispatchedChecks,
+            engineSettings.DeclaredTestSettings, selectedExecution)
+                .WithObligationRetainedChecks(effectivePlan.ObligationRetainedChecks, dispatchedChecks), dispatchedChecks,
             goalId, EmitGateProgress, _timeProvider, worktreePath, effectivePlan.BalancedLayout);
 
         if (scopedChecks is not null)
@@ -1784,9 +1785,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         AcceptanceBalancedLaneExpansion? infrastructureLaneExpansion = null,
         AcceptanceSelectedExecutionSession? selectedExecution = null,
         SelectionSourceTexts? sourceTexts = null,
-        bool balanceFocusedSelection = false)
+        bool balanceFocusedSelection = false,
+        IReadOnlyList<string>? obligationSelectors = null,
+        Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>>? obligationProjectClasses = null,
+        AcceptanceManifest? manifest = null)
     {
-        var manifest = AcceptanceManifest.Load(worktreePath, changedFiles, projectHomeDirectory);
+        manifest ??= AcceptanceManifest.Load(worktreePath, changedFiles, projectHomeDirectory);
         var dotnetShardDisposition = ClassifyDotnetShardDisposition(changedFiles);
         var policyShardPlan = BuildPolicyShardPlan(changedFiles, null,
             CandidateTreeProbe.ForRepositoryRoot(worktreePath), AcceptanceProjectTopologySource.Create(projectHomeDirectory, manifest.Checks.Select(check => check.Project).OfType<string>()), manifest.Checks.Select(check => check.Project).OfType<string>());
@@ -1825,12 +1829,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 manifest.Checks,
                 worktreePath)
             : new StructuralCoverageDeclarationPlan(policyEffectiveChecks, []);
+        var obligationRetained = ResolveObligationRetainedChecks(worktreePath, dotnetShardDisposition, changedFiles,
+            obligationSelectors, manifest.Checks, obligationProjectClasses);
         var semanticDeduplication = DeduplicateSemanticExecutionChecks(ApplyDotnetShardDisposition(
             ExpandBroadInfrastructureChecks(
                 (fullInfrastructureGate ? null : selectedExecution?.TransformProjectChecks(structuralCoverageDeclarations.Checks)) ?? structuralCoverageDeclarations.Checks,
                 infrastructureTestLanes, keepUnshardedInfrastructure: fullInfrastructureGate ||
                     policyShardPlan.RequiresFullSupportRun(InfrastructureTestsProject)),
-            dotnetShardDisposition));
+            dotnetShardDisposition, obligationRetained));
         return new EffectiveGatePlan(
             manifest,
             semanticDeduplication.Checks,
@@ -1841,7 +1847,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             structuralCoverageDeclarations.UndeclaredProjects,
             structuralCoverageApplies,
             dotnetShardDisposition,
-            semanticDeduplication.Receipts, laneExpansion.Layout, focusedExpansion);
+            semanticDeduplication.Receipts, laneExpansion.Layout, obligationRetained.Select(item => item.Receipt).ToArray(), focusedExpansion);
     }
 
     internal static IReadOnlyList<AcceptanceManifestCheck> BuildRequiredPolicyChecks(
@@ -3755,6 +3761,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         bool StructuralCoverageApplies,
         DotnetShardDisposition DotnetShardDisposition,
         IReadOnlyList<SemanticExecutionDeduplicationReceipt> SemanticDeduplications, AcceptanceBalancedLaneLayout? BalancedLayout,
+        IReadOnlyList<AcceptanceObligationRetainedCheck> ObligationRetainedChecks,
         FocusedReverseDependentLaneSplitter.Expansion? FocusedReverseDependentExpansion = null);
 
     internal sealed record SemanticExecutionDeduplicationReceipt(

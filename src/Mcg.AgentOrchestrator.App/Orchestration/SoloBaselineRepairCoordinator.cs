@@ -772,6 +772,33 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal int CountLiveCheckAttempts() => checkAttempts?.CountLiveAttempts() ?? 0;
 
+    internal bool HasLiveRechecks(Goal goal)
+    {
+        if (checkAttempts is null || readCurrentRevisions(goal) is not
+            { BranchRevision: { } candidate, MainRevision: { } main }) return false;
+
+        var findings = SoloRepairFindings(_store, goal, candidate, main,
+            readRecheckScope ?? ((owner, branch, integration) => SoloRepairRecheckScopeReader.Read(workspace, owner, branch, integration)));
+        var requests = new HashSet<(string Key, string ProofIdentity)>();
+        foreach (var finding in findings)
+        {
+            if (finding.Request is null) continue;
+            var runBaseline = !finding.Inherited;
+            if (runBaseline && (finding.OperatorAttributionPair is not null ||
+                SoloBaselineRepairStore.HasExactReplacement(finding, findings, candidate, main))) continue;
+            if (!runBaseline && _store.ReadRepairValidation(finding, main) is not null) continue;
+
+            var (key, allowCandidatePass) = runBaseline
+                ? _store.ResolveAttributionRequest(goal.Id.Value, finding, candidate, main)
+                : (SoloBaselineRepairStore.ValidationKey(finding, main), false);
+            var checkout = runBaseline ? candidate : main;
+            requests.Add((key, SoloBaselineRepairStore.FocusedProofIdentity(key, finding, checkout, main, runBaseline, allowCandidatePass)));
+        }
+
+        return requests.Count > 0 && checkAttempts.HasLiveAttemptFor(goal.Id, request =>
+            requests.Contains((request.Key, request.ProofIdentity)) && _store.ReadVerifiedCheck(request.Key, request.ProofIdentity) is null);
+    }
+
     private SoloRepairRecheckScope ReadRecheckScope(Goal goal, string candidate, string main) =>
         _recheckScopes.Read(goal.Id, candidate, main, () =>
         {
