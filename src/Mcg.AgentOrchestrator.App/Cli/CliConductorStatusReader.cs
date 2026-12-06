@@ -50,6 +50,7 @@ internal static class CliConductorStatusReader
         if (snapshot.LateFleetAdoption is { } late)
             output.WriteLine($"Fleet adoption late: commit={late.Commit} elapsed={Math.Floor(late.Elapsed.TotalMinutes).ToString(CultureInfo.InvariantCulture)}m since ACTIVATION_ADOPTED with no FLEET_BUILD_ADOPTED; pending projects unavailable");
         output.WriteLine($"Latest tick: {snapshot.LatestTick?.ToString("O", CultureInfo.InvariantCulture) ?? "unavailable"}");
+        output.WriteLine(ConductorStatusUserPathView.FormatLine(snapshot.UserPath));
         if (!snapshot.Goals.Available)
         {
             output.WriteLine("Goals: unavailable (state database missing)");

@@ -19,7 +19,8 @@ internal static partial class CliPersistentStateRunner
         string Channel,
         string AuthenticationAssurance,
         OperatorActorKind ActorKind = OperatorActorKind.Human,
-        string? DriverSessionId = null);
+        string? DriverSessionId = null,
+        DateTimeOffset? SubmissionTime = null);
 
     // The conduct-loop fast path queries goal metadata every tick. Every fourth tick, hydrate
     // currently Parked goals as a safety-net sweep so non-metadata unpark side effects cannot strand
@@ -1591,7 +1592,7 @@ internal static partial class CliPersistentStateRunner
         var task = CliCommandHandlers.ResolveGoalScopedTaskMutationTarget(preparedCommand, context);
         EnsureGoalScopedTaskMutationTargetMatchesSelector(preparedCommand, goal, task);
 
-        var attribution = ResolveOperatorIntentAttribution(args, submissionSource);
+        var attribution = ResolveOperatorIntentAttribution(args, submissionSource, workspace);
         var payload = CliGoalScopedTaskIntentPayloadFactory.Create(preparedCommand, attribution.ActorKind, workspace, goal, task);
 
         var intentId = Guid.NewGuid().ToString("N");
@@ -1610,7 +1611,7 @@ internal static partial class CliPersistentStateRunner
             Actor: attribution.Actor,
             Channel: attribution.Channel,
             AuthenticationAssurance: attribution.AuthenticationAssurance,
-            CreatedAt: DateTimeOffset.UtcNow,
+            CreatedAt: attribution.SubmissionTime ?? DateTimeOffset.UtcNow,
             ActorKind: attribution.ActorKind,
             DriverSessionId: attribution.DriverSessionId);
         var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
@@ -1636,17 +1637,16 @@ internal static partial class CliPersistentStateRunner
             ?? throw new KeyNotFoundException($"Goal '{goalId.Value}' was not found.");
         var kernel = KernelFromGoalSnapshot(snapshot, []);
         var goal = kernel.GetGoal(goalId);
-        CliCriterionEvidenceIntents.Submit(args, workspace, goal, ResolveOperatorIntentAttribution(args, submissionSource));
+        CliCriterionEvidenceIntents.Submit(args, workspace, goal, ResolveOperatorIntentAttribution(args, submissionSource, workspace));
         currentGoal = goal;
         return false;
     }
 
     internal static OperatorIntentAttribution ResolveOperatorIntentAttribution(
-        IReadOnlyList<string> args,
-        OperatorIntentSubmissionSource submissionSource) =>
+        IReadOnlyList<string> args, OperatorIntentSubmissionSource submissionSource, OrchestratorWorkspace? goalWorkspace = null) =>
         CliOperatorIntentAttributionResolver.Resolve(submissionSource, ResolveFlagValue(args, "--operator-actor"),
             CliCommandHandlers.ParseOperatorActorKind(ResolveFlagValue(args, "--actor-kind")),
-            ResolveFlagValue(args, "--driver-session"));
+            ResolveFlagValue(args, "--driver-session"), goalWorkspace);
 
     internal static string? ResolveFlagValue(IReadOnlyList<string> args, string flag) =>
         CliCriterionEvidenceIntents.ResolveFlagValue(args, flag);

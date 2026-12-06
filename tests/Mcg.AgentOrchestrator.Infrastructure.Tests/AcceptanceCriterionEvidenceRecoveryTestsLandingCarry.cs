@@ -8,7 +8,7 @@ public sealed class AcceptanceCriterionEvidenceRecoveryTestsLandingCarry : CliCo
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void AlreadyLandedRebaseRecoversOnlyWithCompletedCarryRecord(bool writeCarry)
+    public void AlreadyLandedRebaseRecoversWithOrWithoutCompletedCarryRecord(bool writeCarry)
     {
         var root = CreateAcceptanceRepository();
         GoalId? goalId = null;
@@ -57,21 +57,13 @@ public sealed class AcceptanceCriterionEvidenceRecoveryTestsLandingCarry : CliCo
                 orchestratorDirectory: workspace.OrchestratorDirectory,
                 mergeTrainAcceptanceStore: store);
 
-            Assert.Equal(writeCarry ? GoalStatus.Completed : GoalStatus.Verified, kernel.GetGoal(goal.Id).Status);
+            Assert.Equal(GoalStatus.Completed, kernel.GetGoal(goal.Id).Status);
             var recoveredObligation = Assert.Single(kernel.GetGoal(goal.Id).CriterionEvidenceObligations);
-            Assert.Equal(writeCarry ? CriterionEvidenceState.Satisfied : CriterionEvidenceState.Pending,
-                recoveredObligation.State);
-            Assert.Equal(writeCarry ? newHead : oldHead, recoveredObligation.ExpectedCandidateSha);
-            if (writeCarry)
-            {
-                Assert.Equal(newHead, recoveredObligation.CandidateSha);
-                Assert.Contains(Assert.Single(result.Goals).Repairs, repair =>
-                    repair.Evidence.Contains("recovery=landing-carry-record", StringComparison.Ordinal));
-            }
-            else
-            {
-                Assert.Null(recoveredObligation.CandidateSha);
-            }
+            Assert.Equal(CriterionEvidenceState.Satisfied, recoveredObligation.State);
+            Assert.Equal(newHead, recoveredObligation.ExpectedCandidateSha);
+            Assert.Equal(newHead, recoveredObligation.CandidateSha);
+            Assert.Equal(writeCarry, Assert.Single(result.Goals).Repairs.Any(repair =>
+                repair.Evidence.Contains("recovery=landing-carry-record", StringComparison.Ordinal)));
         }
         finally
         {

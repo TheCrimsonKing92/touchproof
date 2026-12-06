@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -8,17 +9,20 @@ internal static class CliOperatorIntentAttributionResolver
         CliPersistentStateRunner.OperatorIntentSubmissionSource submissionSource,
         string? actor,
         OperatorActorKind actorKind,
-        string? driverSessionId = null) => submissionSource switch
+        string? driverSessionId,
+        OrchestratorWorkspace? goalWorkspace,
+        DateTimeOffset? submissionTime = null)
     {
-        CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli => new(
-            actor ?? "operator",
-            "cli",
-            "local-process",
-            actorKind,
-            driverSessionId),
-        _ => throw new ArgumentOutOfRangeException(
-            nameof(submissionSource),
-            submissionSource,
-            "Unsupported operator intent submission source.")
-    };
+        if (submissionSource != CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli)
+            throw new ArgumentOutOfRangeException(nameof(submissionSource), submissionSource,
+                "Unsupported operator intent submission source.");
+
+        if (driverSessionId is null && actorKind == OperatorActorKind.Agent && goalWorkspace is not null)
+        {
+            submissionTime ??= DateTimeOffset.UtcNow;
+            driverSessionId = CliDriverSessionLabelDefault.Find(goalWorkspace, submissionTime.Value);
+        }
+
+        return new(actor ?? "operator", "cli", "local-process", actorKind, driverSessionId, submissionTime);
+    }
 }

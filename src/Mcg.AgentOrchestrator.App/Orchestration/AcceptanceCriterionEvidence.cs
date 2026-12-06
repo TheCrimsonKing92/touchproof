@@ -387,6 +387,16 @@ internal static partial class AcceptanceCriterionEvidence
             goal.GetLandingPrerequisiteObligations(candidateSha));
     }
 
+    internal static void BindPassedTerminalRecoveryFullGateObligations(
+        Goal goal, string candidateSha, AgentOrchestratorKernel kernel, string actor)
+    {
+        if (string.IsNullOrWhiteSpace(candidateSha)) return;
+
+        var normalizedCandidate = candidateSha.Trim();
+        BindPassedFullGateObligations(goal.Id, normalizedCandidate, kernel, actor,
+            goal.GetLandingPrerequisiteObligations(normalizedCandidate));
+    }
+
     private static void BindPassedFullGateObligations(
         GoalId goalId, string candidateSha, AgentOrchestratorKernel kernel, string actor,
         IReadOnlyList<CriterionEvidenceObligation> outstandingLandingObligations)
