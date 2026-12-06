@@ -34,21 +34,35 @@ internal sealed class RecoveryFailureSourceVerdictMemo
             projects.Select(project => project.ToUpperInvariant()).Order(StringComparer.Ordinal);
     }
 
-    internal bool GetVerdict(
+    internal bool? GetVerdict(
         GoalId goalId,
-        string sourceRoot,
-        string? goalWorktree,
-        IReadOnlyList<FindingEvidenceSelection> selections,
+        string? executionDirectory,
+        FindingEvidenceRequest request,
         IReadOnlyList<string> identities,
-        Func<IReadOnlyList<string>> getChangedPaths,
+        Func<Func<IReadOnlyList<string>>> prepareChangedPaths,
         Func<string, AcceptanceTestSourceResolver.Request> openCheckout,
         RevisionPair? observedRevisions,
-        Func<RevisionPair?>? readRevisions)
+        string? integrationBranch,
+        Func<string?>? readCandidate,
+        Func<string, string>? readBase,
+        RecoveryFailureSourceChangedPathReads? changedPathReads)
     {
-        var rootProjects = RecoveryFailureSourceChangedPathResolver.ResolveProjects(sourceRoot, selections);
+        // The home change/source inventory cannot attribute failures in another repository.
+        if (!FindingEvidenceRequestNormalization.IsHomeRepository(request.Repository) || identities.Count == 0)
+            return false;
+
+        var sourceRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(executionDirectory)
+            ? Directory.GetCurrentDirectory() : executionDirectory);
+        var goalWorktree = observedRevisions is null ? GoalWorktrees.TryResolve(sourceRoot, goalId)
+            : GoalWorktrees.WorktreePath(sourceRoot, goalId);
+        Func<RevisionPair?>? readRevisions =
+            observedRevisions is not null && integrationBranch is null && (readCandidate is null || readBase is null)
+                ? null : () => ReadRevisions(goalWorktree, integrationBranch, readCandidate, readBase);
+        var rootProjects = RecoveryFailureSourceChangedPathResolver.ResolveProjects(sourceRoot, request.Selections);
         var worktreeProjects = goalWorktree is null ? []
-            : RecoveryFailureSourceChangedPathResolver.ResolveProjects(goalWorktree, selections);
+            : RecoveryFailureSourceChangedPathResolver.ResolveProjects(goalWorktree, request.Selections);
         var revisions = observedRevisions ?? readRevisions?.Invoke();
+        var read = changedPathReads?.Observe(goalId, revisions);
         var key = revisions is { } pair
             ? Key.Create(goalId, pair.Candidate, pair.IntegrationTip, rootProjects, worktreeProjects, identities)
             : null;
@@ -58,13 +72,37 @@ internal sealed class RecoveryFailureSourceVerdictMemo
         // Caller observations can precede the diff. Verify a miss still uses that pair before publishing it.
         var canStore = key is not null &&
             (observedRevisions is null || readRevisions is null || readRevisions() == observedRevisions);
+        if (read is not null && !canStore)
+        {
+            changedPathReads!.Discard(goalId, read);
+            return null;
+        }
+
+        var paths = read is null ? prepareChangedPaths()() : changedPathReads!.TryRead(goalId, read, prepareChangedPaths);
+        if (paths is null)
+            return null;
+
         var verdict = RecoveryFailureSourceChangedPathResolver.EveryIdentityDeclaredInChangedFiles(
-            sourceRoot, goalWorktree, rootProjects, worktreeProjects, getChangedPaths(), identities, openCheckout);
+            sourceRoot, goalWorktree, rootProjects, worktreeProjects, paths, identities, openCheckout);
         // A movement during the diff or source reads must not publish a verdict for the old pair.
+        if (read is not null)
+        {
+            if (readRevisions is not null && readRevisions() != revisions)
+            {
+                changedPathReads!.Discard(goalId, read);
+                return null;
+            }
+
+            return changedPathReads!.TryPublish(goalId, read, () => _latest[goalId] = (key!, verdict))
+                ? verdict : null;
+        }
+
         if (canStore && (readRevisions is null || readRevisions() == revisions))
             _latest[goalId] = (key!, verdict);
         return verdict;
     }
+
+    internal bool HasVerdictForTests(GoalId goalId) => _latest.ContainsKey(goalId);
 
     internal static RevisionPair? ReadRevisions(
         string? worktree,
