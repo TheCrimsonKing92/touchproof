@@ -51,7 +51,13 @@ public sealed class GateObligationSelectorSoloAdmissionWarningTests
         Assert.InRange(held.Reason.Length, rebindCommand.Length, 512);
         Assert.Contains(ConductorDiagnosticText.SanitizeReason(rebindCommand),
             ConductorBatchLoop.FormatGoalProgressLine(goalPrefix, held));
-        Assert.Empty(lines);
+        Assert.Equal(2, lines.Count);
+        Assert.Single(lines, line =>
+            line.StartsWith("GATE_TEST_OBLIGATION_PRE_ADMISSION_ROUTED ", StringComparison.Ordinal) &&
+            line.Contains(" selector=PlannedTests ", StringComparison.Ordinal));
+        Assert.Single(lines, line =>
+            line.StartsWith("GATE_TEST_OBLIGATION_PRE_ADMISSION_ROUTED ", StringComparison.Ordinal) &&
+            line.Contains(" selector=LaterTests ", StringComparison.Ordinal));
         Assert.Empty(goal.Kernel.HumanInputRequests);
     }
 

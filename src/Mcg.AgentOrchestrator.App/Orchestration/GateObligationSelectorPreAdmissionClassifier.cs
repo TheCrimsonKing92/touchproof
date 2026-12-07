@@ -261,9 +261,8 @@ internal static class GateObligationSelectorPreAdmissionClassifier
                         var candidateClasses = candidates.Length == 0 ? "none" : candidates;
                         Hold($"candidate {candidateRevision}; effective selector {considered}; " +
                             $"candidate classes considered: {candidateClasses}");
-                        if (!soloAdmission)
-                            GateObligationSelectorDeveloperRouting.Route(
-                                kernel, goal.Id, obligation.Id, selector, candidateRevision, classification, candidateClasses, emit);
+                        GateObligationSelectorDeveloperRouting.Route(
+                            kernel, goal.Id, obligation.Id, selector, candidateRevision, classification, candidateClasses, emit);
                         continue;
                     }
 
