@@ -9,6 +9,7 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     private const string OwnerCheck = "owner console tests";
     private static readonly string OwnerDirectory = Path.GetDirectoryName(OwnerConsoleTestsProject)!;
     private static readonly string ChangedFile = Path.Combine(OwnerDirectory, "ChangedTests.cs");
+    private static readonly string NotesFile = Path.Combine(OwnerDirectory, "notes.txt");
 
     [Fact]
     public void LiveSession_ChangedClassSource_NarrowsCheckToDeclarationsAndReach()
@@ -27,6 +28,128 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
             lane.Filter);
         var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
         Assert.Equal(lane.Filter, check.Arguments[^1]);
+    }
+
+    [Fact]
+    public void Classify_UnselectedNonCSharpFile_AddsNoWholeProjectOrSeed()
+    {
+        using var repository = Repository();
+        repository.Write(NotesFile, "Developer notes");
+        AddOwnerProjectItems(repository, """
+            <None Include="other.txt" CopyToOutputDirectory="PreserveNewest" />
+            <EmbeddedResource Include="Resources\**\*.txt" />
+            """);
+
+        var seeds = ClassifyChanges(repository.Root, new(repository.Root), NotesFile);
+
+        Assert.Empty(seeds.WholeProjects);
+        Assert.Empty(seeds.MappedSources);
+        Assert.Empty(seeds.DeclaredClassesByProject);
+        Assert.Empty(seeds.HelperOnlyProjects);
+    }
+
+    [Fact]
+    public void LiveSession_UnselectedNonCSharpFile_NarrowsWithMappedChange()
+    {
+        using var repository = Repository();
+        WriteTests(repository);
+        repository.Write(NotesFile, "Developer notes");
+        AddOwnerProjectItems(repository, """<Content Include="other.txt" />""");
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
+            [ChangedFile, NotesFile]);
+
+        var lane = Transform(session);
+
+        Assert.Equal("narrowed", lane.Disposition);
+        Assert.Equal(new[] { "Candidate.ChangedFirstTests", "Candidate.ChangedSecondTests", "Candidate.ReachedTests" },
+            lane.SelectedClasses);
+        Assert.Equal(new[] { "Candidate.UnrelatedTests" }, lane.SkippedClasses);
+        Assert.Equal("(FullyQualifiedName=Candidate.ChangedFirstTests|FullyQualifiedName=Candidate.ChangedSecondTests|FullyQualifiedName=Candidate.ReachedTests)",
+            lane.Filter);
+        var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
+        Assert.Equal(lane.Filter, check.Arguments[^1]);
+    }
+
+    [Theory]
+    [InlineData("""<EmbeddedResource Include="notes.txt" />""")]
+    [InlineData("""<Content Include="other.txt; .\Notes.TXT" />""")]
+    [InlineData("""<None Include="notes.txt" CopyToOutputDirectory="PreserveNewest" />""")]
+    [InlineData("""<None Include="notes.txt" />""")]
+    [InlineData("""<None Update="notes.txt" />""")]
+    [InlineData("""<None Remove="notes.txt" />""")]
+    [InlineData("""<AdditionalFiles Include="notes.txt" />""")]
+    [InlineData("""<TestData Include="notes.txt" />""")]
+    [InlineData("""<Content Include="**\n?tes.txt" />""")]
+    [InlineData("""<None Include="$(DataDir)notes.txt" />""")]
+    public void Classify_PotentialProjectItemMatch_RetainsWholeProject(string item)
+    {
+        using var repository = Repository();
+        repository.Write(NotesFile, "Test input");
+        var routing = new ImpactReplayChangedSourceRouting(repository.Root);
+        Assert.Empty(ClassifyChanges(repository.Root, routing, NotesFile).WholeProjects);
+
+        // Keep routing fixed so only the current worktree project declaration can change the decision.
+        AddOwnerProjectItems(repository, item);
+        var seeds = ClassifyChanges(repository.Root, routing, NotesFile);
+
+        Assert.Equal(OwnerConsoleTestsProject, Assert.Single(seeds.WholeProjects));
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("Directory.Build.props")]
+    [InlineData("shared.targets")]
+    [InlineData("Strings.resx")]
+    [InlineData("Strings.resources")]
+    [InlineData("MalformedTests.cs")]
+    public void Classify_DefiningResourceOrMalformedSource_RetainsWholeProject(string file)
+    {
+        using var repository = Repository();
+        var change = file == "project" ? OwnerConsoleTestsProject : Path.Combine(OwnerDirectory, file);
+        if (file != "project")
+            repository.Write(change, file == "MalformedTests.cs" ? "class MalformedTests { int value = ; }" : "changed");
+
+        var seeds = ClassifyChanges(repository.Root, new(repository.Root), change);
+
+        Assert.Equal(OwnerConsoleTestsProject, Assert.Single(seeds.WholeProjects));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Classify_UnreadableProjectOrChangedFile_RetainsWholeProject(bool malformedProject)
+    {
+        using var repository = Repository();
+        repository.Write(NotesFile, "Developer notes");
+        var routing = new ImpactReplayChangedSourceRouting(repository.Root);
+        Assert.Empty(ClassifyChanges(repository.Root, routing, NotesFile).WholeProjects);
+
+        if (malformedProject)
+            repository.Write(OwnerConsoleTestsProject, "<Project>");
+        else
+            File.Delete(Path.Combine(repository.Root, NotesFile));
+
+        var seeds = ClassifyChanges(repository.Root, routing, NotesFile);
+
+        Assert.Equal(OwnerConsoleTestsProject, Assert.Single(seeds.WholeProjects));
+    }
+
+    [Fact]
+    public void Classify_FileUnderReferencedNestedProject_RetainsWholeProject()
+    {
+        using var repository = Repository();
+        var notes = Path.Combine(OwnerDirectory, "Probe", "notes.txt");
+        repository.Write(notes, "Nested project input");
+        repository.Write(Path.Combine(OwnerDirectory, "Probe", "Probe.csproj"), """
+            <Project><ItemGroup><Content Include="notes.txt" /></ItemGroup></Project>
+            """);
+        var routing = new ImpactReplayChangedSourceRouting(repository.Root);
+        Assert.Empty(ClassifyChanges(repository.Root, routing, notes).WholeProjects);
+
+        AddOwnerProjectItems(repository, """<ProjectReference Include="Probe\Probe.csproj" />""");
+        var seeds = ClassifyChanges(repository.Root, routing, notes);
+
+        Assert.Equal(OwnerConsoleTestsProject, Assert.Single(seeds.WholeProjects));
     }
 
     [Fact]
@@ -301,6 +424,18 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
         Assert.Null(lane.Filter);
         Assert.Empty(lane.SkippedClasses);
         Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+    }
+
+    private static AcceptanceChangedTestClassSeeds ClassifyChanges(string root, ImpactReplayChangedSourceRouting routing,
+        string change) => AcceptanceChangedTestClassSeeds.Classify(root, routing, [Path.GetFullPath(change, root)], Scheduled,
+        check => Inventories.Single(item => item.Project == check.Project));
+
+    private static void AddOwnerProjectItems(RepositoryTestReachTests.RepositoryFixture repository, string items)
+    {
+        var project = File.ReadAllText(Path.Combine(repository.Root, OwnerConsoleTestsProject));
+        repository.Write(OwnerConsoleTestsProject, project.Replace("</Project>",
+            $"<PropertyGroup><EnableDefaultNoneItems>false</EnableDefaultNoneItems></PropertyGroup><ItemGroup>{items}</ItemGroup></Project>",
+            StringComparison.Ordinal));
     }
 
     private static AcceptanceSelectedExecutionLane Transform(AcceptanceSelectedExecutionSession session)
