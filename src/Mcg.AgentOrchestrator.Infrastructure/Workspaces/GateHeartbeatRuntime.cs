@@ -164,14 +164,16 @@ internal sealed class MergeTrainOccupancyHeartbeat : IDisposable
         _snapshot = new(goalId, "merge-train", runId, slot, Environment.ProcessId, null,
             "running", now, now, now, 0, 0, 0, RunClass: GateHeartbeatRunClass.Acceptance,
             RunId: runId, OwnerStateDirectory: GateHeartbeatOwner.Current);
-        GateHeartbeatArtifacts.TryWrite(_path, _snapshot);
+        // Publish before the verifier enters so an admitted train cannot start unobserved.
+        GateHeartbeatArtifacts.Write(_path, _snapshot);
         _timer = new Timer(_ => Refresh(), null, RefreshInterval, RefreshInterval);
     }
 
-    internal static MergeTrainOccupancyHeartbeat? Start(
+    internal static MergeTrainOccupancyHeartbeat Start(
         DotnetBuildStorageRoot storageRoot, int? slot, string goalId, string runId)
     {
-        if (slot is not (>= 0 and < DotnetBuildEnvironmentManager.StableSlotCount)) return null;
+        if (slot is not (>= 0 and < DotnetBuildEnvironmentManager.StableSlotCount))
+            throw new InvalidOperationException("A merge-train verifier requires a stable build slot for its occupancy heartbeat.");
 
         // Keep the artifact distinct from per-check mirrors while sharing their census RunId.
         var path = GateHeartbeatArtifacts.GetRunScopedStableSlotPath(slot.Value, $"merge-train-occupancy:{runId}", storageRoot);

@@ -58,12 +58,14 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
                 if (await WaitFor(enteredOrExited, "The grouped train verifier did not enter.") == gate)
                     await gate;
                 Assert.True(verifier.Entered.Task.IsCompletedSuccessfully, "The grouped train exited before entering its verifier.");
+                var slot = Assert.IsType<int>(await verifier.Entered.Task);
 
                 var now = DateTimeOffset.UtcNow;
                 var occupants = GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, now);
                 var occupant = Assert.Single(occupants);
                 Assert.True(occupant.CountsAsAcceptanceOccupant);
                 Assert.Equal(GateHeartbeatRunClass.Acceptance, occupant.RunClass);
+                Assert.Equal(slot, occupant.SlotIndex);
                 Assert.Equal(Environment.ProcessId, occupant.ProcessId);
                 Assert.Contains(attempt.Members, member => member.GoalId == occupant.GoalId);
                 Assert.Equal(ConductorDriver.TrainGateRunIdentity(attempt.Members.Select(member => member.GoalId)), occupant.RunId);
@@ -106,14 +108,14 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
 
     private sealed class GatedVerifier(string resultPath) : IGoalAcceptanceVerifier
     {
-        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<int?> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<AcceptanceVerificationResult> RunOwnedAsync(string worktreePath, GoalId? goalId,
             IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
             IAcceptanceAttemptExecutionOwner executionOwner)
         {
-            Entered.SetResult();
+            Entered.SetResult(stableSlotIndex);
             await Release.Task.ConfigureAwait(false);
             return new(true, false, 0, null, TestResultPaths: [resultPath]);
         }
