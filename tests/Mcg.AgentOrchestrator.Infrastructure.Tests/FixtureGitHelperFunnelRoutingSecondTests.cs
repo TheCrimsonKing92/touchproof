@@ -31,8 +31,8 @@ public sealed class FixtureGitHelperFunnelRoutingSecondTests
             {
                 SharedTestSupport.RemoveTempDirectory(root);
             }
-        }, ["init", "config-set", "config-set", "add-paths", "commit-message", "checkout-new", "add-paths"],
-            "config");
+        }, ["init", "config-set", "config-set", "config-set", "add-paths", "commit-message", "checkout-new",
+            "add-paths"]);
     }
 
     [Fact]
@@ -67,7 +67,10 @@ public sealed class FixtureGitHelperFunnelRoutingSecondTests
             using var fixture = new PromotionFactBackfillFixture();
             Assert.Equal(RealGit(fixture.Root, "rev-parse", "trunk"), fixture.Promoted);
             return Snapshot(fixture.Root, "trunk", "candidate", "unmerged");
-        }, ["init", "config-set", "config-set", "config-set"], "config", "merge");
+        }, ["init", "config-set", "config-set", "config-set", "config-set", "add-paths", "commit-message",
+            "checkout-new", "add-paths", "commit-message", "rev-parse", "checkout-existing", "add-paths",
+            "commit-message", "rev-parse", "rev-parse", "checkout-new", "commit-message", "rev-parse",
+            "checkout-existing"], "merge");
     }
 
     [Fact]
@@ -88,7 +91,7 @@ public sealed class FixtureGitHelperFunnelRoutingSecondTests
         {
             using var fixture = new GitTrackedEditsProbeTests.RepositoryFixture();
             return Snapshot(fixture.Root, "main");
-        }, ["init", "config-set", "config-set", "config-set", "add-paths", "commit-message"], "rev-parse");
+        }, ["init", "rev-parse-metadata", "config-set", "config-set", "config-set", "add-paths", "commit-message"]);
     }
 
     private static void AssertParity(Func<string[]> sequence, string[] expectedShapes, params string[] expectedFallbacks)
@@ -108,6 +111,8 @@ public sealed class FixtureGitHelperFunnelRoutingSecondTests
             {
                 routed = sequence();
                 Assert.Equal(expectedShapes, observation.Served);
+                if (expectedFallbacks.Length == 0)
+                    Assert.Empty(observation.Launched);
                 foreach (var fallback in expectedFallbacks)
                     Assert.Contains(fallback, observation.Launched);
             }
