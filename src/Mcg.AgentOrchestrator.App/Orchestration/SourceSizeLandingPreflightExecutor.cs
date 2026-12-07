@@ -74,31 +74,6 @@ internal static class SourceSizeLandingPreflightExecutor
             .Select(boundDetail)
     ];
 
-    internal static AcceptanceCohortReceipt? RunAcceptanceCohortSourceSizePreflight(
-        string integrationPath,
-        AcceptanceCohortIdentity identity,
-        CohortAcceptanceStore store,
-        Func<string, string> boundDetail,
-        DateTimeOffset timestamp)
-    {
-        var preflight = SourceSizeRatchetPreflight.Evaluate(integrationPath);
-        if (!preflight.HasBlockingViolation)
-        {
-            return null;
-        }
-
-        return store.SaveGateReceipt(new AcceptanceCohortReceipt(
-            $"cohort-receipt-v2-{identity.Value[(AcceptanceCohortIdentity.Version.Length + 1)..]}",
-            identity,
-            AcceptanceCohortGateOutcome.Failed,
-            timestamp,
-            GateElapsedMilliseconds: 0,
-            BuildSourceSizeReceiptFailures(preflight, boundDetail),
-            GateExitCode: 1,
-            GateTestResultPaths: [],
-            ValidForLanding: false));
-    }
-
     internal static MergeTrainReceipt? RunMergeTrainSourceSizePreflight(
         string integrationPath,
         MergeTrainIdentity identity,

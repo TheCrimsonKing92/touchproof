@@ -16,7 +16,6 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         "ConductorBatchLoop.ParallelAcceptanceCompletion.cs : ParallelAcceptanceHeld : Parallel acceptance hold factory sets only ownership.",
         "ConductorBatchLoop.cs : EscalateParallelAcceptanceSafely : Exception fallback escalation has no policy decision.",
         "ConductorDriver.AcceptanceCohortExecution.cs : CohortHeld : Cohort hold member results have no decisions.",
-        "ConductorDriver.AcceptanceCohortExecution.cs : CohortInFlight : In-flight cohort hold has no decision.",
         "ConductorDriver.DeferredNoChangeEvidence.cs : TryRunDeferredNoChangeEvidence : Deferred evidence escalation and pending hold lack attribution.",
         "ConductorDriver.DeveloperCompletionStructuralPreflight.cs : TryRunDeveloperCompletionStructuralPreflight : Conflict integration validation failure escalates without a typed decision.",
         "ConductorDriver.FindingEvidenceDeveloperHandoff.cs : TryRouteDeliveredFindingEvidenceToDeveloper : Developer evidence handoff hold has no decision.",

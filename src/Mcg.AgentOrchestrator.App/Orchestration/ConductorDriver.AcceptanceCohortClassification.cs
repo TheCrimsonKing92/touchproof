@@ -12,13 +12,6 @@ internal sealed partial class ConductorDriver
         AcceptanceVerificationResult result) =>
         AcceptanceCohortVerificationClassifier.ClassifyCohortVerificationResult(result);
 
-    private static AcceptanceCohortVerificationClassifier.ClassifiedCohortVerification ClassifyCohortVerificationResultWithPaths(
-        AcceptanceVerificationResult result) =>
-        AcceptanceCohortVerificationClassifier.ClassifyCohortVerificationResultWithPaths(result);
-
     internal static AcceptanceCohortGateClassification ClassifyCohortInfrastructureException(Exception exception) =>
         AcceptanceCohortVerificationClassifier.ClassifyCohortInfrastructureException(exception);
-
-    private static IReadOnlyList<string> NormalizeCohortTestResultPaths(IReadOnlyList<string>? paths) =>
-        AcceptanceCohortVerificationClassifier.NormalizeCohortTestResultPaths(paths);
 }

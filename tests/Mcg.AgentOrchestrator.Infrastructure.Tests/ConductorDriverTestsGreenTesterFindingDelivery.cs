@@ -8,9 +8,7 @@ using static ConductorDriverTests;
 [Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ConductorDriverTestsGreenTesterFindingDelivery
 {
-    private const int CrossTickHangFailsafeMilliseconds = 30_000;
-
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void GreenDeveloperFindingRunsQueuedRequestAndRoutesTester()
     {

@@ -11,8 +11,9 @@ internal static class MergeTrainGateReceiptExecution
 {
     internal static MergeTrainReceipt Run(IGoalAcceptanceVerifier verifier, string workspacePath,
         MergeTrainIdentity identity, IReadOnlyList<string> changedFiles, MergeTrainAcceptanceStore store,
-        DotnetBuildEnvironmentLease stableSlotLease, ConductorAutonomyPolicy policy, AcceptanceRunExecutionOptions options,
-        Stopwatch clock, Func<DateTimeOffset> utcNow, CancellationToken cancellationToken, string attemptId)
+        DotnetBuildEnvironmentLease stableSlotLease, ConductorAutonomyPolicy policy,
+        Stopwatch clock, Func<DateTimeOffset> utcNow, CancellationToken cancellationToken, string attemptId,
+        DotnetBuildStorageRoot? storageRoot, AcceptanceRunExecutionOptions options)
     {
         var members = identity.Members;
         var executionOwner = AcceptanceExecutionOwners.CreateAttempt(
@@ -25,11 +26,16 @@ internal static class MergeTrainGateReceiptExecution
             executionOwner,
             () =>
             {
+                var context = (IAcceptanceRunExecutionContext)executionOwner;
+                using var heartbeat = MergeTrainOccupancyHeartbeat.Start(
+                    storageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(),
+                    stableSlotLease.Environment.BuildPermitIndex, members[0].GoalId.Value,
+                    GateHeartbeatRunClass.ResolveRunId(context)!);
                 // Explicit admission is the only observation that may restore an
                 // ejected participant. Repeated progress and outer rosters cannot.
                 try
                 {
-                    ((IAcceptanceRunExecutionContext)executionOwner).ReportProgress(new AcceptanceGateProgress(members[0].GoalId.Value,
+                    context.ReportProgress(new AcceptanceGateProgress(members[0].GoalId.Value,
                         "execution-admitted", "", null, null, null, utcNow(), utcNow(), utcNow(),
                         TimeSpan.Zero, 0, ""));
                 }

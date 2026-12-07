@@ -98,6 +98,69 @@ public sealed class WorkerProcessJobsTests : IDisposable
         }
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(Environment.SpecialFolder.Windows, false)]
+    [Xunit.InlineData(Environment.SpecialFolder.Windows, true)]
+    [Xunit.InlineData(Environment.SpecialFolder.ProgramFiles, false)]
+    [Xunit.InlineData(Environment.SpecialFolder.ProgramFiles, true)]
+    [Xunit.InlineData(Environment.SpecialFolder.ProgramFilesX86, false)]
+    [Xunit.InlineData(Environment.SpecialFolder.ProgramFilesX86, true)]
+    public void SnapshotOwnedRoots_ProtectedExecutable_ExcludesFallbackAndKeepsStandardRoots(
+        Environment.SpecialFolder folder,
+        bool nested)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var directory = Environment.GetFolderPath(folder);
+        Assert.NotEmpty(directory);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Assert.NotEmpty(localAppData);
+        var standardRoot = TempRootJanitor.ResolveLowIntegrityOwnedRootParent(localAppData);
+        var processId = int.MaxValue;
+        var standardCandidatePath = TempRootJanitor.BuildOwnedRootPath(standardRoot, processId);
+        var capturedOwner = AvailableProcess(processId) with
+        {
+            ExecutablePath = nested
+                ? Path.Combine(directory.ToLowerInvariant(), "tools", "..", "nested", "testhost.exe")
+                : Path.Combine(directory, "testhost.exe")
+        };
+
+        var roots = TempRootJanitor.SnapshotOwnedRoots([processId], _ => Inspected(capturedOwner));
+
+        Assert.DoesNotContain(roots, root => root.CaptureSource == "image-fallback-root");
+        Assert.Contains(roots, root => root.ProcessId == processId &&
+            root.CaptureSource == "standard-shared-root" &&
+            string.Equals(root.SharedRoot, standardRoot, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(root.CandidatePath, standardCandidatePath, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Xunit.Fact]
+    public void SnapshotOwnedRoots_ProgramFilesPrefixSibling_KeepsFallbackRoot()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        Assert.NotEmpty(programFiles);
+        var directory = Path.Combine(Path.TrimEndingDirectorySeparator(programFiles) + "Sibling", "tools");
+        var processId = int.MaxValue;
+        var capturedOwner = AvailableProcess(processId) with
+        {
+            ExecutablePath = Path.Combine(directory, "testhost.exe")
+        };
+
+        var roots = TempRootJanitor.SnapshotOwnedRoots([processId], _ => Inspected(capturedOwner));
+
+        var fallback = Assert.Single(roots, root => root.CaptureSource == "image-fallback-root");
+        Assert.Equal(processId, fallback.ProcessId);
+        Assert.Equal(Path.Combine(directory, ".test-tmp"), fallback.SharedRoot);
+    }
+
     [Xunit.Theory(DisplayName = "TempRootJanitor_live_recycled_or_ambiguous_owner_is_retained")]
     [Xunit.InlineData("live")]
     [Xunit.InlineData("recycled")]

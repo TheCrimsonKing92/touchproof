@@ -8,7 +8,6 @@ using static ConductorDriverTests;
 // Parallel-safe: each scenario owns its kernel and temporary attempt directory; runners and dispatch are fakes.
 public sealed class FindingRoundRedFanOutScenarioTests
 {
-    private const int CrossTickHangFailsafeMilliseconds = 30_000;
     private const string Candidate = "abc1234";
     private const string AlphaFailure = "Fixture.AlphaTests.FailsOnCandidate";
     private const string BetaFailure = "Fixture.BetaTests.FailsOnCandidate(outcome: Interrupted)";
@@ -54,7 +53,7 @@ public sealed class FindingRoundRedFanOutScenarioTests
             () => throw new InvalidOperationException("Actionable red retried twice after restoration.")));
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     [InlineData(false)]
     [InlineData(true)]
@@ -125,7 +124,7 @@ public sealed class FindingRoundRedFanOutScenarioTests
         Assert.Empty(scenario.Escalations);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void InheritedBaselineRed_DrainsSiblingAfterRestartBeforeOneRecovery()
     {

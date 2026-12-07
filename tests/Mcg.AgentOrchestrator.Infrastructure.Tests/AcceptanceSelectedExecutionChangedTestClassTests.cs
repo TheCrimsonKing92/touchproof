@@ -47,6 +47,29 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     }
 
     [Fact]
+    public void LiveSession_HelperOnlySource_NarrowsToHelperReach()
+    {
+        using var repository = Repository();
+        string[] changes = [WriteHelperOnlyTests(repository)];
+        var reach = ReverseDependencyTestImpactReader.Read(repository.Root, changes, bypassCache: true,
+            propagateShippingSourceReach: true, additionalTargetTestProjects: [CliTestsProject, OwnerConsoleTestsProject]);
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, reach.Outcome);
+        Assert.Contains("HelperOnlyConsumerTests", reach.TestClassNames);
+        Assert.DoesNotContain("UnrelatedTests", reach.TestClassNames);
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        var lane = Transform(session);
+
+        Assert.Equal("narrowed", lane.Disposition);
+        Assert.Equal(new[] { "Candidate.HelperOnlyConsumerTests" }, lane.SelectedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SkippedClasses);
+        Assert.Contains("Candidate.ChangedFirstTests", lane.SkippedClasses);
+        Assert.Equal("(FullyQualifiedName=Candidate.HelperOnlyConsumerTests)", lane.Filter);
+        var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
+        Assert.Equal(lane.Filter, check.Arguments[^1]);
+    }
+
+    [Fact]
     public void LiveSession_TestReach_RetainsReaderReachedClassAndSkipsUnreachedClass()
     {
         using var repository = Repository();
@@ -76,7 +99,6 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     [InlineData("project")]
     [InlineData("linked")]
     [InlineData("syntax-error")]
-    [InlineData("helper-only")]
     public void LiveSession_MappedAndUnmappableChanges_RetainsWholeProject(string kind)
     {
         using var repository = Repository();
@@ -96,11 +118,6 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
         {
             extraChange = Path.Combine(OwnerDirectory, "MalformedTests.cs");
             repository.Write(extraChange, syntaxControlSource);
-        }
-        else if (kind == "helper-only")
-        {
-            extraChange = Path.Combine(OwnerDirectory, "OnlyHelper.cs");
-            repository.Write(extraChange, "namespace Candidate; internal class OnlyHelper { }");
         }
 
         var mappedOnly = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, [ChangedFile]);
@@ -136,6 +153,25 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
 
         Assert.Equal("retained", lane.Disposition);
         Assert.Null(lane.Filter);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+    }
+
+    [Fact]
+    public void LiveSession_HelperOnlySourceTestReachUnavailable_RetainsWholeChangedProject()
+    {
+        using var repository = Repository();
+        string[] changes = [WriteHelperOnlyTests(repository)];
+        var mapped = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        Assert.Equal("narrowed", Transform(mapped).Disposition);
+
+        File.Delete(Path.Combine(repository.Root, CliTestsProject));
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        var lane = Transform(session);
+
+        Assert.Equal("retained", lane.Disposition);
+        Assert.Null(lane.Filter);
+        Assert.Empty(lane.SkippedClasses);
         Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
     }
 
@@ -178,6 +214,18 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
             "namespace Candidate; public class ReachedTests { private ChangedFirstTests value; [Xunit.Fact] public void Runs() { } }");
         repository.Write(Path.Combine(OwnerDirectory, "UnrelatedTests.cs"),
             "namespace Candidate; public class UnrelatedTests { [Xunit.Fact] public void Runs() { } }");
+    }
+
+    private static string WriteHelperOnlyTests(RepositoryTestReachTests.RepositoryFixture repository)
+    {
+        WriteTests(repository);
+        var helperFile = Path.Combine(OwnerDirectory, "OnlyHelper.cs");
+        repository.Write(helperFile, "namespace Candidate; internal class OnlyHelper { }");
+        repository.Write(Path.Combine(OwnerDirectory, "HelperOnlyConsumerTests.cs"), """
+            namespace Candidate;
+            public class HelperOnlyConsumerTests { private OnlyHelper value; [Xunit.Fact] public void Runs() { } }
+            """);
+        return helperFile;
     }
 
     private static string WriteMixedTests(RepositoryTestReachTests.RepositoryFixture repository)

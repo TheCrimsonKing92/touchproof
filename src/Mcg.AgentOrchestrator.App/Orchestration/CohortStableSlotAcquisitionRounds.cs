@@ -107,8 +107,6 @@ internal sealed class CohortStableSlotAcquisitionRounds
         }
     }
 
-    internal static string HolderLabel(IReadOnlyList<AcceptanceCohortMemberBinding> bindings) =>
-        $"cohort-gate:goal-{string.Join('+', bindings.Select(member => member.GoalId.Value[..8]))}";
 
     internal static ConductorAcceptanceCohortRunResult DeferredRun(
         IReadOnlyList<Goal> goals, ConductorAutonomyPolicy policy, string identity) => new(

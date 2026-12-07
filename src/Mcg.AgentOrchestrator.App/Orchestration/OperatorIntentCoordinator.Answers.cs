@@ -42,8 +42,13 @@ internal sealed partial class OperatorIntentCoordinator
             (!PlannerBriefAmendmentDispositions.IsSupported(payload.AmendmentDisposition) ||
              payload.TargetKind != OperatorAnswerTargetKind.HumanInput ||
              !kernel.HumanInputRequests.Any(request => request.Id.Value == payload.TargetId &&
-                 request.GoalId == goal.Id && request.Kind == HumanWaitKind.PlannerBriefAmendment && request.Amendment is not null)))
+                 request.GoalId == goal.Id && IsPlannerBriefAmendmentWithPayload(request))))
             throw new InvalidOperationException("--amendment requires a request carrying a Planner brief amendment payload and accepts only accept or decline.");
+        if (payload.ActorKind == OperatorActorKind.Agent && payload.AmendmentDisposition is null &&
+            payload.TargetKind == OperatorAnswerTargetKind.HumanInput &&
+            kernel.HumanInputRequests.Any(request => request.Id.Value == payload.TargetId &&
+                request.GoalId == goal.Id && IsPlannerBriefAmendmentWithPayload(request)))
+            throw new InvalidOperationException("An agent answer to a Planner brief amendment request must carry --amendment accept or decline. Please leave the request open for the operator.");
         var decisions = _decisions ?? throw new InvalidOperationException("Answer decision store is not configured.");
         TaskSpec? developer = null;
         AdjudicateOperatorIntentPayload? route = null;
@@ -241,6 +246,9 @@ internal sealed partial class OperatorIntentCoordinator
             throw new AnswerApplicationRetryException("Answer decision could not finish; the intent remains claimed.", ex);
         }
     }
+
+    internal static bool IsPlannerBriefAmendmentWithPayload(HumanInputRequest request) =>
+        request is { Kind: HumanWaitKind.PlannerBriefAmendment, Amendment: not null };
 
     internal static void RequireScopeGrantCategory(
         AgentOrchestratorKernel kernel, Goal goal, OperatorAnswerTargetKind kind, string targetId,
