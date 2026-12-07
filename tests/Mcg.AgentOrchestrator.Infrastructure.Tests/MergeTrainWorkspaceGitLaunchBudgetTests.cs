@@ -188,8 +188,8 @@ public sealed class MergeTrainWorkspaceGitLaunchBudgetTests : AcceptanceCohortWo
                 Assert.False(GitRefFileResolver.TryResolve(repo, treeExpression, out _));
                 using var recording = new Recording();
                 var miss = Create();
-                // HasMergeCommitsOutsideBase is memoized from the first call.
-                AssertBudget(recording, new() { ["rev-parse"] = 1, ["log"] = 1, ["commit-tree"] = 1 });
+                // Replacement refs can change the merge count for the same commits.
+                AssertBudget(recording, new() { ["rev-list"] = 1, ["rev-parse"] = 1, ["log"] = 1, ["commit-tree"] = 1 });
                 Assert.Equal(["rev-parse", "--verify", treeExpression],
                     Assert.Single(recording.Arguments.Where(args => GitCli.SubcommandKey(args) == "rev-parse")));
                 Assert.Equal(hit, miss);

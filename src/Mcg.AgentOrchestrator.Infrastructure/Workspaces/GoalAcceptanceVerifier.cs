@@ -3220,17 +3220,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             project,
             destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
 
-    private static string[] ResolveDeletedTestFilesCore(
-        string worktreePath,
-        string project,
-        Func<string, string[], string?> resolveGitText)
-    {
-        return AcceptanceStructuralCoverageInputs.ParseDeletedTestFiles(
-            AcceptanceStructuralCoverageInputs.ResolveDeletedTestFileDiff(worktreePath, TrunkBranchName.Default, resolveGitText) ?? "",
-            project,
-            destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
-    }
-
     internal static string[] ParseDeletedTestFilesForTests(
         string output,
         string project,
@@ -3270,6 +3259,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         if (handled) return answer.ExitCode == 0 ? ParseSha(answer.Output) : null;
         try
         {
+            if (arguments is ["merge-base", var first, var second] && !first.StartsWith('-') && !second.StartsWith('-'))
+                return CommitPairReadMemo.Shared.ResolveMergeBaseScalar(worktreePath, first, second);
             var startInfo = new ProcessStartInfo
             {
                 FileName = "git",

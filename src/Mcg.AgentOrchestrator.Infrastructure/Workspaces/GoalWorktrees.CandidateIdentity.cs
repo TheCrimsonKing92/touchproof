@@ -95,10 +95,10 @@ public static partial class GoalWorktrees
 
     internal static bool TryResolveCandidateMergeBase(string worktreePath, string integrationBranch, out string mergeBase)
     {
-        var result = GitCli.Run(worktreePath, CandidateGitTimeoutMilliseconds,
-            "merge-base", $"refs/heads/{integrationBranch}", "HEAD");
-        mergeBase = result.Output.Trim();
-        return IsUsable(result) && !string.IsNullOrWhiteSpace(mergeBase);
+        var result = CommitPairReadMemo.Shared.MergeBase(worktreePath, $"refs/heads/{integrationBranch}", "HEAD",
+            static (directory, args) => GitCli.Run(directory, CandidateGitTimeoutMilliseconds, args));
+        mergeBase = result.Value;
+        return (result.UncacheableCommand is not { } command || IsUsable(command)) && mergeBase.Length != 0;
     }
 
     internal static bool TryComputeStablePatchId(string directory, string baseSha, string revision,
