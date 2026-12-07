@@ -33,6 +33,49 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         Assert.Empty(Directory.GetDirectories(ReclaimFolder));
     }
 
+    [Fact]
+    public void Receipt_ReconcilesAgeSizeBudgetAndLeftoverBytes()
+    {
+        var oldGoal = new GoalId("11111111000000000000000000000000");
+        var recentGoal = new GoalId("22222222000000000000000000000000");
+        var oldRoot = CreateRoot(oldGoal);
+        var recentRoot = CreateRoot(recentGoal);
+        EditLease(recentRoot, "lastUsedAt", JsonValue.Create(_now.AddHours(-1)));
+        File.WriteAllBytes(Path.Combine(recentRoot, "payload.bin"), new byte[2000]);
+        var leftover = Directory.CreateDirectory(Path.Combine(ReclaimFolder, "earlier-sweep")).FullName;
+        File.WriteAllBytes(Path.Combine(leftover, "payload.bin"), new byte[123]);
+        var ageBytes = Size(oldRoot);
+        var budgetBytes = Size(recentRoot);
+        var leftoverBytes = Size(leftover);
+        var facts = new StoredGoalRetentionFact[]
+        {
+            new(oldGoal.Value, GoalStatus.Completed, _now.AddDays(-10)),
+            new(recentGoal.Value, GoalStatus.Completed, _now.AddHours(-1))
+        };
+        var retention = new TerminalBuildRootRetention(Storage, Registry(), _ => false, new FixedTimeProvider(_now));
+
+        var result = retention.Run(facts, 1, 10, 0);
+
+        Assert.Equal(new[] { leftover, oldRoot, recentRoot }, result.ReclaimedRoots);
+        Assert.All(result.ReclaimedRoots, root => Assert.False(Directory.Exists(root)));
+        Assert.Equal(3, result.ReclaimedBytesByReason.Count);
+        Assert.Equal(ageBytes, result.ReclaimedBytesByReason["age"]);
+        Assert.Equal(budgetBytes, result.ReclaimedBytesByReason["size-budget"]);
+        Assert.Equal(leftoverBytes, result.ReclaimedBytesByReason["leftover"]);
+        var total = result.ReclaimedBytesByReason.Values.Sum();
+        Assert.Equal(total, result.BytesReclaimed);
+        Assert.Contains(FormattableString.Invariant($" bytes={total} "), result.SummaryLine);
+        Assert.EndsWith(FormattableString.Invariant(
+            $" incomplete-roots=0 reclaimed-bytes-by-reason=age:{ageBytes},size-budget:{budgetBytes},leftover:{leftoverBytes}"), result.SummaryLine);
+
+        var empty = retention.Run(facts, 1, 10, 0);
+
+        Assert.Equal(0, empty.ReclaimedCount);
+        Assert.Equal(0, empty.BytesReclaimed);
+        Assert.Empty(empty.ReclaimedBytesByReason);
+        Assert.EndsWith(" reclaimed-bytes-by-reason=none", empty.SummaryLine);
+    }
+
     [Theory]
     [InlineData("Active", TerminalBuildRootSkipReason.GoalNotTerminal)]
     [InlineData("Parked", TerminalBuildRootSkipReason.GoalNotTerminal)]
@@ -310,7 +353,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
             "reasons=goal-not-terminal:1,within-window:1,owner-live:1 " +
             $"size-budget-bytes=none goal-root-bytes={sizes.Sum()} " +
             $"retained-not-terminal-bytes={sizes[0]} retained-window-bytes={sizes[1]} " +
-            $"retained-owner-bytes={sizes[2]} incomplete-roots=0", result.SummaryLine);
+            $"retained-owner-bytes={sizes[2]} incomplete-roots=0 reclaimed-bytes-by-reason=none", result.SummaryLine);
     }
 
     [Fact]
@@ -372,7 +415,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
                 "reasons=goal-not-terminal:1,within-window:1 " +
                 $"size-budget-bytes={budget} goal-root-bytes={parkedBytes + terminalBytes} " +
                 $"retained-not-terminal-bytes={parkedBytes} retained-window-bytes={terminalBytes} " +
-                "retained-owner-bytes=0 incomplete-roots=0", result.SummaryLine);
+                "retained-owner-bytes=0 incomplete-roots=0 reclaimed-bytes-by-reason=none", result.SummaryLine);
         }
         finally
         {
