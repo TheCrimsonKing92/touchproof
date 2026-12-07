@@ -50,7 +50,7 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
         Assert.DoesNotContain("unstored-skipped=", summary);
         Assert.DoesNotContain("reasons=goal-store-unavailable", summary);
         Assert.Equal(FormattableString.Invariant(
-            $"SWEEP_UNSTORED_BUILD_ROOT_RETENTION window-days=7 inspected=1 reclaimed=1 bytes={unstoredBytes} kept=1 reasons=goal-stored:1"), UnstoredSummary(partial));
+            $"SWEEP_UNSTORED_BUILD_ROOT_RETENTION window-days=7 inspected=1 reclaimed=1 bytes={unstoredBytes} kept=1 reasons=goal-stored:1 reclaimed-bytes-by-reason=lease-absent:{unstoredBytes}"), UnstoredSummary(partial));
     }
 
     [Theory]
@@ -135,9 +135,9 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
         Assert.False(Directory.Exists(unstored));
         Assert.Equal(activeBefore, Snapshot(active));
         Assert.Equal(FormattableString.Invariant(
-            $"SWEEP_BUILD_ROOT_RETENTION window-days=7 reclaimed=1 bytes={terminalBytes} skipped=2 reasons=goal-not-stored:1,goal-not-terminal:1 size-budget-bytes=none goal-root-bytes={activeBytes + unstoredBytes} retained-not-terminal-bytes={activeBytes} retained-window-bytes=0 retained-owner-bytes=0 incomplete-roots=0"), StoredSummary(result));
+            $"SWEEP_BUILD_ROOT_RETENTION window-days=7 reclaimed=1 bytes={terminalBytes} skipped=2 reasons=goal-not-stored:1,goal-not-terminal:1 size-budget-bytes=none goal-root-bytes={activeBytes + unstoredBytes} retained-not-terminal-bytes={activeBytes} retained-window-bytes=0 retained-owner-bytes=0 incomplete-roots=0 reclaimed-bytes-by-reason=age:{terminalBytes}"), StoredSummary(result));
         Assert.Equal(FormattableString.Invariant(
-            $"SWEEP_UNSTORED_BUILD_ROOT_RETENTION window-days=7 inspected=1 reclaimed=1 bytes={unstoredBytes} kept=1 reasons=goal-stored:1"), UnstoredSummary(result));
+            $"SWEEP_UNSTORED_BUILD_ROOT_RETENTION window-days=7 inspected=1 reclaimed=1 bytes={unstoredBytes} kept=1 reasons=goal-stored:1 reclaimed-bytes-by-reason=lease-absent:{unstoredBytes}"), UnstoredSummary(result));
         var events = result.OperatorEvents.ToList();
         Assert.Equal(events.IndexOf(StoredSummary(result)) + 1, events.IndexOf(UnstoredSummary(result)));
         Assert.Equal("aaaa0003", _state.UnstoredRetentionCursor);
@@ -204,7 +204,7 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
 
         var result = Sweep();
 
-        Assert.Equal(FormattableString.Invariant($"SWEEP_BUILD_ROOT_RETENTION window-days=7 reclaimed=0 bytes=0 skipped=1 reasons=goal-not-stored:1 size-budget-bytes=none goal-root-bytes={Size(root)} retained-not-terminal-bytes=0 retained-window-bytes=0 retained-owner-bytes=0 incomplete-roots=0 unavailable-stores=price-selector:read-failed unstored-skipped=goal-store-unavailable"), StoredSummary(result));
+        Assert.Equal(FormattableString.Invariant($"SWEEP_BUILD_ROOT_RETENTION window-days=7 reclaimed=0 bytes=0 skipped=1 reasons=goal-not-stored:1 size-budget-bytes=none goal-root-bytes={Size(root)} retained-not-terminal-bytes=0 retained-window-bytes=0 retained-owner-bytes=0 incomplete-roots=0 reclaimed-bytes-by-reason=none unavailable-stores=price-selector:read-failed unstored-skipped=goal-store-unavailable"), StoredSummary(result));
         Assert.Equal(before, Snapshot(root));
         AssertNoUnstored(result);
     }

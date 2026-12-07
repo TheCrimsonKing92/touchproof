@@ -10,12 +10,17 @@ internal sealed class FocusedEvidenceGroupCostModel
     private readonly Dictionary<string, double> _known = new(StringComparer.Ordinal);
     private readonly double? _median;
 
-    internal FocusedEvidenceGroupCostModel(string project, IEnumerable<Token> cohort, IClassDurationHistory? history = null)
+    internal FocusedEvidenceGroupCostModel(string project, IEnumerable<Token> cohort, IClassDurationHistory? history = null,
+        int minimumSamples = 1)
     {
         foreach (var name in Classes(cohort))
         {
             double? seconds;
-            try { seconds = (history ?? NoClassDurationHistory.Instance).PredictSeconds(GoalAcceptanceVerifier.ProjectLabel(project) + ":" + name); }
+            try
+            {
+                seconds = (history ?? NoClassDurationHistory.Instance)
+                    .PredictSeconds(GoalAcceptanceVerifier.ProjectLabel(project) + ":" + name, minimumSamples);
+            }
             catch (Exception) { seconds = null; }
             if (seconds is { } value && double.IsFinite(value) && value >= 0) _known[name] = value;
         }
@@ -37,6 +42,12 @@ internal sealed class FocusedEvidenceGroupCostModel
         if (items.Any(value => value is null)) return null;
         var total = items.Sum(value => value!.Value);
         return double.IsFinite(total) ? total : null;
+    }
+
+    internal double? PredictObservedSeconds(IEnumerable<Token> tokens)
+    {
+        var names = Classes(tokens).ToArray();
+        return names.Length == 0 ? null : Sum(names.Select(name => _known.TryGetValue(name, out var seconds) ? (double?)seconds : null));
     }
 
     internal static bool IsHeavy(double? seconds) => seconds is { } value && double.IsFinite(value) && value > HeavyThresholdSeconds;

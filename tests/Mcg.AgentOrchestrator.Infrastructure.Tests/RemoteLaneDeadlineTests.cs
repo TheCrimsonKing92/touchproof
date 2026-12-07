@@ -19,11 +19,11 @@ public sealed class RemoteLaneDeadlineTests
     }
 
     [Theory]
-    [InlineData(0, 0, 2400)]
-    [InlineData(2, 2, 2400)]
+    [InlineData(0, 0, 1200)]
+    [InlineData(2, 2, 1200)]
     [InlineData(3, 2, 1200)]
     [InlineData(2, 3, 1200)]
-    public void Resolve_EitherSampleThresholdPermitsShortening(int local, int remote, double expected)
+    public void Resolve_HistoryOrManifestShortensDeadline(int local, int remote, double expected)
     {
         Assert.Equal(TimeSpan.FromSeconds(expected),
             RemoteLaneDeadline.Resolve(Decision(600, local, remote), CheckTimeout));
@@ -46,9 +46,9 @@ public sealed class RemoteLaneDeadlineTests
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
     [InlineData(-1)]
-    public void Resolve_InvalidEstimate_KeepsCheckTimeout(double remote)
+    public void Resolve_InvalidRemoteEstimate_UsesManifest(double remote)
     {
-        Assert.Equal(CheckTimeout, RemoteLaneDeadline.Resolve(Decision(remote), CheckTimeout));
+        Assert.Equal(TimeSpan.FromSeconds(1200), RemoteLaneDeadline.Resolve(Decision(remote), CheckTimeout));
     }
 
     [Fact]

@@ -62,7 +62,7 @@ internal static class AcceptanceLaneDurationStore
 
         internal async Task<(AcceptanceCheckResult Result, bool Retried)> MeasureLocalAsync(
             AcceptanceManifestCheck check, TimeProvider timeProvider,
-            Func<Task<(AcceptanceCheckResult Result, bool Retried)>> execute)
+            Func<Task<(AcceptanceCheckResult Result, bool Retried)>> execute, Func<bool>? superseded = null)
         {
             if (!_predictions.ContainsKey(check)) return await execute().ConfigureAwait(false);
             var started = timeProvider.GetTimestamp();
@@ -79,7 +79,12 @@ internal static class AcceptanceLaneDurationStore
                 throw;
             }
 
-            void Record(string status) => _local[check] = new(timeProvider.GetElapsedTime(started), status, "local");
+            // A local takeover that lost the lane leaves the deciding remote execution's timing in place.
+            void Record(string status)
+            {
+                if (superseded?.Invoke() != true)
+                    _local[check] = new(timeProvider.GetElapsedTime(started), status, "local");
+            }
         }
 
         public void Dispose()
