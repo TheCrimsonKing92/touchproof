@@ -236,16 +236,18 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal static IReadOnlyList<SoloRepairFinding> SoloRepairFindings(
         SoloBaselineRepairStore store, Goal goal, string? candidate, string? main,
-        Func<Goal, string, string, SoloRepairRecheckScope>? readScope = null)
+        Func<Goal, string, string, SoloRepairRecheckScope>? readScope = null, bool reuseEvaluation = true)
     {
-        var goalId = goal.Id.Value;
-        var (active, focusedRetired) = store.ReadRepairCandidates(goalId);
-        var eligibility = new Lazy<SoloRepairFindingRecheckEligibility?>(() =>
-            readScope is null ? null : RecheckEligibility(goal, candidate, main, readScope));
-        var retained = active.Concat(AffectedFocusedRetirements(focusedRetired, eligibility).Select(item => item.Finding))
-            .Select(finding => CheckRetainedProof(store, goal, finding)).ToArray();
-        return retained.Concat(CurrentIntroduced(store, goal, store.ReadFindings(goalId, introduced: true), candidate, main)
-            .Where(finding => finding.Reason is not null || finding.OperatorAttributionPair is not null)).ToArray();
+        IReadOnlyList<SoloRepairFinding> Read(SoloRepairHoldEvaluationMemo.Evaluation evaluation)
+        {
+            var scope = evaluation.FocusedRetired.Count > 0 && candidate is not null && main is not null
+                ? readScope?.Invoke(goal, candidate, main) : null;
+            return evaluation.ReadFindings(scope, candidate, main, finding => CheckRetainedProof(store, goal, finding),
+                reuseEvaluation);
+        }
+
+        return reuseEvaluation ? SoloRepairHoldEvaluationMemo.For(store).Read(goal.Id, candidate, main, Read)
+            : Read(new(store, goal.Id));
     }
 
     private ConductorAdvanceResult? ReconcileSoloRepairs(Goal goal, string prefix, ConductorAutonomyPolicy policy,
@@ -781,7 +783,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             { BranchRevision: { } candidate, MainRevision: { } main }) return false;
 
         var findings = SoloRepairFindings(_store, goal, candidate, main,
-            readRecheckScope ?? ((owner, branch, integration) => SoloRepairRecheckScopeReader.Read(workspace, owner, branch, integration)));
+            readRecheckScope ?? ((owner, branch, integration) => SoloRepairRecheckScopeReader.Read(workspace, owner, branch, integration)),
+            reuseEvaluation: false);
         var requests = new HashSet<(string Key, string ProofIdentity)>();
         foreach (var finding in findings)
         {
@@ -903,28 +906,26 @@ internal sealed class SoloBaselineRepairCoordinator(
         return classes;
     }
 
-    private static SoloRepairFindingRecheckEligibility? RecheckEligibility(Goal goal, string? candidate, string? main,
-        Func<Goal, string, string, SoloRepairRecheckScope> readScope) =>
-        candidate is not null && main is not null ? new(readScope(goal, candidate, main)) : null;
-
     private static IEnumerable<SoloRepairFindingRetirement> AffectedFocusedRetirements(
         IReadOnlyList<SoloRepairFindingRetirement> retirements, Lazy<SoloRepairFindingRecheckEligibility?> eligibility) =>
         retirements.Where(retirement => eligibility.Value?.IsAffected(retirement.Finding) != false);
 
     internal bool HasObligations(Goal goal) => HasObligations(goal, readCurrentRevisions(goal));
 
-    internal bool HasObligations(Goal goal, GateReadyCandidateRevisionPair? current)
-    {
-        var (active, focusedRetired) = _store.ReadRepairCandidates(goal.Id.Value);
-        if (active.Count > 0) return true;
-        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null) return true;
-        if (focusedRetired.Count == 0 && !SoloBaselineRepairTransitions.HasEscalatedAttribution(_store, goal.Id.Value)) return false;
-        if (SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value,
-            current?.BranchRevision, current?.MainRevision) is not null) return true;
-        if (focusedRetired.Count == 0) return false;
-        var eligibility = RecheckEligibility(goal, current?.BranchRevision, current?.MainRevision, ReadRecheckScope);
-        return focusedRetired.Any(retirement => eligibility?.IsAffected(retirement.Finding) != false);
-    }
+    internal bool HasObligations(Goal goal, GateReadyCandidateRevisionPair? current) =>
+        SoloRepairHoldEvaluationMemo.For(_store).Read(goal.Id, current?.BranchRevision, current?.MainRevision, evaluation =>
+        {
+            if (evaluation.Active.Count > 0) return true;
+            if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null) return true;
+            if (evaluation.FocusedRetired.Count == 0 &&
+                !SoloBaselineRepairTransitions.HasEscalatedAttribution(_store, goal.Id.Value)) return false;
+            if (SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value,
+                current?.BranchRevision, current?.MainRevision) is not null) return true;
+            if (evaluation.FocusedRetired.Count == 0) return false;
+            var scope = current is { BranchRevision: { } candidate, MainRevision: { } main }
+                ? ReadRecheckScope(goal, candidate, main) : null;
+            return evaluation.AffectedRetirements(scope).Count > 0;
+        });
 
     internal bool TryDeclineAdmission(Goal goal, string? candidate, string? main, out string? reason)
     {
