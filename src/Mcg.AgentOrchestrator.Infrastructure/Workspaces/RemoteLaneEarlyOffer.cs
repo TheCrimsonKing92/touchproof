@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
@@ -10,6 +11,7 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
     private readonly HashSet<string> _consulted = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Offered> _adoptions = new(StringComparer.Ordinal);
     private readonly List<Task<RemoteLaneOutcome>> _startedTasks = [];
+    private readonly ConcurrentDictionary<string, AcceptanceLaneDurationStore.ExecutionTiming> _timings = new(StringComparer.Ordinal);
     private readonly object _sync = new();
     private bool _hasStarted;
     private CancellationTokenSource? _cancellation;
@@ -55,6 +57,9 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
     // Called only after OfferPassCompleted: the background writer and batch reader never overlap.
     internal bool TryAdopt(string checkName, out Offered adopted) => _adoptions.Remove(checkName, out adopted!);
 
+    internal AcceptanceLaneDurationStore.ExecutionTiming? GetExecutionTiming(string checkName) =>
+        _timings.GetValueOrDefault(checkName);
+
     internal async Task<Offered?> TryOfferAsync(Check check, Context context, CancellationToken token)
     {
         if (_consulted.Contains(check.Name) || !coordinator.IsEligible(check) || !context.Offer(check.Name)) return null;
@@ -86,7 +91,7 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
             try
             {
                 return await coordinator.RunRemoteAsync(check, entry, timeout, context.Deadline(check),
-                    takeover.RemoteToken, wait, takeover).ConfigureAwait(false);
+                    takeover.RemoteToken, wait, takeover, timing => _timings[check.Name] = timing).ConfigureAwait(false);
             }
             finally { takeover.ReleaseRemote(); }
         }

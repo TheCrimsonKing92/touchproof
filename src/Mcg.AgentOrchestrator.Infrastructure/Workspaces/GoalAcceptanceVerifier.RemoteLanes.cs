@@ -12,6 +12,7 @@ public sealed partial class GoalAcceptanceVerifier
 
     private readonly ConditionalWeakTable<AcceptancePartitionVerdictCache, RemoteLaneCoordinator> _remoteLaneCoordinators = new();
     private RemoteLaneCoordinator? _cachelessRemoteLaneCoordinator;
+    private AcceptanceLaneDurationStore.BatchReport? _laneDurationReport;
     private readonly ConditionalWeakTable<RemoteLaneCoordinator, RemoteLaneOfferPlan> _remoteLaneOfferPlans = new();
     internal const int RemoteLaneOfferHistoryLineLimit = RemoteLaneOfferHistoryReader.LineLimit;
 

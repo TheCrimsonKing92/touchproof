@@ -73,7 +73,7 @@ internal static class SourceSizeRatchet
             // Goal 0bc1199a: one line binds build receipt recording; logic lives in BuildReceiptSite.
             // Goal e7e044fe: four net lines bind the attempt session and lane transform; selection logic is extracted.
             // Goal dc0983d8 binds effective obligation selectors and the retained-check lane receipt in seven lines.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs", 3900),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs", 3889),
             // Goal c0cfa8ae test telemetry collaborator measured at 423 lines.
             // Goal 402c1005 moved TRX completion inspection and shard decisions into AcceptanceShardCompletionAdjudicator.
             // Goal ad3fafc0 extracted run ownership publication and stale-receipt clearing into AcceptanceTestRunPreparation.
@@ -667,7 +667,7 @@ internal static class SourceSizeRatchet
             // Goal e7e044fe: four net integration lines, no additional partial type.
             // Goal dc0983d8 adds seven lines in the existing planning and lane publication partial.
             // Goal 5e100122 projects exact-tree passing evidence into the existing structural partitions.
-            new SourceClassCeiling("GoalAcceptanceVerifier", 6617, 17),
+            new SourceClassCeiling("GoalAcceptanceVerifier", 6611, 17),
             // Goal d647b5f3 extracts premise-invalid clarification construction to PremiseInvalidClarification.
             // Goal 439c80ae extracts Reviewer evidence brief projection to ReviewerEvidenceBriefSection;
             // measured 9319 total lines across the existing 27 partial files, with no extra headroom.

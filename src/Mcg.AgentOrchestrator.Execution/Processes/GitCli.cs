@@ -586,6 +586,18 @@ internal static class GitCli
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory) =>
         InspectWorktreeStatus(workingDirectory, DefaultTimeoutMilliseconds);
 
+    internal static bool IsWorktreeDirty(string workingDirectory, string scanSite)
+    {
+        var inspection = InspectWorktreeStatus(workingDirectory, scanSite);
+        return !inspection.Succeeded || inspection.IsDirty;
+    }
+
+    internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite) =>
+        WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, scanSite,
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status)
+            ? new(true, ParseCommitWorthyStatusPaths(status.Output), null)
+            : InspectWorktreeStatus(workingDirectory);
+
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, int timeoutMilliseconds)
     {
         var result = Run(workingDirectory, timeoutMilliseconds, "status", "--porcelain=v1", "--untracked-files=all");

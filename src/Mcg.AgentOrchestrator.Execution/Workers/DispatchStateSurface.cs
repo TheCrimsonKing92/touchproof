@@ -245,7 +245,7 @@ public sealed class DispatchStateSurface
             hasExitArtifact ? exitArtifact.Reason : null);
     }
 
-    private static DispatchWorktreeState InspectWorktree(string workingDirectory, DateTimeOffset? dispatchedAt, bool inspectGit)
+    internal static DispatchWorktreeState InspectWorktree(string workingDirectory, DateTimeOffset? dispatchedAt, bool inspectGit)
     {
         if (string.IsNullOrWhiteSpace(workingDirectory) || !Directory.Exists(workingDirectory))
         {
@@ -262,7 +262,9 @@ public sealed class DispatchStateSurface
             return new DispatchWorktreeState(workingDirectory, true, false, null, null, null, [], "not a git worktree");
         }
 
-        var status = GitCli.Run(workingDirectory, "status", "--short", "--untracked-files=all");
+        var status = WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchStateSurface.InspectWorktree",
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var scanned)
+            ? scanned : GitCli.Run(workingDirectory, "status", "--short", "--untracked-files=all");
         var head = GitCli.Run(workingDirectory, "rev-parse", "--short", "HEAD");
         int? commitsAfterDispatch = null;
         if (dispatchedAt is not null)

@@ -9,6 +9,7 @@ internal static class AcceptanceLaunchLockSummary
     private const string BySitePrefix = "LAUNCH_LOCK_BY_SITE ";
     private const string ByShapePrefix = "LAUNCH_LOCK_BY_SHAPE ";
     private const string ByImagePrefix = "LAUNCH_LOCK_BY_IMAGE ";
+    private const string ScannerDeclinePrefix = LaunchLockTelemetry.ScannerDeclineMarker + " ";
 
     internal static void Preserve(
         string output,
@@ -60,6 +61,7 @@ internal static class AcceptanceLaunchLockSummary
                      line.StartsWith(BySitePrefix, StringComparison.Ordinal) ||
                      line.StartsWith(ByShapePrefix, StringComparison.Ordinal) ||
                      line.StartsWith(ByImagePrefix, StringComparison.Ordinal) ||
+                     line.StartsWith(ScannerDeclinePrefix, StringComparison.Ordinal) ||
                      line.StartsWith("LAUNCH_LOCK_CPU_BY_CLASS ", StringComparison.Ordinal) ||
                      line.StartsWith("LAUNCH_LOCK_MEMORY_BY_CLASS ", StringComparison.Ordinal)) &&
                     TryReadPid(line, out var classProcessId) && classProcessId == processId)

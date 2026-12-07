@@ -1,5 +1,4 @@
 using Mcg.AgentOrchestrator.Core;
-using System.Text.Json;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -318,7 +317,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
 
     internal async Task<RemoteLaneOutcome> RunRemoteAsync(Check check, RemoteLaneExecutorEntry entry,
         TimeSpan timeout, TimeSpan deadline, CancellationToken cancellationToken,
-        AcceptanceLaneWaitCollector.Occurrence? wait = null, RemoteLaneTakeover? takeover = null)
+        AcceptanceLaneWaitCollector.Occurrence? wait = null, RemoteLaneTakeover? takeover = null,
+        Action<AcceptanceLaneDurationStore.ExecutionTiming>? recordTiming = null)
     {
         if (wait is not null) lock (_gate) _waits[check.Name] = wait;
         var occupancy = Occupancy;
@@ -464,15 +464,21 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                         ResultSummary: $"remote-executor={entry.Id}", TestResultPaths: paths,
                         TestResultAttemptId: _cache.AttemptId, ExecutedTestCount: trx.ExecutedTestCount,
                         DiscoveredTestCount: trx.DiscoveredTestCount, CompletionDecision: decision, TestProjectPath: check.Project,
-                        FailureClassification: decision.FailedPredicate, FailingTestIdentities: failing);
+                        FailureClassification: decision.FailedPredicate, FailingTestIdentities: decision.Passed ? null : failing);
                     foreach (var path in paths)
                         accepted = NormalizedGateResultStep.Apply(accepted, path, NormalizedGateResultStep.TrxSourceLabel);
                     inspectingTrx = false;
                     var detail = Detail();
-                    var remoteDuration = ResolveRemoteDuration(detail.LastStatus, _clock.GetUtcNow() - submittedAt);
+                    var reportedDuration = detail.LastStatus is { } status
+                        ? new SshRemoteLaneStatus(status).ReadExecutionDuration("seconds") : null;
                     if (takeover?.Winner == RemoteLaneExecution.Local) return Discard(result);
                     cancellationToken.ThrowIfCancellationRequested();
                     if (takeover?.TryDecide(RemoteLaneExecution.Remote) == false) return Discard(result);
+                    // Timing, like receipts, comes only from the deciding execution.
+                    var executionElapsed = RecordTiming(decision.Passed ? "passed" : "failed", reportedDuration);
+                    // Preserve the accepted-offer progress sample when the handle supplies no runner timing.
+                    var submitElapsed = _clock.GetUtcNow() - submittedAt;
+                    var remoteDuration = executionElapsed ?? (submitElapsed > TimeSpan.Zero ? submitElapsed : TimeSpan.Zero);
                     Record(request, decision.Passed ? RemoteLaneOutcomeCode.Accepted : RemoteLaneOutcomeCode.RemoteRed,
                         result, attempt: detail, admission: admission, verdict: accepted);
                     Release(entry.Id, check.Name);
@@ -483,11 +489,21 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 await Task.Delay(_pollInterval, cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
         {
             if (takeover?.Winner == RemoteLaneExecution.Local) return CompleteSuperseded();
+            var elapsedAtCancellation = handle?.ExecutionElapsed;
             if (handle is not null) Abandon(handle, requestCancellation: true);
             Release(entry.Id, check.Name);
+            if (recordTiming is not null)
+            {
+                var cancellation = handle as IRemoteLaneQueuedJobCancellation ??
+                    (ex as RemoteLaneSubmissionCanceledException)?.Cancellation;
+                var terminalElapsed = cancellation is not null
+                    ? await cancellation.ReadCanceledExecutionElapsedAsync().ConfigureAwait(false) : null;
+                if ((terminalElapsed ?? elapsedAtCancellation) is { } elapsed)
+                    recordTiming(new(elapsed, "canceled", "remote"));
+            }
             throw;
         }
         catch (TimeoutException) when (takeover is not null && handle is null)
@@ -573,6 +589,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         async Task<RemoteLaneOutcome> Fallback(RemoteLaneOutcomeCode code, RemoteLaneResult? result = null, string? reason = null)
         {
             if (takeover?.Winner == RemoteLaneExecution.Local) return CompleteSuperseded();
+            RecordTiming(cancellationToken.IsCancellationRequested ? "canceled" : "failed");
             KeyValuePair<int, IDisposable>? slot;
             IDisposable? keyClaim;
             lock (_gate)
@@ -611,6 +628,14 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             return new(request, handle, null, Admission: admission);
         }
 
+        TimeSpan? RecordTiming(string status, TimeSpan? reportedDuration = null)
+        {
+            var elapsed = handle?.ExecutionElapsed ?? reportedDuration;
+            if (elapsed is { } duration)
+                recordTiming?.Invoke(new(duration, status, "remote"));
+            return elapsed;
+        }
+
         RemoteLaneHandleDiagnostics? Snapshot()
         {
             try
@@ -630,21 +655,6 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 snapshot?.Poll, snapshot?.Fetches ?? [], snapshot?.LastStatus, capture?.Path, exceptionMessage,
                 leaseDecision, captureTiming);
         }
-    }
-
-    private static TimeSpan ResolveRemoteDuration(JsonElement? lastStatus, TimeSpan elapsed)
-    {
-        try
-        {
-            if (lastStatus is { ValueKind: JsonValueKind.Object } status &&
-                status.TryGetProperty("seconds", out var seconds) &&
-                seconds.ValueKind == JsonValueKind.Number && seconds.TryGetDouble(out var value) &&
-                double.IsFinite(value) && value > 0)
-                return TimeSpan.FromSeconds(value);
-        }
-        catch (OverflowException) { /* An unrepresentable duration uses the clock observation. */ }
-        catch (InvalidOperationException) { /* Unavailable diagnostics cannot change acceptance. */ }
-        return elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero;
     }
 
     internal static RemoteLaneOutcomeCode? BindingMismatch(RemoteLaneRequest request, RemoteLaneResult result)

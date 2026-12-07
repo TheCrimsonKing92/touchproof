@@ -133,6 +133,7 @@ internal sealed class LaunchLockAttribution
 {
     private Func<string?>? provider;
     private readonly ConcurrentDictionary<string, ClassCounters> counters = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Site, string Reason), long> scannerDeclines = new();
     private readonly Func<LaunchLockEntryPoint, LaunchLockSite> captureSite;
 
     internal LaunchLockAttribution(Func<LaunchLockEntryPoint, LaunchLockSite>? captureSite = null) =>
@@ -141,6 +142,21 @@ internal sealed class LaunchLockAttribution
     internal bool IsActive => Volatile.Read(ref provider) is not null;
 
     internal void SetProvider(Func<string?>? value) => Volatile.Write(ref provider, value);
+
+    internal void RecordScannerDecline(string site, string reason)
+    {
+        if (IsActive)
+            scannerDeclines.AddOrUpdate((site, reason), 1, static (_, count) => count + 1);
+    }
+
+    internal IEnumerable<string> FormatScannerDeclines(int processId)
+    {
+        foreach (var row in scannerDeclines.OrderByDescending(pair => pair.Value)
+                     .ThenBy(pair => pair.Key.Site, StringComparer.Ordinal)
+                     .ThenBy(pair => pair.Key.Reason, StringComparer.Ordinal))
+            yield return FormattableString.Invariant(
+                $"{LaunchLockTelemetry.ScannerDeclineMarker} pid={processId} site={LaunchLockTelemetry.FormatKey(row.Key.Site)} reason={LaunchLockTelemetry.FormatKey(row.Key.Reason)} declines={row.Value}");
+    }
 
     internal string? CaptureCpuClass()
     {
@@ -223,6 +239,7 @@ internal sealed class LaunchLockAttribution
 
 internal static class LaunchLockTelemetry
 {
+    internal const string ScannerDeclineMarker = "LAUNCH_LOCK_SCANNER_DECLINE";
     private static readonly AsyncLocal<Capture?> ActiveCapture = new();
     internal static LaunchLockCounters Process { get; } = new();
     internal static LaunchLockAttribution Attribution { get; } = new();
@@ -293,6 +310,8 @@ internal static class LaunchLockTelemetry
                 foreach (var line in LaunchLockClassMemoryLedger.Live.FormatMemoryByClass(processId)) yield return line;
                 yield return GitAncestryMemo.FormatSummary(processId);
             }
+            foreach (var line in attribution.FormatScannerDeclines(processId))
+                yield return line;
         }
     }
 

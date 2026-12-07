@@ -39,7 +39,68 @@ internal static class AcceptanceLaneDurationStore
             FileName);
 
     internal static double ResolveSortSeconds(AcceptanceManifestCheck check) =>
-        CurrentScope.Value?.ResolveSortSeconds(check) ?? check.EstimatedSerialSeconds;
+        check.SelectedCosts?.Seconds ?? CurrentScope.Value?.ResolveSortSeconds(check) ?? check.EstimatedSerialSeconds;
+
+    internal sealed record ExecutionTiming(TimeSpan Elapsed, string Status, string Location);
+
+    internal static string FormatLaneDuration(AcceptanceManifestCheck check, double predicted, ExecutionTiming? execution)
+    {
+        var actual = execution?.Elapsed.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ??
+            "unavailable";
+        var lane = GoalAcceptanceVerifier.QuoteProgressToken(check.Name);
+        var indivisible = check.SelectedCosts?.Indivisible == true ? "true" : "false";
+        return FormattableString.Invariant(
+            $"LANE_DURATION lane={lane} predicted_seconds={predicted:0.###} actual_seconds={actual} status={execution?.Status ?? "not-started"} location={execution?.Location ?? "unassigned"} indivisible={indivisible}");
+    }
+
+    internal sealed class BatchReport(IReadOnlyList<AcceptanceManifestCheck> checks,
+        Func<string, ExecutionTiming?> remoteTiming, Action<string>? progress) : IDisposable
+    {
+        private readonly IReadOnlyDictionary<AcceptanceManifestCheck, double> _predictions =
+            checks.Distinct().ToDictionary(check => check, ResolveSortSeconds);
+        private readonly ConcurrentDictionary<AcceptanceManifestCheck, ExecutionTiming> _local = new();
+
+        internal async Task<(AcceptanceCheckResult Result, bool Retried)> MeasureLocalAsync(
+            AcceptanceManifestCheck check, TimeProvider timeProvider,
+            Func<Task<(AcceptanceCheckResult Result, bool Retried)>> execute, Func<bool>? superseded = null)
+        {
+            if (!_predictions.ContainsKey(check)) return await execute().ConfigureAwait(false);
+            var started = timeProvider.GetTimestamp();
+            try
+            {
+                var run = await execute().ConfigureAwait(false);
+                if (!run.Result.TestResultIsExplicitCrossAttemptReuse)
+                    Record(run.Result.Passed ? "passed" : "failed");
+                return run;
+            }
+            catch (Exception exception)
+            {
+                Record(exception is OperationCanceledException ? "canceled" : "failed");
+                throw;
+            }
+
+            // A local takeover that lost the lane leaves the deciding remote execution's timing in place.
+            void Record(string status)
+            {
+                if (superseded?.Invoke() != true)
+                    _local[check] = new(timeProvider.GetElapsedTime(started), status, "local");
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (var (check, predicted) in _predictions)
+            {
+                try
+                {
+                    var line = FormatLaneDuration(check, predicted, _local.GetValueOrDefault(check) ?? remoteTiming(check.Name));
+                    Console.WriteLine(line);
+                    progress?.Invoke(line);
+                }
+                catch (Exception) { /* Timing observations cannot change the gate verdict. */ }
+            }
+        }
+    }
 
     internal static (double? MedianSeconds, int Samples) ResolveObservedSeconds(AcceptanceManifestCheck check) =>
         CurrentScope.Value?.ResolveObservedSeconds(check) ?? (null, 0);

@@ -1,9 +1,52 @@
+using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
+using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class AcceptanceLaneMembership
 {
     private const string EmptyOwnedCollectionFilter =
         "FullyQualifiedName=Mcg.NoOwnedCollectionClasses&FullyQualifiedName!=Mcg.NoOwnedCollectionClasses";
+
+    internal static bool TryGetPartitionId(Check check, out string partitionId, out string filter)
+    {
+        partitionId = string.Empty;
+        filter = string.Empty;
+        if (!check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(check.Project) ||
+            !ProjectMatches(check.Project, InfrastructureTestsProject) ||
+            !TryExtractFilter(check.Arguments, out filter))
+        {
+            return false;
+        }
+
+        var prefix = check.IsResolvedInfrastructureLane &&
+                     check.Name.StartsWith(FocusedReverseDependentLaneSplitter.ShardNamePrefix, StringComparison.OrdinalIgnoreCase)
+            ? FocusedReverseDependentLaneSplitter.ShardNamePrefix : "infrastructure tests: ";
+        if (!check.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(check.Name[prefix.Length..]))
+        {
+            return false;
+        }
+
+        partitionId = AcceptanceArtifactFileNames.Slug(check.Name[prefix.Length..]);
+        return true;
+    }
+
+    private static bool TryExtractFilter(IReadOnlyList<string> arguments, out string filter)
+    {
+        filter = string.Empty;
+        for (var index = 0; index < arguments.Count - 1; index++)
+        {
+            if (arguments[index].Equals("--filter", StringComparison.OrdinalIgnoreCase))
+            {
+                filter = arguments[index + 1];
+                return !string.IsNullOrWhiteSpace(filter);
+            }
+        }
+
+        return false;
+    }
 
     internal static bool IsFilterlessCollectionOwner(AcceptanceTestLane lane) =>
         string.IsNullOrWhiteSpace(lane.Filter) && lane.OwnedCollections is { Count: > 0 };
