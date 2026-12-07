@@ -109,5 +109,5 @@ internal sealed partial class ConductorDriver
     private GateReadyCandidateRevisionPair? ReadCurrentCohortAttributionRevisions(Goal goal) =>
         CohortAttributionRevisionReader is { } readPair
             ? readPair(goal)
-            : ConductorGitRevisionReader.TryReadGoalPair(_executionDirectory, _integrationBranch, goal.Id);
+            : SoloRepairInProcessRevisionReader.TryReadGoalPair(_executionDirectory, _integrationBranch, goal.Id);
 }

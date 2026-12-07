@@ -1155,15 +1155,10 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     private GateReadyCandidateRevisionPair? ReadCurrentRevisionObservation(Goal goal)
     {
-        if (GoalWorktrees.TryResolve(workspace.ExecutionDirectory, goal.Id) is not { } path) return null;
-
-        return new(ReadCommit("HEAD"), ReadCommit($"{workspace.IntegrationBranch}^{{commit}}"));
-
-        string? ReadCommit(string reference)
-        {
-            try { return ConductorGitRevisionReader.ReadRequiredCommit(path, reference); }
-            catch (InvalidOperationException) { return null; }
-        }
+        // The revision wait records which refs could be read, even when it cannot proceed.
+        var (branch, main) = SoloRepairInProcessRevisionReader.ReadGoalRevisions(
+            workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id);
+        return branch is null && main is null ? null : new(branch, main);
     }
 
     internal SoloRepairOwningPass OwningPass { get; } = new();
