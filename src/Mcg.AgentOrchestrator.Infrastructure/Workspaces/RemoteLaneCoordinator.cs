@@ -10,6 +10,7 @@ internal sealed record RemoteLaneOutcome(RemoteLaneRequest Request, IRemoteLaneH
 // retained handles exist only to diagnose a result arriving during the local fallback.
 internal sealed class RemoteLaneCoordinator : IDisposable
 {
+    private static readonly TimeSpan CanceledSubmissionDrainTimeout = TimeSpan.FromSeconds(10);
     private readonly RemoteLaneExecutorConfiguration _configuration;
     private readonly IRemoteLaneCandidateIdentity _cache;
     private readonly IRemoteLaneExecutor _executor;
@@ -533,6 +534,13 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             try { return await submit.WaitAsync(submitToken).ConfigureAwait(false); }
             catch (OperationCanceledException) when (submitLifetime.IsCancellationRequested)
             {
+                if (cancellationToken.IsCancellationRequested && takeover.Winner != RemoteLaneExecution.Local)
+                {
+                    // Let the executor surface the queued job's cancellation receipt before recording gate timing.
+                    try { await submit.WaitAsync(CanceledSubmissionDrainTimeout).ConfigureAwait(false); }
+                    catch (RemoteLaneSubmissionCanceledException) { throw; }
+                    catch (Exception) { /* Preserve gate cancellation when the executor has no receipt. */ }
+                }
                 RemoteLaneTakeover.Observe(CleanupLateSubmissionAsync(submit));
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new TimeoutException();
