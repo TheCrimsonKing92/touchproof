@@ -9,12 +9,21 @@ internal interface IRemoteLaneExecutor
 internal interface IRemoteLaneHandle
 {
     DateTimeOffset? NewestHeartbeat { get; }
+    TimeSpan? ExecutionElapsed => null;
     RemoteLaneResult? TryGetResult();
     void Abandon();
 }
 
 internal sealed record RemoteLaneSubmission(IRemoteLaneHandle? Handle, string? FailureReason = null,
     IReadOnlyList<RemoteLaneStep>? Steps = null);
+
+internal sealed class RemoteLaneSubmissionCanceledException(IRemoteLaneQueuedJobCancellation cancellation,
+    OperationCanceledException cause, CancellationToken token)
+    : OperationCanceledException(cause.Message, cause, token)
+{
+    internal IRemoteLaneQueuedJobCancellation Cancellation { get; } = cancellation;
+}
+
 internal sealed record RemoteLaneRequest(
     string ExecutorId, string AttemptId, string GoalId, string Lane, string Project, string Filter,
     string FilterHash, string VerifyingCommitSha, string CandidateTreeSha, string MainSha, string ManifestIdentity,
