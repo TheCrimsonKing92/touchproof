@@ -256,21 +256,19 @@ internal static class GateLoadContextProbe
     }
 
     internal static IReadOnlyList<LiveGateOccupant> CaptureLiveGateOccupants() =>
-        LiveGateOccupantProbeOverride.Value is { } probe
-            ? SelectLiveGateOccupants(probe())
-            : CaptureLiveGateOccupants(DotnetBuildEnvironmentManager.CaptureStorageRoot(), DateTimeOffset.UtcNow);
+        CaptureLiveGateOccupants(DotnetBuildEnvironmentManager.CaptureStorageRoot(), DateTimeOffset.UtcNow);
 
     internal static IReadOnlyList<LiveGateOccupant> CaptureLiveGateOccupants(
-        DotnetBuildStorageRoot storageRoot, DateTimeOffset observedAt) =>
-        SelectLiveGateOccupants(ReadLiveGateOccupants(storageRoot, observedAt));
-
-    private static IReadOnlyList<LiveGateOccupant> SelectLiveGateOccupants(IReadOnlyList<LiveGateOccupant> observed) =>
-        observed
+        DotnetBuildStorageRoot storageRoot, DateTimeOffset observedAt)
+    {
+        var observed = LiveGateOccupantProbeOverride.Value is { } probe ? probe() : ReadLiveGateOccupants(storageRoot, observedAt);
+        return observed
             .Where(occupant => occupant.HeartbeatAge <= LiveGateHeartbeatFreshness)
             .GroupBy(occupant => occupant.Identity, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.FirstOrDefault(occupant => occupant.CountsAsAcceptanceOccupant) ?? group.First())
             .OrderBy(occupant => occupant.Identity, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
 
     internal static IReadOnlyList<LiveGateOccupant> ReadLiveGateOccupants() =>
         ReadLiveGateOccupants(DotnetBuildEnvironmentManager.CaptureStorageRoot(), DateTimeOffset.UtcNow);

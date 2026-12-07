@@ -41,14 +41,16 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
                 isProcessAlive: pid => pid == Environment.ProcessId);
             driver.EnableOwnedGroupedGateAttempts(groupedAttempts);
             using var heartbeatOwner = GateHeartbeatOwner.Push(workspace.OrchestratorDirectory);
+            using var workspaceLabels = AcceptanceWorkspaceIntegrityPreparer.PushIntegrityLabelerForTests(
+                new GitWorkspaceLaunchFixture.Labeler());
 
             var selection = ProjectTrainSelection(driver, goals);
             var admitted = driver.RunMergeTrain(selection, goals, ConductorAutonomyPolicy.Permissive,
                 runGateInBackground: true);
-            Assert.Contains("outcome=inflight", admitted.Detail, StringComparison.Ordinal);
+            Assert.True(admitted.Detail.Contains("outcome=inflight", StringComparison.Ordinal), admitted.Detail);
             var attempt = Assert.Single(groupedAttempts.ReadAll());
             Assert.Equal("train", attempt.Kind);
-            Assert.Empty(GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, DateTimeOffset.UtcNow));
+            Assert.Empty(CaptureHeartbeatOccupants(storageRoot, DateTimeOffset.UtcNow));
 
             var gate = Task.Run(() => driver.RunGroupedGateAttemptBody(attempt));
             string heartbeatPath;
@@ -63,7 +65,7 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
                 var now = DateTimeOffset.UtcNow;
                 var slotPath = GateHeartbeatArtifacts.GetStableSlotPath(slot, storageRoot);
                 heartbeatPath = Path.ChangeExtension(slotPath, "train-occupancy.json");
-                var occupants = GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, now);
+                var occupants = CaptureHeartbeatOccupants(storageRoot, now);
                 if (occupants.Count != 1)
                 {
                     var snapshot = GateHeartbeatArtifacts.TryReadSnapshot(heartbeatPath);
@@ -106,9 +108,18 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
 
             Assert.Equal("passed", (await gate)?.Verdict);
             Assert.False(File.Exists(heartbeatPath));
-            Assert.Empty(GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, DateTimeOffset.UtcNow));
+            Assert.Empty(CaptureHeartbeatOccupants(storageRoot, DateTimeOffset.UtcNow));
         }
         finally { DeleteDirectory(repo); }
+    }
+
+    private static IReadOnlyList<GateLoadContextProbe.LiveGateOccupant> CaptureHeartbeatOccupants(
+        DotnetBuildStorageRoot storageRoot, DateTimeOffset observedAt)
+    {
+        // Replace the assembly's empty probe only for this census read.
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
+            GateLoadContextProbe.ReadLiveGateOccupants(storageRoot, observedAt));
+        return GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, observedAt);
     }
 
     private static async Task<T> WaitFor<T>(Task<T> task, string failure)
