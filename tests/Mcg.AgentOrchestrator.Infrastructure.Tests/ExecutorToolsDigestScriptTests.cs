@@ -63,8 +63,10 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         Assert.True(File.Exists(Path.Combine(tools, "Invoke-QueuedLanes.ps1")));
     }
 
-    [Xunit.Fact]
-    public async Task QueueDrain_WritesExecutionReceiptForSkippedAndKilledJobs()
+    [Xunit.Theory]
+    [Xunit.InlineData("14")]
+    [Xunit.InlineData("0")]
+    public async Task QueueDrain_WritesExecutionReceiptForSkippedAndKilledJobs(string takenDays)
     {
         SeedBareRepository();
         var queue = Directory.CreateDirectory(Path.Combine(_root, "queue")).FullName;
@@ -83,12 +85,12 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
             """);
 
         var result = await RunScript("Invoke-QueuedLanes.ps1",
-            ["-RunRoot", _root, "-Slots", "2", "-RunFolderFreeSpaceFloorGB", "0"]);
+            ["-RunRoot", _root, "-Slots", "2", "-RunFolderFreeSpaceFloorGB", "0", "-TakenDays", takenDays]);
 
         Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
         var taken = Path.Combine(queue, "taken");
         Assert.False(File.Exists(Path.Combine(_root, "child-survived-cancellation")), "Missing event: queue drain killed the canceled child");
-        Assert.Contains("cancelled by host after start", File.ReadAllText(Path.Combine(taken, "started.error.txt")));
+        Assert.Contains("started.json started", File.ReadAllText(Path.Combine(taken, "cancelled.log")));
         using var started = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "started.execution.json")));
         using var skipped = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "skipped.execution.json")));
         Assert.True(started.RootElement.GetProperty("seconds").GetDouble() > 0);
@@ -290,6 +292,7 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         SeedBareRepository();
         var run = AgedFolder("runs/111111111", 0.5);
         var job = AgedFile("queue/taken/old.json", 0.5);
+        var receipt = AgedFile("queue/taken/old.execution.json", 0.5);
         var resultFolder = AgedFolder("results/111111111/lane", 0.5);
         var log = AgedFile("queue/taken/cancelled.log", 60);
 
@@ -298,6 +301,7 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
         Assert.False(Directory.Exists(run));
         Assert.False(File.Exists(job));
+        Assert.False(File.Exists(receipt));
         Assert.False(Directory.Exists(resultFolder));
         Assert.Equal("fixture payload", File.ReadAllText(log));
     }

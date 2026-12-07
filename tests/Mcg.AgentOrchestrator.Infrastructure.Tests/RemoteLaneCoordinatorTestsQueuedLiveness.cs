@@ -44,6 +44,46 @@ public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
             Assert.Empty(fixture.ExecutionTimings);
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData("job.json", true)]
+    [Xunit.InlineData("schtasks", true)]
+    [Xunit.InlineData("schtasks", false)]
+    public async Task CancelDuringSubmissionRecoversExecutionTime(string commandArgument, bool transportThrows)
+    {
+        await using var fixture = new Fixture(probe: false);
+        using var registration = fixture.AbandonOnStop();
+        var published = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminalSeconds = 3;
+        fixture.Transport.Fake.ExecutionSecondsAfterCancellation = terminalSeconds;
+        fixture.Transport.Fake.InterceptSubmission = (args, token) =>
+            args.Contains(commandArgument) ? AwaitCancellation(token) : null;
+        var run = fixture.Start();
+        await Completed(published.Task, "published job can start before submission completes");
+        fixture.Advance(40);
+        fixture.Stop.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Completed(run, "submission cancellation"));
+        var cancel = Assert.Single(fixture.CancelCopies());
+        var queueFile = Assert.Single(fixture.Transport.Fake.Calls, call => call.Arguments.Contains("job.json")).Arguments[^1];
+        Assert.Equal(queueFile[..^".json".Length] + ".cancel", cancel.Arguments[^1]);
+        Assert.DoesNotContain(fixture.Transport.Fake.Calls, call =>
+            call.Arguments.Any(arg => arg.EndsWith("/status.json", StringComparison.Ordinal)));
+        var timing = Assert.Single(fixture.ExecutionTimings);
+        Assert.Equal(new AcceptanceLaneDurationStore.ExecutionTiming(TimeSpan.FromSeconds(terminalSeconds), "canceled", "remote"), timing);
+        Assert.Contains("predicted_seconds=50 actual_seconds=3 status=canceled location=remote",
+            AcceptanceLaneDurationStore.FormatLaneDuration(LaneCheck(), 50, timing));
+
+        async Task<GoalAcceptanceVerifier.CommandResult> AwaitCancellation(CancellationToken token)
+        {
+            var canceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var signal = token.Register(() => canceled.TrySetResult(true));
+            published.SetResult(true);
+            await canceled.Task;
+            if (transportThrows) token.ThrowIfCancellationRequested();
+            return new(1, "");
+        }
+    }
+
     [Xunit.Fact]
     public async Task FailureReportsRunnerDurationWithoutQueueOrResultObservationDelay()
     {

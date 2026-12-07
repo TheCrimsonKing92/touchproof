@@ -20,6 +20,7 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
     internal string? FailFetchName;
     internal bool ThrowOnCancelCopy;
     internal double? ExecutionSecondsAfterCancellation;
+    internal Func<string[], CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>?>? InterceptSubmission;
     internal string? FetchStderr;
     internal bool WritePartialFetch;
     internal string? HoldNextPollFile;
@@ -67,6 +68,7 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
             File.WriteAllText(Path.Combine(directory, args[^1]), JsonSerializer.Serialize(new { seconds = ExecutionSecondsAfterCancellation }));
             return new(0, "");
         }
+        if (InterceptSubmission?.Invoke(args, token) is { } submission) return await submission;
         if (args[3].EndsWith(".json", StringComparison.Ordinal))
             return new(FailStep == 1 && !TimeoutStep ? 1 : 0, Noise, FailStep == 1 && TimeoutStep, Stderr: Noise);
         if (args[0] == SshRemoteLaneExecutor.SshPath)

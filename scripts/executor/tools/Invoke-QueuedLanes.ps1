@@ -214,9 +214,16 @@ public static class ExecutorRetentionDiskSpace {
         }
 
         if (Test-Path -LiteralPath $takenPath) {
+            $jobCutoff = $now.AddDays(-$JobDays)
+            # Allow the host to recover a receipt after an interrupted upload or trigger,
+            # even when taken jobs are configured for immediate removal.
+            $receiptCutoff = if ($JobDays -eq 0) { $now.AddMinutes(-5) } else { $jobCutoff }
             foreach ($file in (Get-ChildItem -LiteralPath $takenPath -File)) {
+                $cutoff = if ($file.Name.EndsWith('.execution.json', [StringComparison]::OrdinalIgnoreCase)) {
+                    $receiptCutoff
+                } else { $jobCutoff }
                 if ($file.Name -eq 'cancelled.log' -or $file.Extension -notin @('.json', '.cancel') -or
-                    $file.LastWriteTimeUtc -ge $now.AddDays(-$JobDays) -or $runningNames.Contains($file.BaseName)) { continue }
+                    $file.LastWriteTimeUtc -ge $cutoff -or $runningNames.Contains($file.BaseName)) { continue }
                 Remove-RetentionEntry $file 'taken'
             }
         }

@@ -108,7 +108,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
         string shortSha, string laneKey, TimeProvider clock,
         Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> transport,
         TimeSpan pollInterval, Action<SshPollObservation>? onPollCompleted,
-        AcceptanceArtifactOwnerRecord.Owner? owner = null)
+        AcceptanceArtifactOwnerRecord.Owner? owner = null, bool startPolling = true)
     {
         _staging = staging;
         _jobBaseName = $"{request.AttemptId}-{laneKey}";
@@ -117,6 +117,11 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
         _clock = clock;
         _transport = transport;
         _liveness = entry.OccupancyProbe ? new($"{request.AttemptId}-{laneKey}", clock.GetUtcNow()) : null;
+        if (!startPolling)
+        {
+            PollLoop = Task.CompletedTask;
+            return;
+        }
         PollLoop = Task.Run(async () =>
         {
             var remote = _remote;

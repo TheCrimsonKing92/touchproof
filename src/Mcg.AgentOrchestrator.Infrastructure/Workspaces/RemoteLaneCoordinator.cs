@@ -470,14 +470,16 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 await Task.Delay(_pollInterval, cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
         {
             var elapsedAtCancellation = handle?.ExecutionElapsed;
             if (handle is not null) Abandon(handle, requestCancellation: true);
             Release(entry.Id, check.Name);
             if (recordTiming is not null)
             {
-                var terminalElapsed = handle is IRemoteLaneQueuedJobCancellation cancellation
+                var cancellation = handle as IRemoteLaneQueuedJobCancellation ??
+                    (ex as RemoteLaneSubmissionCanceledException)?.Cancellation;
+                var terminalElapsed = cancellation is not null
                     ? await cancellation.ReadCanceledExecutionElapsedAsync().ConfigureAwait(false) : null;
                 if ((terminalElapsed ?? elapsedAtCancellation) is { } elapsed)
                     recordTiming(new(elapsed, "canceled", "remote"));
