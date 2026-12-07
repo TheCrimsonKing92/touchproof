@@ -31,8 +31,8 @@ internal sealed record AcceptanceChangedTestClassSeeds(
                 var inSources = project?.Sources.Contains(path, StringComparer.OrdinalIgnoreCase) == true;
                 if (!inDirectory && !inSources) continue;
 
-                var classes = inDirectory && inSources && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
-                    ? ReadDeclaredClasses(path) : [];
+                var (classes, declaresNonClassType) = inDirectory && inSources && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                    ? ReadDeclaredTypes(path) : (Array.Empty<string>(), false);
                 if (classes.Length > 0)
                 {
                     mappedSources.Add(Path.GetRelativePath(worktreePath, path));
@@ -51,6 +51,13 @@ internal sealed record AcceptanceChangedTestClassSeeds(
                     continue;
                 }
 
+                if (declaresNonClassType)
+                {
+                    mappedSources.Add(Path.GetRelativePath(worktreePath, path));
+                    helperOnlyProjects.Add(check.Project);
+                    continue;
+                }
+
                 wholeProjects.Add(check.Project);
             }
         }
@@ -58,17 +65,23 @@ internal sealed record AcceptanceChangedTestClassSeeds(
         return new(wholeProjects, mappedSources, declaredClasses, helperOnlyProjects);
     }
 
-    private static string[] ReadDeclaredClasses(string path)
+    private static (string[] Classes, bool DeclaresNonClassType) ReadDeclaredTypes(string path)
     {
         try
         {
             var root = CSharpSourceFileRootReader.Read(path);
-            return root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-                ? [] : root.DescendantNodes().OfType<ClassDeclarationSyntax>().Select(ImpactReplayTestSourceIndex.ClassName).ToArray();
+            if (root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+                return ([], false);
+
+            var types = root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>().ToArray();
+            var classes = types.OfType<ClassDeclarationSyntax>().Select(ImpactReplayTestSourceIndex.ClassName).ToArray();
+            var declaresNonClassType = types.Any(type => type is RecordDeclarationSyntax or StructDeclarationSyntax
+                or InterfaceDeclarationSyntax or EnumDeclarationSyntax);
+            return (classes, declaresNonClassType);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return [];
+            return ([], false);
         }
     }
 }
