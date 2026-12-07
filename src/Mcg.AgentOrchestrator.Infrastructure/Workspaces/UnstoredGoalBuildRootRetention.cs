@@ -22,6 +22,7 @@ internal sealed class UnstoredGoalBuildRootRetention(
         ArgumentOutOfRangeException.ThrowIfNegative(retentionDays);
         ArgumentOutOfRangeException.ThrowIfNegative(maxInspections);
         ArgumentOutOfRangeException.ThrowIfNegative(maxReclaimBytes);
+        var byReason = new Dictionary<string, long>(StringComparer.Ordinal);
         var cutoff = timeProvider.GetUtcNow().AddDays(-retentionDays);
         var reclaimFolder = Path.Combine(storageRoot.RootPath, "goal-root-reclaim");
         var prefixes = storedGoalIds.Where(id => id.Length >= 8)
@@ -72,7 +73,8 @@ internal sealed class UnstoredGoalBuildRootRetention(
                     continue;
                 }
                 var leaseAbsent = false;
-                if (Directory.Exists(Path.Combine(root, "lease")) && !(leaseAbsent = IsLeaseFileAbsent(root)))
+                var checkLease = Directory.Exists(Path.Combine(root, "lease")) && !(leaseAbsent = IsLeaseFileAbsent(root));
+                if (checkLease)
                 {
                     if (!TryReadLease(root, name, out var owner, out var lastUsed, out var repository))
                     {
@@ -140,6 +142,11 @@ internal sealed class UnstoredGoalBuildRootRetention(
                     }).Sum(path => new FileInfo(path).Length);
                     Directory.Delete(renamed, recursive: true);
                     bytes += size;
+                    if (size > 0)
+                    {
+                        var reason = checkLease ? "lease-aged" : "lease-absent";
+                        byReason[reason] = byReason.GetValueOrDefault(reason) + size;
+                    }
                     reclaimed.Add(root);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -151,9 +158,16 @@ internal sealed class UnstoredGoalBuildRootRetention(
         var reasons = string.Join(",", Enum.GetValues<UnstoredGoalBuildRootKeepReason>()
             .Where(reason => kept.GetValueOrDefault(reason) > 0)
             .Select(reason => $"{Regex.Replace(reason.ToString(), "([a-z])([A-Z])", "$1-$2").ToLowerInvariant()}:{kept[reason]}"));
+        var reclaimedByReason = string.Join(",", new[] { "lease-aged", "lease-absent" }
+            .Where(byReason.ContainsKey)
+            .Select(reason => FormattableString.Invariant($"{reason}:{byReason[reason]}")));
         var summary = FormattableString.Invariant(
             $"SWEEP_UNSTORED_BUILD_ROOT_RETENTION window-days={retentionDays} inspected={inspected} reclaimed={reclaimed.Count} bytes={bytes} kept={kept.Values.Sum()} reasons={(reasons.Length == 0 ? "none" : reasons)}");
-        return new(inspected, reclaimed.Count, bytes, kept, reclaimed, nextCursor, summary);
+        return new(inspected, reclaimed.Count, bytes, kept, reclaimed, nextCursor,
+            summary + $" reclaimed-bytes-by-reason={(reclaimedByReason.Length == 0 ? "none" : reclaimedByReason)}")
+        {
+            ReclaimedBytesByReason = byReason.AsReadOnly()
+        };
     }
 
     private bool IsContainedDirectory(string path)

@@ -28,6 +28,9 @@ public sealed class UnstoredGoalBuildRootRetentionScenarioTests : IDisposable
         InsertGoal(Db, "aaaa0004000000000000000000000000", "Parked");
         var leaked = CreateLeaseless("aaaa0001");
         var leasedLeak = CreateLeased("aaaa0002", Path.Combine(_temp, "absent-repo"));
+        var absentBytes = new FileInfo(Payload(leaked)).Length;
+        var agedBytes = Directory.GetFiles(leasedLeak, "*", SearchOption.AllDirectories)
+            .Sum(path => new FileInfo(path).Length);
         var projectGoal = CreateLeased("aaaa0003", projectRoot);
         var parkedGoal = CreateLeased("aaaa0004", Repo);
         var recent = CreateLeaseless("aaaa0005");
@@ -55,13 +58,17 @@ public sealed class UnstoredGoalBuildRootRetentionScenarioTests : IDisposable
         Assert.Contains("goal-stored:2", unstored);
         Assert.Contains("within-window:1", unstored);
         Assert.Contains("not-goal-name:1", unstored);
+        Assert.EndsWith(FormattableString.Invariant(
+            $" reclaimed-bytes-by-reason=lease-aged:{agedBytes},lease-absent:{absentBytes}"), unstored);
         Assert.Contains("goal-not-terminal:2", stored);
         Assert.Equal(events.IndexOf(stored) + 1, events.IndexOf(unstored));
 
         var second = Sweep();
 
-        Assert.Contains("reclaimed=0", Assert.Single(second.OperatorEvents.Where(line =>
-            line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION ", StringComparison.Ordinal))));
+        var secondSummary = Assert.Single(second.OperatorEvents.Where(line =>
+            line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
+        Assert.Contains("reclaimed=0", secondSummary);
+        Assert.EndsWith(" reclaimed-bytes-by-reason=none", secondSummary);
         AssertUnchanged(protectedRoots, before);
 
         var tenantDb = Path.Combine(Repo, ".orchestrator", "tenants", "unknown", "state.db");

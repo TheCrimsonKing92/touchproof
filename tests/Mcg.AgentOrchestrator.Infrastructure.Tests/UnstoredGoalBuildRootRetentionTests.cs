@@ -34,6 +34,28 @@ public sealed class UnstoredGoalBuildRootRetentionTests : IDisposable
         Assert.Empty(Directory.GetDirectories(ReclaimFolder));
     }
 
+    [Fact]
+    public void Receipt_ReconcilesLeaseAgedAndLeaseAbsentBytes()
+    {
+        var leaseless = CreateLeaseless("aaaa0001", 2938);
+        var leased = CreateLeased("aaaa0002", Path.Combine(_temp, "absent-repo"));
+        var absentBytes = Size(leaseless);
+        var agedBytes = Size(leased);
+
+        var result = Retention().Run([], [], 7, 25, 1_073_741_824, null);
+
+        Assert.Equal(new[] { leaseless, leased }, result.ReclaimedRoots);
+        Assert.All(result.ReclaimedRoots, root => Assert.False(Directory.Exists(root)));
+        Assert.Equal(2, result.ReclaimedBytesByReason.Count);
+        Assert.Equal(agedBytes, result.ReclaimedBytesByReason["lease-aged"]);
+        Assert.Equal(absentBytes, result.ReclaimedBytesByReason["lease-absent"]);
+        var total = result.ReclaimedBytesByReason.Values.Sum();
+        Assert.Equal(total, result.BytesReclaimed);
+        Assert.Contains(FormattableString.Invariant($" bytes={total} "), result.SummaryLine);
+        Assert.EndsWith(FormattableString.Invariant(
+            $" reasons=none reclaimed-bytes-by-reason=lease-aged:{agedBytes},lease-absent:{absentBytes}"), result.SummaryLine);
+    }
+
     [Theory]
     [InlineData("manual", UnstoredGoalBuildRootKeepReason.NotGoalName)]
     [InlineData("stored", UnstoredGoalBuildRootKeepReason.GoalStored)]
@@ -167,6 +189,9 @@ public sealed class UnstoredGoalBuildRootRetentionTests : IDisposable
 
     private static string Payload(string root) => Path.Combine(root, "artifacts", "completion-build-evidence",
         "00000000000000000000000000000000.result.json");
+
+    private static long Size(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories)
+        .Sum(path => new FileInfo(path).Length);
 
     private static void EditLease(string root, string key, JsonNode? value)
     {
