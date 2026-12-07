@@ -14,6 +14,103 @@ public sealed class SoloRepairRecheckScopeReaderTests
     private const string OtherTest = "Sample.Tests.OtherTests.Fails";
     private static readonly TimeSpan CleanlinessWaitLimit = TimeSpan.FromMinutes(2);
 
+    [Theory]
+    [InlineData(true, "resolved:empty-diff")]
+    [InlineData(false, "candidate-dirty")]
+    public async Task EmptyDiffTickReadStartsPendingAndResolvesTheBackgroundHeadCheck(bool headMatches, string reason)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (candidate, main, checkout) = CreateMappedWorktree(fixture);
+        Assert.NotEqual(candidate, main);
+        if (headMatches)
+            fixture.Git("-C", checkout, "checkout", "--detach", main);
+
+        var tickContext = new AsyncLocal<bool>();
+        var tickThread = 0;
+        var headThread = 0;
+        var inheritedTickContext = false;
+        long headLaunches = 0;
+        long statusLaunches = 0;
+        var memo = new SoloRepairCandidateCleanlinessMemo(headCheck: (path, revision) =>
+        {
+            headThread = Environment.CurrentManagedThreadId;
+            inheritedTickContext = tickContext.Value;
+            var (matches, launches) = FixtureGitLaunchBudget.Measure("background candidate head",
+                () => SoloRepairRecheckScopeReader.HasCandidateHead(path, revision));
+            headLaunches = launches.Count("rev-parse");
+            statusLaunches = launches.Count("status");
+            return matches;
+        });
+        var coordinator = CreateCoordinator(Workspace(fixture), fixture, memo);
+
+        var tickRead = Task.Factory.StartNew(() => FixtureGitLaunchBudget.Measure("tick empty-diff scope", () =>
+        {
+            tickThread = Environment.CurrentManagedThreadId;
+            tickContext.Value = true;
+            return coordinator.ReadRecheckScope(fixture.Goal, main, main);
+        }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var (pending, tickLaunches) = await tickRead.WaitAsync(CleanlinessWaitLimit);
+        Assert.Equal("candidate-cleanliness-pending", pending.Reason);
+        Assert.False(pending.CanSuppress);
+        Assert.Equal(0L, tickLaunches.Count("rev-parse"));
+        Assert.Equal(0L, tickLaunches.Count("status"));
+
+        await WaitForCandidateCleanliness(memo.WhenHeadReady(fixture.Goal.Id));
+        Assert.NotEqual(tickThread, headThread);
+        Assert.False(inheritedTickContext);
+        Assert.Equal(1L, headLaunches);
+        Assert.Equal(0L, statusLaunches);
+        var resolved = coordinator.ReadRecheckScope(fixture.Goal, main, main);
+        Assert.Equal(reason, resolved.Reason);
+        Assert.Equal(headMatches, resolved.CanSuppress);
+        Assert.Equal(headMatches, resolved.DiffKnown);
+        Assert.Empty(resolved.ChangedPaths);
+    }
+
+    [Fact]
+    public async Task EmptyDiffTickReadsShareOneHeadCheckAndKeepAFault()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (_, main, _) = CreateMappedWorktree(fixture);
+        using var releaseHead = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var released = false;
+        var memo = new SoloRepairCandidateCleanlinessMemo(headCheck: (_, _) =>
+        {
+            Interlocked.Increment(ref checks);
+            started.TrySetResult();
+            if (!releaseHead.Wait(CleanlinessWaitLimit))
+                throw new TimeoutException("The candidate head check was not released.");
+            released = true;
+            throw new IOException("Worktree HEAD read failed.");
+        });
+        var coordinator = CreateCoordinator(Workspace(fixture), fixture, memo);
+        SoloRepairRecheckScope Read() => coordinator.ReadRecheckScope(fixture.Goal, main, main);
+
+        Assert.Equal("candidate-cleanliness-pending", Read().Reason);
+        var completion = memo.WhenHeadReady(fixture.Goal.Id);
+        try
+        {
+            await started.Task.WaitAsync(CleanlinessWaitLimit);
+            Assert.Equal("candidate-cleanliness-pending", Read().Reason);
+            Assert.Same(completion, memo.WhenHeadReady(fixture.Goal.Id));
+        }
+        finally
+        {
+            releaseHead.Set();
+            await WaitForCandidateCleanliness(completion);
+        }
+
+        Assert.True(released, "The candidate head check did not reach the injected I/O failure.");
+        var error = Read();
+        Assert.Equal("candidate-cleanliness-error", error.Reason);
+        Assert.False(error.CanSuppress);
+        Assert.Same(error, Read());
+        Assert.Same(completion, memo.WhenHeadReady(fixture.Goal.Id));
+        Assert.Equal(1, Volatile.Read(ref checks));
+    }
+
     [Fact]
     public async Task TickReadStartsPendingAndResolvesToTheSynchronousScope()
     {
@@ -88,14 +185,21 @@ public sealed class SoloRepairRecheckScopeReaderTests
         var (candidate, main, checkout) = CreateMappedWorktree(fixture);
         using var releaseCheck = new ManualResetEventSlim();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var checks = 0;
-        var memo = new SoloRepairCandidateCleanlinessMemo((_, _) =>
+        long statusLaunches = 0;
+        var headChecks = 0;
+        var memo = new SoloRepairCandidateCleanlinessMemo((path, revision) =>
         {
-            Interlocked.Increment(ref checks);
             started.TrySetResult();
             if (!releaseCheck.Wait(CleanlinessWaitLimit))
                 throw new TimeoutException("The candidate cleanliness check was not released.");
-            return true;
+            var (clean, launches) = FixtureGitLaunchBudget.Measure("background candidate cleanliness",
+                () => SoloRepairRecheckScopeReader.IsCleanCandidate(path, revision));
+            Interlocked.Add(ref statusLaunches, launches.Count("status"));
+            return clean;
+        }, headCheck: (path, revision) =>
+        {
+            Interlocked.Increment(ref headChecks);
+            return SoloRepairRecheckScopeReader.HasCandidateHead(path, revision);
         });
         var coordinator = CreateCoordinator(workspace, fixture, memo);
 
@@ -119,7 +223,7 @@ public sealed class SoloRepairRecheckScopeReaderTests
 
         Assert.Equal("resolved", Read(candidate, main).Reason);
         Assert.Same(firstCompletion, memo.WhenReady(fixture.Goal.Id));
-        Assert.Equal(1, Volatile.Read(ref checks));
+        Assert.Equal(1L, Volatile.Read(ref statusLaunches));
 
         var newCandidate = AddCandidateFile(fixture, checkout, TouchedTestPath, """
             namespace Sample.Tests;
@@ -132,18 +236,23 @@ public sealed class SoloRepairRecheckScopeReaderTests
         var newMain = fixture.Git("rev-parse", "HEAD");
         await AssertNewPair(newCandidate, newMain, 3);
 
-        // A pair that short-circuits still supersedes the previous pair.
+        Assert.Equal(0, Volatile.Read(ref headChecks));
+        // An empty-diff pair supersedes the previous pair.
+        Assert.Equal("candidate-cleanliness-pending", Read(main, main).Reason);
+        await WaitForCandidateCleanliness(memo.WhenHeadReady(fixture.Goal.Id));
         Assert.Equal("candidate-dirty", Read(main, main).Reason);
-        Assert.Equal(3, Volatile.Read(ref checks));
+        Assert.Equal(1, Volatile.Read(ref headChecks));
+        Assert.Equal(3L, Volatile.Read(ref statusLaunches));
         await AssertNewPair(newCandidate, newMain, 4);
+        Assert.Equal(1, Volatile.Read(ref headChecks));
 
-        async Task AssertNewPair(string branch, string integration, int expectedChecks)
+        async Task AssertNewPair(string branch, string integration, long expectedStatusLaunches)
         {
             var pending = Read(branch, integration);
             await WaitForCandidateCleanliness(memo.WhenReady(fixture.Goal.Id));
             Assert.Equal("candidate-cleanliness-pending", pending.Reason);
             Assert.Equal("resolved", Read(branch, integration).Reason);
-            Assert.Equal(expectedChecks, Volatile.Read(ref checks));
+            Assert.Equal(expectedStatusLaunches, Volatile.Read(ref statusLaunches));
         }
     }
 
