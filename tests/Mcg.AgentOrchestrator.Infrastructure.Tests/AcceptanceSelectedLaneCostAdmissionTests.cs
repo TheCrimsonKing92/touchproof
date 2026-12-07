@@ -4,6 +4,27 @@ using static AcceptanceSelectedExecutionFixture;
 
 public sealed class AcceptanceSelectedLaneCostAdmissionTests
 {
+    [Theory]
+    [InlineData("Chaos gate")]
+    [InlineData("Balanced 1")]
+    public void RetainedFloorUsesClassCostsAndRunsItsOriginalFilter(string floorName)
+    {
+        var floor = new AcceptanceTestLane(floorName,
+            "(FullyQualifiedName=Candidate.A|FullyQualifiedName=Candidate.B)&Category!=External", 400);
+        var narrowed = new AcceptanceTestLane("Balanced 2", "FullyQualifiedName=Candidate.C");
+        var plan = AcceptanceSelectedExecutionPlan.Create(Changes, ReverseDependencyTestSelection.Resolved(["C"]),
+            [floor, narrowed], [new("Candidate.A", null), new("Candidate.B", null), new("Candidate.C", null)],
+            [floorName], [], costInputs: new(new Dictionary<string, double> { ["Candidate.A"] = 40, ["Candidate.C"] = 25 },
+                lane => lane.EstimatedSerialSeconds, new AcceptanceBalancedLanePoolSettings()));
+
+        var retained = Assert.Single(plan.ExecutionLanes, lane => lane.Name == floorName);
+        Assert.Equal(floor.Filter, retained.Filter);
+        Assert.False(retained.AllowsEmptySelection);
+        Assert.Empty(plan.RepackedSourceLanes);
+        var check = Assert.Single(BuildChecks(plan.ExecutionLanes), check => check.Name.EndsWith(": " + floorName, StringComparison.Ordinal));
+        Assert.Equal(440d, AcceptanceLaneDurationStore.ResolveSortSeconds(check));
+    }
+
     [Fact]
     public void SelectedClassSumOverridesFullLaneOrderAndUsesSourceLaneFallback()
     {

@@ -1,5 +1,4 @@
 using Mcg.AgentOrchestrator.Core;
-using System.Text.Json;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -354,7 +353,6 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         var budget = RemoteLaneTestHostBudget.Decide(timeout, history);
         request = request with { TestHostTimeoutSeconds = budget.Seconds, TestHostBudget = budget };
         var submittedAt = _clock.GetUtcNow();
-        long? executionStarted = null;
         IRemoteLaneHandle? handle = null;
         RemoteLaneResult? observedResult = null;
         var inspectingTrx = false;
@@ -389,7 +387,6 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 return await Fallback(submission.FailureReason == "transport-unavailable"
                     ? RemoteLaneOutcomeCode.TransportUnavailable : RemoteLaneOutcomeCode.Unreachable,
                     reason: submission.FailureReason).ConfigureAwait(false);
-            executionStarted = _clock.GetTimestamp();
             lock (_gate) _handles.Add(handle);
             AcceptanceGatePhaseAccountant.RecordCurrentTestSettings(new(request.Lane, request.TestSettingsHost!, request.TestSettings!));
             var heartbeat = submittedAt;
@@ -458,8 +455,12 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                         accepted = NormalizedGateResultStep.Apply(accepted, path, NormalizedGateResultStep.TrxSourceLabel);
                     inspectingTrx = false;
                     var detail = Detail();
-                    var remoteDuration = ResolveRemoteDuration(detail.LastStatus, _clock.GetUtcNow() - submittedAt);
-                    recordTiming?.Invoke(new(remoteDuration, "passed", "remote"));
+                    var reportedDuration = detail.LastStatus is { } status
+                        ? new SshRemoteLaneStatus(status).ReadExecutionDuration("seconds") : null;
+                    var executionElapsed = RecordTiming("passed", reportedDuration);
+                    // Preserve the accepted-offer progress sample when the handle supplies no runner timing.
+                    var submitElapsed = _clock.GetUtcNow() - submittedAt;
+                    var remoteDuration = executionElapsed ?? (submitElapsed > TimeSpan.Zero ? submitElapsed : TimeSpan.Zero);
                     Record(request, RemoteLaneOutcomeCode.Accepted, result, attempt: detail, admission: admission);
                     Release(entry.Id, check.Name);
                     Abandon(handle);
@@ -527,10 +528,12 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             return new(request, handle, null, Admission: admission);
         }
 
-        void RecordTiming(string status)
+        TimeSpan? RecordTiming(string status, TimeSpan? reportedDuration = null)
         {
-            if (executionStarted is { } started)
-                recordTiming?.Invoke(new(_clock.GetElapsedTime(started), status, "remote"));
+            var elapsed = handle?.ExecutionElapsed ?? reportedDuration;
+            if (elapsed is { } duration)
+                recordTiming?.Invoke(new(duration, status, "remote"));
+            return elapsed;
         }
 
         RemoteLaneHandleDiagnostics? Snapshot()
@@ -552,21 +555,6 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 snapshot?.Poll, snapshot?.Fetches ?? [], snapshot?.LastStatus, capture?.Path, exceptionMessage,
                 leaseDecision, captureTiming);
         }
-    }
-
-    private static TimeSpan ResolveRemoteDuration(JsonElement? lastStatus, TimeSpan elapsed)
-    {
-        try
-        {
-            if (lastStatus is { ValueKind: JsonValueKind.Object } status &&
-                status.TryGetProperty("seconds", out var seconds) &&
-                seconds.ValueKind == JsonValueKind.Number && seconds.TryGetDouble(out var value) &&
-                double.IsFinite(value) && value > 0)
-                return TimeSpan.FromSeconds(value);
-        }
-        catch (OverflowException) { /* An unrepresentable duration uses the clock observation. */ }
-        catch (InvalidOperationException) { /* Unavailable diagnostics cannot change acceptance. */ }
-        return elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero;
     }
 
     internal static RemoteLaneOutcomeCode? BindingMismatch(RemoteLaneRequest request, RemoteLaneResult result)

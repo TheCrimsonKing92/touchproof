@@ -159,23 +159,27 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             var skipped = eligible.Except(retained, StringComparer.Ordinal).ToArray();
             var disposition = whole ? "retained" : retained.Length == 0 ? "skipped" : "narrowed";
             string? filter = null;
-            if (whole) execution.Add(lane);
-            else if (retained.Length > 0)
+            if (whole || retained.Length > 0)
             {
-                // Membership has already intersected the original inclusion and class exclusions.
-                // Preserve every exclusion, including traits, in the executable filter as well.
-                filter = SelectionFilter(retained, Exclusions(lane.Filter));
                 double? laneSeconds = null;
                 double LaneLevelSeconds() => laneSeconds ??= costInputs!.LaneLevelSeconds(lane);
-                var selectedCosts = costInputs is null ? null : new AcceptanceSelectedLaneCosts(
+                var selectedCosts = costInputs is null || retained.Length == 0 ? null : new AcceptanceSelectedLaneCosts(
                     retained.ToDictionary(name => name, name => AcceptanceLaneSortEstimate.ResolveClassSeconds(
                         name, costInputs.ClassMedians, LaneLevelSeconds), StringComparer.Ordinal));
-                execution.Add(lane with { Filter = filter, AllowsEmptySelection = true, SelectedCosts = selectedCosts });
+                if (whole)
+                    execution.Add(selectedCosts is null ? lane : lane with { SelectedCosts = selectedCosts });
+                else
+                {
+                    // Membership has already intersected the original inclusion and class exclusions.
+                    // Preserve every exclusion, including traits, in the executable filter as well.
+                    filter = SelectionFilter(retained, Exclusions(lane.Filter));
+                    execution.Add(lane with { Filter = filter, AllowsEmptySelection = true, SelectedCosts = selectedCosts });
+                }
             }
             records.Add(new(lane.Name, disposition, retained, skipped, filter ?? (whole ? lane.Filter : null)));
         }
         var repackedSourceLanes = costInputs?.Pool is { } pool
-            ? RepackSelectedPools(execution, lanes, classes, pool) : [];
+            ? RepackSelectedPools(execution, lanes, records, classes, pool) : [];
         return new(ReverseDependencySelectionOutcome.Resolved, supportReason, execution, records, floorLanes,
             guards.Order(StringComparer.Ordinal).ToArray(), obligations.Order(StringComparer.Ordinal).ToArray())
         {
@@ -212,7 +216,8 @@ internal sealed record AcceptanceSelectedExecutionPlan(
     }
 
     private static IReadOnlyList<string> RepackSelectedPools(List<AcceptanceTestLane> execution, IReadOnlyList<AcceptanceTestLane> source,
-        IReadOnlyList<AcceptanceTestClassDescriptor> classes, AcceptanceBalancedLanePoolSettings pool)
+        IReadOnlyList<AcceptanceSelectedExecutionLane> records, IReadOnlyList<AcceptanceTestClassDescriptor> classes,
+        AcceptanceBalancedLanePoolSettings pool)
     {
         var names = source.Select(lane => lane.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var descriptors = classes.DistinctBy(item => item.FullName).ToDictionary(item => item.FullName, StringComparer.Ordinal);
@@ -227,7 +232,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             var poolNames = Enumerable.Range(1, count).Select(index => $"{prefix} {index}").ToHashSet(StringComparer.Ordinal);
             var lanes = execution.Where(lane => poolNames.Contains(lane.Name)).ToArray();
             if (!lanes.Any(lane => lane.SelectedCosts?.Seconds > AcceptanceBalancedLanePacker.SelectedTargetSeconds) ||
-                lanes.Any(lane => lane.SelectedCosts is null))
+                records.Any(record => record.Disposition == "retained" && poolNames.Contains(record.Name)))
                 return;
             var exclusions = Exclusions(lanes[0].Filter).ToHashSet(StringComparer.Ordinal);
             if (lanes.Skip(1).Any(lane => !exclusions.SetEquals(Exclusions(lane.Filter))))

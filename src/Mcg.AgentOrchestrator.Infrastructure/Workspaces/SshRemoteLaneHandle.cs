@@ -18,10 +18,21 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private int _pollCount, _failedPollCount;
     private string? _lastState;
     private System.Text.Json.JsonElement? _lastStatus;
+    private (long ObservedAt, TimeSpan Elapsed)? _execution;
+    private TimeSpan? _terminalElapsed;
     private RemoteLaneStep? _lastFailedPoll;
     private readonly List<RemoteLaneStep> _fetches = new();
     internal Task PollLoop { get; }
     public DateTimeOffset? NewestHeartbeat { get { lock (_sync) return _heartbeat is null || _queuedAliveAt > _heartbeat ? _queuedAliveAt : _heartbeat; } }
+    public TimeSpan? ExecutionElapsed
+    {
+        get
+        {
+            lock (_sync)
+                return _terminalElapsed ?? ElapsedSinceFirstStatus();
+        }
+    }
+
     public RemoteLaneResult? TryGetResult()
     {
         lock (_sync)
@@ -107,8 +118,17 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                         if (status is not null)
                             lock (_sync) { _lastStatus = status.Fields; _lastState = status.String("state"); }
                         if (status is null || status.String("attemptId") != request.AttemptId) { await ProbeQueueAsync(folder).ConfigureAwait(false); continue; }
-                        // Terminal jobs need no cancellation, even if fetching their results fails.
-                        lock (_sync) _jobFinished = status.String("state") is "completed" or "failed" or "cancelled";
+                        // Only this attempt's runner status can establish execution.
+                        var state = status.String("state");
+                        lock (_sync)
+                        {
+                            // Terminal jobs need no cancellation, even if fetching their results fails.
+                            _jobFinished = state is "completed" or "failed" or "cancelled";
+                            if (_jobFinished)
+                                _terminalElapsed = status.ReadExecutionDuration("seconds") ?? ElapsedSinceFirstStatus();
+                            else if (_execution is null && state is ("preparing" or "building" or "running"))
+                                _execution = (clock.GetTimestamp(), status.ReadExecutionDuration("elapsedSeconds") ?? TimeSpan.Zero);
+                        }
                         try
                         {
                             var heartbeat = File.ReadAllText(Path.Combine(folder, "heartbeat.txt"));
@@ -124,9 +144,9 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                             }
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                        if (status.String("state") == "failed") throw new RemoteLaneTransportException(status.String("error"));
-                        if (status.String("state") == "cancelled") throw new RemoteLaneTransportException(string.IsNullOrEmpty(status.String("error")) ? "remote job cancelled" : $"remote job cancelled: {status.String("error")}");
-                        if (status.String("state") != "completed") continue;
+                        if (state == "failed") throw new RemoteLaneTransportException(status.String("error"));
+                        if (state == "cancelled") throw new RemoteLaneTransportException(string.IsNullOrEmpty(status.String("error")) ? "remote job cancelled" : $"remote job cancelled: {status.String("error")}");
+                        if (state != "completed") continue;
                         var (code, names) = request.Kind == "build-check" ? status.BuildCheckCompletion() : status.Completion();
                         var slotTimingNames = request.Kind == "build-check" ? [] : status.SlotTimingNames();
                         _stop.Token.ThrowIfCancellationRequested();
@@ -226,6 +246,14 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
             catch (Exception ex) { lock (_sync) _fault = ex; }
         });
+    }
+
+    // Caller holds _sync. Host monotonic time extends the runner's elapsed sample without comparing clocks.
+    private TimeSpan? ElapsedSinceFirstStatus()
+    {
+        if (_execution is not { } start) return null;
+        try { return start.Elapsed + _clock.GetElapsedTime(start.ObservedAt); }
+        catch (OverflowException) { return null; }
     }
 
     private static (string Name, string Path) ReserveFetchName(string staging, HashSet<string> temporaryPaths)

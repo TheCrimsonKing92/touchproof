@@ -67,6 +67,9 @@ function Write-Status([string]$state, [hashtable]$extra = @{}) {
     $record = [ordered]@{ sha = $Sha; lane = $Lane; project = $Project; filter = $Filter; state = $state; host = $env:COMPUTERNAME; utc = [DateTime]::UtcNow.ToString('o')
         attemptId = $AttemptId; executorId = $ExecutorId; filterHash = $FilterHash; mainSha = $MainSha; manifestIdentity = $ManifestIdentity
         commitSha = $script:observedCommit; treeSha = $script:observedTree; testSettings = $TestSettings }
+    if ($state -in 'preparing', 'building', 'running') {
+        $record['elapsedSeconds'] = Get-PhaseSeconds $started
+    }
     foreach ($key in $extra.Keys) { $record[$key] = $extra[$key] }
     Write-FileRetrying $status ($record | ConvertTo-Json -Compress)
 }

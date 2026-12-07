@@ -24,6 +24,8 @@ internal sealed class RemoteLaneGatedDecisionHandle(SshRemoteLaneHandle inner, C
         }
     }
 
+    public TimeSpan? ExecutionElapsed => inner.ExecutionElapsed;
+
     public RemoteLaneResult? TryGetResult()
     {
         var result = inner.TryGetResult();

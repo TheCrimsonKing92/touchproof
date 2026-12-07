@@ -9,6 +9,7 @@ internal interface IRemoteLaneExecutor
 internal interface IRemoteLaneHandle
 {
     DateTimeOffset? NewestHeartbeat { get; }
+    TimeSpan? ExecutionElapsed => null;
     RemoteLaneResult? TryGetResult();
     void Abandon();
 }

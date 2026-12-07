@@ -8,6 +8,21 @@ internal sealed record SshRemoteLaneStatus(JsonElement Fields)
 {
     internal string String(string name) => Fields.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
+
+    internal TimeSpan? ReadExecutionDuration(string property)
+    {
+        try
+        {
+            if (Fields.ValueKind == JsonValueKind.Object && Fields.TryGetProperty(property, out var seconds) &&
+                seconds.ValueKind == JsonValueKind.Number && seconds.TryGetDouble(out var value) &&
+                value >= 0 && value < TimeSpan.MaxValue.TotalSeconds)
+                return TimeSpan.FromSeconds(value);
+        }
+        catch (InvalidOperationException) { /* Timing evidence is optional. */ }
+        catch (OverflowException) { /* Timing evidence is optional. */ }
+        return null;
+    }
+
     internal static SshRemoteLaneStatus? Read(string path)
     {
         try
