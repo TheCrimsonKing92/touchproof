@@ -6,8 +6,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
 public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
-    private const int CrossTickHangGuardMilliseconds = 30_000;
-
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task DrainWithInFlightGate_WaitsForReceiptThenEmitsLoopDrained()
     {
@@ -80,7 +78,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
         Assert.Contains("waited=0 identities= elapsedMs=", drained);
     }
 
-    [Xunit.Fact(Timeout = CrossTickHangGuardMilliseconds)]
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
     public async Task DrainObserved_ReadyGoals_CreateNoDispatchGateOrLease()
     {

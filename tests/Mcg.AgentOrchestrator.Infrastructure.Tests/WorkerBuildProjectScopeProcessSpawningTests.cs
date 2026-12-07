@@ -77,7 +77,66 @@ public sealed class WorkerBuildProjectScopeProcessSpawningTests
         Assert.Equal("build-failed", WorkerBuildReceipt.Evaluate(receiptPath, fixture.Root).Reason);
     }
 
-    private static TestChildProcessCapture.Result Build(string helper, string root, string isolatedRoot, string[] projects)
+    [Xunit.Fact]
+    public void HelperBuildUnderOwnedTempLeavesNoCompilerServerDirectoryAndOwnedTempIsRemovable()
+    {
+        using var fixture = new WorkerBuildProjectScopeTests.Fixture();
+        var isolatedRoot = Path.Combine(fixture.Root, "outputs");
+        fixture.Write(".gitignore", ".orchestrator-context/\noutputs/\n**/bin/\n**/obj/\n");
+        foreach (var name in new[] { "Core", "Execution", "App", "Tests" }) fixture.Change(name);
+        // Check the effective setting even if a build could reuse an existing compiler server.
+        fixture.Write("Core/Core.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <Target Name="RequireSharedCompilationDisabled" BeforeTargets="CoreCompile">
+                <Error Condition="'$(UseSharedCompilation)' != 'false'" Text="The helper build must disable shared compilation." />
+              </Target>
+            </Project>
+            """);
+        fixture.Commit();
+
+        var ownedTemp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Temp", $"mcg-build-temp-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(ownedTemp);
+        try
+        {
+            var helper = Path.Combine(RepositoryRoot(), "scripts", "Invoke-WorkerBuildCheck.ps1");
+            var result = Build(helper, fixture.Root, isolatedRoot, WorkerBuildProjectScopeTests.Fixture.AllProjects, environment =>
+            {
+                environment.Remove("DOTNET_CLI_USE_MSBUILD_SERVER");
+                environment.Remove("MSBUILDDISABLENODEREUSE");
+                environment.Remove("UseSharedCompilation");
+                environment["TEMP"] = ownedTemp;
+                environment["TMP"] = ownedTemp;
+            });
+
+            Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
+            Assert.DoesNotContain(Directory.EnumerateDirectories(ownedTemp, "*", SearchOption.AllDirectories),
+                path => string.Equals(Path.GetFileName(path), "VBCSCompiler", StringComparison.OrdinalIgnoreCase));
+            Assert.Null(Record.Exception(() => Directory.Delete(ownedTemp, recursive: true)));
+            Assert.False(Directory.Exists(ownedTemp));
+        }
+        finally
+        {
+            if (Directory.Exists(ownedTemp))
+            {
+                // Preserve the original assertion or deletion failure.
+                _ = Record.Exception(() => Directory.Delete(ownedTemp, recursive: true));
+            }
+        }
+    }
+
+    private static void ApplyChildBuildEnvironment(IDictionary<string, string?> environment)
+    {
+        environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        environment["MSBUILDDISABLENODEREUSE"] = "1";
+        environment["UseSharedCompilation"] = "false";
+    }
+
+    private static TestChildProcessCapture.Result Build(string helper, string root, string isolatedRoot, string[] projects,
+        Action<IDictionary<string, string?>>? arrangeInherited = null)
     {
         var start = new ProcessStartInfo(WorkerShell.Executable)
         {
@@ -86,6 +145,8 @@ public sealed class WorkerBuildProjectScopeProcessSpawningTests
         };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper }.Concat(projects)) start.ArgumentList.Add(argument);
         start.Environment["MCG_DOTNET_ISOLATED_ROOT"] = isolatedRoot;
+        arrangeInherited?.Invoke(start.Environment);
+        ApplyChildBuildEnvironment(start.Environment);
         return TestChildProcessCapture.Run(start, hangBound: TimeSpan.FromMinutes(3), start: info =>
         {
             var process = Process.Start(info);

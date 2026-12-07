@@ -62,14 +62,24 @@ internal static class ProspectiveEvidenceTrxRows
         var materialized = rows as Row[] ?? rows.ToArray();
         var extensions = ProspectiveEvidenceCtrfRows.FileExtensions(materialized);
         var variants = CrosswalkSelectorResolution.SuiteVariants(selector);
-        return materialized.Where(row => ProspectiveEvidenceGateResolver.Matches(selector, row.FullIdentity) ||
-            ProspectiveEvidenceGateResolver.Matches(selector, row.ShortIdentity) ||
-            (row.AliasIdentity is not null && ProspectiveEvidenceGateResolver.Matches(selector, row.AliasIdentity)) ||
-            (row.BareIdentity is not null && ProspectiveEvidenceGateResolver.Matches(selector, row.BareIdentity)) ||
-            (row.FileIdentity is not null && string.Equals(selector.Replace('\\', '/'), row.FileIdentity,
-                StringComparison.Ordinal)) ||
-            ProspectiveEvidenceCtrfRows.MatchesSuite(selector, row, extensions, variants)).ToArray();
+        var rendered = XunitDisplayArgumentTruncation.Render(selector);
+        if (ReferenceEquals(rendered, selector))
+            return materialized.Where(row => MatchesAny(selector, row, extensions, variants)).ToArray();
+
+        var renderedVariants = CrosswalkSelectorResolution.SuiteVariants(rendered);
+        return materialized.Where(row => MatchesAny(selector, row, extensions, variants) ||
+            MatchesAny(rendered, row, extensions, renderedVariants)).ToArray();
     }
+
+    private static bool MatchesAny(
+        string selector, Row row, IReadOnlySet<string> extensions, IReadOnlyList<string> variants) =>
+        ProspectiveEvidenceGateResolver.Matches(selector, row.FullIdentity) ||
+        ProspectiveEvidenceGateResolver.Matches(selector, row.ShortIdentity) ||
+        (row.AliasIdentity is not null && ProspectiveEvidenceGateResolver.Matches(selector, row.AliasIdentity)) ||
+        (row.BareIdentity is not null && ProspectiveEvidenceGateResolver.Matches(selector, row.BareIdentity)) ||
+        (row.FileIdentity is not null && string.Equals(selector.Replace('\\', '/'), row.FileIdentity,
+            StringComparison.Ordinal)) ||
+        ProspectiveEvidenceCtrfRows.MatchesSuite(selector, row, extensions, variants);
 
     internal static IReadOnlyList<string>? AmbiguousClassNames(IEnumerable<Row> matches)
     {

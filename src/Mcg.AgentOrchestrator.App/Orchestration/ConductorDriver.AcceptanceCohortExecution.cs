@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -9,7 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
-    private const int CohortStableSlotRoundCount = 3;
+    internal const string CohortGateRetiredReason = "cohort-gate-retired";
+
     internal ConductorAcceptanceCohortRunResult RunAcceptanceCohort(
         ConductorAcceptanceCohortSelection selection,
         IReadOnlyList<Goal> orderedGoals,
@@ -26,23 +24,6 @@ internal sealed partial class ConductorDriver
         {
             return _runAcceptanceCohortOverride(selection, orderedGoals, policy);
         }
-        var pairFingerprint = GroupedPairFingerprint.Compute(
-            selection.Members[0],
-            selection.Members[1]);
-        var memberPairKey = CohortGateMemberPairKey(selection);
-        var memberGoalIds = selection.Members
-            .Select(member => member.GoalId.Value)
-            .ToHashSet(StringComparer.Ordinal);
-        if (_groupedGateAttempts is null &&
-            TryGetActiveCohortGateRun(memberGoalIds, out var currentRun))
-        {
-            return CohortInFlight(
-                selection,
-                orderedGoals,
-                policy,
-                currentRun);
-        }
-
         // Drained ahead of the production-dependency check so a faulted background completion is always
         // reported as data; describing the fault needs the selection only, not the cohort dependencies.
         // A direct caller that did not come through RunAcceptanceCohortForTick still gets the held result
@@ -86,7 +67,7 @@ internal sealed partial class ConductorDriver
                 ex.Message);
         }
 
-        using var integrationScope = new TransferableAcceptanceCohortWorkspace(integration);
+        using var integrationScope = integration;
         string manifestIdentity;
         try
         {
@@ -106,26 +87,6 @@ internal sealed partial class ConductorDriver
             integration.TreeRevision,
             manifestIdentity);
         var receipt = _cohortAcceptanceStore.TryReadReceipt(identity.Value);
-        if (runGateInBackground && _groupedGateAttempts is not null)
-        {
-            var recovered = RecoverGroupedGateAttempt("cohort", selection.Members,
-                selection.Members[0].MainRevision, integration.TreeRevision,
-                memberPairKey, receipt is not null);
-            if (recovered.Running is not null)
-            {
-                var inFlight = CohortInFlight(selection, orderedGoals, policy, recovered.Running);
-                // A published receipt is pending holder cleanup, not a new member verdict.
-                return receipt is null ? inFlight : inFlight with { Receipt = receipt, MemberResults =
-                    new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal) };
-            }
-            if (recovered.DeadWithoutReceipt)
-                receipt = _cohortAcceptanceStore.SaveGateReceipt(new AcceptanceCohortReceipt(
-                    $"cohort-receipt-v2-{identity.Value[(AcceptanceCohortIdentity.Version.Length + 1)..]}",
-                    identity, AcceptanceCohortGateOutcome.InfrastructureFailure, _utcNow(), 0,
-                    ["infrastructure:grouped-gate-owner-dead"], null, [],
-                    InfrastructureReasonCode: AcceptanceCohortInfrastructureReasonCodes.ExitCodeMissing,
-                    InfrastructureDetail: "Grouped gate child exited without a receipt."));
-        }
         if (receipt?.Invalidation is not null ||
             receipt?.Outcome == AcceptanceCohortGateOutcome.Invalidated)
         {
@@ -137,18 +98,10 @@ internal sealed partial class ConductorDriver
                 "persisted cohort invalidation exhausted shared-receipt reuse; exact pair suppressed and routed to ordinary acceptance");
         }
 
-        if (receipt?.Outcome == AcceptanceCohortGateOutcome.InfrastructureFailure)
+        if (receipt is null || receipt.Outcome == AcceptanceCohortGateOutcome.InfrastructureFailure)
         {
-            receipt = _cohortAcceptanceStore.InvalidateLanding(
-                identity.Value,
-                AcceptanceCohortInvalidationReason.InfrastructureRetryExhausted,
-                "The exact cohort identity already has an indeterminate infrastructure attempt; bounded cohort reuse is exhausted.");
-            _cohortAcceptanceStore.SuppressPair(
-                GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
-                identity.Value);
-            return CohortOrdinaryFallback(
-                receipt,
-                "persisted infrastructure attempt exhausted bounded cohort reuse; exact pair suppressed and routed to ordinary acceptance");
+            return new(receipt, new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal),
+                $"outcome=refused reason={CohortGateRetiredReason} fallback=ordinary cohort={identity.Value}");
         }
 
         if (receipt is { Outcome: AcceptanceCohortGateOutcome.Passed } &&
@@ -163,66 +116,6 @@ internal sealed partial class ConductorDriver
                 "cached passing receipt lacks successful exit and extant coherent TRX evidence; both goals held for fresh Ready projection and pair selection");
         }
 
-        if (receipt is null)
-        {
-            if (runGateInBackground)
-            {
-                if (_groupedGateAttempts is not null)
-                {
-                    var ownedRun = StartGroupedGateAttempt("cohort", selection.Members,
-                        selection.Members[0].MainRevision, integration.TreeRevision,
-                        manifestIdentity, identity.Value, memberPairKey, policy);
-                    onGateAdmitted?.Invoke();
-                    return CohortInFlight(selection, orderedGoals, policy, ownedRun);
-                }
-                var run = new CohortGateRun(
-                    _utcNow(),
-                    memberGoalIds,
-                    pairFingerprint,
-                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-                if (!TryRegisterCohortGateRun(memberPairKey, run, out var blockingRun))
-                {
-                    return CohortInFlight(
-                        selection,
-                        orderedGoals,
-                        policy,
-                        blockingRun!);
-                }
-
-                var ownedIntegration = integrationScope.Transfer();
-                _startCohortGateBackground(() =>
-                {
-                    try
-                    {
-                        using (ownedIntegration)
-                        {
-                            _ = ExecuteAcceptanceCohortGate(
-                                ownedIntegration,
-                                identity,
-                                bindings,
-                                pairFingerprint,
-                                cancellationToken,
-                                onGateAdmitted);
-                        }
-                        run.Completion.SetResult();
-                    }
-                    catch (Exception ex)
-                    {
-                        run.Completion.SetException(ex);
-                    }
-                });
-                return CohortInFlight(
-                    selection,
-                    orderedGoals,
-                    policy,
-                    run);
-            }
-
-            receipt = ExecuteAcceptanceCohortGate(integration, identity, bindings,
-                pairFingerprint, cancellationToken, onGateAdmitted);
-            if (receipt is null) return CohortStableSlotAcquisitionRounds.DeferredRun(goals, policy, identity.Value);
-        }
-
         try
         {
             integration.AssertGoalBranchesUnchanged();
@@ -234,12 +127,6 @@ internal sealed partial class ConductorDriver
                 AcceptanceCohortInvalidationReason.GoalBranchChanged,
                 $"Post-gate goal branch changed: {GroupedGateDetail.Bound(ex.Message)}");
             return CohortReprojection(receipt, $"post-gate goal branch changed; fresh Ready projection required; detail={GroupedGateDetail.Bound(ex.Message)}");
-        }
-        if (receipt.Outcome is AcceptanceCohortGateOutcome.InfrastructureFailure or AcceptanceCohortGateOutcome.Invalidated)
-        {
-            return CohortReprojection(
-                receipt,
-                $"indeterminate cohort outcome={receipt.Outcome}; attribution=none; fresh Ready projection required");
         }
         if (receipt.Outcome == AcceptanceCohortGateOutcome.Failed &&
             receipt.Attribution != AcceptanceCohortAttributionOutcome.NotApplicable)
@@ -368,206 +255,8 @@ internal sealed partial class ConductorDriver
                 $"detail={GroupedGateDetail.Bound(detail)}");
     }
 
-    private AcceptanceCohortReceipt? ExecuteAcceptanceCohortGate(
-        AcceptanceCohortWorkspace integration,
-        AcceptanceCohortIdentity identity,
-        IReadOnlyList<AcceptanceCohortMemberBinding> bindings,
-        string pairFingerprint,
-        CancellationToken cancellationToken,
-        Action? onGateAdmitted,
-        string? outerAttemptId = null,
-        Func<string, IDisposable?>? enterToolPreflight = null)
-    {
-        var verifier = _cohortAcceptanceVerifier
-            ?? throw new InvalidOperationException("Production acceptance cohort verifier is unavailable.");
-        var store = _cohortAcceptanceStore
-            ?? throw new InvalidOperationException("Production acceptance cohort store is unavailable.");
-        var workspace = _cohortWorkspace ?? throw new InvalidOperationException("Production acceptance cohort workspace is unavailable.");
-        if (RunAcceptanceCohortSourceSizePreflight(integration.Path, identity, store) is { } sourceSizeReceipt) return sourceSizeReceipt;
-        var gateProgressEventWriter = new ConductEventLogWriter(
-            workspace.ConductEventsLogPath);
-        var executionOptions = CreateCohortGateExecutionOptions(gateProgressEventWriter, identity, bindings,
-            workspace.ProjectHomeDirectoryOrNull, CohortMemberTestRemovalSelection.FromBatch(_cohortKernel?.Goals ?? [], bindings),
-            outerAttemptId: outerAttemptId, gateTestObligationSelectors: GateTestObligationEffectiveSelectors.ForMembers(_cohortKernel?.Goals ?? [], bindings.Select(binding => binding.GoalId), _cohortKernel?.HumanInputRequests));
-        string? parentExecutionId = null;
-        var progressSink = executionOptions.ProgressSink;
-        executionOptions = executionOptions with { ProgressSink = progress =>
-        {
-            parentExecutionId = progress.ExecutionId;
-            progressSink?.Invoke(progress);
-        } };
-
-        var gateClock = Stopwatch.StartNew();
-        AcceptanceCohortGateClassification? classification = null;
-        IReadOnlyList<string> failedChecks = [];
-        IReadOnlyList<string> cohortFailingTests = [];
-        IReadOnlyList<AcceptanceCheckResult> cohortFailedChecks = [];
-        int? gateExitCode = null;
-        IReadOnlyList<string> gateTestResultPaths = [];
-        DotnetBuildEnvironmentLease? stableSlotLease = null;
-        AcceptanceCohortReceipt? receipt = null;
-        var gateExecutionComplete = false;
-        using var toolResolution = new GroupedGateToolResolutionScope(enterToolPreflight);
-        try
-        {
-            toolResolution.Enter(integration.Path);
-            stableSlotLease = _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLeaseInRounds(
-                identity.Value, CohortStableSlotAcquisitionRounds.HolderLabel(bindings), CohortStableSlotRoundCount, cancellationToken);
-            if (stableSlotLease is null) return null;
-            onGateAdmitted?.Invoke();
-            var verification = AcceptanceExecutionRunner.RunAttempt(
-                verifier,
-                integration.Path,
-                goalId: null,
-                bindings.SelectMany(member => member.LandingPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-                stableSlotLease.Environment.BuildPermitIndex,
-                stableSlotLease,
-                cancellationToken,
-                executionOptions);
-            gateExitCode = verification.ExitCode;
-            if (OwnerProtectedGateDiagnostic.Find(verification) is { } ownerProtectedCheck)
-                OwnerProtectedGateDiagnostic.Write(Console.Out, identity.Value, ownerProtectedCheck);
-            var classifiedVerification = ClassifyCohortVerificationResultWithPaths(verification);
-            classification = classifiedVerification.Classification;
-            gateTestResultPaths = GroupedReceiptTestResultPaths.Apply(Console.Out, "cohort",
-                $"cohort-receipt-v2-{identity.Value[(AcceptanceCohortIdentity.Version.Length + 1)..]}",
-                verification, classifiedVerification.NormalizedTestResultPaths);
-            failedChecks = AcceptanceCohortVerificationClassifier.FailedCheckNames(verification);
-            cohortFailingTests = CohortFailingTestIdentities(verification);
-            cohortFailedChecks = verification.Checks?.Where(check => !check.Passed && !check.Advisory).ToArray() ?? [];
-            gateExecutionComplete = true;
-            receipt = AcceptanceCohortGateReceipts.Save(store, identity, classification, gateClock, _utcNow,
-                failedChecks, gateExitCode, gateTestResultPaths, classifiedVerification.Checks, verification);
-        }
-        catch (Exception ex) when (!gateExecutionComplete && ex is (
-            AcceptanceInfrastructureDeferredException or DotnetBuildSlotsBusyException or
-            BuildLockBlockedException or OperationCanceledException or IOException or
-            InvalidDataException))
-        {
-            classification = ClassifyCohortInfrastructureException(ex);
-            if (ex is AcceptanceInfrastructureDeferredException deferred)
-            {
-                gateExitCode = deferred.ExitCode;
-            }
-            failedChecks = [$"infrastructure:{ex.GetType().Name}:{GroupedGateDetail.Bound(ex.Message)}"];
-        }
-        finally
-        {
-            stableSlotLease?.Dispose();
-        }
-
-        if (receipt is null)
-        {
-            receipt = AcceptanceCohortGateReceipts.Save(store, identity, classification, gateClock, _utcNow,
-                failedChecks, gateExitCode, gateTestResultPaths);
-        }
-
-        if (receipt.Outcome == AcceptanceCohortGateOutcome.Failed &&
-            receipt.Attribution == AcceptanceCohortAttributionOutcome.NotApplicable)
-        {
-            try
-            {
-                receipt = AttributeFailedCohort(store, identity, bindings, pairFingerprint,
-                    cohortFailingTests, cohortFailedChecks, gateProgressEventWriter, cancellationToken,
-                    new(parentExecutionId, outerAttemptId));
-            }
-            catch (CohortStableSlotsDeferredException) { return null; }
-        }
-
-        return receipt;
-    }
-
-    private AcceptanceCohortPartitionReceipt RunCohortPartition(
-        AcceptanceCohortMemberBinding member,
-        int memberOrdinal,
-        AcceptanceCohortIdentity identity,
-        ConductEventLogWriter gateProgressEventWriter,
-        CancellationToken cancellationToken,
-        AcceptanceAttributionLaneScope? scope = null,
-        CohortAttributionProgressIdentity? progressIdentity = null)
-    {
-        var workspace = _cohortWorkspace
-            ?? throw new InvalidOperationException("Production acceptance cohort workspace is unavailable.");
-        var verifier = _cohortAcceptanceVerifier
-            ?? throw new InvalidOperationException("Production acceptance cohort verifier is unavailable.");
-        var clock = Stopwatch.StartNew();
-        string? treeRevision = null;
-        var partitionManifest = identity.ManifestIdentity;
-        IReadOnlyList<string> testResultPaths = [];
-        IReadOnlyList<string> failingTestIdentities = [];
-        IReadOnlyList<string> failedChecks = [];
-        AcceptanceCohortGateOutcome outcome;
-        try
-        {
-            using var partition = GoalWorktrees.CreateAcceptancePartitionWorkspace(
-                workspace.ExecutionDirectory,
-                identity.ObservedMainRevision,
-                member, _integrationBranch,
-                _cohortCleanupHooks);
-            treeRevision = partition.TreeRevision;
-            partitionManifest = verifier.ComputeEffectivePlanIdentity(
-                partition.Path,
-                member.LandingPaths);
-            var result = RunCohortPartitionAttempt(
-                verifier, partition.Path, member, identity, gateProgressEventWriter, cancellationToken, scope, progressIdentity);
-            testResultPaths = NormalizeCohortTestResultPaths(result.TestResultPaths);
-            failingTestIdentities = CohortFailingTestIdentities(result);
-            failedChecks = AcceptanceCohortVerificationClassifier.FailedCheckNames(result);
-            partition.AssertGoalBranchesUnchanged();
-            outcome = ClassifyCohortVerification(result);
-        }
-        catch (Exception ex) when (ex is AcceptanceInfrastructureDeferredException or
-            DotnetBuildSlotsBusyException or BuildLockBlockedException or
-            OperationCanceledException or IOException or InvalidDataException or InvalidOperationException)
-        {
-            outcome = AcceptanceCohortGateOutcome.InfrastructureFailure;
-        }
-        clock.Stop();
-        if (scope is not null) partitionManifest += $";lane-scope-sha256={scope.Sha256}";
-        var receiptId = ConductorCohortPartitionReceiptIds.Create(
-            member,
-            identity.ObservedMainRevision,
-            treeRevision,
-            partitionManifest, scope);
-        return new AcceptanceCohortPartitionReceipt(
-            receiptId,
-            member.GoalId,
-            memberOrdinal,
-            member.CandidateRevision,
-            identity.ObservedMainRevision,
-            treeRevision,
-            partitionManifest,
-            outcome,
-            checked((long)clock.Elapsed.TotalMilliseconds),
-            testResultPaths) { FailingTestIdentities = failingTestIdentities, FailedChecks = failedChecks };
-    }
-
     private static string CohortGateMemberPairKey(ConductorAcceptanceCohortSelection selection) =>
         CohortGateRunIdentity(selection.Members.Select(member => member.GoalId.Value));
-
-    private ConductorAcceptanceCohortRunResult CohortInFlight(
-        ConductorAcceptanceCohortSelection selection,
-        IReadOnlyList<Goal> orderedGoals,
-        ConductorAutonomyPolicy policy,
-        CohortGateRun run)
-    {
-        var selectedIds = selection.Members.Select(member => member.GoalId).ToHashSet();
-        var goals = orderedGoals.Where(goal => selectedIds.Contains(goal.Id)).ToArray();
-        var detail = FormatCohortGateInFlightDetail(run, _utcNow());
-        return new ConductorAcceptanceCohortRunResult(
-            Receipt: null,
-            goals.ToDictionary(
-                goal => goal.Id.Value,
-                goal => MakeResult(
-                    goal.Id.Value,
-                    goal.Id.Value[..8],
-                    policy,
-                    new ConductorAdvanceOutcome.Held(
-                        GoalLifecycleState.Verified,
-                        $"Acceptance cohort gate is running in the background: {detail}")),
-                StringComparer.Ordinal),
-            detail);
-    }
 
     private static ConductorAcceptanceCohortRunResult CohortHeld(
         IReadOnlyList<Goal> goals,

@@ -48,20 +48,6 @@ internal static class GateProgressConductEvents
         }
     }
 
-    internal static void AppendCohortAttributionStart(
-        ConductEventLogWriter writer,
-        AcceptanceCohortIdentity identity,
-        IReadOnlyList<AcceptanceCohortMemberBinding> bindings)
-    {
-        var members = string.Join(',', bindings.Select(member => member.GoalId.Value[..8]));
-        ConductorGateProgressLog.TryAppend(
-            writer,
-            goalId: null,
-            $"ATTRIBUTION_START cohort={identity.Value[..Math.Min(18, identity.Value.Length)]} " +
-            $"members={members} scope=attribution",
-            eventKind: "cohort-attribution");
-    }
-
     internal static string Format(AcceptanceGateProgress progress) =>
         $"PHASE_PROGRESS goal={progress.GoalId?[..Math.Min(8, progress.GoalId.Length)] ?? "unknown"} phase={progress.Phase} " +
         $"elapsed_ms={(long)progress.Elapsed.TotalMilliseconds} target={FormatConductToken(progress.CurrentTarget)} " +

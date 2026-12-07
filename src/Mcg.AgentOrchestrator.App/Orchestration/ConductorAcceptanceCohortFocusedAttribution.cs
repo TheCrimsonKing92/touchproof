@@ -4,21 +4,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal interface IConductorCohortPartitionRunner
-{
-    ConductorCohortFocusedPassResult RunFocused(AcceptanceCohortMemberBinding member, int ordinal,
-        AcceptanceCohortIdentity identity, ConductorCohortFocusedSelection selection,
-        ConductEventLogWriter writer, CancellationToken cancellationToken);
-
-    AcceptanceCohortPartitionReceipt RunFull(AcceptanceCohortMemberBinding member, int ordinal,
-        AcceptanceCohortIdentity identity, ConductEventLogWriter writer, CancellationToken cancellationToken);
-
-    AcceptanceCohortPartitionReceipt RunFullScoped(AcceptanceCohortMemberBinding member, int ordinal,
-        AcceptanceCohortIdentity identity, AcceptanceAttributionLaneScope? scope,
-        ConductEventLogWriter writer, CancellationToken cancellationToken) =>
-        RunFull(member, ordinal, identity, writer, cancellationToken);
-}
-
 internal enum ConductorCohortFocusedPassKind { Executed, InfrastructureFailure, SelectionRejected }
 
 internal sealed record ConductorCohortFocusedSelection(string Request, IReadOnlyList<string> Identities);
@@ -90,21 +75,4 @@ internal static class ConductorAcceptanceCohortFocusedAttribution
 
     internal static ConductorCohortFocusedPassResult Unusable(ConductorCohortFocusedPassKind kind, string detail) =>
         new(kind, [], [], 0, false, [], Detail: detail);
-
-    internal static int? Decide(IReadOnlyCollection<string> cohortFailingTests,
-        ConductorCohortFocusedPassResult first, ConductorCohortFocusedPassResult second)
-    {
-        if (cohortFailingTests.Count == 0 || first.Kind != ConductorCohortFocusedPassKind.Executed ||
-            second.Kind != ConductorCohortFocusedPassKind.Executed) return null;
-        var identities = cohortFailingTests.ToHashSet(StringComparer.Ordinal);
-        // The focused verifier resolves every selector and checks TRX selection coverage.
-        // Batched checks expose counts rather than per-identity passes; require that lower bound too.
-        bool Green(ConductorCohortFocusedPassResult result) => result.AllChecksPassed &&
-            result.FailingIdentities.Count == 0 && result.ExecutedCount >= identities.Count;
-        bool Reproduces(ConductorCohortFocusedPassResult result) => !result.AllChecksPassed &&
-            identities.IsSubsetOf(result.FailingIdentities) && result.ExecutedCount >= identities.Count;
-        if (Reproduces(first) && Green(second)) return 0;
-        if (Reproduces(second) && Green(first)) return 1;
-        return null;
-    }
 }
