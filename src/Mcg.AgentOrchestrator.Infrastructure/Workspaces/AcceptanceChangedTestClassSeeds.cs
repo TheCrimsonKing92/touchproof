@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed record AcceptanceChangedTestClassSeeds(
     HashSet<string> WholeProjects,
     HashSet<string> MappedSources,
-    Dictionary<string, HashSet<string>> DeclaredClassesByProject)
+    Dictionary<string, HashSet<string>> DeclaredClassesByProject,
+    HashSet<string> HelperOnlyProjects)
 {
     internal static AcceptanceChangedTestClassSeeds Classify(string worktreePath,
         ImpactReplayChangedSourceRouting routing, IReadOnlyList<string> changedPaths,
@@ -16,6 +17,7 @@ internal sealed record AcceptanceChangedTestClassSeeds(
         var wholeProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var mappedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var declaredClasses = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var helperOnlyProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var check in targets)
         {
             var projectPath = Path.GetFullPath(check.Project, worktreePath);
@@ -33,6 +35,7 @@ internal sealed record AcceptanceChangedTestClassSeeds(
                     ? ReadDeclaredClasses(path) : [];
                 if (classes.Length > 0)
                 {
+                    mappedSources.Add(Path.GetRelativePath(worktreePath, path));
                     inventory ??= inventoryFor(check).Classes.Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
                     var present = classes.Where(inventory.Contains).ToArray();
                     if (present.Length > 0)
@@ -40,16 +43,19 @@ internal sealed record AcceptanceChangedTestClassSeeds(
                         if (!declaredClasses.TryGetValue(check.Project, out var names))
                             declaredClasses.Add(check.Project, names = new(StringComparer.Ordinal));
                         names.UnionWith(present);
-                        mappedSources.Add(Path.GetRelativePath(worktreePath, path));
-                        continue;
                     }
+                    else
+                    {
+                        helperOnlyProjects.Add(check.Project);
+                    }
+                    continue;
                 }
 
                 wholeProjects.Add(check.Project);
             }
         }
 
-        return new(wholeProjects, mappedSources, declaredClasses);
+        return new(wholeProjects, mappedSources, declaredClasses, helperOnlyProjects);
     }
 
     private static string[] ReadDeclaredClasses(string path)

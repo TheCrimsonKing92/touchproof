@@ -9,8 +9,6 @@ using static ConductorDriverTests;
 [Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ConductorDriverTestsFindingEvidenceApparatusFailure
 {
-    private const int CrossTickHangFailsafeMilliseconds = 30_000;
-
     [Xunit.Fact]
     public async Task MixedProjectExecution_ReloadKeepsZeroTestMembersPending()
     {
@@ -133,7 +131,7 @@ public sealed class ConductorDriverTestsFindingEvidenceApparatusFailure
                 FindingEvidenceExecutionClassifier.Classify(durable, finding, candidateSha)));
     }
 
-    [Xunit.Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.InlineData(0)]
     [Xunit.InlineData(null)]
     [Xunit.Trait("Category", "CrossTick")]
@@ -293,7 +291,7 @@ public sealed class ConductorDriverTestsFindingEvidenceApparatusFailure
         Assert.Equal(0, dispatchStarts);
     }
 
-    [Xunit.Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.SelectionApparatusFailure)]
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.RunFailed)]
     [Xunit.Trait("Category", "CrossTick")]

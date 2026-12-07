@@ -44,6 +44,23 @@ public sealed class WholeTestTimeoutSourceGuardTests
     }
 
     [Theory]
+    [InlineData(nameof(FindingRoundRedFanOutScenarioTests))]
+    [InlineData(nameof(ConductorDriverTestsGreenTesterFindingDelivery))]
+    [InlineData(nameof(ConductorDriverTestsFindingEvidenceApparatusFailure))]
+    [InlineData(nameof(ConductorDriverTestsUnchangedCandidateFindingRoute))]
+    public void FindingRoundSiblingClassesUseSharedWholeTestFailsafe(string className)
+    {
+        var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",
+            "Mcg.AgentOrchestrator.Infrastructure.Tests", className + ".cs");
+        Assert.True(File.Exists(path), $"Test source file missing: {path}");
+
+        var (timeoutCount, rejectedLines) = FindNonSharedTimeoutArguments(File.ReadAllText(path));
+        Assert.True(timeoutCount > 0, $"No Timeout arguments found in {path}");
+        Assert.True(rejectedLines.Count == 0, string.Join(Environment.NewLine, rejectedLines
+            .Select(line => $"{path}:{line}: Timeout must use TestHangGuard.WholeTestMilliseconds.")));
+    }
+
+    [Theory]
     [InlineData("CrossTickHangFailsafeMilliseconds")]
     [InlineData("30_000")]
     [InlineData("global::TestHangGuard.WholeTestMilliseconds")]

@@ -28,7 +28,8 @@ internal sealed class SoloBaselineRepairCoordinator(
     Func<Goal, string, string, SoloRepairRecheckScope>? readRecheckScope = null,
     Func<Goal, string, SoloRepairTestSourceScan>? readTestSources = null,
     TimeProvider? clock = null,
-    SoloRepairCandidateCleanlinessMemo? candidateCleanliness = null)
+    SoloRepairCandidateCleanlinessMemo? candidateCleanliness = null,
+    Func<string, string, string, bool?>? checkMainMergeBase = null)
 {
     internal const string RecheckScopeLogFileName = "solo-repair-recheck-scope.jsonl";
     private const string CurrentRevisionsRequired = "Current candidate and integration revisions are required.";
@@ -37,6 +38,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
     private readonly SoloRepairRecheckScopeMemo _recheckScopes = new();
     private readonly SoloRepairCandidateCleanlinessMemo _candidateCleanliness = candidateCleanliness ?? new();
+    private readonly SoloRepairMainMergeBaseMemo _mainMergeBase = new();
     private SoloRepairBypassSeniority? _bypassSeniority;
 
     private ISoloBaselineRepairIntake RepairIntake => repairIntake
@@ -319,8 +321,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         var attributionEscalation = SoloBaselineRepairTransitions.ReadEscalatedAttributionFinding(_store, goal.Id.Value, candidate, main);
         string? unrecordedAttributionDisposition = null;
         var needsPreparation = false;
-        var mainIsMergeBase = new Lazy<bool>(() => GitCli.Run(workspace.ExecutionDirectory, "merge-base", candidate, main) is
-            { Succeeded: true, DrainTimedOut: false } mergeBase && mergeBase.Output.Trim() == main);
+        var mainIsMergeBase = new Lazy<bool>(() => _mainMergeBase.Read(goal.Id, candidate, main,
+            () => (checkMainMergeBase ?? SoloRepairMainMergeBaseMemo.CheckWithGit)(workspace.ExecutionDirectory, candidate, main)));
         var testAbsence = new SoloRepairTestIdentityAbsence(candidate, main,
             revision => readTestSources?.Invoke(goal, revision) ?? SoloRepairTestIdentityAbsence.ReadScan(workspace, revision));
         foreach (var original in findings)
