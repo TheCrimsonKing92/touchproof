@@ -35,48 +35,54 @@ internal static class StaleDispatchProcessReconciler
         ArgumentNullException.ThrowIfNull(runner);
         ArgumentNullException.ThrowIfNull(goal);
         ArgumentNullException.ThrowIfNull(eligibleStatuses);
+        return goal.Tasks.ToArray().Count(task => TryReconcileTask(
+            kernel, runner, goal, task, eligibleStatuses, isProcessRunning, readProcessIdentity));
+    }
+
+    internal static bool TryReconcileTask(
+        AgentOrchestratorKernel kernel,
+        BackgroundDispatchRunner runner,
+        Goal goal,
+        TaskSpec task,
+        IReadOnlySet<WorkTaskStatus> eligibleStatuses,
+        Func<int, bool>? isProcessRunning = null,
+        Func<int, SpawnProcessIdentity?>? readProcessIdentity = null)
+    {
         isProcessRunning ??= IsProcessRunning;
         readProcessIdentity ??= DispatchProcessIdentityEvidence.ReadCurrent;
-        var reconciled = 0;
-
-        foreach (var task in goal.Tasks)
+        if (!eligibleStatuses.Contains(task.Status) ||
+            task.LastProcess is not { IsRunning: true } process ||
+            !File.Exists(process.ExitCodePath) ||
+            (DispatchExitArtifacts.TryRead(process.ExitCodePath, out var exitArtifact) &&
+             exitArtifact.Origin == DispatchExitArtifactOrigin.Synthetic))
         {
-            if (!eligibleStatuses.Contains(task.Status) ||
-                task.LastProcess is not { IsRunning: true } process ||
-                !File.Exists(process.ExitCodePath) ||
-                (DispatchExitArtifacts.TryRead(process.ExitCodePath, out var exitArtifact) &&
-                 exitArtifact.Origin == DispatchExitArtifactOrigin.Synthetic))
-            {
-                continue;
-            }
-
-            if (HasLiveOrUnknownTrackedProcess(process, isProcessRunning, readProcessIdentity))
-            {
-                continue;
-            }
-
-            var outcome = runner.ReconcileLatestProcess(kernel, goal.Id, task.Id);
-            if (outcome.ProcessRecord.IsRunning)
-            {
-                continue;
-            }
-
-            runner.ApplyRefreshOutcomeAndWriteDiagnostics(kernel, goal.Id, task.Id, outcome);
-            var refreshedTask = kernel.GetTask(goal.Id, task.Id);
-            if (refreshedTask.LastProcess is not { IsRunning: false } completed ||
-                !DispatchProcessCompletionState.HasAlreadyBeenApplied(refreshedTask, completed))
-            {
-                continue;
-            }
-
-            kernel.RecordTaskNote(
-                goal.Id,
-                task.Id,
-                $"Reconciled completed dispatch before preparing another dispatch; pid {process.ProcessId} exited with {completed.ExitCode}.");
-            reconciled++;
+            return false;
         }
 
-        return reconciled;
+        if (HasLiveOrUnknownTrackedProcess(process, isProcessRunning, readProcessIdentity))
+        {
+            return false;
+        }
+
+        var outcome = runner.ReconcileLatestProcess(kernel, goal.Id, task.Id);
+        if (outcome.ProcessRecord.IsRunning)
+        {
+            return false;
+        }
+
+        runner.ApplyRefreshOutcomeAndWriteDiagnostics(kernel, goal.Id, task.Id, outcome);
+        var refreshedTask = kernel.GetTask(goal.Id, task.Id);
+        if (refreshedTask.LastProcess is not { IsRunning: false } completed ||
+            !DispatchProcessCompletionState.HasAlreadyBeenApplied(refreshedTask, completed))
+        {
+            return false;
+        }
+
+        kernel.RecordTaskNote(
+            goal.Id,
+            task.Id,
+            $"Reconciled completed dispatch before preparing another dispatch; pid {process.ProcessId} exited with {completed.ExitCode}.");
+        return true;
     }
 
     internal static bool HasLiveOrUnknownTrackedProcess(

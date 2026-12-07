@@ -238,7 +238,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMainBaselineDiscov
 
         private void Git(params string[] args)
         {
-            var result = GitCli.Run(MainRoot, args);
+            var result = InfrastructureTestSupport.RunFixtureGit(MainRoot, args);
             Assert.True(result.Succeeded, result.Error);
         }
 

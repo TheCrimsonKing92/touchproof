@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 [LiveTreeStructural]
 public sealed class DirectFixtureGitLaunchConventionTests
 {
-    private const int MaximumDirectCallFiles = 261;
+    private const int MaximumDirectCallFiles = 250;
 
     [Fact]
     public void TestSources_DoNotIncreaseDirectGitCliCallFileCount()

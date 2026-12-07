@@ -291,7 +291,7 @@ public sealed class PartialNegativeControlResumeTests
 
         private string Git(params string[] args)
         {
-            var result = GitCli.Run(_repo.Root, args);
+            var result = InfrastructureTestSupport.RunFixtureGit(_repo.Root, args);
             Assert.True(result.Succeeded, result.Error);
             return result.Output;
         }

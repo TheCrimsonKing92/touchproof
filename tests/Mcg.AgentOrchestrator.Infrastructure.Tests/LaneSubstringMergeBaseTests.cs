@@ -142,7 +142,8 @@ public sealed class LaneSubstringMergeBaseTests
 
         private string Git(params string[] arguments)
         {
-            var result = GitCli.RunForRepository(Root, arguments);
+            var result = InfrastructureTestSupport.RunFixtureGit(Root, arguments,
+                () => GitCli.RunForRepository(Root, arguments));
             Assert.True(result.ProcessStarted && result.Succeeded && !result.DrainTimedOut,
                 $"git {string.Join(' ', arguments)}: {result.Output} {result.Error}");
             return result.Output;

@@ -152,7 +152,8 @@ public sealed class ReviewerBuildEvidencePackageLifecycleTests
 
         internal static GitCli.GitResult Git(string root, params string[] arguments)
         {
-            var result = GitCli.Run(root, 30_000, arguments);
+            var result = InfrastructureTestSupport.RunFixtureGit(root, arguments,
+                () => GitCli.Run(root, 30_000, arguments));
             Assert.True(result.Succeeded && !result.DrainTimedOut, $"git {string.Join(' ', arguments)}: {result.Error}");
             return result;
         }

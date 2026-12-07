@@ -218,7 +218,8 @@ public sealed class GoalRepositoryCandidateTuplesTests
 
         private static GitCli.GitResult Git(string directory, params string[] arguments)
         {
-            var result = GitCli.Run(directory, 10_000, arguments);
+            var result = InfrastructureTestSupport.RunFixtureGit(directory, arguments,
+                () => GitCli.Run(directory, 10_000, arguments));
             Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
             return result;
         }
