@@ -48,4 +48,8 @@ internal static class OwnedChildAttemptCoordinatorFactory
 
     internal static PreTesterTestImpactPlanAttemptCoordinator CreatePreTesterTestImpactPlan(OrchestratorWorkspace workspace) =>
         new(Path.Combine(workspace.OrchestratorDirectory, "pre-tester-test-impact-plan-attempts"), workspace.ExecutionDirectory);
+
+    internal static UnchangedCandidatePlanningAttemptCoordinator CreateUnchangedCandidatePlanning(OrchestratorWorkspace workspace) =>
+        new(Path.Combine(workspace.OrchestratorDirectory, "unchanged-candidate-planning-attempts"),
+            workspace.ExecutionDirectory, workspace.IntegrationBranch);
 }

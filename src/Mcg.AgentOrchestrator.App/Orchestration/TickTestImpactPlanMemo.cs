@@ -33,6 +33,15 @@ internal sealed class TickTestImpactPlanMemo(
     };
     private readonly Dictionary<Key, RepositoryTestImpactPlan> _plans = new();
     private readonly Dictionary<Key, RepositoryRecheckTestSelection> _reverseSelections = new();
+    private Action<PlanRequest>? _captureUnchangedCandidateRequest;
+
+    internal sealed record PlanRequest(PlanningAttempt.AttemptKey AttemptKey, string IntegrationBranch,
+        RepositoryChangeSummary Summary)
+    {
+        internal bool MatchesCurrentCandidate() =>
+            Candidate.Read(AttemptKey.Candidate.WorktreePath, IntegrationBranch) == AttemptKey.Candidate &&
+            CanReuse(AttemptKey.Candidate, Summary.Files.Select(file => file.Path));
+    }
 
     internal static IDisposable ActivateForTick(TickTestImpactPlanMemo memo, Action<TickTestImpactPlanMemo?> setCurrent)
     {
@@ -52,9 +61,48 @@ internal sealed class TickTestImpactPlanMemo(
         }
     }
 
-    internal T ResolveCandidateIdentity<T>(Func<T> resolve) => GoalWorktrees.WithCandidateImpactPlanner(
-        (path, integrationBranch, mergeBase, summary) => Candidate.Read(path, integrationBranch, mergeBase) is { } candidate
-            ? Plan(candidate, summary) : null, resolve);
+    internal T ResolveCandidateIdentity<T>(Func<T> resolve) =>
+        GoalWorktrees.WithCandidateImpactPlanner(ReadCandidatePlan, resolve);
+
+    private RepositoryTestImpactPlan? ReadCandidatePlan(
+        string path, string integrationBranch, string mergeBase, RepositoryChangeSummary summary)
+    {
+        var candidate = Candidate.Read(path, integrationBranch, mergeBase);
+        if (_captureUnchangedCandidateRequest is not { } capture)
+            return candidate is null ? null : Plan(candidate, summary);
+        if (candidate is not null && CanReuse(candidate, summary.Files.Select(file => file.Path)))
+        {
+            var inputs = JsonSerializer.Serialize(summary);
+            if (ReadMemo(_plans, new(candidate, inputs)) is { } cached)
+                return cached;
+            capture(new(new(candidate, inputs, null), integrationBranch, summary));
+        }
+        throw new UnchangedCandidatePlanProbeStopped();
+    }
+
+    // The identity path catches the probe exception before it can publish a manifest identity.
+    internal PlanRequest? CaptureUnchangedCandidatePlan(Action probe)
+    {
+        PlanRequest? request = null;
+        _captureUnchangedCandidateRequest = captured => request = captured;
+        try { probe(); }
+        catch (UnchangedCandidatePlanProbeStopped) { }
+        finally { _captureUnchangedCandidateRequest = null; }
+        return request;
+    }
+
+    internal PlanRequest? GetUnchangedCandidatePlanRequest(Candidate candidate, string integrationBranch,
+        RepositoryChangeSummary summary)
+    {
+        var inputs = JsonSerializer.Serialize(summary);
+        return ReadMemo(_plans, new(candidate, inputs)) is null && CanReuse(candidate, summary.Files.Select(file => file.Path))
+            ? new(new(candidate, inputs, null), integrationBranch, summary) : null;
+    }
+
+    internal void SeedUnchangedCandidatePlan(PlanningAttempt.AttemptKey key, RepositoryTestImpactPlan plan) =>
+        GetOrCompute(_plans, new(key.Candidate, key.SummaryJson!), () => Freeze(plan));
+
+    private sealed class UnchangedCandidatePlanProbeStopped : Exception { }
 
     internal static (string? TreeSha, string? ManifestIdentity) ResolvePreReviewRecordedCandidateIdentity(
         TickTestImpactPlanMemo? memo, string? executionDirectory, GoalId goalId, string candidateSha,

@@ -388,18 +388,223 @@ public sealed class TickTestImpactPlanMemoTests
                 (_, _) => { }, null, null, out reason);
     }
 
+    [Fact]
+    public void UnchangedCandidatePendingAttemptHoldsWithoutTickThreadPlanning()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        var reviewer = Assert.Single(ConductorDriver.ReadyCandidateTasks(goal));
+        var driver = fixture.CreateDriver(kernel);
+        Assert.Null(driver.UnchangedCandidatePlanningAttempts);
+        var launch = new PlanningLaunch(fixture.Root);
+        driver.UnchangedCandidatePlanningAttempts = launch.UnchangedCandidateCoordinator;
+        var timeline = goal.Timeline.Count;
+
+        AssertUnchangedCandidatePlanningHold(driver, goal, "UNCHANGED_CANDIDATE_PLANNING_PENDING");
+        AssertUnchangedCandidatePlanningHold(driver, goal, "UNCHANGED_CANDIDATE_PLANNING_PENDING");
+
+        Assert.Single(launch.Attempts);
+        Assert.Equal(0, fixture.PlannerCalls);
+        Assert.Equal(WorkTaskStatus.Assigned, reviewer.Status);
+        Assert.Equal(timeline, goal.Timeline.Count);
+    }
+
+    [Theory]
+    [InlineData("reinstated")]
+    [InlineData("refused")]
+    [InlineData("changed")]
+    public void UnchangedCandidateCompletedAttemptMatchesInlineDecisions(string scenario)
+    {
+        using var fixture = new Fixture();
+        var prior = fixture.ReadCandidateIdentityWithoutMemo();
+        if (scenario == "changed")
+            fixture.CommitAnotherCandidateEdit();
+
+        var launch = new PlanningLaunch(fixture.Root);
+        var backgroundGoal = CreateRetriedReview(out var backgroundKernel);
+        var background = fixture.CreateDriver(backgroundKernel);
+        background.UnchangedCandidatePlanningAttempts = launch.UnchangedCandidateCoordinator;
+        AssertUnchangedCandidatePlanningHold(background, backgroundGoal, "UNCHANGED_CANDIDATE_PLANNING_PENDING");
+        var attempt = Assert.Single(launch.Attempts);
+        Assert.Equal(0, PlanningAttempt.RunAttempt(attempt.Path, attempt.Id, key => PlanningAttempt.Compute(key)));
+
+        var backgroundResult = ReadDispatchDecision(background, backgroundGoal, backgroundKernel);
+        Assert.Equal(0, fixture.PlannerCalls);
+        Assert.Single(launch.Attempts);
+
+        // Keep the patch and merge base while forcing a cold identity read for the inline driver.
+        Git(fixture.Root, "commit", "--allow-empty", "-m", "Advance main for inline comparison");
+        var inlineGoal = CreateRetriedReview(out var inlineKernel);
+        var inline = fixture.CreateDriver(inlineKernel);
+        var inlineResult = ReadDispatchDecision(inline, inlineGoal, inlineKernel);
+        Assert.Equal(1, fixture.PlannerCalls);
+        Assert.Equal(inlineResult.Identity, backgroundResult.Identity);
+        Assert.Equal(inlineResult.Exclusions, backgroundResult.Exclusions);
+        Assert.Equal(inlineResult.Context, backgroundResult.Context);
+        Assert.Equal(inlineResult.Outcome, backgroundResult.Outcome);
+        Assert.Equal(inlineResult.Status, backgroundResult.Status);
+
+        if (scenario == "changed")
+        {
+            Assert.NotEqual(prior, backgroundResult.Identity);
+            Assert.Empty(backgroundResult.Exclusions);
+            Assert.Null(backgroundResult.Outcome);
+            Assert.Equal(WorkTaskStatus.Assigned, backgroundResult.Status);
+        }
+        else
+        {
+            Assert.Equal(prior, backgroundResult.Identity);
+            Assert.Equal(Assert.Single(backgroundGoal.Tasks).Id, Assert.Single(backgroundResult.Exclusions));
+            Assert.Equal(scenario == "reinstated" ? WorkTaskStatus.Completed : WorkTaskStatus.Assigned, backgroundResult.Status);
+            Assert.StartsWith(scenario == "reinstated" ? "Executed:" : "Held:", backgroundResult.Outcome);
+        }
+
+        Goal CreateRetriedReview(out AgentOrchestratorKernel kernel)
+        {
+            var goal = fixture.CreateGoal(out kernel, activate: true);
+            var reviewer = Assert.Single(goal.Tasks);
+            var at = DateTimeOffset.UnixEpoch;
+            kernel.RecordTaskDispatch(goal.Id, reviewer.Id, new TaskDispatchRecord(
+                "fixture", "test.exe", fixture.Worktree, at, CandidateIdentity: prior));
+            kernel.RecordTaskVerification(goal.Id, reviewer.Id, new TaskVerificationRecord(
+                "test.exe", fixture.Worktree, 0,
+                "WORKER_RESULT:\nblockers: none\nfindings: []\ntouched_anchors: []\nverdict: pass\nEND_WORKER_RESULT",
+                "", at.AddSeconds(1), WorkerResultPresent: true, CandidateIdentity: prior));
+            Assert.Equal(WorkTaskStatus.Completed, reviewer.Status);
+            kernel.RetryTask(goal.Id, reviewer.Id, "Review the candidate again.", RetryCause.UnchangedContextRepeat);
+            if (scenario == "reinstated")
+                reviewer.RecordRetry(reviewer.LatestRetryAt!.Value, RetryCause.UnchangedContextRepeat, inherited: true);
+            Assert.Same(reviewer, Assert.Single(ConductorDriver.ReadyCandidateTasks(goal)));
+            return goal;
+        }
+
+        (CandidateIdentity Identity, TaskId[] Exclusions, string Context, string? Outcome, WorkTaskStatus Status)
+            ReadDispatchDecision(ConductorDriver driver, Goal goal, AgentOrchestratorKernel kernel)
+        {
+            using var tick = driver.BeginTestImpactPlanTick();
+            driver.BeginTick();
+            var handled = TryUnchangedCandidateDispatch(driver, goal, out var result);
+            var outcome = result?.Outcome switch
+            {
+                ConductorAdvanceOutcome.Executed executed => $"Executed:{executed.Description}",
+                ConductorAdvanceOutcome.Held held => $"Held:{held.Reason}",
+                null => null,
+                _ => throw new InvalidOperationException($"Unexpected outcome {result.Outcome}.")
+            };
+            Assert.Equal(outcome is not null, handled);
+            // Use a ready copy so reinstatement cannot make the exclusion comparison vacuous.
+            var ready = CreateRetriedReview(out _);
+            return (Assert.IsType<CandidateIdentity>(driver._resolveCandidateIdentity(goal).Identity),
+                driver.GetUnchangedCandidateExclusions(ready).ToArray(),
+                JsonSerializer.Serialize(driver.GetPreReviewEvidenceContext(goal) with { FailureSourceRevisions = null }),
+                outcome, Assert.Single(kernel.GetGoal(goal.Id).Tasks).Status);
+        }
+    }
+
+    [Fact]
+    public void UnchangedCandidateConsumersShareOnePlannerCallPerCandidatePair()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        var driver = fixture.CreateDriver(kernel);
+        var launch = new PlanningLaunch(fixture.Root);
+        driver.UnchangedCandidatePlanningAttempts = launch.UnchangedCandidateCoordinator;
+        var planned = new List<PlanningAttempt.AttemptKey>();
+
+        for (var pair = 1; pair <= 2; pair++)
+        {
+            Assert.Single(ConductorDriver.ReadyCandidateTasks(goal));
+            AssertUnchangedCandidatePlanningHold(driver, goal, "UNCHANGED_CANDIDATE_PLANNING_PENDING");
+            Assert.Equal(pair, launch.Attempts.Count);
+            var attempt = launch.Attempts[^1];
+            Assert.Equal(0, PlanningAttempt.RunAttempt(attempt.Path, attempt.Id, key => PlanningAttempt.Compute(key, (summary, root) =>
+            {
+                planned.Add(key);
+                return RepositoryTestImpactPlanner.Plan(summary, root);
+            })));
+            using (driver.BeginTestImpactPlanTick())
+            {
+                driver.BeginTick();
+                Assert.False(TryUnchangedCandidateDispatch(driver, goal, out _));
+                Assert.NotNull(driver._resolveCandidateIdentity(goal).Identity);
+                Assert.Equal(fixture.Candidate.Head, driver.GetPreReviewEvidenceContext(goal).CandidateSha);
+                Assert.Empty(driver.GetUnchangedCandidateExclusions(goal));
+            }
+            Assert.Equal(pair, planned.Count);
+            Assert.Equal(pair, launch.Attempts.Count);
+            Assert.Equal(fixture.Candidate, planned[^1].Candidate);
+            Assert.Equal(0, fixture.PlannerCalls);
+
+            if (pair == 1)
+                Git(fixture.Root, "commit", "--allow-empty", "-m", "Advance main for another planning pair");
+        }
+
+        Assert.Equal(planned[0].Candidate.Head, planned[1].Candidate.Head);
+        Assert.NotEqual(planned[0].Candidate.MainRevision, planned[1].Candidate.MainRevision);
+    }
+
+    [Fact]
+    public void UnchangedCandidateFailedAttemptHoldsThenStartsFreshObservation()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        var driver = fixture.CreateDriver(kernel);
+        var launch = new PlanningLaunch(fixture.Root);
+        driver.UnchangedCandidatePlanningAttempts = launch.UnchangedCandidateCoordinator;
+
+        AssertUnchangedCandidatePlanningHold(driver, goal, "UNCHANGED_CANDIDATE_PLANNING_PENDING");
+        var first = Assert.Single(launch.Attempts);
+        Assert.Equal(1, PlanningAttempt.RunAttempt(first.Path, first.Id,
+            _ => throw new InvalidOperationException("fixture planning failed")));
+
+        var failed = AssertUnchangedCandidatePlanningHold(driver, goal, "UNCHANGED_CANDIDATE_PLANNING_FAILED");
+        Assert.Contains("fixture planning failed", failed.Reason, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.PlannerCalls);
+        Assert.Single(launch.Attempts);
+
+        AssertUnchangedCandidatePlanningHold(driver, goal, "UNCHANGED_CANDIDATE_PLANNING_PENDING");
+        Assert.Equal(2, launch.Attempts.Count);
+        Assert.Equal(first.Path, launch.Attempts[1].Path);
+        Assert.NotEqual(first.Id, launch.Attempts[1].Id);
+        Assert.Equal(0, fixture.PlannerCalls);
+    }
+
+    private static ConductorAdvanceOutcome.Held AssertUnchangedCandidatePlanningHold(
+        ConductorDriver driver, Goal goal, string reasonCode)
+    {
+        using var tick = driver.BeginTestImpactPlanTick();
+        driver.BeginTick();
+        Assert.True(TryUnchangedCandidateDispatch(driver, goal, out var result));
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.StartsWith(reasonCode + ":", held.Reason);
+        Assert.Equal("unchanged-candidate-planning", held.Decision?.Stage);
+        Assert.Equal("Hold", held.Decision?.Action);
+        Assert.Equal(reasonCode, held.Decision?.DiscriminatingEvidence);
+        return held;
+    }
+
+    private static bool TryUnchangedCandidateDispatch(ConductorDriver driver, Goal goal, out ConductorAdvanceResult result) =>
+        driver.TryRefuseUnchangedCandidateDispatch(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive,
+            GoalLifecycleState.WorkspaceReady, out result);
+
     private sealed class PlanningLaunch
     {
         internal List<(string Path, Guid Id)> Attempts { get; } = [];
         internal SpawnTrackedProcessStatus OwnerStatus { get; set; } = SpawnTrackedProcessStatus.LiveMatch;
         internal PlanningAttempt Coordinator { get; }
+        internal UnchangedCandidatePlanningAttemptCoordinator UnchangedCandidateCoordinator { get; }
 
-        internal PlanningLaunch(string root) =>
-            Coordinator = new(Path.Combine(root, "planning"), root, (path, id) =>
-            {
-                Attempts.Add((path, id));
-                return new(42, DateTimeOffset.UnixEpoch, "planning-child");
-            }, _ => OwnerStatus);
+        internal PlanningLaunch(string root)
+        {
+            Coordinator = new(Path.Combine(root, "planning"), root, Launch, _ => OwnerStatus);
+            UnchangedCandidateCoordinator = new(Path.Combine(root, "unchanged-planning"), root, "main", Launch, _ => OwnerStatus);
+        }
+
+        private SpawnProcessIdentity Launch(string path, Guid id)
+        {
+            Attempts.Add((path, id));
+            return new(42, DateTimeOffset.UnixEpoch, "planning-child");
+        }
     }
 
     private static string ReadOutputs(ConductorDriver driver, Goal goal, Fixture fixture)
@@ -483,12 +688,32 @@ public sealed class TickTestImpactPlanMemoTests
             Git(Worktree, "check-ignore", "--", path);
         }
 
-        internal Goal CreateGoal(out AgentOrchestratorKernel kernel)
+        internal CandidateIdentity ReadCandidateIdentityWithoutMemo()
+        {
+            var workspace = CreateSetUpWorkspace(Root);
+            Assert.True(GoalWorktrees.TryComputeCandidateIdentity(Worktree, "main", out var identity, out var failure,
+                (path, changed) => GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(
+                    path, changed, workspace.ProjectHomeDirectoryOrNull)), failure);
+            return Assert.IsType<CandidateIdentity>(identity);
+        }
+
+        internal void CommitAnotherCandidateEdit()
+        {
+            Write(Worktree, Source, "public sealed class Widget { public int Value => 2; }");
+            Git(Worktree, "add", Source);
+            Git(Worktree, "commit", "-m", "Change the candidate again");
+        }
+
+        internal Goal CreateGoal(out AgentOrchestratorKernel kernel, bool activate = false)
         {
             kernel = new();
             var reviewer = new TaskSpec(_reviewerId, "Review the candidate", AgentRole.Reviewer);
-            reviewer.SetStatus(WorkTaskStatus.Assigned);
-            return kernel.CreateGoal(_goalId, "Verify test impact reuse", [reviewer]);
+            if (!activate)
+                reviewer.SetStatus(WorkTaskStatus.Assigned);
+            var goal = kernel.CreateGoal(_goalId, "Verify test impact reuse", [reviewer]);
+            if (activate)
+                kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+            return goal;
         }
 
         internal Goal CreateDeferredGoal(string baseCommit)
