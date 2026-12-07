@@ -47,6 +47,26 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     }
 
     [Fact]
+    public void LiveSession_ClassAndRecordSource_NarrowsToDeclaredClassAndRecordReach()
+    {
+        using var repository = Repository();
+        var mixedFile = WriteClassAndRecordTests(repository);
+        var helperFile = Path.Combine(OwnerDirectory, "UnusedRecord.cs");
+        repository.Write(helperFile, "namespace Candidate; public record UnusedRecord(int Value);");
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
+            [mixedFile, helperFile]);
+        var lane = Transform(session);
+
+        Assert.Equal("narrowed", lane.Disposition);
+        Assert.Equal(new[] { "Candidate.MixedRecordTests", "Candidate.RecordHelperConsumerTests" }, lane.SelectedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SkippedClasses);
+        Assert.Equal("(FullyQualifiedName=Candidate.MixedRecordTests|FullyQualifiedName=Candidate.RecordHelperConsumerTests)", lane.Filter);
+        var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
+        Assert.Equal(lane.Filter, check.Arguments[^1]);
+    }
+
+    [Fact]
     public void LiveSession_HelperOnlySource_NarrowsToHelperReach()
     {
         using var repository = Repository();
@@ -65,6 +85,33 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
         Assert.Contains("Candidate.UnrelatedTests", lane.SkippedClasses);
         Assert.Contains("Candidate.ChangedFirstTests", lane.SkippedClasses);
         Assert.Equal("(FullyQualifiedName=Candidate.HelperOnlyConsumerTests)", lane.Filter);
+        var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
+        Assert.Equal(lane.Filter, check.Arguments[^1]);
+    }
+
+    [Fact]
+    public void LiveSession_RecordAndStructOnlySource_NarrowsToConsumerReach()
+    {
+        using var repository = Repository();
+        string[] changes = [WriteRecordOnlyTests(repository, """
+            namespace Candidate;
+            public record OnlyRecord(int Value);
+            public struct OnlyStruct { }
+            """)];
+        var reach = ReverseDependencyTestImpactReader.Read(repository.Root, changes, bypassCache: true,
+            propagateShippingSourceReach: true, additionalTargetTestProjects: [CliTestsProject, OwnerConsoleTestsProject]);
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, reach.Outcome);
+        Assert.Contains("RecordConsumerTests", reach.TestClassNames);
+        Assert.DoesNotContain("UnrelatedTests", reach.TestClassNames);
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        var lane = Transform(session);
+
+        Assert.Equal("narrowed", lane.Disposition);
+        Assert.Equal(new[] { "Candidate.RecordConsumerTests" }, lane.SelectedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SkippedClasses);
+        Assert.Contains("Candidate.ChangedFirstTests", lane.SkippedClasses);
+        Assert.Equal("(FullyQualifiedName=Candidate.RecordConsumerTests)", lane.Filter);
         var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
         Assert.Equal(lane.Filter, check.Arguments[^1]);
     }
@@ -142,6 +189,50 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     }
 
     [Fact]
+    public void LiveSession_RecordSourceWithSyntaxError_RetainsWholeChangedProject()
+    {
+        using var repository = Repository();
+        var recordFile = WriteRecordOnlyTests(repository);
+        string[] changes = [recordFile];
+        var valid = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        Assert.Equal("narrowed", Transform(valid).Disposition);
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        // Prime the inventory while the source is valid so seed classification sees the syntax error.
+        Assert.Empty(session.ReadSupportFallbacks());
+        repository.Write(recordFile, "namespace Candidate; public record OnlyRecord(int Value) { public int Broken => ; }");
+        var lane = Transform(session);
+
+        Assert.Equal("retained", lane.Disposition);
+        Assert.Null(lane.Filter);
+        Assert.Empty(lane.SkippedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+    }
+
+    [Fact]
+    public void LiveSession_SourceWithoutType_RetainsWholeChangedProject()
+    {
+        using var repository = Repository();
+        var recordFile = WriteRecordOnlyTests(repository);
+        var noTypeFile = Path.Combine(OwnerDirectory, "NoType.cs");
+        repository.Write(noTypeFile, "namespace Candidate; public record UnusedRecord(int Value);");
+        var mapped = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, [recordFile]);
+        Assert.Equal("narrowed", Transform(mapped).Disposition);
+
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
+            [recordFile, noTypeFile]);
+        // Prime the support scan with a declaration so seed classification sees the no-type source.
+        Assert.Empty(session.ReadSupportFallbacks());
+        repository.Write(noTypeFile, "namespace Candidate; // No type declarations");
+        var lane = Transform(session);
+
+        Assert.Equal("retained", lane.Disposition);
+        Assert.Null(lane.Filter);
+        Assert.Empty(lane.SkippedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+    }
+
+    [Fact]
     public void LiveSession_TestReachUnavailable_RetainsWholeChangedProject()
     {
         using var repository = Repository();
@@ -166,6 +257,24 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
 
         File.Delete(Path.Combine(repository.Root, CliTestsProject));
 
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        var lane = Transform(session);
+
+        Assert.Equal("retained", lane.Disposition);
+        Assert.Null(lane.Filter);
+        Assert.Empty(lane.SkippedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+    }
+
+    [Fact]
+    public void LiveSession_RecordSourceTestReachUnavailable_RetainsWholeChangedProject()
+    {
+        using var repository = Repository();
+        string[] changes = [WriteRecordOnlyTests(repository)];
+        var mapped = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
+        Assert.Equal("narrowed", Transform(mapped).Disposition);
+
+        File.Delete(Path.Combine(repository.Root, CliTestsProject));
         var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
         var lane = Transform(session);
 
@@ -226,6 +335,35 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
             public class HelperOnlyConsumerTests { private OnlyHelper value; [Xunit.Fact] public void Runs() { } }
             """);
         return helperFile;
+    }
+
+    private static string WriteRecordOnlyTests(RepositoryTestReachTests.RepositoryFixture repository,
+        string source = "namespace Candidate; public record OnlyRecord(int Value);")
+    {
+        WriteTests(repository);
+        var recordFile = Path.Combine(OwnerDirectory, "OnlyRecord.cs");
+        repository.Write(recordFile, source);
+        repository.Write(Path.Combine(OwnerDirectory, "RecordConsumerTests.cs"), """
+            namespace Candidate;
+            public class RecordConsumerTests { private OnlyRecord value; [Xunit.Fact] public void Runs() { } }
+            """);
+        return recordFile;
+    }
+
+    private static string WriteClassAndRecordTests(RepositoryTestReachTests.RepositoryFixture repository)
+    {
+        WriteTests(repository);
+        var mixedFile = Path.Combine(OwnerDirectory, "MixedRecordTests.cs");
+        repository.Write(mixedFile, """
+            namespace Candidate;
+            public class MixedRecordTests { [Xunit.Fact] public void Runs() { } }
+            public record MixedRecord(int Value);
+            """);
+        repository.Write(Path.Combine(OwnerDirectory, "RecordHelperConsumerTests.cs"), """
+            namespace Candidate;
+            public class RecordHelperConsumerTests { private MixedRecord value; [Xunit.Fact] public void Runs() { } }
+            """);
+        return mixedFile;
     }
 
     private static string WriteMixedTests(RepositoryTestReachTests.RepositoryFixture repository)
