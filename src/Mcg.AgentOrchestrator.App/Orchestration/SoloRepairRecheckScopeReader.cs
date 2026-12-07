@@ -5,8 +5,12 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class SoloRepairRecheckScopeReader
 {
+    internal const string CleanlinessPendingReason = "candidate-cleanliness-pending";
+    internal const string CleanlinessErrorReason = "candidate-cleanliness-error";
+
     internal static SoloRepairRecheckScope Read(OrchestratorWorkspace workspace, Goal goal, string candidate, string main,
-        Func<string, string[], GitCli.GitResult>? readDiff = null)
+        Func<string, string[], GitCli.GitResult>? readDiff = null,
+        Func<string, SoloRepairCandidateCleanliness>? readCleanliness = null)
     {
         try
         {
@@ -43,8 +47,19 @@ internal static class SoloRepairRecheckScopeReader
             }
             if (checkout is null)
                 return scope with { Reason = "scope-unknown:candidate-missing" };
-            if (!IsCleanCandidate(checkout, candidate))
-                return scope with { Reason = "candidate-dirty" };
+            var cleanliness = readCleanliness?.Invoke(checkout) ??
+                (IsCleanCandidate(checkout, candidate) ? SoloRepairCandidateCleanliness.Clean : SoloRepairCandidateCleanliness.Dirty);
+            if (cleanliness != SoloRepairCandidateCleanliness.Clean)
+                return scope with
+                {
+                    Reason = cleanliness switch
+                    {
+                        SoloRepairCandidateCleanliness.Pending => CleanlinessPendingReason,
+                        SoloRepairCandidateCleanliness.Dirty => "candidate-dirty",
+                        SoloRepairCandidateCleanliness.Faulted => CleanlinessErrorReason,
+                        _ => throw new ArgumentOutOfRangeException(nameof(cleanliness), cleanliness, null)
+                    }
+                };
 
             var settings = AcceptanceGateEngineSettings.Load(checkout);
             var input = AcceptanceImpactSelectionReader.ReadLive(checkout, paths, settings, integrationBranch: main,
@@ -130,7 +145,7 @@ internal static class SoloRepairRecheckScopeReader
         }
     }
 
-    private static bool IsCleanCandidate(string checkout, string candidate) =>
+    internal static bool IsCleanCandidate(string checkout, string candidate) =>
         HasCandidateHead(checkout, candidate) &&
         GitCli.Run(checkout, "status", "--porcelain", "--untracked-files=normal") is
             { Succeeded: true, DrainTimedOut: false, Output.Length: 0 };
