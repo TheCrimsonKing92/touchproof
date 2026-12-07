@@ -119,6 +119,44 @@ public sealed class LauncherAdoptedBuildTests
         }
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData("adopted", "spaced-quotes")]
+    [Xunit.InlineData("adopted", "theory-row")]
+    [Xunit.InlineData("escape-hatch", "spaced-quotes")]
+    [Xunit.InlineData("escape-hatch", "theory-row")]
+    [Xunit.InlineData("runtime-cache-root", "spaced-quotes")]
+    [Xunit.InlineData("runtime-cache-root", "theory-row")]
+    public void EmbeddedQuotedArgument_ReachesAppUnchangedOnEveryRoute(string route, string payloadKind)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new LauncherFixture();
+        var payload = payloadKind switch
+        {
+            "spaced-quotes" => "value \"quoted\" with spaces",
+            "theory-row" => "LauncherAdoptedBuildTests.Sample(scenario: \"two words\", label: \"x\")",
+            _ => throw new ArgumentOutOfRangeException(nameof(payloadKind), payloadKind, null)
+        };
+
+        var result = fixture.RunNativeRecorder(route, payload);
+
+        Assert.True(result.ExitCode == 37, $"Launcher exited with {result.ExitCode}: {result}");
+        var arguments = File.ReadAllLines(fixture.ArgumentsLog);
+        Assert.Equal(new[] { "obligation-rebind", "55930ad1", "--selector", payload, "--name", "two words", "--limit", "5" },
+            arguments.Skip(1));
+        if (route == "adopted")
+        {
+            Assert.Equal(fixture.AdoptedDll, arguments[0]);
+            Assert.Equal(new[] { "app" }, File.ReadAllLines(fixture.DotnetLog));
+        }
+        else
+        {
+            var cache = route == "runtime-cache-root" ? fixture.SelectedCache : Path.Combine(fixture.Root, "mcg-run");
+            Assert.StartsWith(Path.Combine(cache, "v2") + Path.DirectorySeparatorChar, arguments[0]);
+            Assert.Equal("Mcg.AgentOrchestrator.App.dll", Path.GetFileName(arguments[0]));
+            Assert.Equal(new[] { "build", "app" }, File.ReadAllLines(fixture.DotnetLog));
+        }
+    }
+
     private sealed class LauncherFixture : IDisposable
     {
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), $"adopted launcher {Guid.NewGuid():N}");
@@ -238,6 +276,29 @@ public sealed class LauncherAdoptedBuildTests
 
             // A batch shim would transfer control away from the launcher and mask the bug.
             // The executable completes the rewrite before returning, with no timing race.
+            return RunWithNativeHost(route, "goals --name \"two words\" --limit 5", Replacement);
+        }
+
+        internal TestChildProcessCapture.Result RunNativeRecorder(string route, string payload)
+        {
+            // The executable sees the Windows argv parsing rules. The batch shim's %~1 uses cmd's rules.
+            var selector = OwnedProcessGroup.QuoteCommandArgument(payload);
+            return RunWithNativeHost(route, $"obligation-rebind 55930ad1 --selector {selector} --name \"two words\" --limit 5");
+        }
+
+        private TestChildProcessCapture.Result RunWithNativeHost(string route, string appArguments, string? replacement = null)
+        {
+            CompileNativeHost();
+            var start = RewriteStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"));
+            start.Environment["FIXTURE_REPLACEMENT"] = replacement;
+            start.Environment["MCG_ORCHESTRATOR_LAUNCHER_INTREE"] = route == "escape-hatch" ? "1" : "0";
+            var prefix = route == "runtime-cache-root" ? $"--runtime-cache-root \"{SelectedCache}\" " : "";
+            start.Arguments = $"/d /s /c \"\"{Launcher}\" {prefix}{appArguments}\"";
+            return TestChildProcessCapture.Run(start, TimeSpan.FromMinutes(3));
+        }
+
+        private void CompileNativeHost()
+        {
             var compileScript = Path.Combine(Root, "compile-rewrite-host.ps1");
             File.WriteAllText(compileScript, """
                 $ErrorActionPreference = 'Stop'
@@ -254,8 +315,10 @@ public sealed class LauncherAdoptedBuildTests
                             return 0;
                         }
                         File.WriteAllLines(Environment.GetEnvironmentVariable("FIXTURE_ARGUMENTS_LOG"), args);
-                        File.Copy(Environment.GetEnvironmentVariable("FIXTURE_REPLACEMENT"),
-                            Environment.GetEnvironmentVariable("FIXTURE_LAUNCHER"), true);
+                        string replacement = Environment.GetEnvironmentVariable("FIXTURE_REPLACEMENT");
+                        if (!string.IsNullOrEmpty(replacement)) {
+                            File.Copy(replacement, Environment.GetEnvironmentVariable("FIXTURE_LAUNCHER"), true);
+                        }
                         return 37;
                     }
                 }
@@ -269,12 +332,6 @@ public sealed class LauncherAdoptedBuildTests
             var compiled = TestChildProcessCapture.Run(compile, TimeSpan.FromMinutes(3));
             Assert.True(compiled.ExitCode == 0, $"Native rewrite host compilation failed: {compiled}");
             Assert.True(File.Exists(RewriteHost), "Native rewrite host was not compiled.");
-
-            var start = RewriteStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"));
-            start.Environment["MCG_ORCHESTRATOR_LAUNCHER_INTREE"] = route == "escape-hatch" ? "1" : "0";
-            var prefix = route == "runtime-cache-root" ? $"--runtime-cache-root \"{SelectedCache}\" " : "";
-            start.Arguments = $"/d /s /c \"\"{Launcher}\" {prefix}goals --name \"two words\" --limit 5\"";
-            return TestChildProcessCapture.Run(start, TimeSpan.FromMinutes(3));
         }
 
         private ProcessStartInfo RewriteStartInfo(string executable)
@@ -301,7 +358,6 @@ public sealed class LauncherAdoptedBuildTests
             start.Environment["FIXTURE_DOTNET_LOG"] = DotnetLog;
             start.Environment["FIXTURE_APP_DLL"] = AppDll;
             start.Environment["FIXTURE_ARGUMENTS_LOG"] = ArgumentsLog;
-            start.Environment["FIXTURE_REPLACEMENT"] = Replacement;
             start.Environment["FIXTURE_LAUNCHER"] = Launcher;
             return start;
         }

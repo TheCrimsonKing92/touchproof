@@ -678,7 +678,7 @@ public sealed class FindingRoundBatchCompletionTests
         using var barrier = new Barrier(2);
         Task<FailedGoalFindingObservation> Replay() => Task.Run(() =>
         {
-            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30)))
+            if (!barrier.SignalAndWait(TestHangGuard.HangSafetyBound))
                 throw new TimeoutException("Both charge observers did not reach the barrier.");
             return FindingRoundBatchCoordinator.ObserveUnfinishedExecution(
                 scenario.Driver, scenario.Goal, scenario.Tester, batch, true, attempt.BranchHeadSha!,
@@ -830,7 +830,7 @@ public sealed class FindingRoundBatchCompletionTests
         var applied = 0;
         async Task<bool> Close() => await Task.Run(() =>
         {
-            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30)))
+            if (!barrier.SignalAndWait(TestHangGuard.HangSafetyBound))
                 throw new TimeoutException("Both batch close attempts did not reach the admission barrier.");
             return FindingRoundBatchCoordinator.TryApply(scenario.Driver, scenario.Goal, closure, () => true, () =>
             {
