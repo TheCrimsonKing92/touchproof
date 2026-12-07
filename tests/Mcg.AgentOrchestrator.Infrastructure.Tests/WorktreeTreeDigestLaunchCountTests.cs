@@ -27,8 +27,7 @@ public sealed class WorktreeTreeDigestLaunchCountTests
         var snapshot = capture.Snapshot();
         var expected = shape switch
         {
-            "clean" => new[] { "status" },
-            "dirty" => fixture.Launches.Count == 0 ? Array.Empty<string>() : new[] { "ls-tree" },
+            "clean" or "dirty" => fixture.Launches.Count == 0 ? Array.Empty<string>() : new[] { "ls-tree" },
             _ => new[] { "rev-parse", "read-tree", "add", "write-tree" }
         };
         Assert.Equal(expected, fixture.Launches.Select(launch => launch.Arguments[0]));

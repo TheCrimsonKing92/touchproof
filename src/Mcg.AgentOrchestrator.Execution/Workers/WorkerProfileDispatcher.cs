@@ -938,7 +938,7 @@ public static partial class WorkerProfileDispatcher
             $"build environment: goal lease {(leaseExists ? "exists" : "not yet created")} artifacts={artifactsPath}");
     }
 
-    private static void AddWorktreeCleanlinessFinding(List<string> findings, TaskSpec task, string workingDirectory)
+    internal static void AddWorktreeCleanlinessFinding(List<string> findings, TaskSpec task, string workingDirectory)
     {
         if (task.RequiredRole is not (AgentRole.Developer or AgentRole.Tester))
         {
@@ -946,7 +946,7 @@ public static partial class WorkerProfileDispatcher
             return;
         }
 
-        var inspection = GitCli.InspectWorktreeStatus(workingDirectory);
+        var inspection = GitCli.InspectWorktreeStatus(workingDirectory, "WorkerProfileDispatcher.AddWorktreeCleanlinessFinding");
         if (!inspection.Succeeded)
         {
             findings.Add($"warning: worktree cleanliness unavailable before dispatch ({inspection.Error}); verify git status from the goal workspace");
