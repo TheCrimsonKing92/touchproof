@@ -38,11 +38,16 @@ internal static class RemoteFirstFocusedEvidence
         foreach (var cohort in runs.OfType<Run>().GroupBy(run =>
                      (run.Check.Project, Kind: run.Check.FocusedEvidenceSelections.SelectMany(selection => selection).FirstOrDefault()?.Kind)))
         {
-            var model = new FocusedEvidenceGroupCostModel(cohort.Key.Project!,
-                cohort.SelectMany(run => run.Check.FocusedEvidenceSelections.SelectMany(selection => selection)), history);
+            var tokens = cohort.SelectMany(run => run.Check.FocusedEvidenceSelections.SelectMany(selection => selection)).ToArray();
+            var model = new FocusedEvidenceGroupCostModel(cohort.Key.Project!, tokens, history);
+            var deadlineModel = new FocusedEvidenceGroupCostModel(cohort.Key.Project!, tokens, history, RemoteLaneOfferPolicy.MinimumSamples);
             foreach (var run in cohort)
-                run.PredictedSeconds = run.Check.FocusedEvidenceSelections.Count == 0 ? null :
-                    FocusedEvidenceGroupCostModel.Sum(run.Check.FocusedEvidenceSelections.Select(model.PredictSeconds));
+            {
+                var selections = run.Check.FocusedEvidenceSelections;
+                if (selections.Count == 0) continue;
+                run.PredictedSeconds = FocusedEvidenceGroupCostModel.Sum(selections.Select(model.PredictSeconds));
+                run.ObservedSeconds = FocusedEvidenceGroupCostModel.Sum(selections.Select(deadlineModel.PredictObservedSeconds));
+            }
         }
         if (runs.Any(run => run?.PredictedSeconds is not null))
         {
@@ -55,6 +60,8 @@ internal static class RemoteFirstFocusedEvidence
         foreach (var run in runs.OfType<Run>())
             Report($"REMOTE_FIRST_FOCUSED_EVIDENCE_COST lane={run.Request.Lane} predicted_seconds={FocusedEvidenceGroupCostModel.Format(run.PredictedSeconds)} heavy={FocusedEvidenceGroupCostModel.IsHeavy(run.PredictedSeconds).ToString().ToLowerInvariant()}");
         var candidates = runs.OfType<Run>().ToArray();
+        var remoteHistory = candidates.Length == 0 ? null :
+            RemoteLaneAdmissionHistory.Read(RemoteExecutorHealthLedger.ResolveStorePath(worktreePath));
         var grace = TimeSpan.FromSeconds(configuration.FocusedEvidence.GraceSeconds);
         var interval = overrides.RemoteLanePollInterval is { } value && value > TimeSpan.Zero ? value : TimeSpan.FromSeconds(1);
         Run? takingOver = null;
@@ -338,8 +345,9 @@ internal static class RemoteFirstFocusedEvidence
                                         AcceptanceGateProgressReporter.Emit(progress, details, owner)), phaseToken);
                             run.Takeover.Report("remote-lane-offer", RemoteLaneExecution.Remote);
                             run.Takeover.Report("remote-shard-started", RemoteLaneExecution.Remote);
+                            var remoteSeconds = remoteHistory!.FocusedEvidenceMedian(run.Request.Lane, run.Request.FilterHash, entry.Id);
                             run.Takeover.SetDeadline(RemoteLaneDeadline.FromEstimate(
-                                run.PredictedSeconds ?? run.Check.EstimatedSerialSeconds, timeout));
+                                remoteSeconds ?? run.ObservedSeconds ?? run.Check.EstimatedSerialSeconds, timeout));
                         }
                         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(run.Takeover.RemoteToken);
                         using var timerLifetime = CancellationTokenSource.CreateLinkedTokenSource(phaseToken);
@@ -647,6 +655,7 @@ internal static class RemoteFirstFocusedEvidence
         internal RemoteLaneRequest Request { get; set; } = request;
         internal DateTimeOffset Started { get; set; } = started;
         internal double? PredictedSeconds { get; set; }
+        internal double? ObservedSeconds { get; set; }
         internal AcceptanceCheckResult? Verdict { get; set; }
         internal bool Finished { get; set; }
         internal bool Discarded { get; set; }

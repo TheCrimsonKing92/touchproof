@@ -2,8 +2,8 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
-public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutionRemoteLaneTimelineEventTests
+[Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+public sealed class GoalAcceptanceVerifierTestsRemoteLaneTimelineEventTests
 {
     [Fact]
     public async Task GateOutput_RecordsRemoteLifecycleAndDecidingExecution()
@@ -14,7 +14,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         try
         {
             Console.SetOut(TextWriter.Synchronized(log));
-            await GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutionRemoteLaneTakeoverArbitrationTests.CompleteWithLateRemoteAsync(structured.Enqueue);
+            await GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTests.CompleteWithLateRemoteAsync(structured.Enqueue);
         }
         finally { Console.SetOut(original); }
 

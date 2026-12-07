@@ -1,20 +1,26 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static RemoteLaneTakeoverGateFixture;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
-public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutionRemoteLaneTakeoverArbitrationTests
+[Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTests
 {
+    private const string LocalSelector = "Lane0Tests.Executes";
+    private const string RemoteSelector = "RetryEvidenceTests.IncludesFailures";
+
     [Fact]
     public async Task RemoteFailureArrivesFirst_CancelsLocalAndOwnsEvidence()
     {
         using var scenario = Create(out var clock);
-        var localStarted = Signal();
+        var localReceipt = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var localCancelled = Signal();
         scenario.BeforeLocal = async (index, token) =>
         {
             if (index != 0) return;
             using var registration = token.Register(() => localCancelled.TrySetResult());
-            localStarted.TrySetResult();
+            var directory = Path.Combine(scenario.LastAttemptFolder!, "local-takeovers", GoalAcceptanceVerifier.ShortHash(Lane));
+            localReceipt.SetResult(PreReviewFocusedEvidenceVerifierTests.WriteMtpTrx(
+                ["--results-directory", directory, "--report-trx-filename", "local-loser.trx"], LocalSelector));
             await localCancelled.Task;
             token.ThrowIfCancellationRequested();
         };
@@ -27,15 +33,15 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         {
             await Event(handle.Polled.Task, "remote handle polled");
             clock.Advance(800);
-            await Event(localStarted.Task, "local takeover running");
+            await Event(localReceipt.Task, "local takeover produced its TRX");
             handle.Publish(scenario.RemoteResult(await executor.Submitted.Task, exit: 1));
             await Event(localCancelled.Task, "local loser cancelled");
             var verdict = await Gate(gate);
             Assert.False(verdict.Passed);
-            AssertWinningEvidence(scenario, verdict, remote: true);
+            AssertWinningEvidence(verdict, await localReceipt.Task, scenario.Root, scenario.Journal(), scenario.Health(), remote: true);
             var failed = Assert.Single(verdict.Checks!, check => check.Name == Lane);
             Assert.NotEmpty(failed.FailingTestIdentities!);
-            Assert.Contains("RetryEvidenceTests.IncludesFailures", string.Join(" ", failed.FailingTestIdentities));
+            Assert.Contains(RemoteSelector, string.Join(" ", failed.FailingTestIdentities));
         }
         finally { await stop.CancelAsync(); await Drain(gate); }
     }
@@ -73,13 +79,14 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
             clock.Advance(800);
             await Event(localDecided.Task, "local verdict settled before remote reply");
             var handle = new FakeRemoteLaneExecutor.Handle(clock.GetUtcNow());
-            handle.Publish(scenario.RemoteResult(await executor.Submitted.Task, exit: 1));
+            var lateResult = scenario.RemoteResult(await executor.Submitted.Task, exit: 1);
+            handle.Publish(lateResult);
             pendingSubmission.SetResult(new(handle));
             await Event(discard.Task, "late remote verdict discarded");
             await Event(handle.Abandoned.Task, "late handle abandoned");
             releaseOtherLane.SetResult();
             var verdict = await Gate(gate);
-            AssertWinningEvidence(scenario, verdict, remote: false);
+            AssertWinningEvidence(verdict, Assert.Single(lateResult.TestResultPaths), scenario.Root, scenario.Journal(), scenario.Health(), remote: false);
             return verdict;
         }
         finally
@@ -90,8 +97,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         }
     }
 
-    private static void AssertWinningEvidence(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecution.Scenario scenario,
-        AcceptanceVerificationResult verdict, bool remote)
+    private static void AssertWinningEvidence(AcceptanceVerificationResult verdict, string loserTrx, string worktree,
+        IReadOnlyList<PartitionVerdictJournalEntry> journal, IReadOnlyList<RemoteExecutorHealthRecord> health, bool remote)
     {
         var lane = Assert.Single(verdict.Checks!, check => check.Name == Lane);
         Assert.Equal(remote, (lane.ResultSummary ?? "").StartsWith("remote-executor=", StringComparison.Ordinal));
@@ -103,8 +110,19 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         Assert.Equal(remote, trx.Contains("remote-lanes", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(verdict.TestResultPaths!, path => path.Contains(remote ? "local-takeovers" : "remote-lanes",
             StringComparison.OrdinalIgnoreCase) && path != trx);
-        var row = Assert.Single(scenario.Journal(), row => row.PartitionId == "lane-0" && row.Operation == "acceptance:partition-verdict");
+        var (gateEvidence, _, _) = GateTestObligationEvaluator.ReadSelectorEvidence([LocalSelector, RemoteSelector],
+            new("gate-verdict", DateTimeOffset.UnixEpoch, verdict.TestResultPaths!, null), worktree);
+        Assert.Equal((remote ? 0 : 1, 0, !remote), (gateEvidence[0].Passed, gateEvidence[0].Failed, gateEvidence[0].Satisfied));
+        Assert.Equal((0, remote ? 1 : 0, false), (gateEvidence[1].Passed, gateEvidence[1].Failed, gateEvidence[1].Satisfied));
+
+        // The losing TRX is readable and would change the obligation evidence if included.
+        var (loserEvidence, _, _) = GateTestObligationEvaluator.ReadSelectorEvidence([remote ? LocalSelector : RemoteSelector],
+            new("loser-control", DateTimeOffset.UnixEpoch, [loserTrx], null), worktree);
+        var loser = Assert.Single(loserEvidence);
+        Assert.Equal((remote ? 1 : 0, remote ? 0 : 1, remote), (loser.Passed, loser.Failed, loser.Satisfied));
+
+        var row = Assert.Single(journal, row => row.PartitionId == "lane-0" && row.Operation == "acceptance:partition-verdict");
         Assert.Contains(remote ? "verdict_source=remote_first_run" : "verdict_source=first_run", row.Detail!);
-        Assert.DoesNotContain(scenario.Health(), entry => entry.Lane == Lane && entry.Outcome == RemoteLaneOutcomeCode.LateAfterFallback);
+        Assert.DoesNotContain(health, entry => entry.Lane == Lane && entry.Outcome == RemoteLaneOutcomeCode.LateAfterFallback);
     }
 }

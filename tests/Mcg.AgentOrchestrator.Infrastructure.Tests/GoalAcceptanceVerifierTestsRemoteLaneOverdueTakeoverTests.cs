@@ -1,8 +1,8 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 using static RemoteLaneTakeoverGateFixture;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
-public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutionRemoteLaneOverdueTakeoverTests
+[Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+public sealed class GoalAcceptanceVerifierTestsRemoteLaneOverdueTakeoverTests
 {
     [Fact]
     public async Task SilentAssignment_TakesIdleSlotAtManifestDeadline()
