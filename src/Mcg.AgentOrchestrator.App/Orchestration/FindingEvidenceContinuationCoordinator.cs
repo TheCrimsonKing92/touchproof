@@ -9,6 +9,32 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Owns selection, bounded routing and launch validation for a held review evidence transition.
 internal static class FindingEvidenceContinuationCoordinator
 {
+    internal static TickTestImpactPlanMemo.PlanRequest? GetPlanningRequest(Goal goal, string executionDirectory,
+        string integrationBranch, TickTestImpactPlanMemo memo)
+    {
+        // Match GoalTargetImpactPlanScope's raw inputs before any target manifest or evidence scoping.
+        var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
+        if (worktree is null)
+            return null;
+        var changedFiles = GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktree, integrationBranch);
+        return TickTestImpactPlanMemo.Candidate.Read(worktree, integrationBranch) is { } candidate
+            ? memo.GetUnchangedCandidatePlanRequest(candidate, integrationBranch, RepositoryChangeClassifier.Classify(changedFiles))
+            : null;
+    }
+
+    internal static ConductorAdvanceOutcome.Held? HoldBeforeUnchangedCandidateDispatch(ConductorDriver driver, Goal goal,
+        GoalLifecycleState state, UnchangedCandidatePlanningAttemptCoordinator? attempts, TickTestImpactPlanMemo? memo)
+    {
+        var prepared = goal.Tasks.Where(task => task.LastDispatch?.FindingEvidenceReviewContinuation is not null &&
+            task.LastProcess is null && task.Status == WorkTaskStatus.Running);
+        if (state == GoalLifecycleState.WorkspaceReady && attempts is not null && memo is not null &&
+            attempts.HoldWhilePlanning(driver, goal, memo, prepared, state) is { } hold)
+            return hold;
+
+        return HoldInvalidFindingEvidenceContinuation(driver, goal, prepared, state,
+            "Finding evidence continuation held: prepared dispatch evidence no longer qualifies.");
+    }
+
     internal static bool TrySelectFindingEvidenceContinuation(ConductorDriver driver, Goal goal, TaskSpec reviewer,
         out FindingEvidenceReviewContinuation? continuation, out string reason)
     {

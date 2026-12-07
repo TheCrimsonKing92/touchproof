@@ -11,6 +11,7 @@ internal sealed partial class ConductorDriver
     private AgentOrchestratorKernel? _unchangedCandidateReinstatementKernel;
     private TickTestImpactPlanMemo? _testImpactPlanMemo;
     internal Func<TickTestImpactPlanMemo> TestImpactPlanMemoFactory { get; set; } = () => new();
+    internal UnchangedCandidatePlanningAttemptCoordinator? UnchangedCandidatePlanningAttempts { get; set; }
 
     internal Func<Goal, (CandidateIdentity? Identity, string Failure)> _resolveCandidateIdentity =
         _ => (null, "resolver-unavailable");
@@ -25,15 +26,16 @@ internal sealed partial class ConductorDriver
         _unchangedCandidateReinstatementKernel = kernel;
     }
 
-    private void ConfigureCandidateIdentity(AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace)
+    private void ConfigureCandidateIdentity(AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace, bool runAcceptanceAttemptsInCurrentProcess)
     {
         _candidateIdentityEventWriter = new ConductEventLogWriter(workspace.ConductEventsLogPath);
+        UnchangedCandidatePlanningAttempts = runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreateUnchangedCandidatePlanning(workspace);
         var resolve = GoalWorktreeCandidateContext.Configure(kernel, workspace);
         _resolveCandidateIdentity = goal => _testImpactPlanMemo?.ResolveCandidateIdentity(() => resolve(goal)) ?? resolve(goal);
         kernel.ConfigureCandidateIdentityResolver(goal => _resolveCandidateIdentity(goal).Identity);
     }
 
-    private IReadOnlySet<TaskId> GetUnchangedCandidateExclusions(Goal goal)
+    internal IReadOnlySet<TaskId> GetUnchangedCandidateExclusions(Goal goal)
     {
         var current = _resolveCandidateIdentity(goal).Identity;
         if (current is null) return new HashSet<TaskId>();
@@ -43,15 +45,13 @@ internal sealed partial class ConductorDriver
             .Select(task => task.Id).ToHashSet();
     }
 
-    private bool TryRefuseUnchangedCandidateDispatch(
+    internal bool TryRefuseUnchangedCandidateDispatch(
         Goal goal, string goalPrefix, ConductorAutonomyPolicy policy,
         GoalLifecycleState fromState, out ConductorAdvanceResult result)
     {
         result = null!;
-        var preparedHold = FindingEvidenceContinuationCoordinator.HoldInvalidFindingEvidenceContinuation(this, goal,
-            goal.Tasks.Where(task => task.LastDispatch?.FindingEvidenceReviewContinuation is not null &&
-                task.LastProcess is null && task.Status == WorkTaskStatus.Running), fromState,
-            "Finding evidence continuation held: prepared dispatch evidence no longer qualifies.");
+        var preparedHold = FindingEvidenceContinuationCoordinator.HoldBeforeUnchangedCandidateDispatch(
+            this, goal, fromState, UnchangedCandidatePlanningAttempts, _testImpactPlanMemo);
         if (preparedHold is not null)
         {
             result = MakeResult(goal.Id.Value, goalPrefix, policy, preparedHold);
