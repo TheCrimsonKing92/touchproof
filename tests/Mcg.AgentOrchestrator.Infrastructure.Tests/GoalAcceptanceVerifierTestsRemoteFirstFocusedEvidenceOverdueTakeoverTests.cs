@@ -56,7 +56,8 @@ public sealed class GoalAcceptanceVerifierTestsRemoteFirstFocusedEvidenceOverdue
             Assert.Null(AcceptanceClassDurationHistoryStore.RecordAttempt(scenario.Root, attempt,
                 [new(attempt, "lane", "Fixtures.AlphaTests", 250)], 5, completed: true, passed: true));
         }
-        var filter = alphaCheck.Arguments[1];
+        Assert.Equal("--filter", alphaCheck.Arguments[^2]);
+        var filter = alphaCheck.Arguments[^1];
         var lane = RemoteFocusedEvidenceShadow.LaneName(alphaCheck.Project!, filter);
         var binding = new RemoteLaneBinding("fixture-executor", lane, "commit", "tree", "main",
             GoalAcceptanceVerifier.ShortHash(filter), "manifest");
