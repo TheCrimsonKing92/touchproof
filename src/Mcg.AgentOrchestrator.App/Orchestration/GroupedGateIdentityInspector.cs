@@ -84,14 +84,7 @@ internal static class GroupedGateIdentityInspector
     {
         try
         {
-            if (attempt.Kind == "cohort")
-            {
-                using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(
-                    executionDirectory, mainRevision,
-                    new ConductorAcceptanceCohortSelection(projections, []).BindMembers(), integrationBranch,
-                    cleanupHooks);
-                return (true, integration.TreeRevision == attempt.CombinedTreeRevision ? null : "tree");
-            }
+            if (attempt.Kind == "cohort") return (true, ConductorDriver.CohortGateRetiredReason);
             if (attempt.Kind == "train")
             {
                 using var integration = GoalWorktrees.CreateMergeTrainWorkspace(
