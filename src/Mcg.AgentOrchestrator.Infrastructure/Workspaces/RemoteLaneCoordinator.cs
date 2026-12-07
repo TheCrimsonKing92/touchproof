@@ -316,7 +316,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
 
     internal async Task<RemoteLaneOutcome> RunRemoteAsync(Check check, RemoteLaneExecutorEntry entry,
         TimeSpan timeout, TimeSpan deadline, CancellationToken cancellationToken,
-        AcceptanceLaneWaitCollector.Occurrence? wait = null)
+        AcceptanceLaneWaitCollector.Occurrence? wait = null,
+        Action<AcceptanceLaneDurationStore.ExecutionTiming>? recordTiming = null)
     {
         if (wait is not null) lock (_gate) _waits[check.Name] = wait;
         var occupancy = Occupancy;
@@ -353,6 +354,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         var budget = RemoteLaneTestHostBudget.Decide(timeout, history);
         request = request with { TestHostTimeoutSeconds = budget.Seconds, TestHostBudget = budget };
         var submittedAt = _clock.GetUtcNow();
+        long? executionStarted = null;
         IRemoteLaneHandle? handle = null;
         RemoteLaneResult? observedResult = null;
         var inspectingTrx = false;
@@ -387,6 +389,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 return await Fallback(submission.FailureReason == "transport-unavailable"
                     ? RemoteLaneOutcomeCode.TransportUnavailable : RemoteLaneOutcomeCode.Unreachable,
                     reason: submission.FailureReason).ConfigureAwait(false);
+            executionStarted = _clock.GetTimestamp();
             lock (_gate) _handles.Add(handle);
             AcceptanceGatePhaseAccountant.RecordCurrentTestSettings(new(request.Lane, request.TestSettingsHost!, request.TestSettings!));
             var heartbeat = submittedAt;
@@ -456,6 +459,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                     inspectingTrx = false;
                     var detail = Detail();
                     var remoteDuration = ResolveRemoteDuration(detail.LastStatus, _clock.GetUtcNow() - submittedAt);
+                    recordTiming?.Invoke(new(remoteDuration, "passed", "remote"));
                     Record(request, RemoteLaneOutcomeCode.Accepted, result, attempt: detail, admission: admission);
                     Release(entry.Id, check.Name);
                     Abandon(handle);
@@ -467,6 +471,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            RecordTiming("canceled");
             if (handle is not null) Abandon(handle, requestCancellation: true);
             Release(entry.Id, check.Name);
             throw;
@@ -484,6 +489,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
 
         async Task<RemoteLaneOutcome> Fallback(RemoteLaneOutcomeCode code, RemoteLaneResult? result = null, string? reason = null)
         {
+            RecordTiming(cancellationToken.IsCancellationRequested ? "canceled" : "failed");
             KeyValuePair<int, IDisposable>? slot;
             IDisposable? keyClaim;
             lock (_gate)
@@ -519,6 +525,12 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 reason = RemoteLaneRunnerTailDiagnostics.AppendTo(reason, tailPath);
             Record(request, code, result, reason, Detail(capture), admission: admission);
             return new(request, handle, null, Admission: admission);
+        }
+
+        void RecordTiming(string status)
+        {
+            if (executionStarted is { } started)
+                recordTiming?.Invoke(new(_clock.GetElapsedTime(started), status, "remote"));
         }
 
         RemoteLaneHandleDiagnostics? Snapshot()
