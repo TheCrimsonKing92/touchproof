@@ -171,9 +171,11 @@ public static partial class GoalWorktrees
 
     private static bool CompleteGit(GitCli.GitResult result) => result.Succeeded && !result.DrainTimedOut;
 
-    private static bool IsAdditiveCheckoutClean(string path, string branch, string head)
+    internal static bool IsAdditiveCheckoutClean(string path, string branch, string head)
     {
-        var status = RunAdditiveGit(path, "status", "--porcelain=v1", "-z", "--untracked-files=all");
+        var status = WorktreeChangeSetScanner.TryReadStatusOutput(path, "GoalWorktrees.RunAdditiveGit",
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: true, out var scanned)
+            ? scanned : RunAdditiveGit(path, "status", "--porcelain=v1", "-z", "--untracked-files=all");
         var currentHead = RunAdditiveGit(path, "rev-parse", "HEAD");
         var currentBranch = RunAdditiveGit(path, "symbolic-ref", "--short", "HEAD");
         return CompleteGit(status) && FilterInternalArtifactStatusEntries(status.Output).Length == 0 && CompleteGit(currentHead) &&

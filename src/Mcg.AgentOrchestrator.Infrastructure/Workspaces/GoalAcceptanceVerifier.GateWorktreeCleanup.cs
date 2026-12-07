@@ -55,12 +55,13 @@ public sealed partial class GoalAcceptanceVerifier
     internal static GitCli.GitResult ReadGateWorktreeTopLevel(string root) =>
         GitMetadataLookup.Run(root, ["rev-parse", "--show-toplevel"], GitCli.Run);
 
-    private static HashSet<string>? ReadGateUntrackedPaths(string root)
+    internal static HashSet<string>? ReadGateUntrackedPaths(string root)
     {
+        if (WorktreeChangeSetScanner.TryReadStatus(root, "GoalAcceptanceVerifier.ReadGateUntrackedPaths", out var scanned))
+            return new(scanned.Untracked, GatePathComparer);
         var status = GitCli.Run(root, "status", "--porcelain=v1", "-z", "--untracked-files=all");
         if (!GitGateInspectionSucceeded(status))
             return null;
-
         var paths = new HashSet<string>(GatePathComparer);
         var entries = status.Output.Split('\0');
         for (var index = 0; index < entries.Length; index++)
@@ -74,7 +75,6 @@ public sealed partial class GoalAcceptanceVerifier
             else if (entry[0] is 'R' or 'C' || entry[1] is 'R' or 'C')
                 index++;
         }
-
         return paths;
     }
 

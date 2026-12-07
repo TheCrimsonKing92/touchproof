@@ -19,6 +19,8 @@ public sealed class GateStatsScannerDeclineTests : CliTaskQueryTestSupport
         DeclineScan(alpha, fixture.Root, nameof(WorktreeTreeDigest));
         DeclineScan(beta, "relative-worktree", nameof(WorktreeTreeDigest));
         DeclineScan(beta, "relative-worktree", "PlanMemo");
+        using (WorktreeChangeSetScanner.ForceDecline("forced test decline"))
+            DeclineScan(beta, "relative-worktree", "WorkerBuildRepositoryFacts.Git");
         DeclineScan(nested, "relative-worktree", nameof(WorktreeTreeDigest));
         fixture.Preserve("alpha", [.. Teardown(nested, 41), .. Teardown(alpha, 42)]);
         fixture.Preserve("beta", Teardown(beta, 43));
@@ -27,6 +29,7 @@ public sealed class GateStatsScannerDeclineTests : CliTaskQueryTestSupport
         {
             "site=WorktreeTreeDigest\treason=worktree_platform_or_root\tdeclines=3",
             "site=PlanMemo\treason=worktree_platform_or_root\tdeclines=1",
+            "site=WorkerBuildRepositoryFacts.Git\treason=forced_test_decline\tdeclines=1",
             "site=WorktreeTreeDigest\treason=repository_discovery\tdeclines=1",
             "attempts=1\tskipped=0"
         }, fixture.Report());

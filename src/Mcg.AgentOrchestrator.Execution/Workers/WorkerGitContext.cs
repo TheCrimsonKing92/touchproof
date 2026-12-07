@@ -54,7 +54,7 @@ internal sealed class WorkerGitContext
         }
 
         var statusSucceeded = TryRunGit(workingDirectory, ["status", "--short"], out var statusOutput,
-            requireComplete: true);
+            requireComplete: true, scanStatus: true);
         var diffOutput = string.Empty;
         var diffSucceeded = statusSucceeded && WorkerGitStatusChangeReader.TryDeriveDiffNameOnly(
             workingDirectory, statusOutput, out diffOutput);
@@ -760,7 +760,7 @@ internal sealed class WorkerGitContext
             return string.Join(Environment.NewLine, lines);
         }
 
-        lines.AddRange(ReadGitSection(workingDirectory, ["status", "--short"]));
+        lines.AddRange(ReadGitSection(workingDirectory, ["status", "--short"], scanStatus: true));
         lines.Add(string.Empty);
         lines.Add("## Changed Files Against HEAD");
         lines.AddRange(ReadGitSection(workingDirectory, ["diff", "--name-status", "HEAD", "--"]));
@@ -778,9 +778,9 @@ internal sealed class WorkerGitContext
             File.Exists(Path.Combine(workingDirectory, ".git"));
     }
 
-    private static List<string> ReadGitSection(string workingDirectory, string[] arguments)
+    private static List<string> ReadGitSection(string workingDirectory, string[] arguments, bool scanStatus = false)
     {
-        if (!TryRunGit(workingDirectory, arguments, out var output))
+        if (!TryRunGit(workingDirectory, arguments, out var output, scanStatus: scanStatus))
         {
             return ["- git data unavailable for this workspace."];
         }
@@ -794,10 +794,13 @@ internal sealed class WorkerGitContext
         return lines.Count == 0 ? ["- clean"] : lines;
     }
 
-    private static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
-        bool requireComplete = false)
+    internal static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
+        bool requireComplete = false, bool scanStatus = false)
     {
-        var result = GitCli.Run(workingDirectory, arguments);
+        var result = scanStatus && arguments is ["status", "--short"] &&
+            WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "WorkerGitContext.TryRunGit",
+                WorktreeChangeSetScanner.StatusUntracked.Normal, nulDelimited: false, out var status)
+            ? status : GitCli.Run(workingDirectory, arguments);
         output = result.Output;
         return result.Succeeded && (!requireComplete || (result.ProcessStarted && !result.DrainTimedOut));
     }
