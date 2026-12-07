@@ -1,5 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using static AcceptanceSelectedExecutionProjectFixture;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
@@ -7,9 +9,23 @@ using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 public sealed class AcceptanceSelectedExecutionChangedTestClassTests
 {
     private const string OwnerCheck = "owner console tests";
+    private const string MalformedClassBaseline = "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() { } }";
     private static readonly string OwnerDirectory = Path.GetDirectoryName(OwnerConsoleTestsProject)!;
     private static readonly string ChangedFile = Path.Combine(OwnerDirectory, "ChangedTests.cs");
+    private static readonly string MalformedFile = Path.Combine(OwnerDirectory, "MalformedTests.cs");
     private static readonly string NotesFile = Path.Combine(OwnerDirectory, "notes.txt");
+
+    public static TheoryData<string> UnboundedSyntaxErrors => new()
+    {
+        "namespace Candidate; public class MalformedTests { int value = ; [Xunit.Fact] public void Runs() { } }",
+        "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() { }",
+        "namespace Candidate; public class MalformedTests : { [Xunit.Fact] public void Runs() { } }",
+        "namespace ; public class MalformedTests { [Xunit.Fact] public void Runs() { } }",
+        "namespace Candidate; public class MalformedTests { public int Broken => ; }",
+        "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() { try { int value = 1; finally { } } }",
+        "namespace Candidate; public class MalformedTests { int value = ; [Xunit.Fact] public void Runs() { int other = ; } }",
+        "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() {\n#error Broken directive\n} }"
+    };
 
     [Fact]
     public void LiveSession_ChangedClassSource_NarrowsCheckToDeclarationsAndReach()
@@ -101,17 +117,70 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     [InlineData("shared.targets")]
     [InlineData("Strings.resx")]
     [InlineData("Strings.resources")]
-    [InlineData("MalformedTests.cs")]
-    public void Classify_DefiningResourceOrMalformedSource_RetainsWholeProject(string file)
+    public void Classify_DefiningProjectOrResourceFile_RetainsWholeProject(string file)
     {
         using var repository = Repository();
         var change = file == "project" ? OwnerConsoleTestsProject : Path.Combine(OwnerDirectory, file);
         if (file != "project")
-            repository.Write(change, file == "MalformedTests.cs" ? "class MalformedTests { int value = ; }" : "changed");
+            repository.Write(change, "changed");
 
         var seeds = ClassifyChanges(repository.Root, new(repository.Root), change);
 
         Assert.Equal(OwnerConsoleTestsProject, Assert.Single(seeds.WholeProjects));
+    }
+
+    [Theory]
+    [InlineData("void Runs() { int value = /*value*/; }")]
+    [InlineData("ConsoleReached() { int value = /*value*/; }")]
+    [InlineData("static ConsoleReached() { int value = /*value*/; }")]
+    [InlineData("int Value { get { return 1 + /*value*/; } }")]
+    [InlineData("int Value { set { int other = /*value*/; } }")]
+    [InlineData("int Value { init { int other = /*value*/; } }")]
+    [InlineData("int this[int index] { get { return index + /*value*/; } }")]
+    [InlineData("void Runs() { void Local() { int value = /*value*/; } }")]
+    public void Classify_BoundedBodySyntaxError_SeedsLikeCleanSource(string member)
+    {
+        using var repository = Repository();
+        var source = $$"""
+            namespace Candidate;
+            public class ConsoleReached { {{member}} }
+            public class ConsoleGuard { }
+            """;
+        repository.Write(ChangedFile, source.Replace("/*value*/", "1", StringComparison.Ordinal));
+        var clean = ClassifyChanges(repository.Root, new(repository.Root), ChangedFile);
+        var brokenSource = source.Replace("/*value*/", "", StringComparison.Ordinal);
+        Assert.Contains(CSharpSyntaxTree.ParseText(brokenSource).GetDiagnostics(),
+            diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        repository.Write(ChangedFile, brokenSource);
+        var broken = ClassifyChanges(repository.Root, new(repository.Root), ChangedFile);
+
+        Assert.Empty(clean.WholeProjects);
+        Assert.Equal(ChangedFile, Assert.Single(clean.MappedSources));
+        var cleanDeclarations = Assert.Single(clean.DeclaredClassesByProject);
+        Assert.Equal(OwnerConsoleTestsProject, cleanDeclarations.Key);
+        Assert.Equal(new[] { "Candidate.ConsoleGuard", "Candidate.ConsoleReached" }, cleanDeclarations.Value.Order(StringComparer.Ordinal));
+
+        Assert.Empty(broken.WholeProjects);
+        Assert.Equal(clean.MappedSources.Order(StringComparer.Ordinal), broken.MappedSources.Order(StringComparer.Ordinal));
+        var brokenDeclarations = Assert.Single(broken.DeclaredClassesByProject);
+        Assert.Equal(cleanDeclarations.Key, brokenDeclarations.Key);
+        Assert.Equal(cleanDeclarations.Value.Order(StringComparer.Ordinal), brokenDeclarations.Value.Order(StringComparer.Ordinal));
+        Assert.Equal(clean.HelperOnlyProjects.Order(StringComparer.Ordinal), broken.HelperOnlyProjects.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [MemberData(nameof(UnboundedSyntaxErrors))]
+    public void Classify_UnboundedSyntaxError_RetainsWholeProject(string source)
+    {
+        using var repository = Repository();
+        repository.Write(MalformedFile, source);
+
+        var seeds = ClassifyChanges(repository.Root, new(repository.Root), MalformedFile);
+
+        Assert.Equal(OwnerConsoleTestsProject, Assert.Single(seeds.WholeProjects));
+        Assert.Empty(seeds.MappedSources);
+        Assert.Empty(seeds.DeclaredClassesByProject);
+        Assert.Empty(seeds.HelperOnlyProjects);
     }
 
     [Theory]
@@ -268,12 +337,10 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     [Theory]
     [InlineData("project")]
     [InlineData("linked")]
-    [InlineData("syntax-error")]
     public void LiveSession_MappedAndUnmappableChanges_RetainsWholeProject(string kind)
     {
         using var repository = Repository();
         WriteTests(repository);
-        const string syntaxControlSource = "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() { } }";
         var extraChange = OwnerConsoleTestsProject;
         if (kind == "linked")
         {
@@ -284,23 +351,12 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
             repository.Write(OwnerConsoleTestsProject, projectText.Replace("</Project>",
                 $"<ItemGroup><Compile Include=\"{include}\" /></ItemGroup></Project>", StringComparison.Ordinal));
         }
-        else if (kind == "syntax-error")
-        {
-            extraChange = Path.Combine(OwnerDirectory, "MalformedTests.cs");
-            repository.Write(extraChange, syntaxControlSource);
-        }
 
         var mappedOnly = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, [ChangedFile]);
         Assert.Equal("narrowed", Transform(mappedOnly).Disposition);
 
         var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
             [ChangedFile, extraChange]);
-        if (kind == "syntax-error")
-        {
-            // Load the lane inventory while the source is valid so project seed classification sees the error.
-            Assert.Empty(session.ReadSupportFallbacks());
-            repository.Write(extraChange, syntaxControlSource.Replace("Runs() { }", "Runs() { int value = ; }", StringComparison.Ordinal));
-        }
         var lane = Transform(session);
 
         Assert.Equal("retained", lane.Disposition);
@@ -312,7 +368,55 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
     }
 
     [Fact]
-    public void LiveSession_RecordSourceWithSyntaxError_RetainsWholeChangedProject()
+    public void LiveSession_MethodBodySyntaxError_NarrowsToDeclaredClassAndReach()
+    {
+        using var repository = Repository();
+        WriteTests(repository);
+        repository.Write(MalformedFile, MalformedClassBaseline);
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
+            [ChangedFile, MalformedFile]);
+        // Load the inventory while the source is valid so the session reaches seed classification with the malformed source.
+        Assert.Empty(session.ReadSupportFallbacks());
+        repository.Write(MalformedFile, MalformedClassBaseline.Replace("Runs() { }", "Runs() { int value = ; }", StringComparison.Ordinal));
+
+        var lane = Transform(session);
+
+        Assert.Equal("narrowed", lane.Disposition);
+        Assert.Equal(new[] { "Candidate.ChangedFirstTests", "Candidate.ChangedSecondTests", "Candidate.MalformedTests", "Candidate.ReachedTests" },
+            lane.SelectedClasses);
+        Assert.Equal(new[] { "Candidate.UnrelatedTests" }, lane.SkippedClasses);
+        Assert.Equal("(FullyQualifiedName=Candidate.ChangedFirstTests|FullyQualifiedName=Candidate.ChangedSecondTests|FullyQualifiedName=Candidate.MalformedTests|FullyQualifiedName=Candidate.ReachedTests)",
+            lane.Filter);
+        var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
+        Assert.Equal(lane.Filter, check.Arguments[^1]);
+    }
+
+    [Theory]
+    [MemberData(nameof(UnboundedSyntaxErrors))]
+    public void LiveSession_UnboundedSyntaxError_RetainsWholeProject(string source)
+    {
+        using var repository = Repository();
+        WriteTests(repository);
+        repository.Write(MalformedFile, MalformedClassBaseline);
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
+            [ChangedFile, MalformedFile]);
+        Assert.Empty(session.ReadSupportFallbacks());
+        repository.Write(MalformedFile, source);
+
+        var lane = Transform(session);
+
+        Assert.Equal("retained", lane.Disposition);
+        Assert.Null(lane.Filter);
+        Assert.Empty(lane.SkippedClasses);
+        Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+        var original = Assert.Single(Checks, item => item.Name == OwnerCheck);
+        Assert.Same(original, Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck));
+    }
+
+    [Theory]
+    [InlineData("public int Broken => ;", "retained", null)]
+    [InlineData("public int Broken { get { return Value + ; } }", "narrowed", "(FullyQualifiedName=Candidate.RecordConsumerTests)")]
+    public void LiveSession_RecordSourceWithSyntaxError_UsesErrorShape(string member, string disposition, string? filter)
     {
         using var repository = Repository();
         var recordFile = WriteRecordOnlyTests(repository);
@@ -323,13 +427,26 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
         var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, changes);
         // Prime the inventory while the source is valid so seed classification sees the syntax error.
         Assert.Empty(session.ReadSupportFallbacks());
-        repository.Write(recordFile, "namespace Candidate; public record OnlyRecord(int Value) { public int Broken => ; }");
+        var source = $$"""namespace Candidate; public record OnlyRecord(int Value) { {{member}} }""";
+        Assert.Contains(CSharpSyntaxTree.ParseText(source).GetDiagnostics(),
+            diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        repository.Write(recordFile, source);
         var lane = Transform(session);
 
-        Assert.Equal("retained", lane.Disposition);
-        Assert.Null(lane.Filter);
-        Assert.Empty(lane.SkippedClasses);
-        Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+        Assert.Equal(disposition, lane.Disposition);
+        Assert.Equal(filter, lane.Filter);
+        if (filter is null)
+        {
+            Assert.Empty(lane.SkippedClasses);
+            Assert.Contains("Candidate.UnrelatedTests", lane.SelectedClasses);
+        }
+        else
+        {
+            Assert.Equal("Candidate.RecordConsumerTests", Assert.Single(lane.SelectedClasses));
+            Assert.Contains("Candidate.UnrelatedTests", lane.SkippedClasses);
+            var check = Assert.Single(session.TransformProjectChecks(Checks), item => item.Name == OwnerCheck);
+            Assert.Equal(filter, check.Arguments[^1]);
+        }
     }
 
     [Fact]
