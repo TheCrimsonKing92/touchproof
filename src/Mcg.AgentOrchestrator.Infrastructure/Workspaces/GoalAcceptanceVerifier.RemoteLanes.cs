@@ -325,12 +325,13 @@ public sealed partial class GoalAcceptanceVerifier
 
         using var deadlineTickLifetime = new CancellationTokenSource();
         Task? deadlineTick = null;
+        var offerRemote = true;
         while (pendingShards.Count > 0 || activeShards.Count > 0 || activeRemote.Count > 0)
         {
             if (sharedApparatusCancellation.IsCancellationRequested)
                 pendingShards.Clear();
-            // Offer remote work before filling local slots; these tasks never enter the local budget.
-            if (remote is not null && !sharedApparatusCancellation.IsCancellationRequested &&
+            // A deadline wake can admit a local takeover without reopening remote claims.
+            if (offerRemote && remote is not null && !sharedApparatusCancellation.IsCancellationRequested &&
                 !activeShards.Any(active => IsConfirmedLocalFailure(active.Shard, active.Task)))
             {
                 for (var index = 0; index < pendingShards.Count; index++)
@@ -403,13 +404,14 @@ public sealed partial class GoalAcceptanceVerifier
             var activeTasks = activeShards.Select(active => active.Task).Concat(activeRemote.Select(active => (Task)active.Task));
             if (activeRemote.Count > 0)
             {
-                deadlineTick ??= Task.Delay(remote!.PollInterval, deadlineTickLifetime.Token);
+                deadlineTick ??= Task.Delay(remote!.PollInterval, remote.Clock, deadlineTickLifetime.Token);
                 activeTasks = activeTasks.Append(deadlineTick);
             }
             var completedTask = activeShards
                 .Where(active => IsConfirmedLocalFailure(active.Shard, active.Task))
                 .Select(active => active.Task).FirstOrDefault() ?? await Task.WhenAny(activeTasks).ConfigureAwait(false);
-            if (completedTask == deadlineTick)
+            offerRemote = completedTask != deadlineTick;
+            if (!offerRemote)
             {
                 deadlineTick = null;
                 continue;

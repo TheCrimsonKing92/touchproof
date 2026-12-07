@@ -26,9 +26,12 @@ internal static class RemoteLaneTakeoverGateFixture
     internal sealed class TakeoverClock : TimeProvider
     {
         private long _ticks;
+        internal TimeProvider DeadlineTimer { get; set; } = TimeProvider.System;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => Interlocked.Read(ref _ticks);
         public override DateTimeOffset GetUtcNow() => new DateTimeOffset(2026, 10, 6, 0, 0, 0, TimeSpan.Zero).AddTicks(GetTimestamp());
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            DeadlineTimer.CreateTimer(callback, state, dueTime, period);
         internal void Advance(int seconds) => Interlocked.Add(ref _ticks, TimeSpan.FromSeconds(seconds).Ticks);
     }
 

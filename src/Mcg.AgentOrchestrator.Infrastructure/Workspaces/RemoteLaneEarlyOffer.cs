@@ -59,7 +59,6 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
     {
         if (_consulted.Contains(check.Name) || !coordinator.IsEligible(check) || !context.Offer(check.Name)) return null;
         token.ThrowIfCancellationRequested();
-        context.Timeline?.Invoke(check, null, "remote-lane-offer", coordinator.Clock.GetUtcNow(), TimeSpan.Zero, "execution=remote");
         var wait = coordinator.WaitCollector?.Begin(check.Name, "remote");
         wait?.Ready();
         wait?.Start("remote-claim");
@@ -78,6 +77,7 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
         var timeout = context.Timeout(check);
         var takeover = new RemoteLaneTakeover(coordinator.Clock, timeout,
             (phase, now, elapsed, fields) => context.Timeline?.Invoke(check, entry.Id, phase, now, elapsed, fields), token);
+        context.Timeline?.Invoke(check, entry.Id, "remote-lane-offer", coordinator.Clock.GetUtcNow(), TimeSpan.Zero, "execution=remote");
         context.Assigned?.Invoke(check, entry);
         return new(RunAsync(), null, TimeSpan.Zero, takeover);
 
