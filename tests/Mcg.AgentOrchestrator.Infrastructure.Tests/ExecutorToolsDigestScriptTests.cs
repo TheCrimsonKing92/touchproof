@@ -63,6 +63,38 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         Assert.True(File.Exists(Path.Combine(tools, "Invoke-QueuedLanes.ps1")));
     }
 
+    [Xunit.Fact]
+    public async Task QueueDrain_WritesExecutionReceiptForSkippedAndKilledJobs()
+    {
+        SeedBareRepository();
+        var queue = Directory.CreateDirectory(Path.Combine(_root, "queue")).FullName;
+        var tools = Directory.CreateDirectory(Path.Combine(_root, "tools")).FullName;
+        File.WriteAllText(Path.Combine(queue, "skipped.json"), "{}");
+        File.WriteAllText(Path.Combine(queue, "skipped.cancel"), "");
+        File.WriteAllText(Path.Combine(queue, "started.json"), "{}");
+        File.WriteAllText(Path.Combine(tools, "Invoke-ExecutorJob.ps1"), """
+            param([string]$JobPath, [string]$RunRoot)
+            if ([IO.Path]::GetFileNameWithoutExtension($JobPath) -ne 'started') { exit 1 }
+            [IO.File]::WriteAllText((Join-Path $RunRoot 'queue/started.cancel'), '')
+            # The marker signals the drain to kill this child. The timeout only bounds a hang.
+            [void][System.Threading.ManualResetEventSlim]::new().Wait([TimeSpan]::FromSeconds(30))
+            [IO.File]::WriteAllText((Join-Path $RunRoot 'child-survived-cancellation'), '')
+            throw 'Missing event: queue drain killed the canceled child'
+            """);
+
+        var result = await RunScript("Invoke-QueuedLanes.ps1",
+            ["-RunRoot", _root, "-Slots", "2", "-RunFolderFreeSpaceFloorGB", "0"]);
+
+        Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
+        var taken = Path.Combine(queue, "taken");
+        Assert.False(File.Exists(Path.Combine(_root, "child-survived-cancellation")), "Missing event: queue drain killed the canceled child");
+        Assert.Contains("cancelled by host after start", File.ReadAllText(Path.Combine(taken, "started.error.txt")));
+        using var started = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "started.execution.json")));
+        using var skipped = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "skipped.execution.json")));
+        Assert.True(started.RootElement.GetProperty("seconds").GetDouble() > 0);
+        Assert.Equal(JsonValueKind.Null, skipped.RootElement.GetProperty("seconds").ValueKind);
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]

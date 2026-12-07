@@ -35,6 +35,7 @@ internal sealed class RemoteLaneGatedDecisionHandle(SshRemoteLaneHandle inner, C
 
     public void Abandon() => inner.Abandon();
     public void RequestQueuedJobCancellation() => inner.RequestQueuedJobCancellation();
+    public Task<TimeSpan?> ReadCanceledExecutionElapsedAsync() => inner.ReadCanceledExecutionElapsedAsync();
     public RemoteLaneHandleDiagnostics Snapshot() => inner.Snapshot();
     public Task<RemoteLaneRunnerLogCapture> CaptureRunnerLogAsync(CancellationToken cancellationToken) =>
         inner.CaptureRunnerLogAsync(cancellationToken);

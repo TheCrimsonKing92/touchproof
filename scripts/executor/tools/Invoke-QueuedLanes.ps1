@@ -316,6 +316,24 @@ function Write-RunnerState([string[]]$RunningNames, [string[]]$QueuedNames, [swi
         Move-Item -LiteralPath $temp -Destination $statePath -Force
     } catch { if ($RequireSuccess) { throw } }
 }
+# The host may cancel before its first live status poll. The drain owns both the child lifetime
+# and the decision to skip a queued job, and publishes either outcome under that job's unique name.
+function Write-ExecutionReceipt([string]$BaseName, [System.Diagnostics.Process]$Process) {
+    $path = Join-Path $taken ($BaseName + '.execution.json')
+    $temp = "$path.$PID.tmp"
+    try {
+        $seconds = $null
+        if ($null -ne $Process) {
+            $seconds = [Math]::Max(0, ($Process.ExitTime.ToUniversalTime() - $Process.StartTime.ToUniversalTime()).TotalSeconds)
+        }
+        Set-Content -LiteralPath $temp -Value (@{ seconds = $seconds } | ConvertTo-Json -Compress) -Encoding utf8
+        Move-Item -LiteralPath $temp -Destination $path -Force
+    } catch {
+        Write-Warning "Could not write execution timing for ${BaseName}: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue
+    }
+}
 $lastRetentionAttempt = [DateTime]::MinValue
 while ($true) {
     # The host also writes <job base name>.cancel for a job that already started (it abandoned the lane).
@@ -336,6 +354,7 @@ while ($true) {
     for ($i = $running.Count - 1; $i -ge 0; $i--) {
         $child = $running[$i]
         if ($child.Process.HasExited) {
+            Write-ExecutionReceipt $child.BaseName $child.Process
             if ($child.Process.ExitCode -ne 0 -and -not (Test-Path -LiteralPath $child.ErrorFile)) {
                 Set-Content -Path $child.ErrorFile -Value "$([DateTime]::UtcNow.ToString('o')) $($child.Name): exit $($child.Process.ExitCode)"
             }
@@ -354,6 +373,7 @@ while ($true) {
         if (Test-Path -LiteralPath $cancel) {
             Move-Item -LiteralPath $cancel -Destination (Join-Path $taken ($next.BaseName + '.cancel')) -ErrorAction SilentlyContinue
             Add-Content -Path (Join-Path $taken 'cancelled.log') -Value "$([DateTime]::UtcNow.ToString('o')) $($next.Name)"
+            Write-ExecutionReceipt $next.BaseName $null
             continue
         }
         $process = Start-Process -FilePath $pwsh -WindowStyle Hidden -PassThru `

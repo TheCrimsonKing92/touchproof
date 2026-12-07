@@ -19,6 +19,7 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
     internal bool FetchFailure;
     internal string? FailFetchName;
     internal bool ThrowOnCancelCopy;
+    internal double? ExecutionSecondsAfterCancellation;
     internal string? FetchStderr;
     internal bool WritePartialFetch;
     internal string? HoldNextPollFile;
@@ -57,6 +58,13 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
         if (args[^1].EndsWith(".cancel", StringComparison.Ordinal))
         {
             if (ThrowOnCancelCopy) throw new IOException("fixture-cancel-copy-failed");
+            return new(0, "");
+        }
+        if (args[3].EndsWith(".execution.json", StringComparison.Ordinal))
+        {
+            var job = args[3][..^".execution.json".Length].Split('/')[^1];
+            Assert.Contains(Calls, call => call.Arguments[^1].EndsWith($"/queue/{job}.cancel", StringComparison.Ordinal));
+            File.WriteAllText(Path.Combine(directory, args[^1]), JsonSerializer.Serialize(new { seconds = ExecutionSecondsAfterCancellation }));
             return new(0, "");
         }
         if (args[3].EndsWith(".json", StringComparison.Ordinal))

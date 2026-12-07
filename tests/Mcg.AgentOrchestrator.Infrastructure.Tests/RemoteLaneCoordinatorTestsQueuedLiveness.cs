@@ -11,9 +11,11 @@ public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
     [Xunit.InlineData("queued")]
     [Xunit.InlineData("stale")]
     [Xunit.InlineData("started")]
+    [Xunit.InlineData("started-between-polls")]
     public async Task CancelReportsOnlyTimeSinceThisAttemptStarted(string scenario)
     {
         await using var fixture = new Fixture();
+        using var registration = fixture.AbandonOnStop();
         var run = fixture.Start();
         await fixture.Poll(new(null, Exit: 1), fixture.Transport.Listed());
         await fixture.DecideHealthy();
@@ -22,16 +24,22 @@ public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
         var status = FakeSshRemoteLaneTransport.Status();
         status["elapsedSeconds"] = 5;
         if (scenario == "stale") status["attemptId"] = "previous-attempt";
-        await fixture.Poll(scenario == "queued" ? new(null, Exit: 1) : new(status), fixture.Transport.Listed());
+        await fixture.Poll(scenario is "queued" or "started-between-polls" ? new(null, Exit: 1) : new(status), fixture.Transport.Listed());
         await fixture.DecideHealthy();
 
         fixture.Advance(7);
+        var expectedSeconds = scenario switch { "started" => 14, "started-between-polls" => 3, _ => (int?)null };
+        fixture.Transport.Fake.ExecutionSecondsAfterCancellation = expectedSeconds;
         fixture.Stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Completed(run, "remote cancellation"));
 
-        if (scenario == "started")
-            Assert.Equal(new AcceptanceLaneDurationStore.ExecutionTiming(TimeSpan.FromSeconds(12), "canceled", "remote"),
+        if (expectedSeconds is { } seconds)
+        {
+            Assert.Equal(new AcceptanceLaneDurationStore.ExecutionTiming(TimeSpan.FromSeconds(seconds), "canceled", "remote"),
                 Assert.Single(fixture.ExecutionTimings));
+            Assert.Contains($"predicted_seconds=50 actual_seconds={seconds} status=canceled location=remote",
+                AcceptanceLaneDurationStore.FormatLaneDuration(LaneCheck(), 50, fixture.ExecutionTimings[0]));
+        }
         else
             Assert.Empty(fixture.ExecutionTimings);
     }
@@ -298,6 +306,7 @@ public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
         internal Task<RemoteLaneOutcome> Start() => _run = Task.Run(() =>
             _coordinator.RunRemoteAsync(LaneCheck(), Transport.Entry, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10), Stop.Token,
                 recordTiming: ExecutionTimings.Add));
+        internal CancellationTokenRegistration AbandonOnStop() => Stop.Token.Register(_coordinator.AbandonAll);
         internal void Advance(int seconds) => Transport.Fake.Clock.Advance(TimeSpan.FromSeconds(seconds));
         internal async Task Poll(FakeSshRemoteLaneTransport.Poll poll, Probe response)
         {

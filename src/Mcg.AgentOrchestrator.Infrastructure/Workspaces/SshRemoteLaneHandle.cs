@@ -10,9 +10,9 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private RemoteLaneResult? _result;
     private Exception? _fault;
     private readonly string _staging, _remote;
-    private readonly string _cancelName, _queueTarget;
+    private readonly string _jobBaseName, _queueTarget;
     private bool _jobFinished;
-    internal Task? QueuedJobCancellation { get; private set; }
+    internal Task<bool>? QueuedJobCancellation { get; private set; }
     private readonly TimeProvider _clock;
     private readonly Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> _transport;
     private int _pollCount, _failedPollCount;
@@ -53,13 +53,51 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                 {
                     using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                     await File.WriteAllTextAsync(Path.Combine(_staging, "cancel.txt"), "", bound.Token).ConfigureAwait(false);
-                    await _transport([SshRemoteLaneExecutor.ScpPath, "-o", "BatchMode=yes", "cancel.txt", _queueTarget + _cancelName],
+                    var copy = await _transport([SshRemoteLaneExecutor.ScpPath, "-o", "BatchMode=yes", "cancel.txt", _queueTarget + _jobBaseName + ".cancel"],
                         _staging, TimeSpan.FromSeconds(30), bound.Token).WaitAsync(bound.Token).ConfigureAwait(false);
+                    return copy.ExitCode == 0 && !copy.TimedOut;
                 }
-                catch (Exception) { /* Best effort; queued cancellation cannot change the gate outcome. */ }
+                catch (Exception) { return false; /* Best effort; preserve cancellation. */ }
             });
         }
     }
+
+    public async Task<TimeSpan?> ReadCanceledExecutionElapsedAsync()
+    {
+        // AbandonAll may already own cleanup. The marker request is idempotent and the receipt read
+        // has its own bound because the normal result poller has already been stopped.
+        RequestQueuedJobCancellation();
+        Task<bool>? cancellation;
+        lock (_sync)
+        {
+            if (_jobFinished && _terminalElapsed is { } elapsed) return elapsed;
+            cancellation = QueuedJobCancellation;
+        }
+
+        var receipt = ReserveFetchName(_staging, []).Path;
+        var remoteReceipt = _queueTarget + "taken/" + _jobBaseName + ".execution.json";
+        var timeout = TimeSpan.FromSeconds(10);
+        using var bound = new CancellationTokenSource(timeout);
+        try
+        {
+            if (cancellation is not null && !await cancellation.WaitAsync(bound.Token).ConfigureAwait(false)) return null;
+            while (true)
+            {
+                var copy = await _transport([SshRemoteLaneExecutor.ScpPath, "-o", "BatchMode=yes", remoteReceipt, Path.GetFileName(receipt)],
+                    _staging, timeout, bound.Token).WaitAsync(bound.Token).ConfigureAwait(false);
+                if (copy.ExitCode == 0 && !copy.TimedOut && SshRemoteLaneStatus.Read(receipt) is { } status)
+                    return status.ReadExecutionDuration("seconds");
+                await Task.Delay(TimeSpan.FromMilliseconds(500), bound.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception) { return null; /* Preserve cancellation if the executor cannot supply timing. */ }
+        finally
+        {
+            try { File.Delete(receipt); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     public RemoteLaneHandleDiagnostics Snapshot()
     {
         lock (_sync) return new(new(_pollCount, _failedPollCount, _lastState, _heartbeat, _lastFailedPoll, _liveness?.Summary()),
@@ -73,7 +111,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
         AcceptanceArtifactOwnerRecord.Owner? owner = null)
     {
         _staging = staging;
-        _cancelName = $"{request.AttemptId}-{laneKey}.cancel";
+        _jobBaseName = $"{request.AttemptId}-{laneKey}";
         _queueTarget = $"{entry.RunnerAlias}:{entry.RunRoot}/queue/";
         _remote = $"{entry.RunnerAlias}:{entry.RunRoot}/results/{shortSha}/{laneKey}/";
         _clock = clock;
