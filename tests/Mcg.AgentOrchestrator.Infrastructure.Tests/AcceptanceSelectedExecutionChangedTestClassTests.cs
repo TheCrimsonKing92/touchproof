@@ -20,7 +20,8 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
         "namespace Candidate; public class MalformedTests { int value = ; [Xunit.Fact] public void Runs() { } }",
         "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() { }",
         "namespace Candidate; public class MalformedTests : { [Xunit.Fact] public void Runs() { } }",
-        "namespace ; public class MalformedTests { [Xunit.Fact] public void Runs() { } }",
+        // Keep the class identity stable between the primed selection input and the live project scan.
+        MalformedClassBaseline + " namespace { }",
         "namespace Candidate; public class MalformedTests { public int Broken => ; }",
         "namespace Candidate; public class MalformedTests { [Xunit.Fact] public void Runs() { try { int value = 1; finally { } } }",
         "namespace Candidate; public class MalformedTests { int value = ; [Xunit.Fact] public void Runs() { int other = ; } }",
