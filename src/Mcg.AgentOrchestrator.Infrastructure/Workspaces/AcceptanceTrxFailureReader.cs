@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -23,38 +24,106 @@ internal sealed record AcceptanceTrxReadResult(
     IReadOnlyList<AcceptanceTrxFailure> Failures,
     string? Detail = null);
 
+internal sealed record AcceptanceTrxClassOutcome(string ClassName, string? TestName, string Outcome,
+    string? DeclaredClass = null, string? Method = null, string? DisplayName = null);
+
+internal sealed record AcceptanceTrxClassOutcomes(
+    AcceptanceTrxReadStatus Status, IReadOnlyList<AcceptanceTrxClassOutcome> Rows);
+
 internal static class AcceptanceTrxFailureReader
 {
+    private static readonly Regex GenericArity = new(@"`[0-9]+", RegexOptions.CultureInvariant);
+
     internal static AcceptanceTrxReadResult Read(string path)
+    {
+        var (status, document, detail) = Load(path);
+        return document is not null ? Read(document, path) : new(path, status, [], detail);
+    }
+
+    internal static AcceptanceTrxClassOutcomes ReadClassOutcomes(string path)
+    {
+        var (status, document, _) = Load(path);
+        if (document is null) return new(status, []);
+
+        var root = document.Root;
+        if (root?.Name.LocalName != "TestRun") return new(AcceptanceTrxReadStatus.Unparseable, []);
+        var ns = root.Name.Namespace;
+        var definitions = DefinitionsByTestId(document);
+        var results = root.Element(ns + "Results")?.Descendants(ns + "UnitTestResult").ToArray() ?? [];
+        var total = root.Element(ns + "ResultSummary")?.Element(ns + "Counters")?.Attribute("total")?.Value;
+        if (!int.TryParse(total, out var expectedRows) || expectedRows != results.Length || results.Length == 0)
+            return new(AcceptanceTrxReadStatus.Unparseable, []);
+
+        var rows = new List<AcceptanceTrxClassOutcome>(results.Length);
+        var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var executions = new HashSet<(string TestId, string ExecutionId)>();
+        foreach (var result in results)
+        {
+            var id = result.Attribute("testId")?.Value ?? string.Empty;
+            if (!definitions.TryGetValue(id, out var definition) || ClassName(definition) is not { } className)
+                return new(AcceptanceTrxReadStatus.Unparseable, []);
+
+            reported.Add(id);
+            if (result.Attribute("executionId")?.Value is { Length: > 0 } executionId)
+                executions.Add(ExecutionKey(id, executionId));
+            var method = definition.Descendants(ns + "TestMethod").FirstOrDefault();
+            rows.Add(new(className, AcceptanceTrxTestIdentityResolver.Resolve(result, definition),
+                result.Attribute("outcome")?.Value.Trim() ?? "Unknown", method?.Attribute("className")?.Value,
+                method?.Attribute("name")?.Value, result.Attribute("testName")?.Value));
+        }
+
+        // Parameterized cases can share a test ID. Their declared execution IDs
+        // distinguish an omitted case from the other rows for the same method.
+        foreach (var entry in root.Element(ns + "TestEntries")?.Elements(ns + "TestEntry") ?? [])
+        {
+            var id = entry.Attribute("testId")?.Value ?? string.Empty;
+            if (!definitions.TryGetValue(id, out var definition) || ClassName(definition) is not { } className)
+                return new(AcceptanceTrxReadStatus.Unparseable, []);
+            if (entry.Attribute("executionId")?.Value is not { Length: > 0 } executionId ||
+                !executions.Contains(ExecutionKey(id, executionId)))
+                rows.Add(new(className, null, "Missing"));
+        }
+
+        foreach (var (id, definition) in definitions)
+        {
+            if (reported.Contains(id)) continue;
+            if (ClassName(definition) is not { } className)
+                return new(AcceptanceTrxReadStatus.Unparseable, []);
+            rows.Add(new(className, null, "Missing"));
+        }
+
+        return new(AcceptanceTrxReadStatus.Readable, rows);
+
+        static (string, string) ExecutionKey(string id, string executionId) =>
+            (id.ToUpperInvariant(), executionId.ToUpperInvariant());
+    }
+
+    private static string? ClassName(XElement definition)
+    {
+        var name = definition.Descendants().FirstOrDefault(element => element.Name.LocalName == "TestMethod")
+            ?.Attribute("className")?.Value.Trim();
+        return string.IsNullOrWhiteSpace(name) ? null : GenericArity.Replace(name, "");
+    }
+
+    private static (AcceptanceTrxReadStatus Status, XDocument? Document, string? Detail) Load(string path)
     {
         if (!File.Exists(path))
         {
-            return new AcceptanceTrxReadResult(path, AcceptanceTrxReadStatus.Missing, []);
+            return (AcceptanceTrxReadStatus.Missing, null, null);
         }
 
-        XDocument document;
         try
         {
-            document = XDocument.Load(path, LoadOptions.PreserveWhitespace);
+            return (AcceptanceTrxReadStatus.Readable, XDocument.Load(path, LoadOptions.PreserveWhitespace), null);
         }
         catch (XmlException ex)
         {
-            return new AcceptanceTrxReadResult(
-                path,
-                AcceptanceTrxReadStatus.Unparseable,
-                [],
-                FirstNonEmptyLine(ex.Message));
+            return (AcceptanceTrxReadStatus.Unparseable, null, FirstNonEmptyLine(ex.Message));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new AcceptanceTrxReadResult(
-                path,
-                AcceptanceTrxReadStatus.Unreadable,
-                [],
-                FirstNonEmptyLine(ex.Message));
+            return (AcceptanceTrxReadStatus.Unreadable, null, FirstNonEmptyLine(ex.Message));
         }
-
-        return Read(document, path);
     }
 
     // Callers that attest retained bytes must parse those very bytes, avoiding a
@@ -62,13 +131,7 @@ internal static class AcceptanceTrxFailureReader
     internal static AcceptanceTrxReadResult Read(XDocument document, string path)
     {
 
-        var definitionsByTestId = document
-            .Descendants()
-            .Where(element =>
-                element.Name.LocalName.Equals("UnitTest", StringComparison.Ordinal) &&
-                !string.IsNullOrWhiteSpace(element.Attribute("id")?.Value))
-            .GroupBy(element => element.Attribute("id")!.Value, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+        var definitionsByTestId = DefinitionsByTestId(document);
 
         var failures = document
             .Descendants()
@@ -92,6 +155,14 @@ internal static class AcceptanceTrxFailureReader
 
         return new AcceptanceTrxReadResult(path, AcceptanceTrxReadStatus.Readable, failures);
     }
+
+    private static Dictionary<string, XElement> DefinitionsByTestId(XDocument document) => document
+        .Descendants()
+        .Where(element =>
+            element.Name.LocalName.Equals("UnitTest", StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(element.Attribute("id")?.Value))
+        .GroupBy(element => element.Attribute("id")!.Value, StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
     private static string? ElementValue(XElement? parent, string localName) =>
         parent?

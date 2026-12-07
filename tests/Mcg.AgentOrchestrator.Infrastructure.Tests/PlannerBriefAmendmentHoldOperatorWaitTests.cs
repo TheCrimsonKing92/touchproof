@@ -11,14 +11,13 @@ public sealed class PlannerBriefAmendmentHoldOperatorWaitTests
     [Theory]
     [InlineData("accept")]
     [InlineData("decline")]
-    public Task AuthorRecommendationPlainAnswer_IsOperatorWaitUntilDisposition(string disposition)
+    public Task AuthorRecommendationPlainAnswer_IsRejectedUntilOperatorDisposition(string disposition)
     {
         var question = new AuthorOwnerQuestionHold("human-input", "amendment",
             "The proposed criterion matches the fixture.", "Should the criterion be revised?",
             "Apply the proposed criterion.", OwnerQuestionReversibility.Reversible);
         var answer = AuthorRecommendationApplication.FormatAnswer(question, TimeSpan.FromMinutes(1));
-        return AssertWaitUntilDisposition(answer, disposition, ["--operator-actor", "author", "--actor-kind", "Agent"],
-            expectedActor: "author", expectedActorKind: OperatorActorKind.Agent);
+        return AssertAgentAnswerRejectedUntilOperatorDisposition(answer, disposition);
     }
 
     [Theory]
@@ -31,12 +30,11 @@ public sealed class PlannerBriefAmendmentHoldOperatorWaitTests
     [Theory]
     [InlineData("accept")]
     [InlineData("decline")]
-    public Task FrozenFactRulingAnswer_IsOperatorWaitUntilDisposition(string disposition)
+    public Task FrozenFactRulingAnswer_IsRejectedUntilOperatorDisposition(string disposition)
     {
         var ruling = new FrozenFactRuling(["behavior"], [new("criterion 1", "brief.md", "Preserve the existing behavior.")],
             "Preserve the regression contract.", "The implementation scope.", "Only criterion 1 changes.", ["seed.txt:1"]);
-        return AssertWaitUntilDisposition(ruling.Render(), disposition, ["--operator-actor", "author", "--actor-kind", "Agent"],
-            expectedActor: "author", expectedActorKind: OperatorActorKind.Agent);
+        return AssertAgentAnswerRejectedUntilOperatorDisposition(ruling.Render(), disposition);
     }
 
     [Fact]
@@ -100,6 +98,39 @@ public sealed class PlannerBriefAmendmentHoldOperatorWaitTests
             Assert.Equal(1, hold.GetProperty("currentBriefVersion").GetInt32());
             Assert.Equal(identity, hold.GetProperty("identity").GetString());
         }
+    }
+
+    private static async Task AssertAgentAnswerRejectedUntilOperatorDisposition(string answer, string disposition)
+    {
+        using var f = new Fixture(objective: "Implement the current brief.\n\n## Acceptance criteria\n" +
+            "- Reproduce the regression.\n");
+        var workspace = CreateRefinedWorkspace(f.Root);
+        var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
+        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var notePath = Path.Combine(f.Root, "answer.txt");
+        await File.WriteAllTextAsync(notePath, answer);
+        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(f, workspace,
+            ["--text-file", notePath, "--operator-actor", "author", "--actor-kind", "Agent"]);
+
+        Assert.False(coordinator.ExecutePending(f.Kernel, f.Goal).MutatedGoalState);
+        var rejected = Assert.Single(await intents.ListForGoalAsync(f.Goal.Id.Value));
+        Assert.Equal(OperatorActorKind.Agent, rejected.ActorKind);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        Assert.Contains("leave the request open for the operator", rejected.Outcome);
+        Assert.False(f.Request.IsCompleted);
+        Assert.Empty(f.Request.AnswerHistory);
+        Assert.Null(f.Kernel.GetPlannerBriefAmendmentRevisionPending(f.Goal.Id));
+
+        await File.WriteAllTextAsync(notePath, $"Record operator disposition {disposition}.");
+        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(f, workspace,
+            ["--text-file", notePath, "--amendment", disposition]);
+        await ApplyAnswerAsync(coordinator, f, repository);
+
+        Assert.True(f.Request.IsCompleted);
+        Assert.Equal(Enum.Parse<PlannerBriefAmendmentDisposition>(disposition, ignoreCase: true),
+            f.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Empty(ReadPayload(workspace, repository, summary: false).GetProperty("waits").EnumerateArray());
     }
 
     private static async Task AssertWaitUntilDisposition(string answer, string disposition, string[] attribution,
