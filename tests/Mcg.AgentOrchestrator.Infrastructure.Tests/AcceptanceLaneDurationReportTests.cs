@@ -14,8 +14,8 @@ public sealed class AcceptanceLaneDurationReportTests : GoalAcceptanceVerifierTe
               "engine": {
                 "maxConcurrentShards": 1,
                 "infrastructureTestLanes": [
-                  { "name": "Alpha", "filter": "FullyQualifiedName=Candidate.Alpha", "estimatedSerialSeconds": 25 },
-                  { "name": "Beta", "filter": "FullyQualifiedName=Candidate.Beta", "estimatedSerialSeconds": 8 }
+                  { "name": "Alpha", "filter": "FullyQualifiedName~Candidate.Alpha", "estimatedSerialSeconds": 25 },
+                  { "name": "Beta", "filter": "FullyQualifiedName~Candidate.Beta", "estimatedSerialSeconds": 8 }
                 ]
               },
               "checks": [
