@@ -63,10 +63,6 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
                 var now = DateTimeOffset.UtcNow;
                 var slotPath = GateHeartbeatArtifacts.GetStableSlotPath(slot, storageRoot);
                 heartbeatPath = Path.ChangeExtension(slotPath, "train-occupancy.json");
-                // Keep a shareable handle open to make the census read overlap deterministic.
-                using var writerHandle = File.Exists(heartbeatPath)
-                    ? File.Open(heartbeatPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete)
-                    : null;
                 var occupants = GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, now);
                 if (occupants.Count != 1)
                 {
