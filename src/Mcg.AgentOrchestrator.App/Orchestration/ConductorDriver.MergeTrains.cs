@@ -8,6 +8,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
+    private const int MergeTrainStableSlotRoundCount = 3;
+
     internal MergeTrainPrefixBisection.Runner? MergeTrainBisectionRunner { get; set; }
     internal MergeTrainFocusedRecheckRunner.Runner? MergeTrainRecheckRunner { get; set; }
     internal MergeTrainMemberRecheckRunner.Runner? MergeTrainMemberRunner { get; set; }
@@ -222,7 +224,7 @@ internal sealed partial class ConductorDriver
                 {
                     toolResolution.Enter(workspace.Path);
                     stableSlotLease = _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLeaseInRounds(
-                        identity.Value, $"merge-train:{trainKey}", CohortStableSlotRoundCount, cancellationToken);
+                        identity.Value, $"merge-train:{trainKey}", MergeTrainStableSlotRoundCount, cancellationToken);
                     if (stableSlotLease is null)
                     {
                         var detail = $"outcome={CohortStableSlotAcquisitionRounds.DeferredVerdict} train={identity.Value}";
@@ -243,9 +245,9 @@ internal sealed partial class ConductorDriver
                             new ConductEventLogWriter(_cohortWorkspace.ConductEventsLogPath), pendingRecheck.Culprit.GoalId.Value,
                             detail, eventKind: "train-focused-recheck"));
                     if (receipt is null)
-                        receipt = MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path,
-                            identity, changedFiles, _mergeTrainAcceptanceStore, stableSlotLease, policy,
-                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId), clock, _utcNow, cancellationToken, attemptId);
+                        receipt = MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path, identity, changedFiles,
+                            _mergeTrainAcceptanceStore, stableSlotLease, policy, clock, _utcNow, cancellationToken, attemptId, _cohortCleanupHooks.BuildStorageRoot,
+                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId));
                 }
                 catch (AcceptanceInfrastructureDeferredException ex)
                     when (ex.ReasonCode == GateToolResolutionPreflight.MissingToolsReasonCode)

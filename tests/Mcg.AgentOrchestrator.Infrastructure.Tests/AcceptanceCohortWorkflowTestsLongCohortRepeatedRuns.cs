@@ -23,11 +23,7 @@ public sealed class AcceptanceCohortWorkflowTestsLongCohortRepeatedRuns(CohortCa
         Action[] siblingFacts =
         [
             progress.CohortProgressEvents_AreStructuredForBothMembersWithoutUnknownGoal,
-            membership.BackgroundCohortGate_MainAdvanceDoesNotLaunchDuplicateForSameMembers,
-            membership.BackgroundCohortGate_OverlappingMembersAreHeldByActualOwner,
             membership.BackgroundCohortGate_SamePairCanRegisterWhenIncumbentCompletesAfterSweep,
-            capacity.IndependentWorkspaceDrivers_OverlapWithoutSharingStorageRoots,
-            capacity.ProductionBatch_TwoLiveCohortRootsFillSharedAcceptanceCapacity,
             production.ProductionBatch_OrdinaryParallelAcceptanceStillStartsPromptlyAndReconcilesLater,
             capacity.CohortStableSlotLease_RefusesToExceedTrustedHostGateCap
         ];

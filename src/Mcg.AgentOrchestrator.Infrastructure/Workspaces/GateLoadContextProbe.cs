@@ -288,7 +288,10 @@ internal static class GateLoadContextProbe
         }
 
         var occupants = new List<LiveGateOccupant>();
-        foreach (var status in GateHeartbeatArtifacts.ReadStableSlots(storageRoot, observedAt))
+        var slotOccupants = Enumerable.Range(0, DotnetBuildEnvironmentManager.StableSlotCount)
+            .Select(slot => GateHeartbeatArtifacts.ReadMergeTrainOccupancy(slot, storageRoot, observedAt))
+            .OfType<GateHeartbeatStatus>();
+        foreach (var status in slotOccupants.Concat(GateHeartbeatArtifacts.ReadStableSlots(storageRoot, observedAt)))
         {
             var snapshot = status.Snapshot;
             if (!status.IsAvailable ||

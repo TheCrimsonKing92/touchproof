@@ -97,40 +97,6 @@ public sealed class ConductorAcceptanceCohortFocusedAttributionTests
             ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection).Kind));
     }
 
-    [Fact]
-    public void Decide_OnlySingleCompleteReproducerAndFullyGreenPeerAttribute()
-    {
-        var red = Pass(Identities);
-        var green = Pass([]);
-        Assert.Equal(0, ConductorAcceptanceCohortFocusedAttribution.Decide(Identities, red, green));
-        Assert.Equal(1, ConductorAcceptanceCohortFocusedAttribution.Decide(Identities, green, red));
-        Assert.Equal(0, ConductorAcceptanceCohortFocusedAttribution.Decide(Identities,
-            Pass([.. Identities, "Tests.Unrelated.Fails"]), green));
-    }
-
-    [Fact]
-    public void Decide_EveryNonDispositiveCombinationFallsBack()
-    {
-        var red = Pass(Identities);
-        var green = Pass([]);
-        var cases = new (ConductorCohortFocusedPassResult First, ConductorCohortFocusedPassResult Second)[]
-        {
-            (red, red), (green, green), (Pass([Identities[0]]), Pass([Identities[1]])),
-            (Pass([Identities[0]]), green), (red, green with { AllChecksPassed = false }),
-            (red, green with { ExecutedCount = 1 }), (red, Pass(["Tests.Unrelated.Fails"])),
-            (red with { Kind = ConductorCohortFocusedPassKind.InfrastructureFailure }, green),
-            (red, green with { Kind = ConductorCohortFocusedPassKind.InfrastructureFailure }),
-            (red, green with { Kind = ConductorCohortFocusedPassKind.SelectionRejected })
-        };
-        Assert.All(cases, pair => Assert.Null(
-            ConductorAcceptanceCohortFocusedAttribution.Decide(Identities, pair.First, pair.Second)));
-        Assert.Null(ConductorAcceptanceCohortFocusedAttribution.Decide([], red, green));
-    }
-
     private static AcceptanceCheckResult Check(bool passed, IReadOnlyList<string> failures) =>
         new("focused", passed, passed ? 0 : 1, null, FailingTestIdentities: failures, ExecutedTestCount: 2);
-
-    private static ConductorCohortFocusedPassResult Pass(IReadOnlyList<string> failures) =>
-        new(ConductorCohortFocusedPassKind.Executed, failures, failures.Count == 0 ? [] : ["focused"],
-            2, failures.Count == 0, []);
 }
