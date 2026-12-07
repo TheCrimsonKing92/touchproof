@@ -175,8 +175,8 @@ internal sealed class MergeTrainOccupancyHeartbeat : IDisposable
         if (slot is not (>= 0 and < DotnetBuildEnvironmentManager.StableSlotCount))
             throw new InvalidOperationException("A merge-train verifier requires a stable build slot for its occupancy heartbeat.");
 
-        // Keep the artifact distinct from per-check mirrors while sharing their census RunId.
-        var path = GateHeartbeatArtifacts.GetRunScopedStableSlotPath(slot.Value, $"merge-train-occupancy:{runId}", storageRoot);
+        // The train holds the stable-slot lease for the entire verifier call.
+        var path = GateHeartbeatArtifacts.GetMergeTrainOccupancyPath(slot.Value, storageRoot);
         return new(path, slot.Value, goalId, runId);
     }
 

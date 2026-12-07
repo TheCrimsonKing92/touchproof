@@ -119,6 +119,17 @@ public static class GateHeartbeatArtifacts
     public static string GetManualPath(string worktreePath) =>
         Path.Combine(worktreePath, ".orchestrator", FileName);
 
+    internal static string GetMergeTrainOccupancyPath(int slotIndex, DotnetBuildStorageRoot storageRoot) =>
+        Path.ChangeExtension(GetStableSlotPath(slotIndex, storageRoot), "train-occupancy.json");
+
+    internal static GateHeartbeatStatus? ReadMergeTrainOccupancy(
+        int slotIndex, DotnetBuildStorageRoot storageRoot, DateTimeOffset observedAt)
+    {
+        var status = Read(slotIndex, GetMergeTrainOccupancyPath(slotIndex, storageRoot), observedAt);
+        // The lease holder owns this path. A read of an old snapshot must not delete a newer one.
+        return IsLiveHeartbeat(status.Snapshot, observedAt) ? status : null;
+    }
+
     public static IReadOnlyList<GateHeartbeatStatus> ReadStableSlots(DateTimeOffset? observedAt = null)
         => ReadStableSlots(DotnetBuildEnvironmentManager.CaptureStorageRoot(), observedAt);
 
@@ -239,11 +250,7 @@ public static class GateHeartbeatArtifacts
 
     private static bool IsLiveRunScopedHeartbeat(GateHeartbeatStatus status, DateTimeOffset now)
     {
-        var snapshot = status.Snapshot;
-        if (snapshot is not null &&
-            string.Equals(snapshot.State, "running", StringComparison.OrdinalIgnoreCase) &&
-            now - snapshot.LastObservedAt <= RunScopedHeartbeatFreshness &&
-            IsProcessAlive(snapshot.ProcessId))
+        if (IsLiveHeartbeat(status.Snapshot, now))
         {
             return true;
         }
@@ -252,11 +259,21 @@ public static class GateHeartbeatArtifacts
         return false;
     }
 
+    private static bool IsLiveHeartbeat(GateHeartbeatSnapshot? snapshot, DateTimeOffset now) =>
+        snapshot is not null &&
+        string.Equals(snapshot.State, "running", StringComparison.OrdinalIgnoreCase) &&
+        now - snapshot.LastObservedAt <= RunScopedHeartbeatFreshness &&
+        IsProcessAlive(snapshot.ProcessId);
+
     private static bool IsProcessAlive(int? processId)
     {
         if (processId is not > 0)
         {
             return false;
+        }
+        if (processId == Environment.ProcessId)
+        {
+            return true;
         }
 
         try

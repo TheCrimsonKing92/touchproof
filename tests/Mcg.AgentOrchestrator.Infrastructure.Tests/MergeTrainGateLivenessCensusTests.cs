@@ -61,15 +61,19 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
                 var slot = Assert.IsType<int>(await verifier.Entered.Task);
 
                 var now = DateTimeOffset.UtcNow;
+                var slotPath = GateHeartbeatArtifacts.GetStableSlotPath(slot, storageRoot);
+                heartbeatPath = Path.ChangeExtension(slotPath, "train-occupancy.json");
                 var occupants = GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, now);
-                var occupant = Assert.Single(occupants);
+                Assert.True(occupants.Count == 1, $"Expected one live train while its verifier was running, found {occupants.Count}. " +
+                    $"Slot heartbeat path: {heartbeatPath}, exists: {File.Exists(heartbeatPath)}.");
+                var occupant = occupants[0];
                 Assert.True(occupant.CountsAsAcceptanceOccupant);
                 Assert.Equal(GateHeartbeatRunClass.Acceptance, occupant.RunClass);
                 Assert.Equal(slot, occupant.SlotIndex);
                 Assert.Equal(Environment.ProcessId, occupant.ProcessId);
                 Assert.Contains(attempt.Members, member => member.GoalId == occupant.GoalId);
                 Assert.Equal(ConductorDriver.TrainGateRunIdentity(attempt.Members.Select(member => member.GoalId)), occupant.RunId);
-                heartbeatPath = occupant.SourcePath;
+                Assert.Equal(heartbeatPath, occupant.SourcePath);
 
                 using var sampling = ActivationAdmissionAccumulator.Begin(emit: true);
                 var accumulator = Assert.IsType<ActivationAdmissionAccumulator>(ActivationAdmissionAccumulator.Current.Value);
