@@ -165,8 +165,8 @@ internal sealed class MergeTrainOccupancyHeartbeat : IDisposable
         _snapshot = new(goalId, "merge-train", runId, slot, Environment.ProcessId, Environment.ProcessId,
             "running", now, now, now, 0, 0, 0, RunClass: GateHeartbeatRunClass.Acceptance,
             RunId: runId, OwnerStateDirectory: GateHeartbeatOwner.Current);
-        // Publish before the verifier enters so an admitted train cannot start unobserved.
-        GateHeartbeatArtifacts.Write(_path, _snapshot);
+        // Attempt to publish before the verifier enters. Refresh retries failed writes.
+        GateHeartbeatArtifacts.TryWrite(_path, _snapshot);
         _timer = new Timer(_ => Refresh(), null, RefreshInterval, RefreshInterval);
     }
 
