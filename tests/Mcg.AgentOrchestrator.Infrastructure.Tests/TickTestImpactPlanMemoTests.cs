@@ -569,6 +569,151 @@ public sealed class TickTestImpactPlanMemoTests
         Assert.Equal(0, fixture.PlannerCalls);
     }
 
+    [Fact]
+    public void PreReviewPendingAttemptHoldsWithoutTickThreadPlanning()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        Assert.Null(fixture.CreateDriver(kernel).PreReviewPlanningAttempts);
+        var driver = fixture.CreateDriver(kernel, runAcceptanceAttemptsInCurrentProcess: false);
+        Assert.NotNull(driver.PreReviewPlanningAttempts);
+        var launch = new PlanningLaunch(fixture.Root);
+        driver.PreReviewPlanningAttempts = launch.PreReviewCoordinator;
+
+        AssertPreReviewPlanningHold(driver, goal, "PRE_REVIEW_PLANNING_PENDING");
+        AssertPreReviewPlanningHold(driver, goal, "PRE_REVIEW_PLANNING_PENDING");
+        Assert.Single(launch.Attempts);
+        Assert.Equal(0, fixture.PlannerCalls);
+        Assert.Null(Assert.Single(goal.Tasks).PreReviewEvidenceReceipt);
+
+        Assert.Equal(1, CompletePlanningAttempt(launch));
+        using var tick = driver.BeginTestImpactPlanTick();
+        driver.BeginTick();
+        ReadDecision(driver, goal);
+        Assert.Single(launch.Attempts);
+        Assert.Equal(0, fixture.PlannerCalls);
+    }
+
+    [Fact]
+    public void PreReviewFailedAttemptHoldsWithFailureCode()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        var driver = fixture.CreateDriver(kernel);
+        var launch = new PlanningLaunch(fixture.Root);
+        driver.PreReviewPlanningAttempts = launch.PreReviewCoordinator;
+
+        AssertPreReviewPlanningHold(driver, goal, "PRE_REVIEW_PLANNING_PENDING");
+        var attempt = Assert.Single(launch.Attempts);
+        Assert.Equal(1, PlanningAttempt.RunAttempt(attempt.Path, attempt.Id,
+            _ => throw new InvalidOperationException("fixture planning failed")));
+
+        var failed = AssertPreReviewPlanningHold(driver, goal, "PRE_REVIEW_PLANNING_FAILED");
+        Assert.Contains("fixture planning failed", failed.Reason, StringComparison.Ordinal);
+        Assert.Null(Assert.Single(goal.Tasks).PreReviewEvidenceReceipt);
+        Assert.Equal(0, fixture.PlannerCalls);
+        Assert.Single(launch.Attempts);
+    }
+
+    [Fact]
+    public void PreReviewCompletedAttemptMatchesInlineContext()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        var background = fixture.CreateDriver(kernel);
+        var launch = new PlanningLaunch(fixture.Root);
+        background.PreReviewPlanningAttempts = launch.PreReviewCoordinator;
+
+        AssertPreReviewPlanningHold(background, goal, "PRE_REVIEW_PLANNING_PENDING");
+        Assert.Equal(1, CompletePlanningAttempt(launch));
+        PreReviewEvidenceContext actual;
+        using (background.BeginTestImpactPlanTick())
+        {
+            background.BeginTick();
+            ReadDecision(background, goal);
+            actual = background.GetPreReviewEvidenceContext(goal);
+        }
+        Assert.Equal(0, fixture.PlannerCalls);
+        Assert.Single(launch.Attempts);
+
+        var inline = fixture.CreateDriver(kernel);
+        using var tick = inline.BeginTestImpactPlanTick();
+        inline.BeginTick();
+        var expected = inline.GetPreReviewEvidenceContext(goal);
+        Assert.Equal(1, fixture.PlannerCalls);
+        Assert.Equal(fixture.Candidate.Head, expected.CandidateSha);
+        Assert.Equal(expected.CandidateSha, actual.CandidateSha);
+        Assert.Equal(expected.SelectedFocusedTests.ToArray(), actual.SelectedFocusedTests.ToArray());
+        Assert.Equal(expected.NoApplicableTests, actual.NoApplicableTests);
+    }
+
+    [Fact]
+    public void PreReviewMemoHitLaunchesNoAttempt()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        var driver = fixture.CreateDriver(kernel);
+        var launch = new PlanningLaunch(fixture.Root);
+        driver.PreReviewPlanningAttempts = launch.PreReviewCoordinator;
+
+        using var tick = driver.BeginTestImpactPlanTick();
+        driver.BeginTick();
+        Assert.Equal(fixture.Candidate.Head, driver.GetPreReviewEvidenceContext(goal).CandidateSha);
+        Assert.Equal(1, fixture.PlannerCalls);
+        ReadDecision(driver, goal);
+        Assert.Empty(launch.Attempts);
+        Assert.Equal(1, fixture.PlannerCalls);
+    }
+
+    [Fact]
+    public void PreReviewStageReusesUnchangedCandidateSeededPlan()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateGoal(out var kernel);
+        var driver = fixture.CreateDriver(kernel);
+        var launch = new PlanningLaunch(fixture.Root);
+        driver.UnchangedCandidatePlanningAttempts = launch.UnchangedCandidateCoordinator;
+        driver.PreReviewPlanningAttempts = launch.PreReviewCoordinator;
+
+        AssertUnchangedCandidatePlanningHold(driver, goal, "UNCHANGED_CANDIDATE_PLANNING_PENDING");
+        Assert.Equal(1, CompletePlanningAttempt(launch));
+        using (driver.BeginTestImpactPlanTick())
+        {
+            driver.BeginTick();
+            Assert.False(TryUnchangedCandidateDispatch(driver, goal, out _));
+            ReadDecision(driver, goal);
+        }
+        Assert.Single(launch.Attempts);
+        Assert.Equal(0, fixture.PlannerCalls);
+    }
+
+    private static int CompletePlanningAttempt(PlanningLaunch launch)
+    {
+        var attempt = Assert.Single(launch.Attempts);
+        var plannerCalls = 0;
+        Assert.Equal(0, PlanningAttempt.RunAttempt(attempt.Path, attempt.Id, key =>
+            PlanningAttempt.Compute(key, (summary, root) =>
+            {
+                plannerCalls++;
+                return RepositoryTestImpactPlanner.Plan(summary, root);
+            })));
+        return plannerCalls;
+    }
+
+    private static ConductorAdvanceOutcome.Held AssertPreReviewPlanningHold(
+        ConductorDriver driver, Goal goal, string reasonCode)
+    {
+        using var tick = driver.BeginTestImpactPlanTick();
+        driver.BeginTick();
+        Assert.True(TryPreReviewEvidenceStage(driver, goal, out var result));
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.StartsWith(reasonCode + ":", held.Reason);
+        Assert.Equal("pre-review-planning", held.Decision?.Stage);
+        Assert.Equal("Hold", held.Decision?.Action);
+        Assert.Equal(reasonCode, held.Decision?.DiscriminatingEvidence);
+        return held;
+    }
+
     private static ConductorAdvanceOutcome.Held AssertUnchangedCandidatePlanningHold(
         ConductorDriver driver, Goal goal, string reasonCode)
     {
@@ -593,11 +738,13 @@ public sealed class TickTestImpactPlanMemoTests
         internal SpawnTrackedProcessStatus OwnerStatus { get; set; } = SpawnTrackedProcessStatus.LiveMatch;
         internal PlanningAttempt Coordinator { get; }
         internal UnchangedCandidatePlanningAttemptCoordinator UnchangedCandidateCoordinator { get; }
+        internal PreReviewPlanningAttemptCoordinator PreReviewCoordinator { get; }
 
         internal PlanningLaunch(string root)
         {
             Coordinator = new(Path.Combine(root, "planning"), root, Launch, _ => OwnerStatus);
             UnchangedCandidateCoordinator = new(Path.Combine(root, "unchanged-planning"), root, "main", Launch, _ => OwnerStatus);
+            PreReviewCoordinator = new(Path.Combine(root, "pre-review-planning"), root, "main", Launch, _ => OwnerStatus);
         }
 
         private SpawnProcessIdentity Launch(string path, Guid id)
@@ -636,12 +783,15 @@ public sealed class TickTestImpactPlanMemoTests
 
     private static ConductorAdvanceOutcome.Escalated ReadDecision(ConductorDriver driver, Goal goal)
     {
-        Assert.True(driver.TryRunPreReviewEvidenceStage(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive,
-            GoalLifecycleState.WorkspaceReady, out var result));
+        Assert.True(TryPreReviewEvidenceStage(driver, goal, out var result));
         var outcome = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
         Assert.Contains("PRE_REVIEW_MAPPING_NEEDS_INPUT", outcome.Reason, StringComparison.Ordinal);
         return outcome;
     }
+
+    private static bool TryPreReviewEvidenceStage(ConductorDriver driver, Goal goal, out ConductorAdvanceResult result) =>
+        driver.TryRunPreReviewEvidenceStage(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive,
+            GoalLifecycleState.WorkspaceReady, out result);
 
     private static void Git(string root, params string[] args)
     {
@@ -743,11 +893,11 @@ public sealed class TickTestImpactPlanMemoTests
             return goal;
         }
 
-        internal ConductorDriver CreateDriver(AgentOrchestratorKernel kernel)
+        internal ConductorDriver CreateDriver(AgentOrchestratorKernel kernel, bool runAcceptanceAttemptsInCurrentProcess = true)
         {
             var workspace = CreateSetUpWorkspace(Root);
             return new(kernel, workspace, new GoalAcceptanceVerifier(new CrosswalkExecutableResolver()),
-                AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), runAcceptanceAttemptsInCurrentProcess: true)
+                AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), runAcceptanceAttemptsInCurrentProcess: runAcceptanceAttemptsInCurrentProcess)
             {
                 TestImpactPlanMemoFactory = CreateMemo
             };
