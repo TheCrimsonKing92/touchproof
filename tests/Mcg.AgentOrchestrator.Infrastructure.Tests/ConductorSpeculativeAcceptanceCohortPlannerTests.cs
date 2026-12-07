@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class ConductorSpeculativeAcceptanceCohortPlannerTests
 {
@@ -85,6 +86,82 @@ public sealed class ConductorSpeculativeAcceptanceCohortPlannerTests
             Assert.IsType<ConductorSpeculativeAcceptanceDisposition.Excluded>(Assert.Single(plan.Dispositions)).Evidence);
         Assert.Equal(reason, evidence.Reason);
         Assert.Empty(plan.Cohorts);
+    }
+
+    [Fact]
+    public async Task Receipt_NamesSoloRepairEvidenceRequired()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var (goal, finding, context) = await SoloRepairWorkflowTests.RecordUnmovedPairFailure(fixture);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var pair = new SoloRepairAttributionPair(
+            goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding), finding.Candidate, finding.Main);
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        clock.Advance(TimeProvider.System.GetUtcNow() - clock.GetUtcNow() - TimeSpan.FromHours(2));
+        Assert.Equal(SoloRepairAttributionState.AttributionWaiting, SoloBaselineRepairTransitions.Apply(store,
+            new SoloRepairAttributionEvent.WaitObserved(pair, Guid.NewGuid(), "Waiting for focused verifier"), clock).State);
+
+        var coordinator = SoloRepairWorkflowTests.UnmovedPairCoordinator(
+            fixture, workspace, new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root), context);
+        coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
+        Assert.Equal(SoloRepairAttributionState.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(store, pair).State);
+
+        var receipt = PlanWithSoloRepairHold(goal, coordinator, finding, SoloHoldReasons.RepairEvidenceRequired).FormatReceipt(1);
+
+        Assert.Contains($"exclusions={goal.Id.Value[..8]}:LandingHeld(solo=solo-baseline-repair-evidence-required) ",
+            receipt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Receipt_NamesSoloRepairPending()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var context = fixture.Context;
+        var finding = SoloRepairReplayTests.Finding() with { Candidate = context.CandidateSha, Main = context.MainSha };
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        store.Retain(fixture.Goal.Id.Value, [finding]);
+        var coordinator = SoloRepairWorkflowTests.UnmovedPairCoordinator(
+            fixture, workspace, new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root), context);
+
+        var receipt = PlanWithSoloRepairHold(fixture.Goal, coordinator, finding, SoloHoldReasons.RepairPending).FormatReceipt(1);
+
+        Assert.Contains($"exclusions={fixture.Goal.Id.Value[..8]}:LandingHeld(solo=solo-baseline-repair-pending) ",
+            receipt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("1234567890abcdef1234567890abcdef", null, "LandingHeld(request=12345678)")]
+    [InlineData("1234567890abcdef1234567890abcdef", SoloHoldReasons.RepairPending, "LandingHeld(request=12345678)")]
+    [InlineData(null, null, "LandingHeld")]
+    [InlineData(null, "", "LandingHeld")]
+    [InlineData(null, " \t\r\n", "LandingHeld")]
+    public void Receipt_PreservesRequestAndBareLandingHolds(string? requestId, string? soloReason, string expected)
+    {
+        var goalId = new GoalId("11111111111111111111111111111111");
+        var projection = new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.LandingHeld)
+        {
+            HoldRequestId = requestId,
+            SoloHoldReason = soloReason
+        };
+        var plan = ConductorSpeculativeAcceptanceCohortPlanner.Plan([new(goalId, projection)]);
+
+        Assert.Contains($"exclusions=11111111:{expected} ", plan.FormatReceipt(1), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Receipt_BoundsSoloHoldReasonToOneToken()
+    {
+        var goalId = new GoalId("11111111111111111111111111111111");
+        var projection = new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.LandingHeld)
+        {
+            SoloHoldReason = "one two\tthree\r\n" + new string('x', 96)
+        };
+        var plan = ConductorSpeculativeAcceptanceCohortPlanner.Plan([new(goalId, projection)]);
+        var expected = "one_two_three__" + new string('x', 81);
+
+        Assert.Contains($"exclusions=11111111:LandingHeld(solo={expected}) ", plan.FormatReceipt(1), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -251,10 +328,28 @@ public sealed class ConductorSpeculativeAcceptanceCohortPlannerTests
         Assert.True(receipt.Length <= 1024);
     }
 
+    private static ConductorSpeculativeAcceptancePlan PlanWithSoloRepairHold(
+        Goal goal,
+        SoloBaselineRepairCoordinator coordinator,
+        SoloRepairFinding finding,
+        string expectedReason)
+    {
+        Assert.True(coordinator.TryDeclineAdmission(goal, finding.Candidate, finding.Main, out var declineReason));
+        Assert.Equal(expectedReason, declineReason);
+        var candidate = Ready(goal.Id.Value, "src/App/Candidate.cs", finding.Main, finding.Candidate);
+        var exclusion = Assert.IsType<GateReadyCandidateProjectionResult.Excluded>(
+            GateReadyCandidateProjector.ApplyBaselineRepairHold(candidate.ProjectionResult, goal, coordinator));
+        Assert.Equal(GateReadyCandidateExclusionReason.LandingHeld, exclusion.Reason);
+        Assert.Equal(expectedReason, exclusion.SoloHoldReason);
+
+        return ConductorSpeculativeAcceptanceCohortPlanner.Plan([candidate with { ProjectionResult = exclusion }]);
+    }
+
     private static ConductorSpeculativeAcceptanceCandidate Ready(
         string goalValue,
         string path,
-        string mainRevision = MainRevision)
+        string mainRevision = MainRevision,
+        string? branchRevision = null)
     {
         var goalId = new GoalId(goalValue);
         var scope = RepositoryLandingScopeNormalization.Normalize([path]);
@@ -267,7 +362,7 @@ public sealed class ConductorSpeculativeAcceptanceCohortPlannerTests
             scope.Paths,
             scope.ResourceKeys,
             new GateReadyMergeEvidence(
-                goalValue.PadRight(40, 'c')[..40],
+                branchRevision ?? goalValue.PadRight(40, 'c')[..40],
                 mainRevision,
                 GateReadyMergeStatus.Clean,
                 GateReadyMergeReason.NoConflictsDetected));

@@ -1,5 +1,7 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -75,7 +77,7 @@ internal sealed record AcceptanceChangedTestClassSeeds(
         try
         {
             var root = CSharpSourceFileRootReader.Read(path);
-            if (root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+            if (HasUnboundedError(root))
                 return ([], false);
 
             var types = root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>().ToArray();
@@ -88,5 +90,48 @@ internal sealed record AcceptanceChangedTestClassSeeds(
         {
             return ([], false);
         }
+    }
+
+    private static bool HasUnboundedError(CompilationUnitSyntax root)
+    {
+        var errors = root.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
+        if (errors.Length == 0)
+            return false;
+
+        // A missing brace can change which declarations the parser assigns to an otherwise bounded body.
+        if (root.DescendantTokens().Any(token => token.IsMissing &&
+            token.Kind() is SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken))
+            return true;
+
+        foreach (var error in errors)
+        {
+            var span = error.Location.SourceSpan;
+            if (root.FindTrivia(span.Start).IsDirective ||
+                root.FindToken(span.Start).Parent?.AncestorsAndSelf().OfType<BlockSyntax>()
+                    .Any(block => BoundsError(block, span)) != true)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool BoundsError(BlockSyntax block, TextSpan span)
+    {
+        var start = block.OpenBraceToken.Span.End;
+        var end = block.CloseBraceToken.SpanStart;
+        if (span.Start < start || span.End > end || (span.IsEmpty && (span.Start == start || span.End == end)))
+            return false;
+
+        var eligible = block.Parent switch
+        {
+            MethodDeclarationSyntax method => method.Body == block,
+            ConstructorDeclarationSyntax constructor => constructor.Body == block,
+            AccessorDeclarationSyntax accessor => accessor.Body == block &&
+                (accessor.Kind() is SyntaxKind.GetAccessorDeclaration or SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration) &&
+                (accessor.Parent?.Parent is PropertyDeclarationSyntax or IndexerDeclarationSyntax),
+            _ => false
+        };
+        return eligible && block.Ancestors().OfType<BaseTypeDeclarationSyntax>()
+            .All(type => !type.OpenBraceToken.Span.IsEmpty && !type.CloseBraceToken.Span.IsEmpty);
     }
 }
