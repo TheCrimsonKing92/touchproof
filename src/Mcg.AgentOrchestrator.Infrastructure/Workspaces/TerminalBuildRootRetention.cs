@@ -26,6 +26,7 @@ internal sealed class TerminalBuildRootRetention(
         if (maxBytes is < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
         if (retentionDays == 0 && maxBytes is null)
             return new(0, 0, skipped, reclaimed, string.Empty, retained);
+        var byReason = new Dictionary<string, long>(StringComparer.Ordinal);
         ArgumentNullException.ThrowIfNull(isOwnerRunning);
         var now = timeProvider.GetUtcNow();
         var cutoff = now.AddDays(-retentionDays);
@@ -37,7 +38,7 @@ internal sealed class TerminalBuildRootRetention(
 
         void Skip(TerminalBuildRootSkipReason reason) => skipped[reason] = skipped.GetValueOrDefault(reason) + 1;
 
-        bool Remove(string renamed, string original)
+        bool Remove(string renamed, string original, string reason)
         {
             try
             {
@@ -49,6 +50,7 @@ internal sealed class TerminalBuildRootRetention(
                 }).Sum(path => new FileInfo(path).Length);
                 Directory.Delete(renamed, recursive: true);
                 bytes += size;
+                if (size > 0) byReason[reason] = byReason.GetValueOrDefault(reason) + size;
                 reclaimed.Add(original);
                 return true;
             }
@@ -88,7 +90,7 @@ internal sealed class TerminalBuildRootRetention(
             else
             {
                 attempts++;
-                Remove(leftover, leftover);
+                Remove(leftover, leftover, "leftover");
             }
         }
 
@@ -164,7 +166,7 @@ internal sealed class TerminalBuildRootRetention(
                     Skip(TerminalBuildRootSkipReason.Held);
                     continue;
                 }
-                if (Remove(renamed, root))
+                if (Remove(renamed, root, ageEligible ? "age" : "size-budget"))
                 {
                     remainingBytes -= size.Bytes ?? 0;
                     removed.Add(root);
@@ -181,8 +183,15 @@ internal sealed class TerminalBuildRootRetention(
             .Select(reason => $"{Regex.Replace(reason.ToString(), "([a-z])([A-Z])", "$1-$2").ToLowerInvariant()}:{skipped[reason]}"));
         var summary = FormattableString.Invariant(
             $"SWEEP_BUILD_ROOT_RETENTION window-days={retentionDays} reclaimed={reclaimed.Count} bytes={bytes} skipped={skipped.Values.Sum()} reasons={(reasons.Length == 0 ? "none" : reasons)}");
+        var reclaimedByReason = string.Join(",", new[] { "age", "size-budget", "leftover" }
+            .Where(byReason.ContainsKey)
+            .Select(reason => FormattableString.Invariant($"{reason}:{byReason[reason]}")));
         return new(reclaimed.Count, bytes, skipped, reclaimed,
-            summary + " " + retained.FormatReceiptFields(maxBytes), retained);
+            summary + " " + retained.FormatReceiptFields(maxBytes) +
+            $" reclaimed-bytes-by-reason={(reclaimedByReason.Length == 0 ? "none" : reclaimedByReason)}", retained)
+        {
+            ReclaimedBytesByReason = byReason.AsReadOnly()
+        };
     }
 
     private bool IsContainedDirectory(string path)
