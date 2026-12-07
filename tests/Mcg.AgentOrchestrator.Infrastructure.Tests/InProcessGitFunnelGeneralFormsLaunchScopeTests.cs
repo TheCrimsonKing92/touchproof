@@ -56,7 +56,8 @@ public sealed class InProcessGitFunnelGeneralFormsLaunchScopeTests
             var unmeasured = InfrastructureTestSupport.RunGitProbe(checkout, arguments, IdentityDates);
             Assert.True(unmeasured.Succeeded, unmeasured.ToString());
             Assert.Null(unmeasured.ChildProcessId);
-            Assert.Equal(new[] { "status" }, observation.Launched);
+            Assert.Equal(new InProcessGitFunnel.LaunchRecord("status", "launch-counter", "status-porcelain"),
+                Assert.Single(observation.LaunchRecords));
             Assert.Equal(new[] { "status-porcelain-general" }, observation.Served);
         }
         finally { SharedTestSupport.RemoveTempDirectory(root); }
