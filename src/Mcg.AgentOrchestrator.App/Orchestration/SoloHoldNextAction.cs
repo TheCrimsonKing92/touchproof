@@ -17,7 +17,8 @@ internal static class SoloHoldNextAction
                 ("solo baseline repair", "conductor", "Wait for the repair or revision-bound check."),
             SoloHoldReasons.RepairEvidenceRequired when escalatedAttribution =>
                 ("solo baseline repair", "operator",
-                    "Run resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <reference>."),
+                    "Run resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <reference>. " +
+                    "Each listed finding needs its own resolution. Each run resolves the next open finding, and you can resolve them all in one sitting."),
             SoloHoldReasons.RepairEvidenceRequired =>
                 ("solo baseline repair", "operator", "Resolve the evidence or ownership item named in the hold."),
             SoloHoldReasons.RepairOwnerActionRequired =>
