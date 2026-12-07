@@ -227,7 +227,7 @@ public static class GateHeartbeatArtifacts
 
         try
         {
-            var snapshot = JsonSerializer.Deserialize<GateHeartbeatSnapshot>(File.ReadAllText(path), JsonOptions);
+            var snapshot = ReadSnapshot(path);
             if (snapshot is null)
             {
                 return new GateHeartbeatStatus(slotIndex, path, false, "invalid", null, null, null);
@@ -323,12 +323,20 @@ public static class GateHeartbeatArtifacts
 
         try
         {
-            return JsonSerializer.Deserialize<GateHeartbeatSnapshot>(File.ReadAllText(path), JsonOptions);
+            return ReadSnapshot(path);
         }
         catch
         {
             return null;
         }
+    }
+
+    private static GateHeartbeatSnapshot? ReadSnapshot(string path)
+    {
+        // A timer may atomically replace the artifact while a census reads it.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return JsonSerializer.Deserialize<GateHeartbeatSnapshot>(reader.ReadToEnd(), JsonOptions);
     }
 
     public static void Write(string path, GateHeartbeatSnapshot snapshot)

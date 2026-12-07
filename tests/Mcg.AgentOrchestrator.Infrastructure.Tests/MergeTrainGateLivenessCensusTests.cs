@@ -63,9 +63,20 @@ public sealed class MergeTrainGateLivenessCensusTests : AcceptanceCohortWorkflow
                 var now = DateTimeOffset.UtcNow;
                 var slotPath = GateHeartbeatArtifacts.GetStableSlotPath(slot, storageRoot);
                 heartbeatPath = Path.ChangeExtension(slotPath, "train-occupancy.json");
+                // Keep a shareable handle open to make the census read overlap deterministic.
+                using var writerHandle = File.Exists(heartbeatPath)
+                    ? File.Open(heartbeatPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete)
+                    : null;
                 var occupants = GateLoadContextProbe.CaptureLiveGateOccupants(storageRoot, now);
-                Assert.True(occupants.Count == 1, $"Expected one live train while its verifier was running, found {occupants.Count}. " +
-                    $"Slot heartbeat path: {heartbeatPath}, exists: {File.Exists(heartbeatPath)}.");
+                if (occupants.Count != 1)
+                {
+                    var snapshot = GateHeartbeatArtifacts.TryReadSnapshot(heartbeatPath);
+                    Assert.Fail($"Expected one live train while its verifier was running, found {occupants.Count}. " +
+                        $"Slot heartbeat path: {heartbeatPath}, exists: {File.Exists(heartbeatPath)}, " +
+                        $"decoded: {snapshot is not null}, state: {snapshot?.State}, " +
+                        $"pid: {snapshot?.ProcessId}, expected pid: {Environment.ProcessId}, " +
+                        $"last observed: {snapshot?.LastObservedAt:O}, census time: {now:O}.");
+                }
                 var occupant = occupants[0];
                 Assert.True(occupant.CountsAsAcceptanceOccupant);
                 Assert.Equal(GateHeartbeatRunClass.Acceptance, occupant.RunClass);

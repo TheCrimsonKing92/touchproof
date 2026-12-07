@@ -161,7 +161,8 @@ internal sealed class MergeTrainOccupancyHeartbeat : IDisposable
     {
         _path = path;
         var now = DateTimeOffset.UtcNow;
-        _snapshot = new(goalId, "merge-train", runId, slot, Environment.ProcessId, null,
+        // The in-process verifier uses the same process identity for both heartbeat roles.
+        _snapshot = new(goalId, "merge-train", runId, slot, Environment.ProcessId, Environment.ProcessId,
             "running", now, now, now, 0, 0, 0, RunClass: GateHeartbeatRunClass.Acceptance,
             RunId: runId, OwnerStateDirectory: GateHeartbeatOwner.Current);
         // Publish before the verifier enters so an admitted train cannot start unobserved.
