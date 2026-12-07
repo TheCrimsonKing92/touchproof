@@ -146,11 +146,13 @@ public sealed partial class GoalAcceptanceVerifier
         var plan = _remoteLaneOfferPlans.GetValue(remote, _ => throw new InvalidOperationException("Remote lane offer plan missing."));
         return new(lane => plan.ShouldOffer(lane, shards.All(UsesMicrosoftTestingPlatform) ? concurrency : 1,
                 AcceptanceLaneCheckTimeout.Resolve(shards.FirstOrDefault(check => check.Name == lane), EngineSettings), ReportRemoteLanePolicy, remote.OfferOutcomes),
-            (check, entry) => AcceptanceGateLaneProgress.RemoteStarted(goal, check.Name, entry.Id, slot, _storageRoot, EmitGateProgress),
+            null,
             check => AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings),
             check => plan.Deadline(check.Name, AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings)), cache, _timeProvider,
             (check, executor, phase, now, elapsed, fields) => AcceptanceGateLaneProgress.RemoteTimeline(goal,
-                check.Name, phase, executor, slot, now, elapsed, fields, EmitGateProgress));
+                check.Name, phase, executor, slot, now, elapsed, fields, (progress, details) =>
+                    AcceptanceGateProgressReporter.Emit(progress, details, _executionContext,
+                        _testOverrides.OnRemoteLaneProgressLineForTests), _storageRoot));
     }
     private RemoteLaneEarlyOffer? StartRemoteLaneEarlyOffer(IReadOnlyList<AcceptanceManifestCheck> checks,
         AcceptancePartitionVerdictCache? cache, GoalId? goal, int? slot, DotnetBuildEnvironmentLease? lease,

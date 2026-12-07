@@ -12,6 +12,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private readonly string _staging, _remote;
     private readonly string _cancelName, _queueTarget;
     private bool _jobFinished;
+    private bool _hasStartedExecution;
     internal Task? QueuedJobCancellation { get; private set; }
     private readonly TimeProvider _clock;
     private readonly Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> _transport;
@@ -21,6 +22,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private RemoteLaneStep? _lastFailedPoll;
     private readonly List<RemoteLaneStep> _fetches = new();
     internal Task PollLoop { get; }
+    public bool HasStartedExecution { get { lock (_sync) return _hasStartedExecution; } }
     public DateTimeOffset? NewestHeartbeat { get { lock (_sync) return _heartbeat is null || _queuedAliveAt > _heartbeat ? _queuedAliveAt : _heartbeat; } }
     public RemoteLaneResult? TryGetResult()
     {
@@ -108,7 +110,12 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                             lock (_sync) { _lastStatus = status.Fields; _lastState = status.String("state"); }
                         if (status is null || status.String("attemptId") != request.AttemptId) { await ProbeQueueAsync(folder).ConfigureAwait(false); continue; }
                         // Terminal jobs need no cancellation, even if fetching their results fails.
-                        lock (_sync) _jobFinished = status.String("state") is "completed" or "failed" or "cancelled";
+                        var state = status.String("state");
+                        lock (_sync)
+                        {
+                            _jobFinished = state is "completed" or "failed" or "cancelled";
+                            _hasStartedExecution |= state is "running" or "completed";
+                        }
                         try
                         {
                             var heartbeat = File.ReadAllText(Path.Combine(folder, "heartbeat.txt"));

@@ -54,12 +54,17 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
     }
 
     internal static async Task<AcceptanceVerificationResult> CompleteWithLateRemoteAsync(
-        Action<AcceptanceGateProgress>? progress = null)
+        Action<AcceptanceGateProgress>? progress = null, Action<string>? progressLine = null, bool confirmRemoteStart = false)
     {
         using var scenario = Create(out var clock);
         var pendingSubmission = new TaskCompletionSource<RemoteLaneSubmission>(TaskCreationOptions.RunContinuationsAsynchronously);
         var executor = new FakeRemoteLaneExecutor { Submit = (_, _) => pendingSubmission.Task };
         scenario.Overrides.RemoteLaneExecutorForTests = executor;
+        scenario.Overrides.OnRemoteLaneProgressLineForTests += progressLine;
+        var handle = new FakeRemoteLaneExecutor.Handle(clock.GetUtcNow());
+        var queuedHandle = new QueuedHandle(handle);
+        RemoteLaneResult? lateResult = null;
+        var started = Signal();
         var localDecided = Signal();
         var discard = Signal();
         var releaseOtherLane = Signal();
@@ -68,20 +73,39 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
         {
             progress?.Invoke(status);
             if (status.CurrentTarget != Lane) return;
-            if (status.Phase == "remote-lane-decided") localDecided.TrySetResult();
+            if (status.Phase == "remote-shard-started") started.TrySetResult();
+            if (status.Phase == "remote-lane-decided")
+            {
+                if (confirmRemoteStart) handle.Publish(lateResult!);
+                localDecided.TrySetResult();
+            }
             if (status.Phase == "remote-lane-discard") discard.TrySetResult();
         };
         using var stop = new CancellationTokenSource();
         var gate = scenario.RunAsync(stop.Token);
         try
         {
-            await Event(executor.Submitted.Task, "assignment submitted");
-            clock.Advance(800);
-            await Event(localDecided.Task, "local verdict settled before remote reply");
-            var handle = new FakeRemoteLaneExecutor.Handle(clock.GetUtcNow());
-            var lateResult = scenario.RemoteResult(await executor.Submitted.Task, exit: 1);
-            handle.Publish(lateResult);
-            pendingSubmission.SetResult(new(handle));
+            await Event(executor.Submitted.Task, "submission entered");
+            Assert.False(started.Task.IsCompleted);
+            lateResult = scenario.RemoteResult(await executor.Submitted.Task, exit: 1);
+            if (confirmRemoteStart)
+            {
+                pendingSubmission.SetResult(new(queuedHandle));
+                await Event(handle.Polled.Task, "queued handle polled");
+                Assert.False(started.Task.IsCompleted);
+                clock.Advance(50);
+                queuedHandle.Start();
+                await Event(started.Task, "remote start observed after submission returned");
+                clock.Advance(750);
+            }
+            else clock.Advance(800);
+            await Event(localDecided.Task, "local verdict settled before remote verdict");
+            if (!confirmRemoteStart)
+            {
+                Assert.False(started.Task.IsCompleted);
+                handle.Publish(lateResult);
+                pendingSubmission.SetResult(new(handle));
+            }
             await Event(discard.Task, "late remote verdict discarded");
             await Event(handle.Abandoned.Task, "late handle abandoned");
             releaseOtherLane.SetResult();
@@ -95,6 +119,16 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
             await stop.CancelAsync();
             await Drain(gate);
         }
+    }
+
+    private sealed class QueuedHandle(FakeRemoteLaneExecutor.Handle handle) : IRemoteLaneHandle
+    {
+        private volatile bool _hasStarted;
+        public bool HasStartedExecution => _hasStarted;
+        public DateTimeOffset? NewestHeartbeat => handle.NewestHeartbeat;
+        public RemoteLaneResult? TryGetResult() => handle.TryGetResult();
+        public void Abandon() => handle.Abandon();
+        internal void Start() => _hasStarted = true;
     }
 
     private static void AssertWinningEvidence(AcceptanceVerificationResult verdict, string loserTrx, string worktree,

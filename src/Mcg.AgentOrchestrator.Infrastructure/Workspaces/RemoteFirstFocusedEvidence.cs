@@ -342,9 +342,9 @@ internal static class RemoteFirstFocusedEvidence
                             run.Takeover = new(clock, timeout,
                                 (phase, now, elapsed, fields) => AcceptanceGateLaneProgress.RemoteTimeline(goalId, run.Check.Name,
                                     phase, entry.Id, null, now, elapsed, fields, (progress, details) =>
-                                        AcceptanceGateProgressReporter.Emit(progress, details, owner)), phaseToken);
+                                        AcceptanceGateProgressReporter.Emit(progress, details, owner,
+                                            overrides.OnRemoteLaneProgressLineForTests)), phaseToken);
                             run.Takeover.Report("remote-lane-offer", RemoteLaneExecution.Remote);
-                            run.Takeover.Report("remote-shard-started", RemoteLaneExecution.Remote);
                             var remoteSeconds = remoteHistory!.FocusedEvidenceMedian(run.Request.Lane, run.Request.FilterHash, entry.Id);
                             run.Takeover.SetDeadline(RemoteLaneDeadline.FromEstimate(
                                 remoteSeconds ?? run.ObservedSeconds ?? run.Check.EstimatedSerialSeconds, timeout));
@@ -414,6 +414,7 @@ internal static class RemoteFirstFocusedEvidence
                     while (true)
                     {
                         laneToken.ThrowIfCancellationRequested();
+                        if (handle.HasStartedExecution) run.Takeover!.ReportRemoteStart();
                         if (handle.NewestHeartbeat is { } newest && newest > heartbeat) heartbeat = newest;
                         var now = clock.GetUtcNow();
                         if (now - run.Started > CheckTimeout(run))

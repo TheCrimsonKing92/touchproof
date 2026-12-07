@@ -8,6 +8,8 @@ internal interface IRemoteLaneExecutor
 
 internal interface IRemoteLaneHandle
 {
+    // Queued transports confirm execution independently of submission and queue liveness.
+    bool HasStartedExecution => true;
     DateTimeOffset? NewestHeartbeat { get; }
     RemoteLaneResult? TryGetResult();
     void Abandon();

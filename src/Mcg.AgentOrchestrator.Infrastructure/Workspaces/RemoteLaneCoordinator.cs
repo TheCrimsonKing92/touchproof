@@ -396,6 +396,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (takeover is not null && handle.HasStartedExecution) takeover.ReportRemoteStart();
                 if (handle.NewestHeartbeat is { } newest && newest > heartbeat) heartbeat = newest;
                 var now = _clock.GetUtcNow();
                 if (takeover is null ? now - submittedAt > deadline :
@@ -683,8 +684,9 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             RemoteTestHostCpuSeconds: usage?.TestHostCpuSeconds, RemoteTestHostPeakWorkingSetBytes: usage?.TestHostPeakWorkingSetBytes,
             RemoteAvailableMemoryMbMin: usage?.AvailableMemoryMbMin, RemoteResourceSamples: usage?.ResourceSamples,
             Phases: phases,
-            TestHostBudget: request.TestHostBudget, Admission: admission, RemoteExecutedCount: verdict?.ExecutedTestCount,
-            RemoteFailingTests: verdict?.FailingTestIdentities));
+            TestHostBudget: request.TestHostBudget, Admission: admission,
+            RemoteExecutedCount: code == RemoteLaneOutcomeCode.RemoteRed ? verdict?.ExecutedTestCount : null,
+            RemoteFailingTests: code == RemoteLaneOutcomeCode.RemoteRed ? verdict?.FailingTestIdentities : null));
         try
         {
             var compactReason = string.IsNullOrWhiteSpace(reason) ? "none" :

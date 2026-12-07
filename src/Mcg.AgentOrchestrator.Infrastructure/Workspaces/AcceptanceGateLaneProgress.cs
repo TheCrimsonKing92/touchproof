@@ -5,6 +5,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // Best-effort observations of settled verdicts and remote claims, never verdict authority.
 internal static class AcceptanceGateLaneProgress
 {
+    internal const string RemoteStartedPhase = "remote-shard-started";
+
     internal static void CheckCompleted(GoalId? goalId, AcceptanceCheckResult result,
         Action<AcceptanceGateProgress> sink)
     {
@@ -22,13 +24,14 @@ internal static class AcceptanceGateLaneProgress
     }
 
     internal static void RemoteStarted(GoalId? goalId, string lane, string executorId, int slotIndex,
-        DotnetBuildStorageRoot storageRoot, Action<AcceptanceGateProgress> sink)
+        DotnetBuildStorageRoot storageRoot, Action<AcceptanceGateProgress> sink,
+        DateTimeOffset? observedAt = null, TimeSpan elapsed = default)
     {
         try
         {
-            var now = DateTimeOffset.UtcNow;
-            sink(new AcceptanceGateProgress(goalId?.Value, "remote-shard-started", lane, slotIndex,
-                Environment.ProcessId, null, now, now, now, TimeSpan.Zero, 0,
+            var now = observedAt ?? DateTimeOffset.UtcNow;
+            sink(new AcceptanceGateProgress(goalId?.Value, RemoteStartedPhase, lane, slotIndex,
+                Environment.ProcessId, null, now - elapsed, now, now, elapsed, 0,
                 GateHeartbeatArtifacts.GetStableSlotPath(slotIndex, storageRoot), Executor: executorId));
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }
@@ -36,13 +39,16 @@ internal static class AcceptanceGateLaneProgress
 
     internal static void RemoteTimeline(GoalId? goalId, string lane, string phase, string? executorId,
         int? slotIndex, DateTimeOffset observedAt, TimeSpan elapsed, string fields,
-        Action<AcceptanceGateProgress, string?> sink)
+        Action<AcceptanceGateProgress, string?> sink, DotnetBuildStorageRoot? storageRoot = null)
     {
         try
         {
-            sink(new(goalId?.Value, phase, lane, slotIndex, Environment.ProcessId, null,
-                observedAt - elapsed, observedAt, observedAt, elapsed, 0, "", Executor: executorId),
-                fields + (executorId is null ? "" : $" executor={AcceptanceGateProgressReporter.QuoteProgressToken(executorId)}"));
+            var details = fields + (executorId is null ? "" : $" executor={AcceptanceGateProgressReporter.QuoteProgressToken(executorId)}");
+            if (phase == RemoteStartedPhase && executorId is not null && slotIndex is { } slot && storageRoot is { } root)
+                RemoteStarted(goalId, lane, executorId, slot, root, progress => sink(progress, details), observedAt, elapsed);
+            else
+                sink(new(goalId?.Value, phase, lane, slotIndex, Environment.ProcessId, null,
+                    observedAt - elapsed, observedAt, observedAt, elapsed, 0, "", Executor: executorId), details);
         }
         catch (Exception) { /* Timeline observations cannot change verdicts or scheduling. */ }
     }

@@ -14,7 +14,7 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
     private bool _hasStarted;
     private CancellationTokenSource? _cancellation;
 
-    internal sealed record Context(Func<string, bool> Offer, Action<Check, RemoteLaneExecutorEntry> Started,
+    internal sealed record Context(Func<string, bool> Offer, Action<Check, RemoteLaneExecutorEntry>? Assigned,
         Func<Check, TimeSpan> Timeout, Func<Check, TimeSpan> Deadline, AcceptancePartitionVerdictCache? Cache,
         TimeProvider Time, Action<Check, string?, string, DateTimeOffset, TimeSpan, string>? Timeline = null);
     internal sealed record Offered(Task<RemoteLaneOutcome>? Remote, AcceptanceCheckResult? Reused,
@@ -78,7 +78,7 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
         var timeout = context.Timeout(check);
         var takeover = new RemoteLaneTakeover(coordinator.Clock, timeout,
             (phase, now, elapsed, fields) => context.Timeline?.Invoke(check, entry.Id, phase, now, elapsed, fields), token);
-        context.Started(check, entry);
+        context.Assigned?.Invoke(check, entry);
         return new(RunAsync(), null, TimeSpan.Zero, takeover);
 
         async Task<RemoteLaneOutcome> RunAsync()

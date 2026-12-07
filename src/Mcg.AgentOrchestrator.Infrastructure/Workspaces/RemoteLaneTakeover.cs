@@ -15,6 +15,7 @@ internal sealed class RemoteLaneTakeover(TimeProvider clock, TimeSpan hardTimeou
     private long? _localStarted;
     private int _winner;
     private bool _remoteFinished;
+    private bool _remoteStartObserved;
     private bool _remoteResultObserved;
     private Task? _remoteCancellation, _localCancellation;
 
@@ -76,6 +77,16 @@ internal sealed class RemoteLaneTakeover(TimeProvider clock, TimeSpan hardTimeou
             if (_remoteResultObserved) return;
             _remoteResultObserved = true;
             Report("remote-lane-complete", RemoteLaneExecution.Remote);
+        }
+    }
+
+    internal void ReportRemoteStart()
+    {
+        lock (_gate)
+        {
+            if (_remoteStartObserved) return;
+            _remoteStartObserved = true;
+            Report(AcceptanceGateLaneProgress.RemoteStartedPhase, RemoteLaneExecution.Remote);
         }
     }
 
