@@ -149,12 +149,12 @@ public sealed class SoloRepairUnresolvableFindingEscalationTests
         if (moveMainBeforeReconcile) scenario.MoveMain();
         var hold = ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid()));
         Assert.Empty(deliveries);
-        var findingIdentity = SoloBaselineRepairStore.Key(reason, "finding", findingKey);
-        Assert.Equal(findingIdentity, hold.StableIdentity);
-        Assert.Equal(legacyMessage, reopened.ReadCheck(SoloBaselineRepairStore.Key("escalation", goal, findingIdentity))?.Detail);
+        var goalIdentity = SoloBaselineRepairStore.Key(reason, "attribution", goal);
+        Assert.Equal(goalIdentity, hold.StableIdentity);
+        Assert.Equal(legacyMessage, reopened.ReadCheck(SoloBaselineRepairStore.Key("escalation", goal, goalIdentity))?.Detail);
 
         scenario.MoveMain();
-        Assert.Equal(findingIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
+        Assert.Equal(goalIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
         Assert.Empty(deliveries);
     }
 
@@ -199,14 +199,14 @@ public sealed class SoloRepairUnresolvableFindingEscalationTests
         Assert.Equal(legacyDetail, resolved.Detail);
         Assert.Equal(State.AttributionEscalated, SoloBaselineRepairTransitions.ReadAttribution(scenario.Store, second).State);
 
-        var secondIdentity = SoloBaselineRepairStore.Key(reason, "finding", second.FindingKey);
+        var goalIdentity = SoloBaselineRepairStore.Key(reason, "attribution", goal);
         var hold = ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid()));
-        Assert.Equal(secondIdentity, hold.StableIdentity);
+        Assert.Equal(goalIdentity, hold.StableIdentity);
         AssertPublishedOnce(scenario, hold, deliveries);
 
-        Assert.Equal(secondIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
+        Assert.Equal(goalIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
         scenario.MoveMain();
-        Assert.Equal(secondIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
+        Assert.Equal(goalIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
         AssertPublishedOnce(scenario, hold, deliveries);
 
         SoloRepairAttributionTransitionOutcome ObserveWait(SoloRepairAttributionPair pair) =>

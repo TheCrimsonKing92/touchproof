@@ -25,6 +25,7 @@ internal sealed record AcceptanceChangedTestClassSeeds(
                 item.Path.Equals(projectPath, StringComparison.OrdinalIgnoreCase));
             var directory = Path.GetDirectoryName(projectPath)! + Path.DirectorySeparatorChar;
             HashSet<string>? inventory = null;
+            AcceptanceChangedTestFileBoundary? boundary = null;
             foreach (var path in changedPaths)
             {
                 var inDirectory = path.StartsWith(directory, StringComparison.OrdinalIgnoreCase);
@@ -57,6 +58,10 @@ internal sealed record AcceptanceChangedTestClassSeeds(
                     helperOnlyProjects.Add(check.Project);
                     continue;
                 }
+
+                if (inDirectory && !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) &&
+                    (boundary ??= AcceptanceChangedTestFileBoundary.Read(projectPath)).IsBounded(path))
+                    continue;
 
                 wholeProjects.Add(check.Project);
             }

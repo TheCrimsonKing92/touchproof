@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -231,6 +232,181 @@ public sealed class SoloRepairHoldEvaluationMemoTests
         File.SetLastWriteTimeUtc(artifact.Path, modified);
         Assert.True(Current());
         Assert.Equal(version, store.ReadChangeVersion());
+    }
+
+    [Fact]
+    public void EscalatedAttributionListsBothFindingsInOneGoalEscalation()
+    {
+        using var fixture = new AttributionFixture();
+        var hold = fixture.ReadHold(owningTick: true);
+        var repeated = fixture.ReadHold();
+
+        var goal = fixture.Scenario.Goal.Id.Value;
+        var identity = SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, "attribution", goal);
+        Assert.Equal(identity, hold.StableIdentity);
+        Assert.Equal(identity, repeated.StableIdentity);
+        Assert.Equal(SoloBaselineRepairStore.Key("escalation", goal, identity), Assert.Single(fixture.Deliveries));
+        Assert.Equal(hold.Reason, fixture.InboxReason());
+        foreach (var pair in fixture.Pairs)
+            Assert.Contains($"[{pair.FindingKey}]", hold.Reason);
+        Assert.Contains("Each listed finding needs its own resolution.", hold.Reason);
+        Assert.Contains("all in one sitting.", hold.Reason);
+        fixture.AssertSingleEscalationEvent();
+    }
+
+    [Fact]
+    public void PartialAttributionResolutionRefreshesTheExistingEscalation()
+    {
+        using var fixture = new AttributionFixture();
+        var original = fixture.ReadHold();
+        var resolved = fixture.Pairs[0];
+        var remaining = fixture.Pairs[1];
+        var resolution = new AttributionResolutionOperatorIntentPayload(
+            AttributionResolutionOperatorIntentPayload.Retired, "Retire the first finding.", ["operator-decision"]);
+        Assert.Equal(SoloRepairOperatorResolutionOutcome.Applied, fixture.Scenario.Store.ResolveUnresolvedAttribution(
+            resolved.Goal, resolved.Candidate, resolved.Main, resolution, "retire-first", fixture.Clock.Now));
+
+        var refreshed = fixture.ReadHold(owningTick: true);
+        Assert.Equal(original.StableIdentity, refreshed.StableIdentity);
+        Assert.DoesNotContain(resolved.FindingKey, refreshed.Reason);
+        Assert.Contains(remaining.FindingKey, refreshed.Reason);
+        Assert.Equal(refreshed.Reason, fixture.InboxReason());
+        Assert.Equal(2, fixture.Deliveries.Count);
+        Assert.Single(fixture.Deliveries.Distinct());
+        fixture.AssertSingleEscalationEvent();
+    }
+
+    [Fact]
+    public void MovingMainWithTheSameEscalatedFindingsDoesNotRedeliver()
+    {
+        using var fixture = new AttributionFixture();
+        var original = fixture.ReadHold();
+        var oldMain = fixture.Scenario.Main;
+        fixture.Scenario.MoveMain();
+        Assert.NotEqual(oldMain, fixture.Scenario.Main);
+        fixture.EscalateCurrentPair();
+
+        var moved = fixture.ReadHold();
+        Assert.Equal(original.StableIdentity, moved.StableIdentity);
+        foreach (var pair in fixture.Pairs)
+            Assert.Contains(pair.FindingKey, moved.Reason);
+        Assert.Equal(moved.Reason, fixture.InboxReason());
+        Assert.Single(fixture.Deliveries);
+        fixture.AssertSingleEscalationEvent();
+    }
+
+    [Fact]
+    public void EscalatedAttributionReadOrdersFindingsAndRequiresBothRevisions()
+    {
+        using var fixture = new MemoFixture();
+        var goal = GoalId.New().Value;
+        var pair = new SoloRepairAttributionPair(goal, "z", "candidate", "main");
+        EscalateAttribution(fixture.Store, fixture.Clock, pair, "Last finding.");
+        EscalateAttribution(fixture.Store, fixture.Clock, pair with { FindingKey = "a" }, "First finding.");
+        EscalateAttribution(fixture.Store, fixture.Clock, pair with { FindingKey = "b", Main = "other-main" }, "Other pair.");
+        EscalateAttribution(fixture.Store, fixture.Clock, pair with { FindingKey = "c", Goal = GoalId.New().Value }, "Other goal.");
+        var waiting = SoloBaselineRepairTransitions.Apply(fixture.Store,
+            new SoloRepairAttributionEvent.WaitObserved(pair with { FindingKey = "d" }, Guid.NewGuid(), "Still waiting."),
+            fixture.Clock);
+        Assert.Equal(SoloRepairAttributionState.AttributionWaiting, waiting.State);
+
+        var findings = SoloBaselineRepairTransitions.ReadEscalatedAttributionFindings(fixture.Store, goal, pair.Candidate, pair.Main);
+        Assert.Collection(findings,
+            finding =>
+            {
+                Assert.Equal("a", finding.FindingKey);
+                Assert.Contains("First finding.", finding.Detail);
+            },
+            finding =>
+            {
+                Assert.Equal("z", finding.FindingKey);
+                Assert.Contains("Last finding.", finding.Detail);
+            });
+        Assert.Empty(SoloBaselineRepairTransitions.ReadEscalatedAttributionFindings(fixture.Store, goal, null, pair.Main));
+        Assert.Empty(SoloBaselineRepairTransitions.ReadEscalatedAttributionFindings(fixture.Store, goal, pair.Candidate, null));
+    }
+
+    private static void EscalateAttribution(SoloBaselineRepairStore store, ManualClock clock, SoloRepairAttributionPair pair, string detail)
+    {
+        SoloBaselineRepairTransitions.Apply(store, new SoloRepairAttributionEvent.WaitObserved(pair, Guid.NewGuid(), detail), clock);
+        clock.Now = clock.Now.AddMinutes(SoloBaselineRepairTransitions.AttributionBudgetMinutes);
+        var observed = SoloBaselineRepairTransitions.Apply(store,
+            new SoloRepairAttributionEvent.WaitObserved(pair, Guid.NewGuid(), detail), clock);
+        Assert.Equal(SoloRepairAttributionState.AttributionEscalated, observed.State);
+    }
+
+    private sealed class AttributionFixture : IDisposable
+    {
+        private readonly OrchestratorWorkspace _workspace;
+        private readonly GoalLifecycleEventWriter _events;
+        private readonly SoloBaselineRepairCoordinator _coordinator;
+        private readonly string[] _findingKeys;
+
+        internal Scenario Scenario { get; } = new();
+        internal ManualClock Clock { get; } = new();
+        internal List<string> Deliveries { get; } = [];
+        internal SoloRepairAttributionPair[] Pairs => _findingKeys.Select(key =>
+            new SoloRepairAttributionPair(Scenario.Goal.Id.Value, key, Scenario.Candidate, Scenario.Main)).ToArray();
+
+        internal AttributionFixture()
+        {
+            var findings = new[] { Scenario.OlderFinding('1') with { Identity = "first-test" },
+                Scenario.OlderFinding('2') with { Identity = "second-test" } };
+            Scenario.Retain(findings);
+            _findingKeys = findings.Select(SoloBaselineRepairStore.AttributionFindingKey).Order(StringComparer.Ordinal).ToArray();
+            _workspace = OrchestratorWorkspace.ForProject("solo-repair-test", Path.Combine(Scenario.Root, "repo"),
+                integrationBranch: "main", dataRootDirectory: Path.Combine(Scenario.Root, "data"));
+            Assert.Equal(Scenario.StorePath, Path.Combine(_workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+            _events = new GoalLifecycleEventWriter(Path.Combine(Scenario.Root, "escalation-events"), integrationBranch: "main");
+            _coordinator = new SoloBaselineRepairCoordinator(_workspace, new AgentOrchestratorKernel(),
+                new SoloRepairWorkflowTests.ControlledVerifier(Scenario.Root), _ => Scenario.Pair,
+                _ => null, () => throw new InvalidOperationException("Unexpected routing."), _ => GoalLifecycleFacts.None,
+                (goal, state, message, key) =>
+                {
+                    Deliveries.Add(key);
+                    var source = $"conductor:{state}";
+                    var result = OperatorInbox.RecordLandingEscalation(_workspace, goal, message, source);
+                    _events.AppendIdempotent(goal.Id, key,
+                        writer => writer.AppendGoalEscalated(goal.Id, state, goal.Status, message, source));
+                    Assert.True(result.Delivered);
+                    return result;
+                },
+                (_, _) => throw new InvalidOperationException("Unexpected inline execution."), clock: Clock);
+            EscalateCurrentPair();
+        }
+
+        internal void EscalateCurrentPair()
+        {
+            foreach (var pair in Pairs)
+                EscalateAttribution(Scenario.Store, Clock, pair, $"Evidence for finding {pair.FindingKey}.");
+        }
+
+        internal ConductorAdvanceOutcome.Held ReadHold(bool owningTick = false)
+        {
+            var goal = Scenario.Goal;
+            var prefix = goal.Id.Value[..8];
+            var result = owningTick
+                ? _coordinator.TryAdvance(goal, prefix, ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid())
+                : _coordinator.HoldIfUnprepared(goal, prefix, ConductorAutonomyPolicy.Permissive);
+            var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
+            Assert.Equal(ConductorHoldOwner.Operator, hold.Owner);
+            return hold;
+        }
+
+        internal string? InboxReason()
+        {
+            using var inbox = JsonDocument.Parse(File.ReadAllText(Path.Combine(_workspace.OrchestratorDirectory, "landing-escalations.json")));
+            return Assert.Single(inbox.RootElement.GetProperty("items").EnumerateArray()).GetProperty("reason").GetString();
+        }
+
+        internal void AssertSingleEscalationEvent()
+        {
+            using var entry = JsonDocument.Parse(Assert.Single(File.ReadLines(_events.EventFilePath(Scenario.Goal.Id))));
+            Assert.Equal("GoalEscalated", entry.RootElement.GetProperty("eventType").GetString());
+            Assert.Equal(Deliveries[0], entry.RootElement.GetProperty("deliveryId").GetString());
+        }
+
+        public void Dispose() => Scenario.Dispose();
     }
 
     private sealed class MemoFixture : IDisposable

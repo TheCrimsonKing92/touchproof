@@ -259,6 +259,7 @@ internal sealed record AcceptanceTestLane(
     public IReadOnlyList<string> OwnedCollections { get; init; } = [];
     public bool RequiresBuildSystemChange { get; init; }
     [JsonIgnore] public bool AllowsEmptySelection { get; init; }
+    [JsonIgnore] internal AcceptanceSelectedLaneCosts? SelectedCosts { get; init; }
 }
 
 internal sealed class AcceptanceMtpInvocation
