@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -17,6 +18,7 @@ internal static class CliGateStatsLaunchesCommand
         var bySite = false;
         var byShape = false;
         var byImage = false;
+        var scannerDeclines = false;
         string? classFilter = null;
         for (var i = 2; i < args.Count; i++)
         {
@@ -39,6 +41,12 @@ internal static class CliGateStatsLaunchesCommand
                 byShape = true;
                 continue;
             }
+            if (flag == "--scanner-declines")
+            {
+                if (scannerDeclines) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
+                scannerDeclines = true;
+                continue;
+            }
             if (flag == "--class")
             {
                 if (classFilter is not null || ++i >= args.Count || string.IsNullOrWhiteSpace(args[i]) ||
@@ -53,7 +61,8 @@ internal static class CliGateStatsLaunchesCommand
                 throw new ArgumentException(CliCommandHelp.GateStatsUsage);
         }
         if (classFilter is not null && !bySite && !byShape) throw new ArgumentException(CliCommandHelp.GateStatsUsage);
-        if ((byImage && (bySite || byShape)) || (bySite && byShape))
+        if ((byImage && (bySite || byShape)) || (bySite && byShape) ||
+            (scannerDeclines && (bySite || byShape || byImage)))
             throw new ArgumentException(CliCommandHelp.GateStatsUsage);
 
         var skipped = 0;
@@ -76,6 +85,7 @@ internal static class CliGateStatsLaunchesCommand
         // Decimal keeps sums exact even when several valid Int64 fields exceed Int64 in aggregate.
         var shapeTotals = new Dictionary<(string Site, string Git, string Shape), decimal>();
         var imageTotals = new Dictionary<string, decimal[]>(StringComparer.Ordinal);
+        var declineTotals = new Dictionary<(string Site, string Reason), decimal>();
         foreach (var attempt in attempts)
         foreach (var file in attempt)
         {
@@ -113,6 +123,14 @@ internal static class CliGateStatsLaunchesCommand
                         shapeTotals[key] = shapeTotals.GetValueOrDefault(key) + count;
                     continue;
                 }
+                if (scannerDeclines)
+                {
+                    if (!line.StartsWith(LaunchLockTelemetry.ScannerDeclineMarker, StringComparison.Ordinal)) continue;
+                    if (!TryParseScannerDecline(line, out var key, out var count))
+                    { skipped++; continue; }
+                    declineTotals[key] = declineTotals.GetValueOrDefault(key) + count;
+                    continue;
+                }
                 if (!line.StartsWith("LAUNCH_LOCK_BY_CLASS", StringComparison.Ordinal)) continue;
                 if (!TryParse(line, out var name, out var launches, out var git, out var createMs))
                 { skipped++; continue; }
@@ -148,6 +166,14 @@ internal static class CliGateStatsLaunchesCommand
                          .ThenBy(pair => pair.Key.Shape, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
                 output.WriteLine(FormattableString.Invariant(
                     $"site={pair.Key.Site}\tgit={pair.Key.Git}\tshape={pair.Key.Shape}\tlaunches={pair.Value}"));
+        }
+        else if (scannerDeclines)
+        {
+            foreach (var pair in declineTotals.OrderByDescending(pair => pair.Value)
+                         .ThenBy(pair => pair.Key.Site, StringComparer.Ordinal)
+                         .ThenBy(pair => pair.Key.Reason, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
+                output.WriteLine(FormattableString.Invariant(
+                    $"site={pair.Key.Site}\treason={pair.Key.Reason}\tdeclines={pair.Value}"));
         }
         else foreach (var pair in totals.OrderByDescending(pair => pair.Value.Launches)
                      .ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
@@ -255,17 +281,7 @@ internal static class CliGateStatsLaunchesCommand
         name = "";
         key = default;
         launches = 0;
-        var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length != 7 || tokens[0] != "LAUNCH_LOCK_BY_SHAPE") return false;
-        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var token in tokens.Skip(1))
-        {
-            var separator = token.IndexOf('=');
-            if (separator <= 0 || separator == token.Length - 1 || token.Any(char.IsWhiteSpace) ||
-                !fields.TryAdd(token[..separator], token[(separator + 1)..])) return false;
-        }
-        if (!fields.TryGetValue("pid", out var pid) ||
-            !int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
+        if (!TryParseFields(line, "LAUNCH_LOCK_BY_SHAPE", 6, out var fields) ||
             !fields.TryGetValue("class", out var className) ||
             !fields.TryGetValue("site", out var caller) ||
             !fields.TryGetValue("git", out var subcommand) ||
@@ -274,6 +290,33 @@ internal static class CliGateStatsLaunchesCommand
         name = className;
         key = (caller, subcommand, shape);
         return true;
+    }
+
+    private static bool TryParseScannerDecline(string line, out (string Site, string Reason) key, out long declines)
+    {
+        key = default;
+        declines = 0;
+        if (!TryParseFields(line, LaunchLockTelemetry.ScannerDeclineMarker, 4, out var fields) ||
+            !fields.TryGetValue("site", out var site) ||
+            !fields.TryGetValue("reason", out var reason) ||
+            !fields.TryGetValue("declines", out var count) || !Count(count, out declines) || declines == 0) return false;
+        key = (site, reason);
+        return true;
+    }
+
+    private static bool TryParseFields(string line, string marker, int fieldCount, out Dictionary<string, string> fields)
+    {
+        var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        fields = new(StringComparer.Ordinal);
+        if (tokens.Length != fieldCount + 1 || tokens[0] != marker) return false;
+        foreach (var token in tokens.Skip(1))
+        {
+            var separator = token.IndexOf('=');
+            if (separator <= 0 || separator == token.Length - 1 || token.Any(char.IsWhiteSpace) ||
+                !fields.TryAdd(token[..separator], token[(separator + 1)..])) return false;
+        }
+        return fields.TryGetValue("pid", out var pid) &&
+            int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out _);
     }
 
     private sealed class ClassTotal

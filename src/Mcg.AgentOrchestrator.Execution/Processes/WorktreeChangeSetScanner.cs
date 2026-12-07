@@ -29,7 +29,8 @@ internal static class WorktreeChangeSetScanner
     internal static bool TryScan(string root, Func<string, string?> environment,
         Func<string, Func<string, string?>, string?> resolveHeadTree,
         Func<string, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry>?> readHead,
-        [NotNullWhen(true)] out Result? result, Func<string, bool>? ignoredFilePredicate = null)
+        [NotNullWhen(true)] out Result? result, Func<string, bool>? ignoredFilePredicate = null,
+        string site = "unattributed", LaunchLockAttribution? attribution = null)
     {
         var scan = new Scan(root, ignoredFilePredicate);
         lastDeclineReason = null;
@@ -45,6 +46,7 @@ internal static class WorktreeChangeSetScanner
         lastDeclineReason = scan.Reason;
         Interlocked.Increment(ref fallbackCount);
         threadFallbackCount++;
+        (attribution ?? LaunchLockTelemetry.Attribution).RecordScannerDecline(site, scan.Problem ?? "unknown");
         return false;
     }
 
@@ -67,10 +69,15 @@ internal static class WorktreeChangeSetScanner
         private bool worktreeConfigEnabled;
 
         internal string? Reason { get; private set; }
+        internal string? Problem { get; private set; }
 
         internal bool Decline(string problem, [CallerFilePath] string source = "", [CallerLineNumber] int line = 0)
         {
-            Reason ??= $"{Path.GetFileName(source)}:{line}: {problem}";
+            if (Problem is null)
+            {
+                Problem = problem;
+                Reason = $"{Path.GetFileName(source)}:{line}: {problem}";
+            }
             return false;
         }
 

@@ -34,7 +34,8 @@ internal static class WorktreeCleanTreeFastPath
         try
         {
             if (WorktreeChangeSetScanner.TryScan(root, environment, resolveHeadTree,
-                id => WorktreeDirtyTreeHasher.ReadHead(root, id, run), out var changeSet))
+                id => WorktreeDirtyTreeHasher.ReadHead(root, id, run), out var changeSet,
+                site: nameof(WorktreeTreeDigest)))
             {
                 if (changeSet.Touched.Count != 0)
                 {
