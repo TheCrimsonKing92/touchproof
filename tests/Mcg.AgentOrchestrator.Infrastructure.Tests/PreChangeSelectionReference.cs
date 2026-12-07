@@ -12,9 +12,9 @@ internal static class PreChangeSelectionReference
     private const string InfrastructureTestProject =
         "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
     private const int MaximumDependencyHops = 2;
-    // The Infrastructure test closure reached 8,007 source files on 2026-11-29. Keep
-    // bounded growth headroom. Exceeding this cap abandons selection for the full suite.
-    internal const int MaximumIndexedSourceFiles = 8_500;
+    // The bound is a parameter, not part of the frozen algorithm; follow the shipping cap so the
+    // parity comparison measures the same bound on both sides.
+    internal const int MaximumIndexedSourceFiles = ReverseDependencyTestImpactReader.MaximumIndexedSourceFiles;
     private const string CacheSchema = "reverse-dependency-index-v1";
     private static readonly PreChangeSelectionIndexCache DefaultCache = new();
 

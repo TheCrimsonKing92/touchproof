@@ -1,14 +1,9 @@
-using System.Globalization;
-
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public static partial class GoalWorktrees
 {
     internal static StringComparer CommitFactKeyComparer =>
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
-    private static readonly BoundedInsertionOrderMemo<string, bool> MergeCommitsOutsideBaseMemo =
-        new(256, CommitFactKeyComparer);
 
     internal static bool IsFullObjectId(string? value) => value is { Length: 40 or 64 } &&
         value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
@@ -31,8 +26,8 @@ public static partial class GoalWorktrees
         if (parents.Length != 2 || !string.Equals(parents[0], newHead, StringComparison.OrdinalIgnoreCase) ||
             !CommitShaPattern.IsMatch(parents[1])) return false;
         var mainParent = parents[1];
-        var onMain = GitCli.Run(executionDirectory, "merge-base", "--is-ancestor", mainParent, $"refs/heads/{integrationBranch}");
-        if (!onMain.Succeeded || onMain.DrainTimedOut ||
+        var onMain = CommitPairReadMemo.Shared.IsAncestor(executionDirectory, mainParent, $"refs/heads/{integrationBranch}");
+        if (!onMain.Value || onMain.UncacheableCommand is { DrainTimedOut: true } ||
             !HasMergeCommitsOutsideBase(executionDirectory, mainParent, oldHead) ||
             !TryReadCleanMergeTree(executionDirectory, mainParent, oldHead, out var mergedTree) ||
             !(GitRevisionReader.Shared.TryResolve(executionDirectory, $"{newHead}^{{tree}}", out var newTree) ||
@@ -44,19 +39,9 @@ public static partial class GoalWorktrees
         return true;
     }
 
-    internal static bool HasMergeCommitsOutsideBase(string executionDirectory, string baseHead, string branchHead)
-    {
-        var key = IsFullObjectId(baseHead) && IsFullObjectId(branchHead)
-            ? CommitFactKey(executionDirectory, baseHead, branchHead) : null;
-        if (key is not null && MergeCommitsOutsideBaseMemo.TryGet(key, out var cached)) return cached;
-        var result = GitCli.Run(executionDirectory, "rev-list", "--merges", "--count", $"{baseHead}..{branchHead}");
-        if (!result.Succeeded || result.DrainTimedOut || !result.ProcessStarted ||
-            !int.TryParse(result.Output.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count))
-            return false;
-        var hasMerges = count > 0;
-        if (key is not null) MergeCommitsOutsideBaseMemo.Store(key, hasMerges);
-        return hasMerges;
-    }
+    internal static bool HasMergeCommitsOutsideBase(string executionDirectory, string baseHead, string branchHead) =>
+        CommitPairReadMemo.Shared.MergeCommitCount(executionDirectory, baseHead, branchHead) is
+            { UncacheableCommand: null, Value: > 0 };
 
     private static bool TryReadCleanMergeTree(
         string executionDirectory, string baseHead, string branchHead, out string tree)

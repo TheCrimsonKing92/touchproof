@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -6,9 +7,11 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class MainFullVerificationRunner(
     OrchestratorWorkspace workspace, IGoalAcceptanceVerifier verifier, ConductorParallelAcceptanceAttemptCoordinator acceptance,
-    SelectedExecutionBackstopStore landings, EscapedFailureLedger escapedFailures, Action<string>? error = null)
+    SelectedExecutionBackstopStore landings, EscapedFailureLedger escapedFailures, Action<string>? error = null,
+    Func<string, IEnumerable<MainFullVerificationReuseSource>>? readTrainSources = null)
 {
     internal const string EscapedFailureRecordingFailedEvent = "MainFullVerificationEscapedFailureRecordingFailed";
+    private static readonly JsonSerializerOptions AttemptJson = new(JsonSerializerDefaults.Web);
 
     internal MainFullVerificationRun? TryReserve(string commit, CancellationToken cancellationToken)
     {
@@ -23,6 +26,244 @@ internal sealed class MainFullVerificationRunner(
     }
 
     internal static string RunId(string commit) => $"main-full-verification-{commit}";
+
+    internal static IReadOnlyDictionary<string, MainFullVerificationClassEvidence> ResolveTreeReuse(
+        string? verifiedTree, IEnumerable<MainFullVerificationReuseSource> sources, Action<string>? reportFallback = null)
+    {
+        var evidence = new Dictionary<string, MainFullVerificationClassEvidence>(StringComparer.Ordinal);
+        if (!IsObjectId(verifiedTree)) return evidence;
+
+        var rejected = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in sources)
+        {
+            if (!string.Equals(verifiedTree, source.TestedTree, StringComparison.OrdinalIgnoreCase)) continue;
+            // Without the schedule we cannot tell which classes are absent from this attempt's TRX.
+            if (source.ExpectedClasses is not { } expected)
+            {
+                reportFallback?.Invoke($"reason=lane-plan-unavailable attempt={source.AttemptId}");
+                evidence.Clear();
+                return evidence;
+            }
+
+            var rows = new List<AcceptanceTrxClassOutcome>();
+            var complete = source.TrxPaths.Count > 0;
+            if (!complete) reportFallback?.Invoke($"reason=trx-paths-missing attempt={source.AttemptId}");
+            foreach (var path in source.TrxPaths.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var read = AcceptanceTrxFailureReader.ReadClassOutcomes(path);
+                if (read.Status != AcceptanceTrxReadStatus.Readable)
+                {
+                    reportFallback?.Invoke($"reason=trx-unavailable attempt={source.AttemptId} status={read.Status} path={path}");
+                    complete = false;
+                    continue;
+                }
+                rows.AddRange(read.Rows);
+            }
+
+            if (!complete)
+            {
+                rejected.UnionWith(expected);
+                rejected.UnionWith(rows.Select(row => row.ClassName));
+                continue;
+            }
+
+            var byClass = rows.ToLookup(row => row.ClassName, StringComparer.Ordinal);
+            rejected.UnionWith(expected.Where(name => !byClass.Contains(name)));
+            foreach (var group in byClass)
+            {
+                if (group.Any(row => !string.Equals(row.Outcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrWhiteSpace(row.TestName) || string.IsNullOrWhiteSpace(row.DeclaredClass) ||
+                    string.IsNullOrWhiteSpace(row.Method)))
+                {
+                    rejected.Add(group.Key);
+                    continue;
+                }
+
+                if (!evidence.TryGetValue(group.Key, out var passing))
+                    evidence.Add(group.Key, passing = new(new(StringComparer.Ordinal), group.Select(row =>
+                        new AcceptanceReusedTest(row.TestName!, row.DeclaredClass!, row.Method!, row.DisplayName)).ToArray()));
+                else if (!passing.Tests.Select(test => test.TestName).Order(StringComparer.Ordinal)
+                    .SequenceEqual(group.Select(row => row.TestName!).Order(StringComparer.Ordinal)))
+                {
+                    rejected.Add(group.Key);
+                    continue;
+                }
+                passing.AttemptIds.Add(source.AttemptId);
+            }
+        }
+
+        foreach (var name in rejected) evidence.Remove(name);
+        return evidence;
+    }
+
+    internal static IReadOnlyDictionary<string, MainFullVerificationClassEvidence> PlanTreeReuse(
+        string checkout, string commit, string soloAttemptRoot,
+        Func<string, IEnumerable<MainFullVerificationReuseSource>>? readTrainSources = null,
+        Action<string>? reportFallback = null)
+    {
+        if (!IsObjectId(commit)) return ResolveTreeReuse(null, []);
+        try
+        {
+            var solo = Directory.Exists(soloAttemptRoot)
+                ? Directory.EnumerateFiles(soloAttemptRoot, "*.attempt.json", SearchOption.AllDirectories)
+                    .Select(path => (Path: path, Attempt: ReadSoloAttempt(path, ReportFallback)))
+                    .Where(entry => entry.Attempt is not null)
+                    .Select(entry => (entry.Path, Attempt: entry.Attempt!)).ToArray()
+                : [];
+            // A solo gate may rebase after launch. The terminal head identifies what ran.
+            var trees = ReadCommitTrees(checkout, solo.Select(entry => entry.Attempt.BranchHeadSha!).Append(commit));
+            if (!trees.TryGetValue(commit, out var verifiedTree))
+            {
+                ReportFallback("reason=verified-tree-unavailable");
+                return ResolveTreeReuse(null, []);
+            }
+
+            var sources = new List<MainFullVerificationReuseSource>();
+            foreach (var (path, attempt) in solo)
+            {
+                if (!trees.TryGetValue(attempt.BranchHeadSha!, out var testedTree))
+                {
+                    ReportFallback($"reason=solo-tested-tree-unavailable attempt={attempt.AttemptId}");
+                    continue;
+                }
+
+                if (string.Equals(testedTree, verifiedTree, StringComparison.OrdinalIgnoreCase))
+                    sources.Add(ReadSoloSource(path, attempt, testedTree));
+            }
+
+            return ResolveTreeReuse(verifiedTree, sources.Concat(readTrainSources?.Invoke(verifiedTree) ?? []), ReportFallback);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or
+            NotSupportedException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            ReportFallback($"reason=attempt-census-unavailable error={ex.GetType().Name}");
+            return ResolveTreeReuse(null, []);
+        }
+
+        void ReportFallback(string detail) => reportFallback?.Invoke($"MAIN_FULL_VERIFICATION_REUSE_FALLBACK commit={commit} {detail}");
+    }
+
+    private static ConductorParallelAcceptanceAttempt? ReadSoloAttempt(string path, Action<string> reportFallback)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var attempt = JsonSerializer.Deserialize<ConductorParallelAcceptanceAttempt>(stream, AttemptJson)
+                ?? throw new JsonException("Solo attempt metadata is empty.");
+            if (attempt.Kind != ConductorParallelAcceptanceAttemptCoordinator.GateDispatchKind ||
+                attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Passed)
+                return null;
+            if (!string.IsNullOrWhiteSpace(attempt.AttemptId) && IsObjectId(attempt.BranchHeadSha)) return attempt;
+
+            reportFallback($"reason=solo-tested-tree-unavailable path={path}");
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            reportFallback($"reason=solo-record-unavailable error={ex.GetType().Name} path={path}");
+            return null;
+        }
+    }
+
+    private static MainFullVerificationReuseSource ReadSoloSource(string path, ConductorParallelAcceptanceAttempt attempt,
+        string testedTree)
+    {
+        var directory = Path.GetDirectoryName(path)!;
+        // The goal directory is shared by attempts. The test runner scopes each TRX name
+        // to its execution prefix; partition cache hits keep their original paths.
+        var paths = (attempt.TestResultPaths ?? []).Select(result => Path.GetFullPath(result, directory))
+            .Where(result => string.Equals(Path.GetDirectoryName(result), directory, StringComparison.OrdinalIgnoreCase) &&
+                Path.GetFileName(result).StartsWith(attempt.AttemptId + ".", StringComparison.Ordinal))
+            .ToArray();
+        var lanePlan = Path.Combine(directory, attempt.AttemptId + AcceptanceGateLanePlan.ArtifactSuffix);
+        return new(attempt.AttemptId, testedTree, paths, ReadExpectedClasses(lanePlan, attempt.AttemptId));
+    }
+
+    internal static IEnumerable<MainFullVerificationReuseSource> ReadTrainReuseSources(string verifiedTree,
+        IEnumerable<ConductorGroupedGateAttempt> attempts, Func<string, MergeTrainReceipt?> readReceipt)
+    {
+        foreach (var attempt in attempts)
+        {
+            if (attempt.Kind != "train" || !string.Equals(verifiedTree, attempt.CombinedTreeRevision, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!File.Exists(attempt.ResultPath)) continue;
+
+            using var stream = new FileStream(attempt.ResultPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var result = JsonSerializer.Deserialize<TrainGateResult>(stream);
+            if (result is not { Status: "completed", Verdict: "passed", ReceiptId: { Length: > 0 } receiptId } ||
+                result.IdentityValue != attempt.IdentityValue)
+                continue;
+
+            var receipt = readReceipt(attempt.IdentityValue);
+            if (receipt is not { Outcome: MergeTrainGateOutcome.Passed, GateExitCode: 0 } ||
+                receipt.ReceiptId != receiptId || !string.Equals(receipt.Identity.TrainTreeRevision, attempt.CombinedTreeRevision,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                yield return new(attempt.AttemptId, attempt.CombinedTreeRevision, [], null);
+                continue;
+            }
+
+            // The receipt's lane-plan attempt ID is the artifact basename, which may differ
+            // from the grouped holder and inner receipt attempt IDs.
+            var lanePlanPath = receipt.GateLanePlanPath;
+            var lanePlanId = lanePlanPath is not null && lanePlanPath.EndsWith(AcceptanceGateLanePlan.ArtifactSuffix, StringComparison.Ordinal)
+                ? Path.GetFileName(lanePlanPath)[..^AcceptanceGateLanePlan.ArtifactSuffix.Length] : "";
+            // MergeTrainAcceptanceStore preserves each original TRX basename after its copy index.
+            var paths = receipt.GateTestResultPaths.Where((path, index) =>
+                Path.GetFileName(path).StartsWith(FormattableString.Invariant($"{index:D2}-{lanePlanId}."), StringComparison.Ordinal))
+                .ToArray();
+            yield return new(attempt.AttemptId, attempt.CombinedTreeRevision, paths,
+                ReadExpectedClasses(lanePlanPath, lanePlanId));
+        }
+    }
+
+    private sealed record TrainGateResult(string? IdentityValue, string? Status, string? Verdict, string? ReceiptId);
+
+    private static IReadOnlyCollection<string>? ReadExpectedClasses(string? lanePlanPath, string attemptId)
+    {
+        var plan = lanePlanPath is null ? null : new OwnerConsoleGateLanePlanReader().Read(lanePlanPath, attemptId);
+        if (plan?.SelectedExecution is not { ExecutedClassCount: { } count, Lanes: { } lanes } selection ||
+            lanes.Any(lane => lane is null || lane.SelectedClasses is null || lane.SkippedClasses is null))
+            return null;
+
+        var classes = lanes.Where(lane => plan.Scheduled.Contains(lane.Name, StringComparer.Ordinal))
+            .SelectMany(lane => selection.Applied ? lane.SelectedClasses : lane.SelectedClasses.Concat(lane.SkippedClasses))
+            .Concat((plan.ClassOverlapRemovals ?? []).Select(removal => removal?.ClassName ?? ""))
+            .ToHashSet(StringComparer.Ordinal);
+        if (classes.Count != count) return null;
+
+        // The selected-execution count covers its lanes separately from obligation-retained checks.
+        foreach (var check in plan.ObligationRetainedChecks ?? [])
+        {
+            if (check?.Classes is not { Count: > 0 } retainedClasses ||
+                !plan.Scheduled.Contains(check.CheckName, StringComparer.Ordinal))
+                return null;
+            classes.UnionWith(retainedClasses);
+        }
+
+        return classes.All(name => !string.IsNullOrWhiteSpace(name)) ? classes : null;
+    }
+
+    private static Dictionary<string, string> ReadCommitTrees(string checkout, IEnumerable<string> commits)
+    {
+        var revisions = commits.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var trees = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var gitDirectory = GitRevisionReader.ResolveCommonDirectoryOrNull(checkout, environmentOverrides: null);
+        if (gitDirectory is null) return trees;
+
+        var input = string.Join('\n', revisions.Select(revision => $"{revision}^{{tree}}")) + "\n";
+        var result = GitCli.RunWithStandardInput(checkout, 15_000, input, "--no-replace-objects", $"--git-dir={gitDirectory}",
+            "cat-file", "--batch-check=%(objectname)");
+        if (!result.Succeeded || result.DrainTimedOut) return trees;
+
+        var lines = result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length != revisions.Length) return trees;
+        for (var index = 0; index < revisions.Length; index++)
+            if (IsObjectId(lines[index])) trees.Add(revisions[index], lines[index]);
+        return trees;
+    }
+
+    private static bool IsObjectId(string? revision) => revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
 
     private MainFullVerificationResult Execute(string commit, string? lastPassed, DotnetBuildEnvironmentLease lease,
         CancellationToken cancellationToken)
@@ -40,12 +281,14 @@ internal sealed class MainFullVerificationRunner(
             if (!string.Equals(GoalWorktrees.ResolveRequiredRef(checkout, "HEAD"), commit, StringComparison.OrdinalIgnoreCase))
                 return new("incomplete", "checkout-revision-mismatch");
 
-            var verification = RunAttempt(verifier, checkout, commit, lease, cancellationToken, workspace);
-            return ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
-                (test, token) => MainFullVerificationConfirmation.RunFocused(verifier, checkout, lease,
-                    workspace, verification.Checks ?? [], test, token),
-                commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine,
-                cancellationToken);
+            var reuse = PlanTreeReuse(checkout, commit, Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"),
+                readTrainSources, error ?? Console.Error.WriteLine);
+            return ExecutePlan(reuse, exclusions => RunAttempt(verifier, checkout, commit, lease, cancellationToken, workspace, exclusions),
+                verification => ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
+                    (test, token) => MainFullVerificationConfirmation.RunFocused(verifier, checkout, lease,
+                        workspace, verification.Checks ?? [], test, token),
+                    commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine,
+                    cancellationToken));
         }
         finally
         {
@@ -60,12 +303,46 @@ internal sealed class MainFullVerificationRunner(
 
     internal static AcceptanceVerificationResult RunAttempt(IGoalAcceptanceVerifier verifier, string checkout,
         string commit, DotnetBuildEnvironmentLease? lease, CancellationToken cancellationToken,
-        OrchestratorWorkspace workspace) =>
+        OrchestratorWorkspace workspace, AcceptanceMainTreeReuse? exclusions = null) =>
         AcceptanceExecutionRunner.RunAttempt(verifier, checkout, goalId: null, changedFiles: null,
             lease?.Environment.BuildPermitIndex, lease, cancellationToken,
             AcceptanceExecutionRunner.WithWorkspaceBudget(workspace, new(RunId: RunId(commit),
                 ProjectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, IntegrationBranch: workspace.IntegrationBranch,
-                PinnedMainCommit: commit)));
+                PinnedMainCommit: commit) { MainTreeReuse = exclusions }));
+
+    internal static MainFullVerificationResult ExecutePlan(
+        IReadOnlyDictionary<string, MainFullVerificationClassEvidence> reuse,
+        Func<AcceptanceMainTreeReuse?, AcceptanceVerificationResult> execute,
+        Func<AcceptanceVerificationResult, MainFullVerificationResult> conclude)
+    {
+        IReadOnlySet<string> excluded = new HashSet<string>(StringComparer.Ordinal);
+        var verification = execute(reuse.Count == 0 ? null :
+            new AcceptanceMainTreeReuse(reuse.ToDictionary(item => item.Key, item => item.Value.Tests, StringComparer.Ordinal),
+                classes => excluded = classes));
+        return conclude(verification) with
+        {
+            ReusedClassCount = excluded.Count,
+            ReusedFromAttempts = excluded.Count == 0 ? null : excluded.SelectMany(name => reuse[name].AttemptIds)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+            ExecutedClassCount = CountExecutedClasses(verification)
+        };
+    }
+
+    private static int? CountExecutedClasses(AcceptanceVerificationResult verification)
+    {
+        var classes = new HashSet<string>(StringComparer.Ordinal);
+        var paths = verification.TestResultPaths ?? [];
+        foreach (var path in paths)
+        {
+            var read = AcceptanceTrxFailureReader.ReadClassOutcomes(path);
+            if (read.Status != AcceptanceTrxReadStatus.Readable) return null;
+            classes.UnionWith(read.Rows.Where(row => row.TestName is not null &&
+                (string.Equals(row.Outcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
+                 AcceptanceTrxOutcomeTaxonomy.IsFatal(row.Outcome) ||
+                 string.Equals(row.Outcome, "Inconclusive", StringComparison.OrdinalIgnoreCase))).Select(row => row.ClassName));
+        }
+        return paths.Count > 0 || verification.Passed && !verification.Skipped ? classes.Count : null;
+    }
 
     internal static MainFullVerificationResult ConcludeAndRecord(AcceptanceVerificationResult verification,
         Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,
@@ -184,3 +461,8 @@ internal sealed class MainFullVerificationRunner(
 
 internal sealed record MainFullVerificationRun(
     Func<string?, CancellationToken, MainFullVerificationResult> Execute, IDisposable? Lease = null);
+
+internal sealed record MainFullVerificationReuseSource(string AttemptId, string TestedTree,
+    IReadOnlyList<string> TrxPaths, IReadOnlyCollection<string>? ExpectedClasses);
+
+internal sealed record MainFullVerificationClassEvidence(HashSet<string> AttemptIds, IReadOnlyList<AcceptanceReusedTest> Tests);

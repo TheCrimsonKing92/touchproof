@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Runtime.ExceptionServices;
 using System.Runtime.CompilerServices;
+using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
@@ -32,7 +33,8 @@ public sealed partial class GoalAcceptanceVerifier
         IReadOnlyList<AcceptanceManifestCheck> candidateManifestChecks,
         AcceptanceGateEngineSettings candidateSettings,
         bool ownerApprovalSatisfied,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AcceptanceSelectedExecutionSession? selectedExecution = null)
     {
         var mainWorktreePath = ResolveMainWorktreePath(worktreePath);
         if (string.IsNullOrWhiteSpace(mainWorktreePath))
@@ -92,7 +94,7 @@ public sealed partial class GoalAcceptanceVerifier
                         string.Equals(NormalizePath(check.Project), NormalizePath(broadCheck.Project), StringComparison.OrdinalIgnoreCase));
                 if (!partitionChecks.Any())
                     partitionChecks = [broadCheck];
-                return partitionChecks
+                var partitions = partitionChecks
                     .Select(shard =>
                     {
                         var result = (completedChecks ?? throw new InvalidOperationException(
@@ -107,7 +109,15 @@ public sealed partial class GoalAcceptanceVerifier
                             result?.TestResultRunOrdinal ?? 0,
                             result?.TestResultIsExplicitCrossAttemptReuse == true, shard.AllowsEmptySelection);
                     })
-                    .ToArray();
+                    .ToList();
+                if (selectedExecution?.ReadTreeReusedClasses(broadCheck.Project!) is { Count: > 0 } reused)
+                {
+                    var owner = _executionContext as AcceptanceAttemptExecutionOwner
+                        ?? throw new InvalidOperationException("Tree reuse requires a verification attempt owner.");
+                    partitions.Add(WriteTreeReusePartition(owner.ResultsPrefix, broadCheck.Project!, reused,
+                        owner.MainTreeReuse!.PassedClasses));
+                }
+                return partitions;
             }
 
             Task<AcceptanceStructuralCoverageBaseline?> PrepareBaselineAsync(
@@ -167,6 +177,26 @@ public sealed partial class GoalAcceptanceVerifier
         }
 
         return new StructuralCoveragePreparation(projects, checks => completedChecks = checks, null);
+    }
+
+    internal static TestPartitionCoverage WriteTreeReusePartition(string resultsPrefix, string project,
+        IReadOnlySet<string> reusedClasses, IReadOnlyDictionary<string, IReadOnlyList<AcceptanceReusedTest>> evidence)
+    {
+        if (reusedClasses.Count == 0 || reusedClasses.Any(name => evidence[name].Count == 0))
+            throw new InvalidOperationException("Tree reuse requires passing TRX rows for the excluded classes.");
+
+        var tests = reusedClasses.Order(StringComparer.Ordinal).SelectMany(name => evidence[name]).ToArray();
+        var path = resultsPrefix + "-" + AcceptanceArtifactFileNames.BoundFileName(
+            project.Replace('/', '_').Replace('\\', '_'), ".tree-reuse.trx");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        new XDocument(new XElement("TestRun",
+            new XElement("TestDefinitions", tests.Select((test, index) =>
+                new XElement("UnitTest", new XAttribute("id", index), new XElement("TestMethod",
+                    new XAttribute("className", test.DeclaredClass), new XAttribute("name", test.Method))))),
+            new XElement("Results", tests.Select((test, index) =>
+                new XElement("UnitTestResult", new XAttribute("testId", index), new XAttribute("outcome", "Passed"),
+                    new XAttribute("testName", test.DisplayName ?? test.TestName)))))).Save(path);
+        return new("main full verification tree reuse", Completed: true, [path], IsExplicitCrossAttemptReuse: true);
     }
 
     private async Task<AcceptanceCheckResult> EvaluateStructuralCoverageCheckAsync(

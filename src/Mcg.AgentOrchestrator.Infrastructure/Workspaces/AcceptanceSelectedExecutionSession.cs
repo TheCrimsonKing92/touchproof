@@ -27,6 +27,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
     private IReadOnlyList<AcceptanceTestLane> _actual = [];
     private readonly List<AcceptanceClassOverlapRemoval> _overlapRemovals = [];
     private readonly List<Check> _emptiedChecks = [];
+    private readonly Dictionary<string, HashSet<string>> _treeReusedClassesByProject = new(StringComparer.OrdinalIgnoreCase);
     private double _milliseconds;
 
     internal static async Task<AcceptanceSelectedExecutionSession> CreateAsync(
@@ -194,7 +195,11 @@ internal sealed class AcceptanceSelectedExecutionSession(
                                 .Concat(seeds.DeclaredClassesByProject.Values.SelectMany(names => names)).Concat(reached)
                                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() } };
                         }
-                        else seeds.WholeProjects.UnionWith(seeds.DeclaredClassesByProject.Keys);
+                        else
+                        {
+                            seeds.WholeProjects.UnionWith(seeds.DeclaredClassesByProject.Keys);
+                            seeds.WholeProjects.UnionWith(seeds.HelperOnlyProjects);
+                        }
                     }
                     wholeChangedTestProjects = seeds.WholeProjects;
                 }
@@ -225,7 +230,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
 
     internal (IReadOnlyList<Check> Checks, IReadOnlyList<AcceptanceTestLane> Lanes) RemoveClassOverlap(
         IReadOnlyList<Check> dispatched, IReadOnlyList<AcceptanceTestLane> lanes, IReadOnlyList<Check> required,
-        bool structuralCoverageApplies = false)
+        bool structuralCoverageApplies = false, AcceptanceMainTreeReuse? reuse = null)
     {
         var rewrites = new Dictionary<Check, (Check? Check, string[] Removed)>();
         var projects = dispatched.Where(check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
@@ -286,7 +291,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
                     new AcceptanceClassOverlapRemoval(selection.Check.Project!, item.Name, selection.Check.Name, item.Owner.Check.Name)));
             }
         }
-        if (rewrites.Count == 0) return (dispatched, lanes);
+        if (rewrites.Count == 0) return ExcludePassedTreeClasses(dispatched, lanes, reuse);
 
         var updatedLanes = new List<AcceptanceTestLane>();
         var laneSelections = new Dictionary<string, (Check? Check, string[] Removed)>(StringComparer.Ordinal);
@@ -321,8 +326,8 @@ internal sealed class AcceptanceSelectedExecutionSession(
                 }).ToArray()
             };
         _actual = updatedLanes;
-        return (dispatched.Select(check => rewrites.TryGetValue(check, out var rewrite) ? rewrite.Check : check)
-            .OfType<Check>().ToArray(), updatedLanes);
+        return ExcludePassedTreeClasses(dispatched.Select(check => rewrites.TryGetValue(check, out var rewrite) ? rewrite.Check : check)
+            .OfType<Check>().ToArray(), updatedLanes, reuse);
     }
 
     private static bool IsExecutionLane(Check check, string? filter, AcceptanceTestLane lane) =>
@@ -330,6 +335,55 @@ internal sealed class AcceptanceSelectedExecutionSession(
         check.Name.EndsWith(": " + lane.Name, StringComparison.Ordinal) &&
         !check.Name.StartsWith(FocusedReverseDependentLaneSplitter.ShardNamePrefix, StringComparison.Ordinal) &&
         filter == lane.Filter;
+
+    private (IReadOnlyList<Check> Checks, IReadOnlyList<AcceptanceTestLane> Lanes) ExcludePassedTreeClasses(
+        IReadOnlyList<Check> checks, IReadOnlyList<AcceptanceTestLane> lanes, AcceptanceMainTreeReuse? reuse)
+    {
+        if (reuse is null) return (checks, lanes);
+        var projects = checks.Where(check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(check => NormalizePath(check.Project), StringComparer.OrdinalIgnoreCase).ToArray();
+        // A solution-level check can execute classes from any project.
+        if (projects.Any(project => project.Key?.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) != true))
+            return (checks, lanes);
+
+        var inventories = projects.ToDictionary(project => project.Key!, project => ReadOverlapInventory(project.Key!)
+            .Where(reuse.PassedClasses.ContainsKey).ToHashSet(StringComparer.Ordinal), StringComparer.OrdinalIgnoreCase);
+        var uniqueClasses = inventories.Values.SelectMany(names => names).GroupBy(name => name, StringComparer.Ordinal)
+            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var rewrites = new Dictionary<Check, Check>();
+        var updatedLanes = lanes.ToDictionary(lane => lane.Name, StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            var selections = project.Select(check => AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check) &&
+                check.FocusedEvidenceTokens.Count == 0 ? ClassSelection.TryCreate(check) : null).ToArray();
+            if (selections.Any(selection => selection is null)) continue;
+            foreach (var selection in selections.OfType<ClassSelection>())
+            {
+                var removed = inventories[project.Key!].Where(name => uniqueClasses.Contains(name) && selection.Includes(name))
+                    .Order(StringComparer.Ordinal).ToArray();
+                if (removed.Length == 0) continue;
+                var rewritten = selection.Exclude(removed, keepEmpty: true)
+                    ?? throw new InvalidOperationException("A main verification partition must retain its check identity.");
+                rewrites.Add(selection.Check, rewritten);
+                if (!_treeReusedClassesByProject.TryGetValue(project.Key!, out var reused))
+                    _treeReusedClassesByProject.Add(project.Key!, reused = new(StringComparer.Ordinal));
+                reused.UnionWith(removed);
+                foreach (var lane in lanes.Where(lane => IsExecutionLane(selection.Check, selection.Filter, lane)))
+                    updatedLanes[lane.Name] = lane with
+                    {
+                        Filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(rewritten.Arguments, [])!
+                    };
+            }
+        }
+
+        if (rewrites.Count == 0) return (checks, lanes);
+        reuse.RecordExclusions(_treeReusedClassesByProject.Values.SelectMany(names => names).ToHashSet(StringComparer.Ordinal));
+        return (checks.Select(check => rewrites.GetValueOrDefault(check, check)).ToArray(),
+            lanes.Select(lane => updatedLanes[lane.Name]).ToArray());
+    }
+
+    internal IReadOnlySet<string>? ReadTreeReusedClasses(string project) =>
+        _treeReusedClassesByProject.GetValueOrDefault(NormalizePath(project)!);
 
     private IEnumerable<string> ReadOverlapInventory(string project)
     {
@@ -409,14 +463,14 @@ internal sealed class AcceptanceSelectedExecutionSession(
             catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException) { return null; }
         }
 
-        internal Check? Exclude(string[] removed)
+        internal Check? Exclude(string[] removed, bool keepEmpty = false)
         {
             var tokens = (Filter ?? "").Split(['&', '|'], StringSplitOptions.RemoveEmptyEntries)
                 .Select(token => token.Trim().Trim('(', ')').Trim()).Where(token => token.Length > 0).ToArray();
             var remaining = ExactClasses.Where(Includes).Except(removed, StringComparer.Ordinal).ToArray();
-            if (ExactOnly && remaining.Length == 0) return null;
+            if (ExactOnly && remaining.Length == 0 && !keepEmpty) return null;
 
-            var filter = ExactOnly
+            var filter = ExactOnly && remaining.Length > 0
                 ? "(" + string.Join('|', remaining.Select(name => "FullyQualifiedName=" + name)) + ")" +
                     string.Concat(tokens.Where(token => token.Contains('!')).Select(token => "&" + token))
                 : (string.IsNullOrWhiteSpace(Filter) ? "" : "(" + Filter + ")&") +

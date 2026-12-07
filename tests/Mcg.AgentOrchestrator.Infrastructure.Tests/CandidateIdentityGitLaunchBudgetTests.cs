@@ -5,10 +5,9 @@ using GitLaunches = GoalRepositoryWorktreeProvisionerFixtureSeedTests.GitLaunche
 
 public sealed class CandidateIdentityGitLaunchBudgetTests
 {
-    // The warm b29cca41c path is status, merge-base, diff (paths), diff (patch), patch-id.
-    // The bypass below measures that same direct manifest computation after warming the base closure.
-    // 52a3a67c added rev-parse and --icase-pathspecs ls-files per key read: two on a hit, four on a miss.
-    private const int PreMemoCandidateIdentityLaunches = 5;
+    // Warmup fills the merge-base and base-closure memos. The warm path launches
+    // status, diff (paths), diff (patch), and patch-id.
+    private const int WarmCandidateIdentityLaunches = 4;
     private const string Manifest = """
         {
           "version": 1,
@@ -49,14 +48,16 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
             return identity;
         }, fixture.ReadEnvironment);
 
-        _ = ReadCandidate(Direct, memo: null);
-        var (baseline, baselineCommands) = Measure("pre-memo bypass", Direct, null);
+        var (_, warmupCommands) = Measure("warmup", Direct, null);
+        Assert.Single(warmupCommands, command => command == "merge-base");
+        var (baseline, baselineCommands) = Measure("manifest memo bypass", Direct, null);
         var (miss, missCommands) = Measure("memo miss", null, memo);
         var (hit, hitCommands) = Measure("memo hit", null, memo);
 
-        Assert.Equal(PreMemoCandidateIdentityLaunches, baselineCommands.Length);
-        Assert.InRange(missCommands.Length, 0, PreMemoCandidateIdentityLaunches);
-        Assert.InRange(hitCommands.Length, 0, PreMemoCandidateIdentityLaunches);
+        Assert.DoesNotContain("merge-base", baselineCommands.Concat(missCommands).Concat(hitCommands));
+        Assert.Equal(WarmCandidateIdentityLaunches, baselineCommands.Length);
+        Assert.InRange(missCommands.Length, 0, WarmCandidateIdentityLaunches);
+        Assert.InRange(hitCommands.Length, 0, WarmCandidateIdentityLaunches);
         Assert.Equal(baseline, miss);
         Assert.Equal(baseline, hit);
         Assert.True(calls == 1, $"Expected one effective plan computation, observed {calls}. " +

@@ -608,7 +608,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var deferredNames = deferredChecks.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
         var executableChecks = deferredNames.Count == 0 ? scopedDispatch : scopedDispatch.Where(check => !deferredNames.Contains(check.Name)).ToArray();
         var (dispatchedChecks, dispatchedLanes) = selectedExecution.RemoveClassOverlap(executableChecks,
-            infrastructureTestLanes, policyRequiredChecks, structuralCoverageApplies);
+            infrastructureTestLanes, policyRequiredChecks, structuralCoverageApplies, executionOwner.MainTreeReuse);
         var (partitionVerdictCache, remoteLanes) = CreatePartitionVerdictCacheAndRemoteLanes(
             goalId, worktreePath, dispatchedChecks, engineSettings, executionOwner,
             engineSettings.BalancedLanePool is null ? null : ComputeEffectiveAcceptancePlanIdentity(
@@ -628,7 +628,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 ReferenceEquals(dispatchedChecks, executableChecks) ? effectiveChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
                 dispatchedLanes, worktreePath, goalId, stableSlotIndex,
                 stableSlotLease, partitionVerdictCache?.AttemptId, sanctionedRemovedTests,
-                manifest.Checks, engineSettings, ownerProtectedDecision.OwnerApprovalSatisfied, token);
+                manifest.Checks, engineSettings, ownerProtectedDecision.OwnerApprovalSatisfied, token, selectedExecution);
         }
 
         var checks = new List<AcceptanceCheckResult>();
@@ -3220,17 +3220,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             project,
             destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
 
-    private static string[] ResolveDeletedTestFilesCore(
-        string worktreePath,
-        string project,
-        Func<string, string[], string?> resolveGitText)
-    {
-        return AcceptanceStructuralCoverageInputs.ParseDeletedTestFiles(
-            AcceptanceStructuralCoverageInputs.ResolveDeletedTestFileDiff(worktreePath, TrunkBranchName.Default, resolveGitText) ?? "",
-            project,
-            destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
-    }
-
     internal static string[] ParseDeletedTestFilesForTests(
         string output,
         string project,
@@ -3270,6 +3259,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         if (handled) return answer.ExitCode == 0 ? ParseSha(answer.Output) : null;
         try
         {
+            if (arguments is ["merge-base", var first, var second] && !first.StartsWith('-') && !second.StartsWith('-'))
+                return CommitPairReadMemo.Shared.ResolveMergeBaseScalar(worktreePath, first, second);
             var startInfo = new ProcessStartInfo
             {
                 FileName = "git",

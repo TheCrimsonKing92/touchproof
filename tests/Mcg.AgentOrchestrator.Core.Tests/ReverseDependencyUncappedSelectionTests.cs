@@ -111,7 +111,7 @@ public sealed class ReverseDependencyUncappedSelectionTests
 
         Xunit.Assert.Equal(ReverseDependencySelectionOutcome.Abandoned, selection.Outcome);
         Xunit.Assert.Equal(ReverseDependencyDegradationKind.IndexedSourceBound, selection.DegradationKind);
-        Xunit.Assert.Equal("Reverse-dependency indexing exceeded the 8500-source-file bound.", selection.Reason);
+        Xunit.Assert.Equal("Reverse-dependency indexing exceeded the 12000-source-file bound.", selection.Reason);
         Xunit.Assert.Equal(sourceFileCount, selection.Headroom!.IndexedSourceFileCount);
     }
 

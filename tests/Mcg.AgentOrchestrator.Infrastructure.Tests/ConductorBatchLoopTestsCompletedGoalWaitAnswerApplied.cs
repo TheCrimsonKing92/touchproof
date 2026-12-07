@@ -10,9 +10,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {
-    private const int CompletedWaitAnswerHangFailsafeMilliseconds = 30_000;
-
-    [Theory(Timeout = CompletedWaitAnswerHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(false, 1, false)]
     [InlineData(true, 1, false)]
     [InlineData(false, 2, false)]

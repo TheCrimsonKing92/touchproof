@@ -77,7 +77,8 @@ internal sealed class AuthorRecommendationApplication(
                 !CollaborationItemLifecycle.IsTerminal(item.Status) && item.AuthoritativeAnswer is null),
         OperatorAnswerTargetKind.HumanInput => kernel.HumanInputRequests.Any(request =>
             request.GoalId == goal.Id && request.Id.Value == targetId &&
-            !request.IsCompleted && request.AuthoritativeAnswer is null),
+            !request.IsCompleted && request.AuthoritativeAnswer is null &&
+            !OperatorIntentCoordinator.IsPlannerBriefAmendmentWithPayload(request)),
         _ => false
     };
 

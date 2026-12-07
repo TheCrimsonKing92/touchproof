@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static SoloRepairFindingRecheckEligibilityTests;
 using static SoloRepairWorkflowTests;
@@ -11,6 +12,171 @@ public sealed class SoloRepairRecheckScopeReaderTests
     private const string JsonPath = "src/Sample.App/goal-settings.json";
     private const string TouchedTestPath = "tests/Sample.Tests/SoloTests.cs";
     private const string OtherTest = "Sample.Tests.OtherTests.Fails";
+    private static readonly TimeSpan CleanlinessWaitLimit = TimeSpan.FromMinutes(2);
+
+    [Fact]
+    public async Task TickReadStartsPendingAndResolvesToTheSynchronousScope()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (candidate, main, _) = CreateMappedWorktree(fixture);
+        var tickThread = 0;
+        var checkThread = 0;
+        long backgroundStatusLaunches = 0;
+        var memo = new SoloRepairCandidateCleanlinessMemo((checkout, revision) =>
+        {
+            checkThread = Environment.CurrentManagedThreadId;
+            var (clean, counts) = FixtureGitLaunchBudget.Measure("background candidate cleanliness",
+                () => SoloRepairRecheckScopeReader.IsCleanCandidate(checkout, revision));
+            backgroundStatusLaunches = counts.Count("status");
+            return clean;
+        });
+        var coordinator = CreateCoordinator(workspace, fixture, memo);
+
+        var tickRead = Task.Factory.StartNew(() => FixtureGitLaunchBudget.Measure("tick recheck scope", () =>
+        {
+            tickThread = Environment.CurrentManagedThreadId;
+            return coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+        }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var (pending, tickLaunches) = await tickRead.WaitAsync(CleanlinessWaitLimit);
+        await WaitForCandidateCleanliness(memo.WhenReady(fixture.Goal.Id));
+
+        Assert.Equal("candidate-cleanliness-pending", pending.Reason);
+        Assert.False(pending.CanSuppress);
+        Assert.Equal(0L, tickLaunches.Count("status"));
+        Assert.Equal(1L, backgroundStatusLaunches);
+        Assert.NotEqual(tickThread, checkThread);
+
+        var resolved = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+        var synchronous = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
+        Assert.Equal("resolved", resolved.Reason);
+        Assert.True(resolved.CanSuppress);
+        Assert.Equal(synchronous.Reason, resolved.Reason);
+        Assert.Equal(synchronous.CanSuppress, resolved.CanSuppress);
+        Assert.Equal(synchronous.DiffKnown, resolved.DiffKnown);
+        Assert.Equal(synchronous.ChangedPaths.ToArray(), resolved.ChangedPaths.ToArray());
+        Assert.Equal(synchronous.Selection.TestClassNames.ToArray(), resolved.Selection.TestClassNames.ToArray());
+    }
+
+    [Theory]
+    [InlineData(true, "candidate-dirty", false)]
+    [InlineData(false, "resolved", true)]
+    public async Task TickReadUsesTheCompletedWorktreeCleanliness(bool dirty, string reason, bool canSuppress)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (candidate, main, checkout) = CreateMappedWorktree(fixture);
+        if (dirty)
+            File.AppendAllText(Path.Combine(checkout, TouchedTestPath), "\n// Uncommitted change.\n");
+        var memo = new SoloRepairCandidateCleanlinessMemo();
+        var coordinator = CreateCoordinator(workspace, fixture, memo);
+
+        var pending = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+        await WaitForCandidateCleanliness(memo.WhenReady(fixture.Goal.Id));
+        Assert.Equal("candidate-cleanliness-pending", pending.Reason);
+
+        var resolved = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+        Assert.Equal(reason, resolved.Reason);
+        Assert.Equal(canSuppress, resolved.CanSuppress);
+    }
+
+    [Fact]
+    public async Task TickReadsShareOneCheckUntilEitherRevisionChanges()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (candidate, main, checkout) = CreateMappedWorktree(fixture);
+        using var releaseCheck = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var memo = new SoloRepairCandidateCleanlinessMemo((_, _) =>
+        {
+            Interlocked.Increment(ref checks);
+            started.TrySetResult();
+            if (!releaseCheck.Wait(CleanlinessWaitLimit))
+                throw new TimeoutException("The candidate cleanliness check was not released.");
+            return true;
+        });
+        var coordinator = CreateCoordinator(workspace, fixture, memo);
+
+        SoloRepairRecheckScope Read(string branch, string integration) =>
+            coordinator.ReadRecheckScope(fixture.Goal, branch, integration);
+
+        var first = Read(candidate, main);
+        var firstCompletion = memo.WhenReady(fixture.Goal.Id);
+        try
+        {
+            await started.Task.WaitAsync(CleanlinessWaitLimit);
+            Assert.Equal("candidate-cleanliness-pending", first.Reason);
+            Assert.Equal("candidate-cleanliness-pending", Read(candidate, main).Reason);
+            Assert.Same(firstCompletion, memo.WhenReady(fixture.Goal.Id));
+        }
+        finally
+        {
+            releaseCheck.Set();
+            await WaitForCandidateCleanliness(firstCompletion);
+        }
+
+        Assert.Equal("resolved", Read(candidate, main).Reason);
+        Assert.Same(firstCompletion, memo.WhenReady(fixture.Goal.Id));
+        Assert.Equal(1, Volatile.Read(ref checks));
+
+        var newCandidate = AddCandidateFile(fixture, checkout, TouchedTestPath, """
+            namespace Sample.Tests;
+            public class SoloTests { [Xunit.Fact] public void Fails() { } }
+            """);
+        await AssertNewPair(newCandidate, main, 2);
+
+        fixture.Git("checkout", "main");
+        fixture.Git("commit", "--allow-empty", "-m", "Move main without changing the merge base");
+        var newMain = fixture.Git("rev-parse", "HEAD");
+        await AssertNewPair(newCandidate, newMain, 3);
+
+        // A pair that short-circuits still supersedes the previous pair.
+        Assert.Equal("candidate-dirty", Read(main, main).Reason);
+        Assert.Equal(3, Volatile.Read(ref checks));
+        await AssertNewPair(newCandidate, newMain, 4);
+
+        async Task AssertNewPair(string branch, string integration, int expectedChecks)
+        {
+            var pending = Read(branch, integration);
+            await WaitForCandidateCleanliness(memo.WhenReady(fixture.Goal.Id));
+            Assert.Equal("candidate-cleanliness-pending", pending.Reason);
+            Assert.Equal("resolved", Read(branch, integration).Reason);
+            Assert.Equal(expectedChecks, Volatile.Read(ref checks));
+        }
+    }
+
+    [Fact]
+    public async Task TickReadKeepsACompletedErrorForThePair()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (candidate, main, _) = CreateMappedWorktree(fixture);
+        var memo = new SoloRepairCandidateCleanlinessMemo((_, _) => throw new IOException("Worktree read failed."));
+        var coordinator = CreateCoordinator(workspace, fixture, memo);
+
+        var pending = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+        var completion = memo.WhenReady(fixture.Goal.Id);
+        await WaitForCandidateCleanliness(completion);
+        Assert.Equal("candidate-cleanliness-pending", pending.Reason);
+
+        var error = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+        Assert.Equal("candidate-cleanliness-error", error.Reason);
+        Assert.False(error.CanSuppress);
+        Assert.Same(error, coordinator.ReadRecheckScope(fixture.Goal, candidate, main));
+        Assert.Same(completion, memo.WhenReady(fixture.Goal.Id));
+    }
+
+    private static SoloBaselineRepairCoordinator CreateCoordinator(OrchestratorWorkspace workspace,
+        SoloAttributedFailureRouteFixture fixture, SoloRepairCandidateCleanlinessMemo memo) =>
+        new(workspace, fixture.Kernel, new ControlledVerifier(fixture.Root),
+            _ => throw new InvalidOperationException("Unexpected revision discovery."), _ => null,
+            () => throw new InvalidOperationException("Unexpected routing."),
+            _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            (_, _) => throw new InvalidOperationException("Unexpected inline execution."), candidateCleanliness: memo);
+
+    private static Task WaitForCandidateCleanliness(Task completion) => completion.WaitAsync(CleanlinessWaitLimit);
 
     [Fact]
     public void LargeDiffWithoutBuildSystemFilesResolvesDespiteUnmappedScriptAndJson()

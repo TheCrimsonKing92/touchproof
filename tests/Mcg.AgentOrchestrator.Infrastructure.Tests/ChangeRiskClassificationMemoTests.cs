@@ -1,16 +1,15 @@
-using System.Reflection;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: each integration case owns its repository and reader handle;
-// launch counts use the current test's census window without replacing global observers.
+[Collection(CommitPairReadMemoGitConfigCollection.Name)]
 public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflowTests
 {
     [Fact]
     public void Classify_UnchangedCommits_LaunchesOneDiff()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         fixture.Commit("src/Feature.cs");
         var classify = fixture.NewClassifier();
@@ -27,6 +26,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_GoalCommitMoves_RecomputesBuildTier()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         fixture.Commit("src/Feature.cs");
         var classify = fixture.NewClassifier();
@@ -45,6 +45,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_IntegrationCommitMoves_RecomputesDocsTier()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         var sourceCommit = fixture.Commit("src/Feature.cs");
         fixture.Commit("docs/feature.md");
@@ -65,6 +66,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_UnresolvedGoalBranch_RetriesOriginalBranchDiff()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         RunGit(fixture.Repo, "checkout", fixture.IntegrationBranch);
         RunGit(fixture.Repo, "branch", "-D", fixture.GoalBranch);
@@ -85,13 +87,14 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     }
 
     [Fact]
-    public void Classify_EmptyDiff_ReturnsNullAndRetries()
+    public void Classify_EmptyDiff_ReturnsNullAndSharesReadUntilCommitMoves()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         var classify = fixture.NewClassifier();
         Assert.Null(fixture.PreviousResult());
 
-        AssertDiffLaunches(2, () =>
+        AssertDiffLaunches(1, () =>
         {
             Assert.Null(classify(fixture.Goal));
             Assert.Null(classify(fixture.Goal));
@@ -104,6 +107,7 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     [Fact]
     public void Classify_FailedDiffWithResolvedRefs_ReturnsNullAndRetries()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         RunGit(fixture.Repo, "checkout", "--orphan", "unrelated");
         fixture.Commit("docs/unrelated.md");
@@ -124,43 +128,21 @@ public sealed class ChangeRiskClassificationMemoTests : AcceptanceCohortWorkflow
     }
 
     [Fact]
-    public void Classify_TwoDrivers_DoNotShareResults()
+    public void Classify_TwoDrivers_ShareOneDiff()
     {
+        using var config = CommitFactMemoRepository.UseDefaultGitConfig();
         using var fixture = new Fixture();
         fixture.Commit("src/Feature.cs");
         var first = fixture.NewClassifier();
         var second = fixture.NewClassifier();
 
-        AssertDiffLaunches(2, () =>
+        AssertDiffLaunches(1, () =>
         {
             Assert.Equal(ChangeRiskTier.Behavior, first(fixture.Goal));
             Assert.Equal(ChangeRiskTier.Behavior, second(fixture.Goal));
             Assert.Equal(ChangeRiskTier.Behavior, first(fixture.Goal));
             Assert.Equal(ChangeRiskTier.Behavior, second(fixture.Goal));
         });
-    }
-
-    [Fact]
-    public void GetOrAdd_257thKey_EvictsOldestDespiteRecentHit()
-    {
-        var memo = new ChangeRiskClassificationMemo();
-        var computations = 0;
-        ChangeRiskTier? Compute() { computations++; return ChangeRiskTier.Behavior; }
-        ChangeRiskTier? Read(int key) => memo.GetOrAdd("integration", key.ToString("x40"), Compute);
-
-        for (var key = 0; key < 256; key++) Assert.Equal(ChangeRiskTier.Behavior, Read(key));
-        Assert.Equal(256, memo.Count);
-        Assert.Equal(ChangeRiskTier.Behavior, Read(0));
-        Assert.Equal(256, computations);
-        Assert.Null(memo.GetOrAdd("integration", "failed", () => null));
-        Assert.Equal(ChangeRiskTier.Behavior, Read(256));
-        Assert.Equal(256, memo.Count);
-        Assert.Equal(257, computations);
-        Assert.Equal(ChangeRiskTier.Behavior, Read(1));
-        Assert.Equal(257, computations);
-        Assert.Equal(ChangeRiskTier.Behavior, Read(0));
-        Assert.Equal(258, computations);
-        Assert.Equal(256, memo.Count);
     }
 
     private static void AssertDiffLaunches(int expected, Action action)

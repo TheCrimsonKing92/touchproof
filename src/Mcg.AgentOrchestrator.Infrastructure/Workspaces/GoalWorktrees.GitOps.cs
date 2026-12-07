@@ -282,8 +282,8 @@ public static partial class GoalWorktrees
     private static GoalWorktreeChangedFilesResult ResolveChangedFiles(
         string executionDirectory, string baseline, string candidate, Func<string, string[], GitCli.GitResult> gitRunner)
     {
-        var diff = gitRunner(executionDirectory, ["diff", "--name-only", $"{baseline}...{candidate}"]);
-        if (diff.DrainTimedOut)
+        var changedFiles = CommitPairReadMemo.Shared.ChangedFiles(executionDirectory, baseline, candidate, gitRunner);
+        if (changedFiles.UncacheableCommand is { DrainTimedOut: true })
         {
             return new GoalWorktreeChangedFilesResult(
                 false,
@@ -291,7 +291,7 @@ public static partial class GoalWorktrees
                 "git diff output drain timed out");
         }
 
-        if (!diff.Succeeded)
+        if (changedFiles.UncacheableCommand is { Succeeded: false } diff)
         {
             return new GoalWorktreeChangedFilesResult(
                 false,
@@ -301,8 +301,7 @@ public static partial class GoalWorktrees
                     : diff.Error.Trim());
         }
 
-        var files = diff.Output
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var files = changedFiles.Value
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();

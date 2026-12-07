@@ -22,14 +22,22 @@ internal sealed class SoloRepairRecheckScopeMemo
 
         try
         {
-            return entry.Scope.Value;
+            var scope = entry.Scope.Value;
+            if (scope.Reason == SoloRepairRecheckScopeReader.CleanlinessPendingReason)
+                RemoveIfCurrent();
+            return scope;
         }
         catch
+        {
+            RemoveIfCurrent();
+            throw;
+        }
+
+        void RemoveIfCurrent()
         {
             lock (_lock)
                 if (_entries.TryGetValue(goal, out var current) && ReferenceEquals(current, entry))
                     _entries.Remove(goal);
-            throw;
         }
     }
 }

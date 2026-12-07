@@ -7,7 +7,8 @@ internal sealed record MainFullVerificationRecord(
 
 internal sealed record MainFullVerificationResult(
     string Outcome, string? Detail = null, IReadOnlyList<MainFullVerificationFailure>? Failures = null,
-    bool FromRunException = false, IReadOnlyList<string>? Unconfirmed = null)
+    bool FromRunException = false, IReadOnlyList<string>? Unconfirmed = null,
+    int ReusedClassCount = 0, IReadOnlyList<string>? ReusedFromAttempts = null, int? ExecutedClassCount = null)
 {
     internal const string PassedWithUnconfirmed = "passed-with-unconfirmed";
 }

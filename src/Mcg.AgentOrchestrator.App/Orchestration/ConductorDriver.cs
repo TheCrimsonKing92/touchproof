@@ -250,9 +250,9 @@ internal sealed partial class ConductorDriver
             workspace, _cohortCleanupHooks.BuildStorageRoot);
         var eventWriter = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch, committed: GoalLifecycleChangeSink.Create(workspace));
         _cohortKernel = kernel;
-        ConfigureCandidateIdentity(kernel, workspace);
+        ConfigureCandidateIdentity(kernel, workspace, runAcceptanceAttemptsInCurrentProcess);
         _cohortWorkspace = workspace;
-        PreTesterPlanningAttempts = runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreatePreTesterTestImpactPlan(workspace);
+        (PreTesterPlanningAttempts, PreReviewPlanningAttempts) = OwnedChildAttemptCoordinatorFactory.CreateTestImpactPlanning(workspace, runAcceptanceAttemptsInCurrentProcess);
         _soloBaselineRepair = new(workspace, kernel, acceptanceVerifier, _soloRepairTickRevisions.WrapReader(ReadCurrentCohortAttributionRevisions),
             ReadSoloAcceptanceContext, () => SoloAcceptanceFailure, GetFacts, WriteEscalation,
             (key, token) => CohortPartitionStableSlotLeaseSource?.Invoke(key, token) ?? _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(key, token),

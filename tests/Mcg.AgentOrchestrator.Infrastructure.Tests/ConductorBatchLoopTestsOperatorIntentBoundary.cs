@@ -10,8 +10,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class ConductorBatchLoopTestsOperatorIntentBoundary(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {
-    private const int BoundaryHangFailsafeMilliseconds = 30_000;
-
     [Xunit.Fact]
     public async Task Retry_IsDurableBeforeUnrelatedSweepAndCleanup()
     {
@@ -141,7 +139,7 @@ public sealed class ConductorBatchLoopTestsOperatorIntentBoundary(ITestOutputHel
         finally { TryDeleteDirectory(root); }
     }
 
-    [Xunit.Theory(Timeout = BoundaryHangFailsafeMilliseconds)]
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
     [Xunit.Trait("Category", "CrossTick")]
@@ -294,7 +292,7 @@ public sealed class ConductorBatchLoopTestsOperatorIntentBoundary(ITestOutputHel
         finally { TryDeleteDirectory(root); }
     }
 
-    [Xunit.Fact(Timeout = BoundaryHangFailsafeMilliseconds)]
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
     public async Task WakeArrival_IsAppliedBeforeWakeMaintenance()
     {
@@ -328,7 +326,7 @@ public sealed class ConductorBatchLoopTestsOperatorIntentBoundary(ITestOutputHel
         finally { TryDeleteDirectory(root); }
     }
 
-    [Xunit.Fact(Timeout = BoundaryHangFailsafeMilliseconds)]
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
     public async Task CheckpointHold_PreservesClaimedEffectUntilRecoveryBeforeMaintenance()
     {
@@ -368,7 +366,7 @@ public sealed class ConductorBatchLoopTestsOperatorIntentBoundary(ITestOutputHel
         finally { TryDeleteDirectory(root); }
     }
 
-    [Xunit.Fact(Timeout = BoundaryHangFailsafeMilliseconds)]
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
     public async Task WakeAndStop_ReconcilesWithoutClaimingLaterIntent()
     {

@@ -84,6 +84,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(RegistryAwareMergeFixtureSetupBudgetTests), "Bounds setup of the registry-aware merge fixture and its small merge cases."),
         new(typeof(RemoteLaneSlotTimingSidecarTests), "Uses synthetic sidecar counts to check bound evaluation and result rendering."),
         new(typeof(SoloRepairFindingRecheckEligibilityTests), "Pins the probes for computing a clean or dirty repair-finding scope."),
+        new(typeof(SoloRepairRecheckScopeReaderTests), "Checks Git status launches for an individual tick scope read and its background cleanliness check."),
         new(typeof(TickTestImpactPlanMemoInProcessReuseTests), "Checks that impact-plan memo validation uses supported in-process Git reads."),
         new(typeof(WorkerBuildRepositoryFactsInProcessIdentityTests), "Pins rev-parse launches for individual repository identity lookups and their combined fallback."),
         new(typeof(WorkerBuildSeedTests), "Pins setup commands for the worker-build fixture's seeded checkout."),

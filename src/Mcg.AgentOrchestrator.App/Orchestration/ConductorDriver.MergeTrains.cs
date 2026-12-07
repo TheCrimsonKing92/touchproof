@@ -245,9 +245,9 @@ internal sealed partial class ConductorDriver
                             new ConductEventLogWriter(_cohortWorkspace.ConductEventsLogPath), pendingRecheck.Culprit.GoalId.Value,
                             detail, eventKind: "train-focused-recheck"));
                     if (receipt is null)
-                        receipt = MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path,
-                            identity, changedFiles, _mergeTrainAcceptanceStore, stableSlotLease, policy,
-                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId), clock, _utcNow, cancellationToken, attemptId);
+                        receipt = MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path, identity, changedFiles,
+                            _mergeTrainAcceptanceStore, stableSlotLease, policy, clock, _utcNow, cancellationToken, attemptId, _cohortCleanupHooks.BuildStorageRoot,
+                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId));
                 }
                 catch (AcceptanceInfrastructureDeferredException ex)
                     when (ex.ReasonCode == GateToolResolutionPreflight.MissingToolsReasonCode)

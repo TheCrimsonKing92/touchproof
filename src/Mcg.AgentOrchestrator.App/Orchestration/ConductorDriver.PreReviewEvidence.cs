@@ -6,6 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
+    internal PreReviewPlanningAttemptCoordinator? PreReviewPlanningAttempts { get; set; }
+
     private readonly object _testImpactDegradedEventLock = new();
     private readonly HashSet<(string GoalId, string CandidateSha)> _testImpactDegradedCandidates = [];
     private ConductEventLogWriter? _testImpactDegradedEventWriter;
@@ -57,14 +59,11 @@ internal sealed partial class ConductorDriver
         GoalLifecycleState fromState,
         out ConductorAdvanceResult result)
     {
-        result = default!;
-        var reviewerTask = goal.Tasks.FirstOrDefault(task => task.RequiredRole == AgentRole.Reviewer);
-        if (reviewerTask is null ||
-            reviewerTask.Status != WorkTaskStatus.Assigned ||
-            !TasksBefore(goal, reviewerTask).All(task => task.Status == WorkTaskStatus.Completed))
-        {
-            return false;
-        }
+        var (reviewerTask, planningHold) = PreReviewPlanningAttemptCoordinator.PrepareReviewer(
+            goal, PreReviewPlanningAttempts, _testImpactPlanMemo, fromState);
+        result = planningHold is null ? default! : MakeResult(goal.Id.Value, goalPrefix, policy, planningHold);
+        if (reviewerTask is null)
+            return planningHold is not null;
 
         var context = _getPreReviewEvidenceContext(goal);
         var (failingIdentities, laneClasses) = FailedGateFocusedClasses.ReadSets(
