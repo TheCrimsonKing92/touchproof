@@ -36,7 +36,8 @@ public sealed class WorktreeStatusScannerParityTests
         if (site == Site.FastForward)
         {
             var worktree = Path.Combine(fixture.Root, "candidate");
-            fixture.Git("worktree", "add", "-b", "candidate", worktree);
+            // Keep the seed files LF in the linked checkout while testing status with autocrlf enabled.
+            fixture.Git("-c", "core.autocrlf=false", "worktree", "add", "-b", "candidate", worktree);
             fixture.Git("commit", "--allow-empty", "-m", "advance base");
             advanced = fixture.Git("rev-parse", "HEAD").Trim();
             fixture.Repo = worktree;
