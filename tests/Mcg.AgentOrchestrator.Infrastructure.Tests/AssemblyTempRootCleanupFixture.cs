@@ -33,7 +33,8 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
         LaunchLockAttribution? attribution = null,
         Action? flushCpuSampler = null,
         Func<string, IReadOnlyList<OpenConnection>>? findOpenConnections = null,
-        Func<string, AssemblyTempRootCleanupHolderReport>? describeHolders = null)
+        Func<string, AssemblyTempRootCleanupHolderReport>? describeHolders = null,
+        Func<int, IEnumerable<string>?>? moduleReader = null)
     {
         this.releaseOwnedRoot = releaseOwnedRoot;
         this.diagnostics = diagnostics;
@@ -42,7 +43,7 @@ public sealed class AssemblyTempRootCleanupFixture : IAsyncDisposable
         this.flushCpuSampler = flushCpuSampler;
         this.findOpenConnections = findOpenConnections ?? connectionTracker.FindWithin;
         this.describeHolders = describeHolders ?? (root => AssemblyTempRootCleanupHolderDiagnostics.Describe(
-            root, processSnapshot ?? ProcessCommandLines.Snapshot, currentDirectoryReader));
+            root, processSnapshot ?? ProcessCommandLines.Snapshot, currentDirectoryReader, moduleReader));
     }
 
     internal bool IsConnectionTrackerDisposed => connectionTracker.IsDisposed;
