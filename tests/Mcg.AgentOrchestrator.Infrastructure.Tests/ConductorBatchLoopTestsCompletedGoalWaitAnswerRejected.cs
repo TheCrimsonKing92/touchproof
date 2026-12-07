@@ -8,9 +8,7 @@ using Fixture = ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied.Fixture;
 public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {
-    private const int CompletedWaitRejectionHangFailsafeMilliseconds = 30_000;
-
-    [Fact(Timeout = CompletedWaitRejectionHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task Answer_NonDeferredWait_KeepsTerminalRejection()
     {
         using var fixture = await Fixture.Create(availability: "post-implementation");
@@ -23,7 +21,7 @@ public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected(ITest
         Assert.False(Assert.Single(durable.HumanInputRequests).IsCompleted);
     }
 
-    [Fact(Timeout = CompletedWaitRejectionHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task NonAnswer_WithDeferredWait_KeepsTerminalRejection()
     {
         using var fixture = await Fixture.Create();
@@ -36,7 +34,7 @@ public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected(ITest
         Assert.False(Assert.Single((await fixture.Reload()).HumanInputRequests).IsCompleted);
     }
 
-    [Theory(Timeout = CompletedWaitRejectionHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Answer_ClosedWaitOrNoOpenBareTarget_KeepsTerminalRejection(bool bare)
@@ -52,7 +50,7 @@ public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected(ITest
         Assert.Equal("Earlier observation", wait.Answer);
     }
 
-    [Fact(Timeout = CompletedWaitRejectionHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task Answer_UnknownExplicitTarget_KeepsTerminalRejection()
     {
         using var fixture = await Fixture.Create();
@@ -64,7 +62,7 @@ public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected(ITest
         Assert.False(Assert.Single((await fixture.Reload()).HumanInputRequests).IsCompleted);
     }
 
-    [Fact(Timeout = CompletedWaitRejectionHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task BareAnswer_TwoOpenWaits_RejectsWithBothIdsAndDistinctReason()
     {
         using var fixture = await Fixture.Create(waitCount: 2);

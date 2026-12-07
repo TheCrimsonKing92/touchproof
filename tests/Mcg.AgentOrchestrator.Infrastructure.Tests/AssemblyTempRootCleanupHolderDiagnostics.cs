@@ -1,8 +1,9 @@
+using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record AssemblyTempRootCleanupHolder(
     int ProcessId, int ParentProcessId, string ParentLive, string Image, string Match,
-    string? CurrentDirectory, string? CommandLine);
+    string? CurrentDirectory, string? CommandLine, string? ModulePath = null);
 
 internal sealed record AssemblyTempRootCleanupHolderReport(
     string MessageText, IReadOnlyList<string> DiagnosticLines,
@@ -15,9 +16,11 @@ internal static class AssemblyTempRootCleanupHolderDiagnostics
 
     internal static AssemblyTempRootCleanupHolderReport Describe(string root,
         Func<ProcessCommandLineSnapshot> processSnapshot,
-        Func<int, ProcessCurrentDirectoryReadResult>? currentDirectoryReader = null)
+        Func<int, ProcessCurrentDirectoryReadResult>? currentDirectoryReader = null,
+        Func<int, IEnumerable<string>?>? moduleReader = null)
     {
         currentDirectoryReader ??= WindowsNativeProcessInspection.ReadCurrentDirectory;
+        moduleReader ??= ReadLoadedModulePaths;
         try
         {
             var normalizedRoot = NormalizeRoot(root).Replace('/', '\\');
@@ -42,15 +45,23 @@ internal static class AssemblyTempRootCleanupHolderDiagnostics
                 var match = IsWithinRoot(cwd, root) ? "cwd"
                     : commandMatch ? "cmd"
                     : executableMatch ? "exe" : null;
-                if (match is null) continue;
+                string? modulePath = null;
+                if (match is null)
+                {
+                    modulePath = FirstModuleWithinRoot(process.ProcessId, root, moduleReader);
+                    if (modulePath is null) continue;
+                    match = "mod";
+                }
 
                 var parentLive = failure is not null ? "unknown"
                     : records.TryGetValue(process.ParentProcessId, out var parent) && IsLive(parent) ? "true" : "false";
                 holders.Add(new(process.ProcessId, process.ParentProcessId, parentLive,
-                    process.Name, match, cwd, process.CommandLine));
+                    process.Name, match, cwd, process.CommandLine, modulePath));
                 // Preserve established cmd/exe message lines while adding cwd evidence.
                 messages.Add($"pid={process.ProcessId} parent={process.ParentProcessId} image={process.Name} " +
-                    (!commandMatch && !executableMatch ? $"cwd={cwd} " : string.Empty) + $"cmd={process.CommandLine}");
+                    (!commandMatch && !executableMatch ? $"cwd={cwd} " : string.Empty) +
+                    (modulePath is null ? string.Empty : $"module={BoundEvidence(modulePath, out _)} ") +
+                    $"cmd={process.CommandLine}");
             }
 
             var lines = holders.Select(FormatHolder).ToList();
@@ -83,6 +94,41 @@ internal static class AssemblyTempRootCleanupHolderDiagnostics
     private static bool IsLive(ProcessInspectionRecord process) =>
         process.Status is not (ProcessInspectionStatus.Exited or ProcessInspectionStatus.DeadOrRecycled);
 
+    private static IEnumerable<string> ReadLoadedModulePaths(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            var paths = new List<string>();
+            foreach (ProcessModule module in process.Modules)
+            {
+                using (module)
+                {
+                    paths.Add(module.FileName);
+                }
+            }
+
+            return paths;
+        }
+        catch { return []; }
+    }
+
+    private static string? FirstModuleWithinRoot(int processId, string root, Func<int, IEnumerable<string>?> moduleReader)
+    {
+        try
+        {
+            string? firstMatch = null;
+            // Finish reading so a failure later in the enumeration discards even an earlier match.
+            foreach (var path in moduleReader(processId) ?? [])
+            {
+                if (firstMatch is null && IsWithinRoot(path, root)) firstMatch = path;
+            }
+
+            return firstMatch;
+        }
+        catch { return null; }
+    }
+
     private static bool IsWithinRoot(string? path, string root)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
@@ -100,11 +146,20 @@ internal static class AssemblyTempRootCleanupHolderDiagnostics
 
     private static string FormatHolder(AssemblyTempRootCleanupHolder holder)
     {
-        var truncated = holder.CommandLine?.Length > MaximumCommandLineLength;
-        var command = truncated ? holder.CommandLine![..(MaximumCommandLineLength - 3)] + "..." : holder.CommandLine;
-        return $"{Prefix} pid={holder.ProcessId} parent_pid={holder.ParentProcessId} parent_live={holder.ParentLive} " +
+        var command = BoundEvidence(holder.CommandLine, out var commandTruncated);
+        var line = $"{Prefix} pid={holder.ProcessId} parent_pid={holder.ParentProcessId} parent_live={holder.ParentLive} " +
             $"image={Quote(holder.Image)} match={holder.Match} cwd={Quote(holder.CurrentDirectory)} " +
-            $"cmd={Quote(command)} cmd_truncated={(truncated ? "true" : "false")}";
+            $"cmd={Quote(command)} cmd_truncated={(commandTruncated ? "true" : "false")}";
+        if (holder.ModulePath is null) return line;
+
+        var module = BoundEvidence(holder.ModulePath, out var moduleTruncated);
+        return line + $" module={Quote(module)} module_truncated={(moduleTruncated ? "true" : "false")}";
+    }
+
+    private static string? BoundEvidence(string? value, out bool truncated)
+    {
+        truncated = value?.Length > MaximumCommandLineLength;
+        return truncated ? value![..(MaximumCommandLineLength - 3)] + "..." : value;
     }
 
     private static string Quote(string? value) => string.IsNullOrEmpty(value) ? "none"

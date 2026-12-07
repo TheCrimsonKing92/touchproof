@@ -48,6 +48,16 @@ public sealed class WholeTestTimeoutSourceGuardTests
     [InlineData(nameof(ConductorDriverTestsGreenTesterFindingDelivery))]
     [InlineData(nameof(ConductorDriverTestsFindingEvidenceApparatusFailure))]
     [InlineData(nameof(ConductorDriverTestsUnchangedCandidateFindingRoute))]
+    [InlineData(nameof(ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied))]
+    [InlineData(nameof(ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected))]
+    [InlineData(nameof(ConductorBatchLoopTestsDrainStop))]
+    [InlineData(nameof(ConductorBatchLoopTestsExplicitParkReconciliation))]
+    [InlineData(nameof(ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests))]
+    [InlineData(nameof(ConductorBatchLoopTestsOperatorIntentBoundary))]
+    [InlineData(nameof(ConductorModelBindingSnapshotTests))]
+    [InlineData(nameof(ConductorPanelProviderAvailabilityTests))]
+    [InlineData(nameof(GateObligationSelectorDeveloperRoutingTests))]
+    [InlineData(nameof(KeyedRepositoryEvidenceExecutionTests))]
     public void FindingRoundSiblingClassesUseSharedWholeTestFailsafe(string className)
     {
         var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",

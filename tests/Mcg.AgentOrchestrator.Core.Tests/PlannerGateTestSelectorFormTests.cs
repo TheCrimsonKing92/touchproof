@@ -6,15 +6,17 @@ public sealed class PlannerGateTestSelectorFormTests
 {
     private const string Prefix = "Gate tests: owner=acceptance-gate; non-empty tests array of ";
     private const string Suffix = ". Selectorless acceptance: authorized explicit answer; Operator checks stay independent. ";
+    private const string DotnetForm = "class, exact rows or Class.Method " +
+        "(use method if any arg >50 chars, trimmed in xUnit row names)";
 
     [Fact]
-    public void DotnetStack_GateTestsSentence_MatchesBaseline()
+    public void DotnetStack_GateTestsSentence_PrefersMethodForLongTheoryArguments()
     {
-        // Independent pre-change literal, including its trailing space.
-        const string baseline = "Gate tests: owner=acceptance-gate; non-empty tests array of class, Class.Method or exact theory rows. Selectorless acceptance: authorized explicit answer; Operator checks stay independent. ";
-        Assert.Equal(baseline, Sentence(AgentOutputDirectives.WorkerResultTemplateLinesForRole(AgentRole.Planner)[0]));
-        Assert.Equal(baseline, Sentence(Directive(ProjectStack.Dotnet)));
-        Assert.Equal(baseline, Sentence(Brief(ProjectStack.Dotnet)));
+        const string expected = Prefix + DotnetForm + Suffix;
+        Assert.Equal(DotnetForm, GateTestSelectorForm.ForStack(ProjectStack.Dotnet));
+        Assert.Equal(expected, Sentence(AgentOutputDirectives.WorkerResultTemplateLinesForRole(AgentRole.Planner)[0]));
+        Assert.Equal(expected, Sentence(Directive(ProjectStack.Dotnet)));
+        Assert.Equal(expected, Sentence(Brief(ProjectStack.Dotnet)));
     }
 
     [Fact]
@@ -45,6 +47,11 @@ public sealed class PlannerGateTestSelectorFormTests
     [Fact]
     public void UnknownStack_GateTestsSentence_StatesBothForms()
     {
+        const string clauses = "on .NET, use the class or Namespace.Class.Method " +
+            "(use method if any arg >50 chars, trimmed in xUnit row names); " +
+            "on declared-command stacks, test identities use <test file>::<test name> or the bare test name";
+        Assert.Contains(clauses, GateTestSelectorForm.ForStack(null));
+
         var outputs = new[]
         {
             Brief(null), Brief(null, ["cargo"]), Brief(ProjectStack.Go),
@@ -52,14 +59,22 @@ public sealed class PlannerGateTestSelectorFormTests
             Brief(ProjectStack.Declared, ["cargo", "npm"]), Brief(ProjectStack.Declared, ["cargo", null])
         };
         foreach (var output in outputs)
-        {
-            var sentence = Sentence(output);
-            const string dotnet = "on .NET, use the class or Namespace.Class.Method";
-            const string declared = "test identities use <test file>::<test name> or the bare test name";
-            Assert.Contains(dotnet, sentence);
-            Assert.Contains(declared, sentence);
-            Assert.True(sentence.IndexOf(dotnet, StringComparison.Ordinal) < sentence.IndexOf(declared, StringComparison.Ordinal));
-        }
+            Assert.Contains(clauses, Sentence(output));
+    }
+
+    [Fact]
+    public void Refusal_UnmatchedDotnetSelector_PrefersMethodForLongTheoryArguments()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var task = new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner);
+        var goal = kernel.CreateGoal("Choose evidence", [task]);
+        var refusal = PlannerCommandSelectorValidation.Refusal(["ExampleTests.Missing"], goal, task,
+            (_, _) => [new("tests", _ => false, "dotnet-test")],
+            listing: [new("ExampleTests.Existing", "Existing")]);
+
+        Assert.NotNull(refusal);
+        Assert.Contains("match no runner-listed test identity: 'ExampleTests.Missing'", refusal);
+        Assert.Contains("Use " + DotnetForm + ".", refusal);
     }
 
     [Fact]

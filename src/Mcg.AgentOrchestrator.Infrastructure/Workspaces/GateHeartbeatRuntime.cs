@@ -146,3 +146,58 @@ internal sealed class GateHeartbeatRuntime
     private static TimeSpan Positive(TimeSpan value) =>
         value < TimeSpan.Zero ? TimeSpan.Zero : value;
 }
+
+// Check mirrors cover individual processes. This heartbeat covers the train verifier's lifetime.
+internal sealed class MergeTrainOccupancyHeartbeat : IDisposable
+{
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
+    private readonly object _gate = new();
+    private readonly string _path;
+    private readonly GateHeartbeatSnapshot _snapshot;
+    private readonly Timer _timer;
+    private bool _disposed;
+
+    private MergeTrainOccupancyHeartbeat(string path, int slot, string goalId, string runId)
+    {
+        _path = path;
+        var now = DateTimeOffset.UtcNow;
+        // The in-process verifier uses the same process identity for both heartbeat roles.
+        _snapshot = new(goalId, "merge-train", runId, slot, Environment.ProcessId, Environment.ProcessId,
+            "running", now, now, now, 0, 0, 0, RunClass: GateHeartbeatRunClass.Acceptance,
+            RunId: runId, OwnerStateDirectory: GateHeartbeatOwner.Current);
+        // Attempt to publish before the verifier enters. Refresh retries failed writes.
+        GateHeartbeatArtifacts.TryWrite(_path, _snapshot);
+        _timer = new Timer(_ => Refresh(), null, RefreshInterval, RefreshInterval);
+    }
+
+    internal static MergeTrainOccupancyHeartbeat Start(
+        DotnetBuildStorageRoot storageRoot, int? slot, string goalId, string runId)
+    {
+        if (slot is not (>= 0 and < DotnetBuildEnvironmentManager.StableSlotCount))
+            throw new InvalidOperationException("A merge-train verifier requires a stable build slot for its occupancy heartbeat.");
+
+        // The train holds the stable-slot lease for the entire verifier call.
+        var path = GateHeartbeatArtifacts.GetMergeTrainOccupancyPath(slot.Value, storageRoot);
+        return new(path, slot.Value, goalId, runId);
+    }
+
+    private void Refresh()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            GateHeartbeatArtifacts.TryWrite(_path, _snapshot with { LastObservedAt = DateTimeOffset.UtcNow });
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _timer.Dispose();
+            GateHeartbeatArtifacts.TryDelete(_path);
+        }
+    }
+}

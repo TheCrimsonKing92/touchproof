@@ -69,7 +69,9 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
             "Each object requires criterion_index, evidence_key, availability, needed, and reason; needed is a non-empty string naming the evidence, never true or false. ",
             "Unreadable store: availability=retrievable plus store. Never-recorded: prefer undecidable; operator action requires availability=never-recorded, no store. ",
             "Prerequisites block now; future obligations: availability=post-implementation plus owner, no store, never claim execution. ",
-            "Gate tests: owner=acceptance-gate; non-empty tests array of class, Class.Method or exact theory rows. Selectorless acceptance: authorized explicit answer; Operator checks stay independent. ",
+            "Gate tests: owner=acceptance-gate; non-empty tests array of class, exact rows or Class.Method " +
+            "(use method if any arg >50 chars, trimmed in xUnit row names). " +
+            "Selectorless acceptance: authorized explicit answer; Operator checks stay independent. ",
             "Host alone binds goal/task/dispatch brief version. Invalid batch/identity conflicts or out-of-range criteria reject all; fix diagnostics and replan. ",
             "backticked verification commands with TEST-VERIFIABLE or REAL-WORLD-DEPENDENT, and explicit stop conditions. ",
             "Cited repository paths must exist unless explicitly marked as a new file to create. ",
@@ -85,6 +87,19 @@ public sealed class AgentOutputDirectivesPlannerLineRulesTests
             Xunit.Assert.Contains(fragment, directive, StringComparison.Ordinal);
         }
         Xunit.Assert.DoesNotContain("emit exactly one", directive, StringComparison.Ordinal);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("cargo", "test identities exactly as the test runner reports them, such as crate::module_path::test_name, keeping every :: separator")]
+    [Xunit.InlineData("npm", "test identities exactly as the test runner reports them, such as test_file::test_name, keeping the :: separator")]
+    public void PlannerDirective_DeclaredStack_RetainsGateTestsSentence(string command, string expectedForm)
+    {
+        var directive = AgentOutputDirectives.WorkerResultTemplateLinesForRole(
+            AgentRole.Planner, stack: ProjectStack.Declared, testCheckCommands: [command])[0];
+
+        Xunit.Assert.Contains("Gate tests: owner=acceptance-gate; non-empty tests array of " + expectedForm +
+            ". Selectorless acceptance: authorized explicit answer; Operator checks stay independent. ",
+            directive, StringComparison.Ordinal);
     }
 
     [Xunit.Fact]
