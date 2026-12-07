@@ -91,7 +91,14 @@ public sealed record AcceptanceRunExecutionOptions(
     internal bool RetainFocusedBaselineArtifacts { get; init; }
     internal long? TreeOutputStoreMaxBytes { get; init; }
     internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; init; }
+    internal AcceptanceMainTreeReuse? MainTreeReuse { get; init; }
 }
+
+internal sealed record AcceptanceMainTreeReuse(
+    IReadOnlyDictionary<string, IReadOnlyList<AcceptanceReusedTest>> PassedClasses,
+    Action<IReadOnlySet<string>> RecordExclusions);
+
+internal sealed record AcceptanceReusedTest(string TestName, string DeclaredClass, string Method, string? DisplayName);
 
 public sealed record AcceptanceOwnerProtectedCohortMember(GoalId GoalId, string CandidateSha);
 
@@ -151,6 +158,7 @@ internal abstract class AcceptanceRunExecutionOwner : IAcceptanceRunExecutionCon
     public string IntegrationBranch { get; }
     internal string? GateRunIdentity => _options.GateRunIdentity;
     internal string? ProjectHomeDirectory => _options.ProjectHomeDirectory;
+    internal AcceptanceMainTreeReuse? MainTreeReuse => _options.MainTreeReuse;
     public AcceptanceFocusedRunBinding? FocusedRunBinding => _options.FocusedRunBinding;
     public virtual string? TreeRevision => null;
     internal bool CohortRemoteLanes => _options.CohortRemoteLanes;
