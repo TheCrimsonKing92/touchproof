@@ -25,6 +25,29 @@ public sealed class AssemblyTempRootCleanupHolderReportTests
     }
 
     [Fact]
+    public async Task FailedCleanup_WritesModuleOnlyHolderPidAndImage()
+    {
+        var root = Root();
+        var modulePath = Path.Combine(root, "analyzers", "xunit.analyzers.dll");
+        using var writer = new StringWriter();
+        var fixture = Fixture(root, writer, Process(424242) with { Name = "vbcscompiler.exe" },
+            pid => pid == 424242 ? [modulePath] : []);
+
+        await fixture.DisposeAsync();
+
+        var lines = writer.ToString().Split(Environment.NewLine);
+        var holder = Assert.Single(lines,
+            line => line.StartsWith("assembly-temp-cleanup-holder pid=424242 ", StringComparison.Ordinal));
+        Assert.Contains("image=\"vbcscompiler.exe\" match=mod", holder);
+        Assert.Equal(modulePath, AssemblyCleanupFailureDiagnosticTests.ReadField(holder, "module"));
+        var failure = Assert.Single(lines,
+            line => line.StartsWith(AssemblyCleanupFailureDiagnostic.Prefix, StringComparison.Ordinal));
+        var message = AssemblyCleanupFailureDiagnosticTests.ReadField(failure, "message");
+        Assert.Contains("pid=424242 parent=0 image=vbcscompiler.exe", message);
+        Assert.Contains($"module={modulePath} cmd=", message);
+    }
+
+    [Fact]
     public async Task FailedCleanup_HolderWriterThrows_StillWritesFailureDiagnostic()
     {
         using var writer = new FailingWriter("assembly-temp-cleanup-holder");
@@ -127,11 +150,142 @@ public sealed class AssemblyTempRootCleanupHolderReportTests
         Assert.Contains("assembly-temp-cleanup-holder summary snapshot=unavailable unreadable_cwd_count=0", report.DiagnosticLines);
     }
 
-    private static AssemblyTempRootCleanupFixture Fixture(string root, TextWriter writer) =>
+    [Fact]
+    public void Describe_ModuleOnlyHolder_ReportsFirstMatchingModuleInBothOutputs()
+    {
+        var root = Root();
+        var first = Path.Combine(root, "VBCSCompiler", "AnalyzerAssemblyLoader", "z.dll");
+        var second = Path.Combine(root, "VBCSCompiler", "AnalyzerAssemblyLoader", "a.dll");
+        var report = AssemblyTempRootCleanupHolderDiagnostics.Describe(root, () => Snapshot(Process(1)),
+            _ => new(Path.GetTempPath(), ProcessCurrentDirectoryStatus.Available),
+            _ => [Path.Combine(root + "-sibling", "outside.dll"), first, second]);
+
+        var holder = Assert.Single(report.Holders);
+        Assert.Equal(1, holder.ProcessId);
+        Assert.Equal("mod", holder.Match);
+        Assert.Equal(first, holder.ModulePath);
+        var line = report.DiagnosticLines[0];
+        Assert.Contains("match=mod", line);
+        Assert.Equal(first, AssemblyCleanupFailureDiagnosticTests.ReadField(line, "module"));
+        Assert.Contains("module_truncated=false", line);
+        Assert.Contains($"module={first} cmd=", report.MessageText);
+    }
+
+    [Fact]
+    public void Describe_LongModulePath_IsBoundedInBothOutputs()
+    {
+        var root = Root();
+        var segments = Enumerable.Repeat(new string('x', 100), 6).Prepend(root).Append("tail.dll");
+        var modulePath = Path.Combine(segments.ToArray());
+        var limit = AssemblyTempRootCleanupHolderDiagnostics.MaximumCommandLineLength;
+        var expected = modulePath[..(limit - 3)] + "...";
+
+        var report = AssemblyTempRootCleanupHolderDiagnostics.Describe(root, () => Snapshot(Process(1)),
+            _ => new(null, ProcessCurrentDirectoryStatus.AccessDenied), _ => [modulePath]);
+
+        var line = report.DiagnosticLines[0];
+        Assert.Contains("match=mod", line);
+        Assert.Equal(expected, AssemblyCleanupFailureDiagnosticTests.ReadField(line, "module"));
+        Assert.Contains("module_truncated=true", line);
+        Assert.Contains($"module={expected} cmd=", report.MessageText);
+    }
+
+    [Fact]
+    public void Describe_ExistingMatches_PreserveLabelsAndMessagesWithoutReadingModules()
+    {
+        var root = Root();
+        var cwd = Path.Combine(root, "working");
+        var executable = Path.Combine(root, "shell.exe");
+        var command = $"shell -Command {root}";
+        var inspected = new List<int>();
+        var report = AssemblyTempRootCleanupHolderDiagnostics.Describe(root,
+            () => Snapshot(Process(1), Process(2, command) with { ExecutablePath = executable },
+                Process(3) with { ExecutablePath = executable }),
+            pid => new(pid == 1 ? cwd : Path.GetTempPath(), ProcessCurrentDirectoryStatus.Available),
+            pid =>
+            {
+                inspected.Add(pid);
+                return [Path.Combine(root, "loaded.dll")];
+            });
+
+        Assert.Empty(inspected);
+        Assert.Equal(new[] { "cwd", "cmd", "exe" }, report.Holders.Select(holder => holder.Match));
+        Assert.DoesNotContain(report.DiagnosticLines, line => line.Contains("module=", StringComparison.Ordinal));
+        Assert.Equal(string.Join(Environment.NewLine,
+            $"pid=1 parent=0 image=shell.exe cwd={cwd} cmd=shell -Command ready",
+            $"pid=2 parent=0 image=shell.exe cmd={command}",
+            "pid=3 parent=0 image=shell.exe cmd=shell -Command ready"), report.MessageText);
+    }
+
+    [Fact]
+    public void Describe_ModuleReaderFailures_DiscardPartialResultsAndContinue()
+    {
+        var root = Root();
+        var modulePath = Path.Combine(root, "loaded.dll");
+        var inspected = new List<int>();
+        var report = AssemblyTempRootCleanupHolderDiagnostics.Describe(root,
+            () => Snapshot(Process(1), Process(2), Process(3)),
+            _ => new(null, ProcessCurrentDirectoryStatus.AccessDenied), ReadModules);
+
+        Assert.Equal(new[] { 1, 2, 3 }, inspected);
+        var holder = Assert.Single(report.Holders);
+        Assert.Equal(3, holder.ProcessId);
+        Assert.Equal("mod", holder.Match);
+        Assert.StartsWith("assembly-temp-cleanup-holder pid=3 ", report.DiagnosticLines[0]);
+
+        IEnumerable<string> ReadModules(int pid)
+        {
+            inspected.Add(pid);
+            return pid switch
+            {
+                1 => throw new IOException("module access denied"),
+                2 => FailAfterMatch(),
+                _ => [modulePath],
+            };
+        }
+
+        IEnumerable<string> FailAfterMatch()
+        {
+            yield return modulePath;
+            throw new IOException("module enumeration failed");
+        }
+    }
+
+    [Fact]
+    public void Describe_NoMatchingModules_PreservesNoHolderReport()
+    {
+        var root = Root();
+        var inspected = new List<int>();
+        var report = AssemblyTempRootCleanupHolderDiagnostics.Describe(root,
+            () => Snapshot(Process(1), Process(2), Process(3),
+                Process(4) with { Status = ProcessInspectionStatus.DeadOrRecycled }, Process(5)),
+            pid => new(null, pid == 5 ? ProcessCurrentDirectoryStatus.ProcessExited : ProcessCurrentDirectoryStatus.AccessDenied),
+            ReadModules);
+
+        Assert.Equal(new[] { 1, 2, 3 }, inspected);
+        Assert.Empty(report.Holders);
+        Assert.StartsWith("assembly-temp-cleanup-holder none root=", report.DiagnosticLines[0]);
+        Assert.Equal($"no live process command line or executable path contains '{root}'", report.MessageText);
+
+        IEnumerable<string>? ReadModules(int pid)
+        {
+            inspected.Add(pid);
+            return pid switch
+            {
+                1 => null,
+                2 => [],
+                3 => [Path.Combine(root + "-sibling", "outside.dll"), Path.Combine(Path.GetTempPath(), "outside.dll")],
+                _ => [Path.Combine(root, "loaded.dll")],
+            };
+        }
+    }
+
+    private static AssemblyTempRootCleanupFixture Fixture(string root, TextWriter writer,
+        ProcessInspectionRecord? process = null, Func<int, IEnumerable<string>?>? moduleReader = null) =>
         new(() => TempRootDeleteOutcome.Failure(root, "IOException", Path.Combine(root, "held"),
             0, "in use", unchecked((int)0x80070020), 6), writer,
-            () => Snapshot(Process(424242, root) with { ParentProcessId = 31337 }),
-            _ => new(Path.GetTempPath(), ProcessCurrentDirectoryStatus.Available));
+            () => Snapshot(process ?? (Process(424242, root) with { ParentProcessId = 31337 })),
+            _ => new(Path.GetTempPath(), ProcessCurrentDirectoryStatus.Available), moduleReader: moduleReader);
 
     private static string Root() => Path.Combine(Path.GetTempPath(), "holder-report-" + Guid.NewGuid().ToString("N"));
     private static ProcessInspectionRecord Process(int pid, string command = "shell -Command ready") =>

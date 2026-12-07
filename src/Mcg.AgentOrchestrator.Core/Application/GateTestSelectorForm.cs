@@ -3,6 +3,9 @@ namespace Mcg.AgentOrchestrator.Core;
 // Guidance conventions only; selector acceptance remains owned by the host matcher.
 public static class GateTestSelectorForm
 {
+    private const string LongTheoryArgumentRule =
+        " (use method if any arg >50 chars, trimmed in xUnit row names)";
+
     private enum Convention { Unknown, Dotnet, Cargo, JavaScript }
 
     public static string ForStack(ProjectStack? stack, IReadOnlyList<string?>? testCheckCommands = null) =>
@@ -23,10 +26,12 @@ public static class GateTestSelectorForm
 
     private static string Text(Convention convention) => convention switch
     {
-        Convention.Dotnet => "class, Class.Method or exact theory rows",
+        Convention.Dotnet => "class, exact rows or Class.Method" + LongTheoryArgumentRule,
         Convention.Cargo => "test identities exactly as the test runner reports them, such as crate::module_path::test_name, keeping every :: separator",
         Convention.JavaScript => "test identities exactly as the test runner reports them, such as test_file::test_name, keeping the :: separator",
-        _ => "test identities in the form of the project's stack: on .NET, use the class or Namespace.Class.Method; on declared-command stacks, test identities use <test file>::<test name> or the bare test name"
+        _ => "test identities in the form of the project's stack: on .NET, use the class or Namespace.Class.Method" +
+             LongTheoryArgumentRule +
+             "; on declared-command stacks, test identities use <test file>::<test name> or the bare test name"
     };
 
     private static Convention ClassifyCommands(IReadOnlyList<string?>? commands)
