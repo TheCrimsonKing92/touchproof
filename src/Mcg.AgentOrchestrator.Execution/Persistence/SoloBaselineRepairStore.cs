@@ -1,7 +1,9 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -74,10 +76,14 @@ internal sealed class SoloBaselineRepairStore
         $"The candidate arm at {candidate} did not confirm the original exact failure: {detail}";
 
     private readonly string _path;
+    private readonly TimeProvider _clock;
+    private readonly object _currencyLock = new();
+    private readonly Dictionary<string, EvidenceCurrency> _currency = new(StringComparer.Ordinal);
 
-    internal SoloBaselineRepairStore(string path)
+    internal SoloBaselineRepairStore(string path, TimeProvider? clock = null)
     {
         _path = path;
+        _clock = clock ?? TimeProvider.System;
         using var db = Open();
         using var transaction = db.BeginTransaction(deferred: false);
         using var command = Command(db, """
@@ -159,7 +165,48 @@ internal sealed class SoloBaselineRepairStore
             ("resolution_evidence", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_evidence TEXT"),
             ("resolution_intent", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_intent TEXT"),
             ("resolution_at_utc_ticks", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_at_utc_ticks INTEGER"));
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS solo_repair_change_version (
+                id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL, version INTEGER NOT NULL);
+            INSERT OR IGNORE INTO solo_repair_change_version VALUES (1, lower(hex(randomblob(16))), 0);
+            """;
+        command.ExecuteNonQuery();
+        // Observe row changes in the same transaction as their writers so other store instances see them.
+        const string advanceVersion = """
+            BEGIN
+                UPDATE solo_repair_change_version SET version = version + 1 WHERE id = 1;
+            END;
+            """;
+        foreach (var operation in new[] { "INSERT", "UPDATE", "DELETE" })
+        {
+            command.CommandText = $"""
+                CREATE TRIGGER IF NOT EXISTS solo_repair_finding_version_{operation}
+                    AFTER {operation} ON solo_repair_finding {advanceVersion}
+                CREATE TRIGGER IF NOT EXISTS solo_repair_group_version_{operation}
+                    AFTER {operation} ON solo_repair_group {advanceVersion}
+                CREATE TRIGGER IF NOT EXISTS solo_repair_dependency_version_{operation}
+                    AFTER {operation} ON solo_repair_dependency {advanceVersion}
+                CREATE TRIGGER IF NOT EXISTS solo_repair_check_version_{operation}
+                    AFTER {operation} ON solo_repair_check {advanceVersion}
+                CREATE TRIGGER IF NOT EXISTS solo_repair_check_execution_version_{operation}
+                    AFTER {operation} ON solo_repair_check_execution {advanceVersion}
+                CREATE TRIGGER IF NOT EXISTS solo_repair_attribution_wait_version_{operation}
+                    AFTER {operation} ON solo_repair_attribution_wait {advanceVersion}
+                CREATE TRIGGER IF NOT EXISTS solo_repair_conflicting_proof_version_{operation}
+                    AFTER {operation} ON solo_repair_conflicting_proof {advanceVersion}
+                """;
+            command.ExecuteNonQuery();
+        }
         transaction.Commit();
+    }
+
+    internal (string Epoch, long Version) ReadChangeVersion()
+    {
+        using var db = Open();
+        using var command = Command(db, "SELECT epoch, version FROM solo_repair_change_version WHERE id = 1");
+        using var row = command.ExecuteReader();
+        if (!row.Read()) throw new InvalidDataException("The solo repair change version is missing.");
+        return (row.GetString(0), row.GetInt64(1));
     }
 
     private static void AddBindingColumns(SqliteCommand command, string readColumns,
@@ -798,23 +845,90 @@ internal sealed class SoloBaselineRepairStore
 
     internal bool IsEvidenceCurrent(string goal, IReadOnlyList<SoloRepairFinding> findings, string? candidate, string? main)
     {
+        // Currency also has callers that supply their own findings independently of the store.
+        var findingSet = Digest(JsonSerializer.SerializeToUtf8Bytes(findings));
+        lock (_currencyLock)
+        {
+            while (true)
+            {
+                var version = ReadChangeVersion();
+                if (_currency.TryGetValue(goal, out var cached) && cached.Candidate == candidate &&
+                    cached.Main == main && cached.FindingSet == findingSet && cached.Version == version &&
+                    cached.Files?.CompareCurrent() == true && cached.IsUsableAt(_clock.GetUtcNow().UtcTicks) &&
+                    ReadChangeVersion() == version)
+                    return cached.Current;
+
+                _currency.Remove(goal);
+                var files = EvidenceFiles.Capture(EvidenceResultEnvelopes(goal, findings, candidate, main));
+                var now = _clock.GetUtcNow().UtcTicks;
+                var deadlines = new HashSet<long>();
+                var current = ComputeEvidenceCurrency(goal, findings, candidate, main, now, deadlines);
+                var unchanged = files?.CompareCurrent();
+                var entry = new EvidenceCurrency(candidate, main, findingSet, version, files, now, deadlines, current);
+                if (ReadChangeVersion() != version || unchanged == false || !entry.IsUsableAt(_clock.GetUtcNow().UtcTicks))
+                    continue;
+
+                if (unchanged == true) _currency[goal] = entry;
+                return current;
+            }
+        }
+    }
+
+    private sealed record EvidenceCurrency(string? Candidate, string? Main, string FindingSet,
+        (string Epoch, long Version) Version, EvidenceFiles? Files, long ComputedAt, HashSet<long> Deadlines, bool Current)
+    {
+        internal bool IsUsableAt(long now) => now >= ComputedAt && Deadlines.All(start =>
+            SoloBaselineRepairTransitions.BindingDeadlineReached(start, now) ==
+            SoloBaselineRepairTransitions.BindingDeadlineReached(start, ComputedAt));
+    }
+
+    private IEnumerable<string> EvidenceResultEnvelopes(string goal, IReadOnlyList<SoloRepairFinding> findings,
+        string? candidate, string? main)
+    {
+        if (candidate is null || main is null) yield break;
+        foreach (var finding in findings)
+        {
+            if (finding.Inherited)
+            {
+                yield return Path.Combine(ResultDirectory(ValidationKey(finding, main)), "focused-result.json");
+                yield return Path.Combine(ResultDirectory(Key("validation", finding.LegacyGroupKey, main)), "focused-result.json");
+            }
+            else if (finding.OperatorAttributionPair is null && (finding.Candidate != candidate || finding.Main != main))
+            {
+                foreach (var request in AttributionRequests(goal, finding, candidate, main))
+                {
+                    var envelope = Path.Combine(ResultDirectory(request.Key), "focused-result.json");
+                    yield return envelope;
+                    yield return envelope + ".tmp";
+                }
+            }
+        }
+    }
+
+    private bool ComputeEvidenceCurrency(string goal, IReadOnlyList<SoloRepairFinding> findings,
+        string? candidate, string? main, long now, HashSet<long> deadlines)
+    {
         if (SoloBaselineRepairTransitions.ReadEscalatedAttribution(this, goal, candidate, main) is not null) return false;
         if (findings.Count == 0) return true;
         if (candidate is null || main is null) return false;
         var dependencies = new Lazy<IReadOnlyDictionary<string, SoloRepairDependency>>(() => ReadDependencies(goal));
-        var now = TimeProvider.System.GetUtcNow().UtcTicks;
         return findings.All(finding => finding.Inherited
             ? ReadRepairValidation(finding, main)?.Outcome == "passed" &&
-                AllowsStoredRepairValidation(finding, goal, dependencies.Value, now)
+                AllowsStoredRepairValidation(finding, goal, dependencies.Value, now, deadlines)
             : finding.OperatorAttributionPair is null && (HasExactReplacement(finding, findings, candidate, main) ||
                 ((finding.Candidate != candidate || finding.Main != main) &&
                  IsVerifiedAttributionPass(goal, finding, candidate, main))));
     }
 
     private bool AllowsStoredRepairValidation(SoloRepairFinding finding, string goal,
-        IReadOnlyDictionary<string, SoloRepairDependency> dependencies, long now)
+        IReadOnlyDictionary<string, SoloRepairDependency> dependencies, long now, HashSet<long> deadlines)
     {
         var groups = ReadTestGroups(finding, out var keys);
+        // Retain time inputs behind short-circuiting as well as the predicates exercised this time.
+        foreach (var group in groups)
+            if (group.BoundAt is { } boundAt) deadlines.Add(boundAt);
+        foreach (var key in keys)
+            if (dependencies.GetValueOrDefault(key).LinkedAt is { } linkedAt) deadlines.Add(linkedAt);
         return AllowsStoredRepairBinding(groups, now) &&
             groups.All(group => group.RepairGoal != goal) &&
             !keys.Any(key => dependencies.GetValueOrDefault(key).BlocksStoredValidation(now));
@@ -897,6 +1011,104 @@ internal sealed class SoloBaselineRepairStore
     }
 
     internal static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    // Proof envelopes can refer to any artifact beneath their root, including a candidate rerun
+    // that is absent from the finding row. Observe those directories before trusting a proof result.
+    internal sealed class EvidenceFiles
+    {
+        private readonly string[] _envelopes;
+        private readonly SortedDictionary<string, FileStamp> _files = new(StringComparer.Ordinal);
+
+        private EvidenceFiles(string[] envelopes)
+        {
+            _envelopes = envelopes;
+            var roots = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var path in envelopes)
+            {
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(path); }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    _files[path] = new(default, 0, 0, 0, ex.GetType().Name);
+                    continue;
+                }
+                RequireOrdinaryPath(attributes);
+                if (attributes.HasFlag(FileAttributes.Directory))
+                    _files[path] = default;
+                else
+                    roots.Add(Path.GetDirectoryName(path)!);
+            }
+
+            foreach (var root in roots)
+                ReadDirectory(root, File.GetAttributes(root));
+        }
+
+        internal static EvidenceFiles? Capture(IEnumerable<string> envelopes)
+        {
+            try { return new(envelopes.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).ToArray()); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return null;
+            }
+        }
+
+        // Unknown file state permits an ordinary verification, but cannot authorize reuse.
+        internal bool? CompareCurrent() => Capture(_envelopes) is { } current
+            ? _files.SequenceEqual(current._files)
+            : null;
+
+        private void ReadDirectory(string path, FileAttributes attributes)
+        {
+            RequireOrdinaryPath(attributes);
+            _files[path] = default;
+            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
+            {
+                if (entry.Attributes.HasFlag(FileAttributes.Directory)) ReadDirectory(entry.FullName, entry.Attributes);
+                else _files[entry.FullName] = ReadFile(entry.FullName, entry.Attributes);
+            }
+        }
+
+        private static FileStamp ReadFile(string path, FileAttributes attributes)
+        {
+            RequireOrdinaryPath(attributes);
+            if (!OperatingSystem.IsWindows())
+                return new(default, 0, 0, 0, Digest(File.ReadAllBytes(path)));
+
+            // A length and last-write stamp alone misses same-length edits that restore mtime.
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!ReadBasicInfo(handle, 0, out var basic, (uint)Marshal.SizeOf<FileBasicInformation>()) ||
+                !ReadFileId(handle, 18, out var id, (uint)Marshal.SizeOf<FileIdentity>()) ||
+                basic.ChangeTime == 0 || (id.Low == 0 && id.High == 0))
+                throw new IOException("Could not identify a solo repair evidence file.");
+            return new(id, basic.ChangeTime, basic.LastWriteTime, RandomAccess.GetLength(handle), null);
+        }
+
+        private static void RequireOrdinaryPath(FileAttributes attributes)
+        {
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("A solo repair evidence path is a reparse point.");
+        }
+
+        private readonly record struct FileStamp(FileIdentity Id, long ChangeTime, long LastWriteTime, long Length, string? Digest);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private readonly record struct FileIdentity(ulong Volume, ulong Low, ulong High);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileBasicInformation
+        {
+            public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
+            public uint Attributes;
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ReadBasicInfo(SafeFileHandle handle, int kind, out FileBasicInformation info, uint size);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ReadFileId(SafeFileHandle handle, int kind, out FileIdentity info, uint size);
+    }
 
     internal SqliteConnection Open() => SqliteStoreConnectionPolicy.Open(_path, readOnly: false,
         SqliteStoreDurability.Strict, foreignKeys: false, operationTag: nameof(SoloBaselineRepairStore));
