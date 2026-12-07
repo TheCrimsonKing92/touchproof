@@ -195,7 +195,11 @@ internal sealed class AcceptanceSelectedExecutionSession(
                                 .Concat(seeds.DeclaredClassesByProject.Values.SelectMany(names => names)).Concat(reached)
                                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() } };
                         }
-                        else seeds.WholeProjects.UnionWith(seeds.DeclaredClassesByProject.Keys);
+                        else
+                        {
+                            seeds.WholeProjects.UnionWith(seeds.DeclaredClassesByProject.Keys);
+                            seeds.WholeProjects.UnionWith(seeds.HelperOnlyProjects);
+                        }
                     }
                     wholeChangedTestProjects = seeds.WholeProjects;
                 }
