@@ -101,7 +101,7 @@ internal sealed class PromotionFactBackfillFixture : IDisposable
 
     internal string Git(params string[] args)
     {
-        var result = GitCli.Run(Root, args);
+        var result = InfrastructureTestSupport.RunFixtureGit(Root, args);
         Assert.True(result.Succeeded, $"git {string.Join(' ', args)}: {result.Error}");
         return result.Output.Trim();
     }

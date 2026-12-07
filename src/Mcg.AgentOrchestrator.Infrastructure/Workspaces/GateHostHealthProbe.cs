@@ -24,6 +24,7 @@ internal sealed record HostHealthSample(
 internal static class GateHostHealthProbe
 {
     internal const int LaunchTimeoutMilliseconds = 10_000;
+    internal const string NotMeasuredReason = "not-measured";
     private static readonly AsyncLocal<Func<HostHealthSample>?> Override = new();
     private static readonly AsyncLocal<Func<GateLoadSample>?> PhysicalAvailableOverride = new();
     private static readonly IReadOnlyList<string> FileCachePoolTags = Array.AsReadOnly(new[]
@@ -65,20 +66,28 @@ internal static class GateHostHealthProbe
         }
     }
 
-    internal static HostHealthSample Capture()
+    internal static HostHealthSample Capture() => Capture(measureLaunch: true);
+
+    internal static HostHealthSample Capture(bool measureLaunch)
     {
         try
         {
+            if (!measureLaunch)
+            {
+                return new(GateLoadSample.Unavailable(NotMeasuredReason), Normalize(MeasurePagedPool()),
+                    Normalize(MeasureFileCachePagedPool()));
+            }
+
             var sample = Override.Value is { } probe
                 ? probe()
                 : new HostHealthSample(MeasureLaunch(), MeasurePagedPool(), MeasureFileCachePagedPool());
             return new(Normalize(sample.LaunchMs), Normalize(sample.PagedPoolMb),
-                Normalize(sample.FileCachePagedPoolMb ?? GateLoadSample.Unavailable("not-measured")));
+                Normalize(sample.FileCachePagedPoolMb ?? GateLoadSample.Unavailable(NotMeasuredReason)));
         }
         catch (Exception ex)
         {
             var unavailable = GateLoadSample.Unavailable($"probe-error:{ex.GetType().Name}");
-            return new(unavailable, unavailable, unavailable);
+            return new(measureLaunch ? unavailable : GateLoadSample.Unavailable(NotMeasuredReason), unavailable, unavailable);
         }
     }
 

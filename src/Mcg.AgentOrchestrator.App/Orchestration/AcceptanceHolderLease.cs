@@ -287,6 +287,24 @@ internal sealed class AcceptanceHolderLease
         return true;
     }
 
+    internal static bool IsMissing(AcceptanceHolderBinding binding)
+    {
+        try
+        {
+            _ = File.GetAttributes(binding.LeasePath);
+            return false;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Leave an inconclusive probe to the existing lease read and its error handling.
+            return false;
+        }
+    }
+
     internal AcceptanceHolderLeaseRecord Read(AcceptanceHolderBinding binding)
     {
         AcceptanceHolderLeaseRecord record;
