@@ -8,9 +8,6 @@ using System.Text.Json;
 [Collection(TestCollections.DotnetBuildSlots)]
 public sealed class ConductorBatchLoopTestsExplicitParkReconciliation : ConductorBatchLoopTests
 {
-    // Hang-only failsafe for draining the held terminal attempt across ticks.
-    private const int TerminalReconciliationHangFailsafeMilliseconds = 30_000;
-
     public ConductorBatchLoopTestsExplicitParkReconciliation(ITestOutputHelper output) : base(output) { }
 
     [Fact]
@@ -225,7 +222,7 @@ public sealed class ConductorBatchLoopTestsExplicitParkReconciliation : Conducto
             Assert.Equal(1, f.Acceptances);
     }
 
-    [Fact(Timeout = TerminalReconciliationHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public async Task Batch_TerminalAfterVisiblePark_DrainsWithoutAdmission()
     {
