@@ -10,11 +10,14 @@ internal sealed record RemoteLaneOutcome(RemoteLaneRequest Request, IRemoteLaneH
 // retained handles exist only to diagnose a result arriving during the local fallback.
 internal sealed class RemoteLaneCoordinator : IDisposable
 {
+    private static readonly TimeSpan CanceledSubmissionDrainTimeout = TimeSpan.FromSeconds(10);
     private readonly RemoteLaneExecutorConfiguration _configuration;
     private readonly IRemoteLaneCandidateIdentity _cache;
     private readonly IRemoteLaneExecutor _executor;
     private readonly TimeProvider _clock;
     private readonly TimeSpan _pollInterval;
+    internal TimeSpan PollInterval => _pollInterval;
+    internal TimeProvider Clock => _clock;
     private readonly string _ledgerPath;
     private readonly string _worktreePath;
     private readonly string _occupancyRoot;
@@ -315,7 +318,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
 
     internal async Task<RemoteLaneOutcome> RunRemoteAsync(Check check, RemoteLaneExecutorEntry entry,
         TimeSpan timeout, TimeSpan deadline, CancellationToken cancellationToken,
-        AcceptanceLaneWaitCollector.Occurrence? wait = null,
+        AcceptanceLaneWaitCollector.Occurrence? wait = null, RemoteLaneTakeover? takeover = null,
         Action<AcceptanceLaneDurationStore.ExecutionTiming>? recordTiming = null)
     {
         if (wait is not null) lock (_gate) _waits[check.Name] = wait;
@@ -349,10 +352,11 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             return new(request, null, null, Admission: admission);
         }
         deadline = admittedDeadline.Value;
+        takeover?.SetDeadline(deadline);
         RemoteLaneHistory.TryGetValue((request.Lane, request.FilterHash), out var history);
         var budget = RemoteLaneTestHostBudget.Decide(timeout, history);
         request = request with { TestHostTimeoutSeconds = budget.Seconds, TestHostBudget = budget };
-        var submittedAt = _clock.GetUtcNow();
+        var submittedAt = takeover?.AssignedAt ?? _clock.GetUtcNow();
         IRemoteLaneHandle? handle = null;
         RemoteLaneResult? observedResult = null;
         var inspectingTrx = false;
@@ -363,7 +367,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         try
         {
             wait?.Execute();
-            var submission = await _executor.SubmitAsync(request, cancellationToken).ConfigureAwait(false);
+            var submission = await SubmitAsync().ConfigureAwait(false);
             handle = submission.Handle;
             steps = submission.Steps ?? [];
             var refusal = submission.FailureReason switch
@@ -393,9 +397,12 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (takeover is not null && handle.HasStartedExecution) takeover.ReportRemoteStart();
                 if (handle.NewestHeartbeat is { } newest && newest > heartbeat) heartbeat = newest;
                 var now = _clock.GetUtcNow();
-                if (now - submittedAt > deadline) return await Fallback(RemoteLaneOutcomeCode.LaneTimeout).ConfigureAwait(false);
+                if (takeover is null ? now - submittedAt > deadline :
+                    takeover.Elapsed > timeout || now - submittedAt > timeout)
+                    return await Fallback(RemoteLaneOutcomeCode.LaneTimeout).ConfigureAwait(false);
                 var heartbeatAge = now - heartbeat;
                 if (heartbeatAge > TimeSpan.FromSeconds(entry.LeaseSeconds))
                 {
@@ -407,17 +414,20 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 if (handle.TryGetResult() is { } result)
                 {
                     observedResult = result;
+                    takeover?.ReportRemoteCompletion();
+                    if (takeover?.Winner == RemoteLaneExecution.Local) return Discard(result);
                     if (BindingMismatch(request, result) is { } mismatch) return await Fallback(mismatch, result).ConfigureAwait(false);
                     inspectingTrx = true;
                     var trx = GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(result.TestResultPaths);
                     var decision = GoalAcceptanceVerifierTestTelemetry.DecideTestShardCompletion(
                         new GoalAcceptanceVerifier.CommandResult(result.ExitCode, ""), trx, requireTrxEvidence: true);
-                    if (!decision.Passed)
+                    var red = decision.FailedPredicate is AcceptanceShardCompletionPredicates.FailingTrx or
+                        AcceptanceShardCompletionPredicates.AssemblyCleanupFailure or AcceptanceShardCompletionPredicates.NonzeroExit;
+                    var failing = red ? GoalAcceptanceVerifierTestTelemetry.ExtractTrxFailureIdentities(result.TestResultPaths) : [];
+                    if (!decision.Passed && (takeover is null || failing.Count == 0 || result.ExitCode is 29 or 26 or 24))
                     {
                         var reason = RemoteLaneRedEvidence.Retain(result.TestResultPaths, _attemptPrefix,
                             entry.Id, check.Name, result.ExitCode);
-                        var red = decision.FailedPredicate is AcceptanceShardCompletionPredicates.FailingTrx or
-                            AcceptanceShardCompletionPredicates.AssemblyCleanupFailure or AcceptanceShardCompletionPredicates.NonzeroExit;
                         return await Fallback(red ? RemoteLaneOutcomeCode.RemoteRed : RemoteLaneOutcomeCode.TrxIncomplete, result, reason: reason).ConfigureAwait(false);
                     }
                     if (check.ExclusiveResourceKeys.Count > 0 && trx.NotExecutedTestCount is not 0)
@@ -435,33 +445,43 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                                 reason: $"not_executed={trx.NotExecutedTestCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}").ConfigureAwait(false);
                         }
                     }
-                    var paths = GoalAcceptanceVerifierTestTelemetry.CopyCompletedTestReceiptsToAttemptFolder(result.TestResultPaths, _attemptPrefix);
+                    var receiptPrefix = takeover?.LocalStarted == true && Path.GetDirectoryName(_attemptPrefix) is { Length: > 0 } root
+                        ? Path.Combine(root, "remote-lanes", GoalAcceptanceVerifier.ShortHash(check.Name), "receipt") : _attemptPrefix;
+                    var paths = GoalAcceptanceVerifierTestTelemetry.CopyCompletedTestReceiptsToAttemptFolder(result.TestResultPaths, receiptPrefix);
                     // Custody is part of acceptance: a missing or unretained receipt falls back too.
-                    var folder = Path.GetDirectoryName(_attemptPrefix);
+                    var folder = Path.GetDirectoryName(receiptPrefix);
                     if (paths is null || paths.Count == 0 || string.IsNullOrWhiteSpace(folder) ||
                         paths.Any(path => !File.Exists(path) ||
                             !Path.GetFullPath(path).StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
                         return await Fallback(RemoteLaneOutcomeCode.TrxIncomplete, result).ConfigureAwait(false);
                     var retained = GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(paths);
-                    if (!GoalAcceptanceVerifierTestTelemetry.DecideTestShardCompletion(
-                        new GoalAcceptanceVerifier.CommandResult(result.ExitCode, ""), retained, requireTrxEvidence: true).Passed)
+                    var retainedDecision = GoalAcceptanceVerifierTestTelemetry.DecideTestShardCompletion(
+                        new GoalAcceptanceVerifier.CommandResult(result.ExitCode, ""), retained, requireTrxEvidence: true);
+                    if (retainedDecision.Passed != decision.Passed || retainedDecision.FailedPredicate != decision.FailedPredicate ||
+                        (!decision.Passed && !failing.SequenceEqual(GoalAcceptanceVerifierTestTelemetry.ExtractTrxFailureIdentities(paths))))
                         return await Fallback(RemoteLaneOutcomeCode.TrxIncomplete, result).ConfigureAwait(false);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var accepted = new AcceptanceCheckResult(check.Name, true, result.ExitCode, null,
+                    var accepted = new AcceptanceCheckResult(check.Name, decision.Passed, result.ExitCode,
+                        decision.Passed ? null : $"Remote tests failed on {entry.Id}.",
                         ResultSummary: $"remote-executor={entry.Id}", TestResultPaths: paths,
                         TestResultAttemptId: _cache.AttemptId, ExecutedTestCount: trx.ExecutedTestCount,
-                        DiscoveredTestCount: trx.DiscoveredTestCount, CompletionDecision: decision, TestProjectPath: check.Project);
+                        DiscoveredTestCount: trx.DiscoveredTestCount, CompletionDecision: decision, TestProjectPath: check.Project,
+                        FailureClassification: decision.FailedPredicate, FailingTestIdentities: decision.Passed ? null : failing);
                     foreach (var path in paths)
                         accepted = NormalizedGateResultStep.Apply(accepted, path, NormalizedGateResultStep.TrxSourceLabel);
                     inspectingTrx = false;
                     var detail = Detail();
                     var reportedDuration = detail.LastStatus is { } status
                         ? new SshRemoteLaneStatus(status).ReadExecutionDuration("seconds") : null;
-                    var executionElapsed = RecordTiming("passed", reportedDuration);
+                    if (takeover?.Winner == RemoteLaneExecution.Local) return Discard(result);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (takeover?.TryDecide(RemoteLaneExecution.Remote) == false) return Discard(result);
+                    // Timing, like receipts, comes only from the deciding execution.
+                    var executionElapsed = RecordTiming(decision.Passed ? "passed" : "failed", reportedDuration);
                     // Preserve the accepted-offer progress sample when the handle supplies no runner timing.
                     var submitElapsed = _clock.GetUtcNow() - submittedAt;
                     var remoteDuration = executionElapsed ?? (submitElapsed > TimeSpan.Zero ? submitElapsed : TimeSpan.Zero);
-                    Record(request, RemoteLaneOutcomeCode.Accepted, result, attempt: detail, admission: admission);
+                    Record(request, decision.Passed ? RemoteLaneOutcomeCode.Accepted : RemoteLaneOutcomeCode.RemoteRed,
+                        result, attempt: detail, admission: admission, verdict: accepted);
                     Release(entry.Id, check.Name);
                     Abandon(handle);
                     return new(request, null, accepted, remoteDuration, admission);
@@ -472,6 +492,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         }
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
         {
+            if (takeover?.Winner == RemoteLaneExecution.Local) return CompleteSuperseded();
             var elapsedAtCancellation = handle?.ExecutionElapsed;
             if (handle is not null) Abandon(handle, requestCancellation: true);
             Release(entry.Id, check.Name);
@@ -486,6 +507,10 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             }
             throw;
         }
+        catch (TimeoutException) when (takeover is not null && handle is null)
+        {
+            return await Fallback(RemoteLaneOutcomeCode.LaneTimeout).ConfigureAwait(false);
+        }
         catch (Exception ex)
         {
             exceptionMessage = ex.Message;
@@ -497,8 +522,81 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             occupancy?.End(request.Lane, _clock.GetUtcNow());
         }
 
+        async Task<RemoteLaneSubmission> SubmitAsync()
+        {
+            if (takeover is null) return await _executor.SubmitAsync(request, cancellationToken).ConfigureAwait(false);
+            using var submitLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var remaining = timeout - takeover.Elapsed;
+            if (remaining <= TimeSpan.Zero) throw new TimeoutException();
+            submitLifetime.CancelAfter(remaining);
+            var submitToken = submitLifetime.Token;
+            var submit = Task.Run(() => _executor.SubmitAsync(request, submitToken));
+            try { return await submit.WaitAsync(submitToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (submitLifetime.IsCancellationRequested)
+            {
+                if (cancellationToken.IsCancellationRequested && takeover.Winner != RemoteLaneExecution.Local)
+                {
+                    // Let the executor surface the queued job's cancellation receipt before recording gate timing.
+                    try { await submit.WaitAsync(CanceledSubmissionDrainTimeout).ConfigureAwait(false); }
+                    catch (RemoteLaneSubmissionCanceledException) { throw; }
+                    catch (Exception) { /* Preserve gate cancellation when the executor has no receipt. */ }
+                }
+                RemoteLaneTakeover.Observe(CleanupLateSubmissionAsync(submit));
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new TimeoutException();
+            }
+        }
+
+        async Task CleanupLateSubmissionAsync(Task<RemoteLaneSubmission> submitted)
+        {
+            if ((await submitted.ConfigureAwait(false)).Handle is not { } lateHandle) return;
+            try
+            {
+                if (takeover?.Winner == RemoteLaneExecution.Local && lateHandle.TryGetResult() is { } late)
+                {
+                    takeover.ReportRemoteCompletion();
+                    ReportDiscard(late);
+                }
+            }
+            finally
+            {
+                try { (lateHandle as IRemoteLaneQueuedJobCancellation)?.RequestQueuedJobCancellation(); }
+                finally { lateHandle.Abandon(); }
+            }
+        }
+
+        RemoteLaneOutcome CompleteSuperseded()
+        {
+            var late = observedResult;
+            if (late is null && handle is not null)
+            {
+                try { late = handle.TryGetResult(); } catch (Exception) { }
+                if (late is not null) takeover!.ReportRemoteCompletion();
+            }
+            if (late is not null) return Discard(late);
+            Record(request, RemoteLaneOutcomeCode.SupersededByLocal, attempt: Detail(), admission: admission);
+            if (handle is not null) Abandon(handle, requestCancellation: true);
+            Release(entry.Id, check.Name);
+            return new(request, null, null, Admission: admission);
+        }
+
+        void ReportDiscard(RemoteLaneResult result)
+        {
+            takeover!.Report("remote-lane-discard", RemoteLaneExecution.Remote);
+            Record(request, RemoteLaneOutcomeCode.DiscardedAfterDecision, result, admission: admission);
+        }
+
+        RemoteLaneOutcome Discard(RemoteLaneResult result)
+        {
+            ReportDiscard(result);
+            if (handle is not null) Abandon(handle, requestCancellation: true);
+            Release(entry.Id, check.Name);
+            return new(request, null, null, Admission: admission);
+        }
+
         async Task<RemoteLaneOutcome> Fallback(RemoteLaneOutcomeCode code, RemoteLaneResult? result = null, string? reason = null)
         {
+            if (takeover?.Winner == RemoteLaneExecution.Local) return CompleteSuperseded();
             RecordTiming(cancellationToken.IsCancellationRequested ? "canceled" : "failed");
             KeyValuePair<int, IDisposable>? slot;
             IDisposable? keyClaim;
@@ -520,7 +618,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                     using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     bound.CancelAfter(TimeSpan.FromSeconds(30));
                     // The source bounds its transport and file reads and returns after its cleanup.
-                    capture = await source.CaptureRunnerLogAsync(bound.Token).ConfigureAwait(false);
+                    capture = await source.CaptureRunnerLogAsync(bound.Token).WaitAsync(bound.Token).ConfigureAwait(false);
                 }
                 catch (Exception) { /* Diagnostics cannot change fallback. */ }
                 finally { captureTiming = new(captureStartedAt, _clock.GetUtcNow()); }
@@ -533,6 +631,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             }
             if (code == RemoteLaneOutcomeCode.RemoteRed && reason is not null && capture?.Path is { } tailPath)
                 reason = RemoteLaneRunnerTailDiagnostics.AppendTo(reason, tailPath);
+            if (takeover?.Winner == RemoteLaneExecution.Local) return CompleteSuperseded();
             Record(request, code, result, reason, Detail(capture), admission: admission);
             return new(request, handle, null, Admission: admission);
         }
@@ -580,7 +679,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
 
     private void Record(RemoteLaneRequest request, RemoteLaneOutcomeCode code, RemoteLaneResult? result = null,
         string? reason = null, RemoteLaneAttemptDetail? attempt = null,
-        IReadOnlyList<RemoteExecutorOccupancyEntry>? occupancy = null, RemoteLaneAdmissionRecord? admission = null)
+        IReadOnlyList<RemoteExecutorOccupancyEntry>? occupancy = null, RemoteLaneAdmissionRecord? admission = null,
+        AcceptanceCheckResult? verdict = null)
     {
         var usage = RemoteLaneResourceUsage.TryRead(attempt?.LastStatus);
         var phases = attempt is null ? null : RemoteLanePhaseTimings.Compute(
@@ -590,7 +690,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         if (result is null || BindingMismatch(request, result) is null) wait?.RemotePhases(phases);
         var faultOwner = code is RemoteLaneOutcomeCode.Accepted or RemoteLaneOutcomeCode.NotEligibleExclusiveResource or
             RemoteLaneOutcomeCode.ExecutorBusy or RemoteLaneOutcomeCode.OfferSkippedNoExecutor or
-            RemoteLaneOutcomeCode.ExecutorToolsMismatch or RemoteLaneOutcomeCode.ShadowPreemptRequested ? null : "executor";
+            RemoteLaneOutcomeCode.ExecutorToolsMismatch or RemoteLaneOutcomeCode.ShadowPreemptRequested or
+            RemoteLaneOutcomeCode.DiscardedAfterDecision || verdict is not null ? null : "executor";
         RemoteExecutorHealthLedger.Append(_ledgerPath, new(_clock.GetUtcNow(), request.ExecutorId,
             request.AttemptId, request.Lane, code,
             RemoteLaneFaultOwner.Resolve(faultOwner, attempt?.LastStatus, request.AttemptId),
@@ -601,7 +702,9 @@ internal sealed class RemoteLaneCoordinator : IDisposable
             RemoteTestHostCpuSeconds: usage?.TestHostCpuSeconds, RemoteTestHostPeakWorkingSetBytes: usage?.TestHostPeakWorkingSetBytes,
             RemoteAvailableMemoryMbMin: usage?.AvailableMemoryMbMin, RemoteResourceSamples: usage?.ResourceSamples,
             Phases: phases,
-            TestHostBudget: request.TestHostBudget, Admission: admission));
+            TestHostBudget: request.TestHostBudget, Admission: admission,
+            RemoteExecutedCount: code == RemoteLaneOutcomeCode.RemoteRed ? verdict?.ExecutedTestCount : null,
+            RemoteFailingTests: code == RemoteLaneOutcomeCode.RemoteRed ? verdict?.FailingTestIdentities : null));
         try
         {
             var compactReason = string.IsNullOrWhiteSpace(reason) ? "none" :
@@ -616,13 +719,17 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         _onOutcome?.Invoke(request.Lane, code);
     }
 
-    internal void PollLateOnce(RemoteLaneOutcome outcome)
+    internal void PollLateOnce(RemoteLaneOutcome outcome, RemoteLaneTakeover? takeover = null)
     {
         if (outcome.Handle is not { } handle) return;
         try
         {
-            if (handle.TryGetResult() is { } late) Record(outcome.Request, RemoteLaneOutcomeCode.LateAfterFallback, late,
-                admission: outcome.Admission);
+            if (handle.TryGetResult() is { } late)
+            {
+                takeover?.ReportRemoteCompletion();
+                takeover?.Report("remote-lane-discard", RemoteLaneExecution.Remote);
+                Record(outcome.Request, RemoteLaneOutcomeCode.LateAfterFallback, late, admission: outcome.Admission);
+            }
         }
         catch (Exception) { /* Diagnostics cannot change the local verdict. */ }
         finally { Abandon(handle); }

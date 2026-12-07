@@ -12,6 +12,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private readonly string _staging, _remote;
     private readonly string _jobBaseName, _queueTarget;
     private bool _jobFinished;
+    private bool _hasStartedExecution;
     internal Task<bool>? QueuedJobCancellation { get; private set; }
     private readonly TimeProvider _clock;
     private readonly Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> _transport;
@@ -23,6 +24,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private RemoteLaneStep? _lastFailedPoll;
     private readonly List<RemoteLaneStep> _fetches = new();
     internal Task PollLoop { get; }
+    public bool HasStartedExecution { get { lock (_sync) return _hasStartedExecution; } }
     public DateTimeOffset? NewestHeartbeat { get { lock (_sync) return _heartbeat is null || _queuedAliveAt > _heartbeat ? _queuedAliveAt : _heartbeat; } }
     public TimeSpan? ExecutionElapsed
     {
@@ -167,6 +169,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                         {
                             // Terminal jobs need no cancellation, even if fetching their results fails.
                             _jobFinished = state is "completed" or "failed" or "cancelled";
+                            _hasStartedExecution |= state is "running" or "completed";
                             if (_jobFinished)
                                 _terminalElapsed = status.ReadExecutionDuration("seconds") ?? ElapsedSinceFirstStatus();
                             else if (_execution is null && state is ("preparing" or "building" or "running"))

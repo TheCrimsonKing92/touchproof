@@ -11,7 +11,8 @@ internal enum RemoteLaneOutcomeCode
     BindingMismatchExecutor, BindingMismatchManifest, TrxIncomplete, RemoteRed,
     LateAfterFallback, NotEligibleExclusiveResource, UnexpectedNotExecuted,
     CancelledAfterGrace, ShadowSkippedNoExecutor, ExecutorBusy, OfferSkippedNoExecutor,
-    ShadowPreemptRequested, PreemptedByGate, ExecutorToolsMismatch, ExecutorToolsUnverified, BindingMismatchTestSettings
+    ShadowPreemptRequested, PreemptedByGate, ExecutorToolsMismatch, ExecutorToolsUnverified, BindingMismatchTestSettings,
+    SupersededByLocal, DiscardedAfterDecision
 }
 
 internal sealed record RemoteLaneBinding(
