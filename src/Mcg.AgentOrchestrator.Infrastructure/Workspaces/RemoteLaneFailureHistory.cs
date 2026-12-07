@@ -13,7 +13,7 @@ internal sealed class RemoteLaneFailureHistory
     private static readonly HashSet<string> CountedOutcomes = new(StringComparer.OrdinalIgnoreCase)
     {
         "remote-red", "late-after-fallback", "trx-incomplete", "lease-expired",
-        "lane-timeout", "unexpected-not-executed"
+        "lane-timeout", "unexpected-not-executed", "superseded-by-local"
     };
 
     internal IReadOnlyDictionary<(string Lane, string Filter), RemoteLaneFailureStreak> Read(string path)

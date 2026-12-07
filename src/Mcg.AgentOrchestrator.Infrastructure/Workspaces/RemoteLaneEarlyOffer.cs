@@ -15,8 +15,10 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
     private CancellationTokenSource? _cancellation;
 
     internal sealed record Context(Func<string, bool> Offer, Action<Check, RemoteLaneExecutorEntry> Started,
-        Func<Check, TimeSpan> Timeout, Func<Check, TimeSpan> Deadline, AcceptancePartitionVerdictCache? Cache, TimeProvider Time);
-    internal sealed record Offered(Task<RemoteLaneOutcome>? Remote, AcceptanceCheckResult? Reused, TimeSpan ReuseElapsed);
+        Func<Check, TimeSpan> Timeout, Func<Check, TimeSpan> Deadline, AcceptancePartitionVerdictCache? Cache,
+        TimeProvider Time, Action<Check, string?, string, DateTimeOffset, TimeSpan, string>? Timeline = null);
+    internal sealed record Offered(Task<RemoteLaneOutcome>? Remote, AcceptanceCheckResult? Reused,
+        TimeSpan ReuseElapsed, RemoteLaneTakeover? Takeover = null);
 
     internal static RemoteLaneEarlyOffer For(RemoteLaneCoordinator coordinator) => Owners.GetValue(coordinator, value => new(value));
     internal Task OfferPassCompleted { get; private set; } = Task.CompletedTask;
@@ -57,6 +59,7 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
     {
         if (_consulted.Contains(check.Name) || !coordinator.IsEligible(check) || !context.Offer(check.Name)) return null;
         token.ThrowIfCancellationRequested();
+        context.Timeline?.Invoke(check, null, "remote-lane-offer", coordinator.Clock.GetUtcNow(), TimeSpan.Zero, "execution=remote");
         var wait = coordinator.WaitCollector?.Begin(check.Name, "remote");
         wait?.Ready();
         wait?.Start("remote-claim");
@@ -72,8 +75,21 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
             coordinator.Release(entry.Id, check.Name);
             return new(null, reused, context.Time.GetElapsedTime(reuseStarted));
         }
+        var timeout = context.Timeout(check);
+        var takeover = new RemoteLaneTakeover(coordinator.Clock, timeout,
+            (phase, now, elapsed, fields) => context.Timeline?.Invoke(check, entry.Id, phase, now, elapsed, fields), token);
         context.Started(check, entry);
-        return new(coordinator.RunRemoteAsync(check, entry, context.Timeout(check), context.Deadline(check), token, wait), null, TimeSpan.Zero);
+        return new(RunAsync(), null, TimeSpan.Zero, takeover);
+
+        async Task<RemoteLaneOutcome> RunAsync()
+        {
+            try
+            {
+                return await coordinator.RunRemoteAsync(check, entry, timeout, context.Deadline(check),
+                    takeover.RemoteToken, wait, takeover).ConfigureAwait(false);
+            }
+            finally { takeover.ReleaseRemote(); }
+        }
     }
 
     internal void Cancel() => _cancellation?.Cancel();

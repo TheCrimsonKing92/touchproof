@@ -33,4 +33,29 @@ internal static class AcceptanceGateLaneProgress
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }
     }
+
+    internal static void RemoteTimeline(GoalId? goalId, string lane, string phase, string? executorId,
+        int? slotIndex, DateTimeOffset observedAt, TimeSpan elapsed, string fields,
+        Action<AcceptanceGateProgress, string?> sink)
+    {
+        try
+        {
+            sink(new(goalId?.Value, phase, lane, slotIndex, Environment.ProcessId, null,
+                observedAt - elapsed, observedAt, observedAt, elapsed, 0, "", Executor: executorId),
+                fields + (executorId is null ? "" : $" executor={AcceptanceGateProgressReporter.QuoteProgressToken(executorId)}"));
+        }
+        catch (Exception) { /* Timeline observations cannot change verdicts or scheduling. */ }
+    }
+
+    internal static void EmitShardTimingProgress(GoalId? goalId, string phase, string target, int slotIndex,
+        TimeSpan elapsed, int concurrentShardCount, DotnetBuildStorageRoot storageRoot,
+        Action<AcceptanceGateProgress>? progressSink, AcceptanceCheckResult? result = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        progressSink?.Invoke(new AcceptanceGateProgress(goalId?.Value, phase, target, slotIndex, Environment.ProcessId,
+            null, now - elapsed, now, now, elapsed, 0, GateHeartbeatArtifacts.GetStableSlotPath(slotIndex, storageRoot),
+            GateLoadContextProbe.Capture(concurrentShardCount),
+            Outcome: result is null ? "unknown" : result.Passed ? "passed" : "failed",
+            FailedTestCount: result?.FailingTestIdentities?.Count ?? 0));
+    }
 }

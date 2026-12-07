@@ -1242,7 +1242,11 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             _testOverrides, _timeProvider, worktreePath, focusedChecks, goalId, executionOwner, cancellationToken);
         var batch = await RemoteFirstFocusedEvidence.RunAsync(_testOverrides, _timeProvider, worktreePath, focusedChecks, goalId, executionOwner,
             continueAfterFailure, async checks => (await RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
-                dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results, cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease)).ConfigureAwait(false);
+                dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results,
+            cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease),
+            runTakeoverLocal: async (check, token, claim, superseded) => (await RunCheckWithPartitionVerdictCacheAsync(
+                check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
+                claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result).ConfigureAwait(false);
         await shadow.CompleteAsync(batch.Results).ConfigureAwait(false);
         return batch.Results;
     }
@@ -1353,73 +1357,17 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     }
 
     internal static string ResolveInfrastructureShardResultsDirectory(
-        DotnetBuildEnvironment environment,
-        string? attemptPrefix = null)
-    {
-        var attemptDirectory = string.IsNullOrWhiteSpace(attemptPrefix)
-            ? null
-            : Path.GetDirectoryName(attemptPrefix);
-        return string.IsNullOrWhiteSpace(attemptDirectory)
-            ? Path.Combine(environment.ArtifactsPath, "TestResults")
-            : attemptDirectory;
-    }
+        DotnetBuildEnvironment environment, string? attemptPrefix = null) =>
+        InfrastructureShardResources.ResolveResultsDirectory(environment, attemptPrefix);
 
-    internal static IReadOnlyList<string> OrderExclusiveResourceKeys(
-        IEnumerable<string> resourceKeys) =>
-        resourceKeys
-            .Select(key => key.Trim())
-            .Order(StringComparer.OrdinalIgnoreCase)
-            .ThenBy(key => key, StringComparer.Ordinal)
-            .ToArray();
+    internal static IReadOnlyList<string> OrderExclusiveResourceKeys(IEnumerable<string> resourceKeys) =>
+        InfrastructureShardResources.OrderKeys(resourceKeys);
 
-    private void VerifyPrebuiltMtpArtifacts(
-        IReadOnlyList<AcceptanceManifestCheck> shardChecks,
-        DotnetTestBuildPhase buildPhase)
-    {
-        var buildEnvironment = buildPhase.BuildEnvironment
-            ?? throw new InvalidOperationException("Infrastructure shard prebuild completed without recording its build environment.");
-        foreach (var artifactPath in shardChecks
-            .Select(check => EngineSettings.ResolveMtpInvocation(check.Project))
-            .DistinctBy(invocation => invocation.Project, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(invocation => invocation.ResolveRequiredBuildArtifacts(buildEnvironment))
-            .Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (!File.Exists(artifactPath))
-            {
-                throw new InvalidDataException($"Infrastructure shard prebuild did not produce configured MTP artifact '{artifactPath}'.");
-            }
-        }
-    }
-
-    internal static void EmitShardTimingProgress(
-        GoalId? goalId,
-        string phase,
-        string target,
-        int slotIndex,
-        TimeSpan elapsed,
-        int concurrentShardCount,
-        DotnetBuildStorageRoot storageRoot,
-        Action<AcceptanceGateProgress>? progressSink,
-        AcceptanceCheckResult? result = null)
-    {
-        var now = DateTimeOffset.UtcNow;
-        progressSink?.Invoke(new AcceptanceGateProgress(
-            goalId?.Value,
-            phase,
-            target,
-            slotIndex,
-            Environment.ProcessId,
-            null,
-            now - elapsed,
-            now,
-            now,
-            elapsed,
-            0,
-            GateHeartbeatArtifacts.GetStableSlotPath(slotIndex, storageRoot),
-            GateLoadContextProbe.Capture(concurrentShardCount),
-            Outcome: result is null ? "unknown" : result.Passed ? "passed" : "failed",
-            FailedTestCount: result?.FailingTestIdentities?.Count ?? 0));
-    }
+    internal static void EmitShardTimingProgress(GoalId? goalId, string phase, string target, int slotIndex,
+        TimeSpan elapsed, int concurrentShardCount, DotnetBuildStorageRoot storageRoot,
+        Action<AcceptanceGateProgress>? progressSink, AcceptanceCheckResult? result = null) =>
+        AcceptanceGateLaneProgress.EmitShardTimingProgress(goalId, phase, target, slotIndex, elapsed,
+            concurrentShardCount, storageRoot, progressSink, result);
 
     private async Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithPartitionVerdictCacheAsync(
         AcceptanceManifestCheck check,
@@ -1431,7 +1379,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         DotnetTestBuildPhase? dotnetTestBuildPhase,
         CancellationToken cancellationToken,
         string? testResultsDirectoryOverride = null,
-        bool reuseConsulted = false)
+        bool reuseConsulted = false,
+        Func<bool>? claimExecution = null,
+        Func<bool>? executionSuperseded = null)
     {
         if (!reuseConsulted && cacheContext?.TryReuse(check) is { } reused)
         {
@@ -1446,7 +1396,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             stableSlotLease,
             dotnetTestBuildPhase,
             cancellationToken,
-            testResultsDirectoryOverride).ConfigureAwait(false);
+            testResultsDirectoryOverride,
+            executionSuperseded: executionSuperseded).ConfigureAwait(false);
         var currentAttemptId = cacheContext?.AttemptId ??
             (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId;
         var completionDecision = fresh.Result.CompletionDecision ?? InferPartitionCompletionDecision(fresh.Result);
@@ -1456,6 +1407,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             CompletionDecision = completionDecision,
             FailureClassification = fresh.Result.FailureClassification ?? completionDecision.FailedPredicate
         }, fresh.Retried);
+
+        // Cache mutations and retry attribution belong to the deciding execution.
+        if (claimExecution?.Invoke() == false) return fresh;
 
         // A probe can replace the first-run verdict only under the cache's evidence policy.
         fresh = (cacheContext?.ObserveSharedApparatusEvidence(check, fresh.Result) ?? fresh.Result, fresh.Retried);
@@ -1557,7 +1511,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         DotnetTestBuildPhase? dotnetTestBuildPhase,
         CancellationToken cancellationToken,
         string? testResultsDirectoryOverride = null,
-        AcceptanceInvocationContext? invocationOverride = null)
+        AcceptanceInvocationContext? invocationOverride = null,
+        Func<bool>? executionSuperseded = null)
     {
         ThrowIfGateCancellationRequested(cancellationToken);
         var invocation = invocationOverride ?? AllocateTestTelemetryInvocation(check);
@@ -1577,7 +1532,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         (AcceptanceCheckResult Result, bool Retried) result;
         try { result = await (_executionContext?.TrackStarted(invocationTask) ?? invocationTask).ConfigureAwait(false); }
         finally { invocationVerifier._laneWait?.Stop(cancellationToken.IsCancellationRequested ? "cancelled" : "invocation-ended"); }
-        ThrowIfGateCancellationRequested(cancellationToken);
+        if (executionSuperseded?.Invoke() != true) ThrowIfGateCancellationRequested(cancellationToken);
         return AcceptanceInvocationEvidenceProvenance.Bind(result,
             (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId, invocation.Ordinal);
     }
@@ -2561,7 +2516,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             : GoalAcceptanceVerifierTestTelemetry.ExtractTrxFailureIdentities(telemetry.Paths);
         var durableTestResultPaths = GoalAcceptanceVerifierTestTelemetry.CopyCompletedTestReceiptsToAttemptFolder(
             telemetry.Paths,
-            _executionContext?.ResultsPrefix);
+            testResultsDirectoryOverride is null ? _executionContext?.ResultsPrefix :
+                Path.Combine(testResultsDirectoryOverride, "receipt"));
         AcceptanceLaunchLockSummary.Preserve(result.Output, result.Stderr, telemetry.Paths[0], AcceptanceAttemptResultsPrefix);
         var outputTail = zeroTestApparatusFailure
             ? $"Focused evidence selection apparatus failure: {selectionDecision.ApparatusDetail}"

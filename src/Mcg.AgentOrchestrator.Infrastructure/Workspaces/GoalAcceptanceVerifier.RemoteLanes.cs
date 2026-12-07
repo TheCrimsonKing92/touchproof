@@ -148,7 +148,9 @@ public sealed partial class GoalAcceptanceVerifier
                 AcceptanceLaneCheckTimeout.Resolve(shards.FirstOrDefault(check => check.Name == lane), EngineSettings), ReportRemoteLanePolicy, remote.OfferOutcomes),
             (check, entry) => AcceptanceGateLaneProgress.RemoteStarted(goal, check.Name, entry.Id, slot, _storageRoot, EmitGateProgress),
             check => AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings),
-            check => plan.Deadline(check.Name, AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings)), cache, _timeProvider);
+            check => plan.Deadline(check.Name, AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings)), cache, _timeProvider,
+            (check, executor, phase, now, elapsed, fields) => AcceptanceGateLaneProgress.RemoteTimeline(goal,
+                check.Name, phase, executor, slot, now, elapsed, fields, EmitGateProgress));
     }
     private RemoteLaneEarlyOffer? StartRemoteLaneEarlyOffer(IReadOnlyList<AcceptanceManifestCheck> checks,
         AcceptancePartitionVerdictCache? cache, GoalId? goal, int? slot, DotnetBuildEnvironmentLease? lease,
@@ -192,7 +194,7 @@ public sealed partial class GoalAcceptanceVerifier
                 cacheContext?.RecordSharedPrebuildDuration(cacheContext.AttemptId, prebuild.Run.Result.DurationMilliseconds);
             if (prebuild.Run.Result.Passed)
             {
-                VerifyPrebuiltMtpArtifacts(shardChecks, primaryBuildPhase);
+                InfrastructureShardResources.VerifyPrebuiltMtpArtifacts(shardChecks, primaryBuildPhase, EngineSettings);
                 ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(primaryLease);
                 SignalStructuralCoverageCandidateBuildComplete();
             }
@@ -203,11 +205,11 @@ public sealed partial class GoalAcceptanceVerifier
         var outcomes = new ShardRunOutcome?[shardChecks.Count];
         var maxConcurrentExecutions = allShardsUseMtp ? Math.Min(maxConcurrentShards, shardChecks.Count) : 1;
         var pendingShards = orderedShards.ToList();
-        var activeResourceKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var activeShards = new List<(IndexedShard Shard, Task Task, IReadOnlyList<string> ResourceKeys)>();
-        var activeRemote = new List<(IndexedShard Shard, Task<RemoteLaneOutcome> Task)>();
+        var resources = new InfrastructureShardResources();
+        var activeShards = new List<(IndexedShard Shard, Task Task, IReadOnlyList<string> ResourceKeys, RemoteLaneTakeover? Takeover)>();
+        var activeRemote = new List<(IndexedShard Shard, Task<RemoteLaneOutcome> Task, RemoteLaneTakeover Takeover)>();
         var reuseConsulted = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
-        var fallbackOutcomes = new System.Collections.Concurrent.ConcurrentDictionary<int, RemoteLaneOutcome>();
+        var fallbackOutcomes = new System.Collections.Concurrent.ConcurrentDictionary<int, (RemoteLaneOutcome Outcome, RemoteLaneTakeover Takeover)>();
         var offerContext = remote is null ? null : CreateRemoteLaneOfferContext(remote, shardChecks, maxConcurrentShards, cacheContext, goalId, primarySlotIndex);
         var shardConcurrency = new GateShardConcurrencyCounter();
         var failures = new List<Exception>();
@@ -236,27 +238,35 @@ public sealed partial class GoalAcceptanceVerifier
             laneStopEnabled && task.IsCompleted &&
             outcomes[shard.Index]?.Result.LaneRerun?.Outcome == AcceptanceLaneRerunEvidence.ConfirmedFailure;
 
-        async Task RunShardAsync(IndexedShard shard)
+        async Task RunShardAsync(IndexedShard shard, RemoteLaneTakeover? takeover = null, bool slotReserved = false)
         {
-            if (slotBudget is not null)
+            var token = takeover?.LocalToken ?? sharedApparatusCancellation.Token;
+            if (slotBudget is not null && !slotReserved)
             {
                 waits[shard.Index]?.Expect("scheduler-slot");
                 if (admissionEligible) waits[shard.Index]?.Start("scheduler-slot");
-                await slotBudget.WaitAsync(sharedApparatusCancellation.Token).ConfigureAwait(false);
+                await slotBudget.WaitAsync(token).ConfigureAwait(false);
                 waits[shard.Index]?.End("scheduler-slot", "slot-acquired");
             }
             try
             {
-                await ExecuteShardAsync(shard).ConfigureAwait(false);
+                await ExecuteShardAsync(shard, takeover, token).ConfigureAwait(false);
+            }
+            catch (Exception) when (takeover?.Winner == RemoteLaneExecution.Remote)
+            {
+                // The losing execution may fail while its process is being cancelled.
             }
             finally
             {
-                slotBudget?.Release();
-                if (fallbackOutcomes.TryGetValue(shard.Index, out var fallback)) remote?.PollLateOnce(fallback);
+                takeover?.ReleaseLocal();
+                try { slotBudget?.Release(); }
+                catch (ObjectDisposedException) when (takeover?.Winner == RemoteLaneExecution.Remote) { }
+                if (fallbackOutcomes.TryGetValue(shard.Index, out var fallback))
+                    remote?.PollLateOnce(fallback.Outcome, fallback.Takeover);
             }
         }
 
-        async Task ExecuteShardAsync(IndexedShard shard)
+        async Task ExecuteShardAsync(IndexedShard shard, RemoteLaneTakeover? takeover, CancellationToken token)
         {
             using var shardExecution = shardConcurrency.Enter();
             _testOverrides.OnInfrastructureShardResourcesAcquiredForTests?.Invoke(shard.Check.Name);
@@ -268,6 +278,8 @@ public sealed partial class GoalAcceptanceVerifier
             var shardResultsDirectory = ResolveInfrastructureShardResultsDirectory(
                 worker.Lease.Environment,
                 AcceptanceAttemptResultsPrefix);
+            if (takeover is not null)
+                shardResultsDirectory = Path.Combine(shardResultsDirectory, "local-takeovers", ShortHash(shard.Check.Name));
             var run = await RunCheckWithPartitionVerdictCacheAsync(
                 shard.Check,
                 cacheContext,
@@ -276,10 +288,19 @@ public sealed partial class GoalAcceptanceVerifier
                 worker.SlotIndex,
                 worker.Lease,
                 worker.BuildPhase,
-                sharedApparatusCancellation.Token,
+                token,
                 shardResultsDirectory,
-                reuseConsulted.ContainsKey(shard.Index)).ConfigureAwait(false);
+                reuseConsulted.ContainsKey(shard.Index),
+                takeover is null ? null : () =>
+                {
+                    if (takeover.TryDecide(RemoteLaneExecution.Local)) return true;
+                    takeover.Report("remote-lane-discard", RemoteLaneExecution.Local);
+                    return false;
+                }, takeover is null ? null : () => takeover.Winner == RemoteLaneExecution.Remote).ConfigureAwait(false);
+            if (takeover?.Winner == RemoteLaneExecution.Remote) return;
             var shardElapsed = _timeProvider.GetElapsedTime(shardStarted);
+            if (fallbackOutcomes.TryGetValue(shard.Index, out var fallback))
+                fallback.Takeover.TryDecide(RemoteLaneExecution.Local, shardElapsed);
             CompleteShard(shard, run.Result, run.Retried, shardElapsed);
         }
 
@@ -293,6 +314,15 @@ public sealed partial class GoalAcceptanceVerifier
             GateLaneSlowdownDiff.TryEmitProgress(slowdown, goalId?.Value, shard.Check.Name, shardElapsed, EmitGateProgress);
         }
 
+        void StartShard(IndexedShard shard, RemoteLaneTakeover? takeover = null, bool slotReserved = false)
+        {
+            var resourceKeys = resources.Reserve(shard.Check);
+            waits[shard.Index]?.End("scheduler-resource-keys", "scheduler-and-keys-granted");
+            activeShards.Add((shard, RunShardAsync(shard, takeover, slotReserved), resourceKeys, takeover));
+        }
+
+        using var deadlineTickLifetime = new CancellationTokenSource();
+        Task? deadlineTick = null;
         while (pendingShards.Count > 0 || activeShards.Count > 0 || activeRemote.Count > 0)
         {
             if (sharedApparatusCancellation.IsCancellationRequested)
@@ -317,7 +347,7 @@ public sealed partial class GoalAcceptanceVerifier
                     pendingShards.RemoveAt(index--);
                     reuseConsulted[shard.Index] = true;
                     if (offered.Reused is { } reused) CompleteShard(shard, reused, false, offered.ReuseElapsed);
-                    else activeRemote.Add((shard, offered.Remote!));
+                    else activeRemote.Add((shard, offered.Remote!, offered.Takeover!));
                 }
             }
             while (!cancellationToken.IsCancellationRequested &&
@@ -326,27 +356,25 @@ public sealed partial class GoalAcceptanceVerifier
                    !activeShards.Any(active => IsConfirmedLocalFailure(active.Shard, active.Task)) &&
                    activeShards.Count < maxConcurrentExecutions)
             {
-                var runnableIndex = pendingShards.FindIndex(shard =>
-                    OrderExclusiveResourceKeys(shard.Check.ExclusiveResourceKeys)
-                        .All(key => !activeResourceKeys.Contains(key)));
+                var runnableIndex = pendingShards.FindIndex(shard => resources.CanReserve(shard.Check));
                 if (runnableIndex < 0) break;
 
                 var shard = pendingShards[runnableIndex];
                 pendingShards.RemoveAt(runnableIndex);
-                var resourceKeys = OrderExclusiveResourceKeys(shard.Check.ExclusiveResourceKeys)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                foreach (var resourceKey in resourceKeys)
-                {
-                    if (!activeResourceKeys.Add(resourceKey))
-                    {
-                        throw new InvalidOperationException(
-                            $"Infrastructure shard scheduler reserved active resource key '{resourceKey}' twice.");
-                    }
-                }
+                StartShard(shard);
+            }
 
-                waits[shard.Index]?.End("scheduler-resource-keys", "scheduler-and-keys-granted");
-                activeShards.Add((shard, RunShardAsync(shard), resourceKeys));
+            if (!sharedApparatusCancellation.IsCancellationRequested &&
+                !activeShards.Any(active => IsConfirmedLocalFailure(active.Shard, active.Task)))
+            {
+                foreach (var offered in activeRemote)
+                {
+                    if (activeShards.Count >= maxConcurrentExecutions) break;
+                    if (offered.Task.IsCompleted || !resources.CanReserve(offered.Shard.Check)) continue;
+                    if (slotBudget is not null && !slotBudget.Wait(0)) break;
+                    if (offered.Takeover.TryStartLocal()) StartShard(offered.Shard, offered.Takeover, slotReserved: true);
+                    else slotBudget?.Release();
+                }
             }
 
             if (activeShards.Count >= maxConcurrentExecutions)
@@ -362,11 +390,28 @@ public sealed partial class GoalAcceptanceVerifier
                     "Infrastructure shard scheduler has pending work but no runnable or active shard.");
             }
 
+            if (pendingShards.Count == 0 && activeRemote.Count == 0 &&
+                activeShards.All(active => active.Takeover?.Winner == RemoteLaneExecution.Remote))
+            {
+                foreach (var loser in activeShards) RemoteLaneTakeover.Observe(loser.Task);
+                break;
+            }
+
             // Observe a confirmed local failure before replenishing capacity from other completions.
+            var activeTasks = activeShards.Select(active => active.Task).Concat(activeRemote.Select(active => (Task)active.Task));
+            if (activeRemote.Count > 0)
+            {
+                deadlineTick ??= Task.Delay(remote!.PollInterval, deadlineTickLifetime.Token);
+                activeTasks = activeTasks.Append(deadlineTick);
+            }
             var completedTask = activeShards
                 .Where(active => IsConfirmedLocalFailure(active.Shard, active.Task))
-                .Select(active => active.Task).FirstOrDefault() ?? await Task.WhenAny(
-                    activeShards.Select(active => active.Task).Concat(activeRemote.Select(active => (Task)active.Task))).ConfigureAwait(false);
+                .Select(active => active.Task).FirstOrDefault() ?? await Task.WhenAny(activeTasks).ConfigureAwait(false);
+            if (completedTask == deadlineTick)
+            {
+                deadlineTick = null;
+                continue;
+            }
             var remoteIndex = activeRemote.FindIndex(active => active.Task == completedTask);
             if (remoteIndex >= 0)
             {
@@ -392,9 +437,9 @@ public sealed partial class GoalAcceptanceVerifier
                             catch (Exception) { /* Timing observations cannot change the gate verdict. */ }
                         }
                     }
-                    else if (!sharedApparatusCancellation.IsCancellationRequested)
+                    else if (!sharedApparatusCancellation.IsCancellationRequested && !completedRemote.Takeover.LocalStarted)
                     {
-                        fallbackOutcomes[completedRemote.Shard.Index] = outcome;
+                        fallbackOutcomes[completedRemote.Shard.Index] = (outcome, completedRemote.Takeover);
                         var fallbackWait = LaneWaitCollector?.Begin(completedRemote.Shard.Check.Name);
                         waits[completedRemote.Shard.Index] = fallbackWait;
                         fallbackWait?.Expect("scheduler-resource-keys");
@@ -424,17 +469,7 @@ public sealed partial class GoalAcceptanceVerifier
             {
                 sharedApparatusCancellation.RecordFailure(failures, exception, earlyStop is not null || cacheContext?.SharedApparatusInvalidation is not null);
             }
-            finally
-            {
-                foreach (var resourceKey in completedResourceKeys)
-                {
-                    if (!activeResourceKeys.Remove(resourceKey))
-                    {
-                        throw new InvalidOperationException(
-                            $"Infrastructure shard scheduler released inactive resource key '{resourceKey}'.");
-                    }
-                }
-            }
+            finally { resources.Release(completedResourceKeys); }
 
             if (earlyStop is null && cacheContext?.SharedApparatusInvalidation is null &&
                 !sharedApparatusCancellation.IsCancellationRequested && IsConfirmedLocalFailure(completedShard, completedTask))
@@ -445,6 +480,7 @@ public sealed partial class GoalAcceptanceVerifier
                     activeShards.Where(active => outcomes[active.Shard.Index] is null)
                         .OrderBy(active => active.Shard.Index).Select(active => active.Shard.Check.Name).ToArray(),
                     activeRemote.Where(active => outcomes[active.Shard.Index] is null &&
+                            !active.Takeover.LocalStarted &&
                             !(active.Task.IsCompletedSuccessfully && active.Task.Result.Accepted is not null))
                         .OrderBy(active => active.Shard.Index).Select(active => active.Shard.Check.Name).ToArray());
                 pendingShards.Clear();
@@ -461,6 +497,7 @@ public sealed partial class GoalAcceptanceVerifier
                 await sharedApparatusCancellation.CancelAsync().ConfigureAwait(false);
             }
         }
+        deadlineTickLifetime.Cancel();
 
         if (failures.Count > 0)
         {
