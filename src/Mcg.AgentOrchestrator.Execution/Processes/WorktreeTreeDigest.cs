@@ -105,7 +105,7 @@ internal static class WorktreeTreeDigest
         }
     }
 
-    private static WorktreeTreeDigestGitStep Run(string root, Dictionary<string, string>? environment, params string[] args)
+    internal static WorktreeTreeDigestGitStep Run(string root, Dictionary<string, string>? environment, params string[] args)
     {
         var start = new ProcessStartInfo("git")
         {

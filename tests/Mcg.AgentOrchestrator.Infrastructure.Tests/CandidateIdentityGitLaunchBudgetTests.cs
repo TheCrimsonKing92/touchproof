@@ -6,7 +6,7 @@ using GitLaunches = GoalRepositoryWorktreeProvisionerFixtureSeedTests.GitLaunche
 public sealed class CandidateIdentityGitLaunchBudgetTests
 {
     // Warmup fills the merge-base and base-closure memos. The warm path launches
-    // status, diff (paths), diff (patch), and patch-id.
+    // diff (paths), diff (patch), patch-id and, on scanner decline, status.
     private const int WarmCandidateIdentityLaunches = 4;
     private const string Manifest = """
         {
@@ -55,7 +55,9 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         var (hit, hitCommands) = Measure("memo hit", null, memo);
 
         Assert.DoesNotContain("merge-base", baselineCommands.Concat(missCommands).Concat(hitCommands));
-        Assert.Equal(WarmCandidateIdentityLaunches, baselineCommands.Length);
+        Assert.Equal(2, baselineCommands.Count(command => command == "diff"));
+        Assert.Single(baselineCommands, command => command == "patch-id");
+        Assert.InRange(baselineCommands.Length, 3, WarmCandidateIdentityLaunches);
         Assert.InRange(missCommands.Length, 0, WarmCandidateIdentityLaunches);
         Assert.InRange(hitCommands.Length, 0, WarmCandidateIdentityLaunches);
         Assert.Equal(baseline, miss);

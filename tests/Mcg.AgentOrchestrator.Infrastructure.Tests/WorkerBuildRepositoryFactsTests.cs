@@ -174,7 +174,7 @@ public sealed class WorkerBuildRepositoryFactsTests
     [Xunit.InlineData("initial")]
     [Xunit.InlineData("distinct-dispatch-base")]
     [Xunit.InlineData("distinct-head")]
-    public void Resolve_LaunchesThreeGitProcessesPlusDistinctAncestryChecks(string state)
+    public void Resolve_LaunchesRequiredGitProcessesPlusDistinctAncestryChecks(string state)
     {
         using var fixture = new Fixture();
         if (state != "initial") AdvanceDispatch(fixture);
@@ -191,10 +191,13 @@ public sealed class WorkerBuildRepositoryFactsTests
         Assert.Equal(state == "initial" ? 1 : state == "distinct-dispatch-base" ? 2 : 3, distinct);
 
         using var capture = LaunchLockTelemetry.BeginCapture();
+        var declines = WorktreeChangeSetScanner.ThreadFallbackCount;
         var result = WorkerBuildProjectScope.Resolve(fixture.Root, ["Tests/Tests.csproj"]);
+        var statusLaunches = WorktreeChangeSetScanner.ThreadFallbackCount - declines;
         var launches = capture.Snapshot().ByEntry[(int)LaunchLockEntryPoint.GitCli];
         Assert.NotEmpty(result.Projects);
-        Assert.Equal(state == "distinct-head" ? 5L : 3L, launches);
+        Assert.InRange(statusLaunches, 0, 1);
+        Assert.Equal((state == "distinct-head" ? 4L : 2L) + statusLaunches, launches);
     }
 
     private static void AdvanceDispatch(Fixture fixture)
