@@ -1,5 +1,4 @@
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using PlanningAttempt = Mcg.AgentOrchestrator.App.Orchestration.PreTesterTestImpactPlanAttemptCoordinator;
 
@@ -12,9 +11,9 @@ internal sealed class UnchangedCandidatePlanningAttemptCoordinator(
 {
     private readonly PlanningAttempt _attempts = new(root, executionDirectory, launch, classifyHolder);
 
-    private sealed record Hold(PlanningAttempt.State Status, PlanningAttempt.AttemptKey Key, string Detail)
+    internal sealed record Hold(PlanningAttempt.State Status, PlanningAttempt.AttemptKey Key, string Detail)
     {
-        internal ConductorAdvanceOutcome.Held ToOutcome(GoalId goal, GoalLifecycleState state)
+        internal PolicyDecisionRecord ToDecisionRecord(GoalId goal)
         {
             var reasonCode = Status switch
             {
@@ -23,16 +22,13 @@ internal sealed class UnchangedCandidatePlanningAttemptCoordinator(
                 _ => throw new InvalidOperationException($"Cannot hold unchanged-candidate planning in state {Status}.")
             };
             var reason = $"{reasonCode}: goal={goal.Value}; candidate_sha={Key.Candidate.Head}; attempt={Key.Hash}; {Detail}";
-            return new ConductorAdvanceOutcome.Held(state, reason)
-            {
-                Decision = new PolicyDecisionRecord("unchanged-candidate-planning", "Hold", 0, reasonCode,
-                    reason, [new("goalId", goal.Value), new("candidateSha", Key.Candidate.Head), new("attempt", Key.Hash)])
-            };
+            return new PolicyDecisionRecord("unchanged-candidate-planning", "Hold", 0, reasonCode,
+                reason, [new("goalId", goal.Value), new("candidateSha", Key.Candidate.Head), new("attempt", Key.Hash)]);
         }
     }
 
-    internal ConductorAdvanceOutcome.Held? HoldWhilePlanning(ConductorDriver driver, Goal goal, TickTestImpactPlanMemo memo,
-        IEnumerable<TaskSpec> prepared, GoalLifecycleState state)
+    internal Hold? ObservePlanning(ConductorDriver driver, Goal goal, TickTestImpactPlanMemo memo,
+        IEnumerable<TaskSpec> prepared)
     {
         var ready = ConductorDriver.ReadyCandidateTasks(goal);
         var readFindingEvidence = ready.Any(task => task.RequiredRole == AgentRole.Reviewer) ||
@@ -54,7 +50,7 @@ internal sealed class UnchangedCandidatePlanningAttemptCoordinator(
             if (identity is not null)
                 requests.Add(identity);
             if (Prepare(memo, requests) is { } hold)
-                return hold.ToOutcome(goal.Id, state);
+                return hold;
             if (identity is null)
                 break;
             requests.Clear();

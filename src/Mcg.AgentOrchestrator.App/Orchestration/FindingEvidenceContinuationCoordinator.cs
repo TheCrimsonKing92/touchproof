@@ -28,8 +28,11 @@ internal static class FindingEvidenceContinuationCoordinator
         var prepared = goal.Tasks.Where(task => task.LastDispatch?.FindingEvidenceReviewContinuation is not null &&
             task.LastProcess is null && task.Status == WorkTaskStatus.Running);
         if (state == GoalLifecycleState.WorkspaceReady && attempts is not null && memo is not null &&
-            attempts.HoldWhilePlanning(driver, goal, memo, prepared, state) is { } hold)
-            return hold;
+            attempts.ObservePlanning(driver, goal, memo, prepared) is { } hold)
+        {
+            var decision = hold.ToDecisionRecord(goal.Id);
+            return new ConductorAdvanceOutcome.Held(state, decision.Reason) { Decision = decision };
+        }
 
         return HoldInvalidFindingEvidenceContinuation(driver, goal, prepared, state,
             "Finding evidence continuation held: prepared dispatch evidence no longer qualifies.");
