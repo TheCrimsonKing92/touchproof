@@ -1,3 +1,7 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal enum TempRootJanitorDeleteStatus
@@ -230,7 +234,8 @@ internal static partial class TempRootJanitor
                 var baseDirectory = string.IsNullOrWhiteSpace(imagePath)
                     ? null
                     : Path.GetDirectoryName(imagePath);
-                if (!string.IsNullOrWhiteSpace(baseDirectory))
+                if (!string.IsNullOrWhiteSpace(baseDirectory) &&
+                    !IsUnderProtectedSystemDirectory(baseDirectory))
                 {
                     var fallbackRoot = Path.Combine(baseDirectory, ".test-tmp");
                     ownedRoots.Add(new TempRootJanitorOwnedRoot(
@@ -578,6 +583,57 @@ internal static partial class TempRootJanitor
             return root;
         }
     }
+
+    private static bool IsUnderProtectedSystemDirectory(string directory)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        var candidate = NormalizeWithTrailingSeparator(directory);
+        foreach (var specialFolder in new[]
+                 {
+                     Environment.SpecialFolder.Windows,
+                     Environment.SpecialFolder.ProgramFiles,
+                     Environment.SpecialFolder.ProgramFilesX86
+                 })
+        {
+            var protectedDirectory = Environment.GetFolderPath(
+                specialFolder,
+                Environment.SpecialFolderOption.DoNotVerify);
+            if (!string.IsNullOrWhiteSpace(protectedDirectory) &&
+                candidate.StartsWith(NormalizeWithTrailingSeparator(protectedDirectory), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizeWithTrailingSeparator(string path)
+    {
+        // GetFullPath can probe the filesystem when expanding short names. GetFullPathNameW only normalizes the path.
+        var buffer = new StringBuilder(path.Length + 1);
+        var length = GetFullPathNameW(path, (uint)buffer.Capacity, buffer, IntPtr.Zero);
+        while (length >= buffer.Capacity)
+        {
+            buffer.EnsureCapacity(checked((int)length + 1));
+            length = GetFullPathNameW(path, (uint)buffer.Capacity, buffer, IntPtr.Zero);
+        }
+
+        if (length == 0)
+        {
+            throw new Win32Exception();
+        }
+
+        return buffer.ToString().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+            Path.DirectorySeparatorChar;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFullPathNameW(string path, uint capacity, StringBuilder buffer, IntPtr filePart);
 
     private static IEnumerable<string> EnumerateStandardSharedRoots()
     {
