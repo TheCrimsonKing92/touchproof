@@ -171,8 +171,13 @@ internal sealed class GateReadyCandidateProjector
     {
         // Repair evidence can change independently of the cached Git and lifecycle facts.
         if (result is GateReadyCandidateProjectionResult.Ready ready &&
-            repair?.TryDeclineAdmission(goal, ready.Projection.BranchRevision, ready.Projection.MainRevision, out _) == true)
-            return Excluded(GateReadyCandidateExclusionReason.LandingHeld);
+            repair?.TryDeclineAdmission(goal, ready.Projection.BranchRevision, ready.Projection.MainRevision, out var reason) == true)
+        {
+            return new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.LandingHeld)
+            {
+                SoloHoldReason = reason
+            };
+        }
 
         return result;
     }
