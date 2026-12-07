@@ -215,12 +215,15 @@ public sealed class AcceptanceSelectedExecutionChangedTestClassTests
         using var repository = Repository();
         var recordFile = WriteRecordOnlyTests(repository);
         var noTypeFile = Path.Combine(OwnerDirectory, "NoType.cs");
-        repository.Write(noTypeFile, "namespace Candidate; // No type declarations");
+        repository.Write(noTypeFile, "namespace Candidate; public record UnusedRecord(int Value);");
         var mapped = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root, [recordFile]);
         Assert.Equal("narrowed", Transform(mapped).Disposition);
 
         var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce, repository.Root,
             [recordFile, noTypeFile]);
+        // Prime the support scan with a declaration so seed classification sees the no-type source.
+        Assert.Empty(session.ReadSupportFallbacks());
+        repository.Write(noTypeFile, "namespace Candidate; // No type declarations");
         var lane = Transform(session);
 
         Assert.Equal("retained", lane.Disposition);
