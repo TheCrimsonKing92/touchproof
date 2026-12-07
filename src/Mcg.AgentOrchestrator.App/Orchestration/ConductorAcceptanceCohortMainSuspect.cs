@@ -9,28 +9,6 @@ internal static class ConductorAcceptanceCohortMainSuspect
     internal static readonly string FailureToken = System.Text.Json.JsonNamingPolicy.KebabCaseLower
         .ConvertName(PostLandingCanaryFailureReason.MainSuspect.ToString());
 
-    internal static IReadOnlyList<string>? TryDecide(
-        ConductorAcceptanceCohortIdentityAttribution classified,
-        IReadOnlyList<AcceptanceCohortMemberBinding> bindings,
-        string workspacePath,
-        Func<string, IReadOnlyList<string>> resolveSources)
-    {
-        if (classified.Outcome != AcceptanceCohortAttributionOutcome.BothMembersFailed ||
-            classified.AttributedMembers.Count != 2 || bindings.Count != 2)
-            return null;
-
-        var first = classified.AttributedMembers[0].ReproducedFailingTests;
-        var second = classified.AttributedMembers[1].ReproducedFailingTests;
-        if (first.Count == 0 || !first.ToHashSet(StringComparer.Ordinal).SetEquals(second))
-            return null;
-
-        var isUntouched = CreateUntouchedSourcePredicate(bindings.SelectMany(member => member.LandingPaths),
-            workspacePath, resolveSources);
-        foreach (var test in first)
-            if (!isUntouched(test)) return null;
-        return first.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-    }
-
     internal static IReadOnlyList<string> KeepUntouched(IEnumerable<string> tests,
         IEnumerable<string> candidateChangedPaths, string workspacePath,
         Func<string, IReadOnlyList<string>> resolveSources)

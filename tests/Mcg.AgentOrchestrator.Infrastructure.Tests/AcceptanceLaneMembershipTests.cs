@@ -313,8 +313,7 @@ public sealed class AcceptanceLaneMembershipTests
             typeof(MergeTrainBisectSlotLossTests),
             typeof(GoalWorktreeTestsRebaseRegistryAwareMerge),
             typeof(RuntimeAssemblyArchitectureTests),
-            typeof(TesterCascadeDispatchTests),
-            typeof(AcceptanceCohortPartitionSlotsBusyDeferralTests)
+            typeof(TesterCascadeDispatchTests)
         };
 
         foreach (var membership in new[] { lanes, resolved })
@@ -364,12 +363,12 @@ public sealed class AcceptanceLaneMembershipTests
     {
         var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot()).InfrastructureTestLanes;
         var lane = Xunit.Assert.Single(lanes, lane => lane.Name == "Remainder merge train and ratchet");
-        Xunit.Assert.Equal(145.0, lane.EstimatedSerialSeconds);
+        Xunit.Assert.Equal(132.9, lane.EstimatedSerialSeconds);
         var carved = RemoteLaneOfferPolicy.Decide(new RemoteLaneOfferInputs(
             "infrastructure tests: " + lane.Name, null, 0, lane.EstimatedSerialSeconds, null, 0, 800));
         Xunit.Assert.True(carved.Offer);
         Xunit.Assert.Equal("fits", carved.Reason);
-        Xunit.Assert.Equal(305.0, carved.RemoteSeconds);
+        Xunit.Assert.Equal(280.8, carved.RemoteSeconds);
 
         var preCarve = RemoteLaneOfferPolicy.Decide(new RemoteLaneOfferInputs(
             "infrastructure tests: Remainder", null, 0, 576, null, 0, 800));
