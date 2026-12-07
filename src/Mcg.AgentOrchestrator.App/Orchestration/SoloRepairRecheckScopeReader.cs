@@ -10,7 +10,8 @@ internal static class SoloRepairRecheckScopeReader
 
     internal static SoloRepairRecheckScope Read(OrchestratorWorkspace workspace, Goal goal, string candidate, string main,
         Func<string, string[], GitCli.GitResult>? readDiff = null,
-        Func<string, SoloRepairCandidateCleanliness>? readCleanliness = null)
+        Func<string, SoloRepairCandidateCleanliness>? readCleanliness = null,
+        Func<string, SoloRepairCandidateCleanliness>? readCandidateHead = null)
     {
         try
         {
@@ -41,6 +42,18 @@ internal static class SoloRepairRecheckScopeReader
             var checkout = GoalWorktreeLayout.TryResolve(root, goal.Id);
             if (paths.Length == 0)
             {
+                if (checkout is not null && readCandidateHead is not null)
+                {
+                    var head = readCandidateHead(checkout);
+                    return head switch
+                    {
+                        SoloRepairCandidateCleanliness.Clean => scope with { Reason = "resolved:empty-diff" },
+                        SoloRepairCandidateCleanliness.Dirty => SoloRepairRecheckScope.Unknown with { Reason = "candidate-dirty" },
+                        SoloRepairCandidateCleanliness.Pending => SoloRepairRecheckScope.Unknown with { Reason = CleanlinessPendingReason },
+                        SoloRepairCandidateCleanliness.Faulted => SoloRepairRecheckScope.Unknown with { Reason = CleanlinessErrorReason },
+                        _ => throw new ArgumentOutOfRangeException(nameof(head), head, null)
+                    };
+                }
                 if (checkout is not null && !HasCandidateHead(checkout, candidate))
                     return SoloRepairRecheckScope.Unknown with { Reason = "candidate-dirty" };
                 return scope with { Reason = "resolved:empty-diff" };
@@ -150,7 +163,7 @@ internal static class SoloRepairRecheckScopeReader
         GitCli.Run(checkout, "status", "--porcelain", "--untracked-files=normal") is
             { Succeeded: true, DrainTimedOut: false, Output.Length: 0 };
 
-    private static bool HasCandidateHead(string checkout, string candidate) =>
+    internal static bool HasCandidateHead(string checkout, string candidate) =>
         GitCli.Run(checkout, "rev-parse", "HEAD") is { Succeeded: true, DrainTimedOut: false } head &&
         head.Output.Trim() == candidate;
 }

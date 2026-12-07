@@ -830,7 +830,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         return _recheckScopes.Read(goal.Id, candidate, main, () =>
         {
             var scope = cleanliness is not null
-                ? SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main, readCleanliness: cleanliness.Read)
+                ? SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main,
+                    readCleanliness: cleanliness.Read, readCandidateHead: cleanliness.ReadHead)
                 : readRecheckScope!(goal, candidate, main);
             if (scope.Reason != SoloRepairRecheckScopeReader.CleanlinessPendingReason)
                 RecordRecheckScope(goal.Id, candidate, main, scope);

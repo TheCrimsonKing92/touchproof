@@ -102,7 +102,10 @@ internal abstract record ConductorSpeculativeAcceptanceExclusionEvidence
     {
     }
 
-    internal sealed record Upstream(GateReadyCandidateExclusionReason Reason, string? HoldRequestId = null)
+    internal sealed record Upstream(
+        GateReadyCandidateExclusionReason Reason,
+        string? HoldRequestId = null,
+        string? SoloHoldReason = null)
         : ConductorSpeculativeAcceptanceExclusionEvidence;
 
     internal sealed record MainRevisionMismatch(
@@ -191,6 +194,9 @@ internal sealed partial record ConductorSpeculativeAcceptancePlan(
         ConductorSpeculativeAcceptanceExclusionEvidence.Upstream
             { Reason: GateReadyCandidateExclusionReason.LandingHeld, HoldRequestId: { Length: > 0 } requestId } =>
             $"LandingHeld(request={requestId[..Math.Min(8, requestId.Length)]})",
+        ConductorSpeculativeAcceptanceExclusionEvidence.Upstream
+            { Reason: GateReadyCandidateExclusionReason.LandingHeld, SoloHoldReason: { } solo } when !string.IsNullOrWhiteSpace(solo) =>
+            $"LandingHeld(solo={Bound(solo)})",
         ConductorSpeculativeAcceptanceExclusionEvidence.Upstream upstream => upstream.Reason.ToString(),
         ConductorSpeculativeAcceptanceExclusionEvidence.MainRevisionMismatch mismatch =>
             $"MainRevisionMismatch(conflict={Prefix(mismatch.ConflictingGoalId)},expected={Bound(mismatch.ExpectedMainRevision)},actual={Bound(mismatch.ActualMainRevision)})",
@@ -235,7 +241,8 @@ internal static class ConductorSpeculativeAcceptanceCohortPlanner
             {
                 dispositions.Add(new ConductorSpeculativeAcceptanceDisposition.Excluded(
                     candidate.GoalId,
-                    new ConductorSpeculativeAcceptanceExclusionEvidence.Upstream(upstream.Reason, upstream.HoldRequestId)));
+                    new ConductorSpeculativeAcceptanceExclusionEvidence.Upstream(
+                        upstream.Reason, upstream.HoldRequestId, upstream.SoloHoldReason)));
                 continue;
             }
 
