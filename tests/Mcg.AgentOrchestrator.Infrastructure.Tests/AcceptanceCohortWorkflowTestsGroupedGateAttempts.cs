@@ -58,10 +58,12 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
         finally { DeleteDirectory(root); }
     }
 
-    [Fact]
-    public void TrainAdmissionWritesOwnedAttemptBeforeReturningWithoutRunningVerifier()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AdmissionWritesOwnedAttemptBeforeReturningWithoutRunningVerifier(bool train)
     {
-        var (repo, kernel, goals) = CreateReadyMembers(3);
+        var (repo, kernel, goals) = CreateReadyMembers(train ? 3 : 2);
         var cleanup = CreateIsolatedCleanupContext(repo);
         try
         {
@@ -85,23 +87,43 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
             string expectedTreeRevision;
             string expectedManifestIdentity;
             string expectedIdentityValue;
-            var selection = ProjectTrainSelection(driver, goals);
-            var result = driver.RunMergeTrain(selection, goals,
-                ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-            Assert.Contains("outcome=inflight", result.Detail, StringComparison.Ordinal);
-            expectedMembers = selection.Members;
-            using var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo,
-                expectedMembers[0].MainRevision, selection.BindMembers(id => kernel.GetGoal(id).AuthoritativeBrief.Version), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, cleanup.Hooks);
-            expectedTreeRevision = integration.TreeRevision;
-            expectedManifestIdentity = GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(
-                integration.Path, integration.Members.SelectMany(member => member.LandingPaths)
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
-            expectedIdentityValue = MergeTrainIdentity.Create(integration.Members,
-                expectedMembers[0].MainRevision, expectedTreeRevision, expectedManifestIdentity).Value;
+            if (train)
+            {
+                var selection = ProjectTrainSelection(driver, goals);
+                var result = driver.RunMergeTrain(selection, goals,
+                    ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
+                Assert.Contains("outcome=inflight", result.Detail, StringComparison.Ordinal);
+                expectedMembers = selection.Members;
+                using var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo,
+                    expectedMembers[0].MainRevision, selection.BindMembers(id => kernel.GetGoal(id).AuthoritativeBrief.Version), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, cleanup.Hooks);
+                expectedTreeRevision = integration.TreeRevision;
+                expectedManifestIdentity = GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(
+                    integration.Path, integration.Members.SelectMany(member => member.LandingPaths)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+                expectedIdentityValue = MergeTrainIdentity.Create(integration.Members,
+                    expectedMembers[0].MainRevision, expectedTreeRevision, expectedManifestIdentity).Value;
+            }
+            else
+            {
+                var selection = ProjectSelection(driver, goals[0], goals[1]);
+                var result = driver.RunAcceptanceCohort(selection, goals,
+                    ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
+                Assert.Contains("outcome=inflight", result.Detail, StringComparison.Ordinal);
+                expectedMembers = selection.Members;
+                var bindings = selection.BindMembers(id => kernel.GetGoal(id).AuthoritativeBrief.Version);
+                using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(repo,
+                    expectedMembers[0].MainRevision, bindings, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, cleanup.Hooks);
+                expectedTreeRevision = integration.TreeRevision;
+                expectedManifestIdentity = GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(
+                    integration.Path, bindings.SelectMany(member => member.LandingPaths)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+                expectedIdentityValue = AcceptanceCohortIdentity.Create(bindings,
+                    expectedMembers[0].MainRevision, expectedTreeRevision, expectedManifestIdentity).Value;
+            }
 
             var launched = Assert.Single(launches);
             var record = ConductorGroupedGateAttemptCoordinator.Read(launched.MetadataPath);
-            Assert.Equal("train", record.Kind);
+            Assert.Equal(train ? "train" : "cohort", record.Kind);
             Assert.Equal(expectedMembers.Select(member => member.GoalId.Value),
                 record.Members.Select(member => member.GoalId));
             Assert.Equal(expectedMembers.Select(member => member.CandidateRevision),
@@ -119,10 +141,12 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
         finally { DeleteDirectory(repo); }
     }
 
-    [Fact]
-    public void SuccessorAdoptsMatchingLiveTrainAttemptAndReplaysPublishedReceipt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SuccessorAdoptsMatchingLiveAttemptAndReplaysPublishedReceipt(bool train)
     {
-        var (repo, kernel, goals) = CreateReadyMembers(3);
+        var (repo, kernel, goals) = CreateReadyMembers(train ? 3 : 2);
         var cleanup = CreateIsolatedCleanupContext(repo);
         try
         {
@@ -131,8 +155,9 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
             first.EnableOwnedGroupedGateAttempts(Coordinator(workspace, FirstGeneration,
                 _ => new ConductorGroupedGateLaunchResult(FirstChild, DateTimeOffset.UnixEpoch, "C:\\dotnet.exe"),
                 pid => pid == FirstChild));
-            var mergeTrain = ProjectTrainSelection(first, goals);
-            Run(first, goals, mergeTrain);
+            var cohort = train ? null : ProjectSelection(first, goals[0], goals[1]);
+            var mergeTrain = train ? ProjectTrainSelection(first, goals) : null;
+            Run(first, goals, cohort, mergeTrain);
             var record = Assert.Single(Records(workspace));
 
             var launches = 0;
@@ -145,9 +170,10 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
                 eventSink: events.Add));
             Assert.Equal(goals.Length, second.GetActiveCohortGateMemberGoalIds().Count);
             Assert.Equal(1, second.GetActiveAcceptanceCohortCapacity().ActiveRootCount);
-            mergeTrain = ProjectTrainSelection(second, goals);
-            Run(second, goals, mergeTrain);
-            Run(second, goals, mergeTrain);
+            cohort = train ? null : ProjectSelection(second, goals[0], goals[1]);
+            mergeTrain = train ? ProjectTrainSelection(second, goals) : null;
+            Run(second, goals, cohort, mergeTrain);
+            Run(second, goals, cohort, mergeTrain);
             Assert.Equal(0, launches);
             Assert.Single(events, line => line.StartsWith("ACCEPTANCE_COHORT_ADOPTED ", StringComparison.Ordinal));
             Assert.Equal(goals.Length, second.GetActiveCohortGateMemberGoalIds().Count);
@@ -160,24 +186,40 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
             File.WriteAllText(record.ExitCodePath, "0");
             Assert.Equal(1, second.CountLiveGroupedGateAttempts());
             Assert.Equal(1, second.GetActiveAcceptanceCohortCapacity().ActiveRootCount);
-            Assert.Equal(0, Run(second, goals, mergeTrain));
+            Assert.Equal(0, Run(second, goals, cohort, mergeTrain));
             Assert.Equal(0, launches);
             alive = false;
             _ = second.GetActiveCohortGateMemberGoalIds();
-            var completed = Run(second, goals, mergeTrain);
+            var completed = Run(second, goals, cohort, mergeTrain);
             Assert.Equal(goals.Length, completed);
             Assert.Equal(goals.Select(goal => goal.Id.Value).Order(StringComparer.Ordinal),
                 landings.Select(landing => landing.GoalId).Order(StringComparer.Ordinal));
+            if (!train)
+            {
+                // The direct cohort call lands both members. The conduct loop then records and
+                // completes them in its two ordinary post-landing lifecycle steps.
+                foreach (var goal in goals)
+                {
+                    var recorded = Assert.IsType<ConductorAdvanceOutcome.Executed>(
+                        second.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive).Outcome);
+                    Assert.Equal(GoalLifecycleState.Merged, recorded.FromState);
+                    var finished = Assert.IsType<ConductorAdvanceOutcome.Executed>(
+                        second.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive).Outcome);
+                    Assert.Equal(GoalLifecycleState.Recorded, finished.FromState);
+                }
+            }
             Assert.All(goals, goal => Assert.Equal(GoalStatus.Completed, goal.Status));
             Assert.Equal(0, launches);
         }
         finally { DeleteDirectory(repo); }
     }
 
-    [Fact]
-    public void AdoptedTrainAttemptIsNotReinspectedAfterMainMoves()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AdoptedAttemptIsNotReinspectedAfterMainMoves(bool train)
     {
-        var (repo, kernel, goals) = CreateReadyMembers(3);
+        var (repo, kernel, goals) = CreateReadyMembers(train ? 3 : 2);
         var cleanup = CreateIsolatedCleanupContext(repo);
         try
         {
@@ -186,7 +228,8 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
             first.EnableOwnedGroupedGateAttempts(Coordinator(workspace, FirstGeneration,
                 _ => new ConductorGroupedGateLaunchResult(FirstChild, DateTimeOffset.UnixEpoch, "C:\\dotnet.exe"),
                 pid => pid == FirstChild));
-            Run(first, goals, ProjectTrainSelection(first, goals));
+            Run(first, goals, train ? null : ProjectSelection(first, goals[0], goals[1]),
+                train ? ProjectTrainSelection(first, goals) : null);
             var record = Assert.Single(Records(workspace));
 
             var stops = 0;
@@ -214,11 +257,93 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
         finally { DeleteDirectory(repo); }
     }
 
+    [Theory]
+    [InlineData("members")]
+    [InlineData("candidate")]
+    [InlineData("main")]
+    [InlineData("tree")]
+    public void ChangedOrphanIdentityIsStoppedBeforeOneFreshLaunch(string field)
+    {
+        var (repo, kernel, goals) = CreateReadyMembers(2);
+        var cleanup = CreateIsolatedCleanupContext(repo);
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var first = CreateDriver(kernel, workspace, new SequenceAcceptanceVerifier([]), cleanup.Hooks);
+            first.EnableOwnedGroupedGateAttempts(Coordinator(workspace, FirstGeneration,
+                _ => new ConductorGroupedGateLaunchResult(FirstChild, DateTimeOffset.UnixEpoch, "C:\\dotnet.exe"),
+                pid => pid == FirstChild));
+            var selection = ProjectSelection(first, goals[0], goals[1]);
+            Run(first, goals, selection, null);
+            var original = Assert.Single(Records(workspace));
+            var changed = field switch
+            {
+                "members" => original with { Members = original.Members.Select((member, index) =>
+                    index == 0 ? member with { GoalId = new string('f', 32) } : member).ToArray() },
+                "candidate" => original with { Members = original.Members.Select((member, index) =>
+                    index == 0 ? member with { CandidateRevision = new string('f', 40) } : member).ToArray() },
+                "main" => original with { MainRevision = new string('f', 40) },
+                _ => original with { CombinedTreeRevision = new string('f', 40) }
+            };
+            ConductorGroupedGateAttemptCoordinator.Save(changed);
+            var stops = 0;
+            var launches = 0;
+            var events = new List<string>();
+            var second = CreateDriver(kernel, workspace, new SequenceAcceptanceVerifier([]), cleanup.Hooks);
+            second.EnableOwnedGroupedGateAttempts(Coordinator(workspace, SecondGeneration,
+                _ => { launches++; return new ConductorGroupedGateLaunchResult(SecondChild, null, null); },
+                pid => pid == FirstChild || pid == SecondChild,
+                _ => { stops++; return true; }, events.Add));
+            Run(second, goals, ProjectSelection(second, goals[0], goals[1]), null);
+            Assert.Equal(1, stops);
+            Assert.Equal(1, launches);
+            Assert.Single(events, line => line.Contains($"ADOPTION_REFUSED") && line.EndsWith($"field={field}"));
+        }
+        finally { DeleteDirectory(repo); }
+    }
+
     [Fact]
-    public void OwnedTrainGateResolvesRelativePathFromLaneWorktreeAndPersistsDeferral()
+    public void DeadChildWithoutReceiptRecordsOneIndeterminateOutcomeAndDoesNotRelaunch()
+    {
+        var (repo, kernel, goals) = CreateReadyMembers(2);
+        var cleanup = CreateIsolatedCleanupContext(repo);
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var first = CreateDriver(kernel, workspace, new SequenceAcceptanceVerifier([]), cleanup.Hooks);
+            first.EnableOwnedGroupedGateAttempts(Coordinator(workspace, FirstGeneration,
+                _ => new ConductorGroupedGateLaunchResult(FirstChild, DateTimeOffset.UnixEpoch, "C:\\dotnet.exe"),
+                pid => pid == FirstChild));
+            Run(first, goals, ProjectSelection(first, goals[0], goals[1]), null);
+            var record = Assert.Single(Records(workspace));
+            var launches = 0;
+            var second = CreateDriver(kernel, workspace, new SequenceAcceptanceVerifier([]), cleanup.Hooks);
+            second.EnableOwnedGroupedGateAttempts(Coordinator(workspace, SecondGeneration,
+                _ => { launches++; return new ConductorGroupedGateLaunchResult(SecondChild, null, null); },
+                _ => false));
+            var selection = ProjectSelection(second, goals[0], goals[1]);
+            Run(second, goals, selection, null);
+            var store = new CohortAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory,
+                "cohort-acceptance.db"));
+            var firstReceipt = Assert.IsType<AcceptanceCohortReceipt>(store.TryReadReceipt(record.IdentityValue));
+            Run(second, goals, selection, null);
+            var receipt = Assert.IsType<AcceptanceCohortReceipt>(store.TryReadReceipt(record.IdentityValue));
+            Assert.Equal(firstReceipt.ReceiptId, receipt.ReceiptId);
+            Assert.Equal(AcceptanceCohortGateOutcome.InfrastructureFailure, receipt.Outcome);
+            Assert.Equal(AcceptanceCohortInvalidationReason.InfrastructureRetryExhausted,
+                receipt.Invalidation?.Reason);
+            Assert.Equal(0, launches);
+        }
+        finally { DeleteDirectory(repo); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OwnedGateResolvesRelativePathFromLaneWorktreeAndPersistsDeferral(bool train)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows bare command resolution.");
-        var (repo, kernel, goals) = CreateReadyMembers(3);
+        var (repo, kernel, goals) = CreateReadyMembers(train ? 3 : 2);
         var cleanup = CreateIsolatedCleanupContext(repo);
         try
         {
@@ -230,8 +355,9 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
             driver.EnableOwnedGroupedGateAttempts(Coordinator(workspace, FirstGeneration,
                 _ => { launches++; return new ConductorGroupedGateLaunchResult(Environment.ProcessId, null, null); },
                 _ => ownerAlive));
-            var trainSelection = ProjectTrainSelection(driver, goals);
-            Run(driver, goals, trainSelection);
+            var cohort = train ? null : ProjectSelection(driver, goals[0], goals[1]);
+            var trainSelection = train ? ProjectTrainSelection(driver, goals) : null;
+            Run(driver, goals, cohort, trainSelection);
             var attempt = Assert.Single(Records(workspace));
 
             var environment = GateToolResolutionPreflightTests.CreateToolEnvironment(workspace.OrchestratorDirectory);
@@ -252,36 +378,54 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
             Assert.Equal(0, verifier.RunCount);
 
             ownerAlive = false;
-            Run(driver, goals, trainSelection);
+            Run(driver, goals, cohort, trainSelection);
             Assert.Equal(1, launches);
-            var store = new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
-            var receipt = Assert.IsType<MergeTrainReceipt>(store.TryReadReceipt(attempt.IdentityValue));
-            Assert.Equal(MergeTrainGateOutcome.InfrastructureFailure, receipt.Outcome);
-            Assert.Equal(receiptId, receipt.ReceiptId);
-            var failure = Assert.Single(receipt.FailedChecks);
-            Assert.StartsWith("infrastructure:gate-tool-resolution-missing:", failure);
-            Assert.Contains("Missing gate tools: powershell.", failure);
-            Assert.Contains($"PATH length: {environment["PATH"]!.Length}.", failure);
+            if (train)
+            {
+                var store = new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
+                var receipt = Assert.IsType<MergeTrainReceipt>(store.TryReadReceipt(attempt.IdentityValue));
+                Assert.Equal(MergeTrainGateOutcome.InfrastructureFailure, receipt.Outcome);
+                Assert.Equal(receiptId, receipt.ReceiptId);
+                var failure = Assert.Single(receipt.FailedChecks);
+                Assert.StartsWith("infrastructure:gate-tool-resolution-missing:", failure);
+                Assert.Contains("Missing gate tools: powershell.", failure);
+                Assert.Contains($"PATH length: {environment["PATH"]!.Length}.", failure);
+            }
+            else
+            {
+                var store = new CohortAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
+                var receipt = Assert.IsType<AcceptanceCohortReceipt>(store.TryReadReceipt(attempt.IdentityValue));
+                Assert.Equal(AcceptanceCohortGateOutcome.InfrastructureFailure, receipt.Outcome);
+                Assert.Equal(receiptId, receipt.ReceiptId);
+                Assert.Equal("gate-tool-resolution-missing", receipt.InfrastructureReasonCode);
+                Assert.Contains("Missing gate tools: powershell.", receipt.InfrastructureDetail);
+                Assert.Contains($"PATH length: {environment["PATH"]!.Length}.", receipt.InfrastructureDetail);
+            }
         }
         finally { DeleteDirectory(repo); }
     }
 
-    [Fact]
-    public void OwnedTrainAttributionLaneReceiptsRetainGateToolResolution()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OwnedAttributionLaneReceiptsRetainGateToolResolution(bool train)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows bare command resolution.");
-        var (repo, kernel, goals) = CreateReadyMembers(3);
+        var (repo, kernel, goals) = CreateReadyMembers(train ? 3 : 2);
         var cleanup = CreateIsolatedCleanupContext(repo);
         try
         {
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
             var environment = GateToolResolutionPreflightTests.CreateToolEnvironment(workspace.OrchestratorDirectory);
             var failure = FailedVerification(repo, "grouped-attribution-red.trx", "combined");
-            failure = failure with
+            if (train)
             {
-                TestResultPaths = [MergeTrainFocusedRecheckTests.WriteTrx(repo, "train-attribution-red.trx",
-                    [(MergeTrainPrefixBisectionTests.TestName, "Failed")])]
-            };
+                failure = failure with
+                {
+                    TestResultPaths = [MergeTrainFocusedRecheckTests.WriteTrx(repo, "train-attribution-red.trx",
+                        [(MergeTrainPrefixBisectionTests.TestName, "Failed")])]
+                };
+            }
             var passingPartition = new AcceptanceVerificationResult(true, false, 0, null,
                 Checks: [new AcceptanceCheckResult("partition", true, 0, null)],
                 TestResultPaths: [WritePassingTrx(repo, "grouped-partition.trx")]);
@@ -290,8 +434,9 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
             var driver = CreateDriver(kernel, workspace, verifier, cleanup.Hooks);
             driver.EnableOwnedGroupedGateAttempts(Coordinator(workspace, FirstGeneration,
                 _ => new ConductorGroupedGateLaunchResult(Environment.ProcessId, null, null), _ => true));
-            var trainSelection = ProjectTrainSelection(driver, goals);
-            Run(driver, goals, trainSelection);
+            var cohort = train ? null : ProjectSelection(driver, goals[0], goals[1]);
+            var trainSelection = train ? ProjectTrainSelection(driver, goals) : null;
+            Run(driver, goals, cohort, trainSelection);
             var attempt = Assert.Single(Records(workspace));
             var preflightCount = 0;
 
@@ -303,7 +448,7 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
                 }), (_, _) => Stream.Null));
 
             Assert.Equal(1, preflightCount);
-            Assert.Equal(1, verifier.AttributionReceipts.Count);
+            Assert.Equal(train ? 1 : 2, verifier.AttributionReceipts.Count);
             Assert.All(verifier.AttributionReceipts, receipt =>
             {
                 Assert.Equal(attempt.MainRevision, receipt.ObservedMainSha);
@@ -387,25 +532,46 @@ public sealed class AcceptanceCohortWorkflowTestsGroupedGateAttempts(CohortCandi
         new ConductorGroupedGateAttemptCoordinator(Path.Combine(workspace.OrchestratorDirectory,
             "grouped-gate-attempts")).ReadAll().ToArray();
 
-    private static int Run(ConductorDriver driver, Goal[] goals, ConductorMergeTrainSelection train) =>
-        driver.RunMergeTrain(train, goals,
+    private static int Run(ConductorDriver driver, Goal[] goals,
+        ConductorAcceptanceCohortSelection? cohort, ConductorMergeTrainSelection? train)
+    {
+        if (cohort is not null)
+            return driver.RunAcceptanceCohort(cohort, goals,
+                ConductorAutonomyPolicy.Permissive, runGateInBackground: true).MemberResults.Count;
+        return driver.RunMergeTrain(train!, goals,
             ConductorAutonomyPolicy.Permissive, runGateInBackground: true).MemberResults.Count;
+    }
 
     private static void PublishPassingReceipt(ConductorGroupedGateAttempt attempt,
         OrchestratorWorkspace workspace, string repo, Func<GoalId, int?> briefVersion)
     {
         var trx = WritePassingTrx(repo, "grouped-gate-adopted.trx");
-        // The train store persists the same identity that the admitting call materialized.
-        using var materialized = GoalWorktrees.CreateMergeTrainWorkspace(repo,
-            attempt.MainRevision, new ConductorMergeTrainSelection(attempt.Members
-                .Select(member => member.ToProjection(attempt.MainRevision)).ToArray()).BindMembers(briefVersion), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
-        var identity = MergeTrainIdentity.Create(materialized.Members,
-            attempt.MainRevision, materialized.TreeRevision, attempt.ManifestIdentity);
-        Assert.Equal(attempt.IdentityValue, identity.Value);
-        new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory,
-            "merge-train-acceptance.db")).SaveGateReceipt(new MergeTrainReceipt(
-            "grouped-adopted", identity, MergeTrainGateOutcome.Passed,
-            DateTimeOffset.UtcNow, 1, [], 0, [trx], ValidForLanding: true));
+        if (attempt.Kind == "cohort")
+        {
+            var identity = AcceptanceCohortIdentity.Create(
+                new ConductorAcceptanceCohortSelection(attempt.Members
+                    .Select(member => member.ToProjection(attempt.MainRevision)).ToArray(), []).BindMembers(briefVersion),
+                attempt.MainRevision, attempt.CombinedTreeRevision, attempt.ManifestIdentity);
+            Assert.Equal(attempt.IdentityValue, identity.Value);
+            new CohortAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory,
+                "cohort-acceptance.db")).SaveGateReceipt(new AcceptanceCohortReceipt(
+                "grouped-adopted", identity, AcceptanceCohortGateOutcome.Passed,
+                DateTimeOffset.UtcNow, 1, [], 0, [trx], ValidForLanding: true));
+        }
+        else
+        {
+            // The train store persists the same identity that the admitting call materialized.
+            using var materialized = GoalWorktrees.CreateMergeTrainWorkspace(repo,
+                attempt.MainRevision, new ConductorMergeTrainSelection(attempt.Members
+                    .Select(member => member.ToProjection(attempt.MainRevision)).ToArray()).BindMembers(briefVersion), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
+            var identity = MergeTrainIdentity.Create(materialized.Members,
+                attempt.MainRevision, materialized.TreeRevision, attempt.ManifestIdentity);
+            Assert.Equal(attempt.IdentityValue, identity.Value);
+            new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory,
+                "merge-train-acceptance.db")).SaveGateReceipt(new MergeTrainReceipt(
+                "grouped-adopted", identity, MergeTrainGateOutcome.Passed,
+                DateTimeOffset.UtcNow, 1, [], 0, [trx], ValidForLanding: true));
+        }
     }
 
     private (string Repo, AgentOrchestratorKernel Kernel, Goal[] Goals) CreateReadyMembers(int count)

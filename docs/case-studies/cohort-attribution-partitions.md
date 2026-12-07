@@ -2,7 +2,7 @@
 
 ## Context
 
-The orchestrator lands agent-written changes only after an acceptance gate runs the full test suite against the candidate merged with `main`. In September 2026, it could gate two ready goals together as a cohort, testing their combined tree once. When a cohort gate failed, the conductor ran each member alone in a partition to determine whether one member caused the failure or whether only the combination failed.
+The orchestrator lands agent-written changes only after an acceptance gate runs the full test suite against the candidate merged with `main`. To save time, it can gate two ready goals together as a cohort, testing their combined tree once. When a cohort gate fails, the conductor runs attribution: it re-gates each member alone, called a partition, to decide which member caused the failure, or whether only the combination fails.
 
 ## Symptom
 
@@ -27,17 +27,15 @@ The source explains why. In `GoalAcceptanceVerifier` (`src/Mcg.AgentOrchestrator
 
 ## Fix
 
-Goal 397ed30f added `RunCohortPartitionAttempt`. Each partition acquired a stable-slot lease through the combined gate's coordinator, held it for the partition's lifetime, and passed it to the verifier. The source change added one 26-line file and updated two lines at the call site. It landed on `main` in commit 6a2e31d09 at 06:07:51Z on 2026-09-29, as part of a three-goal merge train. [Stable-slot implementation at 6a2e31d09](https://github.com/TheCrimsonKing92/touchproof/blob/6a2e31d0947a661bef346323fa965e9944c411a8/src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.CohortAttributionStableSlot.cs)
+Goal 397ed30f added `RunCohortPartitionAttempt` in `src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.CohortAttributionStableSlot.cs`. Each partition now acquires a cohort stable-slot lease through the same coordinator the combined cohort gate uses, holds it for the partition's lifetime, and passes it to the verifier. The attribution loop in `ConductorDriver.cs` calls this method instead of passing nulls. The source change is one new 26-line file and a two-line call-site change. It landed on `main` in commit 6a2e31d09 at 06:07:51Z on 2026-09-29, as part of a three-goal merge train.
 
-The lease tests at that commit covered three cases. [AcceptanceCohortWorkflowTestsAttributionStableSlotLease at 6a2e31d09](https://github.com/TheCrimsonKing92/touchproof/blob/6a2e31d0947a661bef346323fa965e9944c411a8/tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceCohortWorkflowTestsAttributionStableSlotLease.cs)
+Two test classes guard it. `AcceptanceCohortWorkflowTestsAttributionStableSlotLease` asserts three things:
 
 - each partition holds its own lease and every lease is released exactly once, including when a partition call throws;
 - a cancelled attribution releases its lease and records an infrastructure failure;
 - a failed lease acquisition produces an indeterminate verdict rather than a guess.
 
-The outcome tests verified that sharded partitions preserved the verdict and receipt fields for all five outcomes. Those outcomes were failure of the first member, failure of the second member, failure of both, interaction only, and indeterminate. [AcceptanceCohortWorkflowTestsAttributionStableSlotSemantics at 6a2e31d09](https://github.com/TheCrimsonKing92/touchproof/blob/6a2e31d0947a661bef346323fa965e9944c411a8/tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceCohortWorkflowTestsAttributionStableSlotSemantics.cs)
-
-Cohort gate execution and attribution were later retired. `CohortGateRetirementTests` covers refusal to start a cohort gate, abandonment of a leftover running attempt, and landing from an existing passed receipt.
+`AcceptanceCohortWorkflowTestsAttributionStableSlotSemantics` asserts that sharded partitions still produce the same attribution outcome and receipt fields for all five outcomes: first member failed, second failed, both failed, interaction only, and indeterminate.
 
 ## Result
 

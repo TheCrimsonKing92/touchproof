@@ -47,65 +47,53 @@ internal sealed partial class ConductorDriver
             var attempt = recorded;
             if (!attempt.Members.Any(member => selectedIds.Contains(member.GoalId))) continue;
 
-            if (attempt.Kind == "cohort")
+            var difference = coordinator.IdentityDifference(attempt, kind, members, mainRevision, treeRevision, _integrationBranch);
+            if (attempt.ReconciledAt is not null && !coordinator.ReservesCapacity(attempt))
             {
-                if (coordinator.TryAbandonRetiredCohort(attempt))
-                {
-                    CompleteOwnedRunForAttempt(attempt);
-                    continue;
-                }
+                if (difference is null && !receiptExists && !ConductorGroupedGateAttemptCoordinator.IsSlotsBusyDeferral(attempt) &&
+                    !string.IsNullOrWhiteSpace(attempt.Detail) &&
+                    !attempt.Detail.StartsWith("refused:", StringComparison.Ordinal))
+                    return (null, true);
+                continue;
             }
-            else
+            var alive = coordinator.ReservesCapacity(attempt);
+            if (!alive)
             {
-                var difference = coordinator.IdentityDifference(attempt, kind, members, mainRevision, treeRevision, _integrationBranch);
-                if (attempt.ReconciledAt is not null && !coordinator.ReservesCapacity(attempt))
-                {
-                    if (difference is null && !receiptExists && !ConductorGroupedGateAttemptCoordinator.IsSlotsBusyDeferral(attempt) &&
-                        !string.IsNullOrWhiteSpace(attempt.Detail) &&
-                        !attempt.Detail.StartsWith("refused:", StringComparison.Ordinal))
-                        return (null, true);
-                    continue;
-                }
-                var alive = coordinator.ReservesCapacity(attempt);
+                attempt = coordinator.TryReconcileDead(attempt, File.Exists(attempt.ResultPath)
+                    ? "child-result-published" : "owner-dead");
+                alive = coordinator.ReservesCapacity(attempt);
                 if (!alive)
                 {
-                    attempt = coordinator.TryReconcileDead(attempt, File.Exists(attempt.ResultPath)
-                        ? "child-result-published" : "owner-dead");
-                    alive = coordinator.ReservesCapacity(attempt);
-                    if (!alive)
-                    {
-                        CompleteOwnedRunForAttempt(attempt);
-                        if (difference is null && !receiptExists && !ConductorGroupedGateAttemptCoordinator.IsSlotsBusyDeferral(attempt)) return (null, true);
-                        continue;
-                    }
-                }
-
-                // This generation checked the identity at adoption. Keep its live gate fenced
-                // until the child publishes a result, even if the selection later moves.
-                if (attempt.AdoptedByGenerationId != coordinator.GenerationId &&
-                    difference is not null && coordinator.ShouldAdopt(attempt))
-                {
-                    if (coordinator.Refuse(attempt, difference))
-                    {
-                        CompleteOwnedRunForAttempt(attempt);
-                        continue;
-                    }
-                    // Inspection failure is not permission to run a second gate beside a live owner.
-                }
-                else if (attempt.AdoptedByGenerationId != coordinator.GenerationId &&
-                    difference is null && coordinator.ShouldAdopt(attempt))
-                {
-                    attempt = coordinator.Adopt(attempt);
-                }
-
-                if (!coordinator.ReservesCapacity(attempt) && (File.Exists(attempt.ExitCodePath) || File.Exists(attempt.ResultPath)))
-                {
-                    coordinator.Reconcile(attempt, "child-result-published");
                     CompleteOwnedRunForAttempt(attempt);
                     if (difference is null && !receiptExists && !ConductorGroupedGateAttemptCoordinator.IsSlotsBusyDeferral(attempt)) return (null, true);
                     continue;
                 }
+            }
 
+            // This generation checked the identity at adoption. Keep its live gate fenced
+            // until the child publishes a result, even if the selection later moves.
+            if (attempt.AdoptedByGenerationId != coordinator.GenerationId &&
+                difference is not null && coordinator.ShouldAdopt(attempt))
+            {
+                if (coordinator.Refuse(attempt, difference))
+                {
+                    CompleteOwnedRunForAttempt(attempt);
+                    continue;
+                }
+                // Inspection failure is not permission to run a second gate beside a live owner.
+            }
+            else if (attempt.AdoptedByGenerationId != coordinator.GenerationId &&
+                difference is null && coordinator.ShouldAdopt(attempt))
+            {
+                attempt = coordinator.Adopt(attempt);
+            }
+
+            if (!coordinator.ReservesCapacity(attempt) && (File.Exists(attempt.ExitCodePath) || File.Exists(attempt.ResultPath)))
+            {
+                coordinator.Reconcile(attempt, "child-result-published");
+                CompleteOwnedRunForAttempt(attempt);
+                if (difference is null && !receiptExists && !ConductorGroupedGateAttemptCoordinator.IsSlotsBusyDeferral(attempt)) return (null, true);
+                continue;
             }
 
             var run = new CohortGateRun(attempt.StartedAt,
@@ -174,39 +162,28 @@ internal sealed partial class ConductorDriver
             var reserving = new List<ConductorGroupedGateAttempt>();
             foreach (var attempt in coordinator.ReadOpen())
             {
-                var current = attempt;
-                if (attempt.Kind == "cohort")
+                if (!coordinator.ReservesCapacity(attempt))
                 {
-                    if (coordinator.TryAbandonRetiredCohort(attempt))
-                    {
-                        CompleteOwnedRunForAttempt(attempt);
-                        continue;
-                    }
+                    if (ConductorGroupedGateAttemptCoordinator.HasFinishedResult(attempt))
+                        coordinator.TryReconcileDead(attempt, "child-result-published");
+                    continue;
                 }
-                else
+                var current = attempt;
+                if (current.AdoptedByGenerationId != coordinator.GenerationId &&
+                    coordinator.ShouldAdopt(current))
                 {
-                    if (!coordinator.ReservesCapacity(attempt))
+                    var identity = InspectRestoredGroupedGateIdentity(current);
+                    if (identity.Known && identity.Difference is { } difference)
                     {
-                        if (ConductorGroupedGateAttemptCoordinator.HasFinishedResult(attempt))
-                            coordinator.TryReconcileDead(attempt, "child-result-published");
-                        continue;
+                        if (coordinator.Refuse(current, difference))
+                        {
+                            CompleteOwnedRunForAttempt(current);
+                            continue;
+                        }
                     }
-                    if (current.AdoptedByGenerationId != coordinator.GenerationId &&
-                        coordinator.ShouldAdopt(current))
+                    else if (identity.Known)
                     {
-                        var identity = InspectRestoredGroupedGateIdentity(current);
-                        if (identity.Known && identity.Difference is { } difference)
-                        {
-                            if (coordinator.Refuse(current, difference))
-                            {
-                                CompleteOwnedRunForAttempt(current);
-                                continue;
-                            }
-                        }
-                        else if (identity.Known)
-                        {
-                            current = coordinator.Adopt(current);
-                        }
+                        current = coordinator.Adopt(current);
                     }
                 }
                 reserving.Add(current);
@@ -296,19 +273,33 @@ internal sealed partial class ConductorDriver
     internal ConductorGroupedGateOutcome? RunGroupedGateAttemptBody(ConductorGroupedGateAttempt attempt,
         Func<IDictionary<string, string?>>? createGateToolEnvironmentForTests)
     {
-        if (attempt.Kind == "cohort")
-        {
-            return new(CohortChildOutcome.NoReceipt, null)
-            {
-                Detail = $"outcome=refused reason={CohortGateRetiredReason}"
-            };
-        }
-
+        var workspace = _cohortWorkspace ?? throw new InvalidOperationException("Cohort workspace is unavailable.");
+        var verifier = _cohortAcceptanceVerifier ?? throw new InvalidOperationException("Cohort verifier is unavailable.");
         var members = attempt.Members.Select(member => member.ToProjection(attempt.MainRevision)).ToArray();
         IDisposable? EnterToolPreflight(string workingDirectory) =>
             GateToolResolutionPreflight.EnterHermeticAttempt(workingDirectory, createGateToolEnvironmentForTests);
 
-        if (attempt.Kind == "train")
+        if (attempt.Kind == "cohort")
+        {
+            var selection = new ConductorAcceptanceCohortSelection(members, []);
+            var kernel = _cohortKernel ?? throw new InvalidOperationException("Cohort kernel is unavailable.");
+            var goalsById = kernel.Goals.ToDictionary(goal => goal.Id);
+            var bindings = selection.BindMembers(id => goalsById[id].AuthoritativeBrief.Version);
+            using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(
+                workspace.ExecutionDirectory, attempt.MainRevision, bindings, _integrationBranch, _cohortCleanupHooks);
+            var manifest = verifier.ComputeEffectivePlanIdentity(integration.Path,
+                bindings.SelectMany(member => member.LandingPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+            var identity = AcceptanceCohortIdentity.Create(bindings, attempt.MainRevision,
+                integration.TreeRevision, manifest);
+            if (identity.Value != attempt.IdentityValue || manifest != attempt.ManifestIdentity ||
+                integration.TreeRevision != attempt.CombinedTreeRevision)
+                throw new InvalidOperationException("Grouped cohort gate identity changed before child execution.");
+            var receipt = ExecuteAcceptanceCohortGate(integration, identity, bindings,
+                GroupedPairFingerprint.Compute(members[0], members[1]),
+                CancellationToken.None, null, outerAttemptId: attempt.AttemptId, enterToolPreflight: EnterToolPreflight);
+            return CohortChildOutcome.From(receipt, slotsBusyDeferred: receipt is null, attempt.IdentityValue);
+        }
+        else if (attempt.Kind == "train")
         {
             var kernel = _cohortKernel ?? throw new InvalidOperationException("Cohort kernel is unavailable.");
             var goals = members.Select(member => kernel.Goals.Single(goal => goal.Id == member.GoalId)).ToArray();
@@ -318,7 +309,10 @@ internal sealed partial class ConductorDriver
                 enterToolPreflight: EnterToolPreflight);
             return MergeTrainChildOutcome.From(result);
         }
-        throw new InvalidDataException($"Unknown grouped gate kind '{attempt.Kind}'.");
+        else
+        {
+            throw new InvalidDataException($"Unknown grouped gate kind '{attempt.Kind}'.");
+        }
     }
 
     internal static ConductorGroupedGateOutcome? ToGroupedGateOutcome(

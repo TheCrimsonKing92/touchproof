@@ -41,6 +41,35 @@ public sealed class SourceSizeLandingPreflightExecutorTests
     }
 
     [Xunit.Fact]
+    public void Cohort_ViolatingAuthority_PersistsFailedReceiptWithSuppliedTimestamp()
+    {
+        using var fixture = new Fixture(2);
+        var identity = CohortIdentity();
+        var store = new CohortAcceptanceStore(Path.Combine(fixture.Root, "cohort.db"));
+        var timestamp = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+
+        var receipt = SourceSizeLandingPreflightExecutor.RunAcceptanceCohortSourceSizePreflight(
+            fixture.Worktree, identity, store, BoundDetail, timestamp);
+
+        Assert.NotNull(receipt);
+        var persisted = store.TryReadReceipt(identity.Value);
+        Assert.NotNull(persisted);
+        foreach (var actual in new[] { receipt, persisted })
+        {
+            Assert.StartsWith("cohort-receipt-v2-", actual.ReceiptId, StringComparison.Ordinal);
+            Assert.Equal(identity.Value, actual.Identity.Value);
+            Assert.Equal(AcceptanceCohortGateOutcome.Failed, actual.Outcome);
+            Assert.False(actual.ValidForLanding);
+            Assert.Equal(1, actual.GateExitCode);
+            Assert.Equal(0, actual.GateElapsedMilliseconds);
+            Assert.Empty(actual.GateTestResultPaths);
+            Assert.Equal(timestamp, actual.CompletedAt);
+            AssertReceiptFailures(actual.FailedChecks);
+        }
+        Assert.Equal(receipt.ReceiptId, persisted.ReceiptId);
+    }
+
+    [Xunit.Fact]
     public void MergeTrain_ViolatingAuthority_PersistsFailedReceipt()
     {
         using var fixture = new Fixture(2);
@@ -69,18 +98,23 @@ public sealed class SourceSizeLandingPreflightExecutorTests
     }
 
     [Xunit.Fact]
-    public void InlineParallelAndTrainPaths_CompliantAuthority_ReturnNullWithoutSavingReceipts()
+    public void AllPaths_CompliantAuthority_ReturnNullWithoutSavingReceipts()
     {
         using var fixture = new Fixture(3);
+        var cohort = CohortIdentity();
         var train = TrainIdentity();
+        var cohortStore = new CohortAcceptanceStore(Path.Combine(fixture.Root, "cohort.db"));
         var trainStore = new MergeTrainAcceptanceStore(Path.Combine(fixture.Root, "train.db"));
 
         Assert.Null(SourceSizeLandingPreflightExecutor.RunParallelLandingSourceSizePreflight(
             Candidate(), fixture.Worktree));
         Assert.Null(SourceSizeLandingPreflightExecutor.RunInlineLandingSourceSizePreflight(
             fixture.Worktree, fixture.Root, UnexpectedHeadResolution));
+        Assert.Null(SourceSizeLandingPreflightExecutor.RunAcceptanceCohortSourceSizePreflight(
+            fixture.Worktree, cohort, cohortStore, UnexpectedDetailBound, DateTimeOffset.UnixEpoch));
         Assert.Null(SourceSizeLandingPreflightExecutor.RunMergeTrainSourceSizePreflight(
             fixture.Worktree, train, trainStore, UnexpectedDetailBound));
+        Assert.Null(cohortStore.TryReadReceipt(cohort.Value));
         Assert.Null(trainStore.TryReadReceipt(train.Value));
     }
 
@@ -132,6 +166,15 @@ public sealed class SourceSizeLandingPreflightExecutorTests
     private static ConductorParallelAcceptanceCandidate Candidate() => new(
         new AgentOrchestratorKernel().CreateGoal("Source-size preflight"),
         0, [], [], [], [], "branch-head", "main-head");
+
+    private static AcceptanceCohortIdentity CohortIdentity() => AcceptanceCohortIdentity.Create(
+        [CohortMember('a'), CohortMember('b')], new string('c', 40), new string('d', 40), "manifest");
+
+    private static AcceptanceCohortMemberBinding CohortMember(char id) => new(
+        new GoalId(new string(id, 32)), new string(id, 40), new string(id, 40),
+        [$"src/{id}.cs"], [$"member:{id}"], ChangeRiskTier.Behavior,
+        ConductorTransitionDecision.Auto, GateReadyMergeStatus.Clean.ToString(),
+        GateReadyMergeReason.NoConflictsDetected.ToString());
 
     private static MergeTrainIdentity TrainIdentity() => MergeTrainIdentity.Create(
         [TrainMember('a'), TrainMember('b')], new string('c', 40), new string('d', 40), "manifest");

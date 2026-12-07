@@ -6,6 +6,16 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class AcceptanceCohortWorkflowTestsMainSuspectReleaseField
 {
     [Fact]
+    public async Task AttributionReceipt_PersistsSameStructuredTestsAsDetail()
+    {
+        using var scenario = AcceptanceCohortWorkflowTestsMainSuspect.CreateScenario();
+        scenario.Run();
+        var failure = Assert.Single((await scenario.Events.ReadAllAsync()).Where(item => item.Kind == PostLandingCanaryEventKind.Failed));
+        Assert.Equal(new[] { AcceptanceCohortWorkflowTestsMainSuspect.TestA }, failure.Payload.SharedFailingTests);
+        Assert.Contains($"tests={ConductorAcceptanceCohortMainSuspect.FormatTests(failure.Payload.SharedFailingTests!)}", failure.Payload.Detail);
+    }
+
+    [Fact]
     public async Task LegacyPersistedPayload_DeserializesWithNullSharedTests()
     {
         using var fixture = new AcceptanceEngineMainSuspectReleaseTests.Fixture();

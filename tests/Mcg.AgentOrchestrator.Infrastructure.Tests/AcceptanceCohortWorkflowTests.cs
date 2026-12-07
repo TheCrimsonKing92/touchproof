@@ -13,6 +13,65 @@ public abstract class AcceptanceCohortWorkflowTests : GoalWorktreeTestBase
     private protected const string FakeAcceptanceManifest =
         """{"environmentContract":{"version":1,"tools":[]}}""";
 
+    private protected static void AssertEarlyInfrastructureResultWithInvalidPathPersistsStructuredFailure(
+        bool skipped,
+        int? exitCode,
+        string outputTail)
+    {
+        var repo = CreateReducedAcceptanceCohortRepository();
+        try
+        {
+            AddAcceptanceManifest(repo);
+            var kernel = new AgentOrchestratorKernel();
+            var firstGoal = CreateCompletedGoal(kernel, "First early invalid-path cohort member", repo);
+            var secondGoal = CreateCompletedGoal(kernel, "Second early invalid-path cohort member", repo);
+            _ = CreateWorktreeCandidate(
+                repo,
+                firstGoal.Id,
+                "src/Mcg.AgentOrchestrator.Infrastructure/First.cs",
+                "first");
+            _ = CreateWorktreeCandidate(repo, secondGoal.Id, "tests/Second.cs", "second");
+            var verifier = new FakeAcceptanceVerifier(
+                new AcceptanceVerificationResult(
+                    Passed: false,
+                    Skipped: skipped,
+                    ExitCode: exitCode,
+                    OutputTail: outputTail,
+                    Checks: [new AcceptanceCheckResult("combined", false, exitCode, outputTail)],
+                    TestResultPaths: ["bad\0path.trx"]),
+                exception: null);
+            var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var driver = new ConductorDriver(
+                kernel, workspace, verifier, AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
+                cleanupHooks: CreateIsolatedCleanupContext(workspace.ExecutionDirectory).Hooks);
+            var selection = ProjectSelection(driver, firstGoal, secondGoal);
+            var mainBefore = RunGitOutput(repo, "rev-parse", "main").Trim();
+            ConductorAcceptanceCohortRunResult? result = null;
+
+            var exception = Record.Exception(() => result = driver.RunAcceptanceCohort(
+                selection, [firstGoal, secondGoal], ConductorAutonomyPolicy.Permissive));
+
+            Assert.Null(exception);
+            var receipt = Assert.IsType<AcceptanceCohortReceipt>(result?.Receipt);
+            Assert.Equal(AcceptanceCohortGateOutcome.InfrastructureFailure, receipt.Outcome);
+            Assert.Equal(AcceptanceCohortInfrastructureReasonCodes.ResultPathInvalid, receipt.InfrastructureReasonCode);
+            Assert.Empty(receipt.GateTestResultPaths);
+            Assert.All(result!.MemberResults.Values, member => Assert.IsType<ConductorAdvanceOutcome.Held>(member.Outcome));
+            Assert.Equal(mainBefore, RunGitOutput(repo, "rev-parse", "main").Trim());
+            AssertNoCohortWorkspaces(repo);
+
+            var persisted = new CohortAcceptanceStore(
+                Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"))
+                .TryReadReceipt(receipt.Identity.Value);
+            Assert.Equal(AcceptanceCohortInfrastructureReasonCodes.ResultPathInvalid, persisted?.InfrastructureReasonCode);
+            Assert.Empty(persisted!.GateTestResultPaths);
+        }
+        finally
+        {
+            DeleteDirectory(repo);
+        }
+    }
+
     private protected static void AddAcceptanceManifest(string repo, WorktreeSetupTemplate? template = null)
     {
         if (template?.TryAddManifest(repo, FakeAcceptanceManifest, path => AddAcceptanceManifest(path)) == true) return;
