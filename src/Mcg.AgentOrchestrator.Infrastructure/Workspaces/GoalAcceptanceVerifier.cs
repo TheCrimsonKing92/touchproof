@@ -1427,8 +1427,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             cancellationToken,
             testResultsDirectoryOverride,
             executionSuperseded: executionSuperseded).ConfigureAwait(false);
-        var currentAttemptId = cacheContext?.AttemptId ??
-            (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId;
+        var attemptOwner = _executionContext as AcceptanceAttemptExecutionOwner;
+        var currentAttemptId = cacheContext?.AttemptId ?? attemptOwner?.Identity.AttemptId;
         var completionDecision = fresh.Result.CompletionDecision ?? InferPartitionCompletionDecision(fresh.Result);
         fresh = (fresh.Result with
         {
@@ -1496,15 +1496,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 await cacheContext.SelectPartitionVerdictAsync(check, original, rerunResult, RunNarrowedCheckAsync, cancellationToken).ConfigureAwait(false), rerunResult), true);
         }
 
-        if (cacheContext is not null && _testOverrides.PartitionVerdictWithinAttemptRerunEnabled &&
-            fresh.Result.CompletionDecision?.FailedPredicate is AcceptanceShardCompletionPredicates.FailingTrx or AcceptanceShardCompletionPredicates.IncompleteExecution)
+        if (!fresh.Result.Passed && attemptOwner is not null && _testOverrides.PartitionVerdictWithinAttemptRerunEnabled)
         {
-            var finalResult = await AcceptanceLaneTestFailureRerun.ForAttempt(cacheContext, worktreePath).RunAsync(
+            var finalResult = await AcceptanceLaneTestFailureRerun.ForAttempt(attemptOwner, cacheContext, worktreePath).RunAsync(
                 check, fresh.Result, RunNarrowedCheckAsync, result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId),
-                cacheContext.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
+                cacheContext?.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
             fresh = (AcceptanceAssemblyCleanupEvidence.RetainFailureAfterLaneRerun(fresh.Result, finalResult), fresh.Retried || finalResult.LaneRerun is not null);
         }
-        var attemptIdentity = (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity;
+        var attemptIdentity = attemptOwner?.Identity;
         fresh = (AcceptanceLaneRerunAttributionReader.Attach(fresh.Result, goalId?.Value,
             cacheContext?.VerifyingCommitSha ?? attemptIdentity?.VerifyingCommitSha,
             cacheContext?.MainSha ?? attemptIdentity?.MainSha), fresh.Retried);
@@ -1523,11 +1522,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken,
                 testResultsDirectoryOverride, invocation).ConfigureAwait(false);
             var decision = rerun.Result.CompletionDecision ?? InferPartitionCompletionDecision(rerun.Result);
-            return cacheContext!.ObserveSharedApparatusEvidence(check, rerun.Result with
+            var rerunResult = rerun.Result with
             {
                 TestResultAttemptId = currentAttemptId, CompletionDecision = decision,
                 FailureClassification = rerun.Result.FailureClassification ?? decision.FailedPredicate
-            });
+            };
+            return cacheContext?.ObserveSharedApparatusEvidence(check, rerunResult) ?? rerunResult;
         }
     }
 
