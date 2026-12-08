@@ -35,7 +35,11 @@ internal static class AuthorScopeGrantEligibility
           | (?:request(?:ing)?|need)\s+(?:access\s+to|permission\s+to\s+(?:edit|modify|change|update|touch))\s+
         )
         (?<target>{{WorkerRequestTarget}})
-        (?:\s*(?:,\s*(?:and\s+)?|\s+and\s+)(?:also\s+)?(?:{{WorkerEditAction}}\s+)?(?<target>{{WorkerRequestTarget}}))*
+        (?:
+            \s*(?:,\s*(?:and\s+)?|\s+and\s+)
+            (?:(?:also|then)\s+)*(?:{{WorkerEditAction}}\s+)?
+            (?<target>{{WorkerRequestTarget}})
+        )*
         """,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
     private static readonly Regex PurposeAfterCitation = new(

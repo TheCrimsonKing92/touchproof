@@ -85,6 +85,7 @@ public sealed class AuthorScopeGrantOwnerRoutingTests
     [InlineData(" and edit")]
     [InlineData(", and update")]
     [InlineData(" and also modify")]
+    [InlineData(" and then update")]
     public async Task Worker_request_with_repeated_edit_action_escalates_the_entire_grant(string nextAction)
     {
         using var fixture = new Fixture();
