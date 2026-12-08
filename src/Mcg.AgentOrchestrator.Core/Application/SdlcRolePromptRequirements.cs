@@ -47,8 +47,8 @@ internal static class SdlcRolePromptRequirements
 
     private const string ReviewerDefectContract =
         "- `REVIEW DEFECT` is a later-round blocker demonstrably present in an earlier reviewed complete candidate diff. Self-check for it; absent historical comparison evidence prevents this label, not current-diff review.";
-    private const string DeveloperDeferredTestsExactForm =
-        "- Format: `tests: deferred - ClassA, ClassB` or backticked names.";
+    private const string OptionalDeveloperTestClasses =
+        "- You may name extra test classes for the conductor to run as `tests: deferred - ClassA, ClassB`.";
 
     public static IReadOnlyList<string> Build(AgentRole role)
     {
@@ -102,7 +102,7 @@ internal static class SdlcRolePromptRequirements
                 "- If repository evidence disproves the goal premise, stop and report `blockers: premise-invalid - <fact and evidence>`.",
                 "- First honor eligible typed convergence for this candidate: return fresh passed focused receipts; clean worktree, no replay or invented edits.",
                 "- No edits: start `NO_CHANGE:` line with reason; report `tests: deferred` naming test classes for conductor.",
-                DeveloperDeferredTestsExactForm,
+                OptionalDeveloperTestClasses,
                 DeveloperSelfCheckProcedure,
                 DeveloperChangeReachProcedure,
                 DeveloperReachOverflowProcedure,
@@ -286,7 +286,7 @@ internal static class SdlcRolePromptRequirements
                 "## Developer Requirements",
                 "- If repository evidence disproves the goal premise, stop and report `blockers: premise-invalid - <fact and evidence>`.",
                 "- No edits: start `NO_CHANGE:` line with reason; report `tests: deferred` naming test classes for conductor.",
-                DeveloperDeferredTestsExactForm,
+                OptionalDeveloperTestClasses,
                 DeveloperSelfCheckProcedure,
                 DeveloperChangeReachProcedure,
                 DeveloperReachOverflowProcedure,

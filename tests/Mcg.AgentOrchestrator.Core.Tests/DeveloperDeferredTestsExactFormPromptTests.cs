@@ -2,20 +2,20 @@ using Mcg.AgentOrchestrator.Core;
 
 public sealed class DeveloperDeferredTestsExactFormPromptTests
 {
-    private const string ExactForm =
-        "- Format: `tests: deferred - ClassA, ClassB` or backticked names.";
+    private const string ExtraClassGuidance =
+        "- You may name extra test classes for the conductor to run as `tests: deferred - ClassA, ClassB`.";
 
     [Theory]
     [InlineData(null)]
     [InlineData(TaskComplexity.Simple)]
     [InlineData(TaskComplexity.Complex)]
-    public void DeveloperKeepsExistingRequirementsAndAddsOneExactForm(TaskComplexity? complexity)
+    public void DeveloperKeepsExistingRequirementsAndAllowsExtraTestClasses(TaskComplexity? complexity)
     {
         var instructions = complexity is null
             ? SdlcRolePromptRequirements.BuildPlainText(AgentRole.Developer)
             : SdlcRolePromptRequirements.BuildPlainText(AgentRole.Developer, complexity.Value);
 
-        Assert.Equal(1, instructions.Split(ExactForm, StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, instructions.Split(ExtraClassGuidance, StringSplitOptions.None).Length - 1);
         var existingRequirements = complexity == TaskComplexity.Simple
             ? new[]
             {
@@ -42,7 +42,7 @@ public sealed class DeveloperDeferredTestsExactFormPromptTests
     }
 
     [Fact]
-    public void TesterPromptDoesNotTeachDeveloperForm() =>
-        Assert.DoesNotContain(ExactForm, SdlcRolePromptRequirements.BuildPlainText(AgentRole.Tester),
+    public void TesterPromptDoesNotIncludeDeveloperDeclarationGuidance() =>
+        Assert.DoesNotContain(ExtraClassGuidance, SdlcRolePromptRequirements.BuildPlainText(AgentRole.Tester),
             StringComparison.Ordinal);
 }

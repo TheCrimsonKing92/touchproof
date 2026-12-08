@@ -5,8 +5,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal enum PreTesterDeferredEvidenceExit
 {
     PriorOutcomeNotStarted,
-    NoResolvedClasses,
-    NoNormalizedClasses,
+    NoTestClassChanged,
+    ChangedClassesNotRunnable,
     RefreshUnusableContinues
 }
 
@@ -20,11 +20,23 @@ internal static class PreTesterDeferredEvidenceExitNote
     {
         var slug = Slug(exit);
         var parsed = DeveloperDeferredTestClassNames.Parse(testsField);
-        static string FormatNames(IEnumerable<string> names) =>
-            string.Join(",", names.DefaultIfEmpty("<none>"));
+        var reason = exit switch
+        {
+            PreTesterDeferredEvidenceExit.NoTestClassChanged =>
+                " reason=The diff changed no test class, and no resolvable test classes were declared.",
+            PreTesterDeferredEvidenceExit.ChangedClassesNotRunnable =>
+                " reason=The changed test classes have no configured focused evidence project, and no runnable test classes were declared.",
+            _ => ""
+        };
         return $"pre-tester-deferred-evidence skipped: exit={slug} " +
-            $"prior={priorOutcome ?? "<none>"} parsed={FormatNames(parsed)} not_run={FormatNames(notRun)}";
+            $"prior={priorOutcome ?? "<none>"} parsed={FormatNames(parsed)} not_run={FormatNames(notRun)}{reason}";
     }
+
+    public static string FormatSelected(IEnumerable<string> diff, IEnumerable<string> declared, string receiptId) =>
+        $"pre-tester-deferred-evidence selected: diff={FormatNames(diff)} declared={FormatNames(declared)} receipt={receiptId}";
+
+    private static string FormatNames(IEnumerable<string> names) =>
+        string.Join(",", names.Distinct(StringComparer.Ordinal).DefaultIfEmpty("<none>"));
 
     public static string FormatContinuation(string candidateSha, string supersededReceiptId, string freshReceiptId)
     {
@@ -36,8 +48,8 @@ internal static class PreTesterDeferredEvidenceExitNote
     private static string Slug(PreTesterDeferredEvidenceExit exit) => exit switch
     {
         PreTesterDeferredEvidenceExit.PriorOutcomeNotStarted => "prior-outcome-not-started",
-        PreTesterDeferredEvidenceExit.NoResolvedClasses => "no-resolved-classes",
-        PreTesterDeferredEvidenceExit.NoNormalizedClasses => "no-normalized-classes",
+        PreTesterDeferredEvidenceExit.NoTestClassChanged => "no-test-class-changed",
+        PreTesterDeferredEvidenceExit.ChangedClassesNotRunnable => "changed-classes-not-runnable",
         PreTesterDeferredEvidenceExit.RefreshUnusableContinues => "refresh-unusable-continues",
         _ => throw new InvalidDataException("Unknown pre-Tester deferred-evidence exit.")
     };

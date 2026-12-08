@@ -1,0 +1,70 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+// The repository and git configuration used by the fixture are scoped to its temporary directory.
+public sealed class PreTesterDiffTestClassesTests
+{
+    [Fact]
+    public void CandidateDiffUsesAddedModifiedAndMovedFilesAndAllTheirTestClasses()
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            Git(root, "init", "--template=");
+            const string project = "tests/Example.Tests";
+            Directory.CreateDirectory(Path.Combine(root, project));
+            Write(root, $"{project}/Example.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            Write(root, $"{project}/Changed.cs", "public class ChangedTests { [Xunit.Fact] public void Runs() {} }");
+            Write(root, $"{project}/Before.cs", "public class MovedTests { [Xunit.Fact] public void Runs() {} }");
+            Write(root, $"{project}/Deleted.cs", "public class DeletedTests { [Xunit.Fact] public void Runs() {} }");
+            Write(root, $"{project}/Unchanged.cs", "public class UnchangedTests { [Xunit.Fact] public void Runs() {} }");
+            var baseline = Commit(root, "base");
+
+            Write(root, $"{project}/Changed.cs", "public class ChangedTests { [Xunit.Fact] public void RunsAgain() {} }");
+            Write(root, $"{project}/Added.cs", """
+                using Check = Xunit.FactAttribute;
+                public class AddedTests { [Check] public void Runs() {} }
+                public class SecondTests { [Xunit.Theory] public void Runs() {} }
+                namespace Helpers { public class AddedTests { [System.Obsolete] public void Help() {} } }
+                public class FixtureHelper { public void Help() {} }
+                """);
+            File.Move(Path.Combine(root, $"{project}/Before.cs"), Path.Combine(root, $"{project}/After.cs"));
+            File.Delete(Path.Combine(root, $"{project}/Deleted.cs"));
+            var candidate = Commit(root, "candidate");
+
+            var facts = new DeferredTestSourceFacts();
+            Assert.Equal(new FindingEvidenceSelection[]
+            {
+                new("Example.Tests", "AddedTests"), new("Example.Tests", "ChangedTests"),
+                new("Example.Tests", "MovedTests"), new("Example.Tests", "SecondTests")
+            }, PreTesterDiffTestClasses.Read(root, baseline, candidate, facts));
+            Assert.Throws<IOException>(() => PreTesterDiffTestClasses.Read(root, new string('a', 40), candidate, facts));
+
+            Write(root, $"{project}/Added.cs", "public class ReplacedTests { [Xunit.Fact] public void Runs() {} }");
+            Assert.Throws<IOException>(() => PreTesterDiffTestClasses.Read(root, baseline, candidate, facts));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    internal static void Write(string root, string path, string content) =>
+        File.WriteAllText(Path.Combine(root, path), content);
+
+    internal static string Commit(string root, string message)
+    {
+        Git(root, "add", "-A");
+        Git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "-c", "commit.gpgsign=false", "commit", "-m", message);
+        return Git(root, "rev-parse", "HEAD").Trim();
+    }
+
+    internal static string Git(string root, params string[] args)
+    {
+        var result = GitCli.RunForRepository(root, args);
+        Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
+        return result.Output;
+    }
+}
