@@ -28,7 +28,7 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         var local = new LocalRunner();
         var verifier = new GoalAcceptanceVerifier(scenario.Overrides, local.Run);
 
-        var receipt = SoloRepairCheckRunner.Run(workspace, store, verifier, (_, _) => Lease(workspace), request);
+        var receipt = SoloRepairCheckRunner.Run(workspace, store, verifier, (_, token) => Lease(scenario, token), request);
 
         Assert.Equal("inherited", receipt.Outcome);
         Assert.True(receipt.LaneEnvironmentVerified);
@@ -62,9 +62,9 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         var verifier = new GoalAcceptanceVerifier(scenario.Overrides, local.Run);
         string? slotArtifacts = null;
 
-        var receipt = SoloRepairCheckRunner.Run(workspace, store, verifier, (_, _) =>
+        var receipt = SoloRepairCheckRunner.Run(workspace, store, verifier, (_, token) =>
         {
-            var lease = Lease(workspace);
+            var lease = Lease(scenario, token);
             slotArtifacts = lease.Environment.ArtifactsPath;
             return lease;
         }, request);
@@ -96,7 +96,7 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         var local = new LocalRunner();
 
         var receipt = SoloRepairCheckRunner.Run(workspace, store, new GoalAcceptanceVerifier(scenario.Overrides, local.Run),
-            (_, _) => Lease(workspace), request);
+            (_, token) => Lease(scenario, token), request);
 
         Assert.Empty(remote.Requests);
         Assert.Equal(scenario.Head, Assert.Single(local.Executions));
@@ -115,7 +115,7 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         var local = new LocalRunner(fails: true);
 
         var receipt = SoloRepairCheckRunner.Run(workspace, store, new GoalAcceptanceVerifier(scenario.Overrides, local.Run),
-            (_, _) => Lease(workspace), request);
+            (_, token) => Lease(scenario, token), request);
 
         Assert.Equal(scenario.Head, Assert.Single(local.Executions));
         Assert.Equal("failed", receipt.Outcome);
@@ -139,7 +139,7 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         var local = new LocalRunner(fails: true);
         var verifier = new RecordingVerifier(new GoalAcceptanceVerifier(scenario.Overrides, local.Run));
 
-        var receipt = SoloRepairCheckRunner.RunBatch(workspace, store, verifier, (_, _) => Lease(workspace), batch);
+        var receipt = SoloRepairCheckRunner.RunBatch(workspace, store, verifier, (_, token) => Lease(scenario, token), batch);
 
         Assert.Equal("completed", receipt.Outcome);
         Assert.Equal((scenario.Goal, batch.CombinedRequest), Assert.Single(verifier.Runs));
@@ -230,8 +230,12 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         return offer;
     }
 
-    private static DotnetBuildEnvironmentLease Lease(OrchestratorWorkspace workspace) =>
-        AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory);
+    private static DotnetBuildEnvironmentLease Lease(Scenario scenario, CancellationToken cancellationToken)
+    {
+        var storage = Assert.IsType<DotnetBuildStorageRoot>(scenario.Overrides.BuildStorageRootForTests);
+        var environment = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0, storageRoot: storage);
+        return DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(environment, cancellationToken, timeout: TimeSpan.Zero);
+    }
 
     private static void AssertUnresolved(SoloBaselineRepairStore store, SoloRepairCheckRequest request, SoloRepairCheckReceipt receipt)
     {
@@ -277,16 +281,9 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
 
         internal Task<GoalAcceptanceVerifier.CommandResult> Run(string[] args, string directory, CancellationToken _)
         {
-            if (args is ["dotnet", "build", ..])
-            {
-                var artifacts = ArgumentValue(args, "--artifacts-path");
-                Builds.Enqueue((GoalWorktrees.ResolveRequiredRef(directory, "HEAD"), artifacts));
-                var output = Path.Combine(artifacts, "bin", ProjectName, "debug");
-                Directory.CreateDirectory(output);
-                File.WriteAllText(Path.Combine(output, ProjectName + ".dll"), "fixture");
-                File.WriteAllText(Path.Combine(output, ProjectName + ".exe"), "fixture");
-            }
-            if (args is ["dotnet", var assembly, ..] && Path.GetFileName(assembly) == ProjectName + ".dll")
+            if (args is [var host, var assembly, ..] &&
+                host.Equals("dotnet", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetFileName(assembly).Equals(ProjectName + ".dll", StringComparison.OrdinalIgnoreCase))
             {
                 var revision = GoalWorktrees.ResolveRequiredRef(directory, "HEAD");
                 Executions.Enqueue(revision);
@@ -299,13 +296,25 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
                 WriteTrx(path, revision, fails ? "Failed" : "NotExecuted", identities, fails ? identities.Length : 0);
                 return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(fails ? 1 : 0, fails ? "Failed" : "Skipped"));
             }
+
+            if (args is ["dotnet", "build", ..])
+            {
+                var artifacts = ArgumentValue(args, "--artifacts-path");
+                Builds.Enqueue((GoalWorktrees.ResolveRequiredRef(directory, "HEAD"), artifacts));
+                var output = Path.Combine(artifacts, "bin", ProjectName, "debug");
+                Directory.CreateDirectory(output);
+                File.WriteAllText(Path.Combine(output, ProjectName + ".dll"), "fixture");
+                File.WriteAllText(Path.Combine(output, ProjectName + ".exe"), "fixture");
+            }
+
             return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "Build succeeded."));
         }
 
         private static string ArgumentValue(string[] args, string flag)
         {
             var index = Array.IndexOf(args, flag);
-            Assert.InRange(index, 0, args.Length - 2);
+            Assert.True(index >= 0 && index + 1 < args.Length,
+                $"Expected a value for '{flag}' in command arguments: {JsonSerializer.Serialize(args)}");
             return args[index + 1];
         }
     }
