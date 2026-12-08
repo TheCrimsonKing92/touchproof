@@ -512,7 +512,6 @@ internal sealed class CompletedProcessOutcomeBuilder
             }
 
             var missingWorkerBuildEvidence = buildEvidence.MissingEvidence;
-            standardErrorDiagnostic = buildEvidence.AppendDiagnostic(standardErrorDiagnostic);
             if (buildEvidence.FailsRound)
             {
                 exitCode = 1;
@@ -531,6 +530,7 @@ internal sealed class CompletedProcessOutcomeBuilder
                  (task.LastDispatch.SandboxLowIntegrity && sandboxCommitOnBehalfEvidence) ||
                  (originalExitCode != 0 && successfulWorkerResult && !provider.Capabilities.CanSelfCommit && lowIntegrityConfinementEvidence));
 
+            string? staleReceiptDiagnostic = null;
             if (buildEvidence.Operation is { Phase: CompletionBuildEvidencePhase.Success } built)
             {
                 var currentReceipt = EvaluateReceipt();
@@ -549,10 +549,12 @@ internal sealed class CompletedProcessOutcomeBuilder
                     exitCode = 1;
                     kernel.RecordCompletionBuildEvidence(goalId, taskId, built with
                     { Phase = CompletionBuildEvidencePhase.StaleCandidate, Diagnostic = "Build candidate evidence changed before commit authorization." });
-                    standardErrorDiagnostic = AppendDiagnostic(standardErrorDiagnostic ?? string.Empty,
-                        DispatchFailureDiagnosticMarker.FormatWorkerBuildReceiptStale(treeChanged, worktreeEvidence.DirtyPaths, uncovered));
+                    buildEvidence = buildEvidence with { MissingEvidence = false };
+                    staleReceiptDiagnostic = DispatchFailureDiagnosticMarker.FormatWorkerBuildReceiptStale(
+                        treeChanged, worktreeEvidence.DirtyPaths, uncovered);
                 }
             }
+            standardErrorDiagnostic = AppendDiagnostic(buildEvidence.AppendDiagnostic(standardErrorDiagnostic), staleReceiptDiagnostic);
 
             if (!worktreeEvidence.IsClean &&
                 shouldCommitDirtyWorktree)
