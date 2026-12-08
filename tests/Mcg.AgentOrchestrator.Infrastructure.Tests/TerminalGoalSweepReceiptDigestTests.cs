@@ -52,6 +52,13 @@ public sealed class TerminalGoalSweepReceiptDigestTests
             Assert.True(kernel.GetTask(first.GoalId, first.TaskId).LastVerification!.Succeeded);
             Assert.Equal(1, retry.ReceiptDigestCount);
             Assert.Empty(retry.Events);
+
+            var conductorSweep = retry.PreserveTerminalizationsFrom(sweep)
+                .AppendProgressEvents(["remediation event"], ["unapplied exit event"], ["console code page event"]);
+            Assert.Equal([line, "remediation event", "unapplied exit event", "console code page event"], conductorSweep.Events);
+            Assert.Equal(sweep.ReceiptDigestDurationMs + retry.ReceiptDigestDurationMs, conductorSweep.ReceiptDigestDurationMs);
+            Assert.Contains($" sweep_receipt_digests=3 sweep_receipt_digest_ms={conductorSweep.ReceiptDigestDurationMs} ",
+                TimingLine(conductorSweep));
         }
         finally
         {

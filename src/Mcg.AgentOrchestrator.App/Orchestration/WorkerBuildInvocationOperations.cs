@@ -170,6 +170,8 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
             return new(false, false, "worker_build_target_selection=NotApplicable; " + proof);
         if (!WorktreeTreeDigest.TryCompute(dispatch.WorkingDirectory, out var digest, out var reason, out var failure, digestGitRunner))
         {
+            if (failure?.ScanDeadline is { } deadline && SweepReceiptDigestEvaluation.ForRoot(dispatch.WorkingDirectory) is not null)
+                throw new CompletionBuildScanDeadlineException(deadline, WorktreeTreeDigestFailure.WithDetail(reason, failure));
             explanation = WorkerBuildApplicabilityExplanation.Capture(reference.DispatchId, null, scope, task.WorkerBuildInvocations);
             return Explain(new(true, false, "worker_build_host=candidate-unavailable; " + WorktreeTreeDigestFailure.WithDetail(reason, failure)));
         }
@@ -223,8 +225,14 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
             var loaded = AgentOrchestratorKernel.FromSnapshot(new OrchestratorSnapshot([state.Goal], []));
             var canonicalTask = RequireOrigin(loaded, reference, applicable.Host, requireRunning: false);
             var canonical = canonicalTask.WorkerBuildInvocations.Single(i => i.Id == applicable.Id);
-            if (!canonical.SameOrigin(applicable) || !canonical.IsTerminal || !canonical.CustodyReleased ||
-                !WorktreeTreeDigest.TryCompute(dispatch.WorkingDirectory, out var nowDigest, out _) || nowDigest != canonical.TreeDigest ||
+            if (!canonical.SameOrigin(applicable) || !canonical.IsTerminal || !canonical.CustodyReleased)
+                throw new UnauthorizedAccessException("Worker build consumption lost candidate/scope applicability.");
+            // The authorization transaction rechecks the worktree after the original applicability read.
+            var candidateAvailable = WorktreeTreeDigest.TryCompute(dispatch.WorkingDirectory, out var nowDigest,
+                out var nowReason, out var nowFailure, useCachedDigest: false);
+            if (nowFailure?.ScanDeadline is { } deadline)
+                throw new CompletionBuildScanDeadlineException(deadline, WorktreeTreeDigestFailure.WithDetail(nowReason, nowFailure));
+            if (!candidateAvailable || nowDigest != canonical.TreeDigest ||
                 WorkerBuildProjectScope.ResolveForDispatch(dispatch.WorkingDirectory, required,
                     goalId, taskId, canonicalTask.LastDispatch!).Projects
                     .Except(canonical.Projects, StringComparer.OrdinalIgnoreCase).Any())

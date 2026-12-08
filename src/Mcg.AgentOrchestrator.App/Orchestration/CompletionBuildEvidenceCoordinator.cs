@@ -85,8 +85,8 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
             if (!WorktreeTreeDigest.TryCompute(request.WorktreeRoot, out var digest, out var reason, out var failure))
             {
                 var diagnostic = $"Completion build candidate identity unavailable: {WorktreeTreeDigestFailure.WithDetail(reason, failure)}";
-                if (failure?.ScanDeadline is not null && SweepReceiptDigestEvaluation.ForRoot(request.WorktreeRoot) is not null)
-                    throw new CompletionBuildScanDeadlineException(diagnostic);
+                if (failure?.ScanDeadline is { } deadline)
+                    throw new CompletionBuildScanDeadlineException(deadline, diagnostic);
                 throw new InvalidOperationException(diagnostic);
             }
             using var owner = Process.GetCurrentProcess();
@@ -180,8 +180,12 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         {
             if (!WorktreeTreeDigest.TryCompute(request.WorktreeRoot, out var digest, out _, out var failure))
             {
-                if (sweepEvaluation is not null && failure?.ScanDeadline is not null)
+                if (failure?.ScanDeadline is { } deadline)
+                {
+                    if (sweepEvaluation is not null)
+                        throw new CompletionBuildScanDeadlineException(deadline, failure.Describe());
                     return operation;
+                }
                 return Terminal(kernel, goal, operation, CompletionBuildEvidencePhase.StaleCandidate,
                     "Completion build candidate or required projects changed.");
             }
@@ -482,7 +486,11 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         {
             var remaining = operation.Deadline - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero) throw new OperationCanceledException();
-            if (!WorktreeTreeDigest.TryCompute(operation.WorktreeRoot, out var digest, out _) || digest != operation.TreeDigest)
+            var candidateAvailable = WorktreeTreeDigest.TryCompute(operation.WorktreeRoot, out var digest, out var reason, out var failure);
+            if (failure?.ScanDeadline is not null)
+                result = operation with { Phase = CompletionBuildEvidencePhase.ApparatusFailure,
+                    Diagnostic = WorktreeTreeDigestFailure.WithDetail(reason, failure) };
+            else if (!candidateAvailable || digest != operation.TreeDigest)
                 result = operation with { Phase = CompletionBuildEvidencePhase.StaleCandidate, Diagnostic = "Candidate changed before build authorization." };
             else if (operation.BuildTargets is not null)
             {

@@ -27,6 +27,12 @@ public sealed class ExitSweepPendingBuildDigestTests
                 operationId ??= pending.Id;
                 Assert.Equal(operationId, pending.Id);
                 Assert.Null(fixture.Task.LastVerification);
+
+                var digestsBeforeRefresh = digests.Count;
+                var refresh = runner.RefreshLatestProcessWithOutcome(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+                Assert.Equal(operationId, refresh.PendingBuildEvidence?.Id);
+                Assert.Equal(digestsBeforeRefresh, digests.Count);
+                Assert.Null(fixture.Task.LastVerification);
             }
             Assert.InRange(digests.Count, 0, 1);
             Assert.Equal(1, fixture.Launches);
@@ -81,6 +87,67 @@ public sealed class ExitSweepPendingBuildDigestTests
             Assert.Empty(retry.Deadlines);
             Assert.False(fixture.Task.LastVerification!.Succeeded);
             Assert.True(fixture.Task.CompletionBuildEvidence!.Applied);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(fixture.Root);
+        }
+    }
+
+    [Fact]
+    public void RefreshDefersOnScanDeadlineAfterBuildCompletes()
+    {
+        var fixture = new CompletionBuildEvidenceFixture();
+        try
+        {
+            var runner = fixture.Runner();
+            runner.RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+            var operationId = fixture.Task.CompletionBuildEvidence!.Id;
+            fixture.Release();
+
+            using (WorktreeScanDeadline.UseFactory((_, site) => site == nameof(WorktreeTreeDigest)
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2) : null))
+            {
+                runner.RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+            }
+
+            Assert.Equal(operationId, fixture.Task.CompletionBuildEvidence!.Id);
+            Assert.Equal(CompletionBuildEvidencePhase.Success, fixture.Task.CompletionBuildEvidence.Phase);
+            Assert.False(fixture.Task.CompletionBuildEvidence.Applied);
+            Assert.Null(fixture.Task.LastVerification);
+            Assert.Equal(0, fixture.Stops);
+
+            runner.RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+            Assert.True(fixture.Task.LastVerification!.Succeeded);
+            Assert.True(fixture.Task.CompletionBuildEvidence!.Applied);
+            Assert.Equal(1, fixture.Launches);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(fixture.Root);
+        }
+    }
+
+    [Fact]
+    public void OperationPollKeepsLiveChildWhenCandidateScanExpires()
+    {
+        var fixture = new CompletionBuildEvidenceFixture();
+        try
+        {
+            var coordinator = fixture.Coordinator();
+            fixture.Runner(coordinator).RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+            var operation = fixture.Task.CompletionBuildEvidence!;
+            using var deadline = WorktreeScanDeadline.UseFactory((_, site) => site == nameof(WorktreeTreeDigest)
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2) : null);
+
+            var observed = coordinator.Reconcile(fixture.Kernel, fixture.GoalId, fixture.TaskId,
+                new(operation.WorktreeRoot, operation.Projects, OrchestratorBuildEvidenceCheck.DefaultTimeout),
+                operation.WorkerProcess);
+
+            Assert.Equal(operation.Id, observed.Id);
+            Assert.Equal(CompletionBuildEvidencePhase.Pending, observed.Phase);
+            Assert.Equal(CompletionBuildEvidencePhase.Pending, fixture.Task.CompletionBuildEvidence!.Phase);
+            Assert.Equal(0, fixture.Stops);
         }
         finally
         {

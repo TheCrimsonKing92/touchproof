@@ -1,12 +1,20 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed class SweepReceiptDigestMetrics
 {
+    internal const string ScanDeadlineEventName = "SWEEP_SCAN_DEADLINE";
+
     internal sealed record DeadlineEvent(
-        GoalId Goal, TaskId Task, string DispatchId, string Worktree, WorktreeScanDeadlineFailure Failure);
+        GoalId Goal, TaskId Task, string DispatchId, string Worktree, WorktreeScanDeadlineFailure Failure)
+    {
+        internal string Format() => string.Create(CultureInfo.InvariantCulture,
+            $"{ScanDeadlineEventName} kind={WorktreeScanDeadlineFailure.Kind} goal={Goal.Value} task={Task.Value} dispatch={DispatchId} worktree={JsonSerializer.Serialize(Worktree)} entries={Failure.EntriesObserved} elapsed_ms={Failure.ElapsedMs}");
+    }
 
     private readonly List<DeadlineEvent> deadlines = [];
     private TimeSpan elapsed;
@@ -24,7 +32,7 @@ internal sealed class SweepReceiptDigestMetrics
     internal void RecordDeadline(DeadlineEvent deadline) => deadlines.Add(deadline);
 }
 
-// A single completion decision shares its candidate identity across receipt and operation checks.
+// Track scan failures through one completion decision. A sweep also shares its candidate digest.
 internal sealed class SweepReceiptDigestEvaluation : IDisposable
 {
     private static readonly AsyncLocal<SweepReceiptDigestEvaluation?> Active = new();
@@ -34,34 +42,45 @@ internal sealed class SweepReceiptDigestEvaluation : IDisposable
 
     private readonly SweepReceiptDigestEvaluation? previous;
     private readonly string root;
-    private readonly SweepReceiptDigestMetrics metrics;
+    private readonly SweepReceiptDigestMetrics? metrics;
 
-    internal SweepReceiptDigestEvaluation(string root, SweepReceiptDigestMetrics metrics)
+    internal SweepReceiptDigestEvaluation(string root, SweepReceiptDigestMetrics? metrics)
     {
-        this.root = Normalize(root);
+        this.root = root;
         this.metrics = metrics;
         previous = Active.Value;
         Active.Value = this;
     }
 
     internal static SweepReceiptDigestEvaluation? ForRoot(string root) =>
-        Active.Value is { } evaluation && string.Equals(evaluation.root, Normalize(root),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+        Active.Value is { } evaluation && (string.Equals(evaluation.root, root, PathComparison) ||
+            string.Equals(Normalize(evaluation.root), Normalize(root), PathComparison))
             ? evaluation : null;
 
-    internal Result? Digest { get; private set; }
-    internal WorktreeScanDeadlineFailure? Deadline => Digest?.Failure?.ScanDeadline;
+    internal Result? CachedDigest { get; private set; }
+    internal WorktreeScanDeadlineFailure? Deadline { get; private set; }
+    internal bool Attempted { get; private set; }
     internal bool PollingPendingOperation { get; set; }
 
-    internal void Record(Result result, long started)
+    internal void Record(Result result, long started, bool useCachedDigest)
     {
-        Digest = result;
+        Attempted = true;
+        Deadline ??= result.Failure?.ScanDeadline;
+        if (metrics is null) return;
+        if (useCachedDigest) CachedDigest = result;
         metrics.RecordAttempt(started);
     }
 
     public void Dispose() => Active.Value = previous;
 
+    private static StringComparison PathComparison => OperatingSystem.IsWindows()
+        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     private static string Normalize(string root) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
 }
 
-internal sealed class CompletionBuildScanDeadlineException(string message) : InvalidOperationException(message);
+internal sealed class CompletionBuildScanDeadlineException(WorktreeScanDeadlineFailure failure, string message)
+    : InvalidOperationException(message)
+{
+    internal WorktreeScanDeadlineFailure Failure { get; } = failure;
+}

@@ -85,12 +85,18 @@ internal sealed record TerminalGoalSweepResult(
     public IReadOnlyList<string> Events => ProgressEvents ?? [];
     public IReadOnlyList<GoalId> ExplicitlyTerminalizedGoalIds => TerminalizedGoalIds ?? [];
 
+    internal TerminalGoalSweepResult AppendProgressEvents(params IEnumerable<string>[] events) =>
+        this with { ProgressEvents = [.. Events, .. events.SelectMany(batch => batch)] };
+
     public TerminalGoalSweepResult PreserveTerminalizationsFrom(TerminalGoalSweepResult prior)
     {
         ArgumentNullException.ThrowIfNull(prior);
         return this with
         {
             TerminalizationDecisions = prior.TerminalizationDecisions.Concat(TerminalizationDecisions).Distinct().ToArray(),
+            ProgressEvents = [.. prior.Events, .. Events],
+            ReceiptDigestCount = prior.ReceiptDigestCount + ReceiptDigestCount,
+            ReceiptDigestDurationMs = prior.ReceiptDigestDurationMs + ReceiptDigestDurationMs,
             TerminalizedGoalCount = prior.TerminalizedGoalCount + TerminalizedGoalCount,
             TerminalizedGoalIds = prior.ExplicitlyTerminalizedGoalIds
                 .Concat(ExplicitlyTerminalizedGoalIds)
@@ -391,7 +397,6 @@ internal sealed record TerminalGoalSweepCacheSweepFacts(
 
 internal static partial class TerminalGoalSweep
 {
-    internal const string ScanDeadlineEventName = "SWEEP_SCAN_DEADLINE";
     private static readonly Func<string, IReadOnlyList<string>, GitCli.GitResult> DefaultGitRunner = GoalGitFactIndex.RunGitCli;
     private static readonly AsyncLocal<GitSpawnCounter?> CurrentGitSpawnCounter = new();
 
@@ -1062,8 +1067,7 @@ internal static partial class TerminalGoalSweep
             sweptGoalIds,
             terminalizedGoalCount,
             resolvedAttentionItemCount,
-            ProgressEvents: receiptDigests.Deadlines.Select(deadline => string.Create(CultureInfo.InvariantCulture,
-                $"{ScanDeadlineEventName} kind={WorktreeScanDeadlineFailure.Kind} goal={deadline.Goal.Value} task={deadline.Task.Value} dispatch={deadline.DispatchId} worktree={JsonSerializer.Serialize(deadline.Worktree)} entries={deadline.Failure.EntriesObserved} elapsed_ms={deadline.Failure.ElapsedMs}")).ToArray(),
+            ProgressEvents: receiptDigests.Deadlines.Select(deadline => deadline.Format()).ToArray(),
             TerminalizedGoalIds: terminalizedGoalIds)
         {
             TerminalizationDecisions = terminalizationDecisions,

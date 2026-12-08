@@ -608,7 +608,13 @@ public sealed partial class BackgroundDispatchRunner
     /// repeat calls. Returns the number of tasks reconciled.
     /// </summary>
     public int SweepExitedProcesses(AgentOrchestratorKernel kernel, GoalId? onlyGoalId = null)
-        => SweepExitedProcesses(kernel, onlyGoalId, new SweepReceiptDigestMetrics());
+    {
+        var receiptDigests = new SweepReceiptDigestMetrics();
+        var reconciled = SweepExitedProcesses(kernel, onlyGoalId, receiptDigests);
+        foreach (var deadline in receiptDigests.Deadlines)
+            Console.Error.WriteLine(deadline.Format());
+        return reconciled;
+    }
 
     public TaskProcessRecord RefreshLatestProcess(AgentOrchestratorKernel kernel, GoalId goalId, TaskId taskId) =>
         RefreshLatestProcessWithOutcome(kernel, goalId, taskId).ProcessRecord;

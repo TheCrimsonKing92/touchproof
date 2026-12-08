@@ -17,11 +17,12 @@ internal static class WorktreeTreeDigest
         out WorktreeTreeDigestFailure? failure,
         Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep>? gitRunner = null,
         Action<string>? temporaryRootObserver = null,
-        Func<string, string?>? environment = null)
+        Func<string, string?>? environment = null,
+        bool useCachedDigest = true)
     {
         var evaluation = gitRunner is null && temporaryRootObserver is null && environment is null
             ? SweepReceiptDigestEvaluation.ForRoot(worktreeRoot) : null;
-        if (evaluation?.Digest is { } cached)
+        if (useCachedDigest && evaluation?.CachedDigest is { } cached)
         {
             (digest, reason, failure) = (cached.Digest, cached.Reason, cached.Failure);
             return cached.Succeeded;
@@ -30,7 +31,7 @@ internal static class WorktreeTreeDigest
         SweepReceiptDigestEvaluation.ComputationObserved.Value?.Invoke(worktreeRoot);
         var succeeded = Compute(worktreeRoot, out digest, out reason, out failure,
             gitRunner, temporaryRootObserver, environment);
-        evaluation?.Record(new(succeeded, digest, reason, failure), started);
+        evaluation?.Record(new(succeeded, digest, reason, failure), started, useCachedDigest);
         return succeeded;
     }
 

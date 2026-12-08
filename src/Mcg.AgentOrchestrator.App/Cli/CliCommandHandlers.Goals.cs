@@ -1614,13 +1614,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     var (terminalSweep, remediation) = TerminalGoalSweep.RunForConductor(loopKernel, context.Workspace,
                         terminalSweepCache, context.CleanupContext.Hooks, reconcileSweepCoordinator, admitRemedies,
                         activePolicy.BuildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds);
-                    // Concatenate, never overwrite: the unapplied-exit records are surfaced through the same
-                    // progress-event channel as remediation, and an assignment here would silently drop them.
-                    terminalSweep = terminalSweep with
-                    {
-                        ReloadBaseline = reloadBaseline,
-                        ProgressEvents = [.. remediation.Events, .. unappliedExitWatch.Observe(loopKernel), .. consoleCodePageWatch.Observe()]
-                    };
+                    terminalSweep = terminalSweep.AppendProgressEvents(remediation.Events,
+                        unappliedExitWatch.Observe(loopKernel), consoleCodePageWatch.Observe()) with { ReloadBaseline = reloadBaseline };
                     TerminalGoalSweepTextView.PrintTerminalGoalSweep(terminalSweep, includeBlockers: false);
                     TerminalGoalSweepAttention.Surface(loopKernel, terminalSweep, context.Workspace.OrchestratorDirectory);
                     context.CleanupContext.Scheduler.SweepIfDue(context.Workspace.ExecutionDirectory, loopKernel, "conductor-tick");
