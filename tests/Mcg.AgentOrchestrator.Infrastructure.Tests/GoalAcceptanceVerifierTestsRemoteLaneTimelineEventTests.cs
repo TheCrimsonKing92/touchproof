@@ -19,9 +19,8 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTimelineEventTests
         foreach (var phase in new[] { "remote-lane-offer", "remote-shard-started", "remote-lane-complete",
                      "remote-lane-deadline", "remote-lane-takeover", "remote-lane-cancelled", "remote-lane-discard", "remote-lane-decided" })
         {
-            var events = structured.Where(progress => progress.CurrentTarget == RemoteLaneTakeoverGateFixture.Lane && progress.Phase == phase);
-            var output = lines.Where(entry => entry.StartsWith("PHASE_PROGRESS ") &&
-                entry.Contains($"phase={phase} ") && entry.Contains($"target=\"{RemoteLaneTakeoverGateFixture.Lane}\""));
+            var events = LaneEvents(structured, phase);
+            var output = LaneProgressLines(lines, phase);
             if (phase == "remote-shard-started" && !confirmRemoteStart)
             {
                 Assert.Empty(events);
@@ -43,6 +42,32 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTimelineEventTests
             if (phase == "remote-lane-deadline") Assert.Contains("deadline_at=2026-10-06T00:13:20.0000000+00:00", line);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateSubmissionAfterLaneDecision_LogsCancelAndDiscardWithoutRemoteStart(bool submissionBeforeDiscardCheck)
+    {
+        var structured = new ConcurrentQueue<AcceptanceGateProgress>();
+        var lines = new ConcurrentQueue<string>();
+        await GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTests.CompleteWithLateRemoteAsync(
+            structured.Enqueue, lines.Enqueue, submissionBeforeDiscardCheck: submissionBeforeDiscardCheck);
+
+        Assert.Empty(LaneEvents(structured, "remote-shard-started"));
+        Assert.Empty(LaneProgressLines(lines, "remote-shard-started"));
+        foreach (var phase in new[] { "remote-lane-cancelled", "remote-lane-discard" })
+        {
+            Assert.Single(LaneEvents(structured, phase));
+            Assert.Single(LaneProgressLines(lines, phase));
+        }
+    }
+
+    private static IEnumerable<AcceptanceGateProgress> LaneEvents(IEnumerable<AcceptanceGateProgress> events, string phase) =>
+        events.Where(progress => progress.CurrentTarget == Lane && progress.Phase == phase);
+
+    private static IEnumerable<string> LaneProgressLines(IEnumerable<string> lines, string phase) =>
+        lines.Where(entry => entry.StartsWith("PHASE_PROGRESS ") &&
+            entry.Contains($"phase={phase} ") && entry.Contains($"target=\"{Lane}\""));
 
     [Fact]
     public async Task DeadlineWake_DoesNotRepeatPendingLaneClaimOrLogAnOffer()
