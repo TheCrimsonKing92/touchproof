@@ -10,7 +10,6 @@ public sealed class ConductorDriverPartialLayoutTests
             ("TryBuildParallelAcceptanceCandidate", 1),
             ("ProjectGateReadyCandidate", 1),
             ("ExcludedGateReadyCandidate", 1),
-            ("RecoverCohortLandingEffects", 1),
             ("ReadSuppressedCohortPairs", 1),
             ("ResetCohortFairness", 1),
             ("TryGetCohortGateHold", 1),
