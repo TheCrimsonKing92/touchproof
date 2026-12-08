@@ -50,25 +50,25 @@ internal sealed partial class ConductorDriver
         GoalLifecycleState fromState, out ConductorAdvanceResult result)
     {
         result = null!;
-        var preparedHold = FindingEvidenceContinuationCoordinator.HoldBeforeUnchangedCandidateDispatch(
-            this, goal, fromState, UnchangedCandidatePlanningAttempts, _testImpactPlanMemo);
+        var preparedHold = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-continuation", () =>
+            FindingEvidenceContinuationCoordinator.HoldBeforeUnchangedCandidateDispatch(this, goal, fromState, UnchangedCandidatePlanningAttempts, _testImpactPlanMemo));
         if (preparedHold is not null)
         {
             result = MakeResult(goal.Id.Value, goalPrefix, policy, preparedHold);
             return true;
         }
         if (fromState != GoalLifecycleState.WorkspaceReady) { ResetUnchangedCandidateHold(goal.Id); return false; }
-        FindingEvidenceContinuationCoordinator.PrepareReadyFindingEvidenceContinuations(this, goal, policy);
+        ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-continuation", () => FindingEvidenceContinuationCoordinator.PrepareReadyFindingEvidenceContinuations(this, goal, policy));
         var ready = ReadyCandidateTasks(goal);
         if (ready.Length == 0) { ResetUnchangedCandidateHold(goal.Id); return false; }
-        var readyHold = FindingEvidenceContinuationCoordinator.HoldInvalidFindingEvidenceContinuation(this, goal, ready, fromState,
-            "Finding evidence continuation held: selected evidence no longer qualifies for the recorded review decision.");
+        var readyHold = ConductorTickStepLedger.MeasureWalkSubstep("candidate-finding-continuation", () => FindingEvidenceContinuationCoordinator.HoldInvalidFindingEvidenceContinuation(this, goal, ready, fromState,
+            "Finding evidence continuation held: selected evidence no longer qualifies for the recorded review decision."));
         if (readyHold is not null)
         {
             result = MakeResult(goal.Id.Value, goalPrefix, policy, readyHold);
             return true;
         }
-        var (identity, failure) = _resolveCandidateIdentity(goal);
+        var (identity, failure) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-identity", () => _resolveCandidateIdentity(goal));
         if (identity is null)
         {
             foreach (var task in ready.DistinctBy(candidate => candidate.RequiredRole))

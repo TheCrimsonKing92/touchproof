@@ -1243,7 +1243,7 @@ internal sealed partial class ConductorDriver
         Goal goal,
         ConductorAutonomyPolicy policy,
         string? runningHoldReason = null)
-        => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-gates", () => AdvanceCore(goal, policy, runningHoldReason));
+        => ConductorTickStepLedger.MeasureWalkAdvance(goal.Id, () => _executionDirectory is { } root && GitRefFileResolver.TryResolve(GoalWorktrees.WorktreePath(root, goal.Id), "HEAD", out var revision) ? revision : null, () => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-gates", () => AdvanceCore(goal, policy, runningHoldReason)));
     private ConductorAdvanceResult AdvanceCore(Goal goal, ConductorAutonomyPolicy policy, string? runningHoldReason)
     {
         var goalId = goal.Id.Value;
@@ -1292,21 +1292,21 @@ internal sealed partial class ConductorDriver
                 () => SoloAcceptanceFailure.Route(goal, goalPrefix, policy));
         return state switch
         {
-            GoalLifecycleState.Verified when goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true } || goal.LatestAcceptanceFailure is { FailedChecks.Count: > 0 } policyFailure && ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () => policyFailure.FailedChecks.All(IsOwnerReviewCheckName)) => ExecuteLanding(goal, goalPrefix, policy),
+            GoalLifecycleState.Verified when goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true } || goal.LatestAcceptanceFailure is { FailedChecks.Count: > 0 } policyFailure && ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () => policyFailure.FailedChecks.All(IsOwnerReviewCheckName)) => ConductorTickStepLedger.MeasureWalkSubstep("hold-landing", () => ExecuteLanding(goal, goalPrefix, policy)),
             _ when goal.LatestAcceptanceFailure is not null &&
                 ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () => SoloFreshGateAdmission.TryConsume(
                     _cohortKernel ?? _conductorTickKernel, goal, goalPrefix, policy, ReadCurrentCohortAttributionRevisions(goal), RecordEscalation)) is { } consumed => consumed,
-            GoalLifecycleState.Created => ExecuteCreateWorkspace(goal, goalPrefix, policy),
+            GoalLifecycleState.Created => ConductorTickStepLedger.MeasureWalkSubstep("hold-create-workspace", () => ExecuteCreateWorkspace(goal, goalPrefix, policy)),
             GoalLifecycleState.WorkspaceReady => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.WorkspaceReady),
             GoalLifecycleState.Dispatched => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.Dispatched),
             GoalLifecycleState.Running => ConductorTickStepLedger.MeasureWithinWalk("walk-running-hold-reason", () =>
                 MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, SandboxPreparationStartStatus.HoldReason(goal, runningHoldReason)))),
             GoalLifecycleState.AwaitingVerification => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-holds", () =>
                 MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, AwaitingVerificationHoldReasonBuilder.Build(goal)))),
-            GoalLifecycleState.Verifying => ExecuteVerifying(goal, goalPrefix, policy),
-            GoalLifecycleState.Verified => ExecuteLanding(goal, goalPrefix, policy),
-            GoalLifecycleState.Merged => ExecuteRecord(goal, goalPrefix, policy),
-            GoalLifecycleState.Recorded => ExecuteCleanup(goal, goalPrefix, policy),
+            GoalLifecycleState.Verifying => ConductorTickStepLedger.MeasureWalkSubstep("hold-verifying", () => ExecuteVerifying(goal, goalPrefix, policy)),
+            GoalLifecycleState.Verified => ConductorTickStepLedger.MeasureWalkSubstep("hold-landing", () => ExecuteLanding(goal, goalPrefix, policy)),
+            GoalLifecycleState.Merged => ConductorTickStepLedger.MeasureWalkSubstep("hold-record-cleanup", () => ExecuteRecord(goal, goalPrefix, policy)),
+            GoalLifecycleState.Recorded => ConductorTickStepLedger.MeasureWalkSubstep("hold-record-cleanup", () => ExecuteCleanup(goal, goalPrefix, policy)),
             GoalLifecycleState.AcceptanceFailed when ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () =>
                 ReadCurrentCohortAttributionRevisions(goal) is { } current ? AttributedFailureDeveloperRoute.Decide(goal,
                     AttributedFailureDeveloperRoute.ReadAcceptanceFailure(goal.LatestAcceptanceFailure),
@@ -1459,7 +1459,7 @@ internal sealed partial class ConductorDriver
         walkSteps?.Dispose();
 
         var currentGoal = goal;
-        var execution = DispatchStartExecutor.Execute(
+        var execution = ConductorTickStepLedger.MeasureWalkSubstep("hold-dispatch-start", () => DispatchStartExecutor.Execute(
             goal, goalPrefix, policy, fromState,
             (g, p) => _dispatchWithWorkspaceOwnership is { } dispatch ? dispatch(g, p, workspaceOwnership) : _dispatchAndStart(g, p),
             (g, p) => _startWithWorkspaceOwnership is { } start ? start(g, p, workspaceOwnership) : _startRecordedDispatches(g, p),
@@ -1470,7 +1470,7 @@ internal sealed partial class ConductorDriver
                     EmitPhaseTiming(timing.Phase, timing.Goal, timing.Outcome!, timing.Elapsed, timing.Detail);
                 else
                     EmitGoalPhaseTiming(timing.Phase, timing.Goal, timing.Elapsed, timing.Detail);
-            });
+            }));
         workspaceOwnership?.Complete("Ordinary dispatch preparation returned; its independent outcome remains authoritative.");
         goal = GetCurrentGoal(currentGoal);
         if (execution.RecoveryFailureReason is { } recoveryFailure)
