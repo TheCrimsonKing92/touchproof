@@ -298,14 +298,25 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal!, executeTask),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
-                context.Kernel,
-                context.Workspace,
-                context.CurrentGoal!,
-                executeTask,
-                context.Agents,
-                context.WorkerProfiles,
-                context.Providers);
+            try
+            {
+                new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
+                    context.Kernel,
+                    context.Workspace,
+                    context.CurrentGoal!,
+                    executeTask,
+                    context.Agents,
+                    context.WorkerProfiles,
+                    context.Providers,
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+            }
+            catch (ProviderUnavailableDispatchException hold)
+            {
+                ReadyBlockedDiagnosticsEmitter.Emit([hold.Diagnostic]);
+                return true;
+            }
+            context.CurrentGoal = context.Kernel.GetGoal(context.CurrentGoal!.Id);
+            executeTask = context.Kernel.GetTask(context.CurrentGoal.Id, executeTask.Id);
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal!, executeTask),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
@@ -347,17 +358,22 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            new GoalDispatchOperations().RefreshPreparedDispatchesBeforeStart(
+            var preparedBatch = new GoalDispatchOperations().RefreshPreparedDispatchesBeforeStart(
                 context.Kernel,
                 context.Workspace,
                 context.CurrentGoal,
                 context.Agents,
                 context.WorkerProfiles,
-                context.Providers);
+                context.Providers,
+                providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+            context.CurrentGoal = context.Kernel.GetGoal(context.CurrentGoal.Id);
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            return CliBatchDispatchStart.StartPrepared(context);
+            ReadyBlockedDiagnosticsEmitter.Emit(preparedBatch.BlockedDiagnostics);
+            var refreshedTaskIds = preparedBatch.Refreshed.Select(dispatch => dispatch.Task.Id).ToHashSet();
+            var batchChanged = CliBatchDispatchStart.StartPrepared(context, refreshedTaskIds);
+            return batchChanged || preparedBatch.BlockedDiagnostics.Count > 0;
 
         case "refresh-dispatch":
             var refreshUsage = CliCommandHelp.RefreshDispatchSyntax;

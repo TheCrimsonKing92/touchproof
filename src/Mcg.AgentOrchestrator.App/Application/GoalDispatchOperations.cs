@@ -317,7 +317,8 @@ internal sealed partial class GoalDispatchOperations
             workerProfileName));
     }
 
-    public IReadOnlyList<WorkerProfileDispatchResult> RefreshPreparedDispatchesBeforeStart(
+    public (IReadOnlyList<WorkerProfileDispatchResult> Refreshed, IReadOnlyList<ReadyBlockedDiagnostic> BlockedDiagnostics)
+        RefreshPreparedDispatchesBeforeStart(
         AgentOrchestratorKernel kernel,
         OrchestratorWorkspace workspace,
         Goal goal,
@@ -329,31 +330,34 @@ internal sealed partial class GoalDispatchOperations
         int? plannerSampleCount = null,
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         var plan = kernel.BuildProcessBatchPlan(goal.Id, ProcessBatchActionKind.StartDispatches);
         var resolvedAgents = agents ?? AgentCatalogStore.Load(workspace.AgentCatalogPath).Agents;
         var resolvedProfiles = profiles ?? WorkerProfileStore.Load(workspace.WorkerProfilePath);
         var refreshed = new List<WorkerProfileDispatchResult>();
+        var blockedDiagnostics = new List<ReadyBlockedDiagnostic>();
 
         foreach (var item in plan.Items.Where(item => item.Status == ProcessBatchItemStatus.Ready))
         {
+            goal = kernel.GetGoal(goal.Id);
             var task = goal.Tasks.Single(task => task.Id == item.TaskId);
-            var dispatch = RefreshPreparedDispatchBeforeStart(
-                kernel,
-                workspace,
-                goal,
-                task,
-                resolvedAgents,
-                resolvedProfiles,
-                providers,
-                reviewAutoRetryStopRound,
-                sandboxOptions,
-                plannerSampleCount, conductorPolicy, cascadeTesterCheapFirst, cascadeCheapModelAlias, cascadeMechanicalReworkCheap);
-            refreshed.Add(dispatch);
+            try
+            {
+                var dispatch = RefreshPreparedDispatchBeforeStart(
+                    kernel, workspace, goal, task, resolvedAgents, resolvedProfiles, providers,
+                    reviewAutoRetryStopRound, sandboxOptions, plannerSampleCount, conductorPolicy,
+                    cascadeTesterCheapFirst, cascadeCheapModelAlias, cascadeMechanicalReworkCheap, providerAvailability);
+                refreshed.Add(dispatch);
+            }
+            catch (ProviderUnavailableDispatchException hold)
+            {
+                blockedDiagnostics.Add(hold.Diagnostic);
+            }
         }
 
-        return refreshed;
+        return (refreshed, blockedDiagnostics);
     }
 
     private static ProfileSubscriptionMetadata? TryBuildProfileSubscriptionMetadata(

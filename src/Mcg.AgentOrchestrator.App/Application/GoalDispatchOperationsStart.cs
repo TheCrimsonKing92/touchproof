@@ -268,13 +268,14 @@ internal sealed partial class GoalDispatchOperations
         ConductorAutonomyPolicy? conductorPolicy = null,
         Action<GoalSnapshot>? recordDurableGoalBaseline = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        IReadOnlySet<TaskId>? taskIdsToStart = null)
     {
         return StartDispatches(
             kernel,
             workspace,
             goal,
-            taskIdsToStart: null,
+            taskIdsToStart,
             refreshBeforeStart,
             agents,
             profiles,
@@ -293,7 +294,7 @@ internal sealed partial class GoalDispatchOperations
         AgentOrchestratorKernel kernel,
         OrchestratorWorkspace workspace,
         Goal goal,
-        HashSet<TaskId>? taskIdsToStart,
+        IReadOnlySet<TaskId>? taskIdsToStart,
         bool refreshBeforeStart,
         IReadOnlyList<AgentDefinition>? agents = null,
         WorkerProfileCatalog? profiles = null,

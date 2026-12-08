@@ -141,8 +141,12 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Contains("codex login", hold.Message);
     }
 
-    [Fact]
-    public async Task StartDispatch_SignedOutAfterPreparation_PersistsHoldWithoutLaunching()
+    [Theory]
+    [InlineData("start-dispatch", "1", "--confirm-dispatch-start")]
+    [InlineData("execute-dispatch", "1", "--confirm-dispatch-start")]
+    [InlineData("start-dispatches", "--confirm-batch-start", "--confirm-readiness-risk")]
+    public async Task StartDispatch_SignedOutAfterPreparation_PersistsHoldWithoutLaunching(
+        string command, string firstArgument, string secondArgument)
     {
         using var fixture = new Fixture();
         var prepared = fixture.PrepareSingleDispatch();
@@ -152,7 +156,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         await fixture.SaveKernelAsync();
         await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, DateTimeOffset.UtcNow);
 
-        Assert.True(fixture.ExecuteCli("start-dispatch", "1", "--confirm-dispatch-start"));
+        Assert.True(fixture.ExecuteCli(command, firstArgument, secondArgument));
 
         var goal = (await fixture.Evidence.LoadAsync()).GetGoal(fixture.Goal.Id);
         var task = Assert.Single(goal.Tasks);
@@ -160,6 +164,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Equal(CodexDeveloper.Id, task.AssignedAgentId);
         Assert.Equal(prepared.DispatchedAt, task.LastDispatch?.DispatchedAt);
         Assert.Null(task.LastProcess);
+        Assert.Null(task.LastVerification);
         var hold = Assert.Single(goal.Timeline, item => item.TaskId == task.Id && item.Kind == ProgressKind.TaskNote &&
             item.Message.StartsWith("provider-unavailable:", StringComparison.Ordinal));
         Assert.Contains("provider=OpenAI", hold.Message);
