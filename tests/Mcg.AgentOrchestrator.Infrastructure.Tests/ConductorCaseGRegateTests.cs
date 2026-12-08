@@ -86,8 +86,12 @@ public sealed class ConductorCaseGRegateTests
         Assert.True(recheck);
         Assert.Empty(submitted);
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        var log = Assert.Single(File.ReadAllLines(h.ConductPath));
-        Assert.Contains($"kind=skip case=G candidate={StewardCaseGHarness.Sha} quiet-since={h.QuietSince:O} reason={reason}", log);
+        var line = Assert.Single(File.ReadAllLines(h.ConductPath));
+        var entry = JsonSerializer.Deserialize<ConductEventRecord>(line, Json);
+        Assert.NotNull(entry);
+        Assert.Equal("conductor-case-g", entry.EventKind);
+        Assert.Equal(h.Goal.Id.Value, entry.GoalId);
+        Assert.Contains($"kind=skip case=G candidate={StewardCaseGHarness.Sha} quiet-since={h.QuietSince:O} reason={reason}", entry.Detail);
         Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
     }
 
