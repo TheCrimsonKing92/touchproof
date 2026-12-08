@@ -124,6 +124,9 @@ internal sealed class SoloAcceptanceFailureHandler(
 
     private static SoloAcceptanceConsumptionContext? ReadCheckoutContext(string path, GateReadyCandidateRevisionPair revisions)
     {
+        if (SoloCheckoutContextObjectReader.TryRead(path, revisions.BranchRevision, revisions.MainRevision) is { } context)
+            return new(revisions.BranchRevision!, revisions.MainRevision!, context.Tree, context.Baseline);
+
         string? Read(params string[] args)
         {
             var result = GitCli.Run(path, args);

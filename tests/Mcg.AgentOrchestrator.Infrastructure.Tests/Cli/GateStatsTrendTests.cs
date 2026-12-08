@@ -37,6 +37,38 @@ public sealed class GateStatsTrendTests : CliTaskQueryTestSupport
     }
 
     [Fact]
+    public void Trend_ZeroLaunchLaneSummaryCountsAsZeroGitLaunches()
+    {
+        using var fixture = new Fixture();
+        fixture.FullVerification((100, 40), (0, null), (70, 30));
+
+        var report = fixture.Report();
+
+        Assert.Equal($"full_verification\tbuild=1\tattempt={FullAttempt}\tstarted_at={Utc(22)}\toutcome=passed\t" +
+            "total_launches=170\tgit_launches=70\tpartial=false", Rows(report.Output)[^1]);
+        Assert.DoesNotContain("total and/or git launch count unavailable", report.Errors, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true, "105", "total and/or git launch count unavailable")]
+    [InlineData(false, "unavailable", "launch-lock summaries unavailable")]
+    public void Trend_PositiveLaneWithoutImageOrMissingSummaryStaysPartial(
+        bool positiveLaneWithoutImage, string expectedTotal, string expectedWarning)
+    {
+        using var fixture = new Fixture();
+        if (positiveLaneWithoutImage)
+            fixture.FullVerification((100, 40), (5, null));
+        else
+            File.WriteAllText(fixture.FullVerification() + ".lane-0.trx", "");
+
+        var report = fixture.Report();
+
+        Assert.Equal($"full_verification\tbuild=1\tattempt={FullAttempt}\tstarted_at={Utc(22)}\toutcome=passed\t" +
+            $"total_launches={expectedTotal}\tgit_launches=unavailable\tpartial=true", Rows(report.Output)[^1]);
+        Assert.Contains(expectedWarning, report.Errors, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Trend_WindowReportsExactlyLastNRoutineGatesAcrossBuildBoundary()
     {
         using var fixture = new Fixture();
@@ -225,6 +257,25 @@ public sealed class GateStatsTrendTests : CliTaskQueryTestSupport
             Summary(Path.Combine(SoloRoot, "operator", "operator-gate-20261207001000000-00000000000000000000000000000002"), 0, 999, 999);
         }
 
+        internal string FullVerification(params (int Total, int? Git)[] lanes)
+        {
+            Adopt(0, BuildA);
+            Event(22, $"MAIN_FULL_VERIFICATION result=started commit={BuildA} intervalSeconds=21600");
+            Event(36, $"MAIN_FULL_VERIFICATION result=passed commit={BuildA} durationSeconds=840");
+            var directory = Path.Combine(RepositorySoloRoot, "operator");
+            Directory.CreateDirectory(directory);
+            var prefix = Path.Combine(directory, FullAttempt);
+            for (var lane = 0; lane < lanes.Length; lane++)
+            {
+                var (total, git) = lanes[lane];
+                if (git is { } count)
+                    Summary(prefix, lane, total, count);
+                else
+                    WriteSummary(prefix, lane, total);
+            }
+            return prefix;
+        }
+
         internal void Adopt(int minutes, string commit, bool rotated = false) =>
             Event(minutes, $"FLEET_BUILD_ADOPTED commit={commit}", rotated);
 
@@ -263,11 +314,14 @@ public sealed class GateStatsTrendTests : CliTaskQueryTestSupport
             File.WriteAllLines(prefix + ".out.log", lines);
         }
 
-        private static void Summary(string prefix, int lane, int total, int git)
+        private static void Summary(string prefix, int lane, int total, int git) =>
+            WriteSummary(prefix, lane, total, Image("a", git / 2), Image("b", git - git / 2));
+
+        private static void WriteSummary(string prefix, int lane, int total, params string[] images)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(prefix)!);
             File.WriteAllLines($"{prefix}.lane-{lane}.launch-lock-summary.txt",
-                [FormattableString.Invariant($"LAUNCH_LOCK_SUMMARY pid=42 launches={total}"), Image("a", git / 2), Image("b", git - git / 2)]);
+                [FormattableString.Invariant($"LAUNCH_LOCK_SUMMARY pid=42 launches={total}"), .. images]);
         }
 
         private static string Image(string name, int git) => FormattableString.Invariant(
