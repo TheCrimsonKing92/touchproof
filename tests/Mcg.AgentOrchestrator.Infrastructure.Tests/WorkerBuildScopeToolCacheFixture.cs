@@ -87,8 +87,17 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
                     return
                 }
                 if ([IO.Path]::GetFileName($values[0]) -eq 'WorkerBuildScopeTool.dll') {
-                    if ([IO.File]::ReadAllText($values[0]) -cne 'fixture scope-tool output v1') { throw 'Executed corrupt scope output.' }
                     if ($values.Count -ne 4 -or [IO.Path]::GetFileName($values[3]) -ne 'One.csproj') { throw 'Unexpected fixture scope arguments.' }
+                    if ($values[2].EndsWith('final-scope.json') -and $env:CACHE_SCOPE_READY) {
+                        $ready = [Threading.EventWaitHandle]::OpenExisting($env:CACHE_SCOPE_READY)
+                        $release = [Threading.EventWaitHandle]::OpenExisting($env:CACHE_SCOPE_RELEASE)
+                        try {
+                            [void]$ready.Set()
+                            if (-not $release.WaitOne(300000)) { throw 'Cache final-scope release event was not signaled.' }
+                        }
+                        finally { $ready.Dispose(); $release.Dispose() }
+                    }
+                    if ([IO.File]::ReadAllText($values[0]) -cne 'fixture scope-tool output v1') { throw 'Executed corrupt scope output.' }
                     @{ Projects = @('One.csproj'); RequestedProjects = @('One.csproj'); RequiredProjects = @('One.csproj')
                        MetadataDigest = 'none'; StableMetadataDigest = 'none'; Identity = 'fixture-scope-v1' } |
                         ConvertTo-Json | Set-Content -LiteralPath $values[2] -Encoding UTF8

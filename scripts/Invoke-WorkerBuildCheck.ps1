@@ -461,6 +461,7 @@ $runLogRoot = $null
 $receiptPath = Join-Path $artifactsPath "worker-build-receipt.json"
 $treeDigest = $null
 $scope = $null
+$scopeToolLease = $null
 $projectResults = [System.Collections.Generic.List[object]]::new()
 $buildReceiptMeter = $null
 $receiptWarning = $null
@@ -554,6 +555,7 @@ try {
     $scopeToolBin = Join-Path $scopeToolRoot "bin"
     $scopeToolLog = Join-Path $runLogRoot "scope-bootstrap.txt"
     $scopeTool = Resolve-WorkerBuildScopeTool -ToolProject $scopeToolProject -WorkingDirectory $repositoryRoot -BuildRoot $scopeToolRoot -BuildBin $scopeToolBin -BootstrapLog $scopeToolLog
+    $scopeToolLease = $scopeTool.Lease
     Write-Output $scopeTool.Line
     if ($scopeTool.Failure) { throw $scopeTool.Failure }
     $scopeToolDll = $scopeTool.Dll
@@ -674,71 +676,76 @@ catch {
     if (-not $lockWaitTimedOut) { $apparatusFailure = $_.Exception.Message }
 }
 finally {
-    if ($null -ne $buildReceiptMeter) { Stop-BuildReceiptMeter -Meter $buildReceiptMeter }
-    # Publish the actual output identity while slot custody still protects this build.
-    if ($lockHeld) {
-        $receiptWarning = $null
-        if ([string]::IsNullOrWhiteSpace($treeDigest)) {
-            $exitCode = 1
-            $apparatusFailure = "tree digest could not be computed"
-            $receiptWarning = "warning: worker build receipt unavailable: tree digest could not be computed"
-        }
-        else {
-            try {
-                $finalDigest = Get-WorktreeTreeDigest -Root $repositoryRoot -TemporaryRoot $processTempPath
-                if ($finalDigest -ne $treeDigest) {
-                    $exitCode = 1
-                    $apparatusFailure = "worktree identity changed during worker build"
-                }
-                if ($null -eq $scope) {
-                    $exitCode = 1
-                    if ([string]::IsNullOrWhiteSpace($apparatusFailure)) {
-                        $apparatusFailure = "worker build scope was not resolved"
-                    }
-                }
-                else {
-                    # Re-read immutable inputs and scope; metadata is internal and outside the source tree digest.
-                    $finalScopePath = Join-Path $processTempPath "final-scope.json"
-                    $scopeOutput = @(& dotnet $scopeToolDll $repositoryRoot $finalScopePath @Projects 2>&1)
-                    if ($LASTEXITCODE -ne 0) { throw "final worker build scope discovery failed: $($scopeOutput -join ' ')" }
-                    $finalScope = Get-Content -LiteralPath $finalScopePath -Raw | ConvertFrom-Json
-                    if ($finalScope.Identity -ne $scope.Identity) {
-                        $exitCode = 1
-                        $apparatusFailure = "worker build scope identity changed during build"
-                    }
-                    if ($projectResults.Count -ne $projectPaths.Count) {
-                        $exitCode = 1
-                        $apparatusFailure = "worker build project execution evidence incomplete"
-                    }
-                }
-                $receipt = [ordered]@{
-                    schemaVersion = 1
-                    treeDigest = $treeDigest
-                    finalTreeDigest = $finalDigest
-                    digestAlgorithm = "wbc1:git-tree"
-                    buildOutcome = if ($exitCode -eq 0) { "success" } else { "failure" }
-                    generatedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
-                    worktreeRoot = $repositoryRoot
-                    configuration = $Configuration
-                    artifactsPath = [System.IO.Path]::GetFullPath($artifactsPath)
-                    buildProperties = [ordered]@{ UseArtifactsOutput = "true"; ArtifactsPath = [System.IO.Path]::GetFullPath($artifactsPath); BuildInParallel = "false" }
-                    projects = @($projectPaths | ForEach-Object { Get-DisplayPath -Root $repositoryRoot -Path $_ })
-                    scopeIdentity = if ($null -ne $scope) { $scope.Identity } else { "unresolved" }
-                    scopeMetadataDigest = if ($null -ne $scope) { $scope.MetadataDigest } else { "unresolved" }
-                    scopeStableDigest = if ($null -ne $scope) { $scope.StableMetadataDigest } else { "unresolved" }
-                    projectResults = @($projectResults.ToArray())
-                }
-                New-Item -ItemType Directory -Force -Path $canonicalArtifactsPath | Out-Null
-                $temporaryReceipt = Join-Path $canonicalArtifactsPath ("worker-build-receipt-$PID.tmp")
-                [System.IO.File]::WriteAllText($temporaryReceipt, ($receipt | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
-                Move-Item -LiteralPath $temporaryReceipt -Destination $receiptPath -Force
-            }
-            catch {
+    try {
+        if ($null -ne $buildReceiptMeter) { Stop-BuildReceiptMeter -Meter $buildReceiptMeter }
+        # Publish the actual output identity while slot custody still protects this build.
+        if ($lockHeld) {
+            $receiptWarning = $null
+            if ([string]::IsNullOrWhiteSpace($treeDigest)) {
                 $exitCode = 1
-                $apparatusFailure = "could not publish worker build receipt: $($_.Exception.Message)"
-                $receiptWarning = "warning: worker build receipt unavailable: could not write receipt"
+                $apparatusFailure = "tree digest could not be computed"
+                $receiptWarning = "warning: worker build receipt unavailable: tree digest could not be computed"
+            }
+            else {
+                try {
+                    $finalDigest = Get-WorktreeTreeDigest -Root $repositoryRoot -TemporaryRoot $processTempPath
+                    if ($finalDigest -ne $treeDigest) {
+                        $exitCode = 1
+                        $apparatusFailure = "worktree identity changed during worker build"
+                    }
+                    if ($null -eq $scope) {
+                        $exitCode = 1
+                        if ([string]::IsNullOrWhiteSpace($apparatusFailure)) {
+                            $apparatusFailure = "worker build scope was not resolved"
+                        }
+                    }
+                    else {
+                        # Re-read immutable inputs and scope; metadata is internal and outside the source tree digest.
+                        $finalScopePath = Join-Path $processTempPath "final-scope.json"
+                        $scopeOutput = @(& dotnet $scopeToolDll $repositoryRoot $finalScopePath @Projects 2>&1)
+                        if ($LASTEXITCODE -ne 0) { throw "final worker build scope discovery failed: $($scopeOutput -join ' ')" }
+                        $finalScope = Get-Content -LiteralPath $finalScopePath -Raw | ConvertFrom-Json
+                        if ($finalScope.Identity -ne $scope.Identity) {
+                            $exitCode = 1
+                            $apparatusFailure = "worker build scope identity changed during build"
+                        }
+                        if ($projectResults.Count -ne $projectPaths.Count) {
+                            $exitCode = 1
+                            $apparatusFailure = "worker build project execution evidence incomplete"
+                        }
+                    }
+                    $receipt = [ordered]@{
+                        schemaVersion = 1
+                        treeDigest = $treeDigest
+                        finalTreeDigest = $finalDigest
+                        digestAlgorithm = "wbc1:git-tree"
+                        buildOutcome = if ($exitCode -eq 0) { "success" } else { "failure" }
+                        generatedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+                        worktreeRoot = $repositoryRoot
+                        configuration = $Configuration
+                        artifactsPath = [System.IO.Path]::GetFullPath($artifactsPath)
+                        buildProperties = [ordered]@{ UseArtifactsOutput = "true"; ArtifactsPath = [System.IO.Path]::GetFullPath($artifactsPath); BuildInParallel = "false" }
+                        projects = @($projectPaths | ForEach-Object { Get-DisplayPath -Root $repositoryRoot -Path $_ })
+                        scopeIdentity = if ($null -ne $scope) { $scope.Identity } else { "unresolved" }
+                        scopeMetadataDigest = if ($null -ne $scope) { $scope.MetadataDigest } else { "unresolved" }
+                        scopeStableDigest = if ($null -ne $scope) { $scope.StableMetadataDigest } else { "unresolved" }
+                        projectResults = @($projectResults.ToArray())
+                    }
+                    New-Item -ItemType Directory -Force -Path $canonicalArtifactsPath | Out-Null
+                    $temporaryReceipt = Join-Path $canonicalArtifactsPath ("worker-build-receipt-$PID.tmp")
+                    [System.IO.File]::WriteAllText($temporaryReceipt, ($receipt | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+                    Move-Item -LiteralPath $temporaryReceipt -Destination $receiptPath -Force
+                }
+                catch {
+                    $exitCode = 1
+                    $apparatusFailure = "could not publish worker build receipt: $($_.Exception.Message)"
+                    $receiptWarning = "warning: worker build receipt unavailable: could not write receipt"
+                }
             }
         }
+    }
+    finally {
+        if ($null -ne $scopeToolLease) { $scopeToolLease.Dispose() }
     }
     if ($lockHeld -and $null -ne $buildReceiptMeter) {
         Write-BuildReceipt -Root $repositoryRoot -GoalPrefix $safeGoalPrefix -Tree $treeDigest -Projects @($projectPaths | ForEach-Object { Get-DisplayPath -Root $repositoryRoot -Path $_ }) -Meter $buildReceiptMeter

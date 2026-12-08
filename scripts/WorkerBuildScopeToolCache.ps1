@@ -173,6 +173,26 @@ function Test-WorkerBuildScopeToolCacheEntry {
     catch { return $false }
 }
 
+function Get-WorkerBuildScopeToolCacheLease {
+    param([string]$Entry, [string]$Digest)
+    try {
+        # Readers share the published manifest. Omitting Delete blocks directory
+        # retirement on Windows without updating the entry's written time.
+        $lease = [IO.File]::Open((Join-Path $Entry 'manifest.json'), 'Open', 'Read', 'Read')
+    }
+    catch [IO.IOException] { return $null }
+    catch [UnauthorizedAccessException] { return $null }
+
+    $valid = $false
+    try {
+        $valid = Test-WorkerBuildScopeToolCacheEntry -Entry $Entry -Digest $Digest
+        if ($valid) { return $lease }
+    }
+    finally {
+        if (-not $valid) { $lease.Dispose() }
+    }
+}
+
 function Resolve-WorkerBuildScopeTool {
     param([string]$ToolProject, [string]$WorkingDirectory, [string]$BuildRoot, [string]$BuildBin, [string]$BootstrapLog)
     $cacheRoot = Get-WorkerBuildScopeToolCacheRoot
@@ -181,9 +201,15 @@ function Resolve-WorkerBuildScopeTool {
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         $digest = Get-WorkerBuildScopeToolDigest -ToolProject $ToolProject -WorkingDirectory $WorkingDirectory
         $entry = Join-Path $cacheRoot $digest
+        $cachedDll = Join-Path $entry 'WorkerBuildScopeTool.dll'
         $line = "scope-tool: cache=hit digest=$($digest.Substring(0, 12))"
-        if ($attempt -eq 0 -and (Test-WorkerBuildScopeToolCacheEntry -Entry $entry -Digest $digest)) {
-            return [pscustomobject]@{ Dll = Join-Path $entry 'WorkerBuildScopeTool.dll'; Line = $line; Failure = $null }
+        if ($attempt -eq 0) {
+            $lease = Get-WorkerBuildScopeToolCacheLease -Entry $entry -Digest $digest
+            if ($null -ne $lease) {
+                return [pscustomobject]@{ Dll = $cachedDll; Line = $line; Failure = $null; Lease = $lease }
+            }
+            # An entry retired before acquisition is a cache miss. Re-select
+            # after bootstrap, when this process also has a private copy.
         }
         $watch = [Diagnostics.Stopwatch]::StartNew()
         & dotnet build $ToolProject --nologo --configuration Debug --verbosity minimal --artifacts-path $BuildRoot --output $BuildBin -maxcpucount:1 -p:BuildInParallel=false -tl:off *> $BootstrapLog
@@ -192,7 +218,7 @@ function Resolve-WorkerBuildScopeTool {
         $elapsed += $watch.ElapsedMilliseconds
         $line = "scope-tool: cache=miss digest=$($digest.Substring(0, 12)) build_ms=$elapsed"
         if ($buildExit -ne 0) {
-            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = "worker build scope tool bootstrap failed; complete-log: $BootstrapLog" }
+            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = "worker build scope tool bootstrap failed; complete-log: $BootstrapLog"; Lease = $null }
         }
         if ((Get-WorkerBuildScopeToolDigest -ToolProject $ToolProject -WorkingDirectory $WorkingDirectory) -cne $digest) {
             if ($attempt -eq 0) {
@@ -202,11 +228,11 @@ function Resolve-WorkerBuildScopeTool {
                 $BuildBin = Join-Path $BuildRoot 'bin'
                 continue
             }
-            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = 'scope tool sources changed during bootstrap' }
+            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = 'scope tool sources changed during bootstrap'; Lease = $null }
         }
         $dll = Join-Path $BuildBin 'WorkerBuildScopeTool.dll'
         if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
-            return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null }
+            return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null; Lease = $null }
         }
         $token = "$PID-$([Guid]::NewGuid().ToString('N'))"
         $staging = Join-Path $cacheRoot ".stage-$token"
@@ -222,14 +248,15 @@ function Resolve-WorkerBuildScopeTool {
                 # Lock files persist; deleting one after release would allow a second
                 # publisher to lock a different file identity for the same digest.
                 $publishLock = [IO.File]::Open((Join-Path $cacheRoot ".publish-$digest.lock"), 'OpenOrCreate', 'ReadWrite', 'None')
-                if (-not (Test-WorkerBuildScopeToolCacheEntry -Entry $entry -Digest $digest)) {
+                $winnerLease = Get-WorkerBuildScopeToolCacheLease -Entry $entry -Digest $digest
+                if ($null -ne $winnerLease) { $winnerLease.Dispose() }
+                else {
                     if (Test-Path -LiteralPath $entry) { [IO.Directory]::Move($entry, $retired) }
                     [IO.Directory]::Move($staging, $entry)
                 }
             }
             catch [IO.IOException] { } # Another publisher or publication-only failure: use validated winner or local output.
             catch [UnauthorizedAccessException] { }
-            if (Test-WorkerBuildScopeToolCacheEntry -Entry $entry -Digest $digest) { $dll = Join-Path $entry 'WorkerBuildScopeTool.dll' }
         }
         finally {
             if ($null -ne $publishLock) { $publishLock.Dispose() }
@@ -241,6 +268,8 @@ function Resolve-WorkerBuildScopeTool {
                 if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }
             }
         }
-        return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null }
+        $lease = Get-WorkerBuildScopeToolCacheLease -Entry $entry -Digest $digest
+        if ($null -ne $lease) { $dll = $cachedDll }
+        return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null; Lease = $lease }
     }
 }
