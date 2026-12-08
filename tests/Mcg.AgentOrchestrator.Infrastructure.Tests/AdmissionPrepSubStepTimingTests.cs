@@ -18,13 +18,12 @@ public sealed class AdmissionPrepSubStepTimingTests(ITestOutputHelper output) : 
         reader.Begin([goal], _ => []);
         AdmissionFactsTestData.Wait(reader.Derivation.Completion, "Telemetry fixture facts did not finish.");
         var driver = MakeDriver(getFacts: _ => new(WorkspaceExists: true), isVerificationGateSatisfied: _ => true,
-            classifyRisk: _ => ChangeRiskTier.DocsOnly, runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
-            runAcceptanceCohort: (_, _, _) => throw new InvalidOperationException("A single candidate cannot form a cohort."));
+            classifyRisk: _ => ChangeRiskTier.DocsOnly, runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria);
         driver.AdmissionFacts.Reader = reader;
         var cpu = TimeSpan.Zero;
         var measured = new[] { "projection-inputs", "projection-inputs-frozen", "projection-inputs-refs",
             "projection-inputs-approvals", "projection-inputs-key", "projection-facts-lookup", "projection-policy",
-            "approval-inputs", "approval-projections", "approval-facts-lookup" };
+            "approval-facts-lookup" };
         var loop = new ConductorBatchLoop(processCpuTime: () => cpu).WithStepProbe(name =>
         {
             if (measured.Contains(name)) cpu += TimeSpan.FromMilliseconds(7);

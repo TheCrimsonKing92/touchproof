@@ -14,7 +14,7 @@ internal static class AcceptanceAdmissionPathSet
         "OwnedChildAttemptCoordinator", "ConductorBatchLoop.LiveAcceptanceAdmission",
         "ConductorBatchLoop.ParallelAcceptanceAdmission", "ConductorBatchLoop.FallbackAcceptance",
         "AcceptanceJobCustodian", "DurableAcceptanceJob",
-        "ConductorDriver.AcceptanceCohortExecution",
+        "ConductorDriver.CohortGateRetirement",
         "ConductorDriver.GroupedGateAttempts", "ConductorDriver.MergeTrains",
         "StorageRetentionMaintenance.AcceptanceHolders"
     ];
