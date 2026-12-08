@@ -290,8 +290,11 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
             {
                 var revision = GoalWorktrees.ResolveRequiredRef(directory, "HEAD");
                 Executions.Enqueue(revision);
-                var filter = ArgumentValue(args, "--filter");
-                string[] identities = filter.Contains(Companion, StringComparison.Ordinal) ? [Identity, Companion] : [Identity];
+                var identities = args.Select((argument, index) => (argument, index))
+                    .Where(pair => pair.argument == "--filter-method")
+                    .Select(pair => args[pair.index + 1].Trim('*'))
+                    .ToArray();
+                Assert.NotEmpty(identities);
                 var path = Path.Combine(ArgumentValue(args, "--results-directory"), ArgumentValue(args, "--report-trx-filename"));
                 WriteTrx(path, revision, fails ? "Failed" : "NotExecuted", identities, fails ? identities.Length : 0);
                 return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(fails ? 1 : 0, fails ? "Failed" : "Skipped"));
