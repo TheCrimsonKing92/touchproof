@@ -833,7 +833,7 @@ internal sealed class CapturingHandler : HttpMessageHandler
     }
 }
 
-// Keep fixture Git additions below the source ranges cited by EnvMutationLaneAuditGuardTestsForLaneA.
+// EnvMutationLaneAuditGuardTestsForLaneA identifies environment writes by owning type and member.
 internal static partial class InfrastructureTestSupport
 {
 internal static GitCli.GitResult RunFixtureGit(
