@@ -95,17 +95,19 @@ internal sealed partial class OperatorIntentCoordinator
                 replayBrief = PrepareScopeGrant(goal, humanGrant);
             }
             var replayScopeEdit = replayRequest is { IsCompleted: false, Kind: HumanWaitKind.PlannerBriefAmendment }
-                ? PrepareAmendmentScopeGrantEdit(goal, payload)
+                ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
                 : null;
             try
             {
                 if (replayRequest is { IsCompleted: false } ||
                     payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
                     ReconcileExitedPlannerAmendmentRound(kernel, goal, replayRequest, payload.AmendmentDisposition);
-                if (replayRequest is { IsCompleted: false })
+                var scopeOnlyApplied = TryApplyScopeOnlyAmendment(kernel, goal, replayRequest, payload, intent.Id,
+                    isDecisionReplay: true, preparedEdit: replayScopeEdit);
+                if (!scopeOnlyApplied && replayRequest is { IsCompleted: false })
                     kernel.SubmitHumanInput(replayRequest.Id, payload.Text,
                         amendmentDisposition: payload.AmendmentDisposition, scopeGrantEdit: replayScopeEdit);
-                else if (replayRequest is not null && payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
+                else if (!scopeOnlyApplied && replayRequest is not null && payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
                 {
                     if (!TrySupersedeHeldAmendment(kernel, goal, replayRequest, payload) &&
                         replayRequest.AuthoritativeAnswer?.AmendmentDisposition != PlannerBriefAmendmentDisposition.Accept)
@@ -191,6 +193,10 @@ internal sealed partial class OperatorIntentCoordinator
                 if (request.Kind != HumanWaitKind.PlannerBriefAmendment && payload.ScopeGrant is { } humanGrant)
                     revisedBrief = PrepareScopeGrant(goal, humanGrant);
                 ReconcileExitedPlannerAmendmentRound(kernel, goal, request, payload.AmendmentDisposition);
+                if (!request.IsCompleted && request.TaskId is { } requestTaskId && !goal.Tasks.Any(task => task.Id == requestTaskId))
+                    throw new InvalidOperationException($"Human-input request '{payload.TargetId}' no longer has a waiting task.");
+                if (TryApplyScopeOnlyAmendment(kernel, goal, request, payload, intent.Id))
+                    break;
                 if (request.IsCompleted)
                 {
                     if (TrySupersedeHeldAmendment(kernel, goal, request, payload))
@@ -212,10 +218,8 @@ internal sealed partial class OperatorIntentCoordinator
                     }
                     break;
                 }
-                if (request.TaskId is { } requestTaskId && !goal.Tasks.Any(task => task.Id == requestTaskId))
-                    throw new InvalidOperationException($"Human-input request '{payload.TargetId}' no longer has a waiting task.");
                 var scopeGrantEdit = request.Kind == HumanWaitKind.PlannerBriefAmendment
-                    ? PrepareAmendmentScopeGrantEdit(goal, payload)
+                    ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
                     : null;
                 try
                 {
@@ -289,11 +293,22 @@ internal sealed partial class OperatorIntentCoordinator
         return BriefScopeGrantEditor.PrepareEdit(goal, grant, checkout);
     }
 
-    private OperatorScopeGrantBriefEdit? PrepareAmendmentScopeGrantEdit(Goal goal, AnswerOperatorIntentPayload payload)
+    private bool TryApplyScopeOnlyAmendment(AgentOrchestratorKernel kernel, Goal goal, HumanInputRequest? request,
+        AnswerOperatorIntentPayload payload, string intentId, bool isDecisionReplay = false,
+        OperatorScopeGrantBriefEdit? preparedEdit = null)
     {
-        if (payload.ScopeGrant is not { } grant) return null;
-        var edit = PrepareScopeGrantEdit(goal, grant)!;
-        return new PlannerAmendmentScopeGrant(grant.Path, GrantRevisionReason(payload, grant), edit).Edit;
+        if (request?.Amendment is null ||
+            payload is not { AmendmentDisposition: PlannerBriefAmendmentDisposition.Accept, ScopeGrant: { } grant })
+            return false;
+        try
+        {
+            return PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request, payload.Text, intentId, grant,
+                () => preparedEdit ?? PrepareScopeGrantEdit(goal, grant)!, isDecisionReplay);
+        }
+        catch (Exception ex) when (ex is not PlannerBriefAmendmentAcceptRejectedException)
+        {
+            throw new AnswerApplicationRetryException("Human-input resolution could not finish; the intent remains claimed.", ex);
+        }
     }
 
     private string? PrepareClarificationBrief(Goal goal, OperatorIntentRecord intent,
@@ -375,7 +390,7 @@ internal sealed partial class OperatorIntentCoordinator
         OperatorScopeGrantBriefEdit? scopeGrantEdit;
         try
         {
-            scopeGrantEdit = PrepareAmendmentScopeGrantEdit(goal, payload);
+            scopeGrantEdit = PrepareScopeGrantEdit(goal, payload.ScopeGrant);
         }
         catch (InvalidOperationException ex)
         {
