@@ -113,7 +113,7 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
 
         var questions = await new OwnerQuestionReadModel(state, directory.Path).ReadAsync(Token);
 
-        Assert.Equal(expected.Question, Assert.Single(questions.Live));
+        Assert.Equal(expected.Question with { AuthorPending = true }, Assert.Single(questions.Live));
         Assert.Equal("Continue?", expected.Question.Text);
         Assert.Equal(["orphan-wait"], state.Loaded);
     }
