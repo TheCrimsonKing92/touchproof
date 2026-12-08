@@ -319,7 +319,7 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         }
     }
 
-    private sealed class RecordingVerifier(GoalAcceptanceVerifier verifier) : IGoalAcceptanceVerifier
+    private sealed class RecordingVerifier(IGoalAcceptanceVerifier verifier) : IGoalAcceptanceVerifier
     {
         internal List<(GoalId? GoalId, string Request)> Runs { get; } = [];
 
