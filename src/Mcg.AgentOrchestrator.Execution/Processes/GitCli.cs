@@ -208,7 +208,10 @@ internal static class GitCli
             configureStart: start => start.StandardOutputEncoding = Encoding.UTF8);
 
     internal static GitResult RunWithRawUtf8Output(string workingDirectory, params string[] args) =>
-        RunExecutableCore("git", workingDirectory, null, null, args,
+        RunWithRawUtf8Output(workingDirectory, null, args);
+
+    internal static GitResult RunWithRawUtf8Output(string workingDirectory, int? timeoutMilliseconds, params string[] args) =>
+        RunExecutableCore("git", workingDirectory, timeoutMilliseconds, null, args,
             Volatile.Read(ref CompletionObserver), TimeProvider.System,
             isolateRepository: true, allowMetadataLookup: false,
             rawOutputEncoding: new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));

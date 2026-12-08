@@ -30,7 +30,8 @@ internal sealed record TesterStageApplicability(
     {
         if (kernel is null || candidateSha is null ||
             HumanInputAnswerRouting.HasOpenBlockingRequest(goal, tester, kernel.HumanInputRequests) ||
-            Read(worktreePath, integrationBranch, candidateSha, goal) is not { NotApplicable: true } decision)
+            ConductorTickStepLedger.MeasureWalkSubstep("candidate-tester-applicability",
+                () => Read(worktreePath, integrationBranch, candidateSha, goal)) is not { NotApplicable: true } decision)
             return false;
 
         var verification = ManualVerificationRecorder.Create(true, decision.FormatVerdict(candidateSha), worktreePath, utcNow())
