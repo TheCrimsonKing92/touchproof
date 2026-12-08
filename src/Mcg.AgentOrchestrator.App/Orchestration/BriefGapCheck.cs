@@ -199,7 +199,7 @@ internal static class BriefGapCheck
         var probe = pattern ? path.Replace('*', 'w').Replace('?', 'w') : path;
         var directory = path.EndsWith('/');
         if (!IsSafePath(probe) || probe.Contains("//", StringComparison.Ordinal) ||
-            (!directory && !path.Contains('/') && !RootFile.IsMatch(probe)) ||
+            (!path.Contains('/') && (!scope || !RootFile.IsMatch(probe))) ||
             (!scope && !directory && !Path.HasExtension(path) && !RootFile.IsMatch(path)))
             return null;
 

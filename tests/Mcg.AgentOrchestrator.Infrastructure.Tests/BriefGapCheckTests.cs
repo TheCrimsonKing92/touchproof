@@ -49,6 +49,25 @@ public sealed class BriefGapCheckTests
         Assert.Empty(scenario.Collaboration.Items);
     }
 
+    [Fact]
+    public async Task BareTokensInBuildAndCriteriaDoNotRaiseClarifications()
+    {
+        using var scenario = new Scenario(Scenario.CompleteBrief
+            .Replace("Update `src/Service.cs`.",
+                "Update `src/Service.cs` to report `conductor.tick` and `net8.0`.", StringComparison.Ordinal)
+            .Replace(Scenario.CompletedCriterion,
+                "The result includes `0.95`, `state.db`, `receipt.json`, `curl.exe`, and `.orchestrator`.",
+                StringComparison.Ordinal));
+
+        var result = await scenario.Refine();
+
+        Assert.Equal(RefinementOutcome.AutoRefined, result.Outcome);
+        Assert.Empty(result.Spec.OpenQuestions);
+        Assert.Empty(scenario.Collaboration.Items);
+        Assert.Equal(GoalRefinementReadiness.Ready, GoalRefinementGate.Evaluate(
+            scenario.Goal, null, new GoalRefinementClarificationFacts(scenario.Collaboration.Items)).Readiness);
+    }
+
     internal static string WithMissingPath => Scenario.CompleteBrief.Replace("`src/Service.cs`", "`src/Missing.cs`", StringComparison.Ordinal);
 
     private static async Task AssertSingleGap(string brief, string kind, string question)
