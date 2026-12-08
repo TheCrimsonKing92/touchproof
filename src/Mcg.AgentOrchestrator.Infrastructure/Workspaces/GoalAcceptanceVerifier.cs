@@ -1148,7 +1148,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         CancellationToken cancellationToken = default,
         FindingEvidenceNegativeControl? negativeControl = null, IReadOnlyList<string>? revertPaths = null, FindingEvidenceMutation? mutation = null, IReadOnlyList<string>? declaredPaths = null) =>
         FocusedEvidenceExecution.RunOwnedFocusedEvidenceAsync(
-            _executionContext, BindFocusedArmRouting(remoteRoutingGoalId: null), RunBaselineFocusedEvidenceArmAsync,
+            _executionContext, FocusedEvidenceExecution.BindFocusedArmRouting(RunFocusedEvidenceArmAsync, null), RunBaselineFocusedEvidenceArmAsync,
             AddSourceRevertedEvidenceAsync, path => ResolveFocusedEvidenceMergeBase(path, IntegrationBranch),
             worktreePath, goalId, request, stableSlotIndex, stableSlotLease, runBaselineArm,
             cancellationToken, negativeControl, revertPaths, mutation, declaredPaths, SourceRevertedContinuation);
@@ -1169,18 +1169,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         bool armContextApplied = false,
         GoalId? remoteRoutingGoalId = null) =>
         FocusedEvidenceExecution.RunFocusedEvidenceArmAsync(
-            armContext => new GoalAcceptanceVerifier(this, armContext).BindFocusedArmRouting(remoteRoutingGoalId),
+            armContext => FocusedEvidenceExecution.BindFocusedArmRouting(
+                new GoalAcceptanceVerifier(this, armContext).RunFocusedEvidenceArmAsync, remoteRoutingGoalId),
             (path, checks, buildGoalId, slotIndex, lease, environment, token, keepGoing, owner) =>
                 RunFocusedEvidenceChecksAsync(path, checks, buildGoalId, slotIndex, lease, environment, token,
                     keepGoing, owner, remoteRoutingGoalId),
             CaptureLimitDetail,
             arm, sha, worktreePath, goalId, focusedChecks, coverage, stableSlotIndex, stableSlotLease,
             executionEnvironment, cancellationToken, continueAfterFailure, executionOwner, armContextApplied);
-
-    private FocusedEvidenceExecution.FocusedEvidenceArmRunner BindFocusedArmRouting(GoalId? remoteRoutingGoalId) =>
-        (arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease, environment, token, keepGoing, owner, applied) =>
-            RunFocusedEvidenceArmAsync(arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease,
-                environment, token, keepGoing, owner, applied, remoteRoutingGoalId);
 
     private Task<FocusedEvidenceArmRunResult> RunBaselineFocusedEvidenceArmAsync(
         string candidateWorktreePath,
@@ -1195,8 +1191,10 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         IAcceptanceRunExecutionContext? executionOwner = null,
         bool partitionCandidateOnlySelections = false)
     {
+        var baselineRoot = Path.Combine(Path.GetTempPath(), AcceptanceTempRootNames.FocusedEvidenceBaselinesRootDirectoryName);
         return FocusedEvidenceExecution.RunBaselineFocusedEvidenceArmAsync(
-            BindFocusedArmRouting(goalId), () => FocusedEvidenceExecution.ResolveBaselineWorktreeRoot(candidateWorktreePath, goalId),
+            FocusedEvidenceExecution.BindFocusedArmRouting(RunFocusedEvidenceArmAsync, goalId),
+            () => FocusedEvidenceExecution.ResolveBaselineWorktreeRoot(candidateWorktreePath, goalId, baselineRoot),
             TryLabelFocusedEvidenceBaselineWorktree,
             SelectBaselineFocusedChecks, CombineFindingBaselineArm, _storageRoot,
             candidateWorktreePath, baselineSha, goalId, focusedChecks, coverage, stableSlotIndex,
@@ -1243,14 +1241,18 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var shardCoreBudget =
             _testOverrides.ResolveShardCoreBudgetForTests?.Invoke() ?? Math.Max(1, Environment.ProcessorCount / 2);
         var shardConcurrencyBudget = Math.Min(EngineSettings.MaxConcurrentShards, shardCoreBudget);
-        return FocusedEvidenceExecution.RunRoutedChecksAsync(_testOverrides, _timeProvider, worktreePath, focusedChecks,
-            goalId, remoteRoutingGoalId, executionOwner, continueAfterFailure, _executionContext?.FocusedRunBinding,
+        return FocusedEvidenceExecution.RunRoutedChecksAsync(
+            _executionContext?.FocusedRunBinding, focusedChecks, goalId, remoteRoutingGoalId, executionOwner,
             async checks => (await RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
                 dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results,
-            cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease),
-            async (check, token, claim, superseded) => (await RunCheckWithPartitionVerdictCacheAsync(
-                check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
-                claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result);
+            (routingGoalId, owner) => RemoteFocusedEvidenceShadow.Start(
+                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, cancellationToken),
+            (routingGoalId, owner, runLocal) => RemoteFirstFocusedEvidence.RunAsync(
+                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, continueAfterFailure, runLocal,
+                cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease),
+                runTakeoverLocal: async (check, token, claim, superseded) => (await RunCheckWithPartitionVerdictCacheAsync(
+                    check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
+                    claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result));
     }
 
     private static bool ShouldStopAfterFailedCheck(

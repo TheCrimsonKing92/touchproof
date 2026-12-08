@@ -8,11 +8,14 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Collection("IsolatedProcessSpawning")]
-public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidenceFixture
+public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidenceFixture, IDisposable
 {
     private const string Identity = "AlphaTests.Executes";
     private const string Companion = "AlphaTests.Second";
     private const string ProjectName = "Mcg.AgentOrchestrator.Infrastructure.Tests";
+    private readonly string _projectDataRoot = SharedTestSupport.CreateTempDirectory();
+
+    public void Dispose() => SharedTestSupport.RemoveTempDirectory(_projectDataRoot);
 
     [Fact]
     public void BothRemoteArmsReproduceTheExactFailureAndRetainTheirOwnReceipts()
@@ -169,13 +172,13 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         Assert.True(result.Succeeded, result.Error);
     }
 
-    private static (OrchestratorWorkspace Workspace, SoloBaselineRepairStore Store) OpenWorkspace(Scenario scenario)
+    private (OrchestratorWorkspace Workspace, SoloBaselineRepairStore Store) OpenWorkspace(Scenario scenario)
     {
         File.Move(scenario.ConfigurationPath, RemoteLaneExecutorConfiguration.ResolveStorePath(scenario.Root));
         scenario.Overrides.RemoteLaneExecutorConfigurationPathForTests = null;
         scenario.Overrides.BuildStorageRootForTests = new DotnetBuildStorageRoot(Path.Combine(scenario.Root, ".orchestrator", "build"));
         var workspace = OrchestratorWorkspace.ForProject("solo-repair-test", scenario.Root, integrationBranch: "main",
-            dataRootDirectory: Path.Combine(scenario.Root, ".orchestrator", "data"));
+            dataRootDirectory: _projectDataRoot);
         Directory.CreateDirectory(workspace.OrchestratorDirectory);
         _ = StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
         AgentCatalogStore.Save(workspace.AgentCatalogPath, AgentCatalog.Default());

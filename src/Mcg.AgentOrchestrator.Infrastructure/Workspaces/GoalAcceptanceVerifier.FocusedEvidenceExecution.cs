@@ -20,6 +20,28 @@ internal static class FocusedEvidenceExecution
         IAcceptanceRunExecutionContext? executionOwner = null,
         bool armContextApplied = false);
 
+    internal delegate Task<FocusedEvidenceArmRunResult> RoutedFocusedEvidenceArmRunner(
+        FindingEvidenceArm arm,
+        string sha,
+        string worktreePath,
+        GoalId? goalId,
+        IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
+        FocusedEvidenceCoverage coverage,
+        int? stableSlotIndex,
+        DotnetBuildEnvironmentLease? stableSlotLease,
+        DotnetBuildEnvironment? executionEnvironment,
+        CancellationToken cancellationToken,
+        bool continueAfterFailure,
+        IAcceptanceRunExecutionContext? executionOwner,
+        bool armContextApplied,
+        GoalId? remoteRoutingGoalId);
+
+    internal static FocusedEvidenceArmRunner BindFocusedArmRouting(
+        RoutedFocusedEvidenceArmRunner runArm, GoalId? remoteRoutingGoalId) =>
+        (arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease, environment, token, keepGoing, owner, applied) =>
+            runArm(arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease, environment, token, keepGoing, owner,
+                applied, remoteRoutingGoalId);
+
     internal delegate Task<FocusedEvidenceArmRunResult> FocusedEvidenceBaselineArmRunner(
         string candidateWorktreePath,
         string? baselineSha,
@@ -466,7 +488,7 @@ internal static class FocusedEvidenceExecution
         }
     }
 
-    internal static string ResolveBaselineWorktreeRoot(string candidateWorktreePath, GoalId? goalId)
+    internal static string ResolveBaselineWorktreeRoot(string candidateWorktreePath, GoalId? goalId, string fallbackRoot)
     {
         var candidateParent = Directory.GetParent(candidateWorktreePath);
         // The managed layout preserves the host's executor configuration and capacity state.
@@ -475,16 +497,20 @@ internal static class FocusedEvidenceExecution
                 RemoteLaneExecutorConfiguration.ResolveStorePath(candidateWorktreePath)).FocusedEvidence.Mode is "remote-first" or "shadow")
             return candidateParent.FullName;
 
-        return Path.Combine(Path.GetTempPath(), AcceptanceTempRootNames.FocusedEvidenceBaselinesRootDirectoryName);
+        return fallbackRoot;
     }
 
     internal static async Task<IReadOnlyList<AcceptanceCheckResult>> RunRoutedChecksAsync(
-        GoalAcceptanceVerifierTestOverrides overrides, TimeProvider timeProvider, string worktreePath,
-        IReadOnlyList<AcceptanceManifestCheck> checks, GoalId? goalId, GoalId? remoteRoutingGoalId,
-        IAcceptanceRunExecutionContext? executionOwner, bool continueAfterFailure, AcceptanceFocusedRunBinding? focusedRunBinding,
+        AcceptanceFocusedRunBinding? focusedRunBinding,
+        IReadOnlyList<AcceptanceManifestCheck> checks,
+        GoalId? goalId,
+        GoalId? remoteRoutingGoalId,
+        IAcceptanceRunExecutionContext? executionOwner,
         Func<IReadOnlyList<AcceptanceManifestCheck>, Task<IReadOnlyList<AcceptanceCheckResult>>> runLocal,
-        CancellationToken token, Action releaseLocalPermit,
-        Func<AcceptanceManifestCheck, CancellationToken, Func<bool>, Func<bool>, Task<AcceptanceCheckResult>> runTakeoverLocal)
+        Func<GoalId?, IAcceptanceRunExecutionContext?, RemoteFocusedEvidenceShadow> startShadow,
+        Func<GoalId?, IAcceptanceRunExecutionContext?,
+            Func<IReadOnlyList<AcceptanceManifestCheck>, Task<IReadOnlyList<AcceptanceCheckResult>>>,
+            Task<RemoteFirstFocusedEvidence.Outcome>> runRemoteFirst)
     {
         // A reproduction owns its fresh output root. Its local build must produce the loaded assembly.
         if (focusedRunBinding is not null)
@@ -494,11 +520,8 @@ internal static class FocusedEvidenceExecution
         var remoteOwner = remoteRoutingGoalId is not null && executionOwner is not null
             ? new FocusedBaselineRemoteExecutionContext(executionOwner)
             : executionOwner;
-        await using var shadow = RemoteFocusedEvidenceShadow.Start(
-            overrides, timeProvider, worktreePath, checks, remoteGoalId, remoteOwner, token);
-        var batch = await RemoteFirstFocusedEvidence.RunAsync(overrides, timeProvider, worktreePath, checks,
-            remoteGoalId, remoteOwner, continueAfterFailure, runLocal, token, releaseLocalPermit,
-            runTakeoverLocal: runTakeoverLocal).ConfigureAwait(false);
+        await using var shadow = startShadow(remoteGoalId, remoteOwner);
+        var batch = await runRemoteFirst(remoteGoalId, remoteOwner, runLocal).ConfigureAwait(false);
         await shadow.CompleteAsync(batch.Results).ConfigureAwait(false);
         return batch.Results;
     }
