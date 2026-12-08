@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal enum SpecRefinerConfidence { Low, Med, High }
-internal enum SpecBlastRadius { High, Low }
 internal enum SpecForkDisposition { Decide, Ask }
 
 internal sealed record SpecRefinementFork(
@@ -71,13 +69,12 @@ internal static class SpecRefinerPlanner
         You are a SPECIFICATION REFINER. Convert the raw objective into a structured spec.
 
         For each ambiguity that could lead to materially different implementations, classify it on three axes:
-        - kind: one of external-contract | observable-behavior | ownership-lifecycle | reversibility | other
+        - kind: one of external-contract | observable-behavior | ownership-lifecycle | reversibility | architecture | feasibility | security | security-sensitive | other
         - topicKey: a short stable slug naming the subject of the ambiguity, not the wording of the question
         - refinerConfidence: low | med | high  (your confidence in the right answer WITHOUT operator input)
         - blastRadius: high | low  (how hard it is to change later if you pick wrong)
 
-        RULE: if refinerConfidence == low AND blastRadius == high, set disposition to "ask" (leave choice empty).
-        Otherwise decide and record choice + rationale.
+        RULE: Always provide a proposed default choice and rationale. Only acceptance-criterion feasibility and security forks can ask.
 
         CLARIFICATION BATCHING:
         - Before producing output, enumerate every material fork that can be identified from the OBJECTIVE alone. Do not stop after finding the first ask fork.
@@ -97,7 +94,7 @@ internal static class SpecRefinerPlanner
         - "decisions": array of {question, choice, rationale} — forks you resolved yourself
         - "forks": array of {kind, topicKey, refinerConfidence, blastRadius, question, choice, rationale} — ALL forks
 
-        For ask forks: provide empty choice, explain in rationale what information is needed.
+        For feasibility and security forks, explain in the rationale what information is needed.
         Include decided forks in BOTH "decisions" and "forks".
         {{resolvedSection}}
 
@@ -189,59 +186,11 @@ internal static class SpecRefinerPlanner
     public static SpecForkDisposition ClassifyFork(SpecRefinementFork fork)
         => ClassifyFork(fork, ConductorAutonomyPolicy.Permissive);
 
-    public static SpecForkDisposition ClassifyFork(SpecRefinementFork fork, ConductorAutonomyPolicy policy)
-    {
-        if (string.Equals(fork.Kind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.OrdinalIgnoreCase))
-            return SpecForkDisposition.Ask;
+    public static SpecForkDisposition ClassifyFork(SpecRefinementFork fork, ConductorAutonomyPolicy policy) =>
+        IsAskKind(fork.Kind) ? SpecForkDisposition.Ask : SpecForkDisposition.Decide;
 
-        var confidence = ParseConfidence(fork.RefinerConfidence);
-        var blast = ParseBlastRadius(fork.BlastRadius);
-        var kind = fork.Kind.Trim().ToLowerInvariant();
-
-        if (IsFullAuto(policy))
-        {
-            return confidence == SpecRefinerConfidence.Low
-                && blast == SpecBlastRadius.High
-                && IsAutonomousStopKind(kind)
-                    ? SpecForkDisposition.Ask
-                    : SpecForkDisposition.Decide;
-        }
-
-        if (string.Equals(policy.Name, ConductorAutonomyPolicy.Conservative.Name, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(policy.Name, ConductorAutonomyPolicy.Manual.Name, StringComparison.OrdinalIgnoreCase))
-        {
-            return confidence == SpecRefinerConfidence.High && blast == SpecBlastRadius.Low
-                ? SpecForkDisposition.Decide
-                : SpecForkDisposition.Ask;
-        }
-
-        return (confidence == SpecRefinerConfidence.Low && blast == SpecBlastRadius.High)
-            || (blast == SpecBlastRadius.High && IsBalancedHighStakesKind(kind))
-                ? SpecForkDisposition.Ask
-                : SpecForkDisposition.Decide;
-    }
-
-    private static bool IsFullAuto(ConductorAutonomyPolicy policy) =>
-        policy.Name.Equals("full-auto", StringComparison.OrdinalIgnoreCase) ||
-        policy.Name.Equals("fullauto", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsBalancedHighStakesKind(string kind) =>
-        kind is "external-contract" or "ownership-lifecycle" or "reversibility" or "architecture" or "scope";
-
-    private static bool IsAutonomousStopKind(string kind) =>
-        kind is "reversibility" or "security" or "security-sensitive" or "blocking" or "genuinely-blocking";
-
-    private static SpecRefinerConfidence ParseConfidence(string value) => value.ToLowerInvariant() switch
-    {
-        "low" => SpecRefinerConfidence.Low,
-        "high" => SpecRefinerConfidence.High,
-        _ => SpecRefinerConfidence.Med
-    };
-
-    private static SpecBlastRadius ParseBlastRadius(string value) =>
-        string.Equals(value, "high", StringComparison.OrdinalIgnoreCase)
-            ? SpecBlastRadius.High
-            : SpecBlastRadius.Low;
+    internal static bool IsAskKind(string kind) =>
+        kind.Trim().ToLowerInvariant() is AcceptanceCriterionFeasibility.ForkKind or "security" or "security-sensitive";
 
     private static string ReadString(JsonElement el, string property) =>
         el.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.String

@@ -2106,9 +2106,9 @@ public sealed class WorkerDispatchSpecClarificationTests : WorkerDispatchTestSup
               "verificationClass": "TestVerifiable",
               "decisions": [],
               "forks": [
-                {"kind":"observable-behavior","topicKey":"no-op-revision","refinerConfidence":"low","blastRadius":"high","question":"What happens for an identical revision?","choice":"","rationale":"Operator decision required."},
-                {"kind":"scope","topicKey":"per-round-run-cap","refinerConfidence":"low","blastRadius":"high","question":"How many runs may one round request?","choice":"","rationale":"Operator decision required."},
-                {"kind":"ownership-lifecycle","topicKey":"duplicate-request-dedup","refinerConfidence":"low","blastRadius":"high","question":"How are duplicate requests deduplicated?","choice":"","rationale":"Operator decision required."}
+                {"kind":"security","topicKey":"no-op-revision","refinerConfidence":"low","blastRadius":"high","question":"What happens for an identical revision?","choice":"","rationale":"Operator decision required."},
+                {"kind":"security","topicKey":"per-round-run-cap","refinerConfidence":"low","blastRadius":"high","question":"How many runs may one round request?","choice":"","rationale":"Operator decision required."},
+                {"kind":"security","topicKey":"duplicate-request-dedup","refinerConfidence":"low","blastRadius":"high","question":"How are duplicate requests deduplicated?","choice":"","rationale":"Operator decision required."}
               ]
             }
             ```
@@ -2133,8 +2133,8 @@ public sealed class WorkerDispatchSpecClarificationTests : WorkerDispatchTestSup
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         var provider = new QueueRefinerProvider(
-            AskJson("revision-semantics", "observable-behavior", "Do briefs supersede or replace?"),
-            AskJson("artifact-disposition", "ownership-lifecycle", "Where do superseded artifacts go?"));
+            AskJson("revision-semantics", "security", "Do briefs supersede or replace?"),
+            AskJson("artifact-disposition", "security", "Where do superseded artifacts go?"));
         var service = CreateRefinementService(workspace, store, provider);
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Define brief revision behavior.");
@@ -2165,8 +2165,8 @@ public sealed class WorkerDispatchSpecClarificationTests : WorkerDispatchTestSup
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         var provider = new QueueRefinerProvider(
-            AskJson("api-version", "external-contract", "Which API version should dispatch use?"),
-            AskJson("api-version", "external-contract", "Which API version should dispatch use?"));
+            AskJson("api-version", "security", "Which API version should dispatch use?"),
+            AskJson("api-version", "security", "Which API version should dispatch use?"));
         var service = CreateRefinementService(workspace, store, provider);
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Clarify API version.");
@@ -2192,8 +2192,8 @@ public sealed class WorkerDispatchSpecClarificationTests : WorkerDispatchTestSup
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         var provider = new QueueRefinerProvider(
-            AskJson("recovery-action-form", "observable-behavior", "What recovery command should be shown?"),
-            AskJson("recovery-action-form", "observable-behavior", "What recovery command should be shown?"));
+            AskJson("recovery-action-form", "security", "What recovery command should be shown?"),
+            AskJson("recovery-action-form", "security", "What recovery command should be shown?"));
         var service = CreateRefinementService(workspace, store, provider);
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Clarify recovery command.");
@@ -2217,8 +2217,8 @@ public sealed class WorkerDispatchSpecClarificationTests : WorkerDispatchTestSup
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         var provider = new QueueRefinerProvider(
-            AskJson("retroactive-scope", "reversibility", "Should this apply retroactively?"),
-            AskJson("backfill-scope", "reversibility", "Should this apply retroactively"));
+            AskJson("retroactive-scope", "security", "Should this apply retroactively?"),
+            AskJson("backfill-scope", "security", "Should this apply retroactively"));
         var service = CreateRefinementService(workspace, store, provider);
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Clarify retroactive behavior.");

@@ -63,7 +63,7 @@ public sealed class VerificationOwnershipBriefSettlementTests
     }
 
     [Fact]
-    public async Task RefineAsync_Incident_SettlesWithoutClarification()
+    public async Task RefineAsync_ParagraphPresent_RecordsDefaultWithoutSettlement()
     {
         var tempDirectory = CreateTempDirectory();
         try
@@ -78,35 +78,8 @@ public sealed class VerificationOwnershipBriefSettlementTests
             Assert.Empty(result.Spec.OpenQuestions);
             var decision = Assert.Single(result.Spec.Decisions);
             Assert.Equal(VerificationQuestion, decision.Question);
-            Assert.Equal(Paragraph, decision.Choice);
-            Assert.Equal("Settled by the brief's Verification ownership paragraph (topic: verification-ownership).", decision.Rationale);
-            var policy = Assert.Single(kernel.GetGoal(goalId).Timeline,
-                item => item.Kind == ProgressKind.GoalPolicyDecision &&
-                    item.Message == SettledPolicyPrefix + ": topic=verification-ownership");
-            Assert.Equal(SettledPolicyPrefix + ": topic=verification-ownership", policy.Message);
-        }
-        finally
-        {
-            Directory.Delete(tempDirectory, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task RefineAsync_WithoutParagraph_RaisesVerificationClarification()
-    {
-        var tempDirectory = CreateTempDirectory();
-        try
-        {
-            var (service, kernel, goalId, collaboration) = BuildScenario(
-                tempDirectory, "Integrate the billing system", BuildRefinerJson(VerificationFork()));
-
-            var result = await service.RefineAsync(kernel, goalId);
-
-            Assert.Equal(RefinementOutcome.AwaitingClarification, result.Outcome);
-            var item = Assert.Single(collaboration.Items);
-            Assert.Equal(CollaborationItemType.Clarification, item.Type);
-            Assert.Equal($"spec-clarification:{goalId.Value}:verification-ownership", item.CorrelationKey);
-            Assert.DoesNotContain(result.Spec.Decisions, decision => decision.Question == VerificationQuestion);
+            Assert.Equal("Current gate", decision.Choice);
+            Assert.Contains("kind=ownership-lifecycle", decision.Rationale);
             Assert.DoesNotContain(kernel.GetGoal(goalId).Timeline,
                 entry => entry.Message.StartsWith(SettledPolicyPrefix, StringComparison.Ordinal));
         }
@@ -117,12 +90,35 @@ public sealed class VerificationOwnershipBriefSettlementTests
     }
 
     [Fact]
-    public async Task RefineAsync_ExternalContract_RaisesClarification()
+    public async Task RefineAsync_WithoutParagraph_RecordsVerificationDefault()
     {
         var tempDirectory = CreateTempDirectory();
         try
         {
-            var fork = VerificationFork() with { Kind = "external-contract" };
+            var (service, kernel, goalId, collaboration) = BuildScenario(
+                tempDirectory, "Integrate the billing system", BuildRefinerJson(VerificationFork()));
+
+            var result = await service.RefineAsync(kernel, goalId);
+
+            Assert.Equal(RefinementOutcome.AutoRefined, result.Outcome);
+            Assert.Empty(collaboration.Items);
+            Assert.Equal("Current gate", Assert.Single(result.Spec.Decisions).Choice);
+            Assert.DoesNotContain(kernel.GetGoal(goalId).Timeline,
+                entry => entry.Message.StartsWith(SettledPolicyPrefix, StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(tempDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RefineAsync_Security_RaisesClarification()
+    {
+        var tempDirectory = CreateTempDirectory();
+        try
+        {
+            var fork = VerificationFork() with { Kind = "security" };
             var (service, kernel, goalId, collaboration) = BuildScenario(
                 tempDirectory, ParagraphObjective, BuildRefinerJson(fork));
 
@@ -139,13 +135,14 @@ public sealed class VerificationOwnershipBriefSettlementTests
     }
 
     [Fact]
-    public async Task RefineAsync_MixedForks_SettlesOnlyVerification()
+    public async Task RefineAsync_MixedForks_AsksSecurityAndRecordsVerificationDefault()
     {
         var tempDirectory = CreateTempDirectory();
         try
         {
             var unrelatedFork = VerificationFork() with
             {
+                Kind = "security",
                 TopicKey = "artifact-disposition",
                 Question = "Where do superseded artifacts go?",
                 RefinerConfidence = "low"
@@ -160,7 +157,7 @@ public sealed class VerificationOwnershipBriefSettlementTests
             Assert.Equal(CollaborationItemType.Clarification, item.Type);
             Assert.Equal($"spec-clarification:{goalId.Value}:artifact-disposition", item.CorrelationKey);
             var decision = Assert.Single(result.Spec.Decisions, entry => entry.Question == VerificationQuestion);
-            Assert.Equal(Paragraph, decision.Choice);
+            Assert.Equal("Current gate", decision.Choice);
             Assert.Equal(item.CorrelationKey, Assert.Single(result.Spec.OpenQuestions).Id);
         }
         finally
@@ -195,7 +192,7 @@ public sealed class VerificationOwnershipBriefSettlementTests
     }
 
     private static SpecRefinementFork VerificationFork() => new(
-        "ownership-lifecycle", "high", "high", VerificationQuestion, "", "Operator decision required.",
+        "ownership-lifecycle", "high", "high", VerificationQuestion, "Current gate", "Use the current gate.",
         "verification-ownership");
 
     private static string BuildRefinerJson(params SpecRefinementFork[] forks) => JsonSerializer.Serialize(new

@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: each scenario owns its collaboration database, ruling file and logs.
 public sealed class StandingRulingRefinementTests
 {
-    private const string ForkKind = "ownership-lifecycle";
+    private const string ForkKind = "security";
     private const string TopicKey = "file-identity-cache";
     private const string Question = "What should key the in-process cache?";
     private const string Decision = "Use the file identity. Keep the normalized path for display only.";
