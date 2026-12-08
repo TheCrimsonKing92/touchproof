@@ -9,7 +9,7 @@ public sealed class GroupedAdmissionPrepAttributionTests(ITestOutputHelper outpu
     private static readonly string[] ExpectedNames =
     [
         "prep-cohort-receipts", "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt",
-        "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict", "prep-approval-hold",
+        "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict",
         "prep-train-receipts", "prep-oldest-waiter", "prep-retry-priority",
         "prep-interaction-keys", "prep-probe-backoff"
     ];
@@ -23,7 +23,6 @@ public sealed class GroupedAdmissionPrepAttributionTests(ITestOutputHelper outpu
     [InlineData("prep-cohort-members")]
     [InlineData("prep-obligation-filter")]
     [InlineData("prep-merge-conflict")]
-    [InlineData("prep-approval-hold")]
     [InlineData("prep-train-receipts")]
     [InlineData("prep-oldest-waiter")]
     [InlineData("prep-retry-priority")]
@@ -34,9 +33,9 @@ public sealed class GroupedAdmissionPrepAttributionTests(ITestOutputHelper outpu
         var clock = new FixtureTimeProvider();
         var (kernel, _) = SimpleGoal();
         // Enable retry-priority observation without starting a gate for this unverified goal.
-        var driver = MakeDriver(runAcceptanceCohort: (_, _, _) =>
-            throw new InvalidOperationException("An unverified fixture must not run a cohort gate."));
-        Assert.True(driver.AcceptanceCohortsEnabled);
+        var driver = MakeDriver(runMergeTrain: (_, _, _) =>
+            throw new InvalidOperationException("An unverified fixture must not run a merge train."));
+        Assert.True(driver.MergeTrainsEnabled);
         var line = RunFixture(clock, kernel, driver, name =>
         {
             if (name == step) clock.Advance(TimeSpan.FromSeconds(3));

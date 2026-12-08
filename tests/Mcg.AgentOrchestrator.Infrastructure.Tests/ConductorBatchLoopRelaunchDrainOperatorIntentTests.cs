@@ -152,11 +152,6 @@ public sealed class ConductorBatchLoopRelaunchDrainOperatorIntentTests(ITestOutp
                 dispatchAndStart: _ => { starts++; return DispatchStartOutcome.Started(); },
                 runAcceptance: _ => { admissions++; return true; },
                 runAcceptanceWithSlot: (_, _) => { admissions++; return AcceptanceVerificationSummary.PassedWithNoUnmetCriteria; },
-                runAcceptanceCohort: (_, _, _) =>
-                {
-                    admissions++;
-                    throw new InvalidOperationException("Cohort admitted during drain.");
-                },
                 runMergeTrain: (_, _, _) =>
                 {
                     admissions++;

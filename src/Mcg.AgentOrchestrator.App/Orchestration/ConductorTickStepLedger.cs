@@ -94,7 +94,7 @@ internal sealed partial class ConductorTickStepLedger
     internal static readonly IReadOnlyList<string> PrepNames = Array.AsReadOnly(new[]
     {
         "prep-cohort-receipts", "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt",
-        "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict", "prep-approval-hold",
+        "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict",
         "prep-train-receipts", "prep-oldest-waiter", "prep-retry-priority",
         "prep-interaction-keys", "prep-probe-backoff"
     });
@@ -506,7 +506,7 @@ internal sealed partial class ConductorTickStepLedger
             var prepRemainder = Math.Max(0, _steps.GetValueOrDefault("grouped-admission-prep").InclusiveWallTicks - prepWallTicks) / TimeSpan.TicksPerMillisecond;
             var slowest = _slowestProjectionGoalId is null ? "none:0" :
                 FormattableString.Invariant($"{_slowestProjectionGoalId[..8]}:{_slowestProjectionTicks / TimeSpan.TicksPerMillisecond}");
-            var substeps = string.Join(',', new[] { "projection-inputs", "projection-inputs-frozen", "projection-inputs-refs", "projection-inputs-approvals", "projection-inputs-key", "projection-facts-lookup", "projection-policy", "projection-key", "projection-key-refs", "projection-key-snapshot", "projection-cache", "projection-owner-approval", "approval-inputs", "approval-projections", "approval-facts-lookup", "approval-receipts" }.Select(name =>
+            var substeps = string.Join(',', new[] { "projection-inputs", "projection-inputs-frozen", "projection-inputs-refs", "projection-inputs-approvals", "projection-inputs-key", "projection-facts-lookup", "projection-policy", "projection-key", "projection-key-refs", "projection-key-snapshot", "projection-cache", "projection-owner-approval", "approval-facts-lookup" }.Select(name =>
             {
                 var value = _steps.GetValueOrDefault(name);
                 return FormattableString.Invariant($"{name}:{value.InclusiveWallTicks / TimeSpan.TicksPerMillisecond}:{value.InclusiveTicks / TimeSpan.TicksPerMillisecond}:{value.Calls}");

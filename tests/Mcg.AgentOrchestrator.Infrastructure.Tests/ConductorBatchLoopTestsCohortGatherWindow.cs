@@ -28,7 +28,6 @@ public sealed class ConductorBatchLoopTestsCohortGatherWindow : ConductorBatchLo
         Assert.Equal(
             new[] { scenario.Ready.Id, scenario.Reviewing.Id }.OrderBy(id => id.Value),
             scenario.TrainMembers!.OrderBy(id => id.Value));
-        Assert.Equal(0, scenario.CohortCalls);
     }
 
     [Xunit.Fact]
@@ -44,7 +43,6 @@ public sealed class ConductorBatchLoopTestsCohortGatherWindow : ConductorBatchLo
         Assert.Equal(new[] { scenario.Ready.Id }, scenario.SoloGoals);
         Assert.Equal(1, scenario.SoloCalls);
         Assert.Null(scenario.TrainMembers);
-        Assert.Equal(0, scenario.CohortCalls);
         Assert.DoesNotContain(tick.ProgressLines!, line => line.Contains("outcome=gathering"));
     }
 
@@ -99,7 +97,6 @@ public sealed class ConductorBatchLoopTestsCohortGatherWindow : ConductorBatchLo
         var tick = scenario.Tick();
         Assert.Equal(1, scenario.SoloCalls);
         Assert.Null(scenario.TrainMembers);
-        Assert.Equal(0, scenario.CohortCalls);
         Assert.DoesNotContain(tick.ProgressLines!, line => line.Contains("outcome=gathering"));
     }
 
@@ -151,7 +148,6 @@ public sealed class ConductorBatchLoopTestsCohortGatherWindow : ConductorBatchLo
         internal int SoloCalls { get; private set; }
         internal List<GoalId> SoloGoals { get; } = [];
         internal IReadOnlyList<GoalId>? TrainMembers { get; private set; }
-        internal int CohortCalls { get; private set; }
         private readonly ConductorDriver _driver;
         private readonly ConductorBatchLoop _loop;
 
@@ -196,11 +192,6 @@ public sealed class ConductorBatchLoopTestsCohortGatherWindow : ConductorBatchLo
                 getLandingFileScopes: goal => Paths[goal.Id],
                 isVerificationGateSatisfied: _ => true,
                 gateReadyCandidateProjector: projector,
-                runAcceptanceCohort: (_, _, _) =>
-                {
-                    CohortCalls++;
-                    throw new InvalidOperationException("New pair must use a merge train.");
-                },
                 runMergeTrain: (selection, _, policy) =>
                 {
                     TrainMembers = selection.Members.Select(member => member.GoalId).ToArray();

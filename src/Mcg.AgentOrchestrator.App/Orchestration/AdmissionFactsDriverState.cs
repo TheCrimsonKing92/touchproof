@@ -9,18 +9,12 @@ internal sealed class AdmissionFactsDriverState
 {
     internal AdmissionFactsTickReader? Reader { get; set; }
     internal bool Active { get; private set; }
-    private CohortAcceptanceStore? _cohorts;
-    private Func<GoalId, bool> _finalized = _ => false;
-
     internal void Begin(IEnumerable<Goal> goals, AgentOrchestratorKernel kernel, string directory,
-        string integrationBranch, OrchestratorWorkspace? workspace, CohortAcceptanceStore? cohorts,
-        Func<GoalId, bool> finalized)
+        string integrationBranch, OrchestratorWorkspace? workspace)
     {
         if (workspace is null && Reader is null) return;
         Reader ??= new(directory, integrationBranch);
         Active = true;
-        _cohorts = cohorts;
-        _finalized = finalized;
         Reader.Begin(goals, goal => workspace is null ? [] : ConductorDriver.CreateAdditiveConflictMergeOptions(
             kernel, goal, workspace.ConductEventsLogPath).FrozenPaths);
     }
@@ -29,17 +23,6 @@ internal sealed class AdmissionFactsDriverState
     {
         Reader?.Derivation.Stop();
         Active = false;
-    }
-
-    internal IEnumerable<GoalId> PendingReceiptPartners(GoalId id)
-    {
-        if (!Active || _cohorts is null) yield break;
-        foreach (var receipt in _cohorts.ReadPassedReceiptsForGoal(id))
-            if (receipt.HasAuthoritativeLandingEvidence && receipt.Identity.Members.All(member =>
-                    Reader!.Inputs(member.GoalId) is { } input &&
-                    input.Main == receipt.Identity.ObservedMainRevision && input.Branch == member.CandidateRevision &&
-                    !_finalized(member.GoalId)))
-                foreach (var member in receipt.Identity.Members) yield return member.GoalId;
     }
 
     internal GateReadyCandidateProjectionResult ApplyApproval(Goal goal, GateReadyCandidateProjectionResult projection,

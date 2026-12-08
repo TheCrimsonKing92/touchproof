@@ -9,7 +9,7 @@ public sealed class GroupedAdmissionOwnerApprovalHoldTests : Xunit.IClassFixture
     [Fact]
     public void Projection_PendingApproval_ExcludesUntilMatchingApprovalRecorded()
     {
-        using var scenario = new PassedCohortReceiptApprovalHoldTests.Scenario();
+        using var scenario = new PassedCohortReceiptScenarioFixture();
         var goal = scenario.Goals[0];
         Assert.Equal(GoalStatus.Verified, goal.Status);
         Assert.Empty(scenario.Kernel.GetPendingHumanInput(goal.Id));
@@ -58,7 +58,7 @@ public sealed class GroupedAdmissionOwnerApprovalHoldTests : Xunit.IClassFixture
     [Fact]
     public void Projection_NoOwnerApprovalHold_PreservesOrdinaryEligibility()
     {
-        using var scenario = new PassedCohortReceiptApprovalHoldTests.Scenario(protectedMemberIndex: null);
+        using var scenario = new PassedCohortReceiptScenarioFixture(protectedMemberIndex: null);
         var progress = new List<string>();
         scenario.WarmAdmissionFacts();
         var candidates = GroupedAdmissionCandidateProjection.ProjectAll(scenario.Goals, scenario.Driver,

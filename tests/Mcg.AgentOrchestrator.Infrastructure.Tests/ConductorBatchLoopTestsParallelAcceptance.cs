@@ -619,7 +619,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             goalId => new GateReadyLandingScopeObservation(true, paths[goalId]),
             (_, _, _) => new GateReadyMergeTreeObservation(true));
         var trainCalls = 0;
-        var cohortCalls = 0;
         var ordinaryCalls = 0;
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
@@ -648,23 +647,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
                                 "admitted by train")),
                         StringComparer.Ordinal);
                 return new ConductorMergeTrainRunResult(null, admitted, [], "outcome=passed");
-            },
-            runAcceptanceCohort: (selection, orderedGoals, policy) =>
-            {
-                cohortCalls++;
-                var admitted = orderedGoals
-                    .Where(goal => selection.Members.Any(member => member.GoalId == goal.Id))
-                    .ToDictionary(
-                        goal => goal.Id.Value,
-                        goal => new ConductorAdvanceResult(
-                            goal.Id.Value,
-                            goal.Id.Value[..8],
-                            policy.Name,
-                            new ConductorAdvanceOutcome.Executed(
-                                GoalLifecycleState.Verified,
-                                "admitted by cohort")),
-                        StringComparer.Ordinal);
-                return new ConductorAcceptanceCohortRunResult(null, admitted, "outcome=passed");
             });
 
         var summary = new ConductorBatchLoop().Run(
@@ -676,7 +658,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
 
         Assert.Equal(5, summary.Advanced);
         Assert.Equal(2, trainCalls);
-        Assert.Equal(0, cohortCalls);
         Assert.Equal(0, ordinaryCalls);
     }
 
@@ -718,7 +699,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             goalId => new GateReadyLandingScopeObservation(true, paths[goalId]),
             (_, _, _) => new GateReadyMergeTreeObservation(true));
         var trainMembers = new List<IReadOnlyList<GoalId>>();
-        IReadOnlyList<GoalId>? cohortMembers = null;
         var ordinaryCalls = 0;
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
@@ -740,14 +720,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
                     BuildSelectionResults(selection.Members, policy, "admitted by train"),
                     [],
                     "outcome=passed");
-            },
-            runAcceptanceCohort: (selection, orderedGoals, policy) =>
-            {
-                cohortMembers = selection.Members.Select(member => member.GoalId).ToArray();
-                return new ConductorAcceptanceCohortRunResult(
-                    null,
-                    BuildSelectionResults(selection.Members, policy, "admitted by cohort"),
-                    "outcome=passed");
             });
 
         var summary = new ConductorBatchLoop().Run(
@@ -760,7 +732,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         Assert.Equal(new[] { 3, 2 }, trainMembers.Select(members => members.Count));
         Assert.Equal(goals[1..6].Select(goal => goal.Id), trainMembers.SelectMany(members => members));
         Assert.DoesNotContain(goals[0].Id, trainMembers.SelectMany(members => members));
-        Assert.Null(cohortMembers);
         Assert.Equal(0, ordinaryCalls);
         Assert.Equal(5, summary.Advanced);
         Assert.True(goals[0].LatestAcceptanceFailure?.IsEnvironmentalApparatus);
@@ -786,7 +757,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         var second = CreateVerifiedSimpleGoal(kernel, "Update second overlapping source");
         var acceptanceCalls = new List<string>();
         var landed = new List<string>();
-        var cohortCalls = 0;
         var sharedPath = "src/Mcg.AgentOrchestrator.App/Orchestration/Shared.cs";
         var mainRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         var projector = new GateReadyCandidateProjector(
@@ -817,11 +787,8 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             getLandingFileScopes: _ => [sharedPath],
             isVerificationGateSatisfied: _ => true,
             gateReadyCandidateProjector: projector,
-            runAcceptanceCohort: (_, _, _) =>
-            {
-                cohortCalls++;
-                throw new InvalidOperationException("Incompatible candidates must not enter a production cohort.");
-            });
+            runMergeTrain: (_, _, _) =>
+                throw new InvalidOperationException("Incompatible candidates must not enter a merge train."));
 
         var summary = new ConductorBatchLoop().Run(
             kernel,
@@ -831,7 +798,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             maxIterations: 1);
 
         Assert.Equal(2, summary.Advanced);
-        Assert.Equal(0, cohortCalls);
         Assert.Equal(2, acceptanceCalls.Count);
         Assert.Equal(2, landed.Count);
     }
