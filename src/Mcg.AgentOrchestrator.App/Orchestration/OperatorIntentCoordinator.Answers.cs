@@ -31,6 +31,15 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Answer target belongs to a different goal.");
         if (payload.ActorKind != intent.ActorKind)
             throw new InvalidOperationException("Answer actor kind does not match intent actor kind.");
+        if (payload.ActorKind == OperatorActorKind.Agent &&
+            (payload.ScopeGrant is not null || payload.AdditionalScopeGrants is not null ||
+                payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept))
+        {
+            ApplyAuthorGrantAnswer(kernel, goal, intent, payload);
+            return;
+        }
+        if (payload.AdditionalScopeGrants is not null)
+            throw new InvalidOperationException("Only Author scope amendments can carry additional scope grants.");
         if (payload.CriterionOwnerMapping is not null && payload.TargetKind != OperatorAnswerTargetKind.Clarification)
             BriefCriterionOwnerEditor.RequireEligibleTarget(goal, correlationKey: null);
         if (payload.ScopeGrant is not null)
@@ -249,6 +258,137 @@ internal sealed partial class OperatorIntentCoordinator
         {
             throw new AnswerApplicationRetryException("Answer decision could not finish; the intent remains claimed.", ex);
         }
+    }
+
+    private void ApplyAuthorGrantAnswer(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
+        AnswerOperatorIntentPayload payload)
+    {
+        if (intent.Actor != "author" || intent.Channel != "conductor-author")
+            throw new InvalidOperationException("An agent scope grant or amendment accept requires the conductor Author.");
+
+        var request = payload.TargetKind == OperatorAnswerTargetKind.HumanInput
+            ? kernel.HumanInputRequests.FirstOrDefault(candidate => candidate.Id.Value == payload.TargetId && candidate.GoalId == goal.Id)
+            : null;
+        var decisions = _decisions ?? throw new InvalidOperationException("Answer decision store is not configured.");
+        var grants = payload.ScopeGrant is { } primary
+            ? new[] { primary }.Concat(payload.AdditionalScopeGrants ?? []).ToArray() : [];
+        var applied = grants.Length != 0 && grants.All(grant => grant is not null &&
+            HasAuthorGrantDecision(goal, payload.TargetId, grant.Path, intent.Id));
+
+        if (!applied)
+        {
+            try
+            {
+                string? checkout = null;
+                var resolveCheckout = ScopeGrantCheckout;
+                var candidate = AuthorScopeGrantEligibility.ForRequest(request, goal,
+                    resolveCheckout is null ? null : target => checkout = resolveCheckout(target))
+                    ?? throw new InvalidOperationException("grant-category-unsupported");
+                if (!candidate.Eligible)
+                    throw new InvalidOperationException(candidate.Describe());
+                if (request!.IsCompleted || request.TaskId is not { } taskId ||
+                    !goal.Tasks.Any(task => task.Id == taskId && task.Status == WorkTaskStatus.WaitingForHuman))
+                    throw new InvalidOperationException("The request no longer has an open human-input wait.");
+                var amendment = candidate.ForkKind == AuthorScopeGrantEligibility.AmendmentFork;
+                if ((amendment ? PlannerBriefAmendmentDisposition.Accept : (PlannerBriefAmendmentDisposition?)null) !=
+                    payload.AmendmentDisposition || payload.RouteRole is not null || payload.RouteCause is not null ||
+                    payload.CriterionOwnerMapping is not null)
+                    throw new InvalidOperationException("The answer contains a disposition or effect outside scope-grant authority.");
+                var paths = candidate.Paths.DistinctBy(path => path.CanonicalPath, AuthorScopeGrantEligibility.PathComparer).ToArray();
+                if (grants.Length != paths.Length || grants.Any(grant =>
+                        grant is null || grant.IsNew || grant.Purpose != candidate.Purpose) ||
+                    !paths.Select(path => path.CanonicalPath).ToHashSet(AuthorScopeGrantEligibility.PathComparer)
+                        .SetEquals(grants.Select(grant => grant.Path)))
+                    throw new InvalidOperationException("The structured grants must match every requested file and the request purpose.");
+
+                var evidence = paths.Select(path => path.Citation!).ToArray();
+                if (ConductorAuthorOwnerClassCheck.Evaluate(request.Question, payload.Text, evidence,
+                    exemptQuestionAuthorityWidening: true) is { } reason)
+                    throw new InvalidOperationException(reason);
+
+                var effectiveGrants = paths.Select(path => new OperatorScopeGrant(path.CanonicalPath, candidate.Purpose, IsNew: false)).ToArray();
+                var edits = effectiveGrants.Select(grant => BriefScopeGrantEditor.PrepareEdit(goal, grant, checkout!)).ToArray();
+                string? Edit(string brief)
+                {
+                    for (var i = 0; i < edits.Length; i++)
+                    {
+                        brief = edits[i](brief) ?? throw new InvalidOperationException(
+                            $"The granted path `{effectiveGrants[i].Path}` is already declared in Scope.");
+                    }
+                    return brief;
+                }
+
+                if (amendment)
+                {
+                    ReconcileExitedPlannerAmendmentRound(kernel, goal, request, payload.AmendmentDisposition);
+                    if (!PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request, payload.Text, intent.Id,
+                            effectiveGrants[0], () => Edit, isDecisionReplay: false,
+                            validatedAdditions: candidate.Paths.Select(path => path.RequestedPath).ToArray()))
+                        throw new InvalidOperationException("not-scope-only");
+                }
+                else
+                {
+                    var revised = Edit(goal.AuthoritativeBrief.Text);
+                    ReviseAnsweredBrief(kernel, goal, intent, payload with { ScopeGrant = effectiveGrants[0] }, revised);
+                    kernel.SubmitHumanInput(request.Id, payload.Text);
+                }
+                foreach (var path in paths)
+                    RecordAuthorGrantDecision(kernel, goal, intent, payload.TargetId, candidate.Purpose, path);
+            }
+            catch (InvalidOperationException ex)
+            {
+                var reason = $"{AuthorScopeGrantEligibility.Rejection}: {ex.Message}";
+                if (request is not null && !request.IsCompleted && !goal.IsTerminal)
+                {
+                    var hold = new ConductorAuthorOwnerQuestion(goal.Id.Value, payload.TargetKind, payload.TargetId,
+                        request.Question, reason, AuthorScopeGrantEligibility.Rejection);
+                    kernel.ObserveGoalHold(goal.Id, "author-owner-question", hold.Format(), _utcNow(),
+                        TimeSpan.MaxValue, $"author-owner-question:{payload.TargetKind}:{payload.TargetId}");
+                    // The normal answer entry point checkpoints rejected adjudications without clearing the hold.
+                    throw new OperatorIntentAdjudicationRejectedException(reason);
+                }
+                throw new InvalidOperationException(reason, ex);
+            }
+        }
+
+        try
+        {
+            var prior = decisions.GetDecisionStateAsync($"answer-{intent.Id}").GetAwaiter().GetResult();
+            var receipt = prior?.Receipt ?? RecordAnswerDecision(decisions, goal, intent, payload);
+            if (prior?.Receipt is not null)
+            {
+                var effect = decisions.TryApplyDecisionEffectAsync(prior.Request.Id, receipt.Id,
+                    receipt.Response.ActionRef, null, $"answered {payload.TargetKind}:{payload.TargetId}", _utcNow())
+                    .GetAwaiter().GetResult();
+                if (!effect.Applied)
+                    throw new InvalidOperationException($"Answer decision effect was rejected: {effect.Receipt.Result}");
+            }
+            RecordAnswerTimeline(kernel, goal, intent, payload, receipt);
+        }
+        catch (Exception ex)
+        {
+            throw new AnswerApplicationRetryException("Author grant decision could not finish; the intent remains claimed.", ex);
+        }
+    }
+
+    private static bool HasAuthorGrantDecision(Goal goal, string requestId, string path, string? intentId = null) =>
+        goal.Timeline.Any(entry => entry.TickOutcome?.Decision is { Action: AuthorScopeGrantEligibility.DecisionAction } decision &&
+            decision.Facts.Contains(new PolicyDecisionFact("requestId", requestId)) &&
+            decision.Facts.Any(fact => fact.Name == "path" && AuthorScopeGrantEligibility.PathComparer.Equals(fact.Value, path)) &&
+            (intentId is null || decision.Facts.Contains(new PolicyDecisionFact("intentId", intentId))));
+
+    private static void RecordAuthorGrantDecision(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
+        string requestId, string purpose, AuthorScopeGrantEligibility.Result path)
+    {
+        if (HasAuthorGrantDecision(goal, requestId, path.CanonicalPath))
+            return;
+        var reason = $"Author granted {path.CanonicalPath} for human-input request {requestId}.";
+        kernel.RecordGoalPolicyDecision(goal.Id, reason, new("scope-grant", goal.Status.ToString(), null,
+            new("answer", AuthorScopeGrantEligibility.DecisionAction, 0, path.Citation!, reason,
+                [new("path", path.CanonicalPath), new("requestId", requestId), new("intentId", intent.Id),
+                 new("origin", "author"), new("purpose", purpose), new("baseRevision", path.BaseRevision),
+                 new("placement", "exists-at-base"), new("citation", path.Citation!),
+                 new("denylist", path.DenylistSource), new("denylistMatch", "none"), new("metadata", "clear")])));
     }
 
     internal static bool IsPlannerBriefAmendmentWithPayload(HumanInputRequest request) =>
@@ -491,6 +631,8 @@ internal sealed partial class OperatorIntentCoordinator
         }
         catch (Exception ex)
         {
+            if (ex is OperatorIntentAdjudicationRejectedException)
+                mutated = true;
             _store.CompleteAsync(answer.Id, ClaimOwner, OperatorIntentStatus.Rejected,
                 $"Rejected answer: {Sanitize(ex.Message)}", _utcNow()).GetAwaiter().GetResult();
             lines.Add($"OPERATOR_INTENT id={answer.Id} verb=answer goal={goal.Id.Value[..8]} result=rejected reason={Sanitize(ex.Message)}");

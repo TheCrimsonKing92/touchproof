@@ -8,6 +8,8 @@ internal static class ConductorAuthorPrompt
     public const string StepZero = "Every allowed change must be a literal edit the Developer can make without running tests.";
     public const string FixtureInputs = "An allowed change may also edit fixture inputs (literals, arguments or setup lines) that feed the pinned behavior, provided every assertion stays byte-identical.";
     public const string FeasibilityDispositions = "This is a feasibility clarification: answer with kind answer and start text with exactly one disposition the clarification parser accepts. When the criterion text stays unchanged, because it is feasible as written or because the question's premise is wrong, start with `supply-reproducing-scenario: ` and give the worker-accessible scenario or the corrected premise with path:line evidence. Use `re-scope: <replacement criterion>` or `OPERATOR-OWNED` only to change the criterion; those go to the owner.";
+    internal const string PlannerAmendmentScopeGrant = "This is a Planner brief amendment. Use the eligibility result shown. When it confirms a scope-only amendment and every file is eligible, answer with `scope-add: <request purpose>` and use the shown citations as evidence. State the work purpose in the answer text. Otherwise return ask-owner and quote the rejection reasons.";
+    internal const string WorkerFileRequestGrant = "This is a worker file request. Use the eligibility result shown. When it confirms one eligible file, answer with `scope-add: <request purpose>` and use the shown citation as evidence. State the work purpose in the answer text. Otherwise return ask-owner and quote the rejection reasons.";
     internal const string CiteStandingRuling = "Follow the applicable standing ruling ahead of conflicting precedent guidance and cite its ruling id in your answer. If the decisions agree after trimming, cite the first ruling.";
     internal const string EscalateConflictingRulings = "If the covering standing rulings disagree after trimming their decision texts, return ask-owner and name the conflicting ruling ids.";
 
@@ -38,7 +40,7 @@ internal static class ConductorAuthorPrompt
         The diff check must be runnable against the candidate output.
 
         Item: {{input.Item.Identity}}
-        Question: {{input.Item.Question}}{{(input.Item.ForkKind == AcceptanceCriterionFeasibility.ForkKind ? "\n" + FeasibilityDispositions : string.Empty)}}
+        Question: {{input.Item.Question}}{{RenderForkProcedure(input.Item.ForkKind)}}
         Goal brief:
         {{input.GoalBrief}}
         Refined spec:
@@ -48,6 +50,14 @@ internal static class ConductorAuthorPrompt
         Operator lessons:
         {{ConductorLessonSelector.Render(input.Lessons)}}{{RenderStandingRulings(input.CoveringRulings)}}
         """;
+
+    private static string RenderForkProcedure(string? forkKind) => forkKind switch
+    {
+        AcceptanceCriterionFeasibility.ForkKind => "\n" + FeasibilityDispositions,
+        AuthorScopeGrantEligibility.AmendmentFork => "\n" + PlannerAmendmentScopeGrant,
+        AuthorScopeGrantEligibility.WorkerFork => "\n" + WorkerFileRequestGrant,
+        _ => string.Empty
+    };
 
     private static string RenderStandingRulings(IReadOnlyList<StandingRuling>? rulings)
     {
