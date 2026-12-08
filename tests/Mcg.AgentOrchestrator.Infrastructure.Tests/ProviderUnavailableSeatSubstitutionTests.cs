@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each fixture owns its repository, database and stdin-gated shell process.
-// Both the connection adapter and worker launcher are faked, so no provider CLI runs.
+// The CLI cases use fresh persisted observations and the assembly's real-worker process guard.
 public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTestSupport
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
@@ -126,7 +126,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, DateTimeOffset.UtcNow);
         await fixture.SaveKernelAsync();
 
-        Assert.True(fixture.ConfirmSingleDispatch());
+        Assert.True(fixture.ExecuteCli("subscription-dispatch", "1", "--confirm-dispatch-start"));
 
         var goal = (await fixture.Evidence.LoadAsync()).GetGoal(fixture.Goal.Id);
         var task = Assert.Single(goal.Tasks);
@@ -139,6 +139,59 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Contains("provider=OpenAI", hold.Message);
         Assert.Contains("state=SignedOut", hold.Message);
         Assert.Contains("codex login", hold.Message);
+    }
+
+    [Fact]
+    public async Task StartDispatch_SignedOutAfterPreparation_PersistsHoldWithoutLaunching()
+    {
+        using var fixture = new Fixture();
+        var prepared = fixture.PrepareSingleDispatch();
+        Assert.Equal("codex-cli", prepared.WorkerName);
+        Assert.Equal(WorkTaskStatus.Running, fixture.Task.Status);
+        Assert.Null(fixture.Task.LastProcess);
+        await fixture.SaveKernelAsync();
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, DateTimeOffset.UtcNow);
+
+        Assert.True(fixture.ExecuteCli("start-dispatch", "1", "--confirm-dispatch-start"));
+
+        var goal = (await fixture.Evidence.LoadAsync()).GetGoal(fixture.Goal.Id);
+        var task = Assert.Single(goal.Tasks);
+        Assert.Equal(GoalStatus.Active, goal.Status);
+        Assert.Equal(CodexDeveloper.Id, task.AssignedAgentId);
+        Assert.Equal(prepared.DispatchedAt, task.LastDispatch?.DispatchedAt);
+        Assert.Null(task.LastProcess);
+        var hold = Assert.Single(goal.Timeline, item => item.TaskId == task.Id && item.Kind == ProgressKind.TaskNote &&
+            item.Message.StartsWith("provider-unavailable:", StringComparison.Ordinal));
+        Assert.Contains("provider=OpenAI", hold.Message);
+        Assert.Contains("state=SignedOut", hold.Message);
+        Assert.Contains("codex login", hold.Message);
+    }
+
+    [Fact]
+    public async Task PreparedDispatch_SignedOut_PreflightsReplacementAndRecordsSubstitution()
+    {
+        using var fixture = new Fixture(ClaudeDeveloper);
+        var prepared = fixture.PrepareSingleDispatch();
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, Now.AddMinutes(-1));
+        await fixture.Evidence.SaveProviderConnectionObservationAsync("claude-cli",
+            new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: Now.AddMinutes(-1)));
+
+        fixture.SubstitutePrepared((_, candidate, _) =>
+        {
+            Assert.Equal(ClaudeDeveloper.Id, candidate.AssignedAgentId);
+            Assert.Equal(WorkTaskStatus.Assigned, candidate.Status);
+            Assert.Null(candidate.LastDispatch);
+            return new(true, "claude-cli", "ready", []);
+        });
+
+        Assert.Equal(ClaudeDeveloper.Id, fixture.Task.AssignedAgentId);
+        Assert.Equal(prepared, fixture.Task.LastDispatch);
+        Assert.Null(fixture.Task.LastProcess);
+        var substitution = Assert.Single(fixture.Goal.Timeline, item => item.Kind == ProgressKind.ProviderHoldSubstituted);
+        Assert.Contains("provider=OpenAI", substitution.Message);
+        Assert.Contains("state=SignedOut", substitution.Message);
+        Assert.Equal(0, fixture.CheckCalls);
     }
 
     private sealed class Fixture : IDisposable
@@ -188,12 +241,24 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         internal Task SaveKernelAsync() => Evidence.SaveAsync(_kernel);
 
-        internal bool ConfirmSingleDispatch()
+        internal TaskDispatchRecord PrepareSingleDispatch() => new GoalDispatchOperations().ProfileDispatchTask(
+            _kernel, _workspace, Goal, Task, _profiles.GetRequired("codex-cli"), _agents,
+            subscriptionProfiles: _profiles).Task.LastDispatch!;
+
+        internal void SubstitutePrepared(Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight)
+        {
+            var availability = new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => Now);
+            var unavailable = Assert.IsType<ProviderUnavailableHold>(availability.GetUnavailable(CodexDeveloper, "codex-cli"));
+            new ProviderHoldAgentSubstitution(_kernel, _agents, preflight, () => Now, availability)
+                .ApplyPreparedUnavailable(Goal, Task.Id, unavailable);
+        }
+
+        internal bool ExecuteCli(params string[] parts)
         {
             IReadOnlyList<AgentDefinition> agents = _agents;
             var profiles = _profiles;
             Goal? goal = Goal;
-            return CliPersistentStateRunner.ExecuteCommand(["subscription-dispatch", "1", "--confirm-dispatch-start"],
+            return CliPersistentStateRunner.ExecuteCommand(parts,
                 Evidence, _workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref goal);
         }
 

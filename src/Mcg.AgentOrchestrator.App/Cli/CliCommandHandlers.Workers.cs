@@ -322,7 +322,15 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 "--confirm-dispatch-start",
                 "start-dispatch requires --confirm-dispatch-start because it can start a worker process.");
             var startTask = ResolveDispatchCommandTask(parts, context, "start-dispatch <task-number>|<goal-prefix> <task-number>|--goal <goal-prefix> <task-number> --confirm-dispatch-start [--confirm-large-paid-subscription-start]");
-            LaunchLatestDispatch(context, context.CurrentGoal!, startTask, parts, "start-dispatch");
+            try
+            {
+                LaunchLatestDispatch(context, context.CurrentGoal!, startTask, parts, "start-dispatch");
+            }
+            catch (ProviderUnavailableDispatchException hold)
+            {
+                ReadyBlockedDiagnosticsEmitter.Emit([hold.Diagnostic]);
+                return true;
+            }
             TaskTextView.PrintTask(context.CurrentGoal!, startTask);
             return true;
 
@@ -413,7 +421,10 @@ private static void LaunchLatestDispatch(CliExecutionContext context, Goal goal,
             task,
             context.Agents,
             context.WorkerProfiles,
-            context.Providers);
+            context.Providers,
+            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+        goal = context.Kernel.GetGoal(goal.Id);
+        task = context.Kernel.GetTask(goal.Id, task.Id);
     }
 
     SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(

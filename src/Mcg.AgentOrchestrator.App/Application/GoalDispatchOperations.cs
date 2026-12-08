@@ -154,7 +154,8 @@ internal sealed partial class GoalDispatchOperations
         int? plannerSampleCount = null,
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         var lastDispatch = task.LastDispatch
             ?? throw new InvalidOperationException($"Task '{task.Id}' has no dispatch to refresh before start.");
@@ -201,27 +202,57 @@ internal sealed partial class GoalDispatchOperations
         WorkerProfile profile;
         if (AgentExecutionPolicies.AllowsSubscription(assignedAgent.ExecutionPolicy))
         {
-            string profileName;
-            try
+            var cheapFirst = ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy);
+            var cheapModel = ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy);
+            var mechanicalReworkCheap = ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy);
+
+            WorkerProfile ResolveSubscriptionProfile(AgentDefinition agent)
             {
-                profileName = WorkerProfileDispatcher.ResolveSubscriptionProfileName(
-                    assignedAgent,
-                    goal,
-                    task,
-                    resolvedProfiles,
-                    sandboxOptions: sandboxOptions,
-                    cascadeTesterCheapFirst: ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy),
-                    cascadeCheapModelAlias: ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy), cascadeMechanicalReworkCheap: ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy));
-                profile = resolvedProfiles.GetRequired(profileName);
+                try
+                {
+                    var profileName = WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent, goal, task, resolvedProfiles,
+                        sandboxOptions: sandboxOptions, cascadeTesterCheapFirst: cheapFirst,
+                        cascadeCheapModelAlias: cheapModel, cascadeMechanicalReworkCheap: mechanicalReworkCheap);
+                    return resolvedProfiles.GetRequired(profileName);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException)
+                {
+                    throw AssignmentHold(DispatchAssignmentHoldCode.ProfileUnavailable, task,
+                        $"Assigned agent '{agent.Id.Value}' has no available subscription profile: {ex.Message}",
+                        agent.Id.Value, agent.Subscription?.WorkerProfileName);
+                }
             }
-            catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException)
+
+            profile = ResolveSubscriptionProfile(assignedAgent);
+            if (providerAvailability is not null && task.Status is (WorkTaskStatus.Assigned or WorkTaskStatus.Running) &&
+                task.LastVerification?.Succeeded is not true &&
+                providerAvailability.GetUnavailable(assignedAgent, profile.Name) is { } unavailable)
             {
-                throw AssignmentHold(
-                    DispatchAssignmentHoldCode.ProfileUnavailable,
-                    task,
-                    $"Assigned agent '{assignedAgent.Id.Value}' has no available subscription profile: {ex.Message}",
-                    assignedAgent.Id.Value,
-                    assignedAgent.Subscription?.WorkerProfileName);
+                if (inventoryAgent is null)
+                {
+                    var home = _resolveHome(workspace);
+                    var workingDirectory = GoalWorkerDirectory.Resolve(workspace, goal.Id);
+                    var sandbox = sandboxOptions ?? WorkerSandboxOptions.FromEnvironment();
+                    var skillDirectory = ResolveOrchestratorSkillDirectory(home);
+                    var targetHome = WorkerTargetHomeFactory.For(home, workspace);
+                    var substitution = new ProviderHoldAgentSubstitution(kernel, resolvedAgents, (viewGoal, viewTask, holdScope) =>
+                        WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, resolvedAgents, resolvedProfiles,
+                            workingDirectory, DateTimeOffset.UtcNow, allowGitReference: sandbox.Enabled, sandboxOptions: sandbox,
+                            providerHoldScope: holdScope, cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel,
+                            cascadeMechanicalReworkCheap: mechanicalReworkCheap, orchestratorSkillDirectory: skillDirectory,
+                            integrationBranch: workspace.IntegrationBranch, targetHome: targetHome), availability: providerAvailability);
+                    substitution.ApplyPreparedUnavailable(goal, task.Id, unavailable);
+                    goal = kernel.GetGoal(goal.Id);
+                    task = kernel.GetTask(goal.Id, task.Id);
+                }
+
+                if (task.AssignedAgentId == assignedAgent.Id)
+                    throw new ProviderUnavailableDispatchException(RecordProviderUnavailableBlock(kernel, goal, task, unavailable));
+
+                assignedAgent = AssignedAgentResolver.Resolve(task, resolvedAgents);
+                profile = ResolveSubscriptionProfile(assignedAgent);
+                if (providerAvailability.GetUnavailable(assignedAgent, profile.Name) is { } replacementUnavailable)
+                    throw new ProviderUnavailableDispatchException(RecordProviderUnavailableBlock(kernel, goal, task, replacementUnavailable));
             }
         }
         else

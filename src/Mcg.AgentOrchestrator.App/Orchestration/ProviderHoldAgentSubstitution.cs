@@ -25,14 +25,14 @@ internal sealed class ProviderHoldAgentSubstitution(
             ProviderUnavailableHold? Unavailable = null) : Result;
     }
 
-    internal Result Resolve(Goal goal, TaskSpec task)
+    internal Result Resolve(Goal goal, TaskSpec task, ProviderUnavailableHold? preparedUnavailable = null)
     {
-        if (task.Status != WorkTaskStatus.Assigned || task.LastProcess is { IsRunning: true } ||
+        if (!CanSubstitute(task, preparedUnavailable) ||
             agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is not { } assignedAgent ||
             goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.Kind == ProgressKind.ProviderHoldSubstituted))
             return new Result.None([]);
 
-        var unavailable = availability?.GetUnavailable(assignedAgent);
+        var unavailable = preparedUnavailable ?? availability?.GetUnavailable(assignedAgent);
         var assigned = unavailable is null ? preflight(goal, task, kernel.ProviderHoldScope) : null;
         var findings = assigned?.Findings ?? [$"blocked: {ProviderUnavailableHold.ReasonCode}: {unavailable!.Details}"];
         var hold = assigned is { ErrorCode: WorkerProfileDispatcher.ProviderBudgetExhaustionErrorCode }
@@ -59,6 +59,12 @@ internal sealed class ProviderHoldAgentSubstitution(
                 continue;
             var scratch = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot(), new SubstitutionClock(now));
             scratch.ProviderHoldHistory.CopyFrom(kernel.ProviderHoldHistory);
+            if (task.Status == WorkTaskStatus.Running)
+            {
+                // Candidate preflight evaluates a new assignment. Keep the real preparation retryable until a candidate passes.
+                scratch.DiscardUnstartedPreparedDispatch(goal.Id, task.Id, task.LastDispatch!.DispatchedAt,
+                    "Evaluating a replacement for the unstarted dispatch.");
+            }
             var view = scratch.ReassignTaskAgent(goal.Id, task.Id, candidate);
             var check = preflight(scratch.GetGoal(goal.Id), view, scratch.ProviderHoldScope);
             if (!check.Allowed)
@@ -67,7 +73,7 @@ internal sealed class ProviderHoldAgentSubstitution(
                 rejections.Add(new(candidate.Id, blocked.Length > 0 ? blocked : check.Findings));
                 continue;
             }
-            if (availability?.GetUnavailable(candidate) is { } candidateUnavailable)
+            if (availability?.GetUnavailable(candidate, preparedUnavailable is null ? null : check.ProfileName) is { } candidateUnavailable)
             {
                 rejections.Add(new(candidate.Id, [candidateUnavailable.Details]));
                 continue;
@@ -86,34 +92,45 @@ internal sealed class ProviderHoldAgentSubstitution(
     internal void ApplyBatch(Goal goal, IEnumerable<TaskId> taskIds)
     {
         foreach (var taskId in taskIds)
+            Apply(goal, taskId);
+    }
+
+    internal void ApplyPreparedUnavailable(Goal goal, TaskId taskId, ProviderUnavailableHold unavailable) =>
+        Apply(goal, taskId, unavailable);
+
+    private void Apply(Goal goal, TaskId taskId, ProviderUnavailableHold? preparedUnavailable = null)
+    {
+        goal = kernel.GetGoal(goal.Id);
+        var task = kernel.GetTask(goal.Id, taskId);
+        var revision = task.ConductorRoutingRevision;
+        if (DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length > 0) return;
+        var result = Resolve(goal, task, preparedUnavailable);
+        if (result is Result.Substitute { SubscriptionCooldown: { } selected } &&
+            (selected.RetryAfter <= UtcNow ||
+             preflight(kernel.GetGoal(goal.Id), kernel.GetTask(goal.Id, taskId), kernel.ProviderHoldScope)
+                 .BlockedSubscriptionCooldown != selected)) return;
+        goal = kernel.GetGoal(goal.Id);
+        if (!ReferenceEquals(task, kernel.GetTask(goal.Id, taskId)) ||
+            !CanSubstitute(task, preparedUnavailable) ||
+            task.ConductorRoutingRevision != revision || IsPinned(goal, taskId) ||
+            DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length > 0)
+            return;
+        if (result is Result.None none)
+            RecordCandidateFindings(goal, taskId, none.HoldIdentity, none.Rejections, substituted: false);
+        if (result is Result.Substitute substitute)
         {
-            goal = kernel.GetGoal(goal.Id);
-            var task = kernel.GetTask(goal.Id, taskId);
-            var revision = task.ConductorRoutingRevision;
-            if (DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length > 0) continue;
-            var result = Resolve(goal, task);
-            if (result is Result.Substitute { SubscriptionCooldown: { } selected } &&
-                (selected.RetryAfter <= UtcNow ||
-                 preflight(kernel.GetGoal(goal.Id), kernel.GetTask(goal.Id, taskId), kernel.ProviderHoldScope)
-                     .BlockedSubscriptionCooldown != selected)) continue;
-            goal = kernel.GetGoal(goal.Id);
-            if (!ReferenceEquals(task, kernel.GetTask(goal.Id, taskId)) ||
-                task.Status != WorkTaskStatus.Assigned || task.LastProcess is { IsRunning: true } ||
-                task.ConductorRoutingRevision != revision || IsPinned(goal, taskId) ||
-                DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length > 0)
-                continue;
-            if (result is Result.None none)
-                RecordCandidateFindings(goal, taskId, none.HoldIdentity, none.Rejections, substituted: false);
-            if (result is Result.Substitute substitute)
-            {
-                if (substitute.SubscriptionCooldown is { } cooldown && cooldown.RetryAfter <= UtcNow) continue;
-                kernel.SubstituteProviderHeldTaskAgent(goal.Id, taskId, substitute.Agent,
-                    substitute.HeldBindingKey, substitute.EvidenceReceipt, substitute.SubscriptionCooldown,
-                    substitute.Unavailable?.Details);
-                RecordCandidateFindings(goal, taskId, substitute.HoldIdentity, substitute.Rejections, substituted: true);
-            }
+            if (substitute.SubscriptionCooldown is { } cooldown && cooldown.RetryAfter <= UtcNow) return;
+            kernel.SubstituteProviderHeldTaskAgent(goal.Id, taskId, substitute.Agent,
+                substitute.HeldBindingKey, substitute.EvidenceReceipt, substitute.SubscriptionCooldown,
+                substitute.Unavailable?.Details);
+            RecordCandidateFindings(goal, taskId, substitute.HoldIdentity, substitute.Rejections, substituted: true);
         }
     }
+
+    private static bool CanSubstitute(TaskSpec task, ProviderUnavailableHold? preparedUnavailable) =>
+        task.Status == WorkTaskStatus.Assigned && task.LastProcess is not { IsRunning: true } ||
+        preparedUnavailable is not null && task.Status == WorkTaskStatus.Running &&
+        task.LastDispatch is not null && task.LastProcess is null;
 
     private void RecordCandidateFindings(Goal goal, TaskId taskId, string? holdIdentity,
         IReadOnlyList<CandidateRejection>? rejections, bool substituted)
