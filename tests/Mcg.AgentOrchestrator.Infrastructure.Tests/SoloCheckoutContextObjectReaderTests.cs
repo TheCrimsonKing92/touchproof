@@ -39,8 +39,8 @@ public sealed class SoloCheckoutContextObjectReaderTests
     {
         using var fixture = new GitWorkspaceLaunchFixture();
         var (repo, goal, worktree, revisions, _) = CreateDivergedWorktree(fixture);
-        Git(repo, "merge", "--no-ff", "--no-edit", revisions.BranchRevision!);
-        Git(worktree, "merge", "--no-ff", "--no-edit", revisions.MainRevision!);
+        WriteCommit(fixture, repo, "merge", "--no-ff", "--no-edit", revisions.BranchRevision!);
+        WriteCommit(fixture, worktree, "merge", "--no-ff", "--no-edit", revisions.MainRevision!);
         var merged = ReadGitPair(worktree);
         var bases = Git(worktree, "merge-base", "--all", merged.BranchRevision!, merged.MainRevision!)
             .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -91,8 +91,6 @@ public sealed class SoloCheckoutContextObjectReaderTests
         var repo = fixture.CreateRepository();
         Git(repo, "config", "user.name", "Launch Tests");
         Git(repo, "config", "user.email", "launch@example.test");
-        Git(repo, "config", "commit.gpgSign", "false");
-        Git(repo, "config", "core.hooksPath", Path.Combine(fixture.Root, "no-hooks"));
         var goal = new AgentOrchestratorKernel().CreateGoal("Read the solo checkout context");
         var worktree = GoalWorktrees.Ensure(repo, goal.Id);
         var baseline = Git(repo, "rev-parse", "HEAD");
@@ -105,13 +103,17 @@ public sealed class SoloCheckoutContextObjectReaderTests
         Assert.NotEqual(baseline, revisions.MainRevision);
         return (repo, goal, worktree, revisions, baseline);
 
-        static void CommitFile(string directory, string file)
+        void CommitFile(string directory, string file)
         {
             File.WriteAllText(Path.Combine(directory, file), file);
             Git(directory, "add", file);
-            Git(directory, "commit", "-m", $"Add {file}");
+            WriteCommit(fixture, directory, "commit", "-m", $"Add {file}");
         }
     }
+
+    // A persistent core.hooksPath makes the shared ref-store reader decline this checkout.
+    private static void WriteCommit(GitWorkspaceLaunchFixture fixture, string directory, params string[] args) =>
+        Git(directory, ["-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + Path.Combine(fixture.Root, "no-hooks"), .. args]);
 
     private static GateReadyCandidateRevisionPair ReadGitPair(string worktree) =>
         new(Git(worktree, "rev-parse", "HEAD"), Git(worktree, "rev-parse", "main^{commit}"));
