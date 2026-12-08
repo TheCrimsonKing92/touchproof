@@ -12,7 +12,7 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistIncidentScenario : Acce
         try
         {
             using var scenario = AcceptanceCohortWorkflowTestsDenylistOwnerHold.CreateScenario(
-                repo, train: true, firstPath: Protected, seedPolicy: true);
+                repo, firstPath: Protected, seedPolicy: true);
             var writer = new GoalLifecycleEventWriter(scenario.Workspace.GoalLifecycleEventsDirectory);
             var held = scenario.Land(writer);
             Assert.Equal(GroupedLandingOutcome.RetryableHold, held.Outcome);

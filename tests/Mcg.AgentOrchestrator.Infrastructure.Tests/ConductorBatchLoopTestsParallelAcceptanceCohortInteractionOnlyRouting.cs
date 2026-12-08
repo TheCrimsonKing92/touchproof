@@ -103,51 +103,39 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
         Assert.Equal(1, fixture.ConsumptionCount(receipt));
     }
 
-    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
-    [Trait("Category", "CrossTick")]
-    public void PassedReceipt_PrelandsBothMembersOnceWithoutOutcomeConsumption()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InteractionOnlyPriority_FollowsMergeTrainsEnabledWithoutCohortOverride(bool mergeTrainsEnabled)
     {
-        using var fixture = new RoutingFixture();
-        fixture.SeedPassed();
-        var passed = Assert.Single(fixture.Store.ReadPassedReceiptsForGoal(fixture.PairGoals[0].Id));
-        Assert.True(passed.HasAuthoritativeLandingEvidence);
-        Assert.Empty(fixture.Driver.GetActiveCohortGateMemberGoalIds());
-        var loop = new ConductorBatchLoop();
+        using var fixture = new RoutingFixture(mergeTrainsEnabled);
+        var receipt = fixture.SeedInteractionOnly();
 
-        var first = fixture.Tick(loop);
-        Assert.Single(first.ProgressLines!.Where(line => line.Contains(
-            $"prelanded=true outcome=passed receipt={passed.ReceiptId}", StringComparison.Ordinal)));
-        Assert.Equal(fixture.PairGoals.Select(goal => goal.Id.Value).Order(StringComparer.Ordinal),
-            fixture.Landings.Select(landing => landing.GoalId).Order(StringComparer.Ordinal));
-        Assert.All(fixture.PairGoals, goal => Assert.Equal(GoalStatus.Completed, goal.Status));
-        AssertNoFailedOutcome(first);
-        Assert.Equal(0, fixture.ConsumptionCount(passed));
+        var tick = fixture.Tick(fixture.CreateLoop());
 
-        var second = fixture.Tick(loop);
-        Assert.DoesNotContain(second.ProgressLines!, line => line.Contains("prelanded=true", StringComparison.Ordinal));
-        AssertNoFailedOutcome(second);
-        fixture.RebuildDriver();
-        var third = fixture.Tick(new ConductorBatchLoop());
-        Assert.DoesNotContain(third.ProgressLines!, line => line.Contains("prelanded=true", StringComparison.Ordinal));
-        AssertNoFailedOutcome(third);
-        Assert.Equal(2, fixture.Landings.Count);
-        Assert.Equal(0, fixture.ConsumptionCount(passed));
+        Assert.Single(OutcomeLines(tick, receipt));
+        var priority = tick.ProgressLines!.Where(line =>
+            line.Contains("reason=interaction-only-priority", StringComparison.Ordinal)).ToArray();
+        if (mergeTrainsEnabled)
+        {
+            var selected = Assert.Single(priority);
+            Assert.Contains(fixture.PairGoals, goal => selected.Contains($"goal={goal.Id.Value[..8]}", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Empty(priority);
+        }
     }
 
     private static bool IsEntry(string line) => line.StartsWith("ACCEPTANCE_COHORT_ENTRY", StringComparison.Ordinal);
     private static IEnumerable<string> OutcomeLines(BatchTickSummary tick, AcceptanceCohortReceipt receipt) =>
         tick.ProgressLines!.Where(line => line.StartsWith("ACCEPTANCE_COHORT ", StringComparison.Ordinal)
             && line.Contains($"receipt={receipt.ReceiptId}", StringComparison.Ordinal));
-    private static void AssertNoFailedOutcome(BatchTickSummary tick) =>
-        Assert.DoesNotContain(tick.ProgressLines!, line => line.Contains("outcome=interaction-only", StringComparison.Ordinal)
-            || line.Contains("outcome=failed", StringComparison.Ordinal));
-
     private sealed class RoutingFixture : IDisposable
     {
         internal static ConductorAutonomyPolicy Policy => ConductorAutonomyPolicy.Permissive with { AcceptanceWidth = 1 };
         private readonly IDisposable _probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
         private readonly WorktreeCleanupContext _cleanup;
-        private readonly string _passingTrx;
         private readonly SequenceAcceptanceVerifier _verifier;
         private readonly ConductorGroupedGateAttemptCoordinator _grouped;
         private readonly HashSet<int> _liveProcesses = [];
@@ -168,7 +156,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
             .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line,
                 new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Detail).ToArray();
 
-        internal RoutingFixture()
+        internal RoutingFixture(bool mergeTrainsEnabled = true)
         {
             ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             var clock = new RoutingClock();
@@ -195,18 +183,18 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
                 return goal;
             }).ToArray();
             PairGoals = goals[..2];
-            _passingTrx = WritePassingTrx(Repo, "routing-green.trx");
+            var passingTrx = WritePassingTrx(Repo, "routing-green.trx");
             _verifier = new SequenceAcceptanceVerifier([new AcceptanceVerificationResult(true, false, 0, null,
-                Checks: [new AcceptanceCheckResult("routing", true, 0, null)], TestResultPaths: [_passingTrx])]);
+                Checks: [new AcceptanceCheckResult("routing", true, 0, null)], TestResultPaths: [passingTrx])]);
             Store = new CohortAcceptanceStore(Path.Combine(Workspace.OrchestratorDirectory, "cohort-acceptance.db"));
             _grouped = new ConductorGroupedGateAttemptCoordinator(
                 Path.Combine(Workspace.OrchestratorDirectory, "grouped-gate-attempts"),
                 isProcessAlive: _ => false, buildStorageRoot: _cleanup.Hooks.BuildStorageRoot,
                 launch: _ => throw new InvalidOperationException("No new cohort child may start in this fixture."));
-            RebuildDriver();
+            RebuildDriver(mergeTrainsEnabled: mergeTrainsEnabled);
         }
 
-        internal void RebuildDriver(bool enableGrouped = false)
+        internal void RebuildDriver(bool enableGrouped = false, bool mergeTrainsEnabled = true)
         {
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(Workspace.OrchestratorDirectory, "acceptance-gate-attempts"), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, Repo,
@@ -219,13 +207,11 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohortInteractionOn
                     return new ConductorParallelAcceptanceOwnedProcessLaunchResult(pid);
                 }, buildStorageRoot: _cleanup.Hooks.BuildStorageRoot);
             Driver = new ConductorDriver(Kernel, Workspace, _verifier,
-                AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), cleanupHooks: _cleanup.Hooks, parallelAcceptanceAttemptCoordinator: coordinator);
+                AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), cleanupHooks: _cleanup.Hooks, parallelAcceptanceAttemptCoordinator: coordinator)
+            { MergeTrainsFeatureEnabled = mergeTrainsEnabled };
             Driver.SuccessfulLandingSink = Landings.Add;
             if (enableGrouped) Driver.EnableOwnedGroupedGateAttempts(_grouped);
         }
-
-        internal void SeedPassed() => PassedCohortReceiptApprovalHoldTests.SeedPassedCohortReceipt(
-            Store, Workspace, Kernel, ProjectSelection(Driver, PairGoals[0], PairGoals[1]), _cleanup.Hooks, _passingTrx);
 
         internal AcceptanceCohortReceipt SeedInteractionOnly()
         {

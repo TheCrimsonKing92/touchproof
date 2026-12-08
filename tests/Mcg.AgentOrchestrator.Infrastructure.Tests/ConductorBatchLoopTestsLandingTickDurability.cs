@@ -131,7 +131,6 @@ public sealed class ConductorBatchLoopTestsLandingTickDurability : ConductorBatc
             isVerificationGateSatisfied: _ => true,
             gateReadyCandidateProjector: projector,
             resolveAcceptanceHeads: goal => (goal.Id.Value.PadRight(40, 'b')[..40], mainRevision),
-            runAcceptanceCohort: (_, _, _) => throw new InvalidOperationException("New pair must use a merge train."),
             runMergeTrain: (selection, goals, policy) =>
             {
                 selectedMembers = selection.Members.Select(member => member.GoalId).ToArray();

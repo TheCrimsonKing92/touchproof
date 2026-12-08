@@ -113,11 +113,6 @@ internal sealed partial class ConductorDriver
     private readonly IGoalLifecycleEventWriter? _cohortEventWriter;
     private readonly CohortAcceptanceStore? _cohortAcceptanceStore;
     private readonly MergeTrainAcceptanceStore? _mergeTrainAcceptanceStore;
-    private readonly Func<
-        ConductorAcceptanceCohortSelection,
-        IReadOnlyList<Goal>,
-        ConductorAutonomyPolicy,
-        ConductorAcceptanceCohortRunResult>? _runAcceptanceCohortOverride;
     private readonly ConcurrentDictionary<string, CohortGateRun> _cohortGateRuns = new(StringComparer.Ordinal);
     private Action<Action> _startCohortGateBackground;
     private readonly Func<
@@ -1015,11 +1010,6 @@ internal sealed partial class ConductorDriver
         Func<Goal, bool>? isVerificationGateSatisfied = null,
         GateReadyCandidateProjector? gateReadyCandidateProjector = null,
         Func<
-            ConductorAcceptanceCohortSelection,
-            IReadOnlyList<Goal>,
-            ConductorAutonomyPolicy,
-            ConductorAcceptanceCohortRunResult>? runAcceptanceCohort = null,
-        Func<
             ConductorMergeTrainSelection,
             IReadOnlyList<Goal>,
             ConductorAutonomyPolicy,
@@ -1161,7 +1151,6 @@ internal sealed partial class ConductorDriver
         _prepareRecoveryFailureSourceChangedPaths = goal => () => _getLandingFileScopes(goal);
         _isVerificationGateSatisfied = isVerificationGateSatisfied ?? (_ => false);
         _gateReadyCandidateProjector = gateReadyCandidateProjector;
-        _runAcceptanceCohortOverride = runAcceptanceCohort;
         _startCohortGateBackground = action =>
         {
             _ = Task.Run(action);
@@ -1349,11 +1338,6 @@ internal sealed partial class ConductorDriver
             ? normalized
             : normalized[..maxLength] + "...";
     }
-
-    internal bool AcceptanceCohortsEnabled =>
-        GroupedAcceptanceAdmission.IsEnabled(_cohortWorkspace, _runAcceptanceCohortOverride is not null,
-            _cohortKernel is not null && _cohortWorkspace is not null &&
-            _cohortAcceptanceVerifier is not null && _cohortAcceptanceStore is not null);
 
     private ConductorAdvanceResult ExecuteDispatchAndStart(
         Goal goal,

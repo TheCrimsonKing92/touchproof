@@ -102,11 +102,10 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
                 [c.Id] = compatible ? ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Beta.cs"]
                     : ["tests/Mcg.AgentOrchestrator.Core.Tests/Alpha.cs", "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Beta.cs"]
             };
-            var pairs = new List<GoalId[]>();
             var solos = new List<GoalId>();
             var trains = new List<GoalId[]>();
-            var driver = GroupingDriver(kernel, root, paths, pairs, solos, trains);
-            Assert.True(driver.AcceptanceCohortsEnabled);
+            var driver = GroupingDriver(root, paths, solos, trains);
+            Assert.True(driver.MergeTrainsEnabled);
             Assert.All(new[] { a, b, c }, goal => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
                 driver.ProjectGateReadyCandidate(goal, ConductorAutonomyPolicy.Permissive)));
             var snapshots = new List<GoalSnapshot>();
@@ -120,7 +119,6 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
                 Assert.Equal(c.Id, solos[0]);
             }
             else Assert.Equal(high ? new[] { c.Id, a.Id } : new[] { a.Id, b.Id }, Assert.Single(trains));
-            Assert.Empty(pairs);
             if (!high)
             {
                 Assert.Empty(ReadPriorityEvents(log));
@@ -150,7 +148,6 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
             // Exercise the defensive filter without letting the ordinary dependency hold exclude S.
             // T remains non-terminal, and neither goal is a slice-batch child.
             kernel.MarkKnownCompletedDependencyGoals([t.Id]);
-            var pairs = new List<GoalId[]>();
             var trains = new List<GoalId[]>();
             var solos = new List<GoalId>();
             var paths = new Dictionary<GoalId, IReadOnlyList<string>>
@@ -169,9 +166,8 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
                 kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance, "test",
                     CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: goal.Id.Value.PadRight(40, 'b'));
             }
-            var driver = GroupingDriver(kernel, root, paths, pairs, solos, trains);
+            var driver = GroupingDriver(root, paths, solos, trains);
             var policy = ConductorAutonomyPolicy.Permissive;
-            Assert.True(driver.AcceptanceCohortsEnabled);
             Assert.True(driver.MergeTrainsEnabled);
             Assert.True(kernel.IsKnownCompletedDependencyGoal(t.Id));
             Assert.All(goals, goal =>
@@ -218,10 +214,8 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
             else if (train)
             {
                 Assert.Equal(goals.Select(goal => goal.Id), Assert.Single(trains));
-                Assert.Empty(pairs);
             }
             else Assert.Equal(new[] { s.Id, t.Id }, Assert.Single(trains));
-            Assert.Empty(pairs);
         }
         finally
         {
@@ -340,9 +334,8 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
         return goal;
     }
 
-    private static ConductorDriver GroupingDriver(AgentOrchestratorKernel kernel, string root,
-        Dictionary<GoalId, IReadOnlyList<string>> paths, List<GoalId[]> pairs, List<GoalId> solos,
-        List<GoalId[]>? trains = null)
+    private static ConductorDriver GroupingDriver(string root,
+        Dictionary<GoalId, IReadOnlyList<string>> paths, List<GoalId> solos, List<GoalId[]> trains)
     {
         const string main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         string Branch(GoalId id) => id.Value.PadRight(40, 'b');
@@ -353,19 +346,12 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
                 id => new(true, paths[id]), (_, _, _) => new(true)),
             parallelAcceptanceAttemptCoordinator: new(root, TrunkBranchName.Default, runInline: true),
             runAcceptanceWithSlot: (goal, _) => { solos.Add(goal.Id); return AcceptanceVerificationSummary.PassedWithNoUnmetCriteria; },
-            runMergeTrain: trains is null ? null : (selection, _, policy) =>
+            runMergeTrain: (selection, _, policy) =>
             {
                 trains.Add(selection.Members.Select(member => member.GoalId).ToArray());
                 return new(null, selection.Members.ToDictionary(member => member.GoalId.Value,
                     member => new ConductorAdvanceResult(member.GoalId.Value, member.GoalId.Value[..8], policy.Name,
                         new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, "admitted by train"))), [], "outcome=passed");
-            },
-            runAcceptanceCohort: (selection, _, policy) =>
-            {
-                pairs.Add(selection.Members.Select(member => member.GoalId).ToArray());
-                return new(null, selection.Members.ToDictionary(member => member.GoalId.Value,
-                    member => new ConductorAdvanceResult(member.GoalId.Value, member.GoalId.Value[..8], policy.Name,
-                        new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, "admitted by cohort"))), "outcome=passed");
             });
     }
 

@@ -46,7 +46,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
                 ["candidate-supersession"] = 43,
                 ["prep-cohort-receipts"] = 0, ["prep-train-reconcile"] = 0, ["prep-projection"] = 0,
                 ["prep-census"] = 0, ["prep-plan-receipt"] = 0, ["prep-cohort-members"] = 0,
-                ["prep-obligation-filter"] = 0, ["prep-merge-conflict"] = 0, ["prep-approval-hold"] = 0,
+                ["prep-obligation-filter"] = 0, ["prep-merge-conflict"] = 0,
                 ["prep-train-receipts"] = 0, ["prep-oldest-waiter"] = 0,
                 ["prep-retry-priority"] = 0, ["prep-interaction-keys"] = 0, ["prep-probe-backoff"] = 0,
                 ["merge-train"] = 0, ["pair-cohort"] = 0, ["solo-admission"] = 0,
@@ -75,7 +75,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
             // Emission order differs from call order; instrumentation cannot reorder calls.
             // Supersession follows fresh grouped preparation and precedes priority handling and admission.
             // Measure probes run after their actions, so nested driver steps precede their parents.
-            Assert.Equal(new[] { "operator-intent-list", "retire-until-goal-lessons", "steward", "author", "store-evidence", "judge-panel", "board-fill", "workspace-intents", "eligibility", "admission-pre-batch", "admission-pre-batch", "admission-pre-batch", "begin-tick", "attempt-census", "activation-probe-record", "attempt-reconcile", "prep-cohort-receipts", "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt", "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict", "prep-approval-hold", "prep-train-receipts", "prep-oldest-waiter", "prep-interaction-keys", "prep-probe-backoff", "grouped-admission-prep", "candidate-supersession", "priority-order", "merge-train", "pair-cohort", "hold-cohort-members", "hold-lone-ready", "solo-admission", "priority-guard", "deferral-summary", "begin-tick", "walk-running-refresh", "walk-projection-invalidate", "walk-hold-lifecycle-reconcile", "walk-hold-lifecycle-facts", "walk-hold-entry-holds", "walk-hold-lifecycle-entry", "walk-hold-recovery-routing", "walk-hold-deferred-no-change", "walk-hold-entry-gates", "walk-advance", "walk-held-goal", "walk-outcome-capacity", "walk-disposition", "walk-policy-decision", "walk-projection-invalidate" }, observed);
+            Assert.Equal(new[] { "operator-intent-list", "retire-until-goal-lessons", "steward", "author", "store-evidence", "judge-panel", "board-fill", "workspace-intents", "eligibility", "admission-pre-batch", "admission-pre-batch", "admission-pre-batch", "begin-tick", "attempt-census", "activation-probe-record", "attempt-reconcile", "prep-cohort-receipts", "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt", "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict", "prep-train-receipts", "prep-oldest-waiter", "prep-interaction-keys", "prep-probe-backoff", "grouped-admission-prep", "candidate-supersession", "priority-order", "merge-train", "pair-cohort", "hold-cohort-members", "hold-lone-ready", "solo-admission", "priority-guard", "deferral-summary", "begin-tick", "walk-running-refresh", "walk-projection-invalidate", "walk-hold-lifecycle-reconcile", "walk-hold-lifecycle-facts", "walk-hold-entry-holds", "walk-hold-lifecycle-entry", "walk-hold-recovery-routing", "walk-hold-deferred-no-change", "walk-hold-entry-gates", "walk-advance", "walk-held-goal", "walk-outcome-capacity", "walk-disposition", "walk-policy-decision", "walk-projection-invalidate" }, observed);
             AssertBound(line, "prewalk_steps");
         }
         finally { TryDeleteDirectory(root); }
@@ -112,7 +112,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
     [Xunit.Fact(DisplayName = "Uncalled steps are zero filled and ledger restores on loop exit")]
     public void UncalledStepsAndLoopExit()
     {
-        const int expectedProbeCalls = 54;
+        const int expectedProbeCalls = 53;
         var ledger = new ConductorTickStepLedger(() => TimeSpan.Zero);
         Assert.Contains("candidate-supersession:0:0:0", ledger.FormatAdmission(TimeSpan.Zero));
         var (kernel, _) = SimpleGoal();

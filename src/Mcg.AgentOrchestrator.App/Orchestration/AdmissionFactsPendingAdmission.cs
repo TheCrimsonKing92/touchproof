@@ -9,8 +9,7 @@ internal static class AdmissionFactsPendingAdmission
         ConductorAdvanceOutcome.Held { Decision.DiscriminatingEvidence: "admission-facts-pending" };
 
     internal static Goal[] Apply(IEnumerable<Goal> ordered, IEnumerable<ConductorSpeculativeAcceptanceCandidate> candidates,
-        IDictionary<string, ParallelLandingOutcome> results, ConductorAutonomyPolicy policy, int tick, Action<string> progress,
-        ConductorDriver? driver = null)
+        IDictionary<string, ParallelLandingOutcome> results, ConductorAutonomyPolicy policy, int tick, Action<string> progress)
     {
         var all = candidates.ToDictionary(candidate => candidate.GoalId);
         // Reconciliation can already have landed a goal and advanced main this tick.
@@ -18,11 +17,6 @@ internal static class AdmissionFactsPendingAdmission
         var pending = all.Values.Where(candidate => !results.ContainsKey(candidate.GoalId.Value) &&
             candidate.ProjectionResult is GateReadyCandidateProjectionResult.Excluded
             { Reason: GateReadyCandidateExclusionReason.AdmissionFactsPending }).ToDictionary(candidate => candidate.GoalId);
-        foreach (var id in pending.Keys.ToArray())
-            foreach (var partner in driver?.AdmissionFacts.PendingReceiptPartners(id) ?? [])
-                if (all.ContainsKey(partner) && !pending.ContainsKey(partner) && !results.ContainsKey(partner.Value))
-                    pending[partner] = new(partner, new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.AdmissionFactsPending)
-                    { HoldReason = $"receipt-member={id.Value};{driver!.AdmissionFacts.Reader!.Inputs(partner)?.Identity}" });
         foreach (var (id, candidate) in pending)
         {
             var inputs = ((GateReadyCandidateProjectionResult.Excluded)candidate.ProjectionResult).HoldReason ?? "unresolved";

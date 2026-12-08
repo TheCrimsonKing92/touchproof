@@ -66,19 +66,15 @@ public sealed class AdmissionPrepCpuAttributionTests(ITestOutputHelper output) :
                     {
                         var projection = ConductorTickStepLedger.Measure("prep-projection", () => Project(state, cache));
                         Assert.IsType<GateReadyCandidateProjectionResult.Ready>(projection);
-                        var held = ConductorTickStepLedger.Measure("prep-approval-hold", () =>
-                        {
-                            var repeated = ConductorTickStepLedger.Measure("approval-projections", () => Project(state, cache));
-                            return state.ApplyApproval(goal, repeated, fixture.Repository);
-                        });
+                        var held = state.ApplyApproval(goal, projection, fixture.Repository);
                         Assert.Equal(GateReadyCandidateExclusionReason.LandingHeld,
                             Assert.IsType<GateReadyCandidateProjectionResult.Excluded>(held).Reason);
                     }
                 var report = ledger.FormatAdmission(timer.Elapsed);
                 output.WriteLine($"ADMISSION_CPU_SAMPLE mode={mode} samples={samples} {report}");
-                Assert.Contains($"prep_projection_cache=hits:{samples * 2},misses:0", report);
-                Assert.Equal(expectSnapshot ? samples * 2 : 0, Calls(report, "projection-key-snapshot"));
-                Assert.Equal(expectSnapshot ? samples * 2 : 0, Calls(report, "projection-key-refs"));
+                Assert.Contains($"prep_projection_cache=hits:{samples},misses:0", report);
+                Assert.Equal(expectSnapshot ? samples : 0, Calls(report, "projection-key-snapshot"));
+                Assert.Equal(expectSnapshot ? samples : 0, Calls(report, "projection-key-refs"));
                 Assert.Equal(expectSnapshot ? samples : 0, Calls(report, "projection-owner-approval"));
                 Assert.Equal(expectSnapshot ? 0 : samples, Calls(report, "approval-facts-lookup"));
             }
@@ -89,7 +85,7 @@ public sealed class AdmissionPrepCpuAttributionTests(ITestOutputHelper output) :
             AdmissionFactsTestData.Wait(reader.Derivation.Completion, "CPU replay worker did not stop.");
         }
 
-        void Begin() => current.Begin([goal], kernel, fixture.Repository, "main", null, null, _ => false);
+        void Begin() => current.Begin([goal], kernel, fixture.Repository, "main", null);
     }
 
     private static int Calls(string report, string step)

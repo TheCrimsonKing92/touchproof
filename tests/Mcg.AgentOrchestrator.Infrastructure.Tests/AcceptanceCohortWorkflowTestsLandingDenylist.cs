@@ -10,7 +10,6 @@ public sealed class AcceptanceCohortWorkflowTestsLandingDenylist : AcceptanceCoh
     private const string Ordinary = "src/Ordinary.cs";
 
     [Theory]
-    [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
@@ -81,17 +80,8 @@ public sealed class AcceptanceCohortWorkflowTestsLandingDenylist : AcceptanceCoh
                 var receipt = store.SaveGateReceipt(new AcceptanceCohortReceipt("denylist-cohort", identity,
                     AcceptanceCohortGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
                     GateTestResultPaths: [WritePassingTrx(repo, "denylist-cohort.trx")], ValidForLanding: true));
-                if (recover)
-                {
-                    store.PrepareLanding(receipt, commit, main);
-                    AdvanceForRecovery(repo, main, commit);
-                }
-                else
-                {
-                    var result = LandingExecutor.ExecuteCohort(kernel, goals, workspace, receipt, commit,
-                        store, ConductorAutonomyPolicy.Permissive, eventWriter: writer);
-                    Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
-                }
+                store.PrepareLanding(receipt, commit, main);
+                AdvanceForRecovery(repo, main, commit);
             }
             if (recover)
                 _ = new ConductorDriver(kernel, workspace,

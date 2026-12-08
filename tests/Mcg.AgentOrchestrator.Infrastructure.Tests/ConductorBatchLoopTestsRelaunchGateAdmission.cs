@@ -23,7 +23,6 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
         var output = fixture.Run();
         Assert.Contains("reason=fleet-restart-drain", output);
         Assert.Empty(fixture.AcceptanceCalls);
-        Assert.Equal(0, fixture.CohortCalls);
         AssertWaitingGoalsUnattempted(fixture);
         Assert.True(hold.IsDrainedAcknowledgement(fixture.Root));
         hold.Release(fixture.Root);
@@ -42,7 +41,6 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
         Assert.Equal(1, CountOccurrences(output, HoldLine));
         Assert.DoesNotContain("ACCEPTANCE_COHORT_ENTRY", afterScheduled, StringComparison.Ordinal);
         Assert.DoesNotContain("ACCEPTANCE_TRAIN", afterScheduled, StringComparison.Ordinal);
-        Assert.Equal(0, fixture.CohortCalls);
         Assert.Empty(fixture.GroupedAttempts.ReadAll());
         AssertWaitingGoalsUnattempted(fixture);
     }
@@ -78,7 +76,6 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
         {
             Assert.Contains("ACCEPTANCE_TRAIN tick=1", output, StringComparison.Ordinal);
             Assert.Equal(1, fixture.TrainCalls);
-            Assert.Equal(0, fixture.CohortCalls);
             Assert.Equal("train", Assert.Single(fixture.GroupedAttempts.ReadAll()).Kind);
         }
         else
@@ -118,7 +115,6 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
         Assert.True(File.Exists(record.MetadataPath));
         Assert.False(completion.Task.IsCompleted);
         Assert.Equal(record.AttemptId, Assert.Single(fixture.GroupedAttempts.ReadAll()).AttemptId);
-        Assert.Equal(0, fixture.CohortCalls);
     }
 
     private static string AfterScheduled(string output)
@@ -157,7 +153,6 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
         internal ConductorGroupedGateAttemptCoordinator GroupedAttempts { get; }
         internal ConductorDriver Driver { get; }
         internal List<GoalId> AcceptanceCalls { get; } = [];
-        internal int CohortCalls { get; private set; }
         internal int TrainCalls { get; private set; }
         internal int Handoffs { get; private set; }
 
@@ -212,11 +207,6 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
                     goalId => new GateReadyCandidateRevisionPair(Branch(goalId), MainRevision),
                     goalId => new GateReadyLandingScopeObservation(true, paths[goalId]),
                     (_, _, _) => new GateReadyMergeTreeObservation(true)),
-                runAcceptanceCohort: (_, _, _) =>
-                {
-                    CohortCalls++;
-                    throw new InvalidOperationException("New pair must use a merge train.");
-                },
                 runMergeTrain: grouped ? RunTrain : null,
                 executionDirectory: Root);
             foreach (var goal in WaitingGoals)
