@@ -105,6 +105,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(WorktreeDirtyTreeFallbackTests), "Pins the allowed commands for individual dirty-tree fallback shapes."),
         new(typeof(WorktreeDirtyTreeLaunchBudgetTests), "Pins the ls-tree and status launch shapes of individual dirty-tree checks."),
         new(typeof(WorktreeRootIgnoredInProcessTests), "Checks that a root-level ignore lookup resolves without starting Git."),
+        new(typeof(WorktreeChangeSetScannerDeadlineTests), "Checks that an in-budget scan matches the original digest without invoking the Git fallback."),
         new(typeof(WorktreeSetupTemplateEquivalenceTests), "Pins update-index refreshes and setup probes for worktree template copies."),
         new(typeof(WorktreeTreeDigestEquivalenceTests), "Checks launch shape alongside digest parity for individual fixture states."),
         new(typeof(WorktreeTreeDigestLaunchCountTests), "Pins the exact lookup verbs required for each worktree digest state."),
