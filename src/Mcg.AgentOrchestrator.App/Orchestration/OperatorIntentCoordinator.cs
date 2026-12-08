@@ -299,6 +299,9 @@ internal sealed partial class OperatorIntentCoordinator
                     : $"Applied; recovered durable goal marker {marker}.";
                 recoveredOutcome += OperatorRouteNoteAdmission.Outcome(goal, intent.TaskId, intent.Id);
                 recoveredOutcome += AnswerOutcome(goal, intent);
+                if (intent.Verb == OperatorIntentVerbs.AttributionResolve &&
+                    AttributionResolution?.RecoverRetirementDetail(goal.Id, intent.Id) is { } recoveredDetail)
+                    recoveredOutcome += " " + recoveredDetail;
                 _store.CompleteAsync(
                     intent.Id,
                     ClaimOwner,
@@ -365,9 +368,10 @@ internal sealed partial class OperatorIntentCoordinator
                     break;
                 }
 
+                string? attributionRetirement = null;
                 if (retryClarification != RetryClarificationHandling.Resumed)
                 {
-                    Apply(kernel, goal, intent, () => mutated = true, lifecycleState);
+                    Apply(kernel, goal, intent, () => mutated = true, lifecycleState, out attributionRetirement);
                 }
                 kernel.RecordOperatorIntentApplied(
                     goal.Id,
@@ -393,11 +397,14 @@ internal sealed partial class OperatorIntentCoordinator
                     outcome += " " + OperatorIntentEffectCheck.Describe(blocker);
                 outcome += OperatorRouteNoteAdmission.Outcome(goal, intent.TaskId, intent.Id);
                 outcome += AnswerOutcome(goal, intent);
+                if (attributionRetirement is not null)
+                    outcome += " " + attributionRetirement;
                 AddPendingCompletion(goal.Id.Value, intent.Id, outcome);
                 lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} goal={goal.Id.Value[..8]} result={(retryClarification == RetryClarificationHandling.Resumed ? "retry-resumed-pending-commit" : "applied-pending-commit")}");
                 mutated = true;
                 preserveHold = (appliedVerbs.Count == 0 || preserveHold) &&
-                    (intent.Verb is OperatorIntentVerbs.CriterionEvidenceSupersede or OperatorIntentVerbs.HumanInputDismiss ||
+                    (attributionRetirement is not null ||
+                     intent.Verb is OperatorIntentVerbs.CriterionEvidenceSupersede or OperatorIntentVerbs.HumanInputDismiss ||
                      OwnerQuestionAnswerHoldPreservation.ShouldPreserve(goal.CurrentHold, intent));
                 appliedVerbs.Add(intent.Verb);
                 if (!OperatorIntentBatchPolicy.CanShareTick(intent.Verb) &&
@@ -546,8 +553,10 @@ internal sealed partial class OperatorIntentCoordinator
         Goal goal,
         OperatorIntentRecord intent,
         Action markGoalMutated,
-        GoalLifecycleState? lifecycleState)
+        GoalLifecycleState? lifecycleState,
+        out string? attributionRetirement)
     {
+        attributionRetirement = null;
         ValidateCompletedDutyIntent(goal, intent);
         switch (intent.Verb)
         {
@@ -569,8 +578,9 @@ internal sealed partial class OperatorIntentCoordinator
                 (GateCancellation ?? throw new InvalidOperationException("gate-cancel-unavailable")).Apply(kernel, goal, intent, _utcNow());
                 return;
             case OperatorIntentVerbs.AttributionResolve:
-                (AttributionResolution ?? throw new InvalidOperationException("attribution-resolution-unavailable"))
-                    .Apply(kernel, goal, intent, _utcNow());
+                attributionRetirement =
+                    (AttributionResolution ?? throw new InvalidOperationException("attribution-resolution-unavailable"))
+                        .Apply(kernel, goal, intent, _utcNow());
                 return;
             case OperatorIntentVerbs.ObligationRebind:
                 ObligationRebindIntentHandler.Apply(kernel, goal, intent,

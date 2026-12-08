@@ -463,9 +463,9 @@ internal sealed class SoloBaselineRepairCoordinator(
                     ResolveSoloRepairLanding(workspace, new GoalId(id), main) is not null)
                     landings.Add(candidateGroup.Key, id);
 
-            var validation = _store.ReadRepairValidation(finding, main);
+            var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
             List<SoloRepairGroup> unvalidatedBindings = [];
-            string? findingDisposition = null;
+            string? escalatedLink = null;
             string? selectedGroupDisposition = null;
             var observations = candidates.Select(candidateGroup => (candidateGroup.Key, Group: (SoloRepairGroup?)candidateGroup))
                 .Concat(links.Keys.Where(key => groupKeys.Contains(key) && candidates.All(candidateGroup => candidateGroup.Key != key))
@@ -503,16 +503,27 @@ internal sealed class SoloBaselineRepairCoordinator(
                         unvalidatedBindings.Add(observedGroup);
                 }
                 if (linkState == SoloRepairLinkState.Escalated)
-                    findingDisposition ??= LinkEscalationHold(key);
+                    escalatedLink ??= key;
                 else if (!pass.HasValue && link.BlocksStoredValidation(now))
                     waiting ??= $"Waiting for owning reconciliation of the repair link for group {key}.";
                 if (repair.Group is { } selectedGroup && key == selectedGroup.Key)
                     selectedGroupDisposition = BindingHold(groupState, key, selectedGroup.RepairGoal);
             }
-            findingDisposition ??= landings.Count == 0 ? selectedGroupDisposition : null;
-            if (findingDisposition is not null)
+            if (escalatedLink is not null)
             {
-                bindingDisposition ??= findingDisposition;
+                if (pass.HasValue && main != finding.Baseline)
+                {
+                    validation ??= RunSoloRepairCheck(validationKey, finding, main, main, pending, runBaseline: false);
+                    if (validation.Outcome == "passed" && observeRevisions(goal) == current &&
+                        _store.RetireEscalatedLinkFixedOnMain(goal.Id.Value, finding, main, validationKey))
+                        continue;
+                }
+                bindingDisposition ??= LinkEscalationHold(escalatedLink);
+                continue;
+            }
+            if (landings.Count == 0 && selectedGroupDisposition is not null)
+            {
+                bindingDisposition ??= selectedGroupDisposition;
                 continue;
             }
             if (repair.Goal?.Id == goal.Id)
@@ -524,8 +535,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             // The original attribution already established failure at the finding's baseline.
             if (validation is null && (landed is not null || main != finding.Baseline))
             {
-                validation = RunSoloRepairCheck(SoloBaselineRepairStore.ValidationKey(finding, main), finding, main, main,
-                    pending, runBaseline: false);
+                validation = RunSoloRepairCheck(validationKey, finding, main, main, pending, runBaseline: false);
                 if (validation.Outcome == "passed" && pass is { } validationTick)
                 {
                     foreach (var validated in unvalidatedBindings.Where(binding => landed is null || landings.ContainsKey(binding.Key)))

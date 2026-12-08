@@ -4208,11 +4208,14 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         private readonly string _name;
         private readonly string? _previousValue;
         private readonly string _value;
+        private readonly PrivateOwnedRunRootBinding? _binding;
 
         public EnvVarScope(string name, string value)
         {
             _name = name;
             _value = value;
+            if (name == DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable)
+                _binding = PrivateOwnedRunRootBinding.Bind(new DotnetBuildStorageRoot(value), Path.Combine(value, ".orchestrator"));
             _previousValue = Environment.GetEnvironmentVariable(name);
             Environment.SetEnvironmentVariable(name, value);
         }
@@ -4222,11 +4225,8 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         public void Dispose()
         {
             Environment.SetEnvironmentVariable(_name, _previousValue);
-            if (!string.IsNullOrWhiteSpace(_value) && Directory.Exists(_value))
-            {
-                try { Directory.Delete(_value, recursive: true); }
-                catch { }
-            }
+            _binding?.Dispose();
+            TryDeleteDirectory(_value);
         }
     }
 

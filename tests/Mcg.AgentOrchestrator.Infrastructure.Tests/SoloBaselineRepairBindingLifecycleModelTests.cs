@@ -216,6 +216,48 @@ public sealed class SoloBaselineRepairBindingLifecycleModelTests
         Assert.Equal(withdrawn, model.Row("SELECT * FROM solo_repair_dependency WHERE goal = 'other'"));
     }
 
+    [Theory]
+    [InlineData("FixedOnMain", "fixed-on-main:main:receipt")]
+    [InlineData("OperatorRetired", "operator-resolution:intent")]
+    public void Escalated_link_releases_through_the_evidenced_exit(string reason, string attempt)
+    {
+        using var model = new BindingModel();
+        model.Bind();
+        var link = new Binding.Link("group", "dependent");
+        var release = new Binding.ReleaseEscalated("group", "dependent",
+            Enum.Parse<SoloRepairEscalatedReleaseReason>(reason), attempt, Generation: 0);
+        Assert.Equal(LinkState.Linked, model.Apply(link).Link);
+        Assert.Equal(SoloRepairBindingRejection.NotEscalated, model.Apply(release).Rejection);
+        model.Clock.Advance(TimeSpan.FromDays(7));
+        Assert.Equal(LinkState.Escalated, model.Apply(model.Observation()).Link);
+        Assert.Equal(SoloRepairBindingRejection.AlreadyDisposed, model.Apply(
+            new Binding.Withdraw("group", "dependent", SoloRepairWithdrawalReason.ConflictingProof)).Rejection);
+        Assert.Equal(LinkState.Escalated, model.Apply(model.Observation(validated: true)).Link);
+
+        const string groupQuery = "SELECT * FROM solo_repair_group";
+        const string linkQuery = "SELECT * FROM solo_repair_dependency";
+        var group = model.Row(groupQuery);
+        var outcome = model.Apply(release);
+        Assert.Equal(Transition.Applied, outcome.Kind);
+        Assert.Equal(LinkState.Withdrawn, outcome.Link);
+        var row = Assert.IsType<string>(model.Row(linkQuery));
+        Assert.Contains($"{reason} after Escalated (LinkDeadline): {attempt}", row);
+        Assert.Equal(group, model.Row(groupQuery));
+        model.Reopen();
+        Assert.Equal(Transition.Replayed, model.Apply(release).Kind);
+        Assert.Equal(SoloRepairBindingRejection.NotEscalated,
+            model.Apply(release with { RetirementAttempt = "different" }).Rejection);
+        Assert.Equal(row, model.Row(linkQuery));
+        Assert.Equal(group, model.Row(groupQuery));
+
+        Assert.Equal(GroupState.Bound, model.Apply(new Binding.Rebind("group", "group", "successor", "repair2")).Group);
+        Assert.Equal(SoloRepairBindingRejection.StaleLinkGeneration, model.Apply(link).Rejection);
+        Assert.Equal(LinkState.Linked, model.Apply(link with { Generation = 1 }).Link);
+        model.Clock.Advance(TimeSpan.FromDays(7));
+        Assert.Equal(LinkState.Escalated, model.Apply(model.Observation(identity: "successor")).Link);
+        Assert.Equal(SoloRepairBindingRejection.StaleLinkGeneration, model.Apply(release).Rejection);
+    }
+
     [Fact]
     public void A_new_link_generation_rejects_old_observation_and_withdrawal_at_the_same_time()
     {
@@ -257,6 +299,12 @@ public sealed class SoloBaselineRepairBindingLifecycleModelTests
             row.Contains("7 days"));
         Assert.Contains(rows, row => row.StartsWith("| Linked |") && row.Contains("| Escalated |") &&
             row.Contains("next owning tick") && row.Contains("7 days"));
+        Assert.Contains(rows, row => row.StartsWith("| Escalated |") && row.Contains("FixedOnMain") &&
+            row.Contains("| Withdrawn |") && row.Contains("validated revision and receipt"));
+        Assert.Contains(rows, row => row.StartsWith("| Escalated |") && row.Contains("OperatorRetired") &&
+            row.Contains("| Withdrawn |") && row.Contains("resolve-attribution") && row.Contains("evidence"));
+        Assert.Contains(rows, row => row.StartsWith("| Escalated |") && row[13..].Contains("| Escalated |") &&
+            row.Contains("Main is unmoved") && row.Contains("fails or is unavailable"));
         Assert.Contains(section.Split('\n'), row => row.Contains("| Restart |") &&
             row.Contains("SoloBaselineRepairTransitions.Apply") && row.Contains("Legacy clocks"));
         Assert.Contains("3. **Solo repair group pointing at an abandoned repair goal, M3 Bound.** `SoloBaselineRepairTransitions.Apply`", doc);
