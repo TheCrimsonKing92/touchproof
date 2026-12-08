@@ -229,10 +229,11 @@ public sealed class SourceReaderAnalysisCacheTests
         var oldKey = 0.ToString("x64");
         var oldPath = cache.EntryPath(oldKey)!;
         var timestamp = File.GetLastWriteTimeUtc(oldPath);
-        var replacement = JsonNode.Parse(File.ReadAllText(oldPath))!.AsObject();
+        var replacement = JsonNode.Parse(SourceReaderStoredPayload.Decode(
+            File.ReadAllBytes(oldPath), SourceReaderAnalysisCache.MaxEntryBytes)!)!.AsObject();
         replacement["ReaderOwners"] = new JsonArray(JsonValue.Create("Replacement"));
         var stagedPath = oldPath + ".legacy.tmp";
-        File.WriteAllText(stagedPath, replacement.ToJsonString());
+        File.WriteAllBytes(stagedPath, SourceReaderStoredPayload.Encode(System.Text.Encoding.UTF8.GetBytes(replacement.ToJsonString())));
         File.SetLastWriteTimeUtc(stagedPath, timestamp);
 
         var publisher = new SourceReaderAnalysisCache(storage.Path)
@@ -442,7 +443,8 @@ public sealed class SourceReaderAnalysisCacheTests
         var cache = new SourceReaderAnalysisCache(storage.Path);
         using (SourceReaderAnalysisCache.Use(cache)) AssertNames(sources, "Sample.FirstTests");
         var entry = Assert.IsType<string>(cache.EntryPath(SourceReaderAnalysisCache.Key(sources)));
-        var valid = File.ReadAllText(entry);
+        var valid = System.Text.Encoding.UTF8.GetString(SourceReaderStoredPayload.Decode(
+            File.ReadAllBytes(entry), SourceReaderAnalysisCache.MaxEntryBytes)!);
         var envelope = Assert.IsType<JsonObject>(JsonNode.Parse(valid));
         switch (damage)
         {
@@ -453,13 +455,13 @@ public sealed class SourceReaderAnalysisCacheTests
             case "null-owner": envelope["ReaderOwners"] = new JsonArray((JsonNode?)null); break;
             case "wrong-shape": envelope["DeclaresSnapshotCache"] = "yes"; break;
         }
-        File.WriteAllText(entry, damage switch
+        File.WriteAllBytes(entry, SourceReaderStoredPayload.Encode(System.Text.Encoding.UTF8.GetBytes(damage switch
         {
             "corrupt" => "not JSON",
             "truncated" => valid[..(valid.Length / 2)],
             "null" => "null",
             _ => envelope.ToJsonString()
-        });
+        })));
 
         var fresh = new SourceReaderAnalysisCache(storage.Path);
         using (SourceReaderAnalysisCache.Use(fresh)) AssertNames(sources, "Sample.FirstTests");

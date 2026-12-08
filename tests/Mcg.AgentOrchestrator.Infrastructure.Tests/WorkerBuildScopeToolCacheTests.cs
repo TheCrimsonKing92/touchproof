@@ -88,6 +88,41 @@ public sealed class WorkerBuildScopeToolCacheTests
     }
 
     [Xunit.Fact]
+    public void Helper_StubbedMultiRidBuild_PublishesAndReusesRuntimeClosure()
+    {
+        using var fixture = new WorkerBuildScopeToolCacheFixture();
+        var work = fixture.Work("work");
+        var coldLog = Path.Combine(fixture.Parent, "cold.txt");
+        var cold = WorkerBuildScopeToolCacheFixture.Run(fixture.Helper(work, "stub", coldLog));
+        Success(cold);
+        Assert.Contains("cache=miss", CacheLine(cold.Stdout));
+        Assert.Single(BuildVectors(coldLog));
+        Assert.DoesNotContain("[\"--info\"]", File.ReadAllLines(coldLog));
+        var entry = Assert.Single(Directory.GetDirectories(fixture.Cache));
+        WorkerBuildScopeToolCacheFixture.ValidEntry(entry);
+        AssertClosureEntry(entry);
+
+        var hit = "scope-tool: cache=hit digest=" + Path.GetFileName(entry)[..12];
+        var warmLog = Path.Combine(fixture.Parent, "warm.txt");
+        var warm = WorkerBuildScopeToolCacheFixture.Run(fixture.Helper(work, "fail", warmLog));
+        Success(warm);
+        Assert.Equal(hit, CacheLine(warm.Stdout));
+        Assert.Empty(BuildVectors(warmLog));
+        Assert.Equal(ScopeLine(cold.Stdout), ScopeLine(warm.Stdout));
+
+        // Re-create the full-output entry layout to compare the same scope invocation.
+        fixture.RestoreFullBuildOutput(entry);
+        Assert.Contains(EntryFiles(entry), file => file.StartsWith("runtimes/linux-", StringComparison.Ordinal));
+        Assert.Contains(EntryFiles(entry), file => file.StartsWith("runtimes/osx-", StringComparison.Ordinal));
+        var fullLog = Path.Combine(fixture.Parent, "full.txt");
+        var full = WorkerBuildScopeToolCacheFixture.Run(fixture.Helper(work, "fail", fullLog));
+        Success(full);
+        Assert.Equal(hit, CacheLine(full.Stdout));
+        Assert.Empty(BuildVectors(fullLog));
+        Assert.Equal(ScopeLine(full.Stdout), ScopeLine(cold.Stdout));
+    }
+
+    [Xunit.Fact]
     public void FinalScopeRecheck_ConcurrentBudgetSweep_ReusesSameToolAndScope()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory-rename sharing semantics.");
@@ -101,6 +136,7 @@ public sealed class WorkerBuildScopeToolCacheTests
         var entry = Assert.Single(Directory.GetDirectories(fixture.Cache));
         var dll = Path.Combine(entry, "WorkerBuildScopeTool.dll");
         WorkerBuildScopeToolCacheFixture.ValidEntry(entry);
+        AssertClosureEntry(entry);
 
         var warmLog = Path.Combine(fixture.Parent, "warm.txt");
         var warm = WorkerBuildScopeToolCacheFixture.Run(fixture.Helper(work, "stub", warmLog));
@@ -161,6 +197,15 @@ public sealed class WorkerBuildScopeToolCacheTests
         Assert.Equal(EvidenceRetentionAction.Deleted, Assert.Single(afterRelease, decision => decision.Path == entry).Action);
         Assert.False(Directory.Exists(entry));
     }
+
+    private static void AssertClosureEntry(string entry) =>
+        Assert.Equal(WorkerBuildScopeToolCacheFixture.ExpectedClosure.Order(StringComparer.Ordinal).ToArray(), EntryFiles(entry));
+
+    private static string[] EntryFiles(string entry) =>
+        Directory.EnumerateFiles(entry, "*", SearchOption.AllDirectories)
+            .Select(file => Path.GetRelativePath(entry, file).Replace('\\', '/'))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
 
     private void Success(TestChildProcessCapture.Result result)
     {

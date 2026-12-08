@@ -7,7 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
-    private static readonly TimeSpan DefaultDeveloperCompletionStructuralPreflightBound = BoundedStructuralPreflight.DefaultBound;
+    private readonly DeveloperCompletionStructuralPreflightMemo _structuralPreflightMemo = new();
     private Func<string, DeveloperCompletionStructuralFindings> _runDeveloperCompletionStructuralPreflight =
         path => DeveloperCompletionStructuralPreflight.Evaluate(path);
     private Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, RetryCorrectionObligation?, TaskSpec>? _retryDeveloperAfterStructuralPreflight;
@@ -18,7 +18,7 @@ internal sealed partial class ConductorDriver
     private Func<string, string, string, TestFirstScopeResult> _readTestFirstScope = TestFirstScopeCheck.Read;
     internal void OverrideTestFirstScopeReaderForTests(Func<string, string, string, TestFirstScopeResult> read) =>
         _readTestFirstScope = read ?? throw new ArgumentNullException(nameof(read));
-    private TimeSpan _developerCompletionStructuralPreflightBound = DefaultDeveloperCompletionStructuralPreflightBound;
+    private TimeSpan _developerCompletionStructuralPreflightBound = BoundedStructuralPreflight.DefaultBound;
     internal void ConfigureDeveloperCompletionStructuralPreflightRetry(AgentOrchestratorKernel kernel, ConductorConflictIntegration? integration = null)
     {
         _testerCompletionKernel = kernel;
@@ -54,7 +54,7 @@ internal sealed partial class ConductorDriver
         if (TestFirstScopeCheck.SelectCheckpoint(goal) is { } checkpoint)
         {
             var author = goal.Tasks.First(task => task.RequiredRole == AgentRole.Developer);
-            var scope = _readTestFirstScope(GoalWorktrees.WorktreePath(_executionDirectory, goal.Id), _integrationBranch, author.Id.Value);
+            var scope = ConductorTickStepLedger.MeasureWalkSubstep("candidate-test-first-scope", () => _readTestFirstScope(GoalWorktrees.WorktreePath(_executionDirectory, goal.Id), _integrationBranch, author.Id.Value));
             if (scope.Outcome != TestFirstScopeCheck.ScopeOutcome.Skipped)
                 scope = TestFirstScopeCheck.Evaluate(checkpoint.Kind, scope.AuthorChanges, scope.ImplementerTouchedAuthoredPaths);
             var repeat = TestFirstScopeCheck.IsRepeat(goal, checkpoint.Developer.Id);
@@ -78,7 +78,7 @@ internal sealed partial class ConductorDriver
         var worktreePath = GoalWorktrees.WorktreePath(_executionDirectory, goal.Id);
         if (!Directory.Exists(worktreePath)) return false;
 
-        var candidateSha = _getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        var candidateSha = ConductorTickStepLedger.ObserveWalkSubstepCandidate(_getPreReviewEvidenceContext(goal).CandidateSha?.Trim());
         if (PreTesterEvidenceIndexLines.Latest(goal, testerTask.Id, candidateSha)?.Outcome == "started")
         {
             return TryRunPreTesterDeferredEvidence(
@@ -88,8 +88,8 @@ internal sealed partial class ConductorDriver
         DeveloperCompletionStructuralFindings findings;
         try
         {
-            findings = BoundedStructuralPreflight.Run(() => _runDeveloperCompletionStructuralPreflight(worktreePath),
-                _developerCompletionStructuralPreflightBound);
+            findings = _structuralPreflightMemo.Run(goal.Id, worktreePath, _integrationBranch,
+                _cohortWorkspace?.ProjectHomeDirectoryOrNull, () => _runDeveloperCompletionStructuralPreflight(worktreePath), _developerCompletionStructuralPreflightBound);
         }
         catch (Exception exception) when (exception is TimeoutException or JsonException or IOException or UnauthorizedAccessException)
         {
