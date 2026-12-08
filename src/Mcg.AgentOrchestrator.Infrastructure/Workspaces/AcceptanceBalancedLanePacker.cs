@@ -6,7 +6,7 @@ internal static class AcceptanceBalancedLanePacker
 {
     internal const double SelectedTargetSeconds = 360;
 
-    private static string CollectionGroup(AcceptanceTestClassDescriptor item) =>
+    internal static string CollectionGroup(AcceptanceTestClassDescriptor item) =>
         item.Collection is null ? "class:" + item.FullName : "collection:" + item.Collection;
 
     internal static AcceptanceBalancedLaneLayout Pack(IReadOnlyList<AcceptanceTestClassDescriptor> classes,
@@ -62,7 +62,7 @@ internal static class AcceptanceBalancedLanePacker
 
     internal static IReadOnlyList<AcceptanceSelectedLaneCosts> PackSelected(
         IReadOnlyDictionary<string, double> costs, IReadOnlyDictionary<string, AcceptanceTestClassDescriptor> classes,
-        int minimumLanes)
+        int minimumLanes, IReadOnlySet<string> fallbackClasses)
     {
         var groups = costs.OrderBy(item => item.Key, StringComparer.Ordinal)
             .GroupBy(item => CollectionGroup(classes[item.Key]), StringComparer.Ordinal)
@@ -90,7 +90,8 @@ internal static class AcceptanceBalancedLanePacker
             }
         }
         return bins.Where(bin => bin.Members.Count > 0).Select(bin => new AcceptanceSelectedLaneCosts(
-            bin.Members.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal), bin.SingleGroup)).ToArray();
+            bin.Members.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal), bin.SingleGroup,
+            bin.Members.Select(item => item.Key).Where(fallbackClasses.Contains).ToHashSet(StringComparer.Ordinal))).ToArray();
     }
 
     internal static double Median(IEnumerable<double> values)

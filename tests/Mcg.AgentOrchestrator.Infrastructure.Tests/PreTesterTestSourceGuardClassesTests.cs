@@ -96,9 +96,8 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
         Assert.Equal(guardNames.Length + SharedNames.Length, selected.Count);
         try
         {
-            // Budget includes TestOutputFolderWriteGuardTests as a dedicated source guard.
-            // It also includes the new StorageRetentionRootedWriterSourceGuardTests.
-            Assert.InRange(selected.Count, 1, 59);
+            // Include OwnedRunRootTestBindingGuardTests in the previous 59-class budget.
+            Assert.InRange(selected.Count, 1, 60);
         }
         catch
         {
