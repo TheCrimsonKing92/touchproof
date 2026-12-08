@@ -8,24 +8,6 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
 {
     private const string GoalPath = "src/goal.txt";
     private const string SiblingPath = "docs/sibling.txt";
-    private const string OperatorScope = "operator:native-observation";
-
-    [Fact]
-    public void StaleFullGateMember_PassedCohortReceiptBindsTestedCandidateAndLands()
-    {
-        using var fixture = CreateFixture();
-
-        var result = ExecuteCohort(fixture);
-
-        Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
-        Assert.Null(result.CriterionEvidenceBlockedGoalIds);
-        Assert.DoesNotContain("commit-count-mismatch", result.Message, StringComparison.Ordinal);
-        Assert.Equal(fixture.Cohort.CommitRevision, RunGitOutput(fixture.Repository, "rev-parse", "main").Trim());
-        AssertDirectBinding(fixture);
-        var sibling = Assert.Single(fixture.Goals[1].CriterionEvidenceObligations);
-        Assert.Equal("operator mapping by reviewer", sibling.Provenance);
-        Assert.True(sibling.HasSatisfiedEvidenceFor(fixture.Receipt.Identity.Members[1].CandidateRevision));
-    }
 
     [Fact]
     public void CohortLandingRecovery_BindsStaleFullGateFromReceiptAndRecordsLanded()
@@ -95,38 +77,6 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
         Assert.Equal(original, Assert.Single(absent.CriterionEvidenceObligations));
     }
 
-    [Fact]
-    public void OperatorOwnedControl_StaysBoundAndHoldsWithCommitCountMismatch()
-    {
-        using var fixture = CreateFixture(OperatorScope);
-
-        var result = ExecuteCohort(fixture);
-
-        Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
-        Assert.NotNull(result.CriterionEvidenceBlockedGoalIds);
-        Assert.Contains(fixture.Goal.Id, result.CriterionEvidenceBlockedGoalIds);
-        Assert.Contains("reason=commit-count-mismatch", result.Message, StringComparison.Ordinal);
-        Assert.Equal(fixture.Main, RunGitOutput(fixture.Repository, "rev-parse", "main").Trim());
-        AssertDirectBinding(fixture);
-        AssertOperatorBinding(fixture, OperatorScope);
-    }
-
-    [Fact]
-    public void NonAcceptanceOwnedFullGateObligation_IsNotBound()
-    {
-        using var fixture = CreateFixture(CriterionEvidenceScopes.FullAcceptanceGate);
-
-        var result = ExecuteCohort(fixture);
-
-        Assert.Equal(GroupedLandingOutcome.RetryableHold, result.Outcome);
-        AssertDirectBinding(fixture);
-        AssertOperatorBinding(fixture, CriterionEvidenceScopes.FullAcceptanceGate);
-    }
-
-    private static GroupedLandingResult ExecuteCohort(Fixture fixture) =>
-        LandingExecutor.ExecuteCohort(fixture.Kernel, fixture.Goals, fixture.Workspace,
-            fixture.Receipt, fixture.Cohort.CommitRevision, fixture.Store, ConductorAutonomyPolicy.Permissive);
-
     private static void AssertDirectBinding(Fixture fixture)
     {
         var fullGate = fixture.Goal.CriterionEvidenceObligations.Where(item =>
@@ -148,17 +98,7 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
                 "conductor:criterion-evidence-patch-carry" or "conductor:obligation-auto-rebind");
     }
 
-    private static void AssertOperatorBinding(Fixture fixture, string scope)
-    {
-        var control = Assert.Single(fixture.Goal.GetLandingPrerequisiteObligations(fixture.Candidate));
-        Assert.Equal(CriterionEvidenceOwner.Operator, control.Owner);
-        Assert.Equal(scope, control.RequiredScope);
-        Assert.Equal(fixture.Bound, control.ExpectedCandidateSha);
-        Assert.Equal("operator mapping by operator", control.Provenance);
-        Assert.True(control.HasSatisfiedEvidenceFor(fixture.Bound));
-    }
-
-    private static Fixture CreateFixture(string? controlScope = null)
+    private static Fixture CreateFixture()
     {
         var repository = CreateAcceptanceCohortRepository();
         AcceptanceCohortWorkspace? cohort = null;
@@ -170,7 +110,7 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
             var sibling = CreateCompletedGoal(kernel, $"Update {SiblingPath}", repository);
             var firstBranch = GoalWorktrees.BranchName(goal.Id);
             var (_, bound) = CreateCandidate(repository, goal.Id.Value, GoalPath, "reviewed content");
-            BindObligations(kernel, goal, bound, ["Full acceptance passes", "Goal content preserved"], controlScope);
+            BindObligations(kernel, goal, bound, ["Full acceptance passes", "Goal content preserved"]);
 
             CommitFixtureFile(repository, "src/main.txt", "main changes");
             var main = RunGitOutput(repository, "rev-parse", "main").Trim();
@@ -228,23 +168,12 @@ public sealed class PassedCohortFullGateBindTests : AcceptanceCohortWorkflowTest
     }
 
     private static void BindObligations(
-        AgentOrchestratorKernel kernel, Goal goal, string bound, string[] acceptanceCriteria, string? controlScope = null)
+        AgentOrchestratorKernel kernel, Goal goal, string bound, string[] acceptanceCriteria)
     {
-        const string controlCriterion = "Operator observes the result";
-        string[] criteria = controlScope is null ? acceptanceCriteria : [.. acceptanceCriteria, controlCriterion];
-        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective, criteria, VerificationClass.TestVerifiable, [], [])
-        {
-            OperatorOwnedAcceptanceCriteria = controlScope is null ? [] : [controlCriterion]
-        });
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective, acceptanceCriteria, VerificationClass.TestVerifiable, [], []));
         for (var index = 0; index < acceptanceCriteria.Length; index++)
             kernel.MapCriterionEvidenceOwner(goal.Id, index, 1, CriterionEvidenceOwner.Acceptance,
                 "reviewer", CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: bound);
-
-        if (controlScope is null) return;
-        var control = kernel.MapCriterionEvidenceOwner(goal.Id, acceptanceCriteria.Length, 1, CriterionEvidenceOwner.Operator,
-            "operator", controlScope, expectedCandidateSha: bound);
-        kernel.RecordCriterionEvidence(goal.Id, control.Id, control.Owner, bound, "operator-evidence", controlScope,
-            passed: true, detail: "Observed the bound candidate.");
     }
 
     private sealed record Fixture(

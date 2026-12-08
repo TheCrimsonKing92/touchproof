@@ -9,7 +9,7 @@ public sealed class AcceptanceAdmissionPathSetTests
         [
             "AcceptanceHolderIdentity.cs", "AcceptanceHolderLease.cs", "AcceptanceJobCustodianHost.cs",
             "ConductorBatchLoop.LiveAcceptanceAdmission.cs", "ConductorBatchLoop.ParallelAcceptanceAdmission.cs",
-            "ConductorDriver.AcceptanceCohortExecution.cs",
+            "ConductorDriver.CohortGateRetirement.cs",
             "ConductorDriver.GroupedGateAttempts.cs", "ConductorDriver.MergeTrains.cs",
             "ConductorGroupedGateAttemptHost.cs", "ConductorGroupedGateAttempts.cs",
             "ConductorLiveGroupedGateCount.cs", "ConductorOrphanGateAttemptAdoption.cs",

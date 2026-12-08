@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -9,15 +8,23 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed class UnstoredGoalBuildRootRetention(
     DotnetBuildStorageRoot storageRoot,
     IOwnedRunRootStore ownedRoots,
-    Func<int, bool> isOwnerRunning,
+    Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> inspectOwner,
     TimeProvider timeProvider)
 {
+    internal UnstoredGoalBuildRootRetention(
+        DotnetBuildStorageRoot storageRoot, IOwnedRunRootStore ownedRoots,
+        Func<int, bool> isOwnerRunning, TimeProvider timeProvider)
+        : this(storageRoot, ownedRoots, TerminalBuildRootOwnerIdentity.FromRunningProbe(isOwnerRunning), timeProvider)
+    {
+    }
+
     public UnstoredGoalBuildRootRetentionResult Run(
         IReadOnlyCollection<string> storedGoalIds, IReadOnlyCollection<string> discoveredStorePaths,
         int retentionDays, int maxInspections, long maxReclaimBytes, string? cursor)
     {
         var kept = new Dictionary<UnstoredGoalBuildRootKeepReason, int>();
         var reclaimed = new List<string>();
+        var targets = new List<BuildRootReclaimTarget>();
         if (retentionDays == 0) return new(0, 0, 0, kept, reclaimed, null, string.Empty);
         ArgumentOutOfRangeException.ThrowIfNegative(retentionDays);
         ArgumentOutOfRangeException.ThrowIfNegative(maxInspections);
@@ -25,6 +32,7 @@ internal sealed class UnstoredGoalBuildRootRetention(
         var byReason = new Dictionary<string, long>(StringComparer.Ordinal);
         var cutoff = timeProvider.GetUtcNow().AddDays(-retentionDays);
         var reclaimFolder = Path.Combine(storageRoot.RootPath, "goal-root-reclaim");
+        var policy = FormattableString.Invariant($"unstored-goal window-days={retentionDays}");
         var prefixes = storedGoalIds.Where(id => id.Length >= 8)
             .Select(id => id[..8]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -67,34 +75,53 @@ internal sealed class UnstoredGoalBuildRootRetention(
             {
                 inspected++;
                 nextCursor = name;
+                var observation = "lease absent";
+                void Record(BuildRootReclaimOutcome outcome, string reason, (long Files, long Bytes) size) =>
+                    targets.Add(new(root, BuildRootReclaimTarget.UnstoredGoalRetention, observation,
+                        policy, outcome, reason, size.Files, size.Bytes));
+
+                void KeepTarget(UnstoredGoalBuildRootKeepReason reason)
+                {
+                    Keep(reason);
+                    Record(BuildRootReclaimOutcome.Kept, BuildRootReclaimTarget.FormatReason(reason),
+                        BuildRootReclaimTarget.MeasureTree(root));
+                }
+
                 if (ownedRoots.ReadRegisteredPaths([root]).Contains(root))
                 {
-                    Keep(UnstoredGoalBuildRootKeepReason.RegisteredOwnedRoot);
+                    observation = "registered owned root";
+                    KeepTarget(UnstoredGoalBuildRootKeepReason.RegisteredOwnedRoot);
                     continue;
                 }
                 var leaseAbsent = false;
                 var checkLease = Directory.Exists(Path.Combine(root, "lease")) && !(leaseAbsent = IsLeaseFileAbsent(root));
+                GoalLease lease = default;
+                TerminalBuildRootOwnerInspection inspection = default;
                 if (checkLease)
                 {
-                    if (!TryReadLease(root, name, out var owner, out var lastUsed, out var repository))
+                    if (!TryReadLease(root, name, out lease))
                     {
-                        Keep(UnstoredGoalBuildRootKeepReason.LeaseUnreadable);
+                        observation = "lease unreadable";
+                        KeepTarget(UnstoredGoalBuildRootKeepReason.LeaseUnreadable);
                         continue;
                     }
-                    if (lastUsed > cutoff)
+                    observation = $"owner pid={lease.ProcessId} recorded in lease";
+                    if (lease.LastUsed > cutoff)
                     {
-                        Keep(UnstoredGoalBuildRootKeepReason.WithinWindow);
+                        KeepTarget(UnstoredGoalBuildRootKeepReason.WithinWindow);
                         continue;
                     }
-                    var store = Path.GetFullPath(Path.Combine(repository, ".orchestrator", "state.db"));
+                    var store = Path.GetFullPath(Path.Combine(lease.RepositoryRoot, ".orchestrator", "state.db"));
                     if (File.Exists(store) && !stores.Contains(store))
                     {
-                        Keep(UnstoredGoalBuildRootKeepReason.ForeignStore);
+                        KeepTarget(UnstoredGoalBuildRootKeepReason.ForeignStore);
                         continue;
                     }
-                    if (isOwnerRunning(owner))
+                    inspection = inspectOwner(lease.ProcessId, lease.StartedAt);
+                    observation = inspection.Evidence;
+                    if (inspection.ProtectsRoot)
                     {
-                        Keep(UnstoredGoalBuildRootKeepReason.OwnerLive);
+                        KeepTarget(UnstoredGoalBuildRootKeepReason.OwnerLive);
                         continue;
                     }
                 }
@@ -108,56 +135,76 @@ internal sealed class UnstoredGoalBuildRootRetention(
                             IgnoreInaccessible = false
                         }).Any(entry => entry.LastWriteTimeUtc > cutoff.UtcDateTime))
                     {
-                        Keep(leaseAbsent ? UnstoredGoalBuildRootKeepReason.LeaseAbsent : UnstoredGoalBuildRootKeepReason.WithinWindow);
+                        KeepTarget(leaseAbsent ? UnstoredGoalBuildRootKeepReason.LeaseAbsent : UnstoredGoalBuildRootKeepReason.WithinWindow);
                         continue;
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    Keep(UnstoredGoalBuildRootKeepReason.TreeUnreadable);
+                    KeepTarget(UnstoredGoalBuildRootKeepReason.TreeUnreadable);
                     continue;
                 }
                 if (bytes >= maxReclaimBytes)
                 {
-                    Keep(UnstoredGoalBuildRootKeepReason.BudgetExhausted);
+                    KeepTarget(UnstoredGoalBuildRootKeepReason.BudgetExhausted);
                     continue;
                 }
                 var renamed = Path.Combine(reclaimFolder, $"{name}-unstored-{timeProvider.GetUtcNow().UtcTicks}");
                 try
                 {
                     Directory.CreateDirectory(reclaimFolder);
+                    if (checkLease)
+                    {
+                        if (!TryReadLease(root, name, out var currentLease))
+                        {
+                            KeepTarget(UnstoredGoalBuildRootKeepReason.OwnerLive);
+                            continue;
+                        }
+                        var currentInspection = inspectOwner(currentLease.ProcessId, currentLease.StartedAt);
+                        observation = currentInspection.Evidence;
+                        if (currentLease != lease || currentInspection != inspection || currentInspection.ProtectsRoot)
+                        {
+                            KeepTarget(UnstoredGoalBuildRootKeepReason.OwnerLive);
+                            continue;
+                        }
+                    }
+                    else if (!IsLeaseFileAbsent(root, allowMissingFolder: true))
+                    {
+                        observation = "lease changed before relocation";
+                        KeepTarget(UnstoredGoalBuildRootKeepReason.OwnerLive);
+                        continue;
+                    }
                     Directory.Move(root, renamed);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    Keep(UnstoredGoalBuildRootKeepReason.Held);
+                    KeepTarget(UnstoredGoalBuildRootKeepReason.Held);
                     continue;
                 }
+                (long Files, long Bytes)? measurement = null;
                 try
                 {
-                    var size = Directory.EnumerateFiles(renamed, "*", new EnumerationOptions
-                    {
-                        RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint,
-                        IgnoreInaccessible = false
-                    }).Sum(path => new FileInfo(path).Length);
+                    var size = BuildRootReclaimTarget.MeasureForRemoval(renamed);
+                    measurement = size;
                     Directory.Delete(renamed, recursive: true);
-                    bytes += size;
-                    if (size > 0)
-                    {
-                        var reason = checkLease ? "lease-aged" : "lease-absent";
-                        byReason[reason] = byReason.GetValueOrDefault(reason) + size;
-                    }
+                    bytes += size.Bytes;
+                    var reason = checkLease ? "lease-aged" : "lease-absent";
+                    if (size.Bytes > 0)
+                        byReason[reason] = byReason.GetValueOrDefault(reason) + size.Bytes;
                     reclaimed.Add(root);
+                    Record(BuildRootReclaimOutcome.Reclaimed, reason, size);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     Keep(UnstoredGoalBuildRootKeepReason.RemovalFailed);
+                    Record(BuildRootReclaimOutcome.Failed, "removal-failed",
+                        measurement ?? BuildRootReclaimTarget.MeasureTree(renamed));
                 }
             }
         }
         var reasons = string.Join(",", Enum.GetValues<UnstoredGoalBuildRootKeepReason>()
             .Where(reason => kept.GetValueOrDefault(reason) > 0)
-            .Select(reason => $"{Regex.Replace(reason.ToString(), "([a-z])([A-Z])", "$1-$2").ToLowerInvariant()}:{kept[reason]}"));
+            .Select(reason => $"{BuildRootReclaimTarget.FormatReason(reason)}:{kept[reason]}"));
         var reclaimedByReason = string.Join(",", new[] { "lease-aged", "lease-absent" }
             .Where(byReason.ContainsKey)
             .Select(reason => FormattableString.Invariant($"{reason}:{byReason[reason]}")));
@@ -166,7 +213,8 @@ internal sealed class UnstoredGoalBuildRootRetention(
         return new(inspected, reclaimed.Count, bytes, kept, reclaimed, nextCursor,
             summary + $" reclaimed-bytes-by-reason={(reclaimedByReason.Length == 0 ? "none" : reclaimedByReason)}")
         {
-            ReclaimedBytesByReason = byReason.AsReadOnly()
+            ReclaimedBytesByReason = byReason.AsReadOnly(),
+            Targets = targets.AsReadOnly()
         };
     }
 
@@ -187,9 +235,21 @@ internal sealed class UnstoredGoalBuildRootRetention(
         return false;
     }
 
-    private bool IsLeaseFileAbsent(string root)
+    private bool IsLeaseFileAbsent(string root, bool allowMissingFolder = false)
     {
         var folder = Path.Combine(root, "lease");
+        if (allowMissingFolder)
+        {
+            try { File.GetAttributes(folder); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return IsContainedDirectory(root);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
         if (!IsContainedDirectory(folder)) return false;
         try
         {
@@ -203,29 +263,31 @@ internal sealed class UnstoredGoalBuildRootRetention(
         return false;
     }
 
-    private bool TryReadLease(string root, string prefix, out int owner,
-        out DateTimeOffset lastUsed, out string repository)
+    private readonly record struct GoalLease(
+        string Content, int ProcessId, DateTimeOffset? StartedAt, DateTimeOffset LastUsed, string RepositoryRoot);
+
+    private bool TryReadLease(string root, string prefix, out GoalLease snapshot)
     {
-        owner = 0;
-        lastUsed = default;
-        repository = string.Empty;
+        snapshot = default;
         try
         {
             var folder = Path.Combine(root, "lease");
             var path = Path.Combine(folder, "lease.json");
             if (!IsContainedDirectory(folder) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 return false;
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            var content = File.ReadAllText(path);
+            using var document = JsonDocument.Parse(content);
             var lease = document.RootElement;
             if (!lease.TryGetProperty("goalId", out var id) || id.ValueKind != JsonValueKind.String ||
                 id.GetString() is not { Length: 32 } goal || !goal.All(Uri.IsHexDigit) ||
                 !goal.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                !lease.TryGetProperty("ownerProcessId", out var pid) || !pid.TryGetInt32(out owner) || owner <= 0 ||
+                !lease.TryGetProperty("ownerProcessId", out var pid) || !pid.TryGetInt32(out var owner) || owner <= 0 ||
                 !lease.TryGetProperty("lastUsedAt", out var used) || used.ValueKind != JsonValueKind.String ||
-                !DateTimeOffset.TryParse(used.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out lastUsed) ||
+                !DateTimeOffset.TryParse(used.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUsed) ||
+                !TerminalBuildRootRetention.TryReadOwnerStartTime(lease, out var startedAt) ||
                 !lease.TryGetProperty("repositoryRoot", out var repo) || repo.ValueKind != JsonValueKind.String ||
                 string.IsNullOrWhiteSpace(repo.GetString())) return false;
-            repository = Path.GetFullPath(repo.GetString()!);
+            snapshot = new(content, owner, startedAt, lastUsed, Path.GetFullPath(repo.GetString()!));
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or

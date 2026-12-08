@@ -10,12 +10,10 @@ public sealed class WorkflowDecisionCoverageRatchetTests
     internal static readonly string[] AllowList =
     [
         "AcceptanceCriterionEvidence.cs : RecordAndCreateHold : Criterion evidence diagnostic becomes an undecided hold.",
-        "ConductorAcceptanceCohorts.cs : CohortGateFaulted : Cohort fault creates held member results without decisions.",
         "ConductorBatchLoop.ActivationAdmissionProbe.cs : RecordActivationAdmissionWaitingForProbe : Name-only helper scanning treats the unrelated probe Waiting callback as an outcome helper.",
         "ConductorBatchLoop.ParallelAcceptanceCompletion.cs : CompleteParallelAcceptanceRun : Completion recovery holds lack typed attribution.",
         "ConductorBatchLoop.ParallelAcceptanceCompletion.cs : ParallelAcceptanceHeld : Parallel acceptance hold factory sets only ownership.",
         "ConductorBatchLoop.cs : EscalateParallelAcceptanceSafely : Exception fallback escalation has no policy decision.",
-        "ConductorDriver.AcceptanceCohortExecution.cs : CohortHeld : Cohort hold member results have no decisions.",
         "ConductorDriver.DeferredNoChangeEvidence.cs : TryRunDeferredNoChangeEvidence : Deferred evidence escalation and pending hold lack attribution.",
         "ConductorDriver.DeveloperCompletionStructuralPreflight.cs : TryRunDeveloperCompletionStructuralPreflight : Conflict integration validation failure escalates without a typed decision.",
         "ConductorDriver.FindingEvidenceDeveloperHandoff.cs : TryRouteDeliveredFindingEvidenceToDeveloper : Developer evidence handoff hold has no decision.",

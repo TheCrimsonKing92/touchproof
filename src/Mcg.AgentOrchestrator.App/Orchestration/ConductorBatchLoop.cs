@@ -1663,7 +1663,7 @@ internal sealed partial class ConductorBatchLoop
                     lastGoalDisposition,
                     changedGoalLines,
                     ShouldAlwaysEmitDisposition(result.Outcome),
-                    emitUnchanged: PassedCohortReceiptApprovalHold.IsReadOnlyReservation(result))))
+                    emitUnchanged: false)))
                 {
                     // Changed held advances are already included by the before/after comparison.
                     if (!result.IsHeld)
