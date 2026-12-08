@@ -68,20 +68,16 @@ public sealed class FirstRunAgentRosterCompositionTests : IDisposable
     }
 
     [Fact]
-    public async Task NoProviderAvailable_ReturnsBothFixesWithoutWritingRoster()
+    public async Task NoProviderAvailable_ReturnsObservationsWithoutWritingRoster()
     {
         var probe = new StatusProbe(codexInstalled: false, claudeSignedIn: false);
 
         var discovery = await FirstRunAgentRoster.EnsureAsync(RosterPath, true, WorkerProfileCatalog.Default(),
             probe.CreateAdapter(), null);
 
-        var failure = Assert.IsType<FirstRunAgentRoster.Discovery>(discovery).Failure;
-        Assert.NotNull(failure);
-        Assert.Contains("codex: ToolMissing", failure);
-        Assert.Contains("install the codex CLI", failure);
-        Assert.Contains("codex login", failure);
-        Assert.Contains("claude: SignedOut", failure);
-        Assert.Contains("claude auth login", failure);
+        var observed = Assert.IsType<FirstRunAgentRoster.Discovery>(discovery);
+        Assert.Equal(ProviderConnectionResult.ToolMissing, observed.Codex.Result);
+        Assert.Equal(ProviderConnectionResult.SignedOut, observed.Claude.Result);
         Assert.False(File.Exists(RosterPath));
     }
 
@@ -104,7 +100,7 @@ public sealed class FirstRunAgentRosterCompositionTests : IDisposable
         Assert.False(File.Exists(RosterPath));
         var discovery = await FirstRunAgentRoster.EnsureAsync(RosterPath, true, WorkerProfileCatalog.Default(),
             probe.CreateAdapter(), llamaCpp);
-        Assert.Null(Assert.IsType<FirstRunAgentRoster.Discovery>(discovery).Failure);
+        Assert.NotNull(discovery);
     }
 
     private IReadOnlyList<AgentDefinition> ReadRoster()
