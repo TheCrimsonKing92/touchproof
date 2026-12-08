@@ -1206,7 +1206,7 @@ internal sealed partial class ConductorDriver
     }
 
     internal static DispatchStartOutcome ClassifyRecordedDispatchStartForConductor(ProcessBatchExecutionResult result) =>
-        DispatchStartClassifier.ClassifyRecordedStart(result);
+        DispatchStartClassifier.ClassifyRecordedStart(result, FormatReadyBlockedDiagnostic);
 
     internal Func<Goal, SoloAcceptanceConsumptionContext?>? SoloAcceptanceContextReader { get; set; }
     internal EnvironmentContractGate? EnvironmentGate { get; set; }
