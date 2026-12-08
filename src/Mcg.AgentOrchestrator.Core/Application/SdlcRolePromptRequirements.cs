@@ -48,7 +48,7 @@ internal static class SdlcRolePromptRequirements
     private const string ReviewerDefectContract =
         "- `REVIEW DEFECT` is a later-round blocker demonstrably present in an earlier reviewed complete candidate diff. Self-check for it; absent historical comparison evidence prevents this label, not current-diff review.";
     private const string OptionalDeveloperTestClasses =
-        "- You may name extra test classes for the conductor to run as `tests: deferred - ClassA, ClassB`.";
+        "- Extra classes (optional): `tests: deferred - ClassA, ClassB`.";
 
     public static IReadOnlyList<string> Build(AgentRole role)
     {

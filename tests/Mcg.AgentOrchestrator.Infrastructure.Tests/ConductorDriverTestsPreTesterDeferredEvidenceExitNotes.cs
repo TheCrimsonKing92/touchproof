@@ -175,6 +175,6 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidenceExitNotes
             return driver;
         }
 
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(Root);
     }
 }

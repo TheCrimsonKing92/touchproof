@@ -46,7 +46,7 @@ public sealed class PreTesterDiffTestClassesTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            SharedTestSupport.RemoveTempDirectory(root);
         }
     }
 

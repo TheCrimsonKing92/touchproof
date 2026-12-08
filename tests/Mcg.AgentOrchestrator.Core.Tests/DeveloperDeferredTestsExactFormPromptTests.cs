@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class DeveloperDeferredTestsExactFormPromptTests
 {
     private const string ExtraClassGuidance =
-        "- You may name extra test classes for the conductor to run as `tests: deferred - ClassA, ClassB`.";
+        "- Extra classes (optional): `tests: deferred - ClassA, ClassB`.";
 
     [Theory]
     [InlineData(null)]
