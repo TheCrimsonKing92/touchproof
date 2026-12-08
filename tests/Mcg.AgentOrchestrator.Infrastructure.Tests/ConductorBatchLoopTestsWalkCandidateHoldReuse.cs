@@ -198,10 +198,10 @@ public sealed class ConductorBatchLoopTestsWalkCandidateHoldReuse
 
         internal void Git(params string[] arguments)
         {
-            var git = GitCli.Run(Worktree, arguments);
-            Assert.True(git.Succeeded, $"git {string.Join(' ', arguments)}: {git.Error}");
+            var git = InfrastructureTestSupport.RunGitProbe(Worktree, arguments);
+            Assert.True(git.Succeeded, $"git {string.Join(' ', arguments)}: {git.Classification} ({git.ExitCode}): {git.StandardError}");
         }
 
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(Root);
     }
 }
