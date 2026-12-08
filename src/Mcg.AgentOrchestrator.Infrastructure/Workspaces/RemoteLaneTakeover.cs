@@ -84,7 +84,7 @@ internal sealed class RemoteLaneTakeover(TimeProvider clock, TimeSpan hardTimeou
     {
         lock (_gate)
         {
-            if (_remoteStartObserved) return;
+            if (_remoteStartObserved || Winner == RemoteLaneExecution.Local) return;
             _remoteStartObserved = true;
             Report(AcceptanceGateLaneProgress.RemoteStartedPhase, RemoteLaneExecution.Remote);
         }
