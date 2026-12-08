@@ -12,4 +12,5 @@ internal sealed record UnstoredGoalBuildRootRetentionResult(
     string SummaryLine)
 {
     public IReadOnlyDictionary<string, long> ReclaimedBytesByReason { get; init; } = ReadOnlyDictionary<string, long>.Empty;
+    public IReadOnlyList<BuildRootReclaimTarget> Targets { get; init; } = [];
 }
