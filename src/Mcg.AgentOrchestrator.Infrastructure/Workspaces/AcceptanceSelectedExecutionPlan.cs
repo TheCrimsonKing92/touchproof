@@ -149,6 +149,8 @@ internal sealed record AcceptanceSelectedExecutionPlan(
 
         var execution = new List<AcceptanceTestLane>();
         var records = new List<AcceptanceSelectedExecutionLane>();
+        var descriptors = costInputs is null ? null : classes.DistinctBy(item => item.FullName)
+            .ToDictionary(item => item.FullName, StringComparer.Ordinal);
         foreach (var lane in lanes)
         {
             var translated = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(lane.Filter).ToArray();
@@ -161,11 +163,24 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             string? filter = null;
             if (whole || retained.Length > 0)
             {
-                double? laneSeconds = null;
-                double LaneLevelSeconds() => laneSeconds ??= costInputs!.LaneLevelSeconds(lane);
-                var selectedCosts = costInputs is null || retained.Length == 0 ? null : new AcceptanceSelectedLaneCosts(
-                    retained.ToDictionary(name => name, name => AcceptanceLaneSortEstimate.ResolveClassSeconds(
-                        name, costInputs.ClassMedians, LaneLevelSeconds), StringComparer.Ordinal));
+                AcceptanceSelectedLaneCosts? selectedCosts = null;
+                if (costInputs is not null && retained.Length > 0)
+                {
+                    var classSeconds = new Dictionary<string, double>(retained.Length, StringComparer.Ordinal);
+                    var fallbackClasses = new HashSet<string>(StringComparer.Ordinal);
+                    double? laneSeconds = null;
+                    double LaneLevelSeconds() => laneSeconds ??= costInputs.LaneLevelSeconds(lane);
+                    foreach (var name in retained)
+                    {
+                        classSeconds.Add(name, AcceptanceLaneSortEstimate.ResolveClassSeconds(
+                            name, costInputs.ClassMedians, LaneLevelSeconds, eligible.Length, out var isFallback));
+                        if (isFallback) fallbackClasses.Add(name);
+                    }
+
+                    var singleGroup = retained.Select(name => AcceptanceBalancedLanePacker.CollectionGroup(descriptors![name]))
+                        .Distinct(StringComparer.Ordinal).Take(2).Count() == 1;
+                    selectedCosts = new(classSeconds, singleGroup, fallbackClasses);
+                }
                 if (whole)
                     execution.Add(selectedCosts is null ? lane : lane with { SelectedCosts = selectedCosts });
                 else
@@ -179,7 +194,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             records.Add(new(lane.Name, disposition, retained, skipped, filter ?? (whole ? lane.Filter : null)));
         }
         var repackedSourceLanes = costInputs?.Pool is { } pool
-            ? RepackSelectedPools(execution, lanes, records, classes, pool) : [];
+            ? RepackSelectedPools(execution, lanes, records, descriptors!, pool) : [];
         return new(ReverseDependencySelectionOutcome.Resolved, supportReason, execution, records, floorLanes,
             guards.Order(StringComparer.Ordinal).ToArray(), obligations.Order(StringComparer.Ordinal).ToArray())
         {
@@ -216,11 +231,10 @@ internal sealed record AcceptanceSelectedExecutionPlan(
     }
 
     private static IReadOnlyList<string> RepackSelectedPools(List<AcceptanceTestLane> execution, IReadOnlyList<AcceptanceTestLane> source,
-        IReadOnlyList<AcceptanceSelectedExecutionLane> records, IReadOnlyList<AcceptanceTestClassDescriptor> classes,
+        IReadOnlyList<AcceptanceSelectedExecutionLane> records, IReadOnlyDictionary<string, AcceptanceTestClassDescriptor> descriptors,
         AcceptanceBalancedLanePoolSettings pool)
     {
         var names = source.Select(lane => lane.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var descriptors = classes.DistinctBy(item => item.FullName).ToDictionary(item => item.FullName, StringComparer.Ordinal);
         var repacked = new List<string>();
         Repack(pool.LaneNamePrefix, pool.LaneCount);
         foreach (var constraint in pool.IsolationConstraints ?? [])
@@ -245,8 +259,10 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             var resourcesByClass = lanes.SelectMany(lane => lane.SelectedCosts!.ClassSeconds.Keys
                     .Select(name => (Name: name, Lane: lane)))
                 .ToDictionary(item => item.Name, item => item.Lane, StringComparer.Ordinal);
+            var fallbackClasses = lanes.SelectMany(lane => lane.SelectedCosts!.ClassSeconds.Keys.Where(lane.SelectedCosts.IsFallback))
+                .ToHashSet(StringComparer.Ordinal);
             var packed = AcceptanceBalancedLanePacker.PackSelected(
-                costs.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal), descriptors, lanes.Length);
+                costs.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal), descriptors, lanes.Length, fallbackClasses);
             var insertAt = execution.IndexOf(lanes[0]);
             repacked.AddRange(lanes.Select(lane => lane.Name));
             execution.RemoveAll(lane => poolNames.Contains(lane.Name));

@@ -22,7 +22,7 @@ public sealed class AcceptanceSelectedLaneCostAdmissionTests
         Assert.False(retained.AllowsEmptySelection);
         Assert.Empty(plan.RepackedSourceLanes);
         var check = Assert.Single(BuildChecks(plan.ExecutionLanes), check => check.Name.EndsWith(": " + floorName, StringComparison.Ordinal));
-        Assert.Equal(440d, AcceptanceLaneDurationStore.ResolveSortSeconds(check));
+        Assert.Equal(240d, AcceptanceLaneDurationStore.ResolveSortSeconds(check));
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class AcceptanceSelectedLaneCostAdmissionTests
                         check.Name.EndsWith(": " + source.Name, StringComparison.Ordinal)))));
             var selected = BuildChecks(plan.ExecutionLanes);
 
-            Assert.Equal(new[] { 50d, 450d }, selected.Select(AcceptanceLaneDurationStore.ResolveSortSeconds));
+            Assert.Equal(new[] { 50d, 50d + 400d / 3 }, selected.Select(AcceptanceLaneDurationStore.ResolveSortSeconds));
             Assert.Equal(new[] { 1, 0 }, LocalAdmissionOrder.Order(selected, remoteEligibleKeys: null).Select(shard => shard.Index));
             Assert.Equal(new[] { 1, 0 }, RemoteLaneEarlyOffer.Order(selected).Select(shard => shard.Index));
         }
