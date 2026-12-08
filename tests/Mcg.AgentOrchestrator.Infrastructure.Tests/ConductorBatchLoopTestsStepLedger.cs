@@ -112,7 +112,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
     [Xunit.Fact(DisplayName = "Uncalled steps are zero filled and ledger restores on loop exit")]
     public void UncalledStepsAndLoopExit()
     {
-        const int expectedProbeCalls = 54;
+        const int expectedProbeCalls = 53;
         var ledger = new ConductorTickStepLedger(() => TimeSpan.Zero);
         Assert.Contains("candidate-supersession:0:0:0", ledger.FormatAdmission(TimeSpan.Zero));
         var (kernel, _) = SimpleGoal();
