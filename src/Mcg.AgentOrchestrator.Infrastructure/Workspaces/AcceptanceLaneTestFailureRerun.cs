@@ -31,11 +31,22 @@ internal sealed class AcceptanceLaneTestFailureRerun
         _emit = emit ?? (line => { Console.WriteLine(line); Console.Out.Flush(); });
     }
 
-    internal static AcceptanceLaneTestFailureRerun ForAttempt(
-        AcceptanceAttemptExecutionOwner attempt, AcceptancePartitionVerdictCache? cache, string worktreePath) =>
-        Attempts.GetValue(attempt, owner => new AcceptanceLaneTestFailureRerun(new AcceptanceLaneFlakeLedger(worktreePath),
+    internal static AcceptanceLaneTestFailureRerun? ForGateLane(
+        AcceptanceAttemptExecutionOwner? attempt, AcceptancePartitionVerdictCache? cache, string worktreePath,
+        AcceptanceManifestCheck check, AcceptanceCheckResult firstRun)
+    {
+        // Focused selections have their own invocation budget. Infrastructure partitions need
+        // the attempt provenance supplied by their cache.
+        if (attempt is null || firstRun.Passed || (cache is null &&
+            (check.IsFocusedEvidenceSelection || GoalAcceptanceVerifier.TryGetInfrastructurePartitionId(check, out _, out _))))
+        {
+            return null;
+        }
+
+        return Attempts.GetValue(attempt, owner => new AcceptanceLaneTestFailureRerun(new AcceptanceLaneFlakeLedger(worktreePath),
             cache?.GoalId ?? owner.Identity.GoalId, cache?.AttemptId ?? owner.Identity.AttemptId,
             cache?.CandidateTreeSha ?? owner.Identity.CandidateTreeSha));
+    }
 
     internal async Task<AcceptanceCheckResult> RunAsync(
         AcceptanceManifestCheck check,

@@ -694,7 +694,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
             if (nonDotnetPassed)
             {
-                var slnRun = await RunCheckWithCancellationProbeAsync(solutionCheck!, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
+                var slnRun = await RunCheckWithPartitionVerdictCacheAsync(solutionCheck!, partitionVerdictCache, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
                 retried |= slnRun.Retried;
                 checks.Add(slnRun.Result);
 
@@ -1496,11 +1496,11 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 await cacheContext.SelectPartitionVerdictAsync(check, original, rerunResult, RunNarrowedCheckAsync, cancellationToken).ConfigureAwait(false), rerunResult), true);
         }
 
-        if (!fresh.Result.Passed && attemptOwner is not null && _testOverrides.PartitionVerdictWithinAttemptRerunEnabled)
+        if (_testOverrides.PartitionVerdictWithinAttemptRerunEnabled &&
+            AcceptanceLaneTestFailureRerun.ForGateLane(attemptOwner, cacheContext, worktreePath, check, fresh.Result) is { } laneRerun)
         {
-            var finalResult = await AcceptanceLaneTestFailureRerun.ForAttempt(attemptOwner, cacheContext, worktreePath).RunAsync(
-                check, fresh.Result, RunNarrowedCheckAsync, result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId),
-                cacheContext?.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
+            var finalResult = await laneRerun.RunAsync(check, fresh.Result, RunNarrowedCheckAsync,
+                result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId), cacheContext?.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
             fresh = (AcceptanceAssemblyCleanupEvidence.RetainFailureAfterLaneRerun(fresh.Result, finalResult), fresh.Retried || finalResult.LaneRerun is not null);
         }
         var attemptIdentity = attemptOwner?.Identity;
