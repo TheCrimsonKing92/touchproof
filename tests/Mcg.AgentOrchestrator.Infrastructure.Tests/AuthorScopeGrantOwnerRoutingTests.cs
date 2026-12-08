@@ -62,6 +62,47 @@ public sealed class AuthorScopeGrantOwnerRoutingTests
     }
 
     [Fact]
+    public async Task Worker_ask_owner_includes_the_rejected_path_and_reason()
+    {
+        using var fixture = new Fixture();
+        var before = fixture.Goal.AuthoritativeBrief;
+        var request = fixture.WorkerRequest($"May I edit `{Fixture.Denied}:2` to update the input handling?");
+        const string question = "Should this request proceed?";
+        const string recommendation = "Review the input change first.";
+
+        await fixture.RunAuthorAskOwner(question, recommendation);
+
+        AssertOwnerHold(fixture, $"item=HumanInput:{request.Id.Value} reason=author-grant-ineligible");
+        AssertOwnerHold(fixture, $"question={question} recommendation={recommendation}");
+        AssertOwnerHold(fixture, $"{Fixture.Denied}=denylisted (landing-policy)");
+        Assert.False(request.IsCompleted);
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.Empty(await fixture.Pending());
+        Assert.Empty(fixture.GrantDecisions());
+    }
+
+    [Theory]
+    [InlineData(" and edit")]
+    [InlineData(", and update")]
+    [InlineData(" and also modify")]
+    public async Task Worker_request_with_repeated_edit_action_escalates_the_entire_grant(string nextAction)
+    {
+        using var fixture = new Fixture();
+        var before = fixture.Goal.AuthoritativeBrief;
+        var request = fixture.WorkerRequest(
+            $"May I edit `{Fixture.Source}:2`{nextAction} `{Fixture.Denied}:2` to update the input handling?");
+
+        await fixture.RunAuthor("scope-add: Update the input handling.");
+
+        AssertOwnerHold(fixture, $"{Fixture.Source}=eligible");
+        AssertOwnerHold(fixture, $"{Fixture.Denied}=denylisted (landing-policy)");
+        Assert.False(request.IsCompleted);
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.Empty(await fixture.Pending());
+        Assert.Empty(fixture.GrantDecisions());
+    }
+
+    [Fact]
     public async Task Changed_base_invalidates_a_grant_queued_from_an_eligible_preview()
     {
         using var fixture = new Fixture();

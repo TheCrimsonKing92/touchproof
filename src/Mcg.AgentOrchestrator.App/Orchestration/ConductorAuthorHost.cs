@@ -233,7 +233,7 @@ internal sealed partial class ConductorAuthorHost
         var brief = goal?.Objective;
         var grantRequested = HasGrantDisposition(result?.Text);
         if (goal is not null &&
-            ScopeGrantCandidate(kernel, goal, item, _workingDirectory, includeWorkerRequests: grantRequested) is { } candidate)
+            ScopeGrantCandidate(kernel, goal, item, _workingDirectory, includeWorkerRequests: ChecksWorkerGrant(result)) is { } candidate)
             return !candidate.Eligible || result is not null && GrantEscalationReason(item, result, candidate) is not null;
         if (grantRequested)
             return true;
@@ -258,7 +258,7 @@ internal sealed partial class ConductorAuthorHost
                 throw new InvalidOperationException($"Cannot process Author item {identity} while an owner question holds its goal.");
             var result = ConductorAuthorResultParser.Parse(output);
             var candidate = ScopeGrantCandidate(kernel, goal, item, _workingDirectory,
-                includeWorkerRequests: HasGrantDisposition(result?.Text));
+                includeWorkerRequests: ChecksWorkerGrant(result));
             if (candidate is not null && (result is not null || !candidate.Eligible))
             {
                 SubmitScopeGrant(kernel, goal, item, result, candidate, changed);
@@ -304,6 +304,9 @@ internal sealed partial class ConductorAuthorHost
             : null;
     }
 
+    private static bool ChecksWorkerGrant(ConductorAuthorResult? result) =>
+        result?.Kind == "ask-owner" || HasGrantDisposition(result?.Text);
+
     private static bool HasGrantDisposition(string? text) =>
         text?.StartsWith(AuthorScopeGrantEligibility.Disposition, StringComparison.Ordinal) == true;
 
@@ -325,7 +328,9 @@ internal sealed partial class ConductorAuthorHost
     {
         if (GrantEscalationReason(item, result, candidate) is { } reason)
         {
-            Escalate(kernel, goal, item, item.Question,
+            var question = candidate.ForkKind == AuthorScopeGrantEligibility.WorkerFork
+                ? result?.Question ?? item.Question : item.Question;
+            Escalate(kernel, goal, item, question,
                 $"{result?.Recommendation ?? result?.Text}\n{candidate.Describe()}", reason, changed);
             _claims.Complete(item.Identity, "owner-question");
             return;

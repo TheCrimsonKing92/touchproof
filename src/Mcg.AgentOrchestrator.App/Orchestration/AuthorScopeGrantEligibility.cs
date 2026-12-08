@@ -20,21 +20,23 @@ internal static class AuthorScopeGrantEligibility
         RegexOptions.CultureInvariant);
     private static readonly Regex QuotedPath = new(@"\x60(?<path>[^\x60\r\n]+)\x60", RegexOptions.CultureInvariant);
     private const string WorkerRequestTarget = """(?:\x60[^\x60\r\n]+\x60|[\w./\\:-]+)""";
+    private const string WorkerEditAction = "(?:edit|modify|change|update|touch|include|add)";
     // Bind targets to the request's action and its file list. Other citations supply evidence.
     private static readonly Regex FileRequest = new(
-        """
+        $$"""
         \b(?:
             (?:(?:can|could|may|should)\s+(?:I|we|you|the\s+worker)\s+|(?:I|we)\s+(?:need|request)\s+to\s+|please\s+)
             (?:
-                (?:edit|modify|change|update|touch|include|add)\s+
+                {{WorkerEditAction}}\s+
               | (?:grant|give)\s+(?:(?:me|us|the\s+worker)\s+)?(?:access|permission)\s+to\s+(?:(?:edit|modify|change|update|touch)\s+)?
               | (?:have|get)\s+(?:access|permission)\s+to\s+(?:(?:edit|modify|change|update|touch)\s+)?
               | (?:extend|expand)\s+(?:the\s+)?scope\s+to\s+(?:add|include)\s+
             )
           | (?:request(?:ing)?|need)\s+(?:access\s+to|permission\s+to\s+(?:edit|modify|change|update|touch))\s+
         )
-        """ +
-        $"""(?<target>{WorkerRequestTarget})(?:\s*(?:,\s*(?:and\s+)?|\s+and\s+)(?<target>{WorkerRequestTarget}))*""",
+        (?<target>{{WorkerRequestTarget}})
+        (?:\s*(?:,\s*(?:and\s+)?|\s+and\s+)(?:also\s+)?(?:{{WorkerEditAction}}\s+)?(?<target>{{WorkerRequestTarget}}))*
+        """,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
     private static readonly Regex PurposeAfterCitation = new(
         @"\G[ \t]+(?:in order )?to[ \t]+(?<purpose>[^\r\n?]+)",

@@ -125,9 +125,15 @@ public sealed class AuthorWorkerFileRequestGrantTests
                 HumanWaitKind.PlannerBriefAmendment, amendmentCriterionIndex: 1,
                 amendmentProposedText: proposal).Request;
 
-        internal async Task<string> RunAuthor(string text, params string[] evidenceReferences)
+        internal Task<string> RunAuthor(string text, params string[] evidenceReferences) =>
+            RunAuthorWithResult(JsonSerializer.Serialize(new { kind = "answer", text, evidenceReferences }, Json));
+
+        internal Task<string> RunAuthorAskOwner(string question, string recommendation) =>
+            RunAuthorWithResult(JsonSerializer.Serialize(new { kind = "ask-owner", question, recommendation }, Json));
+
+        private async Task<string> RunAuthorWithResult(string output)
         {
-            var model = new Model(text, evidenceReferences);
+            var model = new Model(output);
             var host = new ConductorAuthorHost(
                 new ConductorAuthorClaimStore(Path.Combine(_workspace.OrchestratorDirectory, "author-claims.db")),
                 _collaboration, model, _intents, new SpecRefinerPrecedentStore(_workspace.SpecRefinerPrecedentsPath),
@@ -189,7 +195,7 @@ public sealed class AuthorWorkerFileRequestGrantTests
 
         public void Dispose() => _repository.Dispose();
 
-        private sealed class Model(string text, string[] evidenceReferences) : IConductorAuthorModelRound
+        private sealed class Model(string output) : IConductorAuthorModelRound
         {
             internal TaskCompletionSource<string> Rendered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -197,7 +203,7 @@ public sealed class AuthorWorkerFileRequestGrantTests
                 CancellationToken cancellationToken)
             {
                 Rendered.SetResult(ConductorAuthorPrompt.Render(input));
-                return Task.FromResult(JsonSerializer.Serialize(new { kind = "answer", text, evidenceReferences }, Json));
+                return Task.FromResult(output);
             }
         }
     }
