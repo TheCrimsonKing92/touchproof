@@ -59,15 +59,15 @@ internal sealed partial class ConductorDriver
         GoalLifecycleState fromState,
         out ConductorAdvanceResult result)
     {
-        var (reviewerTask, planningHold) = PreReviewPlanningAttemptCoordinator.PrepareReviewer(
-            goal, PreReviewPlanningAttempts, _testImpactPlanMemo, fromState);
+        var (reviewerTask, planningHold) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-prereview-planning",
+            () => PreReviewPlanningAttemptCoordinator.PrepareReviewer(goal, PreReviewPlanningAttempts, _testImpactPlanMemo, fromState));
         result = planningHold is null ? default! : MakeResult(goal.Id.Value, goalPrefix, policy, planningHold);
         if (reviewerTask is null)
             return planningHold is not null;
 
         var context = _getPreReviewEvidenceContext(goal);
-        var (failingIdentities, laneClasses) = FailedGateFocusedClasses.ReadSets(
-            goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory);
+        var (failingIdentities, laneClasses) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-failed-gate-classes",
+            () => FailedGateFocusedClasses.ReadSets(goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory));
         context = PreReviewEvidenceContextBuilder.WithFailedGateClasses(
             context, failingIdentities, laneClasses,
             laneAdditions => _failedGateLaneCostOverride?.Invoke(laneAdditions) ??
