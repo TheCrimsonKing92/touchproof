@@ -168,6 +168,8 @@ public sealed class UnstoredGoalBuildRootLeaseAbsentTests : IDisposable
         public IReadOnlySet<string> ReadRegisteredPaths(IReadOnlyList<string> canonicalPaths) => new HashSet<string>();
         public IReadOnlyList<OwnedRunRootEntry> ReadBatch(long afterId, int maxCount, DateTimeOffset now, DotnetBuildStorageRoot? storageRoot = null) =>
             throw new NotSupportedException();
+        public IReadOnlyList<OwnedRunRootEntry> ReadForeignBatch(DotnetBuildStorageRoot storageRoot, int maxCount) =>
+            throw new NotSupportedException();
         public void Register(string canonicalPath, OwnedRunRootPurpose purpose, SpawnProcessIdentity owner,
             string? goalId, string? dispatchId, DateTimeOffset now) => throw new NotSupportedException();
         public void Release(string canonicalPath, OwnedRunRootReleaseOutcome outcome, DateTimeOffset now) =>

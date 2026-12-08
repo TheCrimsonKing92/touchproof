@@ -227,6 +227,7 @@ public sealed class OwnedRunRootReaperTests
         }
 
         public bool DirectoryExists(string path) => Paths.Contains(path);
+        public bool IsDirectoryAbsent(string path) => !DirectoryExists(path);
 
         public void DeleteDirectory(string path)
         {

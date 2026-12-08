@@ -17,7 +17,8 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
     IReadOnlyList<string>? OrphanFixtureEvents = null,
     string? BuildRootRetentionSummary = null,
     string? UnstoredBuildRootRetentionSummary = null,
-    string? TreeOutputStoreRetentionSummary = null)
+    string? TreeOutputStoreRetentionSummary = null,
+    int ForeignRowsReconciledCount = 0)
 {
     private const string ObserveOnlyPrefix = "observe-only unregistered build root: ";
     internal IReadOnlyList<string> OperatorEvents
@@ -126,7 +127,8 @@ internal static partial class TerminalGoalSweep
             });
         }
 
-        var observation = $"owned-root-reap roots_examined={result.ProcessedCount} roots_removed={result.RemovedCount} {cadenceReport}{artifactReport}";
+        var observation = $"owned-root-reap roots_examined={result.ProcessedCount} roots_removed={result.RemovedCount} " +
+            $"foreign_rows_reconciled={result.ForeignRowsReconciledCount} {cadenceReport}{artifactReport}";
         return result with
         {
             ObserveOnlyReports = [.. result.ObserveOnlyReports, observation],
@@ -187,15 +189,22 @@ internal static partial class TerminalGoalSweep
             return new TerminalGoalSweepOwnedRootResult(0, 0, 0, 0, []);
 
         var registry = new OwnedRunRootRegistry(stateDbPath);
+        var processInspector = new SystemOwnedRunRootProcessInspector();
+        var fileSystem = new SystemOwnedRunRootFileSystem();
         var reaper = new OwnedRunRootReaper(
             registry,
             storageRoot,
             TimeProvider.System,
-            new SystemOwnedRunRootProcessInspector(),
-            new SystemOwnedRunRootFileSystem(),
+            processInspector,
+            fileSystem,
             TimeSpan.FromMinutes(5));
         var reap = reaper.Reap(Interlocked.Read(ref state.ReapCursor), MaxOwnedBuildRootsPerSweep);
         Interlocked.Exchange(ref state.ReapCursor, reap.NextCursor);
+
+        var foreignRows = new OwnedRunRootForeignRowReconciler(
+            registry, storageRoot, timeProvider ?? TimeProvider.System, processInspector, fileSystem)
+            .Reconcile(MaxOwnedBuildRootsPerSweep);
+
         GoalBuildRootReclaimResult reclaimed = new([], []);
         string? discoveryFailure = null;
         var repoRoot = canonicalRepoRoot ?? OrchestratorWorkspace.ResolveRepoRoot();
@@ -279,7 +288,8 @@ internal static partial class TerminalGoalSweep
             GoalRootReclaimFailures: reclaimed.Failures,
             BuildRootRetentionSummary: retentionSummary,
             UnstoredBuildRootRetentionSummary: unstoredRetentionSummary,
-            TreeOutputStoreRetentionSummary: treeOutputStoreRetention.SummaryLine);
+            TreeOutputStoreRetentionSummary: treeOutputStoreRetention.SummaryLine,
+            ForeignRowsReconciledCount: foreignRows.ReconciledCount);
     }
 
     private static ConductorAutonomyPolicy? LoadBuildRootRetentionPolicy(string stateDbPath)
