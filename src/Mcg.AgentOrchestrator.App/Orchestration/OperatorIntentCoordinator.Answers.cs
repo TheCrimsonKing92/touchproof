@@ -31,7 +31,7 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Answer target belongs to a different goal.");
         if (payload.ActorKind != intent.ActorKind)
             throw new InvalidOperationException("Answer actor kind does not match intent actor kind.");
-        if (payload.ActorKind == OperatorActorKind.Agent &&
+        if (payload.ActorKind == OperatorActorKind.Agent && intent.Channel == "conductor-author" &&
             (payload.ScopeGrant is not null || payload.AdditionalScopeGrants is not null ||
                 payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept))
         {

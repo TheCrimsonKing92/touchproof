@@ -19,9 +19,23 @@ internal static class AuthorScopeGrantEligibility
         """\x60(?<path>[^\x60\r\n]+?):(?<line>[0-9]+)\x60|(?<![\w:/\\.-])(?<path>[\w./\\:-]+):(?<line>[0-9]+)(?![\w:-])""",
         RegexOptions.CultureInvariant);
     private static readonly Regex QuotedPath = new(@"\x60(?<path>[^\x60\r\n]+)\x60", RegexOptions.CultureInvariant);
+    private const string WorkerRequestTarget = """(?:\x60[^\x60\r\n]+\x60|[\w./\\:-]+)""";
+    // Bind targets to the request's action and its file list. Other citations supply evidence.
     private static readonly Regex FileRequest = new(
-        @"\b(?:scope|grant|permission|access)\b|\b(?:can|could|may|should|need to|request to)\b[^.!?\r\n]{0,100}\b(?:edit|modify|change|update|touch|include|add)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        """
+        \b(?:
+            (?:(?:can|could|may|should)\s+(?:I|we|you|the\s+worker)\s+|(?:I|we)\s+(?:need|request)\s+to\s+|please\s+)
+            (?:
+                (?:edit|modify|change|update|touch|include|add)\s+
+              | (?:grant|give)\s+(?:(?:me|us|the\s+worker)\s+)?(?:access|permission)\s+to\s+(?:(?:edit|modify|change|update|touch)\s+)?
+              | (?:have|get)\s+(?:access|permission)\s+to\s+(?:(?:edit|modify|change|update|touch)\s+)?
+              | (?:extend|expand)\s+(?:the\s+)?scope\s+to\s+(?:add|include)\s+
+            )
+          | (?:request(?:ing)?|need)\s+(?:access\s+to|permission\s+to\s+(?:edit|modify|change|update|touch))\s+
+        )
+        """ +
+        $"""(?<target>{WorkerRequestTarget})(?:\s*(?:,\s*(?:and\s+)?|\s+and\s+)(?<target>{WorkerRequestTarget}))*""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
     private static readonly Regex PurposeAfterCitation = new(
         @"\G[ \t]+(?:in order )?to[ \t]+(?<purpose>[^\r\n?]+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -63,18 +77,20 @@ internal static class AuthorScopeGrantEligibility
         var brief = goal.AuthoritativeBrief.Text;
         var question = request.Question;
         var amendment = request.Kind == HumanWaitKind.PlannerBriefAmendment;
-        if (!amendment && (request.Kind != HumanWaitKind.SpecClarification || !FileRequest.IsMatch(question)))
+        if (!amendment && request.Kind != HumanWaitKind.SpecClarification)
             return null;
+        var workerRequests = amendment ? null : FileRequest.Matches(question);
         var forkKind = amendment ? AmendmentFork : WorkerFork;
         var paths = amendment
             ? request.Amendment is { } proposal ? PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(proposal) : null
-            : ExtractWorkerFileRequestPaths(question, brief);
+            : ExtractWorkerFileRequestPaths(workerRequests!, brief);
         if (paths is null || paths.Length == 0)
             return amendment ? new(forkKind, "", [], "not-scope-only") : null;
 
         var purposeLine = question.Split('\n').FirstOrDefault(line => line.StartsWith("Defect:", StringComparison.Ordinal));
-        var cited = Citation.Match(question);
-        var workerPurpose = cited.Success ? PurposeAfterCitation.Match(question, cited.Index + cited.Length).Groups["purpose"].Value : "";
+        var purposeAnchor = amendment ? Citation.Match(question) : workerRequests![0];
+        var workerPurpose = purposeAnchor.Success
+            ? PurposeAfterCitation.Match(question, purposeAnchor.Index + purposeAnchor.Length).Groups["purpose"].Value : "";
         var purposeText = purposeLine is not null ? purposeLine[7..] : workerPurpose.Length > 0 ? workerPurpose : question;
         var purpose = Regex.Replace(QuotedPath.Replace(Citation.Replace(purposeText, ""), ""),
             @"\s+", " ").Trim();
@@ -173,15 +189,27 @@ internal static class AuthorScopeGrantEligibility
         return new(requested, canonical, revision, exists, citation, denylist.Source, reasons);
     }
 
-    private static string[] ExtractWorkerFileRequestPaths(string question, string brief)
+    private static string[] ExtractWorkerFileRequestPaths(MatchCollection requests, string brief)
     {
         var scope = ExplicitScope(brief);
-        return Citation.Matches(question).Select(match => match.Groups["path"].Value)
-            .Concat(QuotedPath.Matches(Citation.Replace(question, "")).Select(match => match.Groups["path"].Value)
-                .Where(path => path.Contains('/') || path.Contains('\\') || Path.HasExtension(path)))
+        return requests.SelectMany(match => match.Groups["target"].Captures)
+            .Select(capture => WorkerFilePath(capture.Value.TrimEnd('.')))
+            .OfType<string>()
             .Select(PlannerBriefAmendmentBriefEditor.NormalizeScopePath)
             .Where(path => !scope.Any(item => PathComparer.Equals(item, path) || CoversDirectory(item, path)))
             .Distinct(PathComparer).ToArray();
+    }
+
+    private static string? WorkerFilePath(string target)
+    {
+        if (Citation.Match(target) is { Success: true } citation)
+        {
+            var citedPath = citation.Groups["path"].Value;
+            return citedPath.All(char.IsAsciiDigit) ? null : citedPath;
+        }
+
+        var path = target.Trim('\x60');
+        return path.Contains('/') || path.Contains('\\') || Path.HasExtension(path) ? path : null;
     }
 
     private static string[] ExplicitScope(string brief, bool includeGlobDirectories = false)

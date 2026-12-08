@@ -126,7 +126,7 @@ internal sealed partial class ConductorAuthorHost
                     var coveringRulings = FindCoveringRulings(goal, item, items, out var correlationKey);
                     var attempt = _claims.Attempt(item.Identity);
                     var directory = _workingDirectory(goal);
-                    var candidate = ScopeGrantCandidate(kernel, goal, item, _ => directory);
+                    var candidate = ScopeGrantCandidate(kernel, goal, item, _ => directory, includeWorkerRequests: true);
                     var promptItem = candidate is null ? item : item with
                     {
                         ForkKind = candidate.ForkKind,
@@ -231,10 +231,11 @@ internal sealed partial class ConductorAuthorHost
         var result = ConductorAuthorResultParser.Parse(output);
         var goal = kernel.Goals.FirstOrDefault(goal => goal.Id.Value == item.GoalId);
         var brief = goal?.Objective;
+        var grantRequested = HasGrantDisposition(result?.Text);
         if (goal is not null &&
-            ScopeGrantCandidate(kernel, goal, item, _workingDirectory) is { } candidate)
+            ScopeGrantCandidate(kernel, goal, item, _workingDirectory, includeWorkerRequests: grantRequested) is { } candidate)
             return !candidate.Eligible || result is not null && GrantEscalationReason(item, result, candidate) is not null;
-        if (HasGrantDisposition(result?.Text))
+        if (grantRequested)
             return true;
         return result?.Kind == "ask-owner" && ConductorAuthorAnswerRouting.SettleOwnedBrief(item, brief) is null ||
             result?.Kind == "answer" &&
@@ -256,7 +257,8 @@ internal sealed partial class ConductorAuthorHost
             if (ConductorOwnerQuestionHolds.ExcludesFromWalk(goal.CurrentHold?.State) && (ConductorAuthorResultParser.Parse(output)?.Kind != "answer" || RequiresOwner(kernel, item, output)))
                 throw new InvalidOperationException($"Cannot process Author item {identity} while an owner question holds its goal.");
             var result = ConductorAuthorResultParser.Parse(output);
-            var candidate = ScopeGrantCandidate(kernel, goal, item, _workingDirectory);
+            var candidate = ScopeGrantCandidate(kernel, goal, item, _workingDirectory,
+                includeWorkerRequests: HasGrantDisposition(result?.Text));
             if (candidate is not null && (result is not null || !candidate.Eligible))
             {
                 SubmitScopeGrant(kernel, goal, item, result, candidate, changed);
@@ -291,11 +293,16 @@ internal sealed partial class ConductorAuthorHost
     }
 
     private static AuthorScopeGrantEligibility.Candidate? ScopeGrantCandidate(AgentOrchestratorKernel kernel,
-        Goal goal, ConductorAuthorItem item, Func<Goal, string> checkout) =>
-        item.TargetKind == OperatorAnswerTargetKind.HumanInput
-            ? AuthorScopeGrantEligibility.ForRequest(kernel.HumanInputRequests
-                .FirstOrDefault(request => request.Id.Value == item.TargetId), goal, checkout)
+        Goal goal, ConductorAuthorItem item, Func<Goal, string> checkout, bool includeWorkerRequests)
+    {
+        if (item.TargetKind != OperatorAnswerTargetKind.HumanInput)
+            return null;
+
+        var request = kernel.HumanInputRequests.FirstOrDefault(request => request.Id.Value == item.TargetId);
+        return includeWorkerRequests || request?.Kind == HumanWaitKind.PlannerBriefAmendment
+            ? AuthorScopeGrantEligibility.ForRequest(request, goal, checkout)
             : null;
+    }
 
     private static bool HasGrantDisposition(string? text) =>
         text?.StartsWith(AuthorScopeGrantEligibility.Disposition, StringComparison.Ordinal) == true;

@@ -7,11 +7,16 @@ using Xunit;
 // Each test owns its checkout, fake model round, and SQLite stores.
 public sealed class AuthorWorkerFileRequestGrantTests
 {
-    [Fact]
-    public async Task Eligible_worker_request_applies_the_requested_file_to_scope()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Eligible_worker_request_applies_the_requested_file_to_scope(bool citeSeparateEvidence)
     {
         using var fixture = new Fixture();
-        var request = fixture.WorkerRequest();
+        var question = citeSeparateEvidence
+            ? $"May I edit `{Fixture.Source}:2` to update the input handling? See `{Fixture.Second}:2` for context."
+            : null;
+        var request = fixture.WorkerRequest(question);
 
         var prompt = await fixture.RunAuthor("scope-add: Update the input handling.");
         Assert.Contains(ConductorAuthorPrompt.WorkerFileRequestGrant, prompt, StringComparison.Ordinal);
@@ -30,6 +35,36 @@ public sealed class AuthorWorkerFileRequestGrantTests
         var decision = Assert.Single(fixture.GrantDecisions());
         Assert.Contains(new PolicyDecisionFact("requestId", request.Id.Value), decision.Facts);
         Assert.Contains(new PolicyDecisionFact("purpose", payload.ScopeGrant!.Purpose), decision.Facts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Author_prose_answer_to_clarification_with_file_citation_is_submitted(bool requestsEdit)
+    {
+        using var fixture = new Fixture();
+        var before = fixture.Goal.AuthoritativeBrief;
+        var question = requestsEdit
+            ? $"May I edit `{Fixture.Source}:2` to update the input handling?"
+            : $"Does the scope of the input behavior include the default from `{Fixture.Source}:2`? See `Input.Mode` at 10:45.";
+        var request = fixture.WorkerRequest(question);
+        const string answer = "Keep the current input default.";
+
+        var prompt = await fixture.RunAuthor(answer, $"{Fixture.Source}:2");
+
+        if (requestsEdit)
+            Assert.Contains(ConductorAuthorPrompt.WorkerFileRequestGrant, prompt, StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain(ConductorAuthorPrompt.WorkerFileRequestGrant, prompt, StringComparison.Ordinal);
+        var intent = Assert.Single(await fixture.Pending());
+        var payload = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, Fixture.Json)!;
+        Assert.Equal(request.Id.Value, payload.TargetId);
+        Assert.Null(payload.ScopeGrant);
+        Assert.Null(payload.AdditionalScopeGrants);
+        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Apply(intent)).Status);
+        Assert.Equal(answer, request.Answer);
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.Empty(fixture.GrantDecisions());
     }
 
     internal sealed class Fixture : IDisposable
@@ -90,9 +125,9 @@ public sealed class AuthorWorkerFileRequestGrantTests
                 HumanWaitKind.PlannerBriefAmendment, amendmentCriterionIndex: 1,
                 amendmentProposedText: proposal).Request;
 
-        internal async Task<string> RunAuthor(string text)
+        internal async Task<string> RunAuthor(string text, params string[] evidenceReferences)
         {
-            var model = new Model(text);
+            var model = new Model(text, evidenceReferences);
             var host = new ConductorAuthorHost(
                 new ConductorAuthorClaimStore(Path.Combine(_workspace.OrchestratorDirectory, "author-claims.db")),
                 _collaboration, model, _intents, new SpecRefinerPrecedentStore(_workspace.SpecRefinerPrecedentsPath),
@@ -154,7 +189,7 @@ public sealed class AuthorWorkerFileRequestGrantTests
 
         public void Dispose() => _repository.Dispose();
 
-        private sealed class Model(string text) : IConductorAuthorModelRound
+        private sealed class Model(string text, string[] evidenceReferences) : IConductorAuthorModelRound
         {
             internal TaskCompletionSource<string> Rendered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -162,7 +197,7 @@ public sealed class AuthorWorkerFileRequestGrantTests
                 CancellationToken cancellationToken)
             {
                 Rendered.SetResult(ConductorAuthorPrompt.Render(input));
-                return Task.FromResult(JsonSerializer.Serialize(new { kind = "answer", text }, Json));
+                return Task.FromResult(JsonSerializer.Serialize(new { kind = "answer", text, evidenceReferences }, Json));
             }
         }
     }

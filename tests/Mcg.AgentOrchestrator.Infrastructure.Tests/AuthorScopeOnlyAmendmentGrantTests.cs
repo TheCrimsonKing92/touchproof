@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
+using AmendmentFixture = PlannerBriefAmendmentAnswerRoutingTests.Fixture;
 using Fixture = AuthorWorkerFileRequestGrantTests.Fixture;
 
 public sealed class AuthorScopeOnlyAmendmentGrantTests
@@ -45,6 +46,43 @@ public sealed class AuthorScopeOnlyAmendmentGrantTests
             Assert.Contains(new PolicyDecisionFact("placement", "exists-at-base"), decision.Facts);
             Assert.Contains(new PolicyDecisionFact("metadata", "clear"), decision.Facts);
         }
+    }
+
+    [Fact]
+    public async Task Agent_cli_accept_with_listed_grant_applies_the_scope_only_amendment()
+    {
+        const string path = "tests/ScopedAnswer.cs";
+        const string purpose = "Cover the scoped answer";
+        using var fixture = new AmendmentFixture(objective: """
+            ## Acceptance Criteria
+            1. Preserve input behavior.
+
+            ## Scope
+            - `src/Existing.cs`
+            """, proposedText: $"Criterion 1 unchanged. Scope adds `{path}`.");
+        var original = fixture.Goal.AuthoritativeBrief;
+        var workspace = InfrastructureTestSupport.CreateRefinedWorkspace(fixture.Root);
+        var target = Path.Combine(workspace.ExecutionDirectory, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.WriteAllText(target, "// focused test");
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(fixture, workspace,
+            ["Apply the scoped answer.", "--actor-kind", "agent", "--amendment", "accept",
+                "--grant-file", path, "--grant-purpose", purpose]);
+        var queued = Assert.Single(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Pending, queued.Status);
+        Assert.Equal(OperatorActorKind.Agent, queued.ActorKind);
+        Assert.Equal("cli", queued.Channel);
+
+        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        coordinator.ExecutePending(fixture.Kernel, fixture.Goal);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+
+        var applied = Assert.IsType<OperatorIntentRecord>(await intents.GetAsync(queued.Id));
+        Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer?.AmendmentDisposition);
+        Assert.Contains($"- `{path}` — {purpose}", fixture.Goal.AuthoritativeBrief.Text, StringComparison.Ordinal);
+        Assert.Equal(DeclaredBytes(original.Text), DeclaredBytes(fixture.Goal.AuthoritativeBrief.Text));
     }
 
     private static byte[] DeclaredBytes(string text)
