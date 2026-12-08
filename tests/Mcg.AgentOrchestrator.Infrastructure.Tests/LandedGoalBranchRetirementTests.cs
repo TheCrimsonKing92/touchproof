@@ -311,9 +311,7 @@ public sealed class LandedGoalBranchRetirementTests : CliCommandTestBase
                 DateTimeOffset.UtcNow, 10, [], passed ? 0 : 1, [trx], ValidForLanding: passed));
             if (landing is not null)
             {
-                cohortStore.PrepareLanding(receipt, landing);
-                Assert.Equal(2, cohortStore.FinalizeLanding(identity.Value, receipt.ReceiptId).Count);
-                cohortStore.CompleteLandingEffects(identity.Value, receipt.ReceiptId);
+                Assert.Equal(2, FinalizedCohortLandingFixture.SeedFinalized(cohortStore, receipt, landing));
             }
         }
         else

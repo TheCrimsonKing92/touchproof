@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class ConductorWorkingSet
@@ -21,6 +22,20 @@ internal static class ConductorWorkingSet
 
     internal static bool IsPreWalkExcludedGoal(Goal goal) =>
         goal.Status == GoalStatus.Parked || IsPreWalkExcludedTerminalGoal(goal);
+
+    internal static Goal[] SelectPreWalkGoals(IEnumerable<Goal> goals, string? onlyGoalId,
+        ConductorOperatorIntentBoundary.Result intents, IReadOnlyCollection<GoalId> sweepTerminalizedGoalIds,
+        IReadOnlyDictionary<string, GoalSnapshotCheckpointResult> checkpointHeldGoals,
+        IReadOnlySet<string> excludedGoals, IReadOnlyDictionary<string, BatchSetAsideEntry> setAsideGoals) =>
+        goals.Where(goal => (onlyGoalId is null || goal.Id.Value == onlyGoalId) &&
+            !intents.UnavailableGoalIds.Contains(goal.Id.Value) &&
+            !sweepTerminalizedGoalIds.Contains(goal.Id) &&
+            !checkpointHeldGoals.ContainsKey(goal.Id.Value) &&
+            goal.CurrentHold?.State != GoalHoldState.StrandedVerifyingRepeated &&
+            (intents.ActionableGoalIds.Contains(goal.Id.Value) ||
+                (!ConductorOwnerQuestionHolds.ExcludesFromWalk(goal.CurrentHold?.State) &&
+                    !excludedGoals.Contains(goal.Id.Value) && !setAsideGoals.ContainsKey(goal.Id.Value))))
+            .ToArray();
 
     internal static bool IsPreWalkExcludedTerminalGoal(Goal goal) =>
         GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status)
