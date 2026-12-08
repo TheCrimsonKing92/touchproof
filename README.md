@@ -70,9 +70,13 @@ Goal briefs and orchestrator state live under `.orchestrator/`, which is [ignore
 
 ## Status and limits
 
-The system is Windows only, run by a single operator, and dependent on locally installed Codex CLI and Claude CLI workers. It is not packaged for other users. The [CLI reference](docs/cli-reference.md) describes the local setup and worker bridges. The code is published for reading with all rights reserved. Acceptance lanes can optionally run on remote Windows executors; see [Distributed verification](#distributed-verification).
+The system is Windows only, run by a single operator, and dependent on locally installed Codex CLI and Claude CLI workers. It is not packaged for other users. The [CLI reference](docs/cli-reference.md) describes the local setup and worker bridges. The code is source-available under the [PolyForm Noncommercial License](#license). Acceptance lanes can optionally run on remote Windows executors; see [Distributed verification](#distributed-verification).
 
 The operator surface is the command line and the event log, described in the [runbook](docs/operator-runbook.md#4-observe-whats-happening).
+
+## License
+
+Touchproof is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You're free to use, change and share it for personal projects, research, evaluation and other noncommercial purposes. Commercial use needs a separate license, which I'm open to granting; ask through a GitHub issue.
 
 ## Running it
 
