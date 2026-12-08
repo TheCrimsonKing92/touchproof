@@ -42,13 +42,53 @@ internal static class AssemblyDotnetBuildStorageRootIsolation
                 }
             }
 
-            BaselineRoot = Environment.GetEnvironmentVariable(DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable);
+            var baseline = Environment.GetEnvironmentVariable(DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable);
+            if (string.IsNullOrWhiteSpace(baseline))
+                throw new InvalidOperationException("The test host did not configure a baseline build storage root.");
+
+            // A gate may supply the baseline itself. The registry belongs to this process in either case.
+            var stateDirectory = Directory.CreateTempSubdirectory("mcg-assembly-owned-roots-");
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                try { stateDirectory.Delete(recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            };
+            _ = PrivateOwnedRunRootBinding.Bind(new DotnetBuildStorageRoot(baseline), stateDirectory.FullName);
+            BaselineRoot = baseline;
         }
         catch (Exception exception)
         {
             BaselineRoot = null;
             try { Console.Error.WriteLine($"test-build-storage-root baseline-failed exceptionType={exception.GetType().Name}"); }
             catch { }
+            throw;
         }
     }
+}
+
+internal sealed class PrivateOwnedRunRootBinding : IDisposable
+{
+    private readonly DotnetBuildStorageRoot _storageRoot;
+    private readonly IOwnedRunRootRegistrar? _priorRegistrar;
+
+    private PrivateOwnedRunRootBinding(DotnetBuildStorageRoot storageRoot, OwnedRunRootRegistry registry)
+    {
+        _storageRoot = storageRoot;
+        Registry = registry;
+        _priorRegistrar = DotnetBuildEnvironmentManager.SetOwnedRunRootRegistrarForTests(storageRoot, registry);
+    }
+
+    public OwnedRunRootRegistry Registry { get; }
+
+    public static PrivateOwnedRunRootBinding Bind(DotnetBuildStorageRoot storageRoot, string stateDirectory)
+    {
+        Directory.CreateDirectory(stateDirectory);
+        var stateDbPath = Path.Combine(stateDirectory, "state.db");
+        StateDbMigrations.EnsureUpToDate(stateDbPath);
+        return new PrivateOwnedRunRootBinding(storageRoot, new OwnedRunRootRegistry(stateDbPath));
+    }
+
+    public void Dispose() =>
+        DotnetBuildEnvironmentManager.SetOwnedRunRootRegistrarForTests(_storageRoot, _priorRegistrar);
 }

@@ -2503,6 +2503,9 @@ public sealed class WorkerDispatchAcceptanceAdmissionTests : WorkerDispatchTestS
     public void DispatchAdmissionRejectsContendingGateBeforePreflightOrPaidStart()
     {
         using var isolatedRoot = new IsolatedDotnetRootScope("worker-dispatch-admission");
+        var storageRoot = DotnetBuildEnvironmentManager.CaptureStorageRoot();
+        using var binding = PrivateOwnedRunRootBinding.Bind(
+            storageRoot, Path.Combine(isolatedRoot.RootPath, ".orchestrator"));
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal(
             "Verify acceptance admission isolation.",
@@ -2513,13 +2516,14 @@ public sealed class WorkerDispatchAcceptanceAdmissionTests : WorkerDispatchTestS
             ["src/Admission.cs"],
             "branch",
             "main");
-        var environment = DotnetBuildEnvironmentManager.CreateAttempt(goal.Id, "dispatch-admission-incumbent");
+        var environment = DotnetBuildEnvironmentManager.CreateAttempt(
+            goal.Id, "dispatch-admission-incumbent", storageRoot: storageRoot);
         var attemptRoot = Path.Combine(Path.GetTempPath(), $"mcg-admission-{Guid.NewGuid():N}");
         var holderFixtures = Enumerable
             .Range(0, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
             .Select(permitIndex =>
             {
-                var permitEnvironment = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(permitIndex);
+                var permitEnvironment = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(permitIndex, storageRoot: storageRoot);
                 var permitDirectory = Path.GetDirectoryName(permitEnvironment.ExecutionLockPath)!;
                 return (
                     Environment: permitEnvironment,
@@ -2644,6 +2648,8 @@ public sealed class WorkerDispatchAcceptanceAdmissionTests : WorkerDispatchTestS
     {
         private readonly string? _previous;
         private readonly string _root;
+
+        public string RootPath => _root;
 
         public IsolatedDotnetRootScope(string suffix)
         {

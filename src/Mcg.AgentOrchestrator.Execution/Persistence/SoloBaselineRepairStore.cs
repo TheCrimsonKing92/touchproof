@@ -56,6 +56,8 @@ internal readonly record struct SoloRepairDependency(SoloRepairLinkState State, 
 internal sealed record SoloRepairFindingRetirement(SoloRepairFinding Finding, string SupersedingAttempt);
 internal sealed record SoloRepairOperatorResolution(
     string Resolution, string Explanation, IReadOnlyList<string> Evidence, string IntentId, long AtUtcTicks);
+internal sealed record SoloRepairEscalatedLinkRetirement(string FindingKey, int Remaining,
+    SoloRepairOperatorResolution Resolution);
 internal enum SoloRepairOperatorResolutionOutcome { Applied, Replayed, NoUnresolvedAttribution, FindingNotRetained }
 
 internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IReadOnlyList<SoloAcceptanceArtifact> Artifacts,
@@ -165,6 +167,8 @@ internal sealed class SoloBaselineRepairStore
             ("resolution_evidence", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_evidence TEXT"),
             ("resolution_intent", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_intent TEXT"),
             ("resolution_at_utc_ticks", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_at_utc_ticks INTEGER"));
+        AddBindingColumns(command, "SELECT name FROM pragma_table_info('solo_repair_finding')",
+            ("escalated_link_resolution", "ALTER TABLE solo_repair_finding ADD COLUMN escalated_link_resolution TEXT"));
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS solo_repair_change_version (
                 id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL, version INTEGER NOT NULL);
@@ -272,7 +276,8 @@ internal sealed class SoloBaselineRepairStore
                 ON CONFLICT (goal, identity_key) DO UPDATE SET rank = excluded.rank, finding = excluded.finding,
                     retired_by_attempt = CASE WHEN focused_retirement = 1 THEN NULL ELSE retired_by_attempt END,
                     focused_retirement = 0
-                WHERE excluded.rank > solo_repair_finding.rank OR $preferExactMain OR $replaceUnavailableProof OR $replacesUnverified
+                WHERE (solo_repair_finding.retired_by_attempt IS NULL OR solo_repair_finding.focused_retirement = 1)
+                    AND (excluded.rank > solo_repair_finding.rank OR $preferExactMain OR $replaceUnavailableProof OR $replacesUnverified)
                 """, ("$goal", goal), ("$key", storageKey), ("$rank", rank),
                 ("$finding", JsonSerializer.Serialize(finding)), ("$preferExactMain", preferExactMain),
                 ("$replaceUnavailableProof", replaceUnavailableProof), ("$replacesUnverified", replacesUnverified));
@@ -311,10 +316,17 @@ internal sealed class SoloBaselineRepairStore
     }
 
     internal SoloRepairOperatorResolutionOutcome ResolveUnresolvedAttribution(string goal, string? candidate, string? main,
-        AttributionResolutionOperatorIntentPayload payload, string intentId, DateTimeOffset appliedAt)
+        AttributionResolutionOperatorIntentPayload payload, string intentId, DateTimeOffset appliedAt) =>
+        ResolveUnresolvedAttribution(goal, candidate, main, payload, intentId, appliedAt, out _);
+
+    internal SoloRepairOperatorResolutionOutcome ResolveUnresolvedAttribution(string goal, string? candidate, string? main,
+        AttributionResolutionOperatorIntentPayload payload, string intentId, DateTimeOffset appliedAt,
+        out SoloRepairEscalatedLinkRetirement? escalatedRetirement)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction(deferred: false);
+        escalatedRetirement = ReadEscalatedLinkRetirement(db, transaction, goal, intentId);
+        if (escalatedRetirement is not null) return SoloRepairOperatorResolutionOutcome.Replayed;
         using (var replay = Command(db, """
             SELECT 1 FROM solo_repair_attribution_wait WHERE goal = $goal AND resolution_intent = $intent LIMIT 1
             """, ("$goal", goal), ("$intent", intentId)))
@@ -322,14 +334,22 @@ internal sealed class SoloBaselineRepairStore
             replay.Transaction = transaction;
             if (replay.ExecuteScalar() is not null) return SoloRepairOperatorResolutionOutcome.Replayed;
         }
+        var retired = payload.Resolution == AttributionResolutionOperatorIntentPayload.Retired;
         if (candidate is null || main is null ||
             SoloBaselineRepairTransitions.ReadUnresolvedAttribution(db, transaction, goal, candidate, main) is not { } findingKey)
+        {
+            if (retired && (escalatedRetirement = RetireEscalatedLinkByOperator(db, transaction, goal, payload,
+                    intentId, appliedAt.UtcTicks)) is not null)
+            {
+                transaction.Commit();
+                return SoloRepairOperatorResolutionOutcome.Applied;
+            }
             return SoloRepairOperatorResolutionOutcome.NoUnresolvedAttribution;
+        }
         var pair = new SoloRepairAttributionPair(goal, findingKey, candidate, main);
         var (storageKey, finding) = ReadResolvableFinding(db, transaction, pair);
         if (finding is null || finding.Inherited) return SoloRepairOperatorResolutionOutcome.FindingNotRetained;
 
-        var retired = payload.Resolution == AttributionResolutionOperatorIntentPayload.Retired;
         var inherited = payload.Resolution == AttributionResolutionOperatorIntentPayload.Inherited;
         var classified = finding with
         {
@@ -356,6 +376,108 @@ internal sealed class SoloBaselineRepairStore
         if (inherited) LinkInheritedFinding(db, transaction, goal, storageKey, classified, appliedAt.UtcTicks);
         transaction.Commit();
         return SoloRepairOperatorResolutionOutcome.Applied;
+    }
+
+    private static SoloRepairEscalatedLinkRetirement? RetireEscalatedLinkByOperator(SqliteConnection db,
+        SqliteTransaction transaction, string goal, AttributionResolutionOperatorIntentPayload payload,
+        string intentId, long now)
+    {
+        var findings = ReadEscalatedLinkFindings(db, transaction, goal);
+        var target = findings.OrderBy(row => row.Links[0].EscalatedAt)
+            .ThenBy(row => row.Links[0].GroupKey, StringComparer.Ordinal)
+            .ThenBy(row => row.StorageKey, StringComparer.Ordinal).FirstOrDefault();
+        if (target is null) return null;
+
+        var audit = new SoloRepairEscalatedLinkRetirement(AttributionFindingKey(target.Finding), findings.Count - 1,
+            new(payload.Resolution, payload.Explanation, payload.Evidence, intentId, now));
+        if (!RetireEscalatedLinkFinding(db, transaction, goal, findings, target, $"operator-resolution:{intentId}",
+                SoloRepairEscalatedReleaseReason.OperatorRetired, now, audit))
+            throw new InvalidOperationException("attribution-resolution-write-conflict");
+        return audit;
+    }
+
+    internal SoloRepairEscalatedLinkRetirement? ReadEscalatedLinkRetirement(string goal, string intentId)
+    {
+        using var db = Open();
+        return ReadEscalatedLinkRetirement(db, null, goal, intentId);
+    }
+
+    private static SoloRepairEscalatedLinkRetirement? ReadEscalatedLinkRetirement(SqliteConnection db,
+        SqliteTransaction? transaction, string goal, string intentId)
+    {
+        using var command = Command(db, """
+            SELECT escalated_link_resolution FROM solo_repair_finding
+            WHERE goal = $goal AND retired_by_attempt = $attempt AND escalated_link_resolution IS NOT NULL
+            """, ("$goal", goal), ("$attempt", $"operator-resolution:{intentId}"));
+        command.Transaction = transaction;
+        return command.ExecuteScalar() is string json
+            ? JsonSerializer.Deserialize<SoloRepairEscalatedLinkRetirement>(json) : null;
+    }
+
+    internal bool RetireEscalatedLinkFixedOnMain(string goal, SoloRepairFinding finding, string main, string receiptKey)
+    {
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var (key, stored) = ReadSelectionFinding(db, transaction, goal, finding);
+        if (stored is not { Inherited: true } || !stored.HasSameSelection(finding) ||
+            stored.Candidate != finding.Candidate || stored.Main != finding.Main || stored.Baseline != finding.Baseline ||
+            stored.Attempt != finding.Attempt || main == stored.Baseline) return false;
+
+        var findings = ReadEscalatedLinkFindings(db, transaction, goal);
+        var target = findings.Find(row => row.StorageKey == key);
+        if (target is null ||
+            !RetireEscalatedLinkFinding(db, transaction, goal, findings, target, $"fixed-on-main:{main}:{receiptKey}",
+                SoloRepairEscalatedReleaseReason.FixedOnMain, _clock.GetUtcNow().UtcTicks))
+            return false;
+        transaction.Commit();
+        return true;
+    }
+
+    private sealed record EscalatedLink(string GroupKey, long EscalatedAt, long Generation);
+    private sealed record EscalatedLinkFinding(string StorageKey, SoloRepairFinding Finding, List<EscalatedLink> Links);
+
+    private static List<EscalatedLinkFinding> ReadEscalatedLinkFindings(SqliteConnection db, SqliteTransaction transaction,
+        string goal)
+    {
+        var links = new List<EscalatedLink>();
+        using (var command = Command(db, """
+            SELECT group_key, COALESCE(disposition_at_utc_ticks, 0), COALESCE(generation, 0)
+            FROM solo_repair_dependency WHERE goal = $goal AND state = 'Escalated'
+            ORDER BY disposition_at_utc_ticks, group_key
+            """, ("$goal", goal)))
+        {
+            command.Transaction = transaction;
+            using var rows = command.ExecuteReader();
+            while (rows.Read()) links.Add(new(rows.GetString(0), rows.GetInt64(1), rows.GetInt64(2)));
+        }
+
+        var results = new List<EscalatedLinkFinding>();
+        if (links.Count == 0) return results;
+        foreach (var (storageKey, finding) in ReadFindingRows(db, transaction, goal, "AND rank = 3"))
+        {
+            ReadTestGroups(db, transaction, finding, out var keys, out _);
+            var matchingLinks = links.FindAll(link => keys.Contains(link.GroupKey));
+            if (matchingLinks.Count > 0) results.Add(new(storageKey, finding, matchingLinks));
+        }
+        return results;
+    }
+
+    private static bool RetireEscalatedLinkFinding(SqliteConnection db, SqliteTransaction transaction, string goal,
+        List<EscalatedLinkFinding> findings, EscalatedLinkFinding target, string attempt,
+        SoloRepairEscalatedReleaseReason reason, long now, SoloRepairEscalatedLinkRetirement? audit = null)
+    {
+        if (!WriteFindingRetirement(db, transaction, goal, target.StorageKey, attempt, focused: false, audit))
+            return false;
+        var remainingGroups = findings.Where(row => row != target)
+            .SelectMany(row => row.Links.Select(link => link.GroupKey)).ToHashSet(StringComparer.Ordinal);
+        foreach (var link in target.Links.Where(link => !remainingGroups.Contains(link.GroupKey)))
+        {
+            var outcome = SoloBaselineRepairTransitions.Apply(transaction,
+                new SoloRepairBindingEvent.ReleaseEscalated(link.GroupKey, goal, reason, attempt, link.Generation), now);
+            if (outcome.Kind != SoloRepairCheckTransitionKind.Applied)
+                throw new InvalidOperationException($"Escalated repair link {link.GroupKey} for {goal} could not be released: {outcome.Rejection}.");
+        }
+        return true;
     }
 
     private static (string Key, SoloRepairFinding? Finding) ReadResolvableFinding(SqliteConnection db,
@@ -447,15 +569,21 @@ internal sealed class SoloBaselineRepairStore
     }
 
     private static IReadOnlyList<SoloRepairFinding> ReadFindings(SqliteConnection db, SqliteTransaction? transaction,
-        string goal, bool introduced = false)
+        string goal, bool introduced = false) =>
+        ReadFindingRows(db, transaction, goal, introduced ? "AND rank = 2" : "AND rank <> 2")
+            .Select(row => row.Finding).ToArray();
+
+    private static IEnumerable<(string StorageKey, SoloRepairFinding Finding)> ReadFindingRows(
+        SqliteConnection db, SqliteTransaction? transaction, string goal, string rankFilter)
     {
-        const string columns = "SELECT finding FROM solo_repair_finding WHERE goal = $goal AND retired_by_attempt IS NULL ";
-        var match = introduced ? "AND rank = 2" : "AND rank <> 2";
-        using var command = Command(db, $"{columns}{match} ORDER BY identity_key", ("$goal", goal));
+        using var command = Command(db, $"""
+            SELECT identity_key, finding FROM solo_repair_finding WHERE goal = $goal AND retired_by_attempt IS NULL
+            {rankFilter} ORDER BY identity_key
+            """, ("$goal", goal));
         command.Transaction = transaction;
         using var rows = command.ExecuteReader();
-        var results = new List<SoloRepairFinding>();
-        while (rows.Read()) results.Add(JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(0))!);
+        var results = new List<(string, SoloRepairFinding)>();
+        while (rows.Read()) results.Add((rows.GetString(0), JsonSerializer.Deserialize<SoloRepairFinding>(rows.GetString(1))!));
         return results;
     }
 
@@ -472,14 +600,22 @@ internal sealed class SoloBaselineRepairStore
                 stored.HasConflictingProofs && !finding.HasConflictingProofs) ||
             stillEligible?.Invoke(ReadFindings(db, transaction, goal)) == false) return false;
 
-        using var command = Command(db, """
-            UPDATE solo_repair_finding SET retired_by_attempt = $attempt, focused_retirement = $focused
-            WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
-            """, ("$goal", goal), ("$key", key), ("$attempt", supersedingAttempt), ("$focused", focusedCheck));
-        command.Transaction = transaction;
-        var changed = command.ExecuteNonQuery() != 0;
+        var changed = WriteFindingRetirement(db, transaction, goal, key, supersedingAttempt, focusedCheck);
         transaction.Commit();
         return changed;
+    }
+
+    private static bool WriteFindingRetirement(SqliteConnection db, SqliteTransaction transaction, string goal,
+        string key, string attempt, bool focused, SoloRepairEscalatedLinkRetirement? audit = null)
+    {
+        using var command = Command(db, """
+            UPDATE solo_repair_finding SET retired_by_attempt = $attempt, focused_retirement = $focused,
+                escalated_link_resolution = $audit
+            WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
+            """, ("$goal", goal), ("$key", key), ("$attempt", attempt), ("$focused", focused),
+            ("$audit", audit is null ? (object)DBNull.Value : JsonSerializer.Serialize(audit)));
+        command.Transaction = transaction;
+        return command.ExecuteNonQuery() == 1;
     }
 
     internal bool ReactivateFocusedRetirement(string goal, SoloRepairFindingRetirement retirement)
@@ -565,8 +701,14 @@ internal sealed class SoloBaselineRepairStore
         out string reservationKey)
     {
         using var db = Open();
+        return ReadTestGroups(db, null, finding, out keys, out reservationKey);
+    }
+
+    private static IReadOnlyList<SoloRepairGroup> ReadTestGroups(SqliteConnection db, SqliteTransaction? transaction,
+        SoloRepairFinding finding, out HashSet<string> keys, out string reservationKey)
+    {
         keys = new(StringComparer.Ordinal) { finding.GroupKey, finding.LegacyGroupKey };
-        return ReadRepairGroups(db, null, finding, out reservationKey, keys);
+        return ReadRepairGroups(db, transaction, finding, out reservationKey, keys);
     }
 
     internal static SoloRepairGroup? PreferredGroup(IReadOnlyList<SoloRepairGroup> groups) =>
@@ -824,14 +966,19 @@ internal sealed class SoloBaselineRepairStore
     }
     internal static string ValidationKey(SoloRepairFinding finding, string main) => Key("validation", finding.GroupKey, main);
 
-    internal SoloRepairCheckReceipt? ReadRepairValidation(SoloRepairFinding finding, string main)
+    internal SoloRepairCheckReceipt? ReadRepairValidation(SoloRepairFinding finding, string main) =>
+        ReadRepairValidation(finding, main, out _);
+
+    internal SoloRepairCheckReceipt? ReadRepairValidation(SoloRepairFinding finding, string main, out string receiptKey)
     {
-        var key = ValidationKey(finding, main);
-        if (ReadVerifiedCheck(key, FocusedProofIdentity(key, finding, main, main, false, false)) is { } current)
+        receiptKey = ValidationKey(finding, main);
+        if (ReadVerifiedCheck(receiptKey, FocusedProofIdentity(receiptKey, finding, main, main, false, false)) is { } current)
             return current;
         var legacyKey = Key("validation", finding.LegacyGroupKey, main);
-        return ReadVerifiedCheck(legacyKey, FocusedProofIdentity(legacyKey, finding, main, main, false, false))
-            is { Outcome: "passed" } legacy ? legacy : null;
+        if (ReadVerifiedCheck(legacyKey, FocusedProofIdentity(legacyKey, finding, main, main, false, false))
+            is not { Outcome: "passed" } legacy) return null;
+        receiptKey = legacyKey;
+        return legacy;
     }
 
     internal static bool HasExactReplacement(SoloRepairFinding finding, IReadOnlyList<SoloRepairFinding> findings,

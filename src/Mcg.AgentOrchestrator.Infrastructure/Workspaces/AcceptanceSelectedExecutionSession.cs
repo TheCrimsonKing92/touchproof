@@ -23,6 +23,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
     private readonly SelectionSourceTexts _sourceTexts = new();
     private AcceptanceSelectedExecutionInput? _input;
     private AcceptanceSelectedExecutionPlan? _plan;
+    private IReadOnlyDictionary<string, double>? _selectedClassMedians;
     private IReadOnlyList<AcceptanceTestClassDescriptor> _classes = [];
     private IReadOnlyList<AcceptanceTestLane> _actual = [];
     private readonly List<AcceptanceClassOverlapRemoval> _overlapRemovals = [];
@@ -119,6 +120,26 @@ internal sealed class AcceptanceSelectedExecutionSession(
         }).ToArray();
     }
 
+    internal IEnumerable<(string Name, bool IsFallback)> ReadSelectedProjectClassCosts(IEnumerable<Check> checks)
+    {
+        if (!Applied || ProjectChecks.Count == 0) yield break;
+
+        foreach (var check in checks)
+        {
+            if (!check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) ||
+                check.Project is not { } project) continue;
+            var entry = ProjectChecks.FirstOrDefault(item => item.Name == check.Name &&
+                ProjectMatches(project, item.Project));
+            if (entry is null || entry.Lane.SelectedClasses.Count == 0 ||
+                ClassSelection.TryCreate(check) is not { } selection) continue;
+
+            var medians = _selectedClassMedians ??= AcceptanceClassDurationHistoryStore.ReadMedians(
+                worktreePath, (engineSettings?.BalancedLanePool ?? new AcceptanceBalancedLanePoolSettings()).HistoryWindow);
+            foreach (var name in entry.Lane.SelectedClasses.Where(selection.Includes))
+                yield return (name, !AcceptanceLaneSortEstimate.TryGetClassMedian(name, medians, out _));
+        }
+    }
+
     internal IReadOnlyList<AcceptanceTestLane> Transform(IReadOnlyList<AcceptanceTestLane> lanes) => Transform(lanes, []);
 
     internal IReadOnlyList<AcceptanceTestLane> Transform(IReadOnlyList<AcceptanceTestLane> lanes,
@@ -207,14 +228,16 @@ internal sealed class AcceptanceSelectedExecutionSession(
                     }
                     wholeChangedTestProjects = seeds.WholeProjects;
                 }
+                var costInputs = _effectiveMode == AcceptanceSelectedExecutionMode.Enforce &&
+                    input.Selection.Outcome == ReverseDependencySelectionOutcome.Resolved && lanes.Count > 0
+                        ? readCosts?.Invoke() : null;
+                _selectedClassMedians = costInputs?.ClassMedians;
                 _plan = AcceptanceSelectedExecutionPlan.Create(changedFiles, input.Selection, lanes, input.Classes,
                     lanes.Where(lane => AcceptanceSelectedExecutionPlan.IsDefaultFloor(lane.Name))
                         .Select(lane => lane.Name).ToArray(), input.GuardClasses,
                     obligationSelectors ?? input.ObligationSelectors, Inventories, projectReachAvailable, SelectableInventories,
                     wholeChangedTestProjects, input.AssemblyScanReasons, input.SupportSelections, input.SupportProjectClasses,
-                    _effectiveMode == AcceptanceSelectedExecutionMode.Enforce &&
-                    input.Selection.Outcome == ReverseDependencySelectionOutcome.Resolved && lanes.Count > 0
-                        ? readCosts?.Invoke() : null);
+                    costInputs);
                 IReadOnlyList<AcceptanceTestClassDescriptor> ReadProject(string project)
                 {
                     try { return input.ProjectClasses?.Invoke(project) ?? []; }

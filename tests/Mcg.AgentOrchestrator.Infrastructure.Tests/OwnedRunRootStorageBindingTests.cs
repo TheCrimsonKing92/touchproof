@@ -72,6 +72,34 @@ public sealed class OwnedRunRootStorageBindingTests : IDisposable
     }
 
     [Fact]
+    public void Configured_storage_root_fixture_binding_keeps_fixture_rows_zero_and_roots()
+    {
+        var fixtureDb = CreateStateStore(_repositoryRoot);
+        using var binding = PrivateOwnedRunRootBinding.Bind(
+            _configuredRoot, _testDirectory.CreateSubdirectory("private-registry").FullName);
+
+        var attempts = CreateConfiguredAttemptsAndSlots();
+
+        Assert.Equal(0L, CountRegisteredRoots(fixtureDb));
+        var expectedPaths = attempts.Select(attempt => Path.GetFullPath(attempt.RootPath))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var registeredPaths = binding.Registry.ReadBatch(0, expectedPaths.Length + 1, DateTimeOffset.MaxValue)
+            .Select(row => row.CanonicalPath).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(expectedPaths, registeredPaths);
+        Assert.All(attempts, attempt => Assert.True(Directory.Exists(attempt.RootPath), attempt.RootPath));
+    }
+
+    [Fact]
+    public void Configured_storage_root_without_fixture_binding_writes_fixture_rows()
+    {
+        var fixtureDb = CreateStateStore(_repositoryRoot);
+
+        CreateConfiguredAttemptsAndSlots();
+
+        Assert.True(CountRegisteredRoots(fixtureDb) > 0);
+    }
+
+    [Fact]
     public void Foreign_storage_root_enqueues_no_write_failure()
     {
         DotnetBuildEnvironmentManager.CreateAttempt(null, "foreign-missing-store", storageRoot: _foreignRoot);
@@ -105,6 +133,17 @@ public sealed class OwnedRunRootStorageBindingTests : IDisposable
         var dbPath = Path.Combine(stateDirectory.FullName, "state.db");
         StateDbMigrations.EnsureUpToDate(dbPath);
         return dbPath;
+    }
+
+    private List<DotnetBuildEnvironment> CreateConfiguredAttemptsAndSlots()
+    {
+        var attempts = new List<DotnetBuildEnvironment>();
+        for (var index = 0; index < 3; index++)
+        {
+            attempts.Add(DotnetBuildEnvironmentManager.CreateAttempt(null, $"configured-{index}"));
+            attempts.Add(DotnetBuildEnvironmentManager.CreateStableSlotAttempt(index % 2));
+        }
+        return attempts;
     }
 
     private static long CountRegisteredRoots(string dbPath)

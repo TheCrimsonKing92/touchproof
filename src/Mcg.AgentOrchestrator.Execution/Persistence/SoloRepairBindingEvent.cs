@@ -11,6 +11,8 @@ internal abstract record SoloRepairBindingEvent(string GroupKey)
     internal sealed record Link(string GroupKey, string Dependent, long Generation = 0) : SoloRepairBindingEvent(GroupKey);
     internal sealed record Withdraw(string GroupKey, string Dependent, SoloRepairWithdrawalReason Reason, long Generation = 0)
         : SoloRepairBindingEvent(GroupKey);
+    internal sealed record ReleaseEscalated(string GroupKey, string Dependent, SoloRepairEscalatedReleaseReason Reason,
+        string RetirementAttempt, long Generation) : SoloRepairBindingEvent(GroupKey);
     internal sealed record DeadlineObserved(string GroupKey, Guid Tick, long ObservedAtUtcTicks,
         SoloRepairGroupState ExpectedGroupState, string? IntakeIdentity, string? Dependent, long? LinkGeneration,
         bool Validated = false)
@@ -19,11 +21,13 @@ internal abstract record SoloRepairBindingEvent(string GroupKey)
 
 internal enum SoloRepairGoalFault { Missing, Abandoned }
 internal enum SoloRepairWithdrawalReason { ConflictingProof, SelfBinding }
+internal enum SoloRepairEscalatedReleaseReason { FixedOnMain, OperatorRetired }
 internal enum SoloRepairGroupState { Absent, Reserved, Bound, IntakeEscalated, Retired, RepairEscalated }
 internal enum SoloRepairLinkState { Absent, Linked, Withdrawn, Escalated }
 internal enum SoloRepairBindingRejection
 {
-    None, ConflictingBinding, AlreadyDisposed, StaleIntakeIdentity, StaleGroupState, StaleLinkGeneration, SelfLink, NotBound
+    None, ConflictingBinding, AlreadyDisposed, StaleIntakeIdentity, StaleGroupState, StaleLinkGeneration, SelfLink, NotBound,
+    NotEscalated
 }
 
 internal readonly record struct SoloRepairBindingTransitionOutcome(

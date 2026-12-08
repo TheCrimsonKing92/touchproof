@@ -614,9 +614,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             engineSettings.BalancedLanePool is null ? null : ComputeEffectiveAcceptancePlanIdentity(
                 worktreePath, changedFiles, executionOwner.ProjectHomeDirectory));
         var remoteOffers = remoteLanes is null ? null : RemoteLaneEarlyOffer.For(remoteLanes);
-        using var laneDurationReport = _laneDurationReport = new(
-            dispatchedChecks.Concat(deferredChecks).Where(check => TryGetInfrastructurePartitionId(check, out _, out _)).ToArray(),
-            name => remoteOffers?.GetExecutionTiming(name), _testOverrides.OnLaneDurationLineForTests);
+        using var laneDurationReport = _laneDurationReport = AcceptanceLaneDurationStore.CreateBatchReport(
+            dispatchedChecks, deferredChecks, name => remoteOffers?.GetExecutionTiming(name),
+            _testOverrides.OnLaneDurationLineForTests, selectedExecution);
         using var remoteLaneScope = remoteLanes;
         var dotnetTestBuildPhase = GateUsesStableSlot(stableSlotIndex, stableSlotLease)
             ? CreateDotnetTestBuildPhase(worktreePath, dispatchedChecks, changedFiles, policyShardPlan)

@@ -43,7 +43,7 @@ public sealed class AcceptanceSelectedLaneRepackTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void OversizedClassOrCollectionGetsItsOwnIndivisibleLane(bool collection)
+    public void OversizedMeasuredClassOrCollectionGetsItsOwnIndivisibleLaneAlongsideMixedCosts(bool collection)
     {
         var classes = new[]
         {
@@ -53,18 +53,21 @@ public sealed class AcceptanceSelectedLaneRepackTests
         };
         var plan = AcceptanceSelectedExecutionPlan.Create(Changes,
             ReverseDependencyTestSelection.Resolved(["A", "B", "C"]),
-            [new("Balanced 1", string.Join('|', classes.Select(item => "FullyQualifiedName=" + item.FullName)))],
+            [new("Balanced 1", string.Join('|', classes.Select(item => "FullyQualifiedName=" + item.FullName)), 300)],
             classes, [], [], costInputs: Costs(new()
             {
-                ["Candidate.A"] = collection ? 250 : 500, ["Candidate.B"] = collection ? 250 : 100, ["Candidate.C"] = 0
+                ["Candidate.A"] = collection ? 250 : 500, ["Candidate.B"] = collection ? 250 : 100
             }));
 
         var checks = BuildChecks(plan.ExecutionLanes);
         var oversized = Assert.Single(checks, check => check.SelectedCosts!.Indivisible);
         Assert.Equal(500, AcceptanceLaneDurationStore.ResolveSortSeconds(oversized));
         Assert.Equal(collection ? new[] { "Candidate.A", "Candidate.B" } : new[] { "Candidate.A" }, SelectedClasses(oversized));
-        Assert.All(checks.Where(check => !ReferenceEquals(check, oversized)), check =>
-            Assert.InRange(AcceptanceLaneDurationStore.ResolveSortSeconds(check), 0, 360));
+        var remainder = Assert.Single(checks, check => !ReferenceEquals(check, oversized));
+        Assert.Equal(collection ? 100 : 200, AcceptanceLaneDurationStore.ResolveSortSeconds(remainder));
+        Assert.InRange(AcceptanceLaneDurationStore.ResolveSortSeconds(remainder), 0, 360);
+        Assert.False(remainder.SelectedCosts!.Indivisible);
+        Assert.False(remainder.SelectedCosts.FallbackOversized);
         Assert.Equal(new[] { "Candidate.A", "Candidate.B", "Candidate.C" },
             checks.SelectMany(SelectedClasses).Order(StringComparer.Ordinal));
     }

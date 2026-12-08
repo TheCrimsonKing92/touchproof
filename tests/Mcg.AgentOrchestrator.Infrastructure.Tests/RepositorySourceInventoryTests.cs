@@ -79,7 +79,7 @@ public sealed class RepositorySourceInventoryTests
         Assert.Equal("filesystem-fallback", inventory.Origin);
         Assert.False(inventory.Complete);
         Assert.Equal(2, inventory.SkippedLinkBoundaryCount);
-        Assert.Contains(inventory.IncompleteReasons, reason => reason.Contains("link boundary", StringComparison.Ordinal));
+        Assert.Contains("2 link boundaries skipped", inventory.IncompleteReasons);
         Assert.Contains("src/App.cs", inventory.Files);
         Assert.DoesNotContain(inventory.Files, path => path.Contains("External.cs", StringComparison.Ordinal));
     }
