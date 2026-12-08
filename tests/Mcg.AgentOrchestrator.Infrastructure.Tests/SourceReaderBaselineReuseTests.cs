@@ -46,7 +46,8 @@ public sealed class SourceReaderBaselineReuseTests
         cache.GetOrAnalyze(sources, SourceReadingGuardTestClasses.Extract, SourceReadingGuardTestClasses.Evaluate);
 
         Assert.Equal(copied.Length, cache.SemanticFileCount);
-        var entry = Assert.IsType<JsonObject>(JsonNode.Parse(File.ReadAllText(cache.EntryPath(SourceReaderAnalysisCache.Key(sources))!)));
+        var entry = Assert.IsType<JsonObject>(JsonNode.Parse(SourceReaderStoredPayload.Decode(
+            File.ReadAllBytes(cache.EntryPath(SourceReaderAnalysisCache.Key(sources))!), SourceReaderAnalysisCache.MaxEntryBytes)!));
         Assert.Equal(SourceReaderAnalysisCache.FormatVersion, entry["FormatVersion"]!.GetValue<int>());
         Assert.False(entry.ContainsKey("Files"));
         Assert.False(entry.ContainsKey("FilesDigest"));
@@ -108,23 +109,23 @@ public sealed class SourceReaderBaselineReuseTests
         Analyze(cache, baseline);
         var key = SourceReaderAnalysisCache.Key(Sources(baseline));
         var path = cache.EntryPath(key)!;
-        var entry = JsonNode.Parse(File.ReadAllText(path))!;
+        var entry = JsonNode.Parse(SourceReaderStoredPayload.Decode(File.ReadAllBytes(path), SourceReaderAnalysisCache.MaxEntryBytes)!)!;
         Assert.True(SourceReaderFileFacts.Valid(ReadBaseline(storage.Path, Sources(baseline))));
         Assert.True(cache.TryRead(key, out _));
         // Pin the operator's compatibility boundary; a relative version alone cannot detect a reverted bump.
-        Assert.Equal(11, SourceReaderAnalysisCache.FormatVersion);
-        const int previousFormatVersion = 10;
+        Assert.Equal(12, SourceReaderAnalysisCache.FormatVersion);
+        const int previousFormatVersion = 11;
         // Change only the version so the fixture isolates the compatibility check.
         entry["FormatVersion"] = previousFormatVersion;
-        File.WriteAllText(path, entry.ToJsonString());
+        File.WriteAllBytes(path, SourceReaderStoredPayload.Encode(System.Text.Encoding.UTF8.GetBytes(entry.ToJsonString())));
         Assert.False(cache.TryRead(key, out _));
         var store = new SourceReaderFileFactsStore(storage.Path);
         foreach (var text in baseline.Values)
         {
             var recordPath = store.RecordPath(SourceReaderFileFacts.Hash(text))!;
-            var record = JsonNode.Parse(File.ReadAllText(recordPath))!;
+            var record = JsonNode.Parse(SourceReaderStoredPayload.Decode(File.ReadAllBytes(recordPath), SourceReaderAnalysisCache.MaxEntryBytes)!)!;
             record["FormatVersion"] = previousFormatVersion;
-            File.WriteAllText(recordPath, record.ToJsonString());
+            File.WriteAllBytes(recordPath, SourceReaderStoredPayload.Encode(System.Text.Encoding.UTF8.GetBytes(record.ToJsonString())));
         }
         var candidate = new Dictionary<string, string>(baseline)
         {
@@ -138,7 +139,8 @@ public sealed class SourceReaderBaselineReuseTests
         Assert.Null(Assert.Single(extractions));
         Assert.Equal(candidate.Count, freshCache.SemanticFileCount);
         AssertEquivalent(Analyze(new(null), candidate), actual);
-        Assert.Equal(previousFormatVersion, JsonNode.Parse(File.ReadAllText(path))!["FormatVersion"]!.GetValue<int>());
+        Assert.Equal(previousFormatVersion, JsonNode.Parse(SourceReaderStoredPayload.Decode(
+            File.ReadAllBytes(path), SourceReaderAnalysisCache.MaxEntryBytes)!)!["FormatVersion"]!.GetValue<int>());
     }
 
     [Fact]

@@ -167,7 +167,8 @@ public sealed class SourceReaderIncrementalAnalysisTests
         const string unchanged = "tests/Spare1.cs";
         var hash = SourceReaderFileFacts.Hash(baseline[damage == "missing-old-version" ? changed : unchanged]);
         var record = Assert.IsType<string>(new SourceReaderFileFactsStore(storage.Path).RecordPath(hash));
-        var text = File.ReadAllText(record);
+        var text = System.Text.Encoding.UTF8.GetString(SourceReaderStoredPayload.Decode(
+            File.ReadAllBytes(record), SourceReaderAnalysisCache.MaxEntryBytes)!);
         var json = Assert.IsType<JsonObject>(JsonNode.Parse(text));
         switch (damage)
         {
@@ -182,7 +183,8 @@ public sealed class SourceReaderIncrementalAnalysisTests
                 break;
         }
         if (damage is "missing" or "missing-old-version") File.Delete(record);
-        else File.WriteAllText(record, damage == "truncated" ? text[..(text.Length / 2)] : json.ToJsonString());
+        else File.WriteAllBytes(record, SourceReaderStoredPayload.Encode(System.Text.Encoding.UTF8.GetBytes(
+            damage == "truncated" ? text[..(text.Length / 2)] : json.ToJsonString())));
 
         var candidate = new Dictionary<string, string>(baseline) { [changed] = Reader("Spare0", "Unique0") };
         var cache = new SourceReaderAnalysisCache(storage.Path);
@@ -249,7 +251,8 @@ public sealed class SourceReaderIncrementalAnalysisTests
         Analyze(new(storage.Path), baseline);
         var store = new SourceReaderFileFactsStore(storage.Path);
         var hash = SourceReaderFileFacts.Hash(globalUsing);
-        var record = JsonNode.Parse(File.ReadAllText(store.RecordPath(hash)!))!;
+        var record = JsonNode.Parse(SourceReaderStoredPayload.Decode(
+            File.ReadAllBytes(store.RecordPath(hash)!), SourceReaderAnalysisCache.MaxEntryBytes)!)!;
         var paths = Assert.IsType<JsonObject>(record["FactsByPath"]);
         Assert.Equal(2, paths.Count);
         var firstDigest = paths[first]!["Digest"]!.GetValue<string>();

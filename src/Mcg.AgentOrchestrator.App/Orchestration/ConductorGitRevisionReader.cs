@@ -24,21 +24,9 @@ internal static partial class ConductorGitRevisionReader
     {
         if (GitRevisionReader.Shared.TryResolve(worktreePath, reference, out var objectId) &&
             TryNormalize(objectId, out var resolved)) return resolved;
-        var result = GitCli.Run(worktreePath, "rev-parse", "--verify", reference);
-        var commit = result.Output.Trim();
-        if (!result.Succeeded || !TryNormalize(commit, out var normalized))
-        {
-            // Carry git's own exit code and stderr so a failsafe expiry is distinguishable from a
-            // genuinely missing reference; without them every failure reads as the same exclusion.
-            var gitError = string.IsNullOrWhiteSpace(result.Error)
-                ? "(no git error output)"
-                : result.Error.Trim();
-            throw new InvalidOperationException(
-                $"Landing escalation recheck could not resolve git reference '{reference}' " +
-                $"(git exit code {result.ExitCode}): {gitError}");
-        }
 
-        return normalized;
+        throw new InvalidOperationException(
+            $"The in-process revision read could not resolve git reference '{reference}' to a commit.");
     }
 
     internal static bool IsValid(string? revision) => TryNormalize(revision, out _);

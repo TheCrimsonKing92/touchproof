@@ -12,9 +12,9 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // Rebuildable whole-source analysis shared by selections, processes and worktrees for one user.
 internal sealed class SourceReaderAnalysisCache(string? directory)
 {
-    // Bump for serialized shape OR analysis semantics changes in SourceReadingGuardTestClasses
+    // Bump for storage format, serialized shape, or analysis semantics changes in SourceReadingGuardTestClasses
     // or WholeTreeSourceReaderDetector.
-    internal const int FormatVersion = 11;
+    internal const int FormatVersion = 12;
     internal const int RetainedGenerations = 8;
     internal const long MaxEntryBytes = 16L * 1024 * 1024;
     internal const long MaxTotalBytes = 256L * 1024 * 1024;
@@ -181,7 +181,9 @@ internal sealed class SourceReaderAnalysisCache(string? directory)
         try
         {
             if (EntryPath(key) is not { } path) return false;
-            var entry = JsonSerializer.Deserialize<ResultEnvelope>(File.ReadAllText(path));
+            var json = SourceReaderStoredPayload.DecodeFile(path, EntryByteCeiling);
+            if (json is null) return false;
+            var entry = JsonSerializer.Deserialize<ResultEnvelope>(json);
             if (entry is null || entry.FormatVersion != FormatVersion || entry.Key != key ||
                 entry.ReaderOwners is null || entry.ReaderOwners.Any(string.IsNullOrWhiteSpace) ||
                 entry.AssemblyScans is null || entry.AssemblyScans.Any(file => file is null || !file.IsValid)) return false;
@@ -199,8 +201,10 @@ internal sealed class SourceReaderAnalysisCache(string? directory)
         try
         {
             if (EntryPath(key) is not { } destination) return;
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new ResultEnvelope(FormatVersion, key,
+            var json = JsonSerializer.SerializeToUtf8Bytes(new ResultEnvelope(FormatVersion, key,
                 analysis.ReaderOwners.ToArray(), analysis.DeclaresSnapshotCache, analysis.AssemblyScans.ToArray()));
+            if (json.LongLength > EntryByteCeiling) return;
+            var payload = SourceReaderStoredPayload.Encode(json);
             if (payload.LongLength > Math.Min(EntryByteCeiling, TotalByteCeiling)) return;
 
             var root = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
