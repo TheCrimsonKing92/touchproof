@@ -140,8 +140,6 @@ internal sealed partial class ConductorDriver
     internal Func<IEnumerable<Goal>, IReadOnlyList<string>>? RefreshHeldGateReceipts { get; set; }
     internal readonly ConductorParallelAcceptanceAttemptCoordinator _focusedEvidenceAttemptCoordinator;
     private readonly bool _parallelAcceptanceEnabled;
-    private readonly List<(ConductorLandingReceipt Receipt, string CohortId, string ReceiptId)>
-        _pendingRecoveredLandingReceipts = [];
     private readonly List<(ConductorLandingReceipt Receipt, string TrainId, string ReceiptId)>
         _pendingRecoveredMergeTrainLandingReceipts = [];
     private Action<ConductorLandingReceipt>? _successfulLandingSink;
@@ -158,31 +156,19 @@ internal sealed partial class ConductorDriver
         set
         {
             _successfulLandingSink = value;
-            if (value is null ||
-                (_pendingRecoveredLandingReceipts.Count == 0 &&
-                 _pendingRecoveredMergeTrainLandingReceipts.Count == 0))
+            if (value is null || _pendingRecoveredMergeTrainLandingReceipts.Count == 0)
             {
                 return;
-            }
-            foreach (var pending in _pendingRecoveredLandingReceipts)
-            {
-                value(pending.Receipt);
             }
             foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts)
             {
                 value(pending.Receipt);
-            }
-            foreach (var pending in _pendingRecoveredLandingReceipts
-                         .DistinctBy(item => item.CohortId))
-            {
-                _cohortAcceptanceStore?.CompleteLandingEffects(pending.CohortId, pending.ReceiptId);
             }
             foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts
                          .DistinctBy(item => item.TrainId))
             {
                 _mergeTrainAcceptanceStore?.CompleteLandingEffects(pending.TrainId, pending.ReceiptId);
             }
-            _pendingRecoveredLandingReceipts.Clear();
             _pendingRecoveredMergeTrainLandingReceipts.Clear();
         }
     }
@@ -904,7 +890,6 @@ internal sealed partial class ConductorDriver
                 GoalWorktrees.TryResolve(dir, goal.Id) ?? dir,
                 project, requestedClass,
                 worktree => GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktree, workspace.IntegrationBranch)).KeptSiblings);
-        RecoverCohortLandingEffects(kernel, workspace, eventWriter, _cohortAcceptanceStore);
         RecoverMergeTrainLandingEffects(kernel, workspace, eventWriter, _mergeTrainAcceptanceStore);
     }
 
