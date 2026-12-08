@@ -239,7 +239,15 @@ internal static partial class TerminalGoalSweep
             if (retentionStores is not null)
             {
                 var read = PerStoreGoalRetentionFactsReader.Read(retentionStores,
-                    path => TryReadGoalRetentionFacts([path], out var facts) ? facts : null,
+                    path =>
+                    {
+                        if (TryReadGoalRetentionFacts([path], out var facts))
+                            return facts;
+
+                        return GoalStoreReadFailureLabeler.Describe(path, repoRoot, projectRegistry).Failure == "schema-behind"
+                            ? SchemaBehindGoalRetentionFactsReader.Read(path)
+                            : null;
+                    },
                     path => GoalStoreReadFailureLabeler.Describe(path, repoRoot, projectRegistry));
                 if (read.Unavailable.Count == 0 || read.ReadableStoreCount > 0)
                     retentionSummary = new TerminalBuildRootRetention(storageRoot, registry,
