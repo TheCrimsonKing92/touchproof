@@ -84,16 +84,24 @@ public sealed class WorkerBuildScopeToolCacheDigestTests
             . (Join-Path $env:CACHE_HOME 'scripts/WorkerBuildScopeToolCache.ps1')
             $project = Join-Path $env:CACHE_HOME 'scripts/WorkerBuildScopeTool/WorkerBuildScopeTool.csproj'
             function Resolve-Fixture {
-                Resolve-WorkerBuildScopeTool -ToolProject $project -WorkingDirectory $env:CACHE_HOME -BuildRoot (Join-Path $env:CACHE_PARENT 'build') -BuildBin (Join-Path $env:CACHE_PARENT 'build/bin') -BootstrapLog (Join-Path $env:CACHE_PARENT 'bootstrap.txt')
+                param([switch]$ReadManifest)
+                $resolved = Resolve-WorkerBuildScopeTool -ToolProject $project -WorkingDirectory $env:CACHE_HOME -BuildRoot (Join-Path $env:CACHE_PARENT 'build') -BuildBin (Join-Path $env:CACHE_PARENT 'build/bin') -BootstrapLog (Join-Path $env:CACHE_PARENT 'bootstrap.txt')
+                try {
+                    $manifest = if ($ReadManifest -and -not $resolved.Failure) {
+                        Get-Content -LiteralPath (Join-Path (Split-Path -Parent $resolved.Dll) 'manifest.json') -Raw | ConvertFrom-Json
+                    }
+                    return [pscustomobject]@{ Line = $resolved.Line; Failure = $resolved.Failure; Manifest = $manifest }
+                }
+                finally { if ($null -ne $resolved.Lease) { $resolved.Lease.Dispose() } }
             }
             function Build-Count {
                 if (-not [IO.File]::Exists($env:CACHE_VECTOR_LOG)) { return 0 }
                 return @([IO.File]::ReadAllLines($env:CACHE_VECTOR_LOG)).Count
             }
-            $baseline = Resolve-Fixture
+            $baseline = Resolve-Fixture -ReadManifest
             if ($baseline.Failure) { throw $baseline.Failure }
             $baselineBuilds = Build-Count
-            $manifest = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $baseline.Dll) 'manifest.json') -Raw | ConvertFrom-Json
+            $manifest = $baseline.Manifest
             [IO.File]::Delete($env:CACHE_VECTOR_LOG)
             $control = Resolve-Fixture
             $controlBuilds = Build-Count

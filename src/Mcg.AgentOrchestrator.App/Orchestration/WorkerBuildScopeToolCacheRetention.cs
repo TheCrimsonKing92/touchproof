@@ -6,12 +6,14 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class WorkerBuildScopeToolCacheRetention
 {
     private const int KeepNewest = 8;
+    internal const long MaxBytes = 4L * 1024 * 1024 * 1024;
     internal static readonly TimeSpan KeepAge = TimeSpan.FromDays(2);
     private const int AccessDenied = unchecked((int)0x80070005);
     private const int SharingViolation = unchecked((int)0x80070020);
     private const int LockViolation = unchecked((int)0x80070021);
 
-    internal static void Sweep(string? cacheRoot, DateTimeOffset now, List<EvidenceRetentionDecision> decisions)
+    internal static void Sweep(string? cacheRoot, DateTimeOffset now, List<EvidenceRetentionDecision> decisions,
+        long maxBytes = MaxBytes)
     {
         (string Path, DateTime LastWrite)[] entries;
         try
@@ -36,37 +38,63 @@ internal static class WorkerBuildScopeToolCacheRetention
             return;
         }
 
+        var inventory = entries.Select(entry => (entry.Path, entry.LastWrite, Bytes: MeasureEntry(entry.Path, decisions)))
+            .ToArray();
+        // An incomplete inventory can still support age eviction of measured entries.
+        long? before = inventory.All(entry => entry.Bytes.HasValue) ? inventory.Sum(entry => entry.Bytes.GetValueOrDefault()) : null;
+        var after = before;
+        var candidates = inventory.Skip(KeepNewest).ToArray();
         var keepSince = now.UtcDateTime - KeepAge;
-        foreach (var entry in entries.Skip(KeepNewest))
-            if (entry.LastWrite < keepSince)
-                Retire(cacheRoot, entry.Path, entry.LastWrite, decisions);
+        foreach (var entry in candidates)
+            if (entry.LastWrite < keepSince && entry.Bytes is { } bytes)
+                after -= Retire(cacheRoot, entry.Path, entry.LastWrite, bytes, decisions);
+
+        foreach (var entry in candidates.Reverse())
+        {
+            if (after is null || after <= maxBytes)
+                break;
+            // The age pass already attempted entries older than the cutoff.
+            if (entry.LastWrite >= keepSince && entry.Bytes is { } bytes)
+                after -= Retire(cacheRoot, entry.Path, entry.LastWrite, bytes, decisions);
+        }
+
+        decisions.Add(new(EvidenceArtifactFamily.WorkerBuildScopeToolCaches, EvidenceRetentionAction.Preserved, cacheRoot,
+            null, EvidenceOwnerResolution.Unrecorded, "worker-build-scope-tool-cache-sweep-totals")
+        {
+            TotalBytesBefore = before,
+            TotalBytesAfter = after
+        });
     }
 
-    private static void Retire(string cacheRoot, string path, DateTime lastWrite, List<EvidenceRetentionDecision> decisions)
+    private static long? MeasureEntry(string path, List<EvidenceRetentionDecision> decisions)
     {
-        var retired = Path.Combine(cacheRoot, $".sweep-retired-{Guid.NewGuid():N}");
-        long bytes = 0;
         try
         {
             long unreadable = 0;
-            bytes = StorageHealthMeasurement.Measure(path, ref unreadable).Bytes;
+            var bytes = StorageHealthMeasurement.Measure(path, ref unreadable).Bytes;
             if (unreadable > 0)
                 throw new IOException("Scope tool cache entry size could not be measured.");
-
-            // A concurrent publisher may have replaced the entry since candidate selection.
-            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory ||
-                Directory.GetLastWriteTimeUtc(path) != lastWrite)
-                return;
+            return bytes;
         }
         catch (Exception error) when (IsFilesystemFailure(error))
         {
             Record(decisions, path, EvidenceRetentionAction.RetainedUndecidable,
                 "worker-build-scope-tool-cache-measurement-failed", error: error);
-            return;
+            return null;
         }
+    }
 
+    private static long Retire(string cacheRoot, string path, DateTime lastWrite, long bytes,
+        List<EvidenceRetentionDecision> decisions)
+    {
+        var retired = Path.Combine(cacheRoot, $".sweep-retired-{Guid.NewGuid():N}");
         try
         {
+            // A concurrent publisher may have replaced the entry since candidate selection.
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory ||
+                Directory.GetLastWriteTimeUtc(path) != lastWrite)
+                return 0;
+
             Directory.Move(path, retired);
         }
         catch (Exception error) when (IsFilesystemFailure(error))
@@ -76,18 +104,20 @@ internal static class WorkerBuildScopeToolCacheRetention
             Record(decisions, path,
                 held ? EvidenceRetentionAction.DeferredLocked : EvidenceRetentionAction.RetainedUndecidable,
                 held ? "worker-build-scope-tool-cache-held" : "worker-build-scope-tool-cache-retirement-failed", bytes, error);
-            return;
+            return 0;
         }
 
         try
         {
             DeleteTree(retired);
             Record(decisions, path, EvidenceRetentionAction.Deleted, "worker-build-scope-tool-cache-evicted", bytes);
+            return bytes;
         }
         catch (Exception error) when (IsFilesystemFailure(error))
         {
             Record(decisions, retired, EvidenceRetentionAction.RetainedUndecidable,
                 "worker-build-scope-tool-cache-reclaim-failed", bytes, error);
+            return 0;
         }
     }
 

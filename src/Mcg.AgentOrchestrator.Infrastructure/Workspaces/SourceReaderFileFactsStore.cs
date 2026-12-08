@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // One record per content hash, with separate facts for each path. A publication pins the facts to the tree
 // that produced them, since the same source text can bind differently in another tree.
-internal sealed class SourceReaderFileFactsStore(string? directory)
+internal sealed class SourceReaderFileFactsStore(
+    string? directory, long entryByteCeiling = MaxEntryBytes, long totalByteCeiling = MaxTotalBytes)
 {
     internal const int RetainedPublications = RetainedGenerations;
     private readonly string? _root = directory is null ? null : Path.Combine(directory, "file-facts");
@@ -86,7 +87,9 @@ internal sealed class SourceReaderFileFactsStore(string? directory)
     {
         if (_root is null || !SourceReaderFileFacts.Valid(files)) return;
 
-        var staged = new Dictionary<string, string>(StringComparer.Ordinal);
+        var maxEntryBytes = Math.Min(entryByteCeiling, totalByteCeiling);
+        var staged = new Dictionary<string, (string Path, long Length)>(StringComparer.Ordinal);
+        string? stagedPublication = null;
         try
         {
             var root = Directory.CreateDirectory(_root);
@@ -108,25 +111,47 @@ internal sealed class SourceReaderFileFactsStore(string? directory)
 
                 // A fresh payload replaces the entire hash record, including any reused paths.
                 var record = CreateRecord(group);
-                staged.Add(group.Key, Stage(RecordPath(group.Key)!, record));
+                if (!TryStageRecord(group.Key, record)) return;
                 entries.AddRange(group.Select(file => new PublicationEntry(file.Path, group.Key, record.FactsByPath[file.Path].Digest)));
             }
 
-            using var lease = AcquirePublicationLease(root);
             var publicationPath = PublicationPath(key)!;
+            var inventory = entries.ToArray();
+            var payload = JsonSerializer.SerializeToUtf8Bytes(
+                new Publication(FormatVersion, key, inventory, PublicationDigest(key, inventory)));
+            if (payload.LongLength > maxEntryBytes) return;
+            stagedPublication = Stage(publicationPath, payload);
+
+            using var lease = AcquirePublicationLease(root);
+            // A reused record can have been evicted since extraction. Check the complete
+            // publication footprint under the lease before moving any staged files.
+            var remainingBytes = totalByteCeiling - payload.LongLength;
+            foreach (var group in groups)
+            {
+                if (!staged.TryGetValue(group.Key, out var record))
+                {
+                    var existing = new FileInfo(RecordPath(group.Key)!);
+                    if (existing.Exists)
+                    {
+                        var length = existing.Length;
+                        if (length > maxEntryBytes || length > remainingBytes) return;
+                        remainingBytes -= length;
+                        continue;
+                    }
+
+                    if (!TryStageRecord(group.Key, CreateRecord(group))) return;
+                    record = staged[group.Key];
+                }
+                if (record.Length > remainingBytes) return;
+                remainingBytes -= record.Length;
+            }
+
             string? published = null;
             try
             {
-                foreach (var group in groups)
-                {
-                    var destination = RecordPath(group.Key)!;
-                    if (staged.TryGetValue(group.Key, out var temporary))
-                        File.Move(temporary, destination, overwrite: true);
-                    else if (!File.Exists(destination))
-                        Write(destination, CreateRecord(group));
-                }
-                var inventory = entries.ToArray();
-                Write(publicationPath, new Publication(FormatVersion, key, inventory, PublicationDigest(key, inventory)));
+                foreach (var (hash, record) in staged)
+                    File.Move(record.Path, RecordPath(hash)!, overwrite: true);
+                File.Move(stagedPublication, publicationPath, overwrite: true);
                 published = publicationPath;
             }
             finally
@@ -137,7 +162,16 @@ internal sealed class SourceReaderFileFactsStore(string? directory)
         catch (Exception error) when (error is not OutOfMemoryException) { }
         finally
         {
-            foreach (var temporary in staged.Values) Delete(temporary);
+            foreach (var record in staged.Values) Delete(record.Path);
+            if (stagedPublication is not null) Delete(stagedPublication);
+        }
+
+        bool TryStageRecord(string hash, FileRecord record)
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(record);
+            if (payload.LongLength > maxEntryBytes) return false;
+            staged.Add(hash, (Stage(RecordPath(hash)!, payload), payload.LongLength));
+            return true;
         }
     }
 
@@ -181,23 +215,37 @@ internal sealed class SourceReaderFileFactsStore(string? directory)
         catch (Exception error) when (error is not OutOfMemoryException) { return null; }
     }
 
-    private static void Prune(DirectoryInfo records, DirectoryInfo publications, string? published)
+    private void Prune(DirectoryInfo records, DirectoryInfo publications, string? published)
     {
         var newest = ListPublications(publications).ToArray();
+        var recordFiles = records.EnumerateFiles("*.json").Where(IsOwnedGeneration)
+            .ToDictionary(file => Path.GetFileNameWithoutExtension(file.Name), StringComparer.Ordinal);
         var retainedHashes = new HashSet<string>(StringComparer.Ordinal);
         var retainedCount = 0;
+        var remainingBytes = totalByteCeiling;
         // Reserve a slot for the just-published inventory even when timestamps tie.
         foreach (var file in newest.OrderByDescending(file => file.FullName == published))
         {
-            if (retainedCount < RetainedPublications && ReadPublication(file) is { } publication)
+            if (retainedCount < RetainedPublications && remainingBytes > 0 && ReadPublication(file) is { } publication)
             {
-                retainedCount++;
-                retainedHashes.UnionWith(publication.Entries.Select(entry => entry.ContentHash));
+                var hashes = publication.Entries.Select(entry => entry.ContentHash)
+                    .Distinct(StringComparer.Ordinal).Where(hash => !retainedHashes.Contains(hash)).ToArray();
+                var bytes = file.Length + hashes.Sum(hash => recordFiles.GetValueOrDefault(hash)?.Length ?? 0);
+                if (bytes <= remainingBytes)
+                {
+                    retainedCount++;
+                    remainingBytes -= bytes;
+                    retainedHashes.UnionWith(hashes);
+                    continue;
+                }
+
+                // Evict the whole older suffix once a readable publication exceeds the budget.
+                remainingBytes = 0;
             }
-            else Delete(file.FullName);
+            Delete(file.FullName);
         }
-        foreach (var file in records.EnumerateFiles("*.json").Where(IsOwnedGeneration))
-            if (!retainedHashes.Contains(Path.GetFileNameWithoutExtension(file.Name))) Delete(file.FullName);
+        foreach (var (hash, file) in recordFiles)
+            if (!retainedHashes.Contains(hash)) Delete(file.FullName);
     }
 
     private static T? Read<T>(string path)
@@ -206,13 +254,12 @@ internal sealed class SourceReaderFileFactsStore(string? directory)
         return JsonSerializer.Deserialize<T>(stream);
     }
 
-    private static string Stage<T>(string destination, T payload)
+    private static string Stage(string destination, byte[] payload)
     {
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using var stream = File.Create(temporary);
-            JsonSerializer.Serialize(stream, payload);
+            File.WriteAllBytes(temporary, payload);
             return temporary;
         }
         catch
@@ -220,13 +267,6 @@ internal sealed class SourceReaderFileFactsStore(string? directory)
             Delete(temporary);
             throw;
         }
-    }
-
-    private static void Write<T>(string destination, T payload)
-    {
-        var temporary = Stage(destination, payload);
-        try { File.Move(temporary, destination, overwrite: true); }
-        finally { Delete(temporary); }
     }
 
     private static void Delete(string path)

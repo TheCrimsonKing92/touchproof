@@ -62,7 +62,10 @@ public sealed class HostSharedCacheOwnershipTests
         Assert.All(surplus, entry => Assert.False(Directory.Exists(entry), entry));
         var toolDecisions = result.Decisions.Where(row => row.Family == EvidenceArtifactFamily.WorkerBuildScopeToolCaches)
             .ToArray();
-        Assert.Equal(surplus.Length, toolDecisions.Length);
+        Assert.Equal(surplus.Length + 1, toolDecisions.Length);
+        var totals = Assert.Single(toolDecisions, row => row.Reason == "worker-build-scope-tool-cache-sweep-totals");
+        Assert.Equal(Path.GetDirectoryName(toolEntries[0]), totals.Path);
+        Assert.Equal(totals.TotalBytesBefore - toolDecisions.Sum(row => row.BytesReclaimed), totals.TotalBytesAfter);
         foreach (var entry in surplus)
             AssertEvicted(Assert.Single(toolDecisions, row => row.Path == entry), entry,
                 "worker-build-scope-tool-cache-evicted");
