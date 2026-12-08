@@ -12,10 +12,6 @@ internal static class SoloRepairCheckRunner
     private const string MappedCheckFailure = "A focused batch check failed: ";
     private const string RemoteExecutorPrefix = "remote-executor=";
 
-    // Keep the verifier result's persisted fields readable by the existing proof reader.
-    private sealed record SoloRepairRetainedResult(string Identity, SoloRepairCheckReceipt Receipt, bool ProjectBound,
-        string? ReceiptSource, string? CandidateReceiptSource);
-
     internal static SoloRepairCheckReceipt Run(OrchestratorWorkspace workspace, SoloBaselineRepairStore store,
         IGoalAcceptanceVerifier verifier, Func<string, CancellationToken, DotnetBuildEnvironmentLease> acquireStableSlot,
         SoloRepairCheckRequest request)
@@ -476,8 +472,10 @@ internal static class SoloRepairCheckRunner
         var primaryIsBaseline = runBaseline && result.CandidateArtifacts is not null &&
             !ReferenceEquals(result.Artifacts, result.CandidateArtifacts);
         var receiptSource = primaryIsBaseline ? ReadReceiptSource(focusedResult, FindingEvidenceArm.Baseline) : candidateSource;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new SoloRepairRetainedResult(identity, result, ProjectBound: true,
-            receiptSource, CandidateReceiptSource: runBaseline ? candidateSource : null));
+        var envelope = JsonSerializer.SerializeToNode(new SoloRepairVerifierResult(identity, result, ProjectBound: true))!.AsObject();
+        envelope["ReceiptSource"] = receiptSource;
+        envelope["CandidateReceiptSource"] = runBaseline ? candidateSource : null;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(envelope);
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
         {
             stream.Write(bytes);
