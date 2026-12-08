@@ -345,6 +345,31 @@ catch (Exception ex)
     return 1;
 }
 
+var execution = commandCapability == CliCommandCapability.Execution;
+(IModelProviderRegistry Providers, AgentCatalog? AgentFallback)? startupProviders = null;
+WorkerProfileCatalog? startupProfiles = null;
+FirstRunAgentRoster.Discovery? rosterDiscovery = null;
+if (execution && !File.Exists(workspace.AgentCatalogPath))
+{
+    try
+    {
+        startupProfiles = WorkerProfileStore.Load(workspace.WorkerProfilePath);
+        startupProviders = StartupProviderComposition.Create(execution);
+        rosterDiscovery = await FirstRunAgentRoster.EnsureAsync(workspace.AgentCatalogPath, execution, startupProfiles,
+            new ProviderConnectionStatusAdapters(workspace.RootDirectory), startupProviders.Value.AgentFallback);
+        if (rosterDiscovery?.Failure is { } failure)
+        {
+            Console.Error.WriteLine(failure);
+            return ExitCompletedStartupCommand(1);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine(ProgramStartupErrorFormatter.Format(ex));
+        return ExitCompletedStartupCommand(1);
+    }
+}
+
 if (GoalBoardCommand.IsBoardCommand(startupArgs))
 {
     return ExitCompletedStartupCommand(ProgramStartupLifecycle.RunGoalBoard(startupArgs, workspace));
@@ -494,6 +519,8 @@ if (!CliShadowStartCommand.IsNoDispatch(startupArgs) && ConductorContinuitySuper
         // The supervisor's run-event store is writable too. Finish complete quiet setup
         // before constructing it; the actual loop then holds ownership through startup.
         WorkspaceStoreSetup.Run(workspace, VerifyWorkspaceBinding);
+        if (rosterDiscovery is not null)
+            await rosterDiscovery.SaveObservationsAsync(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath));
         var maxDurationRestage = Environment.GetEnvironmentVariable(
             "MCG_ORCHESTRATOR_MAX_DURATION_RESTAGE");
         var restageEnabled =
@@ -603,9 +630,9 @@ if (IsGoalEventsFollowCommand(startupArgs))
     }
 }
 
-var (providers, agentFallback) = StartupProviderComposition.Create(commandCapability == CliCommandCapability.Execution);
+var (providers, agentFallback) = startupProviders ?? StartupProviderComposition.Create(execution);
 var agents = AgentCatalogStore.Load(workspace.AgentCatalogPath, agentFallback).Agents;
-var workerProfiles = WorkerProfileStore.Load(workspace.WorkerProfilePath);
+var workerProfiles = startupProfiles ?? WorkerProfileStore.Load(workspace.WorkerProfilePath);
 if (startupArgs.Count > 0 && startupArgs[0].Equals("prototype", StringComparison.OrdinalIgnoreCase))
 {
     var objective = startupArgs.Count > 1 ? string.Join(' ', startupArgs.Skip(1)) : "Create a Windows-based agent orchestrator";
@@ -734,6 +761,8 @@ try
     stateRepository = StartupSqliteRetry.Run(workspace.SqliteStatePath, "state-repository-open", () => defersStateUpgrade
         ? SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
         : new SqliteOrchestratorStateRepository(workspace.SqliteStatePath));
+    if (!defersStateUpgrade && rosterDiscovery is not null && stateRepository is IProviderConnectionEvidenceStore providerEvidence)
+        await rosterDiscovery.SaveObservationsAsync(providerEvidence);
     (currentGoal, stateHydrated) = await StartupSqliteRetry.RunAsync(workspace.SqliteStatePath, "state-hydration",
         () => CliReadOnlyStartupHydration.PrepareStartupAsync(startupArgs, stateRepository));
 }

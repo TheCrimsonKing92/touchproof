@@ -18,6 +18,13 @@ public interface IProviderConnectionEvidenceQueries
 
 public interface IProviderConnectionEvidenceStore : IProviderConnectionEvidenceQueries
 {
+    async Task<ProviderConnectionObservation?> ReadHostProviderConnectionObservationAsync(
+        string profileId, ProviderConnectionSource source, CancellationToken cancellationToken = default) =>
+        (await ReadProviderConnectionEvidenceAsync(profileId, cancellationToken))
+            .Where(item => item.ExecutionContext == ProviderConnectionContext.Host && item.EvidenceSource == source)
+            .OrderByDescending(item => item.ObservedAt)
+            .FirstOrDefault();
+
     Task SaveProviderConnectionObservationAsync(string profileId, ProviderConnectionObservation observation,
         CancellationToken cancellationToken = default);
 }

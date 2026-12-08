@@ -233,12 +233,9 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                         task => WorkerProfileDispatcher.EstimateSubscriptionPromptCharacters(context.Kernel, goal, task, context.Agents)),
                     HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
                 var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-                    context.Kernel,
-                    context.Workspace,
-                    goal,
-                    context.Agents,
-                    context.WorkerProfiles,
-                    context.Providers);
+                    context.Kernel, context.Workspace, goal,
+                    context.Agents, context.WorkerProfiles, context.Providers,
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
                 DispatchResultTextView.PrintSubscriptionStartResult(goal, result);
                 startedAny |= result.Dispatches.Count > 0 || result.Processes.Tasks.Count > 0;
                 crossGoalStartFailures.AddRange(
@@ -309,7 +306,9 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 startReadyRisk,
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            var subscriptionStart = new GoalDispatchOperations().StartSubscriptionReadyTasks(context.Kernel, context.Workspace, context.CurrentGoal, context.Agents, context.WorkerProfiles, context.Providers);
+            var subscriptionStart = new GoalDispatchOperations().StartSubscriptionReadyTasks(
+                context.Kernel, context.Workspace, context.CurrentGoal, context.Agents, context.WorkerProfiles, context.Providers,
+                providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
             ReadyBlockedDiagnosticsEmitter.Emit(subscriptionStart.BlockedDiagnostics);
             DispatchResultTextView.PrintSubscriptionStartResult(context.CurrentGoal, subscriptionStart);
             if (subscriptionStart.Processes.StartFailures?.FirstOrDefault() is { } subscriptionStartFailure)

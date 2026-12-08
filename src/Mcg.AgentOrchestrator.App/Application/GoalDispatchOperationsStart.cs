@@ -33,7 +33,8 @@ internal sealed partial class GoalDispatchOperations
         Func<string, bool>? commandExists = null,
         Func<ClaudeCliAuthState>? claudeAuthProbe = null,
         bool admitProviderBudgetProbe = false,
-        Func<DateTimeOffset>? utcNow = null)
+        Func<DateTimeOffset>? utcNow = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         utcNow ??= () => DateTimeOffset.UtcNow;
         ReconcileExitedAssignedProcessRecords(kernel, workspace, goal);
@@ -84,11 +85,34 @@ internal sealed partial class GoalDispatchOperations
                 targetHome: WorkerTargetHomeFactory.For(home, workspace));
         if (admitProviderBudgetProbe)
             ProviderBudgetProbeAdmission.Apply(kernel, goal, safeBatch.TaskIds.ToArray(), preflight, utcNow());
-        new ProviderHoldAgentSubstitution(kernel, agents, preflight, utcNow).ApplyBatch(goal, safeBatch.TaskIds);
-        new ProviderCapabilityAgentSubstitution(kernel, agents, preflight).ApplyBatch(kernel.GetGoal(goal.Id), safeBatch.TaskIds);
+        new ProviderHoldAgentSubstitution(kernel, agents, preflight, utcNow, providerAvailability).ApplyBatch(goal, safeBatch.TaskIds);
+        ProviderUnavailableHold? GetUnavailable(TaskId taskId) =>
+            providerAvailability is not null && inventory.Agents.FirstOrDefault(
+                agent => agent.Id == kernel.GetTask(goal.Id, taskId).AssignedAgentId) is { } assigned
+                ? providerAvailability.GetUnavailable(assigned) : null;
+        var capabilityTaskIds = safeBatch.TaskIds.Where(taskId => GetUnavailable(taskId) is null);
+        new ProviderCapabilityAgentSubstitution(kernel, agents, preflight).ApplyBatch(kernel.GetGoal(goal.Id), capabilityTaskIds);
         goal = kernel.GetGoal(goal.Id);
+        var taskIdsToPrepare = new HashSet<TaskId>();
+        var unavailableBlocks = new List<ReadyBlockedDiagnostic>();
+        foreach (var taskId in safeBatch.TaskIds)
+        {
+            if (GetUnavailable(taskId) is not { } hold)
+            {
+                taskIdsToPrepare.Add(taskId);
+                continue;
+            }
+
+            var task = kernel.GetTask(goal.Id, taskId);
+            unavailableBlocks.Add(DispatchReadinessRules.BuildReadyBlockedDiagnostic(goal, task, inventory.Agents,
+                ProviderUnavailableHold.ReasonCode, [hold.Details]));
+            var note = $"{ProviderUnavailableHold.ReasonCode}: {hold.Details}; receipt={hold.EvidenceReceipt}";
+            if (!goal.Timeline.Any(evt => evt.TaskId == taskId && evt.Kind == ProgressKind.TaskNote && evt.Message == note))
+                kernel.RecordTaskNote(goal.Id, taskId, note, correctionSource: CriteriaCorrectionSource.AgentIntent);
+        }
+
         var retryReplayTasks = kernel.ExportGoalSnapshot(goal.Id).Tasks
-            .Where(task => safeBatch.TaskIds.Contains(new TaskId(task.Id)) && task.LatestRetryAt is not null)
+            .Where(task => taskIdsToPrepare.Contains(new TaskId(task.Id)) && task.LatestRetryAt is not null)
             .ToDictionary(task => new TaskId(task.Id));
         var batch = WorkerProfileDispatcher.PrepareSubscriptionReadyBatch(
             kernel,
@@ -98,7 +122,7 @@ internal sealed partial class GoalDispatchOperations
             workspace.PromptDirectory,
             workerExecutionDirectory,
             utcNow(),
-            safeBatch.TaskIds,
+            taskIdsToPrepare,
             commandExists: commandExists,
             claudeAuthProbe: claudeAuthProbe,
             reviewAutoRetryStopRound: ResolveReviewAutoRetryStopRound(workspace, reviewAutoRetryStopRound, conductorPolicy),
@@ -212,7 +236,7 @@ internal sealed partial class GoalDispatchOperations
             safeBatch.Plan,
             OrderReadyBlockedDiagnostics(
                 [.. batch.Blocked.Where(item => !inventory.Blocked.ContainsKey(new TaskId(item.TaskId))),
-                 .. offlineAssignments.Blocked, .. inventory.Blocked.Values], safeBatch.Blocked));
+                 .. unavailableBlocks, .. offlineAssignments.Blocked, .. inventory.Blocked.Values], safeBatch.Blocked));
     }
 
     internal static IReadOnlyList<ReadyBlockedDiagnostic> OrderReadyBlockedDiagnostics(

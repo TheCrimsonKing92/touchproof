@@ -9,7 +9,8 @@ internal sealed class ProviderHoldAgentSubstitution(
     AgentOrchestratorKernel kernel,
     IReadOnlyList<AgentDefinition> agents,
     Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight,
-    Func<DateTimeOffset>? utcNow = null)
+    Func<DateTimeOffset>? utcNow = null,
+    ProviderAvailabilityResolver? availability = null)
 {
     internal sealed record CandidateRejection(AgentId AgentId, IReadOnlyList<string> Findings);
 
@@ -20,25 +21,30 @@ internal sealed class ProviderHoldAgentSubstitution(
         internal sealed record WaitOnPin(IReadOnlyList<string> Findings) : Result;
         internal sealed record Substitute(AgentDefinition Agent, string HeldBindingKey, string EvidenceReceipt,
             ProviderSubscriptionCooldown? SubscriptionCooldown = null,
-            IReadOnlyList<CandidateRejection>? Rejections = null, string? HoldIdentity = null) : Result;
+            IReadOnlyList<CandidateRejection>? Rejections = null, string? HoldIdentity = null,
+            ProviderUnavailableHold? Unavailable = null) : Result;
     }
 
     internal Result Resolve(Goal goal, TaskSpec task)
     {
         if (task.Status != WorkTaskStatus.Assigned || task.LastProcess is { IsRunning: true } ||
-            !agents.Any(agent => agent.Id == task.AssignedAgentId) ||
+            agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is not { } assignedAgent ||
             goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.Kind == ProgressKind.ProviderHoldSubstituted))
             return new Result.None([]);
 
-        var assigned = preflight(goal, task, kernel.ProviderHoldScope);
-        var hold = assigned.ErrorCode == WorkerProfileDispatcher.ProviderBudgetExhaustionErrorCode
+        var unavailable = availability?.GetUnavailable(assignedAgent);
+        var assigned = unavailable is null ? preflight(goal, task, kernel.ProviderHoldScope) : null;
+        var findings = assigned?.Findings ?? [$"blocked: {ProviderUnavailableHold.ReasonCode}: {unavailable!.Details}"];
+        var hold = assigned is { ErrorCode: WorkerProfileDispatcher.ProviderBudgetExhaustionErrorCode }
             ? assigned.BlockedProviderHold : null;
         var now = UtcNow;
-        var cooldown = assigned.BlockedSubscriptionCooldown;
-        if (assigned.Allowed || (hold is null && cooldown is null)) return new Result.None(assigned.Findings);
-        if (IsPinned(goal, task.Id)) return new Result.WaitOnPin(assigned.Findings);
+        var cooldown = assigned?.BlockedSubscriptionCooldown;
+        if (unavailable is null && (assigned!.Allowed || (hold is null && cooldown is null))) return new Result.None(findings);
+        if (IsPinned(goal, task.Id)) return new Result.WaitOnPin(findings);
 
-        var holdIdentity = hold is not null
+        var holdIdentity = unavailable is not null
+            ? $"{ProviderUnavailableHold.ReasonCode}|{unavailable.Provider}|{unavailable.EvidenceReceipt}"
+            : hold is not null
             ? $"{hold.BindingKey}|{hold.SourceGoalId}|{hold.SourceTaskId}|{hold.PlacedAt:O}|{hold.EvidenceReceipt}"
             : $"{cooldown!.BindingKey}|{cooldown.SourceTaskId}|{cooldown.DispatchStartedAt:O}|{cooldown.RetryAfter:O}|{cooldown.EvidenceReceipt}";
         List<CandidateRejection> rejections = [];
@@ -48,19 +54,33 @@ internal sealed class ProviderHoldAgentSubstitution(
             if (candidate.Status != AgentStatus.Available || candidate.Role != task.RequiredRole ||
                 candidate.Id == task.AssignedAgentId || !AgentExecutionPolicies.AllowsSubscription(candidate.ExecutionPolicy))
                 continue;
+            if (unavailable is not null && candidate.Model.ProviderName.Equals(
+                assignedAgent.Model.ProviderName, StringComparison.OrdinalIgnoreCase))
+                continue;
             var scratch = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot(), new SubstitutionClock(now));
             scratch.ProviderHoldHistory.CopyFrom(kernel.ProviderHoldHistory);
             var view = scratch.ReassignTaskAgent(goal.Id, task.Id, candidate);
             var check = preflight(scratch.GetGoal(goal.Id), view, scratch.ProviderHoldScope);
-            if (check.Allowed)
-                return hold is not null && (cooldown is null ||
-                        (hold.BindingIdentity with { Model = null }) != cooldown.BindingIdentity)
-                    ? new Result.Substitute(candidate, hold.BindingKey, hold.EvidenceReceipt, null, rejections, holdIdentity)
-                    : new Result.Substitute(candidate, cooldown!.BindingKey, cooldown.EvidenceReceipt, cooldown, rejections, holdIdentity);
-            var blocked = check.Findings.Where(finding => finding.StartsWith("blocked:", StringComparison.OrdinalIgnoreCase)).ToArray();
-            rejections.Add(new(candidate.Id, blocked.Length > 0 ? blocked : check.Findings));
+            if (!check.Allowed)
+            {
+                var blocked = check.Findings.Where(finding => finding.StartsWith("blocked:", StringComparison.OrdinalIgnoreCase)).ToArray();
+                rejections.Add(new(candidate.Id, blocked.Length > 0 ? blocked : check.Findings));
+                continue;
+            }
+            if (availability?.GetUnavailable(candidate) is { } candidateUnavailable)
+            {
+                rejections.Add(new(candidate.Id, [candidateUnavailable.Details]));
+                continue;
+            }
+            if (unavailable is not null)
+                return new Result.Substitute(candidate, $"{ProviderUnavailableHold.ReasonCode}:{unavailable.Provider}",
+                    unavailable.EvidenceReceipt, Rejections: rejections, HoldIdentity: holdIdentity, Unavailable: unavailable);
+            return hold is not null && (cooldown is null ||
+                    (hold.BindingIdentity with { Model = null }) != cooldown.BindingIdentity)
+                ? new Result.Substitute(candidate, hold.BindingKey, hold.EvidenceReceipt, null, rejections, holdIdentity)
+                : new Result.Substitute(candidate, cooldown!.BindingKey, cooldown.EvidenceReceipt, cooldown, rejections, holdIdentity);
         }
-        return new Result.None(assigned.Findings, rejections, holdIdentity);
+        return new Result.None(findings, rejections, holdIdentity);
     }
 
     internal void ApplyBatch(Goal goal, IEnumerable<TaskId> taskIds)
@@ -88,7 +108,8 @@ internal sealed class ProviderHoldAgentSubstitution(
             {
                 if (substitute.SubscriptionCooldown is { } cooldown && cooldown.RetryAfter <= UtcNow) continue;
                 kernel.SubstituteProviderHeldTaskAgent(goal.Id, taskId, substitute.Agent,
-                    substitute.HeldBindingKey, substitute.EvidenceReceipt, substitute.SubscriptionCooldown);
+                    substitute.HeldBindingKey, substitute.EvidenceReceipt, substitute.SubscriptionCooldown,
+                    substitute.Unavailable?.Details);
                 RecordCandidateFindings(goal, taskId, substitute.HoldIdentity, substitute.Rejections, substituted: true);
             }
         }

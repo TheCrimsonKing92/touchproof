@@ -261,12 +261,9 @@ private static bool HandleGoalDrain(CliExecutionContext context, IReadOnlyList<s
                 task => WorkerProfileDispatcher.EstimateSubscriptionPromptCharacters(context.Kernel, goal, task, context.Agents)),
             costConfirmed);
         var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-            context.Kernel,
-            context.Workspace,
-            goal,
-            context.Agents,
-            context.WorkerProfiles,
-            context.Providers);
+            context.Kernel, context.Workspace, goal,
+            context.Agents, context.WorkerProfiles, context.Providers,
+            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
         var failures = result.Processes.StartFailures ?? [];
         applied.Add($"{goal.Id.Value[..8]} start-subscription-ready dispatches={result.Dispatches.Count} processes={result.Processes.Tasks.Count} startFailures={failures.Count} readyBlocked={result.BlockedDiagnostics.Count}");
         startFailures.AddRange(failures.Select(failure =>

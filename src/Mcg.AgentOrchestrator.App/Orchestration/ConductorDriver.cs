@@ -363,9 +363,7 @@ internal sealed partial class ConductorDriver
             try
             {
                 result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-                    kernel,
-                    workspace,
-                    goal,
+                    kernel, workspace, goal,
                     agents,
                     profiles,
                     providers ?? new InMemoryModelProviderRegistry([]),
@@ -374,7 +372,8 @@ internal sealed partial class ConductorDriver
                     readCurrentInterruptedDispatchState: readCurrentInterruptedDispatchState,
                     conductorPolicy: policy,
                     recordDurableGoalBaseline: RecordDurableGoalBaseline,
-                    excludedTaskIds: GetUnchangedCandidateExclusions(goal), admitProviderBudgetProbe: true, utcNow: _utcNow);
+                    excludedTaskIds: GetUnchangedCandidateExclusions(goal), admitProviderBudgetProbe: true, utcNow: _utcNow,
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow));
             }
             catch (DispatchRecordWriteException ex)
             {

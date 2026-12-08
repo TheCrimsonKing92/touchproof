@@ -99,6 +99,28 @@ public sealed partial class SqliteOrchestratorStateRepository
         if (!host && !material) throw new InvalidDataException("Invalid provider connection evidence context.");
     }
 
+    public async Task<ProviderConnectionObservation?> ReadHostProviderConnectionObservationAsync(
+        string profileId, ProviderConnectionSource source, CancellationToken cancellationToken = default)
+    {
+        await using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT result, authentication_mode, observed_at
+            FROM provider_connection_observations
+            WHERE profile_id = $profile AND execution_context = $context AND evidence_source = $source
+            """;
+        command.Parameters.AddWithValue("$profile", NormalizeConnectionProfileId(profileId));
+        command.Parameters.AddWithValue("$context", (int)ProviderConnectionContext.Host);
+        command.Parameters.AddWithValue("$source", (int)source);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        var observation = new ProviderConnectionObservation(ProviderConnectionContext.Host, source,
+            (ProviderConnectionResult)reader.GetInt32(0), (ProviderConnectionAuthMode)reader.GetInt32(1),
+            DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture));
+        ValidateConnectionObservation(profileId, observation);
+        return observation;
+    }
+
     public async Task<IReadOnlyList<ProviderConnectionObservation>> ReadProviderConnectionEvidenceAsync(string profileId,
         CancellationToken cancellationToken = default)
         => (await ReadProviderConnectionEvidenceAsync(new[] { profileId }, cancellationToken))[profileId];

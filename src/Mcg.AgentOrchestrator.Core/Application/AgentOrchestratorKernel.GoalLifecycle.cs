@@ -1138,8 +1138,8 @@ public sealed partial class AgentOrchestratorKernel
         return task;
     }
 
-    public TaskSpec SubstituteProviderHeldTaskAgent(GoalId goalId, TaskId taskId, AgentDefinition substitute,
-        string heldBindingKey, string evidenceReceipt, ProviderSubscriptionCooldown? subscriptionCooldown = null)
+    public TaskSpec SubstituteProviderHeldTaskAgent(GoalId goalId, TaskId taskId, AgentDefinition substitute, string heldBindingKey,
+        string evidenceReceipt, ProviderSubscriptionCooldown? subscriptionCooldown = null, string? unavailableProviderDetails = null)
     {
         var goal = GetGoal(goalId);
         var task = goal.FindTask(taskId);
@@ -1147,7 +1147,7 @@ public sealed partial class AgentOrchestratorKernel
             throw new InvalidOperationException("A provider-held task may be substituted only once.");
         if (task.AssignedAgentId == substitute.Id)
             throw new InvalidOperationException("A provider hold substitute must change the assigned agent.");
-        var provenance = ProviderHoldSubstitutionProvenance.Create(task.AssignedAgentId, substitute.Id, heldBindingKey, evidenceReceipt, subscriptionCooldown);
+        var provenance = ProviderHoldSubstitutionProvenance.Create(task.AssignedAgentId, substitute.Id, heldBindingKey, evidenceReceipt, subscriptionCooldown, unavailableProviderDetails);
         task = ReassignTaskAgent(goalId, taskId, substitute, provenance.ReassignmentReason);
         Append(goal, taskId, ProgressKind.ProviderHoldSubstituted, provenance.Message + subscriptionCooldown?.DescribeLimit());
         return task;
