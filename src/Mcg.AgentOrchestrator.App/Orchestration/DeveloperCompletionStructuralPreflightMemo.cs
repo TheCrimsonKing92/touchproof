@@ -89,7 +89,7 @@ internal sealed class DeveloperCompletionStructuralPreflightMemo
                 return remaining > 0 ? GitCli.RunWithRawUtf8Output(worktreePath, (int)remaining, arguments) : default;
             }
 
-            var status = Inspect("-c", "core.fsmonitor=false", "status",
+            var status = Inspect("status",
                 "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none");
             if (!Succeeded(status) || status.Output.Length != 0)
                 return null;
