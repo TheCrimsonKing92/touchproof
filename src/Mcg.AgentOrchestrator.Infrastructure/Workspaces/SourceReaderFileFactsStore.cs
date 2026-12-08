@@ -67,7 +67,9 @@ internal sealed class SourceReaderFileFactsStore(
         if (!IsHash(contentHash) || RecordPath(contentHash) is not { } recordPath) return false;
         try
         {
-            var record = Read<FileRecord>(recordPath);
+            var json = SourceReaderStoredPayload.DecodeFile(recordPath, entryByteCeiling);
+            if (json is null) return false;
+            var record = JsonSerializer.Deserialize<FileRecord>(json);
             if (record is null || record.FormatVersion != FormatVersion ||
                 record.ContentHash != contentHash ||
                 record.FactsByPath?.GetValueOrDefault(path) is not { } payload ||
@@ -168,7 +170,9 @@ internal sealed class SourceReaderFileFactsStore(
 
         bool TryStageRecord(string hash, FileRecord record)
         {
-            var payload = JsonSerializer.SerializeToUtf8Bytes(record);
+            var json = JsonSerializer.SerializeToUtf8Bytes(record);
+            if (json.LongLength > entryByteCeiling) return false;
+            var payload = SourceReaderStoredPayload.Encode(json);
             if (payload.LongLength > maxEntryBytes) return false;
             staged.Add(hash, (Stage(RecordPath(hash)!, payload), payload.LongLength));
             return true;
@@ -203,7 +207,8 @@ internal sealed class SourceReaderFileFactsStore(
     {
         try
         {
-            var publication = Read<Publication>(file.FullName);
+            using var stream = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            var publication = JsonSerializer.Deserialize<Publication>(stream);
             if (publication is null || publication.FormatVersion != FormatVersion ||
                 publication.Key != Path.GetFileNameWithoutExtension(file.Name) || publication.Entries is null ||
                 publication.Entries.Any(entry => entry is null || string.IsNullOrWhiteSpace(entry.Path) ||
@@ -246,12 +251,6 @@ internal sealed class SourceReaderFileFactsStore(
         }
         foreach (var (hash, file) in recordFiles)
             if (!retainedHashes.Contains(hash)) Delete(file.FullName);
-    }
-
-    private static T? Read<T>(string path)
-    {
-        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        return JsonSerializer.Deserialize<T>(stream);
     }
 
     private static string Stage(string destination, byte[] payload)

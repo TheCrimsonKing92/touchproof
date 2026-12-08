@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -5,8 +7,66 @@ using Microsoft.CodeAnalysis.CSharp;
 // Parallel-safe: every test owns its cache directories and in-memory source trees.
 public sealed class SourceReaderByteCeilingTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Encode_PicksSmallerFormAndRoundTripsAtDecodeCeiling(bool compressible)
+    {
+        var json = compressible ? JsonSerializer.SerializeToUtf8Bytes(new string('a', 20_000)) : "{}"u8.ToArray();
+        var stored = SourceReaderStoredPayload.Encode(json);
+
+        Assert.Equal(compressible ? SourceReaderStoredPayload.BrotliMarker : SourceReaderStoredPayload.PlainMarker,
+            stored[0]);
+        if (compressible) Assert.True(stored.Length < json.Length + 1);
+        else Assert.Equal(json.Length + 1, stored.Length);
+        Assert.Equal(json, SourceReaderStoredPayload.Decode(stored, json.Length));
+        Assert.Null(SourceReaderStoredPayload.Decode(stored, json.Length - 1));
+    }
+
     [Fact]
-    public void OversizedExactHitEntry_IsNotPublishedAndLeavesGenerationsUntouched()
+    public void Decode_RejectsUnknownMarkerAndIncompleteOrInvalidFrames()
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(new string('a', 128));
+        var valid = SourceReaderStoredPayload.Encode(json);
+        Assert.Equal(SourceReaderStoredPayload.BrotliMarker, valid[0]);
+        Assert.Equal(json, SourceReaderStoredPayload.Decode(valid, json.Length));
+
+        Assert.Null(SourceReaderStoredPayload.Decode([], json.Length));
+        Assert.Null(SourceReaderStoredPayload.Decode([0xff, ..valid[1..]], json.Length));
+        Assert.Null(SourceReaderStoredPayload.Decode([SourceReaderStoredPayload.PlainMarker], json.Length));
+        Assert.Null(SourceReaderStoredPayload.Decode(valid.AsSpan(0, valid.Length - 1), json.Length));
+        // The Brotli window bits 0x11 are reserved in the standard stream format.
+        Assert.Null(SourceReaderStoredPayload.Decode([SourceReaderStoredPayload.BrotliMarker, 0x11], json.Length));
+        Assert.Null(SourceReaderStoredPayload.Decode([..valid, 0x00], json.Length));
+    }
+
+    [Fact]
+    public void StoredForm_MeasuresExactEntryAndRecordBytesOnFixedTree()
+    {
+        using var storage = new Storage();
+        var sources = ScanTree(0, scanCount: 16);
+        var cache = new SourceReaderAnalysisCache(storage.Path);
+        var analysis = Analyze(cache, sources);
+        Assert.Equal(16, analysis.AssemblyScans.Count);
+        var entry = Assert.Single(GenerationFiles(storage.Path));
+        var records = GenerationFiles(storage.Path, "records");
+        Assert.Equal(sources.Trees.Count, records.Length);
+
+        var entryPlainBytes = ReadStoredJson(entry.FullName).LongLength;
+        var entryStoredBytes = entry.Length;
+        var recordsPlainBytes = records.Sum(record => ReadStoredJson(record.FullName).LongLength);
+        var recordsStoredBytes = records.Sum(record => record.Length);
+        var sizes = $"Exact entry plain {entryPlainBytes} bytes, stored {entryStoredBytes} bytes. " +
+            $"Facts records plain {recordsPlainBytes} bytes, stored {recordsStoredBytes} bytes.";
+
+        Assert.True(entryStoredBytes <= entryPlainBytes, sizes);
+        Assert.True(recordsStoredBytes < recordsPlainBytes, sizes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OversizedExactHitEntry_IsNotPublishedAndLeavesGenerationsUntouched(bool useStoredBoundary)
     {
         using var storage = new Storage();
         var seed = new SourceReaderAnalysisCache(storage.Path);
@@ -21,7 +81,20 @@ public sealed class SourceReaderByteCeilingTests
         var before = entries.Select(path => (Bytes: File.ReadAllBytes(path), Timestamp: File.GetLastWriteTimeUtc(path))).ToArray();
 
         var candidate = ScanTree(3, scanCount: 5);
-        var cache = new SourceReaderAnalysisCache(storage.Path) { EntryByteCeiling = 1, TotalByteCeiling = 1 };
+        var entryCeiling = 1L;
+        var totalCeiling = 1L;
+        if (useStoredBoundary)
+        {
+            var calibration = new SourceReaderAnalysisCache(Path.Combine(storage.Path, "calibration"));
+            Analyze(calibration, candidate);
+            var path = calibration.EntryPath(SourceReaderAnalysisCache.Key(candidate))!;
+            entryCeiling = ReadStoredJson(path).LongLength;
+            var storedSize = new FileInfo(path).Length;
+            Assert.True(storedSize < entryCeiling);
+            totalCeiling = storedSize - 1;
+        }
+        var cache = new SourceReaderAnalysisCache(storage.Path)
+            { EntryByteCeiling = entryCeiling, TotalByteCeiling = totalCeiling };
         var actual = Analyze(cache, candidate);
 
         Assert.Equal(1L, cache.AnalysisCount);
@@ -158,6 +231,7 @@ public sealed class SourceReaderByteCeilingTests
         Assert.NotEmpty(Assert.Single(expected.AssemblyScans).CallPositions);
 
         AssertEquivalent(expected, Analyze(cache, target));
+        Assert.NotEmpty(ReadStoredJson(cache.EntryPath(key)!));
         AssertEquivalent(expected, Analyze(cache, target));
         Assert.Equal(1L, cache.AnalysisCount);
         SetGenerationTime(cache.EntryPath(key)!, 40_000);
@@ -177,6 +251,41 @@ public sealed class SourceReaderByteCeilingTests
         AssertEquivalent(expected, Analyze(cold, target));
         Assert.True(cold.TryRead(key, out _));
         Assert.Equal((long)target.Trees.Count, cold.SemanticFileCount);
+    }
+
+    [Fact]
+    public void PreviousFormatEntryAndRecords_MissAndRegenerateIdenticalAnalysis()
+    {
+        using var storage = new Storage();
+        var sources = ScanTree(0, scanCount: 3);
+        var cache = new SourceReaderAnalysisCache(storage.Path);
+        var expected = Analyze(cache, sources);
+        var key = SourceReaderAnalysisCache.Key(sources);
+        var entry = cache.EntryPath(key)!;
+        var records = GenerationFiles(storage.Path, "records");
+        Assert.Equal(sources.Trees.Count, records.Length);
+        Assert.True(cache.TryRead(key, out _));
+
+        var identities = sources.Trees.Select(tree => (SourceReaderFileFacts.RelativePath(sources, tree),
+            SourceReaderFileFacts.Hash(tree.GetText().ToString()))).ToArray();
+        var store = new SourceReaderFileFactsStore(storage.Path);
+        Assert.Equal(sources.Trees.Count, Assert.IsType<SourceReaderFileFacts[]>(store.FindBaseline(identities, out _)).Length);
+        foreach (var path in records.Select(record => record.FullName).Prepend(entry))
+        {
+            var previous = Assert.IsType<JsonObject>(JsonNode.Parse(ReadStoredJson(path)));
+            previous["FormatVersion"] = 11;
+            File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(previous));
+        }
+
+        // Keep the inventory current so the baseline lookup reaches the legacy records.
+        Assert.False(cache.TryRead(key, out _));
+        Assert.Null(store.FindBaseline(identities, out _));
+        var fresh = new SourceReaderAnalysisCache(storage.Path);
+        AssertEquivalent(expected, Analyze(fresh, sources));
+        Assert.Equal(1L, fresh.AnalysisCount);
+        Assert.Equal((long)sources.Trees.Count, fresh.SemanticFileCount);
+        Assert.True(fresh.TryRead(key, out var regenerated));
+        AssertEquivalent(expected, regenerated);
     }
 
     private static ImpactReplayTestSourceIndex ScanTree(int generation, int scanCount = 1) =>
@@ -226,6 +335,9 @@ public sealed class SourceReaderByteCeilingTests
 
     private static long FactsBytes(string root) =>
         GenerationFiles(root, "records").Sum(file => file.Length) + GenerationFiles(root, "publications").Sum(file => file.Length);
+
+    private static byte[] ReadStoredJson(string path) => Assert.IsType<byte[]>(
+        SourceReaderStoredPayload.Decode(File.ReadAllBytes(path), SourceReaderAnalysisCache.MaxEntryBytes));
 
     private sealed class Storage : IDisposable
     {
