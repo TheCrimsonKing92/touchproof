@@ -54,7 +54,8 @@ internal sealed class CompletedProcessOutcomeBuilder
         string? standardErrorDiagnostic = null,
         DispatchRecoveryDecision? recoveryDecision = null,
         TaskProcessResourceAccounting? capturedResourceAccounting = null,
-        string? orchestratorFailureReason = null)
+        string? orchestratorFailureReason = null,
+        SweepReceiptDigestMetrics? sweepReceiptDigests = null)
     {
         var observedExitCode = exitCode;
         var task = kernel.GetTask(goalId, taskId);
@@ -306,6 +307,48 @@ internal sealed class CompletedProcessOutcomeBuilder
         var buildEvidenceAllowsResultCommit = true;
         InterruptedWorkCheckpointDisposition? checkpointDisposition = null;
         FailedRoundCheckpointReceipt? failedRoundReceipt = null;
+        var completedProcess = processRecord with
+        { CompletedAt = processRecord.CompletedAt ?? _clock.UtcNow, ExitCode = observedExitCode };
+        DispatchRefreshOutcome AwaitBuild(CompletionBuildEvidenceOperation? operation) => new(
+            completedProcess, null, ProviderUsage: providerUsage.Usage,
+            ProviderUsageUnavailableReason: providerUsage.UnavailableReason,
+            DispatchAttemptAt: contextReceiptAttemptAt, ReceiptlessUsageAttemptAt: receiptlessUsageAttemptAt,
+            PendingBuildEvidence: operation) { WtCalls = wtCalls };
+
+        using var sweepEvaluation = sweepReceiptDigests is null ? null :
+            new SweepReceiptDigestEvaluation(processRecord.WorkingDirectory, sweepReceiptDigests);
+        DispatchRefreshOutcome DeferForScanDeadline(WorktreeScanDeadlineFailure deadline)
+        {
+            sweepReceiptDigests!.RecordDeadline(new(goalId, taskId, BuildDispatchId(goalId, taskId, task.LastDispatch!),
+                processRecord.WorkingDirectory, deadline));
+            return AwaitBuild(null);
+        }
+
+        var currentBuild = sweepEvaluation is not null && CompletionBuildDispatchReconciliationPolicy.HasCurrentWorker(task)
+            ? task.CompletionBuildEvidence : null;
+        var checkCompletedOperation = currentBuild is { IsPending: false, Applied: false };
+        if (sweepEvaluation is not null && _completionBuildEvidence is not null &&
+            currentBuild is { IsPending: true } recorded)
+        {
+            CompletionBuildEvidenceOperation observed;
+            sweepEvaluation.PollingPendingOperation = true;
+            try
+            {
+                observed = _completionBuildEvidence.Reconcile(kernel, goalId, taskId,
+                    new(processRecord.WorkingDirectory, recorded.Projects, OrchestratorBuildEvidenceCheck.DefaultTimeout,
+                        recorded.BuildTargets), completedProcess);
+            }
+            finally
+            {
+                sweepEvaluation.PollingPendingOperation = false;
+            }
+            if (observed.IsPending)
+                return AwaitBuild(observed);
+
+            task = kernel.GetTask(goalId, taskId);
+            checkCompletedOperation = true;
+        }
+
         var completedWorktreeInspection = RequiresFileChangeEvidence(task)
             ? _worktreeCommitter.InspectGoalWorktree(
                 processRecord.WorkingDirectory,
@@ -348,6 +391,25 @@ internal sealed class CompletedProcessOutcomeBuilder
             relevantChangeEvidenceAvailable,
             humanInputDirective.Directives.Count > 0 || humanInputDirective.IsMalformed,
             !string.IsNullOrWhiteSpace(orchestratorFailureReason)));
+
+        WorkerBuildReceiptVerdict? sweepReceipt = null;
+        WorkerBuildReceiptVerdict EvaluateReceipt()
+        {
+            if (sweepEvaluation is null)
+                return _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task);
+            return sweepReceipt ??= _completionClassifier.EvaluateWorkerBuildReceipt(
+                processRecord.WorkingDirectory, goal.Id, task);
+        }
+
+        if (checkCompletedOperation)
+        {
+            EvaluateReceipt();
+            // Invalid or absent receipts may be rejected before computing the candidate identity.
+            WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out _, out _);
+            if (sweepEvaluation!.Deadline is { } deadline)
+                return DeferForScanDeadline(deadline);
+        }
+
         if (completedWorktreeInspection is { IsAvailable: true, Evidence: var worktreeEvidence })
         {
             // Default path: a Developer/Tester that edited the worktree and showed verification
@@ -392,23 +454,37 @@ internal sealed class CompletedProcessOutcomeBuilder
             Func<OrchestratorBuildEvidenceResolution> reconcileBuild = () => CompletionBuildDispatchReconciliationPolicy.Resolve(
                 task, processRecord.WorkingDirectory,
                 worktreeEvidence.ChangedPaths, worktreeEvidence.DirtyPaths, failedWorkerBuildCheck,
-                () => _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task),
+                () =>
+                {
+                    var receipt = EvaluateReceipt();
+                    if (sweepEvaluation?.Deadline is not null)
+                        throw new CompletionBuildScanDeadlineException(receipt.Detail ?? receipt.Reason);
+                    return receipt;
+                },
                 _runOrchestratorBuildCheck,
                 _completionBuildEvidence is null ? null : request => _completionBuildEvidence.Reconcile(
-                    kernel, goalId, taskId, request, processRecord with
-                    { CompletedAt = processRecord.CompletedAt ?? _clock.UtcNow, ExitCode = observedExitCode }), goal.Id,
+                    kernel, goalId, taskId, request, completedProcess), goal.Id,
                 task.RequiredRole is AgentRole.Developer or AgentRole.Tester
                     ? _runner.WorkerBuildInvocations?.SelectBuildTargets(processRecord.WorkingDirectory) : null);
-            var buildEvidence = task.LastDispatch?.WorkerBuildProtocolVersion == 1
-                ? ResolveWorkerBuildInvocation(kernel, goalId, taskId, worktreeEvidence.ChangedPaths, worktreeEvidence.DirtyPaths, decisionStandardOutput + Environment.NewLine + decisionStandardError, completeNonBlockedWorkerResult, reconcileBuild, ref orchestratorFailureReason) : reconcileBuild();
+            OrchestratorBuildEvidenceResolution buildEvidence;
+            try
+            {
+                buildEvidence = task.LastDispatch?.WorkerBuildProtocolVersion == 1
+                    ? ResolveWorkerBuildInvocation(kernel, goalId, taskId, worktreeEvidence.ChangedPaths,
+                        worktreeEvidence.DirtyPaths, decisionStandardOutput + Environment.NewLine + decisionStandardError,
+                        completeNonBlockedWorkerResult, reconcileBuild, ref orchestratorFailureReason)
+                    : reconcileBuild();
+            }
+            catch (CompletionBuildScanDeadlineException) when (sweepEvaluation?.Deadline is { } deadline)
+            {
+                return DeferForScanDeadline(deadline);
+            }
+            if (sweepEvaluation is not null && buildEvidence.Operation?.Phase == CompletionBuildEvidencePhase.Success)
+                WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out _, out _);
+            if (sweepEvaluation?.Deadline is { } scanDeadline)
+                return DeferForScanDeadline(scanDeadline);
             if (buildEvidence.Pending)
-                return new DispatchRefreshOutcome(
-                    processRecord with { CompletedAt = processRecord.CompletedAt ?? _clock.UtcNow, ExitCode = observedExitCode }, null,
-                    ProviderUsage: providerUsage.Usage,
-                    ProviderUsageUnavailableReason: providerUsage.UnavailableReason,
-                    DispatchAttemptAt: contextReceiptAttemptAt,
-                    ReceiptlessUsageAttemptAt: receiptlessUsageAttemptAt,
-                    PendingBuildEvidence: buildEvidence.Operation) { WtCalls = wtCalls };
+                return AwaitBuild(buildEvidence.Operation);
 
             buildEvidenceAllowsResultCommit = !failedWorkerBuildCheck && !buildEvidence.FailsRound;
             checkpointDisposition = buildEvidence.FailsRound
@@ -454,7 +530,7 @@ internal sealed class CompletedProcessOutcomeBuilder
 
             if (buildEvidence.Operation is { Phase: CompletionBuildEvidencePhase.Success } built)
             {
-                var currentReceipt = _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task);
+                var currentReceipt = EvaluateReceipt();
                 var treeChanged = !WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out var currentDigest, out _) || currentDigest != built.TreeDigest || !currentReceipt.Matches;
                 IReadOnlyList<string> uncovered = currentReceipt.Matches ? WorkerBuildReceiptCoverage.FindMissingProjects(built.Projects, currentReceipt.Projects) : [];
                 if (treeChanged || uncovered.Count != 0)

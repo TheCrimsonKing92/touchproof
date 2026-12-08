@@ -69,6 +69,8 @@ internal sealed record TerminalGoalSweepResult(
     public long MergeEvidenceDurationMs { get; init; }
     public long GoalsDurationMs { get; init; }
     public long OwnedRootDurationMs { get; init; }
+    public int ReceiptDigestCount { get; init; }
+    public long ReceiptDigestDurationMs { get; init; }
     public TerminalGoalSweepRunTiming RunTiming { get; init; } = TerminalGoalSweepRunTiming.None;
     public bool CacheConsulted { get; init; }
     public int GitSpawnCount { get; init; }
@@ -389,6 +391,7 @@ internal sealed record TerminalGoalSweepCacheSweepFacts(
 
 internal static partial class TerminalGoalSweep
 {
+    internal const string ScanDeadlineEventName = "SWEEP_SCAN_DEADLINE";
     private static readonly Func<string, IReadOnlyList<string>, GitCli.GitResult> DefaultGitRunner = GoalGitFactIndex.RunGitCli;
     private static readonly AsyncLocal<GitSpawnCounter?> CurrentGitSpawnCounter = new();
 
@@ -430,6 +433,7 @@ internal static partial class TerminalGoalSweep
         gitRunner ??= DefaultGitRunner;
         var gitRunnerIdentity = gitRunner;
         var gitSpawnCounter = new GitSpawnCounter();
+        var receiptDigests = new SweepReceiptDigestMetrics();
         using var gitSpawnCounterScope = new GitSpawnCounterScope(gitSpawnCounter);
         gitSpawnCounterScope.Enter();
         GitCli.GitResult CountingGitRunner(string workingDirectory, IReadOnlyList<string> arguments)
@@ -659,7 +663,7 @@ internal static partial class TerminalGoalSweep
                 continue;
             }
 
-            var reconciled = dispatchRunner.SweepExitedProcesses(kernel, originalGoal.Id);
+            var reconciled = dispatchRunner.SweepExitedProcesses(kernel, originalGoal.Id, receiptDigests);
             if (reconciled > 0)
             {
                 repairs.Add(new TerminalGoalSweepRepair(
@@ -1058,6 +1062,8 @@ internal static partial class TerminalGoalSweep
             sweptGoalIds,
             terminalizedGoalCount,
             resolvedAttentionItemCount,
+            ProgressEvents: receiptDigests.Deadlines.Select(deadline => string.Create(CultureInfo.InvariantCulture,
+                $"{ScanDeadlineEventName} kind={WorktreeScanDeadlineFailure.Kind} goal={deadline.Goal.Value} task={deadline.Task.Value} dispatch={deadline.DispatchId} worktree={JsonSerializer.Serialize(deadline.Worktree)} entries={deadline.Failure.EntriesObserved} elapsed_ms={deadline.Failure.ElapsedMs}")).ToArray(),
             TerminalizedGoalIds: terminalizedGoalIds)
         {
             TerminalizationDecisions = terminalizationDecisions,
@@ -1069,6 +1075,8 @@ internal static partial class TerminalGoalSweep
             MergeEvidenceDurationMs = mergeEvidenceTiming.ElapsedMilliseconds,
             GoalsDurationMs = goalsTiming.ElapsedMilliseconds,
             OwnedRootDurationMs = ownedRootTiming.ElapsedMilliseconds,
+            ReceiptDigestCount = receiptDigests.Attempts,
+            ReceiptDigestDurationMs = receiptDigests.ElapsedMs,
             GitSpawnCount = gitSpawnCounter.Value,
             GoalsSweptCount = sweptGoalIds.Count,
             TerminalGoalsSweptCount = terminalGoalsSweptCount,

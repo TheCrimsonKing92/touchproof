@@ -119,8 +119,18 @@ internal static class WorktreeChangeSetScanner
         Func<string, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry>?> readHead,
         [NotNullWhen(true)] out Result? result, Func<string, bool>? ignoredFilePredicate = null,
         string site = "unattributed", LaunchLockAttribution? attribution = null, bool reportStatus = false)
+        => TryScan(root, environment, resolveHeadTree, readHead, out result, out _, ignoredFilePredicate,
+            site, attribution, reportStatus);
+
+    internal static bool TryScan(string root, Func<string, string?> environment,
+        Func<string, Func<string, string?>, string?> resolveHeadTree,
+        Func<string, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry>?> readHead,
+        [NotNullWhen(true)] out Result? result, out WorktreeScanDeadlineFailure? deadlineFailure,
+        Func<string, bool>? ignoredFilePredicate = null, string site = "unattributed",
+        LaunchLockAttribution? attribution = null, bool reportStatus = false, WorktreeScanDeadline? deadline = null)
     {
-        var scan = new Scan(root, ignoredFilePredicate, reportStatus);
+        var scan = new Scan(root, ignoredFilePredicate, reportStatus, deadline ?? WorktreeScanDeadline.ForScan(root, site));
+        deadlineFailure = null;
         lastDeclineReason = null;
         try
         {
@@ -132,6 +142,7 @@ internal static class WorktreeChangeSetScanner
             scan.Decline(exception.GetType().Name);
         }
         result = null;
+        deadlineFailure = scan.DeadlineFailure;
         return RecordDecline(site, scan.Problem ?? "unknown", scan.Reason, attribution);
     }
 
@@ -145,8 +156,11 @@ internal static class WorktreeChangeSetScanner
         return false;
     }
 
-    private sealed class Scan(string root, Func<string, bool>? ignoredFilePredicate, bool reportStatus)
+    private sealed class Scan(string root, Func<string, bool>? ignoredFilePredicate, bool reportStatus,
+        WorktreeScanDeadline deadline)
     {
+        private readonly long scanStarted = deadline.Clock.GetTimestamp();
+        private int entriesObserved;
         private const string UnsupportedGitlink = "unsupported gitlink worktree shape";
         private readonly Dictionary<string, FileState> observed = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> spellings = new(StringComparer.OrdinalIgnoreCase);
@@ -169,6 +183,22 @@ internal static class WorktreeChangeSetScanner
 
         internal string? Reason { get; private set; }
         internal string? Problem { get; private set; }
+        internal WorktreeScanDeadlineFailure? DeadlineFailure { get; private set; }
+
+        private bool WithinDeadline()
+        {
+            var elapsed = deadline.Clock.GetElapsedTime(scanStarted);
+            if (elapsed < deadline.Budget) return true;
+            DeadlineFailure = new(entriesObserved, (long)elapsed.TotalMilliseconds);
+            return Decline(WorktreeScanDeadlineFailure.Kind);
+        }
+
+        private bool TryEnter()
+        {
+            if (!WithinDeadline()) return false;
+            entriesObserved++;
+            return true;
+        }
 
         internal bool Decline(string problem, [CallerFilePath] string source = "", [CallerLineNumber] int line = 0)
         {
@@ -261,6 +291,7 @@ internal static class WorktreeChangeSetScanner
             if (!Walk(rules, headEntries, head.Length)) return false;
             foreach (var path in trackedFiles)
             {
+                if (!TryEnter()) return false;
                 var entry = index.GetValueOrDefault(path);
                 var baseline = headEntries.GetValueOrDefault(path);
                 var fullPath = FullPath(path);
@@ -299,9 +330,13 @@ internal static class WorktreeChangeSetScanner
             var changedPaths = reportStatus ? statusTracked!.Select(entry => entry.Path) : touched.Keys;
             if (!WorktreeDirtyTreeHasher.AttributeSourcesAreSafe(root, common, environment, headEntries, changedPaths, ReadText))
                 return Decline("attribute sources or conversions");
-            if (!string.Equals(head, resolveHeadTree(root, environment), StringComparison.OrdinalIgnoreCase) ||
-                !observed.All(pair => ReadState(pair.Key) == pair.Value))
+            if (!string.Equals(head, resolveHeadTree(root, environment), StringComparison.OrdinalIgnoreCase))
                 return Decline("HEAD, index or filesystem changed during scan");
+            foreach (var (path, state) in observed)
+            {
+                if (!WithinDeadline()) return false;
+                if (ReadState(path) != state) return Decline("HEAD, index or filesystem changed during scan");
+            }
             result = new(head, headEntries, touched, fileMode)
             {
                 IgnoredFiles = (IReadOnlyList<string>?)ignoredFiles ?? Array.Empty<string>(),
@@ -310,7 +345,7 @@ internal static class WorktreeChangeSetScanner
                     statusTracked!.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray(),
                     statusUntracked!.Order(StringComparer.Ordinal).ToArray(), statusIndexDirectories!) : null,
             };
-            return true;
+            return WithinDeadline();
         }
 
         private bool ReadStatusEntry(string path, string fullPath, FileState current, FileState indexState,
@@ -602,6 +637,7 @@ internal static class WorktreeChangeSetScanner
                 }
                 foreach (var full in Directory.EnumerateFileSystemEntries(fullDirectory))
                 {
+                    if (!TryEnter()) return false;
                     var name = Path.GetFileName(full);
                     if (directory.Relative.Length == 0 && name == ".git") continue;
                     var path = directory.Relative.Length == 0 ? name : directory.Relative + "/" + name;
