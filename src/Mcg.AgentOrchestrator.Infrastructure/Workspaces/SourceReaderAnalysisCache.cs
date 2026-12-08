@@ -16,12 +16,16 @@ internal sealed class SourceReaderAnalysisCache(string? directory)
     // or WholeTreeSourceReaderDetector.
     internal const int FormatVersion = 11;
     internal const int RetainedGenerations = 8;
+    internal const long MaxEntryBytes = 16L * 1024 * 1024;
+    internal const long MaxTotalBytes = 256L * 1024 * 1024;
     private const string PublicationLeaseFileName = ".publication.lock";
     private static string? _defaultDirectoryOverride;
     private static readonly Lazy<SourceReaderAnalysisCache> Shared = new(() => new(_defaultDirectoryOverride ?? DefaultDirectory()));
     private static readonly AsyncLocal<SourceReaderAnalysisCache?> Scoped = new();
     private long _analysisCount;
     private long _semanticFileCount;
+    private long _entryByteCeiling = MaxEntryBytes;
+    private long _totalByteCeiling = MaxTotalBytes;
 
     internal sealed record Analysis(bool DeclaresSnapshotCache, IReadOnlyList<string> ReaderOwners)
     {
@@ -31,6 +35,26 @@ internal sealed class SourceReaderAnalysisCache(string? directory)
     internal static SourceReaderAnalysisCache Current => Scoped.Value ?? Shared.Value;
     internal long AnalysisCount => Interlocked.Read(ref _analysisCount);
     internal long SemanticFileCount => Interlocked.Read(ref _semanticFileCount);
+    internal long EntryByteCeiling
+    {
+        get => _entryByteCeiling;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            _entryByteCeiling = value;
+        }
+    }
+
+    internal long TotalByteCeiling
+    {
+        get => _totalByteCeiling;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            _totalByteCeiling = value;
+        }
+    }
+
     internal Action? BeforePublicationForTests { private get; init; }
     internal Action? AfterWindowsDestinationClearedForTests { private get; init; }
     internal Action? BeforeEvictionForTests { private get; init; }
@@ -93,7 +117,7 @@ internal sealed class SourceReaderAnalysisCache(string? directory)
         var key = Key(sources);
         if (TryRead(key, out var hit)) return hit;
         Interlocked.Increment(ref _analysisCount);
-        var factsStore = new SourceReaderFileFactsStore(directory);
+        var factsStore = new SourceReaderFileFactsStore(directory, EntryByteCeiling, TotalByteCeiling);
         var identities = directory is null ? [] : sources.Trees.Select(tree =>
             (Path: SourceReaderFileFacts.RelativePath(sources, tree),
                 ContentHash: SourceReaderFileFacts.Hash(tree.GetText().ToString()))).ToArray();
@@ -175,10 +199,13 @@ internal sealed class SourceReaderAnalysisCache(string? directory)
         try
         {
             if (EntryPath(key) is not { } destination) return;
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new ResultEnvelope(FormatVersion, key,
+                analysis.ReaderOwners.ToArray(), analysis.DeclaresSnapshotCache, analysis.AssemblyScans.ToArray()));
+            if (payload.LongLength > Math.Min(EntryByteCeiling, TotalByteCeiling)) return;
+
             var root = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new ResultEnvelope(FormatVersion, key,
-                analysis.ReaderOwners.ToArray(), analysis.DeclaresSnapshotCache, analysis.AssemblyScans.ToArray())));
+            File.WriteAllBytes(temporary, payload);
             // Keep the eviction snapshot valid across processes and directory aliases. Staging and
             // serialization stay outside the lease because temporary files are never pruned.
             using var lease = AcquirePublicationLease(root);
@@ -248,20 +275,28 @@ internal sealed class SourceReaderAnalysisCache(string? directory)
         // A missing entry is always a cache miss. Only evict completed entries in our key namespace.
         if ((root.Attributes & FileAttributes.ReparsePoint) != 0) return;
         // Reserve a slot for this publication even if older writes have future or tied timestamps.
-        var otherSlots = IsOwnedGeneration(published) ? RetainedGenerations - 1 : RetainedGenerations;
+        var publishedIsOwned = IsOwnedGeneration(published);
+        var otherSlots = publishedIsOwned ? RetainedGenerations - 1 : RetainedGenerations;
+        var remainingBytes = TotalByteCeiling - (publishedIsOwned ? published.Length : 0);
         var otherGenerations = root.EnumerateFiles("*.json")
             .Where(file => file.Name != published.Name && IsOwnedGeneration(file)).ToArray();
-        if (otherGenerations.Length <= otherSlots) return;
+        if (otherGenerations.Length <= otherSlots && otherGenerations.Sum(file => file.Length) <= remainingBytes)
+            return;
 
         var snapshots = OperatingSystem.IsWindows()
             ? otherGenerations.Select(WindowsGeneration.Capture).OfType<GenerationSnapshot>()
             : otherGenerations.Select(file => new GenerationSnapshot(file, file.LastWriteTimeUtc, null));
-        var expired = NewestFirst(snapshots, entry => entry.LastWriteTimeUtc, entry => entry.File.Name)
-            .Skip(otherSlots).ToArray();
-        if (expired.Length == 0) return;
+        var ordered = NewestFirst(snapshots, entry => entry.LastWriteTimeUtc, entry => entry.File.Name).ToArray();
+        var retained = 0;
+        while (retained < otherSlots && retained < ordered.Length && ordered[retained].File.Length <= remainingBytes)
+        {
+            remainingBytes -= ordered[retained].File.Length;
+            retained++;
+        }
+        if (retained == ordered.Length) return;
 
         BeforeEvictionForTests?.Invoke();
-        foreach (var entry in expired)
+        foreach (var entry in ordered.AsSpan(retained))
         {
             try
             {
