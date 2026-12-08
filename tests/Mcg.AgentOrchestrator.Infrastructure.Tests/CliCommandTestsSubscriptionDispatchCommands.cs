@@ -1331,7 +1331,7 @@ public sealed class CliCommandTestsSubscriptionDispatchCommands : CliCommandTest
 
 
     [Xunit.Fact(DisplayName = "Cli_start_subscription_ready_writes_ready_blocked_lines_to_stderr")]
-    public void CliStartSubscriptionReadyWritesReadyBlockedLinesToStderr()
+    public async Task CliStartSubscriptionReadyWritesReadyBlockedLinesToStderr()
     {
         var root = CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
@@ -1345,6 +1345,9 @@ public sealed class CliCommandTestsSubscriptionDispatchCommands : CliCommandTest
         Goal? currentGoal = goal;
         kernel.ActivateGoal(goal.Id, agents);
         DirtyGoalWorktree(root, goal);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveProviderConnectionObservationAsync(
+            "codex-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: DateTimeOffset.UtcNow));
 
         string stdout = string.Empty;
         var stderr = CaptureConsoleError(() =>
