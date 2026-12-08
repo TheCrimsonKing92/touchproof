@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -12,12 +13,13 @@ internal sealed partial class ConductorBatchLoop
         return this;
     }
 
-    private IReadOnlySet<GoalId> ServiceSteward(AgentOrchestratorKernel kernel, string? onlyGoalId)
+    private IReadOnlySet<GoalId> ServiceSteward(AgentOrchestratorKernel kernel, string? onlyGoalId,
+        Action<OperatorIntentRecord> onCaseGRegate)
     {
         if (_steward is null) return new HashSet<GoalId>();
         try
         {
-            return _steward.ServiceTick(kernel, onlyGoalId);
+            return _steward.ServiceTick(kernel, onlyGoalId, onCaseGRegate);
         }
         catch (Exception ex)
         {

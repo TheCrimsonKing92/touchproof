@@ -855,6 +855,7 @@ internal sealed partial class ConductorBatchLoop
             }
             var intentBoundaryClock = StartDiagnosticTimer();
             var intentBoundaryCpuStart = ReadProcessCpu();
+            _steward?.SupersedeLegacyCaseG();
             var ranIntentBoundaryAtTickStart = !drain.IsDraining && ConductorRelaunchDrainIntentBoundary.RunsAtTickStart(
                 pendingSelfRelaunch is not null);
             var intentBoundary = ranIntentBoundaryAtTickStart
@@ -966,16 +967,17 @@ internal sealed partial class ConductorBatchLoop
             var preWalkClock = StartDiagnosticTimer();
             var preWalkCpuStart = ReadProcessCpu();
             RunJanitorialPhase("retire-until-goal-lessons", nextTick, () => ConductorTickStepLedger.Measure("retire-until-goal-lessons", () => RetireUntilGoalLessons(kernel)));
+            var afterMaintenanceIntents = new List<OperatorIntentRecord>(intentBoundary.DeferredIntents);
             IReadOnlySet<GoalId> hostedChangedGoalIds = drain.IsDraining
                 ? new HashSet<GoalId>()
-                : ServiceStewardAndAuthor(kernel, onlyGoalId);
-            if (intentBoundary.DeferredIntents.Count > 0)
+                : ServiceStewardAndAuthor(kernel, onlyGoalId, afterMaintenanceIntents.Add);
+            if (afterMaintenanceIntents.Count > 0)
             {
-                // Maintenance owns interrupted-work and landing/evidence reconciliation. Retry
-                // only deferred members of the original snapshot against its current working set.
+                // Retry deferred members of the original snapshot and apply conductor Case G regates
+                // detected against the reconciled working set in this tick.
                 var reconciled = ServiceOperatorIntentBoundary(kernel, driver, onlyGoalId, checkpointHeldGoals,
                     nextTick, persistTick, persistGoalTick, checkpointGoalTick, busyWriteDelay,
-                    intentBoundary.DeferredIntents);
+                    afterMaintenanceIntents);
                 intentBoundary.IncludeAfterMaintenance(reconciled);
                 reconciled.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
                     escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
@@ -1006,15 +1008,8 @@ internal sealed partial class ConductorBatchLoop
                     hostedChangedGoalIds, excludedGoals, setAsideGoals, escalatedGoals, goalProjectionCache)) ?? hostedChangedGoalIds;
             ConductorGateAttention.ReconcileAll(driver, heldReceiptGoals,
                 (phase, action) => RunJanitorialPhase(phase, nextTick, action));
-            var scopedGoals = kernel.Goals
-                .Where(g => (onlyGoalId is null || g.Id.Value == onlyGoalId)
-                    && !intentBoundary.UnavailableGoalIds.Contains(g.Id.Value)
-                    && !sweepTerminalizedGoalIds.Contains(g.Id)
-                    && !checkpointHeldGoals.ContainsKey(g.Id.Value)
-                    && (!ConductorOwnerQuestionHolds.ExcludesFromWalk(g.CurrentHold?.State) || actionableIntentGoalIds.Contains(g.Id.Value))
-                    && (!excludedGoals.Contains(g.Id.Value) || actionableIntentGoalIds.Contains(g.Id.Value))
-                    && (!setAsideGoals.ContainsKey(g.Id.Value) || actionableIntentGoalIds.Contains(g.Id.Value)))
-                .ToArray();
+            var scopedGoals = ConductorWorkingSet.SelectPreWalkGoals(kernel.Goals, onlyGoalId, intentBoundary,
+                sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals);
             var verifiedGoalIdsAtTickStart = scopedGoals.Where(goal => goal.Status == GoalStatus.Verified)
                 .Select(goal => goal.Id).ToHashSet();
             var preWalkIntentChangedGoalIds = new HashSet<GoalId>(hostedChangedGoalIds);
