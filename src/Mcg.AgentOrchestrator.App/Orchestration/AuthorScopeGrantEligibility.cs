@@ -112,7 +112,7 @@ internal static class AuthorScopeGrantEligibility
             var metadata = directories[..2].Select(ResolveFileSystemPath).ToArray();
             var revision = ReadGit(root, "rev-parse", "--verify", "HEAD^{commit}").Trim();
             var denylist = LandingExecutor.LoadLandingDenylist(root, revision);
-            var scope = ExplicitScope(brief);
+            var scope = ExplicitScope(brief, includeGlobDirectories: true);
             var citations = Citation.Matches(question)
                 .Select(match => (Path: ReadCanonicalPath(root, match.Groups["path"].Value),
                     Line: int.TryParse(match.Groups["line"].ValueSpan, out var line) ? line : 0)).ToArray();
@@ -184,13 +184,40 @@ internal static class AuthorScopeGrantEligibility
             .Distinct(PathComparer).ToArray();
     }
 
-    private static string[] ExplicitScope(string brief)
+    private static string[] ExplicitScope(string brief, bool includeGlobDirectories = false)
     {
         var lines = brief.ReplaceLineEndings("\n").Split('\n');
-        return BriefScopeSectionSelector.FindScopeRegion(lines) is { } region
-            ? GoalFileScopeInference.FromText("## Scope\n" + string.Join('\n', lines[region.Start..region.End]))
-                .Where(scope => scope.Provenance == FileScopeProvenance.Explicit).Select(scope => scope.Path).ToArray()
-            : [];
+        if (BriefScopeSectionSelector.FindScopeRegion(lines) is not { } region)
+            return [];
+
+        var scopeLines = lines[region.Start..region.End];
+        var entries = GoalFileScopeInference.FromText("## Scope\n" + string.Join('\n', scopeLines))
+            .Where(scope => scope.Provenance == FileScopeProvenance.Explicit).Select(scope => scope.Path);
+        // Scope inference treats wildcards as evidence. For new-file placement, use the directory
+        // prefix of standalone glob entries within the selected Scope section.
+        if (includeGlobDirectories)
+            entries = entries.Concat(scopeLines.Select(ExplicitGlobDirectory).OfType<string>());
+        return entries.ToArray();
+    }
+
+    private static string? ExplicitGlobDirectory(string line)
+    {
+        var entry = line.Trim();
+        if (entry.StartsWith("- ", StringComparison.Ordinal))
+            entry = entry[2..].TrimStart();
+        if (entry.Length >= 2 && entry[0] == '`' && entry[^1] == '`')
+            entry = entry[1..^1];
+
+        entry = entry.Replace('\\', '/');
+        var wildcard = entry.IndexOfAny(['*', '?', '[']);
+        if (wildcard < 0 || entry.Contains('`'))
+            return null;
+
+        var separator = entry.LastIndexOf('/', wildcard);
+        var pathShape = entry.Replace('*', '_').Replace('?', '_').Replace('[', '_').Replace(']', '_');
+        return separator > 0 && BriefScopeSectionSelector.IsRepositoryNeutralPath(pathShape + "/")
+            ? entry[..(separator + 1)]
+            : null;
     }
 
     private static bool CoversDirectory(string scope, string path)

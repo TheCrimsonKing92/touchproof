@@ -12,7 +12,17 @@ public sealed class AuthorScopeGrantEligibilityTests
         const string testFile = "tests/Example/InputTests.cs";
         const string allowedLookalike = ".orchestrator-notes/Example.cs";
         Fixture.CommitFiles(repository, Fixture.Source, Fixture.Denied, testFile, allowedLookalike);
-        const string brief = "## Scope\n- `src/Example/`\n- `src/Scoped/*.cs`";
+        const string brief = """
+            ## Scope
+            - `src/Example/`
+            - `src/Scoped/*.cs`
+            - src/Recursive/**
+            - `src/Single/Existing.cs`
+            Evidence comes from `src/Evidence/*.cs`.
+
+            ## Verification
+            - `src/Verification/*.cs`
+            """;
         var sourceOnDisk = Path.Combine(repository.CheckoutPath, Fixture.Source);
         File.AppendAllText(sourceOnDisk, "// working tree only\n");
 
@@ -32,6 +42,11 @@ public sealed class AuthorScopeGrantEligibilityTests
         Reject("src/Other/Missing.cs", "", Reason.MissingNotPermitted, Reason.MissingCitation);
         Reject("src/ExampleOther/Missing.cs", "", Reason.MissingNotPermitted, Reason.MissingCitation);
         Reject("src/Scoped/Missing.cs", $"{Fixture.Source}:1", Reason.MissingCitation);
+        Reject("src/Recursive/Nested/Missing.cs", "", Reason.MissingCitation);
+        Reject("src/ScopedOther/Missing.cs", "", Reason.MissingNotPermitted, Reason.MissingCitation);
+        Reject("src/Single/Missing.cs", "", Reason.MissingNotPermitted, Reason.MissingCitation);
+        Reject("src/Evidence/Missing.cs", "", Reason.MissingNotPermitted, Reason.MissingCitation);
+        Reject("src/Verification/Missing.cs", "", Reason.MissingNotPermitted, Reason.MissingCitation);
         Reject(Fixture.Source, "No citation supplied.", Reason.MissingCitation);
         Reject(Fixture.Source, $"{Fixture.Source}:3", Reason.MissingCitation);
         Assert.True(Evaluate(testFile, $"{testFile}:2").Eligible);
