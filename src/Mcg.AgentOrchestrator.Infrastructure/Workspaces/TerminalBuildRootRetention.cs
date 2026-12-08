@@ -1,7 +1,5 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -19,6 +17,7 @@ internal sealed class TerminalBuildRootRetention(
     {
         var skipped = new Dictionary<TerminalBuildRootSkipReason, int>();
         var reclaimed = new List<string>();
+        var targets = new List<BuildRootReclaimTarget>();
         var retained = new TerminalBuildRootRetainedBytes();
         long bytes = 0;
         ArgumentOutOfRangeException.ThrowIfNegative(retentionDays);
@@ -31,6 +30,9 @@ internal sealed class TerminalBuildRootRetention(
         var now = timeProvider.GetUtcNow();
         var cutoff = now.AddDays(-retentionDays);
         var reclaimFolder = Path.Combine(storageRoot.RootPath, "goal-root-reclaim");
+        var policy = FormattableString.Invariant($"terminal-goal window-days={retentionDays}");
+        if (maxBytes is { } max)
+            policy += FormattableString.Invariant($" max-bytes={max}");
         var attempts = 0;
         var byPrefix = goals.Where(goal => goal.GoalId.Length >= 8)
             .GroupBy(goal => goal.GoalId[..8], StringComparer.OrdinalIgnoreCase)
@@ -38,25 +40,38 @@ internal sealed class TerminalBuildRootRetention(
 
         void Skip(TerminalBuildRootSkipReason reason) => skipped[reason] = skipped.GetValueOrDefault(reason) + 1;
 
-        bool Remove(string renamed, string original, string reason)
+        void Record(string root, string observation, string targetPolicy, BuildRootReclaimOutcome outcome,
+            string reason, (long Files, long Bytes) size) =>
+            targets.Add(new(root, BuildRootReclaimTarget.TerminalGoalRetention, observation,
+                targetPolicy, outcome, reason, size.Files, size.Bytes));
+
+        void SkipTarget(string root, string observation, TerminalBuildRootSkipReason reason)
         {
+            Skip(reason);
+            Record(root, observation, policy, BuildRootReclaimOutcome.Kept,
+                BuildRootReclaimTarget.FormatReason(reason), BuildRootReclaimTarget.MeasureTree(root));
+        }
+
+        bool Remove(string renamed, string original, string reason, string observation, string targetPolicy)
+        {
+            (long Files, long Bytes)? measurement = null;
             try
             {
                 // Never traverse links when measuring the detached tree.
-                var size = Directory.EnumerateFiles(renamed, "*", new EnumerationOptions
-                {
-                    RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint,
-                    IgnoreInaccessible = false
-                }).Sum(path => new FileInfo(path).Length);
+                var size = BuildRootReclaimTarget.MeasureForRemoval(renamed);
+                measurement = size;
                 Directory.Delete(renamed, recursive: true);
-                bytes += size;
-                if (size > 0) byReason[reason] = byReason.GetValueOrDefault(reason) + size;
+                bytes += size.Bytes;
+                if (size.Bytes > 0) byReason[reason] = byReason.GetValueOrDefault(reason) + size.Bytes;
                 reclaimed.Add(original);
+                Record(original, observation, targetPolicy, BuildRootReclaimOutcome.Reclaimed, reason, size);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Skip(TerminalBuildRootSkipReason.RemovalFailed);
+                Record(original, observation, targetPolicy, BuildRootReclaimOutcome.Failed, "removal-failed",
+                    measurement ?? BuildRootReclaimTarget.MeasureTree(renamed));
                 return false;
             }
         }
@@ -90,7 +105,7 @@ internal sealed class TerminalBuildRootRetention(
             else
             {
                 attempts++;
-                Remove(leftover, leftover, "leftover");
+                Remove(leftover, leftover, "leftover", "detached reclaim leftover", "leftover");
             }
         }
 
@@ -101,7 +116,7 @@ internal sealed class TerminalBuildRootRetention(
         var categories = new Dictionary<string, TerminalBuildRootRetainedBytes.Category>();
         var removed = new HashSet<string>(StringComparer.Ordinal);
         var candidates = new List<(string Root, TerminalBuildRootRetainedBytes.Measurement Size,
-            string GoalId, GoalLeaseOwner Lease, bool WithinWindow, bool OwnerLive)>();
+            string GoalId, GoalLeaseOwner Lease, bool WithinWindow, TerminalBuildRootOwnerInspection Inspection)>();
 
         foreach (var (root, size) in roots)
         {
@@ -120,62 +135,86 @@ internal sealed class TerminalBuildRootRetention(
                 (Directory.Exists(reclaimFolder) && !IsContainedDirectory(reclaimFolder)))
                 Skip(TerminalBuildRootSkipReason.NotContained);
             else if (!TryReadLease(root, facts[0].GoalId, out var lease))
-                Skip(TerminalBuildRootSkipReason.LeaseUnreadable);
+                SkipTarget(root, "lease unreadable", TerminalBuildRootSkipReason.LeaseUnreadable);
             else if (ownedRoots.ReadRegisteredPaths([root]).Contains(root))
             {
-                Skip(TerminalBuildRootSkipReason.RegisteredOwnedRoot);
+                SkipTarget(root, "registered owned root", TerminalBuildRootSkipReason.RegisteredOwnedRoot);
                 categories[root] = TerminalBuildRootRetainedBytes.Category.RegisteredOwner;
             }
             else
             {
                 var withinWindow = retentionDays > 0 &&
                     (lease.LastUsed > cutoff || facts.Any(fact => fact.UpdatedAt is null || fact.UpdatedAt > cutoff));
-                var ownerLive = inspectOwner(lease.ProcessId, lease.StartedAt).ProtectsRoot;
-                if (ownerLive) categories[root] = TerminalBuildRootRetainedBytes.Category.LiveOwner;
+                var inspection = inspectOwner(lease.ProcessId, lease.StartedAt);
+                if (inspection.ProtectsRoot) categories[root] = TerminalBuildRootRetainedBytes.Category.LiveOwner;
                 else if (withinWindow) categories[root] = TerminalBuildRootRetainedBytes.Category.Window;
-                candidates.Add((root, size, facts[0].GoalId, lease, withinWindow, ownerLive));
+                candidates.Add((root, size, facts[0].GoalId, lease, withinWindow, inspection));
             }
         }
 
         foreach (var candidate in candidates.OrderBy(value => value.Lease.LastUsed)
                      .ThenBy(value => value.Root, StringComparer.Ordinal))
         {
-            var (root, size, goalId, lease, withinWindow, ownerLive) = candidate;
+            var (root, size, goalId, lease, withinWindow, inspection) = candidate;
             var sizeEligible = maxBytes is { } limit && remainingBytes > limit && size.Complete;
             var ageEligible = retentionDays > 0 && !withinWindow;
             // Keep skip-count precedence independent of retained-byte attribution.
             if (withinWindow && !sizeEligible)
-                Skip(TerminalBuildRootSkipReason.WithinWindow);
-            else if (ownerLive)
-                Skip(TerminalBuildRootSkipReason.OwnerLive);
+                SkipTarget(root, inspection.Evidence, TerminalBuildRootSkipReason.WithinWindow);
+            else if (inspection.ProtectsRoot)
+                SkipTarget(root, inspection.Evidence, TerminalBuildRootSkipReason.OwnerLive);
             else if (!ageEligible && !sizeEligible)
-                continue;
+                Record(root, inspection.Evidence, policy, BuildRootReclaimOutcome.Kept, "not-eligible",
+                    BuildRootReclaimTarget.MeasureTree(root));
             else if (attempts >= maxReclaims)
-                Skip(TerminalBuildRootSkipReason.BudgetExhausted);
+                SkipTarget(root, inspection.Evidence, TerminalBuildRootSkipReason.BudgetExhausted);
             else
             {
                 var renamed = Path.Combine(reclaimFolder, $"{Path.GetFileName(root)}-{timeProvider.GetUtcNow().UtcTicks}");
-                if (!TryReadLease(root, goalId, out var currentLease) ||
-                    inspectOwner(currentLease.ProcessId, currentLease.StartedAt).ProtectsRoot ||
-                    currentLease != lease)
+                var observation = inspection.Evidence;
+                bool ConfirmOwner()
                 {
-                    Skip(TerminalBuildRootSkipReason.OwnerLive);
+                    if (TryReadLease(root, goalId, out var currentLease))
+                    {
+                        var currentInspection = inspectOwner(currentLease.ProcessId, currentLease.StartedAt);
+                        observation = currentInspection.Evidence;
+                        if (currentLease == lease && currentInspection == inspection && !currentInspection.ProtectsRoot)
+                            return true;
+                    }
+                    SkipTarget(root, observation, TerminalBuildRootSkipReason.OwnerLive);
                     categories[root] = TerminalBuildRootRetainedBytes.Category.LiveOwner;
-                    continue;
+                    return false;
                 }
 
+                if (!Directory.Exists(reclaimFolder))
+                {
+                    // Check before creating the folder, then revalidate after creating it.
+                    if (!ConfirmOwner())
+                        continue;
+                    try
+                    {
+                        Directory.CreateDirectory(reclaimFolder);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        attempts++;
+                        SkipTarget(root, observation, TerminalBuildRootSkipReason.Held);
+                        continue;
+                    }
+                }
+                if (!ConfirmOwner())
+                    continue;
                 attempts++;
                 try
                 {
-                    Directory.CreateDirectory(reclaimFolder);
                     Directory.Move(root, renamed);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    Skip(TerminalBuildRootSkipReason.Held);
+                    SkipTarget(root, observation, TerminalBuildRootSkipReason.Held);
                     continue;
                 }
-                if (Remove(renamed, root, ageEligible ? "age" : "size-budget"))
+                if (Remove(renamed, root, ageEligible ? "age" : "size-budget", observation, policy))
                 {
                     remainingBytes -= size.Bytes ?? 0;
                     removed.Add(root);
@@ -189,7 +228,7 @@ internal sealed class TerminalBuildRootRetention(
 
         var reasons = string.Join(",", Enum.GetValues<TerminalBuildRootSkipReason>()
             .Where(reason => skipped.GetValueOrDefault(reason) > 0)
-            .Select(reason => $"{Regex.Replace(reason.ToString(), "([a-z])([A-Z])", "$1-$2").ToLowerInvariant()}:{skipped[reason]}"));
+            .Select(reason => $"{BuildRootReclaimTarget.FormatReason(reason)}:{skipped[reason]}"));
         var summary = FormattableString.Invariant(
             $"SWEEP_BUILD_ROOT_RETENTION window-days={retentionDays} reclaimed={reclaimed.Count} bytes={bytes} skipped={skipped.Values.Sum()} reasons={(reasons.Length == 0 ? "none" : reasons)}");
         var reclaimedByReason = string.Join(",", new[] { "age", "size-budget", "leftover" }
@@ -199,7 +238,8 @@ internal sealed class TerminalBuildRootRetention(
             summary + " " + retained.FormatReceiptFields(maxBytes) +
             $" reclaimed-bytes-by-reason={(reclaimedByReason.Length == 0 ? "none" : reclaimedByReason)}", retained)
         {
-            ReclaimedBytesByReason = byReason.AsReadOnly()
+            ReclaimedBytesByReason = byReason.AsReadOnly(),
+            Targets = targets.AsReadOnly()
         };
     }
 
@@ -220,7 +260,8 @@ internal sealed class TerminalBuildRootRetention(
         return false;
     }
 
-    internal readonly record struct GoalLeaseOwner(int ProcessId, DateTimeOffset? StartedAt, DateTimeOffset LastUsed);
+    internal readonly record struct GoalLeaseOwner(
+        int ProcessId, DateTimeOffset? StartedAt, DateTimeOffset LastUsed, string Content);
 
     internal bool TryReadLease(string root, string expectedGoalId, out GoalLeaseOwner owner)
     {
@@ -231,24 +272,18 @@ internal sealed class TerminalBuildRootRetention(
             var leasePath = Path.Combine(leaseFolder, "lease.json");
             if (!IsContainedDirectory(leaseFolder) ||
                 (File.GetAttributes(leasePath) & FileAttributes.ReparsePoint) != 0) return false;
-            using var document = JsonDocument.Parse(File.ReadAllText(leasePath));
+            var content = File.ReadAllText(leasePath);
+            using var document = JsonDocument.Parse(content);
             var lease = document.RootElement;
             if (!lease.TryGetProperty("goalId", out var id) || id.ValueKind != JsonValueKind.String ||
                 !string.Equals(id.GetString(), expectedGoalId, StringComparison.OrdinalIgnoreCase) ||
                 !lease.TryGetProperty("ownerProcessId", out var pid) || !pid.TryGetInt32(out var processId) || processId <= 0 ||
                 !lease.TryGetProperty("lastUsedAt", out var used) || used.ValueKind != JsonValueKind.String ||
-                !DateTimeOffset.TryParse(used.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUsed))
+                !DateTimeOffset.TryParse(used.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUsed) ||
+                !TryReadOwnerStartTime(lease, out var startedAt))
                 return false;
 
-            DateTimeOffset? startedAt = null;
-            if (lease.TryGetProperty("ownerProcessStartedAt", out var started) && started.ValueKind != JsonValueKind.Null)
-            {
-                if (started.ValueKind != JsonValueKind.String || !started.TryGetDateTimeOffset(out var parsed))
-                    return false;
-                startedAt = parsed.ToUniversalTime();
-            }
-
-            owner = new(processId, startedAt, lastUsed);
+            owner = new(processId, startedAt, lastUsed, content);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
@@ -257,16 +292,14 @@ internal sealed class TerminalBuildRootRetention(
         }
     }
 
-    // The unstored-root sweep still reads PID-only leases.
-    internal static bool IsOwnerProcessRunning(int pid)
+    internal static bool TryReadOwnerStartTime(JsonElement lease, out DateTimeOffset? startedAt)
     {
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
-        }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
-        catch (System.ComponentModel.Win32Exception) { return true; }
+        startedAt = null;
+        if (!lease.TryGetProperty("ownerProcessStartedAt", out var started) || started.ValueKind == JsonValueKind.Null)
+            return true;
+        if (started.ValueKind != JsonValueKind.String || !started.TryGetDateTimeOffset(out var parsed))
+            return false;
+        startedAt = parsed.ToUniversalTime();
+        return true;
     }
 }
