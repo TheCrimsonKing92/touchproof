@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Enumeration;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -92,11 +93,73 @@ internal sealed class TreeBuildOutputStore(
         if (Attributes(root) is not null)
         {
             using var gate = LockStore();
-            bytes = ListEntries(ListTrees()).Sum(EntryBytes);
+            bytes = ListEntries(ListTrees()).Sum(entry => EntryBytes(entry));
         }
 
         return FormattableString.Invariant(
             $"stored-bytes={bytes} size-budget-bytes={byteBudget?.ToString(CultureInfo.InvariantCulture) ?? "none"}");
+    }
+
+    internal readonly record struct EntrySize(string Path, DateTime LastWriteTimeUtc, long Bytes, bool HasLinks);
+
+    internal IReadOnlyList<EntrySize>? TryListEntrySizes(out bool skipped)
+    {
+        var hasSkippedEntries = false;
+        void SkipEntry() => hasSkippedEntries = true;
+
+        try
+        {
+            using var gate = LockStoreForSweep();
+            var sizes = new List<EntrySize>();
+            foreach (var entry in ListEntries(ListTrees(SkipEntry), SkipEntry))
+            {
+                RequireDirectory(entry.FullName);
+                var hasLinks = false;
+                var bytes = EntryBytes(entry, () => hasLinks = true);
+                hasSkippedEntries |= hasLinks;
+                sizes.Add(new(entry.FullName, entry.LastWriteTimeUtc, bytes, hasLinks));
+            }
+            skipped = hasSkippedEntries;
+            return sizes;
+        }
+        catch (Exception error) when (IsCacheFailure(error))
+        {
+            skipped = true;
+            return null;
+        }
+    }
+
+    internal bool TryRemoveEntry(EntrySize candidate)
+    {
+        try
+        {
+            using var gate = LockStoreForSweep();
+            var entry = new DirectoryInfo(candidate.Path);
+            var tree = entry.Parent;
+            if (tree?.Parent is not { } store || !IsTreeName(tree.Name) ||
+                !store.FullName.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), PathComparison))
+                return false;
+
+            RequireDirectory(tree.FullName);
+            RequireDirectory(entry.FullName);
+            if (entry.LastWriteTimeUtc != candidate.LastWriteTimeUtc) return false;
+
+            var hasLinks = false;
+            var bytes = EntryBytes(entry, () => hasLinks = true);
+            if (hasLinks || bytes != candidate.Bytes || !DeleteDirectory(entry.FullName)) return false;
+
+            // Removing an empty parent is housekeeping after the entry removal has succeeded.
+            try
+            {
+                if (!tree.EnumerateFileSystemInfos().Any()) tree.Delete();
+            }
+            catch (Exception error) when (IsCacheFailure(error)) { }
+            return true;
+        }
+        catch (Exception error) when (IsCacheFailure(error))
+        {
+            return false;
+        }
     }
 
     internal bool Publish(string treeDigest, TreeBuildOutputIdentity identity, string artifactsPath,
@@ -331,10 +394,13 @@ internal sealed class TreeBuildOutputStore(
         created.Add(path);
     }
 
-    private static void CheckDirectoryPath(string path)
+    internal static void CheckDirectoryPath(string path)
     {
+        var ancestors = new Stack<string>();
         for (string? directory = path; directory is not null; directory = Path.GetDirectoryName(directory))
-            if (Attributes(directory) is { } attributes &&
+            ancestors.Push(directory);
+        while (ancestors.TryPop(out var ancestor))
+            if (Attributes(ancestor) is { } attributes &&
                 (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
                 throw new IOException("The build output path contains a file or link.");
     }
@@ -351,7 +417,7 @@ internal sealed class TreeBuildOutputStore(
             {
                 var relative = Path.GetRelativePath(directory, entry.FullName);
                 if (buildOutputsOnly && parent == directory && IsBuildMetadata(relative)) continue;
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (IsLink(entry.Attributes))
                     throw new IOException("Build output snapshots cannot contain links.");
                 if (entry is DirectoryInfo) pending.Push(entry.FullName);
                 else files.Add(relative, entry.FullName);
@@ -373,30 +439,51 @@ internal sealed class TreeBuildOutputStore(
         return new FileStream(Path.Combine(root, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
+    private FileStream LockStoreForSweep()
+    {
+        CheckDirectoryPath(root);
+        if (Attributes(Path.Combine(root, ".lock")) is { } attributes && IsLink(attributes))
+            throw new IOException("The build output store lock is a link.");
+        return LockStore();
+    }
+
     private string EntryPath(string treeDigest, TreeBuildOutputIdentity identity) =>
         Path.GetFullPath(Path.Combine(root, HashKey(treeDigest), IdentityKey(identity)));
 
-    private IEnumerable<DirectoryInfo> ListTrees() => new DirectoryInfo(root).EnumerateDirectories()
-        .Where(directory => directory.Name.Length == 64 && directory.Name.All(Uri.IsHexDigit) &&
-            (directory.Attributes & FileAttributes.ReparsePoint) == 0);
+    private static bool IsTreeName(string name) => name.Length == 64 && name.All(Uri.IsHexDigit);
 
-    private static IEnumerable<DirectoryInfo> ListEntries(IEnumerable<DirectoryInfo> trees)
+    private IEnumerable<DirectoryInfo> ListTrees(Action? onLinkSkipped = null) =>
+        new DirectoryInfo(root).EnumerateDirectories()
+            .Where(directory => IsTreeName(directory.Name) && !IsLink(directory.Attributes, onLinkSkipped));
+
+    private static IEnumerable<DirectoryInfo> ListEntries(IEnumerable<DirectoryInfo> trees, Action? onLinkSkipped = null)
     {
         foreach (var tree in trees)
         {
             RequireDirectory(tree.FullName);
             foreach (var entry in tree.EnumerateDirectories())
-                if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                if (!IsLink(entry.Attributes, onLinkSkipped))
                     yield return entry;
         }
     }
 
-    private static long EntryBytes(DirectoryInfo entry) => entry.EnumerateFiles("*", new EnumerationOptions
+    private static bool IsLink(FileAttributes attributes, Action? onLinkSkipped = null)
     {
-        RecurseSubdirectories = true,
-        AttributesToSkip = FileAttributes.ReparsePoint,
-        IgnoreInaccessible = false,
-    }).Sum(file => file.Length);
+        if ((attributes & FileAttributes.ReparsePoint) == 0) return false;
+        onLinkSkipped?.Invoke();
+        return true;
+    }
+
+    private static long EntryBytes(DirectoryInfo entry, Action? onLinkSkipped = null)
+    {
+        var files = new FileSystemEnumerable<long>(entry.FullName, (ref FileSystemEntry file) => file.Length,
+            new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false })
+        {
+            ShouldRecursePredicate = (ref FileSystemEntry file) => !IsLink(file.Attributes),
+            ShouldIncludePredicate = (ref FileSystemEntry file) => !IsLink(file.Attributes, onLinkSkipped) && !file.IsDirectory,
+        };
+        return files.Sum();
+    }
 
     private DateTime UtcNow() => (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
 
@@ -469,11 +556,12 @@ internal sealed class TreeBuildOutputStore(
             throw new IOException("A build output directory is missing or is a link.");
     }
 
-    private static void DeleteDirectory(string path)
+    private static bool DeleteDirectory(string path)
     {
-        if (Attributes(path) is null) return;
+        if (Attributes(path) is null) return false;
         RequireDirectory(path);
         Directory.Delete(path, recursive: true);
+        return true;
     }
 
     private static void CleanupDirectory(string path)
