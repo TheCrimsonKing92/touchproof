@@ -46,11 +46,73 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
         Assert.Equal("aaaa0003", _state.UnstoredRetentionCursor);
         var summary = StoredSummary(partial);
         Assert.Contains("reclaimed=1", summary);
-        Assert.Contains("unavailable-stores=price-selector:schema-behind", summary);
+        Assert.DoesNotContain("unavailable-stores=", summary);
         Assert.DoesNotContain("unstored-skipped=", summary);
         Assert.DoesNotContain("reasons=goal-store-unavailable", summary);
         Assert.Equal(FormattableString.Invariant(
             $"SWEEP_UNSTORED_BUILD_ROOT_RETENTION window-days=7 inspected=1 reclaimed=1 bytes={unstoredBytes} kept=1 reasons=goal-stored:1 reclaimed-bytes-by-reason=lease-absent:{unstoredBytes}"), UnstoredSummary(partial));
+    }
+
+    [Fact]
+    public void SchemaBehind_ReadableCompletedRootOutsideWindowIsReclaimedByAge()
+    {
+        var projectDb = CreateProjectStore("price-selector");
+        var root = CreateStoredRoot(projectDb, "aaaa0001", "Completed");
+        var bytes = Size(root);
+        MarkSchemaBehind(projectDb);
+        Assert.False(StateDbMigrations.IsUpToDate(projectDb));
+
+        var result = Sweep();
+
+        Assert.False(Directory.Exists(root));
+        var summary = StoredSummary(result);
+        Assert.Contains("reclaimed=1 ", summary);
+        Assert.EndsWith(FormattableString.Invariant($"reclaimed-bytes-by-reason=age:{bytes}"), summary);
+        Assert.DoesNotContain("unavailable-stores=", summary);
+        Assert.DoesNotContain("reasons=goal-store-unavailable", summary);
+        Assert.False(StateDbMigrations.IsUpToDate(projectDb));
+    }
+
+    [Fact]
+    public void SchemaBehind_ReadableActiveAndInWindowCompletedRootsAreKept()
+    {
+        var projectDb = CreateProjectStore("price-selector");
+        var active = CreateStoredRoot(projectDb, "aaaa0001", "Active");
+        var inWindow = CreateStoredRoot(projectDb, "aaaa0002", "Completed", _now.AddDays(-1));
+        var activeBefore = Snapshot(active);
+        var inWindowBefore = Snapshot(inWindow);
+        MarkSchemaBehind(projectDb);
+        Assert.False(StateDbMigrations.IsUpToDate(projectDb));
+
+        var result = Sweep();
+
+        Assert.Equal(activeBefore, Snapshot(active));
+        Assert.Equal(inWindowBefore, Snapshot(inWindow));
+        var summary = StoredSummary(result);
+        Assert.Contains("reclaimed=0 ", summary);
+        Assert.Contains("goal-not-terminal:1", summary);
+        Assert.Contains("within-window:1", summary);
+        Assert.DoesNotContain("unavailable-stores=", summary);
+    }
+
+    [Fact]
+    public void SchemaBehind_UnreadableByFactsReaderStaysUnavailableAndKeepsGoalRoots()
+    {
+        var projectDb = CreateProjectStore("price-selector");
+        var root = CreateStoredRoot(projectDb, "aaaa0001", "Completed");
+        InsertGoal(projectDb, "ffff0001000000000000000000000000", "unknown-status");
+        var before = Snapshot(root);
+        MarkSchemaBehind(projectDb);
+        Assert.False(StateDbMigrations.IsUpToDate(projectDb));
+
+        var result = Sweep();
+
+        Assert.Equal(before, Snapshot(root));
+        var summary = StoredSummary(result);
+        Assert.Contains("reclaimed=0 ", summary);
+        Assert.Contains("goal-not-stored:1", summary);
+        Assert.EndsWith("unavailable-stores=price-selector:schema-behind", summary);
+        Assert.Contains("reasons=goal-stored:1 ", UnstoredSummary(result));
     }
 
     [Theory]
@@ -110,7 +172,7 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
 
         Assert.Equal(before, Snapshot(unstored));
         Assert.Equal("12345678", _state.UnstoredRetentionCursor);
-        Assert.Contains("unavailable-stores=default:read-failed,price-selector:schema-behind", StoredSummary(result));
+        Assert.EndsWith("unavailable-stores=default:read-failed unstored-skipped=goal-store-unavailable", StoredSummary(result));
         Assert.Contains("unstored-skipped=goal-store-unavailable", StoredSummary(result));
         AssertNoUnstored(result);
     }
@@ -224,10 +286,10 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
         return db;
     }
 
-    private string CreateStoredRoot(string db, string prefix, string status)
+    private string CreateStoredRoot(string db, string prefix, string status, DateTimeOffset? updatedAt = null)
     {
         var goal = new GoalId(prefix + new string('0', 24));
-        InsertGoal(db, goal.Value, status);
+        InsertGoal(db, goal.Value, status, updatedAt);
         return DotnetBuildEnvironmentManager.CreateAttempt(goal, "acceptance",
             storageRoot: Storage, repositoryRoot: Repo).RootPath;
     }
@@ -239,14 +301,14 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
         return root;
     }
 
-    private void InsertGoal(string db, string id, string status)
+    private void InsertGoal(string db, string id, string status, DateTimeOffset? updatedAt = null)
     {
         using var connection = Open(db);
         using var command = connection.CreateCommand();
         command.CommandText = "INSERT INTO goals (id, status, objective, updated_at, snapshot_json) VALUES ($id, $status, 'partial retention fixture', $updated, '{}')";
         command.Parameters.AddWithValue("$id", id);
         command.Parameters.AddWithValue("$status", status);
-        command.Parameters.AddWithValue("$updated", _now.AddDays(-30).ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$updated", (updatedAt ?? _now.AddDays(-30)).ToString("O", CultureInfo.InvariantCulture));
         command.ExecuteNonQuery();
     }
 
