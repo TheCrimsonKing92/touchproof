@@ -71,4 +71,4 @@ internal sealed record OwnerConsoleActivityItem(DateTimeOffset Timestamp, string
 }
 
 internal sealed record OwnerConsoleViewInputs(DateTimeOffset OpenedAt, DateTimeOffset? LastConductEvent,
-    IReadOnlyList<OwnerConductEvent> RecentEvents, int LandedToday);
+    IReadOnlyList<OwnerConductEvent> RecentEvents, int LandedToday, IReadOnlyList<OwnerConductEvent>? RestartContext = null);

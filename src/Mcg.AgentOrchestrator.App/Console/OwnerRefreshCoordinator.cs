@@ -20,6 +20,7 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
     internal DateTime LandingDate { get; private set; } = clock.GetLocalNow().Date;
     private readonly HashSet<OwnerConductEvent> _countedLandings = [];
     private List<OwnerConductEvent> _recent = [];
+    private OwnerRestartHistory _restart = new();
     private OwnerConsoleViewModel? _published;
     private OwnerConsoleViewModel? _rendered;
     private int _pendingRenders;
@@ -55,6 +56,7 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
     internal void Seed(OwnerConsoleActivityLoad loaded)
     {
         _recent = loaded.Recent.Select(builder.EnrichEvent).ToList();
+        _restart = new(loaded.RestartContext);
         Last = loaded.LastActivity;
         Landings = loaded.LandedToday;
         if (landedToday.Target is OwnerConsoleLandedTodayScan scan) Landings = scan.Seed(Landings);
@@ -111,7 +113,7 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
             if (OwnerLandingNarration.IsLanding(item) &&
                 TimeZoneInfo.ConvertTime(item.Timestamp, clock.LocalTimeZone).Date == LandingDate && _countedLandings.Add(item) &&
                 !(landedToday.Target is OwnerConsoleLandedTodayScan scan && scan.Includes(item))) Landings++;
-            OwnerConsoleStartupActivity.Append(_recent, item, OwnerConsoleStartupActivity.MaxRawEvents);
+            _restart.Append(_recent, item);
         }
         // The scan can already include this batch; reconcile after folding it.
         Landings = Math.Max(Landings, landed);
@@ -123,6 +125,7 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
         bool progressive, CancellationToken stepToken)
     {
         var ticket = _evidence.Begin();
+        var mode = builder.ObservePolicy();
         // Read questions outside the board generation. A question source must
         // not join a retained board load that predates its authoritative read.
         (ImmutableArray<OwnerConsoleDecision> decisions, int hidden) decisionRead;
@@ -137,7 +140,7 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
         using var goalLoads = snapshots.BeginRefresh(reuseUnchanged: true);
         OwnerConsoleViewModel board;
         using (diagnostics?.Begin("refresh-board"))
-            board = TrackBoard(await timings.TimeAsync("board", () => builder.BuildBoardAsync(stepToken, forceDecisions)));
+            board = TrackBoard(await timings.TimeAsync("board", () => builder.BuildBoardAsync(stepToken, forceDecisions, mode)));
         if (boardSource is not null)
         {
             using var composition = diagnostics?.Begin("refresh-projects");
@@ -154,14 +157,14 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
 
         using var activityTrace = diagnostics?.Begin("refresh-activity");
         foreach (var lifecycle in timings.Time("lifecycle-tail", () => readLifecycle(BoardIds, scope).ToArray()))
-            OwnerConsoleStartupActivity.Append(_recent, builder.EnrichEvent(lifecycle), OwnerConsoleStartupActivity.MaxRawEvents);
+            _restart.Append(_recent, builder.EnrichEvent(lifecycle));
         var programHealth = OwnerConsoleProgramHealthNotice.Current(_recent);
         invoke(() => { if (!token.IsCancellationRequested) view().NoticeStrip.SetProgramHealth(programHealth); });
         var model = timings.Time("activity", () =>
         {
             var resolved = _evidence.Resolve(_recent);
             return builder.WithActivity(board,
-                inputs with { RecentEvents = _recent.ToArray(), LandedToday = Landings }, resolved);
+                inputs with { RecentEvents = _recent.ToArray(), LandedToday = Landings, RestartContext = _restart.Context }, resolved);
         });
         Publish(model, ticket, stepToken);
     }

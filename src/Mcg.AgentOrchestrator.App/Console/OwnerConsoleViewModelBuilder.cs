@@ -14,7 +14,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
     OwnerConsoleRefreshGoalSnapshots? snapshots = null,
     Func<Goal, (string? Candidate, IReadOnlyList<GoalOperationJournalEntry> Attempts)?>? candidateGate = null,
     Func<string?>? decisionsMarker = null, Func<string?>? boardMarker = null,
-    Func<string?>? epicMarker = null, Func<ConductorBoardFillMode?>? boardFillMode = null)
+    Func<string?>? epicMarker = null, OwnerConsoleRefreshPolicy? policy = null)
 {
     internal const int MaxActivityItems = 100;
     internal const int RecentTerminalTitleRows = 200;
@@ -54,13 +54,20 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
     internal async Task<OwnerConsoleViewModel> BuildAsync(OwnerConsoleViewInputs inputs,
         CancellationToken cancellationToken = default)
     {
+        var mode = ObservePolicy();
         var (decisions, hidden) = await ReadDecisionsAsync(cancellationToken);
-        var model = await BuildBoardAsync(cancellationToken);
+        var model = await BuildBoardAsync(cancellationToken, false, mode);
         var evidence = new OwnerActivityEvidenceLoader(testEvidence).Resolve(inputs.RecentEvents);
         return WithActivity(WithDecisions(model, decisions, hidden), inputs, evidence);
     }
 
-    internal async Task<OwnerConsoleViewModel> BuildBoardAsync(CancellationToken cancellationToken = default, bool force = false)
+    internal ConductorBoardFillMode? ObservePolicy() => policy?.Observe();
+
+    internal Task<OwnerConsoleViewModel> BuildBoardAsync(CancellationToken cancellationToken = default, bool force = false) =>
+        BuildBoardAsync(cancellationToken, force, ObservePolicy());
+
+    internal async Task<OwnerConsoleViewModel> BuildBoardAsync(CancellationToken cancellationToken, bool force,
+        ConductorBoardFillMode? mode)
     {
         cancellationToken.ThrowIfCancellationRequested();
         _decisionMarker.BeforeBoard();
@@ -173,9 +180,6 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
         DateTimeOffset? tick = null;
         try { tick = latestTick?.Invoke(); }
         catch { /* An unavailable tick must not prevent status refresh or produce a stale alarm. */ }
-        ConductorBoardFillMode? mode = null;
-        try { mode = boardFillMode?.Invoke(); }
-        catch { /* Unavailable policy must not prevent status refresh. */ }
         return new(new(liveness.IsRunning(), board.Where(row => !row.Dimmed).Select(row => row.GoalId).Distinct().Count(), 0, 0, null, 0,
             board.Count(row => row.Dimmed && row.State == nameof(GoalStatus.Failed)), tick, BoardFillMode: mode), [], board.ToImmutable(), [], Gate: gate);
     }
@@ -197,7 +201,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
                 var matches = _goals.Values.Where(goal => item.GoalId is not null &&
                     goal.Id.Value.StartsWith(item.GoalId, StringComparison.OrdinalIgnoreCase)).ToArray();
                 return matches.Length == 1 ? OwnerConsoleGoalDetailFormatter.Finding(matches[0], item) : null;
-            }).ToImmutableArray();
+            }, inputs.RestartContext).ToImmutableArray();
         return model with { Activity = activity,
             Board = model.Board.Select(row => !row.IsForeign && !row.IsDiagnostic && _goals.TryGetValue(row.GoalId, out var goal)
                 ? row with { Priority = OwnerConsolePriorityText.Column(goal),

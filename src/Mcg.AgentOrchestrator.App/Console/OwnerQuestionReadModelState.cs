@@ -67,11 +67,7 @@ internal sealed class OwnerQuestionReadModelState(
         // supply terminal and orphan requests, while retaining main's stable request order and ties.
         var detached = requests.Where(request => !loadedIds.Contains(request.GoalId)).ToArray();
         var detachedKernel = AgentOrchestratorKernel.FromSnapshot(new OrchestratorSnapshot([], detached));
-        var authorHolds = loadedGoals.ToDictionary(goal => goal.Id.Value,
-            goal => AuthorOwnerQuestionHold.TryParse(goal.CurrentHold), StringComparer.OrdinalIgnoreCase);
-        foreach (var fact in projected ?? [])
-            if (AuthorOwnerQuestionHold.TryParseBlocker(fact.AuthorOwnerQuestionBlocker) is { } hold)
-                authorHolds.TryAdd(fact.GoalId, hold);
+        var authorHolds = ReadAuthorHolds(loadedGoals, projected);
         var open = (loaded?.Requests ?? kernel!.HumanInputRequests).Where(request => !request.IsCompleted && loadedIds.Contains(request.GoalId.Value))
             .Concat(detachedKernel.HumanInputRequests.Where(request => !request.IsCompleted))
             .Select(request => RequestCandidate(request, authorHolds.GetValueOrDefault(request.GoalId.Value),
@@ -88,6 +84,17 @@ internal sealed class OwnerQuestionReadModelState(
         }
         candidates.AddRange(_terminalHolds.Values);
         return new(goals, awaitingVerificationGoals, candidates, authorHolds);
+    }
+
+    private static Dictionary<string, AuthorOwnerQuestionHold?> ReadAuthorHolds(
+        IReadOnlyList<Goal> loadedGoals, IEnumerable<OwnerQuestionGoalFact>? projected)
+    {
+        var holds = loadedGoals.ToDictionary(goal => goal.Id.Value,
+            goal => AuthorOwnerQuestionHold.TryParse(goal.CurrentHold), StringComparer.OrdinalIgnoreCase);
+        foreach (var fact in projected ?? [])
+            if (AuthorOwnerQuestionHold.TryParseBlocker(fact.AuthorOwnerQuestionBlocker) is { } hold)
+                holds.TryAdd(fact.GoalId, hold);
+        return holds;
     }
 
     private GoalId[] SelectGoalIds(IReadOnlyList<GoalSummary> metadata,

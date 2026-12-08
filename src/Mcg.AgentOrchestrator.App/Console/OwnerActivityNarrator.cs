@@ -20,13 +20,15 @@ internal static class OwnerActivityNarrator
     internal static IReadOnlyList<OwnerConsoleActivityItem> Narrate(IEnumerable<OwnerConductEvent> events,
         Func<string?, string> title, out OwnerRestartState? restart,
         Func<OwnerConductEvent, OwnerActivityTestEvidence?>? evidence = null,
-        IReadOnlyList<OwnerAttentionObservation>? attention = null, Func<OwnerConductEvent, string?>? finding = null)
+        IReadOnlyList<OwnerAttentionObservation>? attention = null, Func<OwnerConductEvent, string?>? finding = null,
+        IReadOnlyList<OwnerConductEvent>? restartContext = null)
     {
         var ordered = events.Where(Maps).Distinct().OrderBy(item => item.Timestamp).ToArray();
         var result = new List<OwnerConsoleActivityItem>();
         var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var landings = new OwnerLandingNarration(ordered, Name);
-        var windows = OwnerRestartWindow.Read(ordered);
+        var windows = OwnerRestartWindow.Read(restartContext is not { Count: > 0 } ? ordered :
+            restartContext.Concat(ordered).Distinct().OrderBy(item => item.Timestamp).ToArray());
         restart = windows.Current;
         var lifecycle = new OwnerConductorLifecycleNarration();
         var escalations = new OwnerEscalationNarration(ordered, new OwnerQuestionRoutes(ordered), attention, Name);
@@ -48,7 +50,7 @@ internal static class OwnerActivityNarrator
             }
             var narrated = item.EventKind switch
             {
-                "loop-relaunch" when windows.At(index) is { } drain => OwnerRelaunchDrainNarration.NarrateItem(drain, ordered, Name),
+                "loop-relaunch" when windows.At(item) is { } drain => OwnerRelaunchDrainNarration.NarrateItem(drain, ordered, Name),
                 "goal-lifecycle" => OwnerLifecycleStageNarration.NarrateItem(ordered, index, name, Name, finding?.Invoke(item)),
                 "owner-question-resolved" => null, // Only removal from the live read model resolves owner attention.
                 "author" or "goal-escalation" => escalations.NarrateItem(index, held),
@@ -63,6 +65,11 @@ internal static class OwnerActivityNarrator
             };
             if (narrated is not null) result.Add(narrated);
         }
+        // Out-of-horizon events are evidence for restart only. In particular a retained
+        // schedule should not restore a landing row that aged out of Activity.
+        foreach (var item in restartContext ?? [])
+            if (windows.At(item) is { } drain && !ordered.Contains(item))
+                result.Add(OwnerRelaunchDrainNarration.NarrateItem(drain, ordered, Name));
         result.AddRange(new OwnerAttentionNarration(ordered, Name).Narrate(attention, restart?.OpenedAt is not null));
         return result.OrderByDescending(item => item.Timestamp).ThenByDescending(item => item.Kind == "owner-question-resolved")
             .Take(OwnerConsoleViewModelBuilder.MaxActivityItems).ToArray();

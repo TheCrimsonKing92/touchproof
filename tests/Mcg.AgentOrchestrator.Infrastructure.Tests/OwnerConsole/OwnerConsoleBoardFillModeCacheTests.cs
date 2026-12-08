@@ -44,5 +44,24 @@ public sealed class OwnerConsoleBoardFillModeCacheTests : IDisposable
             }).ToJson());
     }
 
+    [Fact]
+    public void AuthorOwnershipUsesTheSamePolicyObservationAsBoardFill()
+    {
+        var loads = 0;
+        var current = ConductorAutonomyPolicy.Permissive;
+        var policy = new OwnerConsoleRefreshPolicy(() => { loads++; return current; }, new(new OwnerConsoleTestClock()));
+
+        Assert.Equal(current.BoardFillMode, policy.Observe());
+        Assert.True(policy.IsAuthorEnabled());
+        current = current with { BoardFillMode = ConductorBoardFillMode.Off, Features = current.Features with { Author = false } };
+        Assert.True(policy.IsAuthorEnabled());
+        Assert.Equal(1, loads);
+
+        Assert.Equal(ConductorBoardFillMode.Off, policy.Observe());
+        Assert.False(policy.IsAuthorEnabled());
+        Assert.False(policy.IsAuthorEnabled());
+        Assert.Equal(2, loads);
+    }
+
     public void Dispose() => SharedTestSupport.RemoveTempDirectory(_directory);
 }

@@ -9,7 +9,7 @@ internal static class OwnerRelaunchDrainNarration
     internal static OwnerConsoleActivityItem NarrateItem(OwnerRestartWindow.Drain window,
         IReadOnlyList<OwnerConductEvent> ordered, Func<string?, string> name)
     {
-        var drain = ordered[window.LatestIndex];
+        var drain = window.Samples[^1];
         var title = name(window.Scheduled.GoalId);
         var reason = Field(drain, "reason") is { Length: > 0 } value ? $" (reason: {value})" : "";
         var elapsed = ConsoleDurationFormat.Format(drain.Timestamp - window.Scheduled.Timestamp);

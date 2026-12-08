@@ -9,37 +9,44 @@ internal sealed record OwnerRestartState(DateTimeOffset? OpenedAt, string? GoalI
 
 internal sealed class OwnerRestartWindow
 {
-    private readonly Dictionary<int, Drain> _samples;
+    private readonly Dictionary<OwnerConductEvent, Drain> _samples;
 
-    private OwnerRestartWindow(Dictionary<int, Drain> samples, OwnerRestartState? current)
+    private OwnerRestartWindow(Dictionary<OwnerConductEvent, Drain> samples, OwnerRestartState? current,
+        IReadOnlyList<OwnerConductEvent> retainedEvents)
     {
         _samples = samples;
         Current = current;
+        RetainedEvents = retainedEvents;
     }
 
     internal OwnerRestartState? Current { get; }
-    internal Drain? At(int index) => _samples.GetValueOrDefault(index);
+    internal IReadOnlyList<OwnerConductEvent> RetainedEvents { get; }
+    internal Drain? At(OwnerConductEvent item) => _samples.GetValueOrDefault(item);
+
+    internal static bool IsRelevant(OwnerConductEvent item) =>
+        item.EventKind is "loop-relaunch" or "loop-relaunch-rollback" or "loop-handoff" || ResetsWindows(item);
+
+    internal static bool ResetsWindows(OwnerConductEvent item) => IsReady(item) || IsHandoff(item);
 
     internal static OwnerRestartWindow Read(IReadOnlyList<OwnerConductEvent> ordered)
     {
         var open = new Dictionary<string, Drain>(StringComparer.OrdinalIgnoreCase);
-        var restarting = false;
+        OwnerConductEvent? handoff = null;
         for (var index = 0; index < ordered.Count; index++)
         {
             var item = ordered[index];
-            var head = Head(item);
-            if (item.EventKind == "loop-ready" && head == "LOOP_READY")
+            if (IsReady(item))
             {
-                restarting = false;
+                handoff = null;
                 open.Clear();
             }
-            var handoff = item.EventKind == "loop-stop" && Field(item, "reason") == "self-relaunch-handoff";
-            if (handoff)
+            if (IsHandoff(item))
             {
-                restarting = true;
+                handoff = item;
                 open.Clear();
             }
 
+            var head = Head(item);
             var goal = item.GoalId ?? "";
             if (item.EventKind == "loop-relaunch" && head == "LOOP_RELAUNCH_SCHEDULED")
                 open[goal] = new(item, index);
@@ -62,10 +69,17 @@ internal sealed class OwnerRestartWindow
         }
 
         var latest = open.Values.MaxBy(window => window.LatestIndex);
-        var current = restarting ? new OwnerRestartState(null) : latest is null ? null :
+        var current = handoff is not null ? new OwnerRestartState(null) : latest is null ? null :
             new(latest.Scheduled.Timestamp, latest.Scheduled.GoalId, latest.Workers, latest.Gates);
-        return new(open.Values.Where(window => window.Samples.Count > 0).ToDictionary(window => window.LatestIndex), current);
+        var retained = open.Values.SelectMany(window => window.Samples.Count == 0
+            ? new[] { window.Scheduled } : [window.Scheduled, window.Samples[^1]]);
+        return new(open.Values.Where(window => window.Samples.Count > 0).ToDictionary(window => window.Samples[^1]),
+            current, (handoff is null ? retained : retained.Prepend(handoff)).ToArray());
     }
+
+    private static bool IsReady(OwnerConductEvent item) => item.EventKind == "loop-ready" && Head(item) == "LOOP_READY";
+    private static bool IsHandoff(OwnerConductEvent item) =>
+        item.EventKind == "loop-stop" && Field(item, "reason") == "self-relaunch-handoff";
 
     private static bool Count(OwnerConductEvent item, string field, out int count) =>
         int.TryParse(Field(item, field), NumberStyles.None, CultureInfo.InvariantCulture, out count);

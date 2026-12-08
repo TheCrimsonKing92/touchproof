@@ -33,6 +33,42 @@ public sealed class OwnerRestartWindowConsistencyTests
         Assert.DoesNotContain("draining", Status(closed));
     }
 
+    [Fact]
+    public async Task LiveRefreshPreservesDrainAfterEvictionAndClearsItAtHandoff()
+    {
+        var clock = new OwnerConsoleTestClock { Now = Opened.AddMinutes(19) };
+        using var scene = new OwnerConsoleActivityOutcomeTests.Scene(clock: clock);
+        var state = scene.Harness.State;
+        scene.Harness.AddGoal(Goal, "Restart source", Mcg.AgentOrchestrator.Core.AgentRole.Developer);
+        using var refresh = new OwnerRefreshCoordinator(clock, TestContext.Current.CancellationToken, scene.Builder,
+            null, new(state), new(clock), new(), null, (_, _) => [], () => 0,
+            _ => { }, action => action(), (_, action) => action(), () => scene.View);
+        refresh.Seed(new([Scheduled, Sample], Sample.Timestamp));
+        var latest = Sample with { Timestamp = Opened.AddMinutes(3), Detail = "LOOP_RELAUNCH_DRAIN active=3 liveGates=2" };
+        var newer = Enumerable.Range(0, OwnerConsoleStartupActivity.MaxRawEvents)
+            .Select(index => new OwnerConductEvent(Opened.AddMinutes(2).AddMilliseconds(index), "acceptance", Goal, "result=running"))
+            .Append(latest).ToArray();
+
+        await refresh.RefreshAsync(newer);
+
+        Assert.Equal(OwnerConsoleStartupActivity.MaxRawEvents, refresh.Recent.Count);
+        Assert.DoesNotContain(Scheduled, refresh.Recent);
+        Assert.DoesNotContain(Sample, refresh.Recent);
+        Assert.Contains(latest, refresh.Recent);
+        Assert.Contains("draining", scene.View.StatusText);
+        Assert.Single(scene.View.ActivityLines, line => line.Contains("3 running workers and 2 live gates"));
+        Assert.Single(scene.View.NoticeStrip.Visible, item => item.Source == OwnerConsoleNoticeSource.RestartDrain);
+        await refresh.RefreshAsync();
+        Assert.Single(scene.View.NoticeStrip.Visible, item => item.Source == OwnerConsoleNoticeSource.RestartDrain);
+
+        await refresh.RefreshAsync([Handoff]);
+        Assert.Contains("conductor: restarting", scene.View.StatusText);
+        Assert.DoesNotContain(scene.View.ActivityLines, line => line.Contains("Restart waiting"));
+        Assert.DoesNotContain(scene.View.NoticeStrip.Visible, item => item.Source == OwnerConsoleNoticeSource.RestartDrain);
+        await refresh.RefreshAsync([Ready]);
+        Assert.Contains("conductor: running", scene.View.StatusText);
+    }
+
     private static bool IsDrain(OwnerConsoleActivityItem row) =>
         row.Evidence?.Any(item => OwnerEventFields.Head(item) == "LOOP_RELAUNCH_DRAIN") == true;
 
