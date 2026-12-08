@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -41,7 +42,9 @@ public sealed class SoloRepairRecheckScopeReaderTests
             statusLaunches = launches.Count("status");
             return matches;
         });
-        var coordinator = CreateCoordinator(Workspace(fixture), fixture, memo);
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo();
+        var coordinator = CreateCoordinator(Workspace(fixture), fixture, memo, baseDiff);
+        await CompleteBaseDiff(coordinator, fixture.Goal, main, main, baseDiff);
 
         var tickRead = Task.Factory.StartNew(() => FixtureGitLaunchBudget.Measure("tick empty-diff scope", () =>
         {
@@ -85,7 +88,9 @@ public sealed class SoloRepairRecheckScopeReaderTests
             released = true;
             throw new IOException("Worktree HEAD read failed.");
         });
-        var coordinator = CreateCoordinator(Workspace(fixture), fixture, memo);
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo();
+        var coordinator = CreateCoordinator(Workspace(fixture), fixture, memo, baseDiff);
+        await CompleteBaseDiff(coordinator, fixture.Goal, main, main, baseDiff);
         SoloRepairRecheckScope Read() => coordinator.ReadRecheckScope(fixture.Goal, main, main);
 
         Assert.Equal("candidate-cleanliness-pending", Read().Reason);
@@ -128,7 +133,9 @@ public sealed class SoloRepairRecheckScopeReaderTests
             backgroundStatusLaunches = counts.Count("status");
             return clean;
         });
-        var coordinator = CreateCoordinator(workspace, fixture, memo);
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo();
+        var coordinator = CreateCoordinator(workspace, fixture, memo, baseDiff);
+        await CompleteBaseDiff(coordinator, fixture.Goal, candidate, main, baseDiff);
 
         var tickRead = Task.Factory.StartNew(() => FixtureGitLaunchBudget.Measure("tick recheck scope", () =>
         {
@@ -144,6 +151,7 @@ public sealed class SoloRepairRecheckScopeReaderTests
         Assert.Equal(1L, backgroundStatusLaunches);
         Assert.NotEqual(tickThread, checkThread);
 
+        await CompleteSelection(coordinator, fixture.Goal, candidate, main, baseDiff);
         var resolved = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
         var synchronous = SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main);
         Assert.Equal("resolved", resolved.Reason);
@@ -166,12 +174,16 @@ public sealed class SoloRepairRecheckScopeReaderTests
         if (dirty)
             File.AppendAllText(Path.Combine(checkout, TouchedTestPath), "\n// Uncommitted change.\n");
         var memo = new SoloRepairCandidateCleanlinessMemo();
-        var coordinator = CreateCoordinator(workspace, fixture, memo);
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo();
+        var coordinator = CreateCoordinator(workspace, fixture, memo, baseDiff);
+        await CompleteBaseDiff(coordinator, fixture.Goal, candidate, main, baseDiff);
 
         var pending = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
         await WaitForCandidateCleanliness(memo.WhenReady(fixture.Goal.Id));
         Assert.Equal("candidate-cleanliness-pending", pending.Reason);
 
+        if (!dirty)
+            await CompleteSelection(coordinator, fixture.Goal, candidate, main, baseDiff);
         var resolved = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
         Assert.Equal(reason, resolved.Reason);
         Assert.Equal(canSuppress, resolved.CanSuppress);
@@ -201,7 +213,9 @@ public sealed class SoloRepairRecheckScopeReaderTests
             Interlocked.Increment(ref headChecks);
             return SoloRepairRecheckScopeReader.HasCandidateHead(path, revision);
         });
-        var coordinator = CreateCoordinator(workspace, fixture, memo);
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo();
+        var coordinator = CreateCoordinator(workspace, fixture, memo, baseDiff);
+        await CompleteBaseDiff(coordinator, fixture.Goal, candidate, main, baseDiff);
 
         SoloRepairRecheckScope Read(string branch, string integration) =>
             coordinator.ReadRecheckScope(fixture.Goal, branch, integration);
@@ -221,6 +235,7 @@ public sealed class SoloRepairRecheckScopeReaderTests
             await WaitForCandidateCleanliness(firstCompletion);
         }
 
+        await CompleteSelection(coordinator, fixture.Goal, candidate, main, baseDiff);
         Assert.Equal("resolved", Read(candidate, main).Reason);
         Assert.Same(firstCompletion, memo.WhenReady(fixture.Goal.Id));
         Assert.Equal(1L, Volatile.Read(ref statusLaunches));
@@ -238,6 +253,7 @@ public sealed class SoloRepairRecheckScopeReaderTests
 
         Assert.Equal(0, Volatile.Read(ref headChecks));
         // An empty-diff pair supersedes the previous pair.
+        await CompleteBaseDiff(coordinator, fixture.Goal, main, main, baseDiff);
         Assert.Equal("candidate-cleanliness-pending", Read(main, main).Reason);
         await WaitForCandidateCleanliness(memo.WhenHeadReady(fixture.Goal.Id));
         Assert.Equal("candidate-dirty", Read(main, main).Reason);
@@ -248,9 +264,11 @@ public sealed class SoloRepairRecheckScopeReaderTests
 
         async Task AssertNewPair(string branch, string integration, long expectedStatusLaunches)
         {
+            await CompleteBaseDiff(coordinator, fixture.Goal, branch, integration, baseDiff);
             var pending = Read(branch, integration);
             await WaitForCandidateCleanliness(memo.WhenReady(fixture.Goal.Id));
             Assert.Equal("candidate-cleanliness-pending", pending.Reason);
+            await CompleteSelection(coordinator, fixture.Goal, branch, integration, baseDiff);
             Assert.Equal("resolved", Read(branch, integration).Reason);
             Assert.Equal(expectedStatusLaunches, Volatile.Read(ref statusLaunches));
         }
@@ -263,7 +281,9 @@ public sealed class SoloRepairRecheckScopeReaderTests
         var workspace = Workspace(fixture);
         var (candidate, main, _) = CreateMappedWorktree(fixture);
         var memo = new SoloRepairCandidateCleanlinessMemo((_, _) => throw new IOException("Worktree read failed."));
-        var coordinator = CreateCoordinator(workspace, fixture, memo);
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo();
+        var coordinator = CreateCoordinator(workspace, fixture, memo, baseDiff);
+        await CompleteBaseDiff(coordinator, fixture.Goal, candidate, main, baseDiff);
 
         var pending = coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
         var completion = memo.WhenReady(fixture.Goal.Id);
@@ -277,13 +297,208 @@ public sealed class SoloRepairRecheckScopeReaderTests
         Assert.Same(completion, memo.WhenReady(fixture.Goal.Id));
     }
 
+    [Fact]
+    public async Task TickReadRunsMergeBaseAndDiffOffTheTickThread()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (candidate, main, _) = CreateMappedWorktree(fixture);
+        var tickContext = new AsyncLocal<bool>();
+        var tickThread = 0;
+        var basisThread = 0;
+        var diffThread = 0;
+        var basisInheritedContext = false;
+        var diffInheritedContext = false;
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo((root, branch, integration) =>
+        {
+            basisThread = Environment.CurrentManagedThreadId;
+            basisInheritedContext = tickContext.Value;
+            return InfrastructureTestSupport.RunFixtureGit(root, ["merge-base", "--all", integration, branch]);
+        }, (root, args) =>
+        {
+            diffThread = Environment.CurrentManagedThreadId;
+            diffInheritedContext = tickContext.Value;
+            return GitCli.RunWithRawUtf8Output(root, args);
+        });
+        var cleanliness = new SoloRepairCandidateCleanlinessMemo();
+        var coordinator = CreateCoordinator(workspace, fixture, cleanliness, baseDiff);
+        SoloRepairRecheckScope Read() => coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+
+        var tickRead = Task.Factory.StartNew(() => FixtureGitLaunchBudget.Measure("tick base and diff", () =>
+        {
+            tickThread = Environment.CurrentManagedThreadId;
+            tickContext.Value = true;
+            return Read();
+        }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var (pending, tickLaunches) = await tickRead.WaitAsync(CleanlinessWaitLimit);
+        Assert.Equal("scope-base-diff-pending", pending.Reason);
+        Assert.False(pending.DiffKnown);
+        Assert.False(pending.CanSuppress);
+        Assert.Equal(0L, tickLaunches.Count("merge-base"));
+        Assert.Equal(0L, tickLaunches.Count("diff"));
+
+        await WaitForBaseDiff(baseDiff.WhenReady(fixture.Goal.Id));
+        Assert.True(basisThread > 0 && diffThread > 0, "Both git hooks must run.");
+        Assert.NotEqual(tickThread, basisThread);
+        Assert.NotEqual(tickThread, diffThread);
+        Assert.False(basisInheritedContext);
+        Assert.False(diffInheritedContext);
+
+        Assert.Equal("candidate-cleanliness-pending", Read().Reason);
+        await WaitForCandidateCleanliness(cleanliness.WhenReady(fixture.Goal.Id));
+        var (selectionPending, selectionLaunches) = FixtureGitLaunchBudget.Measure("tick starts scope selection", Read);
+        Assert.Equal(0L, selectionLaunches.Count("merge-base"));
+        Assert.Equal(0L, selectionLaunches.Count("diff"));
+        Assert.Equal("scope-selection-pending", selectionPending.Reason);
+        Assert.False(selectionPending.CanSuppress);
+        var log = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairCoordinator.RecheckScopeLogFileName);
+        await baseDiff.WhenSelectionReady(fixture.Goal.Id).WaitAsync(CleanlinessWaitLimit);
+        Assert.False(File.Exists(log));
+
+        var (resolved, resolvingLaunches) = FixtureGitLaunchBudget.Measure("tick resolves scope selection", Read);
+        Assert.Equal(0L, resolvingLaunches.Count("merge-base"));
+        Assert.Equal(0L, resolvingLaunches.Count("diff"));
+        var (synchronous, synchronousLaunches) = FixtureGitLaunchBudget.Measure("synchronous scope selection", () =>
+            SoloRepairRecheckScopeReader.Read(workspace, fixture.Goal, candidate, main));
+        Assert.True(synchronousLaunches.Count("diff") > 0);
+        Assert.Equal("resolved", resolved.Reason);
+        Assert.Equal(synchronous.Reason, resolved.Reason);
+        Assert.Equal(synchronous.ChangedPaths.ToArray(), resolved.ChangedPaths.ToArray());
+        Assert.Equal(synchronous.Selection.TestClassNames.ToArray(), resolved.Selection.TestClassNames.ToArray());
+        using var pair = JsonDocument.Parse(Assert.Single(File.ReadLines(log)));
+        Assert.Equal("pair", pair.RootElement.GetProperty("record").GetString());
+        Assert.Equal("resolved", pair.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task TickReadsShareOneBaseDiffRunUntilEitherRevisionChanges()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var (candidate, main, checkout) = CreateMappedWorktree(fixture);
+        var bases = 0;
+        var diffs = 0;
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo((_, _, integration) =>
+        {
+            Interlocked.Increment(ref bases);
+            return new(0, integration, "");
+        }, (_, _) =>
+        {
+            Interlocked.Increment(ref diffs);
+            return new(0, "", "");
+        });
+        var cleanliness = new SoloRepairCandidateCleanlinessMemo(headCheck: (_, _) => true);
+        var coordinator = CreateCoordinator(Workspace(fixture), fixture, cleanliness, baseDiff);
+
+        await AssertPair(candidate, main, 1);
+        var newCandidate = AddCandidateFile(fixture, checkout, ScriptPath, "# Candidate revision change");
+        Assert.NotEqual(candidate, newCandidate);
+        await AssertPair(newCandidate, main, 2);
+
+        fixture.Git("checkout", "main");
+        fixture.Git("commit", "--allow-empty", "-m", "Move main without changing the merge base");
+        var newMain = fixture.Git("rev-parse", "HEAD");
+        Assert.NotEqual(main, newMain);
+        await AssertPair(newCandidate, newMain, 3);
+
+        async Task AssertPair(string branch, string integration, int expectedRuns)
+        {
+            SoloRepairRecheckScope Read() => coordinator.ReadRecheckScope(fixture.Goal, branch, integration);
+
+            Assert.Equal("scope-base-diff-pending", Read().Reason);
+            var completion = baseDiff.WhenReady(fixture.Goal.Id);
+            await WaitForBaseDiff(completion);
+            Assert.Equal("candidate-cleanliness-pending", Read().Reason);
+            await WaitForCandidateCleanliness(cleanliness.WhenHeadReady(fixture.Goal.Id));
+            Assert.Equal("resolved:empty-diff", Read().Reason);
+            Assert.Equal("resolved:empty-diff", Read().Reason);
+            Assert.Same(completion, baseDiff.WhenReady(fixture.Goal.Id));
+            Assert.Equal(expectedRuns, Volatile.Read(ref bases));
+            Assert.Equal(expectedRuns, Volatile.Read(ref diffs));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TickReadKeepsAFaultedBaseDiffForThePair(bool failMergeBase)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var (candidate, main, _) = CreateMappedWorktree(fixture);
+        var bases = 0;
+        var diffs = 0;
+        var baseDiff = new SoloRepairRecheckBaseDiffMemo((_, _, integration) =>
+        {
+            Interlocked.Increment(ref bases);
+            if (failMergeBase) throw new IOException("Merge base read failed.");
+            return new(0, integration, "");
+        }, (_, _) =>
+        {
+            Interlocked.Increment(ref diffs);
+            throw new IOException("Changed paths read failed.");
+        });
+        var coordinator = CreateCoordinator(workspace, fixture, new(), baseDiff);
+        SoloRepairRecheckScope Read() => coordinator.ReadRecheckScope(fixture.Goal, candidate, main);
+        var log = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairCoordinator.RecheckScopeLogFileName);
+
+        var pending = Read();
+        Assert.Equal("scope-base-diff-pending", pending.Reason);
+        Assert.False(pending.DiffKnown);
+        Assert.False(File.Exists(log));
+
+        var completion = baseDiff.WhenReady(fixture.Goal.Id);
+        await WaitForBaseDiff(completion);
+        var error = Read();
+        Assert.Equal("scope-base-diff-error", error.Reason);
+        Assert.False(error.DiffKnown);
+        Assert.False(error.CanSuppress);
+        Assert.Same(error, Read());
+        Assert.Same(completion, baseDiff.WhenReady(fixture.Goal.Id));
+        Assert.Equal(1, Volatile.Read(ref bases));
+        Assert.Equal(failMergeBase ? 0 : 1, Volatile.Read(ref diffs));
+
+        using var record = JsonDocument.Parse(Assert.Single(File.ReadLines(log)));
+        Assert.Equal("pair", record.RootElement.GetProperty("record").GetString());
+        Assert.Equal(candidate, record.RootElement.GetProperty("candidate").GetString());
+        Assert.Equal(main, record.RootElement.GetProperty("mainRevision").GetString());
+        Assert.Equal("scope-base-diff-error", record.RootElement.GetProperty("reason").GetString());
+    }
+
     private static SoloBaselineRepairCoordinator CreateCoordinator(OrchestratorWorkspace workspace,
-        SoloAttributedFailureRouteFixture fixture, SoloRepairCandidateCleanlinessMemo memo) =>
+        SoloAttributedFailureRouteFixture fixture, SoloRepairCandidateCleanlinessMemo memo,
+        SoloRepairRecheckBaseDiffMemo baseDiff) =>
         new(workspace, fixture.Kernel, new ControlledVerifier(fixture.Root),
             _ => throw new InvalidOperationException("Unexpected revision discovery."), _ => null,
             () => throw new InvalidOperationException("Unexpected routing."),
             _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
-            (_, _) => throw new InvalidOperationException("Unexpected inline execution."), candidateCleanliness: memo);
+            (_, _) => throw new InvalidOperationException("Unexpected inline execution."),
+            candidateCleanliness: memo, recheckBaseDiff: baseDiff);
+
+    private static async Task CompleteBaseDiff(SoloBaselineRepairCoordinator coordinator, Goal goal,
+        string candidate, string main, SoloRepairRecheckBaseDiffMemo baseDiff)
+    {
+        Assert.Equal("scope-base-diff-pending", coordinator.ReadRecheckScope(goal, candidate, main).Reason);
+        await WaitForBaseDiff(baseDiff.WhenReady(goal.Id));
+    }
+
+    private static async Task CompleteSelection(SoloBaselineRepairCoordinator coordinator, Goal goal,
+        string candidate, string main, SoloRepairRecheckBaseDiffMemo baseDiff)
+    {
+        Assert.Equal("scope-selection-pending", coordinator.ReadRecheckScope(goal, candidate, main).Reason);
+        await baseDiff.WhenSelectionReady(goal.Id).WaitAsync(CleanlinessWaitLimit);
+    }
+
+    private static async Task WaitForBaseDiff(Task completion)
+    {
+        try
+        {
+            await completion.WaitAsync(CleanlinessWaitLimit);
+        }
+        catch (TimeoutException error)
+        {
+            throw new TimeoutException("The background merge-base and diff read did not complete.", error);
+        }
+    }
 
     private static Task WaitForCandidateCleanliness(Task completion) => completion.WaitAsync(CleanlinessWaitLimit);
 

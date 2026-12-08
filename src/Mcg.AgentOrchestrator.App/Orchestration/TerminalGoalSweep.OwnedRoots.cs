@@ -16,7 +16,8 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
     IReadOnlyList<string>? GoalRootReclaimFailures = null,
     IReadOnlyList<string>? OrphanFixtureEvents = null,
     string? BuildRootRetentionSummary = null,
-    string? UnstoredBuildRootRetentionSummary = null)
+    string? UnstoredBuildRootRetentionSummary = null,
+    string? TreeOutputStoreRetentionSummary = null)
 {
     private const string ObserveOnlyPrefix = "observe-only unregistered build root: ";
     internal IReadOnlyList<string> OperatorEvents
@@ -51,6 +52,8 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
                 events.Add(BuildRootRetentionSummary);
             if (UnstoredBuildRootRetentionSummary is not null)
                 events.Add(UnstoredBuildRootRetentionSummary);
+            if (TreeOutputStoreRetentionSummary is not null)
+                events.Add(TreeOutputStoreRetentionSummary);
             return events;
         }
     }
@@ -255,6 +258,8 @@ internal static partial class TerminalGoalSweep
             else if (retentionStores is not null || retentionDiscoveryFailure is not null)
                 retentionSummary = $"SWEEP_BUILD_ROOT_RETENTION window-days={retentionDays} reclaimed=0 bytes=0 skipped=0 reasons=goal-store-unavailable";
         }
+        var treeOutputStoreRetention = new TreeBuildOutputStoreSweep(storageRoot, timeProvider ?? TimeProvider.System)
+            .Run(TreeBuildOutputStoreBudget.Resolve(retentionPolicy?.TreeOutputStoreMaxBytes));
         var observer = new OwnedRunRootObserver(
             registry,
             storageRoot,
@@ -273,7 +278,8 @@ internal static partial class TerminalGoalSweep
             ReclaimedGoalRoots: reclaimed.ReclaimedRoots,
             GoalRootReclaimFailures: reclaimed.Failures,
             BuildRootRetentionSummary: retentionSummary,
-            UnstoredBuildRootRetentionSummary: unstoredRetentionSummary);
+            UnstoredBuildRootRetentionSummary: unstoredRetentionSummary,
+            TreeOutputStoreRetentionSummary: treeOutputStoreRetention.SummaryLine);
     }
 
     private static ConductorAutonomyPolicy? LoadBuildRootRetentionPolicy(string stateDbPath)

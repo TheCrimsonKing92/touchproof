@@ -23,7 +23,7 @@ internal sealed class SoloRepairRecheckScopeMemo
         try
         {
             var scope = entry.Scope.Value;
-            if (scope.Reason == SoloRepairRecheckScopeReader.CleanlinessPendingReason)
+            if (SoloRepairRecheckScopeReader.IsPendingReason(scope.Reason))
                 RemoveIfCurrent();
             return scope;
         }

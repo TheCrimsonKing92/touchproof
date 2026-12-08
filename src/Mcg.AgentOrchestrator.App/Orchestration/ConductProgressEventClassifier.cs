@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class ConductProgressEventClassifier
@@ -66,6 +68,7 @@ internal static class ConductProgressEventClassifier
             "SWEEP_REMEDY_RESULT" => "sweep-remedy-result", "SWEEP_OWNED_ROOT_OBSERVED" => "sweep-owned-root-observed",
             "SWEEP_GOAL_ROOT_RECLAIMED" => "sweep-goal-root-reclaimed", "SWEEP_BUILD_ROOT_RETENTION" => "sweep-build-root-retention",
             "SWEEP_GOAL_ROOT_RECLAIM_FAILED" => "sweep-goal-root-reclaim-failed", "SWEEP_UNSTORED_BUILD_ROOT_RETENTION" => "sweep-unstored-build-root-retention",
+            TreeBuildOutputStoreSweep.EventName => "sweep-tree-output-store-retention",
             "SET_ASIDE_SELF_CLEARED" => "set-aside-self-cleared",
             "BLOCKED_RECHECK_HEARTBEAT" => "blocked-recheck-heartbeat",
             "TICK_WRITE_BUSY" => "lock-blocker", "TICK_GIT_CENSUS" => "tick-git-census",

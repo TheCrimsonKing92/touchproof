@@ -29,7 +29,8 @@ internal sealed class SoloBaselineRepairCoordinator(
     Func<Goal, string, SoloRepairTestSourceScan>? readTestSources = null,
     TimeProvider? clock = null,
     SoloRepairCandidateCleanlinessMemo? candidateCleanliness = null,
-    Func<string, string, string, bool?>? checkMainMergeBase = null)
+    Func<string, string, string, bool?>? checkMainMergeBase = null,
+    SoloRepairRecheckBaseDiffMemo? recheckBaseDiff = null)
 {
     internal const string RecheckScopeLogFileName = "solo-repair-recheck-scope.jsonl";
     private const string CurrentRevisionsRequired = "Current candidate and integration revisions are required.";
@@ -37,6 +38,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     private readonly SoloBaselineRepairStore _store = new(
         Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
     private readonly SoloRepairRecheckScopeMemo _recheckScopes = new();
+    private readonly SoloRepairRecheckBaseDiffMemo _recheckBaseDiff = recheckBaseDiff ?? new();
     private readonly SoloRepairCandidateCleanlinessMemo _candidateCleanliness = candidateCleanliness ?? new();
     private readonly SoloRepairMainMergeBaseMemo _mainMergeBase = new();
     private SoloRepairBypassSeniority? _bypassSeniority;
@@ -84,9 +86,10 @@ internal sealed class SoloBaselineRepairCoordinator(
             ? ReadRecheckScope(goal, candidate, main) : null);
         var eligibility = new Lazy<SoloRepairFindingRecheckEligibility?>(() => scope.Value is { } value ? new(value) : null);
         var affected = AffectedFocusedRetirements(focusedRetired, eligibility).ToArray();
-        if (scope.IsValueCreated && scope.Value is { Reason: SoloRepairRecheckScopeReader.CleanlinessPendingReason } pendingScope)
+        if (scope.IsValueCreated && scope.Value is { } pendingScope && SoloRepairRecheckScopeReader.IsPendingReason(pendingScope.Reason))
             return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending,
-                "Waiting for the candidate cleanliness check.", pendingScope.Reason);
+                pendingScope.Reason == SoloRepairRecheckScopeReader.BaseDiffPendingReason
+                    ? "Waiting for the candidate scope read." : "Waiting for the candidate cleanliness check.", pendingScope.Reason);
         if (affected.Length > 0 && current is { BranchRevision: not null, MainRevision: not null })
         {
             foreach (var retirement in affected)
@@ -801,8 +804,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (checkAttempts is null || readCurrentRevisions(goal) is not
             { BranchRevision: { } candidate, MainRevision: { } main }) return false;
 
-        var findings = SoloRepairFindings(_store, goal, candidate, main,
-            readRecheckScope ?? ((owner, branch, integration) => SoloRepairRecheckScopeReader.Read(workspace, owner, branch, integration)),
+        var findings = SoloRepairFindings(_store, goal, candidate, main, readRecheckScope ?? ReadRecheckScope,
             reuseEvaluation: false);
         var requests = new HashSet<(string Key, string ProofIdentity)>();
         foreach (var finding in findings)
@@ -826,20 +828,44 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal SoloRepairRecheckScope ReadRecheckScope(Goal goal, string candidate, string main)
     {
-        var cleanliness = readRecheckScope is null ? _candidateCleanliness.ForRevisionPair(goal.Id, candidate, main) : null;
         return _recheckScopes.Read(goal.Id, candidate, main, () =>
         {
-            var scope = cleanliness is not null
-                ? SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main,
-                    readCleanliness: cleanliness.Read, readCandidateHead: cleanliness.ReadHead)
-                : readRecheckScope!(goal, candidate, main);
-            if (scope.Reason != SoloRepairRecheckScopeReader.CleanlinessPendingReason)
-                RecordRecheckScope(goal.Id, candidate, main, scope);
+            SoloRepairRecheckScope scope;
+            SoloRepairRecheckBaseDiffMemo.SelectionResult? selection = null;
+            if (readRecheckScope is null)
+            {
+                var cleanliness = _candidateCleanliness.ForRevisionPair(goal.Id, candidate, main);
+                var baseDiff = _recheckBaseDiff.ForRevisionPair(goal.Id, candidate, main);
+                scope = SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main,
+                    readCleanliness: cleanliness.Read, readCandidateHead: cleanliness.ReadHead, readBaseDiff: baseDiff.Read,
+                    readSelection: read =>
+                    {
+                        selection = baseDiff.ReadSelection(() =>
+                        {
+                            var selectedScope = read();
+                            return new(selectedScope, PrepareRecheckScopeRecord(goal.Id, candidate, main, selectedScope,
+                                narrowClosureHits: true));
+                        });
+                        return selection?.Scope;
+                    });
+            }
+            else
+            {
+                scope = readRecheckScope(goal, candidate, main);
+            }
+            if (!SoloRepairRecheckScopeReader.IsPendingReason(scope.Reason))
+            {
+                var batch = selection is null
+                    ? PrepareRecheckScopeRecord(goal.Id, candidate, main, scope, narrowClosureHits: readRecheckScope is not null)
+                    : selection.RecordBatch;
+                AppendRecheckScopeRecord(goal.Id, candidate, main, batch);
+            }
             return scope;
         });
     }
 
-    private void RecordRecheckScope(GoalId goal, string candidate, string main, SoloRepairRecheckScope scope)
+    private string? PrepareRecheckScopeRecord(GoalId goal, string candidate, string main, SoloRepairRecheckScope scope,
+        bool narrowClosureHits)
     {
         try
         {
@@ -848,7 +874,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             var selections = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
             var checkout = new Lazy<string?>(() => GoalWorktreeLayout.TryResolve(workspace.ExecutionDirectory, goal));
             var decisions = active.Concat(focusedRetired.Select(item => item.Finding))
-                .Select(finding => (Finding: finding, Decision: eligibility.Decide(finding, SelectClasses))).ToArray();
+                .Select(finding => (Finding: finding, Decision: eligibility.Decide(finding,
+                    narrowClosureHits ? SelectClasses : null))).ToArray();
             var pairLine = JsonSerializer.Serialize(new
             {
                 record = "pair",
@@ -874,9 +901,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 changedPaths = item.Decision.ChangedPaths,
                 detail = item.Decision.Detail
             }));
-            var batch = string.Join(Environment.NewLine, findingLines.Prepend(pairLine)) + Environment.NewLine;
-            lock (RecheckScopeLogLock)
-                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), batch);
+            return string.Join(Environment.NewLine, findingLines.Prepend(pairLine)) + Environment.NewLine;
 
             IReadOnlySet<string> SelectClasses(IReadOnlyList<string> paths)
             {
@@ -887,6 +912,21 @@ internal sealed class SoloBaselineRepairCoordinator(
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException or JsonException)
+        {
+            Console.Error.WriteLine($"Could not record solo repair re-check scope for {goal.Value} ({candidate} / {main}): {ex.Message}");
+            return null;
+        }
+    }
+
+    private void AppendRecheckScopeRecord(GoalId goal, string candidate, string main, string? batch)
+    {
+        if (batch is null) return;
+        try
+        {
+            lock (RecheckScopeLogLock)
+                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), batch);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"Could not record solo repair re-check scope for {goal.Value} ({candidate} / {main}): {ex.Message}");
         }
