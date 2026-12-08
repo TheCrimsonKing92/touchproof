@@ -7,19 +7,16 @@ using Xunit;
 public sealed class PullRequestDeliveryAdmissionTests
 {
     [Fact]
-    public void Pull_request_project_disables_both_admission_flags_but_direct_and_home_keep_them()
+    public void Pull_request_project_disables_merge_trains_but_direct_and_home_keep_them()
     {
         using var fixture = new PullRequestLandingTestFixture();
         var workspace = fixture.Workspace;
-        var direct = Driver(workspace with { Delivery = ProjectDelivery.Direct });
-        Assert.True(direct.AcceptanceCohortsEnabled);
-        var pullRequest = Driver(workspace);
-        Assert.False(pullRequest.AcceptanceCohortsEnabled);
-        Assert.False(pullRequest.MergeTrainsEnabled);
-        var home = Driver(workspace with { IsProjectScoped = false, ProjectName = OrchestratorWorkspace.DefaultProjectName });
-        Assert.True(home.AcceptanceCohortsEnabled);
-        // Preserve the ambient train feature switch; compare with direct rather than assuming it is enabled.
-        Assert.Equal(direct.MergeTrainsEnabled, home.MergeTrainsEnabled);
+        Assert.False(Driver(workspace).MergeTrainsEnabled);
+        Assert.True(Driver(workspace with { Delivery = ProjectDelivery.Direct }).MergeTrainsEnabled);
+        Assert.True(Driver(workspace with
+        {
+            IsProjectScoped = false, ProjectName = OrchestratorWorkspace.DefaultProjectName
+        }).MergeTrainsEnabled);
     }
 
     private static ConductorDriver Driver(OrchestratorWorkspace workspace) => new(new AgentOrchestratorKernel(),

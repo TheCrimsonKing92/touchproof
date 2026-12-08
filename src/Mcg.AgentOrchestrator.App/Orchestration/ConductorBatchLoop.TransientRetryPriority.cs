@@ -188,7 +188,7 @@ internal sealed partial class ConductorBatchLoop
         AgentOrchestratorKernel kernel, ConductorDriver driver,
         ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines, Func<bool> suppressNewAcceptanceAdmission)
     {
-        if (suppressNewAcceptanceAdmission() || !(driver.MergeTrainsEnabled || driver.AcceptanceCohortsEnabled)) return null;
+        if (suppressNewAcceptanceAdmission() || !driver.MergeTrainsEnabled) return null;
         foreach (var goal in state.OrderedEligible)
         {
             if (!interactionOnlyGoalIds.Contains(goal.Id.Value) || state.Results.ContainsKey(goal.Id.Value)) continue;

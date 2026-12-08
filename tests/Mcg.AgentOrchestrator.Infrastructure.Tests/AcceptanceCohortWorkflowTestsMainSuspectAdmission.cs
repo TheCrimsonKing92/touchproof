@@ -38,7 +38,6 @@ public sealed class AcceptanceCohortWorkflowTestsMainSuspectAdmission : Conducto
                 id => new GateReadyLandingScopeObservation(true, members[id].LandingPaths),
                 (_, _, _) => new GateReadyMergeTreeObservation(true)),
             runAcceptanceWithSlot: (_, _) => throw new InvalidOperationException("The compatible pair must enter a train."),
-            runAcceptanceCohort: (_, _, _) => throw new InvalidOperationException("New cohort admission is prohibited."),
             runMergeTrain: (selection, _, policy) =>
             {
                 trains.Add(selection.Members.Select(member => member.GoalId).ToArray());

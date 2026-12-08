@@ -168,7 +168,6 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
         using var firstWaveEntered = new CountdownEvent(2);
         var attemptRoot = CreateTempDirectory("mcg-conductor-shared-acceptance-capacity");
         var trainCalls = 0;
-        var cohortCalls = 0;
         Action waitForAttempts = () => { };
 
         try
@@ -199,14 +198,6 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
                         [],
                         "outcome=passed");
                 },
-                runAcceptanceCohort: (selection, _, policy) =>
-                {
-                    cohortCalls++;
-                    return new ConductorAcceptanceCohortRunResult(
-                        null,
-                        BuildSelectionResults(selection.Members, policy, "unexpected cohort admission"),
-                        "outcome=passed");
-                },
                 parallelAcceptanceAttemptCoordinator: coordinator);
 
             new ConductorBatchLoop().Run(
@@ -230,7 +221,6 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
                 onTick: current => capacityTick = current);
 
             Assert.Equal(0, trainCalls);
-            Assert.Equal(0, cohortCalls);
             Assert.All(goals[2..], goal =>
                 Assert.False(Directory.Exists(Path.Combine(attemptRoot, goal.Id.Value))));
             Assert.Contains(capacityTick!.ProgressLines!, line =>

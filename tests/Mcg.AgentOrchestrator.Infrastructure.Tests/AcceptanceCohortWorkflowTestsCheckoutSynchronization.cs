@@ -11,16 +11,10 @@ public sealed class AcceptanceCohortWorkflowTestsCheckoutSynchronization : Accep
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public Task Cohort_PostAdvanceBookkeeping_LeavesCheckoutAtMain(bool failFact) =>
-        CheckLanding(train: false, failFact);
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
     public Task Train_PostAdvanceBookkeeping_LeavesCheckoutAtMain(bool failFact) =>
-        CheckLanding(train: true, failFact);
+        CheckLanding(failFact);
 
-    private static async Task CheckLanding(bool train, bool failFact)
+    private static async Task CheckLanding(bool failFact)
     {
         var repo = CreateAcceptanceCohortRepository();
         try
@@ -42,42 +36,20 @@ public sealed class AcceptanceCohortWorkflowTestsCheckoutSynchronization : Accep
             if (failFact) ForceFactFailure(workspace.SqliteStatePath);
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
             RunGit(repo, "branch", LandingExecutor.IntegrationBranchName, main);
-            string commit;
-            if (train)
+            var bindings = new[]
             {
-                var bindings = new[]
-                {
-                    TrainBind(candidates[0].GoalId, candidates[0].Revision, "src/First.cs", "resource:first"),
-                    TrainBind(candidates[1].GoalId, candidates[1].Revision, "src/Second.cs", "resource:second")
-                };
-                using var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo, main, bindings, TrunkBranchName.Default);
-                commit = integration.CommitRevision;
-                var identity = MergeTrainIdentity.Create(integration.Members, main, integration.TreeRevision, "manifest-v1");
-                var store = new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
-                var receipt = store.SaveGateReceipt(new MergeTrainReceipt("sync-train", identity,
-                    MergeTrainGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
-                    GateTestResultPaths: [WritePassingTrx(repo, "sync-train.trx")], ValidForLanding: true));
-                Verify(() => LandingExecutor.ExecuteMergeTrain(kernel, goals, workspace, receipt, commit,
-                    store, ConductorAutonomyPolicy.Permissive, eventWriter: writer));
-            }
-            else
-            {
-                var bindings = new[]
-                {
-                    Bind(candidates[0].GoalId, candidates[0].Revision, "src/First.cs", "resource:first"),
-                    Bind(candidates[1].GoalId, candidates[1].Revision, "src/Second.cs", "resource:second")
-                };
-                using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(repo, main, bindings, TrunkBranchName.Default);
-                commit = integration.CommitRevision;
-                var identity = AcceptanceCohortIdentity.Create(bindings, main, integration.TreeRevision,
-                    GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(integration.Path, ["src/First.cs", "src/Second.cs"]));
-                var store = new CohortAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-                var receipt = store.SaveGateReceipt(new AcceptanceCohortReceipt("sync-cohort", identity,
-                    AcceptanceCohortGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
-                    GateTestResultPaths: [WritePassingTrx(repo, "sync-cohort.trx")], ValidForLanding: true));
-                Verify(() => LandingExecutor.ExecuteCohort(kernel, goals, workspace, receipt, commit,
-                    store, ConductorAutonomyPolicy.Permissive, eventWriter: writer));
-            }
+                TrainBind(candidates[0].GoalId, candidates[0].Revision, "src/First.cs", "resource:first"),
+                TrainBind(candidates[1].GoalId, candidates[1].Revision, "src/Second.cs", "resource:second")
+            };
+            using var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo, main, bindings, TrunkBranchName.Default);
+            var commit = integration.CommitRevision;
+            var identity = MergeTrainIdentity.Create(integration.Members, main, integration.TreeRevision, "manifest-v1");
+            var store = new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
+            var receipt = store.SaveGateReceipt(new MergeTrainReceipt("sync-train", identity,
+                MergeTrainGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
+                GateTestResultPaths: [WritePassingTrx(repo, "sync-train.trx")], ValidForLanding: true));
+            Verify(() => LandingExecutor.ExecuteMergeTrain(kernel, goals, workspace, receipt, commit,
+                store, ConductorAutonomyPolicy.Permissive, eventWriter: writer));
             Assert.NotEqual(main, commit);
             Assert.Equal(commit, RunGitOutput(repo, "rev-parse", "main").Trim());
             AssertCheckoutAtMain(repo);
