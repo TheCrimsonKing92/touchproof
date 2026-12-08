@@ -225,7 +225,7 @@ internal static class CliGateStatsLaunchesCommand
     private static bool Count(string text, out long value) =>
         long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
 
-    private static bool TryParseImage(string line, out string name, out long[] counts)
+    internal static bool TryParseImage(string line, out string name, out long[] counts)
     {
         name = "";
         counts = new long[ImageFields.Length];
