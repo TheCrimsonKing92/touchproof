@@ -95,7 +95,7 @@ internal sealed partial class OperatorIntentCoordinator
                 replayBrief = PrepareScopeGrant(goal, humanGrant);
             }
             var replayScopeEdit = replayRequest is { IsCompleted: false, Kind: HumanWaitKind.PlannerBriefAmendment }
-                ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
+                ? PrepareAmendmentScopeGrantEdit(goal, payload)
                 : null;
             try
             {
@@ -215,7 +215,7 @@ internal sealed partial class OperatorIntentCoordinator
                 if (request.TaskId is { } requestTaskId && !goal.Tasks.Any(task => task.Id == requestTaskId))
                     throw new InvalidOperationException($"Human-input request '{payload.TargetId}' no longer has a waiting task.");
                 var scopeGrantEdit = request.Kind == HumanWaitKind.PlannerBriefAmendment
-                    ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
+                    ? PrepareAmendmentScopeGrantEdit(goal, payload)
                     : null;
                 try
                 {
@@ -289,6 +289,13 @@ internal sealed partial class OperatorIntentCoordinator
         return BriefScopeGrantEditor.PrepareEdit(goal, grant, checkout);
     }
 
+    private OperatorScopeGrantBriefEdit? PrepareAmendmentScopeGrantEdit(Goal goal, AnswerOperatorIntentPayload payload)
+    {
+        if (payload.ScopeGrant is not { } grant) return null;
+        var edit = PrepareScopeGrantEdit(goal, grant)!;
+        return new PlannerAmendmentScopeGrant(grant.Path, GrantRevisionReason(payload, grant), edit).Edit;
+    }
+
     private string? PrepareClarificationBrief(Goal goal, OperatorIntentRecord intent,
         AnswerOperatorIntentPayload payload, CollaborationItem clarification)
     {
@@ -306,16 +313,19 @@ internal sealed partial class OperatorIntentCoordinator
 
     private static string? AnswerBriefRevisionReason(OperatorIntentRecord intent, AnswerOperatorIntentPayload payload)
     {
-        var target = payload.TargetKind == OperatorAnswerTargetKind.Clarification ? "clarification" : "human-input request";
-        var grantReason = payload.ScopeGrant is { } grant
-            ? $"Scope grant from {target} {payload.TargetId} for {grant.Purpose?.Trim()}"
-            : null;
+        var grantReason = payload.ScopeGrant is { } grant ? GrantRevisionReason(payload, grant) : null;
         if (payload.CriterionOwnerMapping is not { } mapping)
             return grantReason;
 
         var mappingReason =
             $"Criterion owner mapping from answer {intent.Id} on clarification {payload.TargetId}: criterion {mapping.CriterionNumber} -> {mapping.Owner}";
         return grantReason is null ? mappingReason : $"{mappingReason}; {grantReason}";
+    }
+
+    private static string GrantRevisionReason(AnswerOperatorIntentPayload payload, OperatorScopeGrant grant)
+    {
+        var target = payload.TargetKind == OperatorAnswerTargetKind.Clarification ? "clarification" : "human-input request";
+        return $"Scope grant from {target} {payload.TargetId} for {grant.Purpose?.Trim()}";
     }
 
     private static void ReviseAnsweredBrief(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
@@ -365,7 +375,7 @@ internal sealed partial class OperatorIntentCoordinator
         OperatorScopeGrantBriefEdit? scopeGrantEdit;
         try
         {
-            scopeGrantEdit = PrepareScopeGrantEdit(goal, payload.ScopeGrant);
+            scopeGrantEdit = PrepareAmendmentScopeGrantEdit(goal, payload);
         }
         catch (InvalidOperationException ex)
         {

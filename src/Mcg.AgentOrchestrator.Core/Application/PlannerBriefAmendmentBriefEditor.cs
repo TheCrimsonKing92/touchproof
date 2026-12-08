@@ -5,7 +5,21 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class PlannerBriefAmendmentBriefEditor
 {
-    internal static string Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
+    private const string ScopeChangesCriteria = "The scope grant changes the declared acceptance criteria.";
+    private const string ListedPath = @"`[^`\r\n]+`|[\w./\\-]+\.[\w-]+";
+    private static readonly Regex BriefLineEnding = new(@"(\r\n|[\r\n\f\u0085\u2028\u2029])");
+    private static readonly Regex ScopeOnlyProposal = new(
+        @"\A\s*criterion\s*#?\s*(?<criterion>[0-9]+)(?:\s*[:–—-]\s*|\s+)(?:(?:is|remains)\s+)?unchanged\b[\s,.;:!?–—-]*" +
+        @"(?:(?:and\s+)?(?:scope\s+(?:also\s+)?adds?\b|scope\s+additions?\b|(?:also\s+)?add\s+to\s+scope\b)" +
+        @"\s*[:–—-]?\s*(?:files?\s+)?(?<files>(?:" + ListedPath + @")(?:\s*(?:,\s*(?:and\s+)?|\band\s+)(?:" +
+        ListedPath + @"))*)\s*[.!?]?)?\s*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex ScopePathToken = new(ListedPath);
+    private static readonly StringComparer ScopePathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+
+    internal static (string Text, string? Reason) Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
         OperatorScopeGrantBriefEdit? scopeGrantEdit)
     {
         var proposed = amendment.ProposedText;
@@ -21,6 +35,21 @@ internal static class PlannerBriefAmendmentBriefEditor
             AcceptanceCriteriaParser.FindDeclaredSection(brief.Text) is not { } section)
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 $"Amendment criterion {index} is outside the brief's {expected.Length} declared criteria.");
+
+        // The existing kernel API transports the grant edit as a delegate.
+        if (scopeGrantEdit?.Target is PlannerAmendmentScopeGrant grant &&
+            ScopeOnlyProposal.Match(proposed) is { Success: true } scopeOnly &&
+            int.TryParse(scopeOnly.Groups["criterion"].ValueSpan, out var target) && target == index)
+        {
+            var revisedScope = ApplyScopeOnly(brief.Text, grant, scopeOnly.Groups["files"].Value, expected);
+            if (AcceptanceCriteriaParser.FindDeclaredSection(revisedScope.Text) is not { } revisedSection ||
+                !string.Equals(
+                    DeclaredSectionText(brief.Text, section.LineNumber, section.Body.Length),
+                    DeclaredSectionText(revisedScope.Text, revisedSection.LineNumber, revisedSection.Body.Length),
+                    StringComparison.Ordinal))
+                throw new PlannerBriefAmendmentAcceptRejectedException(ScopeChangesCriteria);
+            return revisedScope;
+        }
 
         var existing = expected[index - 1];
         var existingOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(existing);
@@ -39,7 +68,7 @@ internal static class PlannerBriefAmendmentBriefEditor
 
         // Parse progressively to locate the criterion and its continuation lines
         // with the same rules used to count and read declared criteria.
-        var parts = Regex.Split(brief.Text, @"(\r\n|[\r\n\f\u0085\u2028\u2029])");
+        var parts = BriefLineEnding.Split(brief.Text);
         var prefix = new StringBuilder(section.Heading);
         string? previous = null;
         for (var line = section.LineNumber; line < section.LineNumber + section.Body.Length; line++)
@@ -74,19 +103,62 @@ internal static class PlannerBriefAmendmentBriefEditor
             throw new PlannerBriefAmendmentAcceptRejectedException("The proposed text leaves the brief unchanged.");
 
         if (scopeGrantEdit is null)
-            return revised;
+            return (revised, null);
+        revised = ApplyGrant(revised, scopeGrantEdit) ?? revised;
+        if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
+            throw new PlannerBriefAmendmentAcceptRejectedException(ScopeChangesCriteria);
+        return (revised, null);
+    }
+
+    private static (string Text, string Reason) ApplyScopeOnly(
+        string brief, PlannerAmendmentScopeGrant grant, string files, string[] expected)
+    {
+        var listed = ScopePathToken.Matches(files).Select(match => NormalizeScopePath(match.Value.Trim('`')))
+            .Distinct(ScopePathComparer).ToArray();
+        var path = NormalizeScopePath(grant.Path);
+        if (!listed.Contains(path, ScopePathComparer))
+            throw new PlannerBriefAmendmentAcceptRejectedException(
+                $"The scope grant `{path}` is not a Scope addition listed by the amendment (listed: {DescribePaths(listed)}).");
+
+        var revised = ApplyGrant(brief, grant.Edit) ?? throw new PlannerBriefAmendmentAcceptRejectedException(
+            $"The granted path `{path}` is already declared in Scope.");
+        if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
+            throw new PlannerBriefAmendmentAcceptRejectedException(ScopeChangesCriteria);
+
+        var remaining = listed.Where(candidate => !ScopePathComparer.Equals(candidate, path)).ToArray();
+        return (revised, $"{grant.Reason}; amendment Scope additions granted: {path}; remaining: {DescribePaths(remaining)}");
+    }
+
+    private static string NormalizeScopePath(string path)
+    {
+        var relative = path.Trim().Replace('\\', '/');
+        return relative.StartsWith('/') ? relative : string.Join('/',
+            relative.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(segment => segment != "."));
+    }
+
+    private static string DescribePaths(string[] paths) => paths.Length == 0 ? "none" : string.Join(", ", paths);
+
+    private static string DeclaredSectionText(string brief, int bodyStart, int bodyLength) =>
+        string.Concat(BriefLineEnding.Split(brief).Skip(2 * (bodyStart - 1)).Take(2 * (bodyLength + 1)));
+
+    private static string? ApplyGrant(string brief, OperatorScopeGrantBriefEdit edit)
+    {
         try
         {
-            revised = scopeGrantEdit(revised) ?? revised;
+            return edit(brief);
         }
         catch (InvalidOperationException ex)
         {
             throw new PlannerBriefAmendmentAcceptRejectedException(ex.Message, ex);
         }
-        if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
-            throw new PlannerBriefAmendmentAcceptRejectedException("The scope grant changes the declared acceptance criteria.");
-        return revised;
     }
+}
+
+internal sealed class PlannerAmendmentScopeGrant(string path, string reason, OperatorScopeGrantBriefEdit edit)
+{
+    internal string Path { get; } = path;
+    internal string Reason { get; } = reason;
+    internal string? Edit(string brief) => edit(brief);
 }
 
 internal static class PlannerBriefAmendmentAnswer
@@ -111,10 +183,10 @@ internal static class PlannerBriefAmendmentAnswer
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 "An answered amendment can only be accepted while it is waiting for a brief revision.");
 
-        var revised = PlannerBriefAmendmentBriefEditor.Apply(goal.AuthoritativeBrief, request.Amendment!, scopeGrantEdit);
+        var (text, reason) = PlannerBriefAmendmentBriefEditor.Apply(goal.AuthoritativeBrief, request.Amendment!, scopeGrantEdit);
         try
         {
-            kernel.ReviseGoalBrief(goal.Id, revised, note);
+            kernel.ReviseGoalBrief(goal.Id, text, reason ?? note);
         }
         catch (Exception ex) when (ex is GoalBriefRevisionNotAllowedException or GoalBriefRevisionNoChangeException)
         {
