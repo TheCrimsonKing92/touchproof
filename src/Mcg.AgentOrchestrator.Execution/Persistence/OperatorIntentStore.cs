@@ -110,6 +110,10 @@ public interface IOperatorIntentStore
         int limit = 20,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<OperatorIntentRecord>> ListForGoalByIdempotencyPrefixAsync(
+        string goalId, string prefix, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This store does not support idempotency-prefix intent queries.");
+
     Task<IReadOnlyList<string>> ListActionableGoalIdsAsync(
         CancellationToken cancellationToken = default);
 
@@ -427,6 +431,26 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
             intents.Add(ReadIntent(reader));
         }
 
+        return intents;
+    }
+
+    public async Task<IReadOnlyList<OperatorIntentRecord>> ListForGoalByIdempotencyPrefixAsync(
+        string goalId, string prefix, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prefix);
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            {SelectColumns} WHERE goal_id = $goal_id
+            AND substr(idempotency_key, 1, length($prefix)) = $prefix
+            ORDER BY created_at DESC, id DESC
+            """;
+        cmd.Parameters.AddWithValue("$goal_id", goalId);
+        cmd.Parameters.AddWithValue("$prefix", prefix);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        var intents = new List<OperatorIntentRecord>();
+        while (await reader.ReadAsync(cancellationToken))
+            intents.Add(ReadIntent(reader));
         return intents;
     }
 

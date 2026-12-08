@@ -64,6 +64,7 @@ internal static class ConductorOperatorIntentBoundary
 
         internal void IncludeAfterMaintenance(Result reconciled)
         {
+            ActionableGoalIds.UnionWith(reconciled.ActionableGoalIds);
             ChangedGoalIds.UnionWith(reconciled.ChangedGoalIds);
             AppliedGoalIds.UnionWith(reconciled.AppliedGoalIds);
             CompletedAnswerGoalIds.UnionWith(reconciled.CompletedAnswerGoalIds);

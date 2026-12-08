@@ -16,22 +16,21 @@ public sealed class ConductorStewardCaseGTickReadsTests
     {
         var groupedReads = 0;
         var journalReads = 0;
+        ConductorGroupedGateAttempt[] attempts = [];
         using var board = new Board(() =>
         {
             groupedReads++;
-            return failRead ? throw new IOException("Unreadable grouped attempt") : [];
+            return failRead ? throw new IOException("Unreadable grouped attempt") : attempts;
         }, (_, _) =>
         {
             journalReads++;
             return false;
         });
-        var goals = Enumerable.Range(0, 5).Select(index => board.AddGoal($"Open trigger {index}")).ToArray();
-        var unrelated = board.AddGoal("No open trigger");
+        var goals = Enumerable.Range(0, 5).Select(index => board.AddGoal($"Grouped goal {index}")).ToArray();
+        var unrelated = board.AddGoal("Recently active goal");
         board.MakeGoalsQuiet();
-        foreach (var goal in goals)
-            board.OpenTrigger(goal);
+        attempts = goals.Select(goal => GroupedAttempt(goal, null)).ToArray();
         board.Kernel.RecordGoalPolicyDecision(unrelated.Id, "Recent activity");
-        Assert.Equal(goals.Length, board.Triggers.OpenCaseGGoalIds().Count);
 
         board.Host.ServiceTick(board.Kernel, onlyGoalId: unrelated.Id.Value);
         Assert.Equal(0, groupedReads);
@@ -41,10 +40,9 @@ public sealed class ConductorStewardCaseGTickReadsTests
         {
             board.Host.ServiceTick(board.Kernel);
             Assert.Equal(tick, groupedReads);
-            Assert.Equal(goals.Length, board.Triggers.OpenCaseGGoalIds().Count);
         }
 
-        Assert.Equal(failRead ? 0 : goals.Length, journalReads);
+        Assert.Equal(0, journalReads);
         Assert.False(File.Exists(board.ConductPath));
     }
 
@@ -101,7 +99,7 @@ public sealed class ConductorStewardCaseGTickReadsTests
     }
 
     [Xunit.Fact]
-    public void Case_G_fires_and_closes_the_expected_triggers()
+    public void Case_G_enqueues_only_the_stranded_goal_and_supersedes_pending_triggers()
     {
         Goal? solo = null;
         ConductorGroupedGateAttempt[] attempts = [];
@@ -130,17 +128,16 @@ public sealed class ConductorStewardCaseGTickReadsTests
         board.Host.ServiceTick(board.Kernel);
 
         var stored = board.ReadCaseGRows();
-        Assert.Equal(4, stored.Count);
-        Assert.Equal((stranded.Tasks[^1].Id.Value, "serviced", "route-submitted"), stored[stranded.Id.Value]);
+        Assert.Equal(3, stored.Count);
+        Assert.DoesNotContain(stranded.Id.Value, stored.Keys);
         foreach (var closed in new[] { solo, grouped, queued })
-            Assert.Equal((closed.Tasks[^1].Id.Value, "serviced", "no-action"), stored[closed.Id.Value]);
+            Assert.Equal((closed.Tasks[^1].Id.Value, "serviced", "superseded"), stored[closed.Id.Value]);
         Assert.DoesNotContain(landed.Id.Value, stored.Keys);
-        Assert.Empty(board.Triggers.OpenCaseGGoalIds());
         var log = File.ReadAllLines(board.ConductPath);
         Assert.Equal(4, log.Length);
-        Assert.Contains(log, line => line.Contains("kind=reopen-regate case=G reason=reopen-regate-submitted"));
-        Assert.Equal(2, log.Count(line => line.Contains("kind=no-action case=G reason=live-gate-started")));
-        Assert.Single(log, line => line.Contains("kind=no-action case=G reason=queued-behind-occupants"));
+        Assert.Contains(log, line => line.Contains("kind=reopen-regate case=G reason=reopen-regate-submitted") &&
+            line.Contains(stranded.Id.Value));
+        Assert.Equal(3, log.Count(line => line.Contains("kind=superseded case=G reason=superseded-by-conductor-regate")));
         Assert.Equal(1, landedJournalReads);
 
         board.Host.ServiceTick(board.Kernel);
@@ -270,7 +267,6 @@ public sealed class ConductorStewardCaseGTickReadsTests
         internal void OpenTrigger(Goal goal)
         {
             Assert.Equal("pending", Triggers.Observe(Assert.Single(OpenTriggerDetector.Detect(goal, Clock.UtcNow))).Status);
-            Kernel.RecordGoalPolicyDecision(goal.Id, "Recent activity");
         }
 
         internal Dictionary<string, (string TaskId, string Status, string Outcome)> ReadCaseGRows()
