@@ -329,8 +329,16 @@ try
         return ExitCompletedStartupCommand(CliImpactReplayCommand.Run(startupArgs, workspace));
     }
 
-    // This command validates its own arguments without echoing possibly sensitive values.
-    if (!CliProviderConnectionsCommand.IsCommand(startupArgs))
+    if (CliProviderConnectionsCommand.IsCommand(startupArgs))
+    {
+        // Use the same sanitized usage as the handler before provider discovery can write anything.
+        if (!CliProviderConnectionsCommand.TryParse(startupArgs, out _, out _, out _))
+        {
+            Console.Error.WriteLine(CliProviderConnectionsCommand.Usage);
+            return ExitCompletedStartupCommand(1);
+        }
+    }
+    else
         CliCommandHelp.ThrowIfInvalidFlags(startupArgs);
     startupArgs = EpicAtCreation.ValidateCreationBeforeStartup(startupArgs, workspace);
 }
@@ -346,22 +354,16 @@ catch (Exception ex)
 }
 
 var execution = commandCapability == CliCommandCapability.Execution;
+var isConductLoop = CliPersistentStateRunner.IsConductLoop(startupArgs);
 (IModelProviderRegistry Providers, AgentCatalog? AgentFallback)? startupProviders = null;
 WorkerProfileCatalog? startupProfiles = null;
 FirstRunAgentRoster.Discovery? rosterDiscovery = null;
-if (execution && !File.Exists(workspace.AgentCatalogPath))
+if (!isConductLoop)
 {
     try
     {
-        startupProfiles = WorkerProfileStore.Load(workspace.WorkerProfilePath);
-        startupProviders = StartupProviderComposition.Create(execution);
-        rosterDiscovery = await FirstRunAgentRoster.EnsureAsync(workspace.AgentCatalogPath, execution, startupProfiles,
-            new ProviderConnectionStatusAdapters(workspace.RootDirectory), startupProviders.Value.AgentFallback);
-        if (rosterDiscovery?.Failure is { } failure)
-        {
-            Console.Error.WriteLine(failure);
+        if (!await TryEnsureFirstRunRosterAsync())
             return ExitCompletedStartupCommand(1);
-        }
     }
     catch (Exception ex)
     {
@@ -519,6 +521,8 @@ if (!CliShadowStartCommand.IsNoDispatch(startupArgs) && ConductorContinuitySuper
         // The supervisor's run-event store is writable too. Finish complete quiet setup
         // before constructing it; the actual loop then holds ownership through startup.
         WorkspaceStoreSetup.Run(workspace, VerifyWorkspaceBinding);
+        if (!await TryEnsureFirstRunRosterAsync())
+            return 1;
         if (rosterDiscovery is not null)
             await rosterDiscovery.SaveObservationsAsync(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath));
         var maxDurationRestage = Environment.GetEnvironmentVariable(
@@ -604,7 +608,7 @@ try
 {
     cleanupContext = new WorktreeCleanupContext(OrphanSweepHostWiring.Create(
         workspace, WorktreeCleanupConfiguration.Load(AppContext.BaseDirectory),
-        CliPersistentStateRunner.IsConductLoop(startupArgs)));
+        isConductLoop));
 }
 catch (Exception ex)
 {
@@ -630,9 +634,10 @@ if (IsGoalEventsFollowCommand(startupArgs))
     }
 }
 
-var (providers, agentFallback) = startupProviders ?? StartupProviderComposition.Create(execution);
-var agents = AgentCatalogStore.Load(workspace.AgentCatalogPath, agentFallback).Agents;
-var workerProfiles = startupProfiles ?? WorkerProfileStore.Load(workspace.WorkerProfilePath);
+startupProviders ??= StartupProviderComposition.Create(execution);
+var (providers, agentFallback) = startupProviders.Value;
+IReadOnlyList<AgentDefinition> agents = isConductLoop ? [] : AgentCatalogStore.Load(workspace.AgentCatalogPath, agentFallback).Agents;
+var workerProfiles = startupProfiles ??= WorkerProfileStore.Load(workspace.WorkerProfilePath);
 if (startupArgs.Count > 0 && startupArgs[0].Equals("prototype", StringComparison.OrdinalIgnoreCase))
 {
     var objective = startupArgs.Count > 1 ? string.Join(' ', startupArgs.Skip(1)) : "Create a Windows-based agent orchestrator";
@@ -724,7 +729,6 @@ Goal? currentGoal;
 bool stateHydrated;
 try
 {
-    var isConductLoop = CliPersistentStateRunner.IsConductLoop(startupArgs);
     var authorityTransferRequested =
         ProgramStartupLifecycle.IsAuthorityTransferRequested(startupArgs);
     if (isConductLoop)
@@ -740,6 +744,9 @@ try
         startupLoopLease = ConductorLoopLeaseController.Acquire(workspace.OrchestratorDirectory);
         VerifyWorkspaceBinding();
         WorkspaceStoreSetup.RunWithOwnership(workspace, invocationBinding.RequireCurrentStores);
+        if (!await TryEnsureFirstRunRosterAsync())
+            return 1;
+        agents = AgentCatalogStore.Load(workspace.AgentCatalogPath, agentFallback).Agents;
     }
 
     var defersStateUpgrade = !isConductLoop && WorkspaceStoreSetup.DefersStateUpgradeToLiveOwner(workspace, startupArgs);
@@ -914,6 +921,20 @@ while (true)
     {
         Console.WriteLine($"Error: {ex.Message}");
     }
+}
+
+async Task<bool> TryEnsureFirstRunRosterAsync()
+{
+    if (!execution || File.Exists(workspace.AgentCatalogPath)) return true;
+
+    startupProfiles ??= WorkerProfileStore.Load(workspace.WorkerProfilePath);
+    startupProviders ??= StartupProviderComposition.Create(execution);
+    rosterDiscovery = await FirstRunAgentRoster.EnsureAsync(workspace.AgentCatalogPath, execution, startupProfiles,
+        new ProviderConnectionStatusAdapters(workspace.RootDirectory), startupProviders.Value.AgentFallback);
+    if (rosterDiscovery?.Failure is not { } failure) return true;
+
+    Console.Error.WriteLine(failure);
+    return false;
 }
 
 // Worktree cleanup remains lifecycle-owning. Worker registry setup and orphan classification are safe for
