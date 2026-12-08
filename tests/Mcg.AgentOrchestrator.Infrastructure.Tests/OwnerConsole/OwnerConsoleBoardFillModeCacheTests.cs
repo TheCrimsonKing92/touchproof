@@ -7,28 +7,28 @@ public sealed class OwnerConsoleBoardFillModeCacheTests : IDisposable
     private readonly string _directory = SharedTestSupport.CreateTempDirectory();
 
     [Fact]
-    public void BoardFillModeReader_ReusesUnchangedPolicyAndRetriesInvalidPolicy()
+    public void PolicyReader_ReusesUnchangedPolicyAndRetriesInvalidPolicy()
     {
         var path = Path.Combine(_directory, "conductor-policy.json");
         var loads = 0;
-        var read = OwnerConsoleFullScreenHost.BoardFillModeReader(new DirectoryInfo(_directory), directory =>
+        var read = OwnerConsoleFullScreenHost.PolicyReader(new DirectoryInfo(_directory), directory =>
         {
             loads++;
             return ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(directory);
         });
 
-        Assert.Equal(ConductorAutonomyPolicy.Conservative.BoardFillMode, read());
-        Assert.Equal(ConductorAutonomyPolicy.Conservative.BoardFillMode, read());
+        Assert.Equal(ConductorAutonomyPolicy.Conservative.BoardFillMode, read().BoardFillMode);
+        Assert.True(read().Features.Author);
         Assert.Equal(1, loads);
 
         WritePolicy(ConductorBoardFillMode.Off);
-        Assert.Equal(ConductorBoardFillMode.Off, read());
-        Assert.Equal(ConductorBoardFillMode.Off, read());
+        Assert.Equal(ConductorBoardFillMode.Off, read().BoardFillMode);
+        Assert.False(read().Features.Author);
         Assert.Equal(2, loads);
 
         WritePolicy(ConductorBoardFillMode.File);
-        Assert.Equal(ConductorBoardFillMode.File, read());
-        Assert.Equal(ConductorBoardFillMode.File, read());
+        Assert.Equal(ConductorBoardFillMode.File, read().BoardFillMode);
+        Assert.True(read().Features.Author);
         Assert.Equal(3, loads);
 
         File.WriteAllText(path, "invalid JSON");
@@ -37,7 +37,11 @@ public sealed class OwnerConsoleBoardFillModeCacheTests : IDisposable
         Assert.Equal(5, loads);
 
         void WritePolicy(ConductorBoardFillMode mode) => File.WriteAllText(path,
-            (ConductorAutonomyPolicy.Permissive with { BoardFillMode = mode }).ToJson());
+            (ConductorAutonomyPolicy.Permissive with
+            {
+                BoardFillMode = mode,
+                Features = ConductorAutonomyPolicy.Permissive.Features with { Author = mode != ConductorBoardFillMode.Off }
+            }).ToJson());
     }
 
     public void Dispose() => SharedTestSupport.RemoveTempDirectory(_directory);

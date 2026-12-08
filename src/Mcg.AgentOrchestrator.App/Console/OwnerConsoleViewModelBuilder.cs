@@ -191,7 +191,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
         OwnerAttentionObservation[] attention;
         lock (_observationGate) { observed = _observed.ToArray(); attention = _attention.Snapshot(); }
         var activity = OwnerActivityNarrator.Narrate(inputs.RecentEvents.Concat(observed)
-            .Select(item => OwnerGoalLifecycleEvent.WithRole(item, _roles)), Title,
+            .Select(item => OwnerGoalLifecycleEvent.WithRole(item, _roles)), Title, out var restart,
             evidence is null ? null : item => evidence.GetValueOrDefault(item), attention, item =>
             {
                 var matches = _goals.Values.Where(goal => item.GoalId is not null &&
@@ -204,7 +204,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
                     PriorityWarning = OwnerConsolePriorityText.Warning(goal, inputs.RecentEvents) } : row).ToImmutableArray(),
             Status = model.Status with
             { LastEventAge = Age(inputs.LastConductEvent), PlannedStopReason = planned?.Reason,
-                PlannedStopAt = planned?.At, LandedToday = inputs.LandedToday } };
+                PlannedStopAt = planned?.At, LandedToday = inputs.LandedToday, Restart = restart } };
     }
 
     private void Observe(OwnerConductEvent item)

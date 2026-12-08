@@ -13,14 +13,19 @@ internal sealed record AuthorOwnerQuestionHold(
         _ => "irreversible"
     }} (Author reason: {Reason})";
 
-    internal static AuthorOwnerQuestionHold? TryParse(GoalHoldState? hold)
+    internal bool Names(OperatorAnswerTargetKind kind, string id) =>
+        TargetKind == kind.ToString() && string.Equals(TargetId, id, StringComparison.OrdinalIgnoreCase);
+
+    internal static AuthorOwnerQuestionHold? TryParse(GoalHoldState? hold) =>
+        hold?.State == "author-owner-question" ? TryParseBlocker(hold.Blocker) : null;
+
+    internal static AuthorOwnerQuestionHold? TryParseBlocker(string? blocker)
     {
         const string prefix = "author-owner-question item=";
         const string reasonMarker = " reason=";
         const string questionMarker = " question=";
         const string recommendationMarker = " recommendation=";
-        if (hold?.State != "author-owner-question" ||
-            hold.Blocker is not { } blocker || !blocker.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        if (blocker is null || !blocker.StartsWith(prefix, StringComparison.Ordinal)) return null;
 
         var itemEnd = blocker.IndexOf(' ', prefix.Length);
         if (itemEnd < 0) return null;

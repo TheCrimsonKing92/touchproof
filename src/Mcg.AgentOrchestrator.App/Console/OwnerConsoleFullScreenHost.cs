@@ -18,10 +18,10 @@ internal static class OwnerConsoleFullScreenHost
         DateTimeOffset? last, CancellationToken token) =>
         OwnerConsoleFullScreenHostStartup.BuildInitialViewModelAsync(builder, conductLogPath, opened, last, token);
 
-    internal static Func<ConductorBoardFillMode> BoardFillModeReader(DirectoryInfo directory,
+    internal static Func<ConductorAutonomyPolicy> PolicyReader(DirectoryInfo directory,
         Func<DirectoryInfo, ConductorAutonomyPolicy>? load = null) =>
-        new OwnerConsoleStampedFileCache<ConductorBoardFillMode>(Path.Combine(directory.FullName, "conductor-policy.json"),
-            _ => (load ?? ConductorAutonomyPolicy.LoadFromOrchestratorDirectory)(directory).BoardFillMode).Get;
+        new OwnerConsoleStampedFileCache<ConductorAutonomyPolicy>(Path.Combine(directory.FullName, "conductor-policy.json"),
+            _ => (load ?? ConductorAutonomyPolicy.LoadFromOrchestratorDirectory)(directory)).Get;
 
     internal static async Task<int> RunCoreAsync(OrchestratorWorkspace workspace, CancellationToken cancellationToken,
         OwnerConsoleInputDiagnostics? diagnostics, OwnerConsoleHostRowOwner? owners, OwnerConsoleBoardSource? boardSource)
@@ -75,10 +75,16 @@ internal static class OwnerConsoleFullScreenHost
             }
             var refreshFilter = new OwnerConsoleEventRefreshFilter();
             var snapshots = new OwnerConsoleRefreshGoalSnapshots(state);
+            var readPolicy = PolicyReader(new DirectoryInfo(workspace.OrchestratorDirectory));
+            bool AuthorEnabled()
+            {
+                try { return readPolicy().Features.Author; }
+                catch { return true; } // Match the workspace policy default when the file is unavailable.
+            }
             // Reuse SQLite snapshots only when their state token covers the question read.
             IOwnerQuestionSource questions = new SerializedOwnerQuestionSource(OwnerQuestionReadModelFactory.Create(
                 state, workspace.OrchestratorDirectory, changeMarker: QuestionVersion, stateMarker: stateChanges.Observe,
-                goalSnapshotsLoaded: timings.AddGoalSnapshotsLoaded));
+                goalSnapshotsLoaded: timings.AddGoalSnapshotsLoaded, authorEnabled: AuthorEnabled));
             if (boardSource is not null)
                 questions = new OnboardingQuestionSource(questions, boardSource.InScopeProjects, clock,
                     () => coalescer?.Request(null, OwnerConsoleRefreshScope.All), boardSource.HasLandedAsync);
@@ -100,7 +106,6 @@ internal static class OwnerConsoleFullScreenHost
                 conductTail: conductTail, durationTail: durationTail, owners: owners);
             var changes = new ChangeStreamFileReader(Path.Combine(workspace.LogDirectory, Orchestration.ChangeStreamWriter.FileName));
             var journalAttempts = new OwnerConsoleJournalAttemptCache(workspace.ExecutionDirectory);
-            var readBoardFillMode = BoardFillModeReader(new DirectoryInfo(workspace.OrchestratorDirectory));
             var builder = new OwnerConsoleViewModelBuilder(state, questions,
                 new ConductorLeaseLiveness(workspace.OrchestratorDirectory), new PortfolioGoalEpicLookup(workspace.PortfolioStorePath), clock,
                 null, id => timings.Time("gate-motion", () => gateMotion.Describe(id)),
@@ -109,7 +114,7 @@ internal static class OwnerConsoleFullScreenHost
                 candidateGate: goal => (Candidate: OwnerConsoleCandidateRevision.Read(workspace.ExecutionDirectory, goal.Id),
                     Attempts: journalAttempts.Attempts(goal.Id)),
                 boardMarker: stateChanges.Observe, epicMarker: portfolioChanges.Observe,
-                boardFillMode: () => timings.Time("board-fill-mode", readBoardFillMode));
+                boardFillMode: () => timings.Time("board-fill-mode", () => readPolicy().BoardFillMode));
             activityLoader = new(workspace.ConductEventsLogPath, workspace.GoalLifecycleEventsDirectory, clock);
             refresh = new(clock, token, builder, boardSource, snapshots, timings, refreshFilter, diagnostics,
                 activityLoader.ReadNew, new OwnerConsoleLandedTodayScan(workspace.GoalLifecycleEventsDirectory, clock).Current,

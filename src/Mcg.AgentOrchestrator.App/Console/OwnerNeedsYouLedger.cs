@@ -7,9 +7,14 @@ internal sealed class OwnerNeedsYouLedger
 
     internal void Observe(IReadOnlyList<OwnerQuestion> live, DateTimeOffset now)
     {
-        foreach (var entry in _entries.Where(entry => entry.ResolvedAt is null).ToArray())
-            if (!live.Any(question => SameItem(question, entry.Question)))
-                _entries[_entries.IndexOf(entry)] = entry with { ResolvedAt = now };
+        for (var index = 0; index < _entries.Count; index++)
+        {
+            var entry = _entries[index];
+            if (entry.ResolvedAt is not null) continue;
+            var current = live.FirstOrDefault(question => SameItem(question, entry.Question));
+            if (current is null) _entries[index] = entry with { ResolvedAt = now };
+            else if (current != entry.Question) _entries[index] = entry with { Question = current };
+        }
         foreach (var question in live)
             if (!_entries.Any(entry => entry.ResolvedAt is null && SameItem(entry.Question, question)))
                 _entries.Add(new(question, now));

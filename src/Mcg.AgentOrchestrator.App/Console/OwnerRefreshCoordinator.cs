@@ -149,7 +149,8 @@ internal sealed class OwnerRefreshCoordinator(TimeProvider clock, CancellationTo
         // idle refreshes retain their single render rather than adding paints.
         if (progressive && _published is { } current &&
             (!current.Board.SequenceEqual(board.Board) || current.Gate?.Live == true || board.Gate?.Live == true))
-            Publish(board with { Activity = current.Activity, ActivityState = current.ActivityState }, ticket, stepToken, complete: false);
+            Publish(board with { Activity = current.Activity, ActivityState = current.ActivityState,
+                Status = board.Status with { Restart = current.Status.Restart } }, ticket, stepToken, complete: false);
 
         using var activityTrace = diagnostics?.Begin("refresh-activity");
         foreach (var lifecycle in timings.Time("lifecycle-tail", () => readLifecycle(BoardIds, scope).ToArray()))
