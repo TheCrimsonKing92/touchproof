@@ -1201,6 +1201,7 @@ private static AgentDefinition CreateSubscriptionAgent(AgentRole role)
     kernel.ActivateGoal(goal.Id, agents);
     var task = goal.Tasks.Single();
     var now = DateTimeOffset.UtcNow;
+    SaveSignedInCodexObservation(workspace, now);
     var retryTime = now.AddHours(1);
     kernel.RecordTaskDispatch(goal.Id, task.Id, new TaskDispatchRecord("codex-cli", "codex exec", workspace.ExecutionDirectory, now, WorkerProviderKind: ProviderKind.OpenAICodexCli));
     kernel.RecordDispatchExecutionResult(goal.Id, task.Id, new TaskVerificationRecord(
@@ -1229,6 +1230,7 @@ private static AgentDefinition CreateSubscriptionAgent(AgentRole role)
 {
     var root = CreateTempDirectory();
     var workspace = OrchestratorWorkspace.ForDirectory(root);
+    SaveSignedInCodexObservation(workspace, DateTimeOffset.UtcNow);
     var kernel = new AgentOrchestratorKernel();
     var objective = "Design and implement a production multi-tenant distributed architecture " + new string('o', 5000);
     var task = new TaskSpec(
@@ -1263,6 +1265,12 @@ private static AgentDefinition CreateSubscriptionAgent(AgentRole role)
     Assert.False(blocked.StopReason.Contains("--confirm-large-paid-subscription-start", StringComparison.Ordinal));
     Assert.True(task.LastDispatch is not null);
 }
+
+private static void SaveSignedInCodexObservation(OrchestratorWorkspace workspace, DateTimeOffset observedAt) =>
+    new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveProviderConnectionObservationAsync(
+        "codex-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+            ProviderConnectionResult.SignedIn, ObservedAt: observedAt)).GetAwaiter().GetResult();
+
 private static Goal CreateRefinedGoal(AgentOrchestratorKernel kernel, string objective, IReadOnlyList<TaskSpec> tasks)
 {
     var goal = kernel.CreateGoal(objective, tasks);

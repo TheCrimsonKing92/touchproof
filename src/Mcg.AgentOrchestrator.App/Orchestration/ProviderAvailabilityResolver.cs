@@ -16,9 +16,12 @@ internal sealed class ProviderAvailabilityResolver(
         new(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath),
             new ProviderConnectionStatusAdapters(workspace.RootDirectory), profiles, utcNow ?? (() => DateTimeOffset.UtcNow));
 
-    internal ProviderUnavailableHold? GetUnavailable(AgentDefinition agent, string? overrideProfileName = null)
+    internal ProviderUnavailableHold? GetUnavailable(AgentDefinition agent, string? overrideProfileName = null) =>
+        GetUnavailableForProfile(overrideProfileName ?? agent.Subscription?.WorkerProfileName,
+            overrideProfileName is null ? agent.Model.ProviderName : null);
+
+    internal ProviderUnavailableHold? GetUnavailableForProfile(string? selectedProfile, string? providerName = null)
     {
-        var selectedProfile = overrideProfileName ?? agent.Subscription?.WorkerProfileName;
         if (selectedProfile is null) return null;
         var profileName = LunaLaneNames.NormalizeProfileName(selectedProfile);
         var provider = WorkerProviderCatalog.Default().ResolveProfile(profileName);
@@ -36,7 +39,7 @@ internal sealed class ProviderAvailabilityResolver(
         }
 
         return observation.Result is ProviderConnectionResult.ToolMissing or ProviderConnectionResult.SignedOut or ProviderConnectionResult.Expired
-            ? new(overrideProfileName is null ? agent.Model.ProviderName : provider.ProviderName,
+            ? new(providerName ?? provider.ProviderName,
                 profile.Name, observation.Result, observation.ObservedAt,
                 ProviderUnavailableHold.DescribeFix(cli, provider.Identity.Kind, observation.Result))
             : null;

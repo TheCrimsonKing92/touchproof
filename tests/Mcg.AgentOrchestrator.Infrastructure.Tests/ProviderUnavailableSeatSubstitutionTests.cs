@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each fixture owns its repository, database and stdin-gated shell process.
@@ -142,9 +143,39 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
     }
 
     [Theory]
+    [InlineData("advance-subscription", "--confirm-subscription-advance", ProviderConnectionResult.SignedOut, "codex login")]
+    [InlineData("advance-subscription", "--confirm-subscription-advance", ProviderConnectionResult.ToolMissing, "install the codex CLI")]
+    [InlineData("run-goal", "--confirm-batch-start", ProviderConnectionResult.SignedOut, "codex login")]
+    public async Task Advance_UnavailableProvider_PersistsHoldBeforePreparing(
+        string command, string confirmation, ProviderConnectionResult state, string fix)
+    {
+        using var fixture = new Fixture();
+        await fixture.SaveCodexAsync(state, DateTimeOffset.UtcNow);
+        await fixture.SaveKernelAsync();
+
+        var arguments = command == "run-goal"
+            ? new[] { command, confirmation, "--confirm-readiness-risk" }
+            : new[] { command, confirmation };
+        Assert.True(fixture.ExecuteCli(arguments));
+
+        var goal = (await fixture.Evidence.LoadAsync()).GetGoal(fixture.Goal.Id);
+        var task = Assert.Single(goal.Tasks);
+        Assert.Equal(GoalStatus.Active, goal.Status);
+        Assert.Equal(WorkTaskStatus.Assigned, task.Status);
+        Assert.Null(task.LastDispatch);
+        Assert.Null(task.LastProcess);
+        var hold = Assert.Single(goal.Timeline, item => item.TaskId == task.Id && item.Kind == ProgressKind.TaskNote &&
+            item.Message.StartsWith("provider-unavailable:", StringComparison.Ordinal));
+        Assert.Contains("provider=OpenAI", hold.Message);
+        Assert.Contains($"state={state}", hold.Message);
+        Assert.Contains(fix, hold.Message);
+    }
+
+    [Theory]
     [InlineData("start-dispatch", "1", "--confirm-dispatch-start")]
     [InlineData("execute-dispatch", "1", "--confirm-dispatch-start")]
     [InlineData("start-dispatches", "--confirm-batch-start", "--confirm-readiness-risk")]
+    [InlineData("advance-subscription", "--confirm-subscription-advance", "--confirm-large-paid-subscription-start")]
     public async Task StartDispatch_SignedOutAfterPreparation_PersistsHoldWithoutLaunching(
         string command, string firstArgument, string secondArgument)
     {
@@ -170,6 +201,31 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Contains("provider=OpenAI", hold.Message);
         Assert.Contains("state=SignedOut", hold.Message);
         Assert.Contains("codex login", hold.Message);
+    }
+
+    [Fact]
+    public async Task Conductor_RecordedDispatchWithSignedOutProvider_HoldsWithoutLaunching()
+    {
+        using var fixture = new Fixture();
+        using var processes = fixture.TrackProcesses();
+        var prepared = fixture.PrepareSingleDispatch();
+        Assert.Equal("codex-cli", prepared.WorkerName);
+        await fixture.SaveKernelAsync();
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, Now);
+
+        var result = fixture.AdvanceConductor();
+
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal(GoalLifecycleState.Dispatched, held.State);
+        Assert.Contains("provider-unavailable", held.Reason);
+        Assert.Contains("provider=OpenAI", held.Reason);
+        Assert.Contains("state=SignedOut", held.Reason);
+        Assert.Contains("codex login", held.Reason);
+        Assert.Equal(GoalStatus.Active, fixture.Goal.Status);
+        Assert.Equal(prepared.DispatchedAt, fixture.Task.LastDispatch?.DispatchedAt);
+        Assert.Null(fixture.Task.LastProcess);
+        Assert.Contains(fixture.Goal.Timeline, item => item.TaskId == fixture.Task.Id && item.Kind == ProgressKind.TaskNote &&
+            item.Message.StartsWith("provider-unavailable:", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -245,6 +301,12 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus, state, ObservedAt: at));
 
         internal Task SaveKernelAsync() => Evidence.SaveAsync(_kernel);
+
+        internal TestOwnedDispatchProcesses TrackProcesses() => new(_kernel, Goal);
+
+        internal ConductorAdvanceResult AdvanceConductor() =>
+            new ConductorDriver(_kernel, _workspace, new ConductorDriverTests.FakeAcceptanceVerifier(),
+                _agents, _profiles, utcNow: () => Now).AdvanceOnce(Goal, ConductorAutonomyPolicy.Permissive);
 
         internal TaskDispatchRecord PrepareSingleDispatch() => new GoalDispatchOperations().ProfileDispatchTask(
             _kernel, _workspace, Goal, Task, _profiles.GetRequired("codex-cli"), _agents,

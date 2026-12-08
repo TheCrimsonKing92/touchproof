@@ -198,7 +198,7 @@ public sealed class RealWorkerProcessGuardTests
     }
 
     [Xunit.Fact(DisplayName = "Advance subscription start does not spawn scoped real worker process")]
-    public void AdvanceSubscriptionStartDoesNotSpawnScopedRealWorkerProcess()
+    public async Task AdvanceSubscriptionStartDoesNotSpawnScopedRealWorkerProcess()
     {
         var baseline = RealWorkerProcessGuard.CaptureSnapshot();
         var root = CreateTempDirectory();
@@ -220,6 +220,10 @@ public sealed class RealWorkerProcessGuardTests
             Subscription: new SubscriptionLaunchProfile("codex-cli", "gpt-5-codex"));
         kernel.ActivateGoal(goal.Id, [agent]);
         EnsureGoalWorktree(root, goal.Id);
+
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveProviderConnectionObservationAsync(
+            "codex-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: DateTimeOffset.UtcNow));
 
         var dispatchProcesses = new TestOwnedDispatchProcesses(kernel, goal);
         try

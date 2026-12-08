@@ -72,7 +72,8 @@ public sealed class GoalAdvancementOperations
         }
         catch (InvalidOperationException ex)
         {
-            return new GoalAdvanceOutcome(goal.Id, false, item, automation.Kind, ex.Message, new GoalAdvanceNoPayload(), ActionDispatchState: actionDispatchState);
+            return new GoalAdvanceOutcome(goal.Id, false, item, automation.Kind, ex.Message, new GoalAdvanceNoPayload(),
+                StateChanged: ex is ProviderUnavailableDispatchException, ActionDispatchState: actionDispatchState);
         }
         catch (KeyNotFoundException ex)
         {
@@ -148,7 +149,8 @@ public sealed class GoalAdvancementOperations
         }
         catch (InvalidOperationException ex)
         {
-            return new GoalAdvanceOutcome(goal.Id, false, item, automation.Kind, ex.Message, new GoalAdvanceNoPayload(), ActionDispatchState: actionDispatchState);
+            return new GoalAdvanceOutcome(goal.Id, false, item, automation.Kind, ex.Message, new GoalAdvanceNoPayload(),
+                StateChanged: ex is ProviderUnavailableDispatchException, ActionDispatchState: actionDispatchState);
         }
         catch (KeyNotFoundException ex)
         {
@@ -226,7 +228,12 @@ public sealed class GoalAdvancementOperations
             {
                 blockingAction = item;
                 blockingActionDispatchState = actionDispatchState;
-                if (TryGetSubscriptionRetryWindow(goal, automation, out var retryAfter, out var retryReason))
+                if (ex is ProviderUnavailableDispatchException)
+                {
+                    stateChanged = true;
+                    stopReason = ex.Message;
+                }
+                else if (TryGetSubscriptionRetryWindow(goal, automation, out var retryAfter, out var retryReason))
                 {
                     continueAfter = retryAfter;
                     stopReason = retryReason;
@@ -381,24 +388,25 @@ public sealed class GoalAdvancementOperations
         var task = goal.Tasks.Single(task => task.Id == taskId);
         if (goal.RefinedSpec is not null || task.RequiredRole != AgentRole.Researcher)
             GoalDispatchOperations.EnsureRefinedForSpecConsumer(kernel, workspace, providers, goal);
+
+        GoalAdvanceDispatchPrepared PrepareSubscription() => new(PrepareSubscriptionDispatch(
+            kernel, workspace, goal, task, agents, WorkerProfileStore.Load(workspace.WorkerProfilePath), providers));
+
         if (InventoryModelAssignment.IsInventoryId(task.AssignedAgentId))
-            return new GoalAdvanceDispatchPrepared(_dispatch.SubscriptionDispatchTask(
-                kernel, workspace, goal, task, agents, WorkerProfileStore.Load(workspace.WorkerProfilePath), providers: providers));
+            return PrepareSubscription();
         var agent = AssignedAgentResolver.Resolve(task, agents);
         if (agent.ExecutionPolicy is AgentExecutionPolicy.SubscriptionOnly or AgentExecutionPolicy.PreferSubscription)
         {
-            return new GoalAdvanceDispatchPrepared(_dispatch.SubscriptionDispatchTask(
-                kernel, workspace, goal, task, agents, WorkerProfileStore.Load(workspace.WorkerProfilePath), providers: providers));
+            return PrepareSubscription();
         }
 
         if (agent.ExecutionPolicy == AgentExecutionPolicy.AnyAvailable)
         {
             try
             {
-                return new GoalAdvanceDispatchPrepared(_dispatch.SubscriptionDispatchTask(
-                    kernel, workspace, goal, task, agents, WorkerProfileStore.Load(workspace.WorkerProfilePath), providers: providers));
+                return PrepareSubscription();
             }
-            catch (InvalidOperationException ex)
+            catch (InvalidOperationException ex) when (ex is not ProviderUnavailableDispatchException)
             {
                 if (!allowApiExecution || !allowApiFallback || !CanFallBackToApiAfterSubscriptionFailure(task))
                 {
@@ -498,15 +506,26 @@ public sealed class GoalAdvancementOperations
                 task),
             allowLargePaidSubscriptionStart);
 
-        return _dispatch.SubscriptionDispatchTask(
+        return PrepareSubscriptionDispatch(kernel, workspace, goal, task, agents, profiles, providers);
+    }
+
+    private WorkerProfileDispatchResult PrepareSubscriptionDispatch(
+        AgentOrchestratorKernel kernel,
+        OrchestratorWorkspace workspace,
+        Goal goal,
+        TaskSpec task,
+        IReadOnlyList<AgentDefinition> agents,
+        WorkerProfileCatalog profiles,
+        IModelProviderRegistry? providers) =>
+        _dispatch.SubscriptionDispatchTask(
             kernel,
             workspace,
             goal,
             task,
             agents,
             profiles,
-            providers: providers);
-    }
+            providers: providers,
+            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles));
 
     private TaskSpec ExecuteSubscriptionStartRecordedDispatch(
         AgentOrchestratorKernel kernel,
@@ -522,7 +541,8 @@ public sealed class GoalAdvancementOperations
         SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
             SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(kernel, goal, task),
             allowLargePaidSubscriptionStart);
-        _dispatch.RefreshPreparedDispatchBeforeStart(kernel, workspace, goal, task, agents, profiles, providers);
+        _dispatch.RefreshPreparedDispatchBeforeStart(kernel, workspace, goal, task, agents, profiles, providers,
+            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles));
         SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
             SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(kernel, goal, task),
             allowLargePaidSubscriptionStart);

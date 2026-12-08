@@ -419,13 +419,13 @@ internal sealed partial class ConductorDriver
             try
             {
                 result = new GoalDispatchOperations().StartDispatches(
-                    kernel,
-                    workspace,
-                    goal,
+                    kernel, workspace, goal,
+                    profiles: profiles,
                     checkpointBeforeWorkerStart: FindingEvidenceContinuationCoordinator.FindingEvidenceDispatchCheckpoint(this, dispatchCheckpoint),
                     readCurrentInterruptedDispatchState: readCurrentInterruptedDispatchState,
                     conductorPolicy: policy,
-                    recordDurableGoalBaseline: RecordDurableGoalBaseline);
+                    recordDurableGoalBaseline: RecordDurableGoalBaseline,
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow));
             }
             catch (DispatchRecordWriteException ex) when (ex.PreservesAuthoritativeState)
             {

@@ -269,7 +269,8 @@ internal sealed partial class GoalDispatchOperations
         Action<GoalSnapshot>? recordDurableGoalBaseline = null,
         bool? cascadeTesterCheapFirst = null,
         string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
-        IReadOnlySet<TaskId>? taskIdsToStart = null)
+        IReadOnlySet<TaskId>? taskIdsToStart = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         return StartDispatches(
             kernel,
@@ -287,7 +288,8 @@ internal sealed partial class GoalDispatchOperations
             sandboxOptions,
             conductorPolicy,
             recordDurableGoalBaseline: recordDurableGoalBaseline,
-            cascadeTesterCheapFirst: cascadeTesterCheapFirst, cascadeCheapModelAlias: cascadeCheapModelAlias, cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap);
+            cascadeTesterCheapFirst: cascadeTesterCheapFirst, cascadeCheapModelAlias: cascadeCheapModelAlias,
+            cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap, providerAvailability: providerAvailability);
     }
 
     private ProcessBatchExecutionResult StartDispatches(
@@ -308,7 +310,8 @@ internal sealed partial class GoalDispatchOperations
         IReadOnlySet<TaskId>? admittedTaskIds = null,
         Action<GoalSnapshot>? recordDurableGoalBaseline = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         runner ??= OperatorCancelAwareDispatchRunner.ForWorkspace(workspace, completionBuildEvidence: null, conductorPolicy: conductorPolicy);
         var logRoot = workspace.LogDirectory;
@@ -379,7 +382,8 @@ internal sealed partial class GoalDispatchOperations
                             kernel, workspace, goal, task, resolvedAgents, resolvedProfiles,
                             providers, reviewAutoRetryStopRound, sandboxOptions, conductorPolicy: conductorPolicy,
                             cascadeTesterCheapFirst: cascadeTesterCheapFirst, cascadeCheapModelAlias: cascadeCheapModelAlias,
-                            cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap);
+                            cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap,
+                            providerAvailability: providerAvailability);
                     }
                     else
                     {
@@ -390,6 +394,11 @@ internal sealed partial class GoalDispatchOperations
                 {
                     kernel.RecordTaskNote(goal.Id, task.Id, ex.Hold.Message);
                     startRefusals.Add(new DispatchProcessStartRefusal(task.Id, ex.Hold.Message, ex.Hold));
+                    continue;
+                }
+                catch (ProviderUnavailableDispatchException ex)
+                {
+                    startRefusals.Add(new DispatchProcessStartRefusal(task.Id, ex.Message) { ProviderHold = ex.Diagnostic });
                     continue;
                 }
             }
@@ -448,6 +457,14 @@ internal sealed partial class GoalDispatchOperations
             {
                 startRefusals.Add(new DispatchProcessStartRefusal(task.Id,
                     "Retired OpenAI model in an unstarted dispatch requires preparation refresh before start."));
+                continue;
+            }
+            // A retry can reuse or hydrate a reserved dispatch. Check the profile on the record
+            // without rebuilding the command owned by that reservation.
+            if (providerAvailability?.GetUnavailableForProfile(task.LastDispatch!.WorkerName) is { } unavailable)
+            {
+                var hold = RecordProviderUnavailableBlock(kernel, goal, task, unavailable);
+                startRefusals.Add(new DispatchProcessStartRefusal(task.Id, hold.ToLine()) { ProviderHold = hold });
                 continue;
             }
             // Durable admission may hydrate the original reservation. Restore its deleted

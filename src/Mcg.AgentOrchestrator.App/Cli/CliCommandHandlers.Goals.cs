@@ -1277,7 +1277,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 .GetAwaiter()
                 .GetResult();
             AdvanceResultTextView.Print(context.CurrentGoal, advance, context.Agents);
-            return advance.Executed;
+            return advance.Executed || advance.StateChanged;
 
         case "advance-subscription":
             var subscriptionAdvancePolicy = ResolveCliAutonomyPolicy(parts);

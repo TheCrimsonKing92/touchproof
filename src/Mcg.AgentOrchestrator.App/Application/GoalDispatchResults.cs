@@ -37,7 +37,10 @@ internal sealed class ProviderUnavailableDispatchException(ReadyBlockedDiagnosti
 public sealed record DispatchProcessStartRefusal(
     TaskId TaskId,
     string Reason,
-    DispatchAssignmentHold? AssignmentHold = null);
+    DispatchAssignmentHold? AssignmentHold = null)
+{
+    internal ReadyBlockedDiagnostic? ProviderHold { get; init; }
+}
 
 public sealed record ProcessBatchExecutionResult(
     ProcessBatchPlan Plan,
