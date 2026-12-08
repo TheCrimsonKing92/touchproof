@@ -498,7 +498,8 @@ internal sealed partial class GoalDispatchOperations
         int? plannerSampleCount = null,
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         if (InventoryAssignedDispatchAgents.Resolve(workspace, task, profiles) is { } inventoryAgent)
         {
@@ -510,8 +511,38 @@ internal sealed partial class GoalDispatchOperations
         var intentAdmission = intentStore.CaptureAdmission(goal.Id.Value, task.Id.Value,
             TaskGraphIdentity.Compute(goal), workspace.SqliteStatePath);
         EnsureRefinedForTask(kernel, workspace, providers, goal, task);
-        EnsureDeveloperTestLaneReadiness(kernel.GetGoal(goal.Id), workspace, [task.Id]);
+        goal = kernel.GetGoal(goal.Id);
+        EnsureDeveloperTestLaneReadiness(goal, workspace, [task.Id]);
         var home = _resolveHome(workspace);
+        var workingDirectory = GoalWorkerDirectory.Resolve(workspace, goal.Id);
+        var cheapFirst = ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy);
+        var cheapModel = ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy);
+        var mechanicalReworkCheap = ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy);
+        var skillDirectory = ResolveOrchestratorSkillDirectory(home);
+        var targetHome = WorkerTargetHomeFactory.For(home, workspace);
+        if (providerAvailability is not null && DispatchReadinessRules.IsSubscriptionStartCandidate(task) &&
+            task.LastVerification?.Succeeded is not true &&
+            agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is { } assigned &&
+            providerAvailability.GetUnavailable(assigned, modelOverride?.ProfileName) is { } unavailable)
+        {
+            // An explicit dispatch override belongs to the requested binding.
+            if (modelOverride is null)
+            {
+                var substitution = new ProviderHoldAgentSubstitution(kernel, agents, (viewGoal, viewTask, holdScope) =>
+                    WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, agents, profiles, workingDirectory,
+                        DateTimeOffset.UtcNow, allowGitReference: allowGitReference, providerHoldScope: holdScope,
+                        cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel,
+                        cascadeMechanicalReworkCheap: mechanicalReworkCheap, orchestratorSkillDirectory: skillDirectory,
+                        integrationBranch: workspace.IntegrationBranch, targetHome: targetHome), availability: providerAvailability);
+                substitution.ApplyBatch(goal, [task.Id]);
+                goal = kernel.GetGoal(goal.Id);
+                task = kernel.GetTask(goal.Id, task.Id);
+            }
+
+            if (task.AssignedAgentId == assigned.Id)
+                throw new ProviderUnavailableDispatchException(RecordProviderUnavailableBlock(kernel, goal, task, unavailable));
+        }
+
         WorkerProfileDispatchResult prepared;
         try
         {
@@ -522,17 +553,17 @@ internal sealed partial class GoalDispatchOperations
                 agents,
                 profiles,
                 workspace.PromptDirectory,
-                GoalWorkerDirectory.Resolve(workspace, goal.Id),
+                workingDirectory,
                 DateTimeOffset.UtcNow,
                 modelOverride,
                 allowGitReference,
                 reviewAutoRetryStopRound: ResolveReviewAutoRetryStopRound(workspace, reviewAutoRetryStopRound, conductorPolicy),
                 citedPriorEvidenceResolver: CreateCitedPriorEvidenceResolver(workspace),
                 plannerSampleCount: ResolvePlannerSampleCount(workspace, plannerSampleCount, conductorPolicy),
-                cascadeTesterCheapFirst: ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy),
-                cascadeCheapModelAlias: ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy), cascadeMechanicalReworkCheap: ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy),
-                orchestratorSkillDirectory: ResolveOrchestratorSkillDirectory(home), integrationBranch: workspace.IntegrationBranch,
-                targetHome: WorkerTargetHomeFactory.For(home, workspace),
+                cascadeTesterCheapFirst: cheapFirst,
+                cascadeCheapModelAlias: cheapModel, cascadeMechanicalReworkCheap: mechanicalReworkCheap,
+                orchestratorSkillDirectory: skillDirectory, integrationBranch: workspace.IntegrationBranch,
+                targetHome: targetHome,
                 deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
                 reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy));
         }

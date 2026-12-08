@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -92,6 +93,54 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Equal(Now, observation?.ObservedAt);
     }
 
+    [Fact]
+    public async Task StaleObservation_RefreshesInsideOutboxTransactionAndCommitsWithHold()
+    {
+        using var fixture = new Fixture { CodexSignedIn = false };
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedIn, Now.AddMinutes(-10));
+        await fixture.SaveKernelAsync();
+
+        var result = await fixture.Evidence.TransactWithOutboxAsync((kernel, _) =>
+        {
+            IReadOnlyList<OrchestratorStateOutboxMessage> messages = [];
+            return System.Threading.Tasks.Task.FromResult((true, fixture.Start(kernel), messages));
+        });
+
+        Assert.Empty(result.Dispatches);
+        Assert.Empty(result.Processes.Tasks);
+        Assert.Equal("provider-unavailable", Assert.Single(result.BlockedDiagnostics).Reason);
+        Assert.Equal(1, fixture.CheckCalls);
+        var observation = await fixture.Evidence.ReadHostProviderConnectionObservationAsync(
+            "codex-cli", ProviderConnectionSource.CodexLoginStatus);
+        Assert.Equal(ProviderConnectionResult.SignedOut, observation?.Result);
+        Assert.Equal(Now, observation?.ObservedAt);
+        var persisted = (await fixture.Evidence.LoadAsync()).GetGoal(fixture.Goal.Id);
+        Assert.Contains(persisted.Timeline, item => item.TaskId == fixture.Task.Id && item.Kind == ProgressKind.TaskNote &&
+            item.Message.Contains("state=SignedOut", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ConfirmedSubscriptionDispatch_HoldsInPersistentCliWithoutPreparingOrLaunching()
+    {
+        using var fixture = new Fixture();
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, DateTimeOffset.UtcNow);
+        await fixture.SaveKernelAsync();
+
+        Assert.True(fixture.ConfirmSingleDispatch());
+
+        var goal = (await fixture.Evidence.LoadAsync()).GetGoal(fixture.Goal.Id);
+        var task = Assert.Single(goal.Tasks);
+        Assert.Equal(GoalStatus.Active, goal.Status);
+        Assert.Equal(WorkTaskStatus.Assigned, task.Status);
+        Assert.Null(task.LastDispatch);
+        Assert.Null(task.LastProcess);
+        var hold = Assert.Single(goal.Timeline, item => item.TaskId == task.Id && item.Kind == ProgressKind.TaskNote &&
+            item.Message.StartsWith("provider-unavailable:", StringComparison.Ordinal));
+        Assert.Contains("provider=OpenAI", hold.Message);
+        Assert.Contains("state=SignedOut", hold.Message);
+        Assert.Contains("codex login", hold.Message);
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = CreateSeededDispatchRepository();
@@ -103,6 +152,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         private readonly ProviderHoldFallbackScenarioTests.PreparationWorker _worker = new();
         private readonly ProviderConnectionStatusAdapters _adapter;
         internal readonly SqliteOrchestratorStateRepository Evidence;
+        internal bool CodexSignedIn { get; init; } = true;
         internal int LocateCalls { get; private set; }
         internal int CheckCalls { get; private set; }
         internal Goal Goal => _kernel.GetGoal(_goalId);
@@ -122,7 +172,9 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             {
                 CheckCalls++;
                 Assert.Equal(new[] { "login", "status" }, request.Arguments);
-                return System.Threading.Tasks.Task.FromResult(new WorkerProcessRunResult(0, "Logged in using ChatGPT", ""));
+                return System.Threading.Tasks.Task.FromResult(CodexSignedIn
+                    ? new WorkerProcessRunResult(0, "Logged in using ChatGPT", "")
+                    : new WorkerProcessRunResult(1, "Not logged in", ""));
             }, executable =>
             {
                 LocateCalls++;
@@ -134,14 +186,29 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             Evidence.SaveProviderConnectionObservationAsync("codex-cli",
                 new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus, state, ObservedAt: at));
 
-        internal SubscriptionStartResult Start() => new GoalDispatchOperations().StartSubscriptionReadyTasks(
-            _kernel, _workspace, Goal, _agents, _profiles,
-            checkpointBeforeWorkerStart: (kernel, _, _, _) => Evidence.SaveAsync(kernel).GetAwaiter().GetResult(),
-            runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: _worker.Start),
-            sandboxOptions: new WorkerSandboxOptions(true, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget),
-            commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
-            claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => Now,
-            providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => Now));
+        internal Task SaveKernelAsync() => Evidence.SaveAsync(_kernel);
+
+        internal bool ConfirmSingleDispatch()
+        {
+            IReadOnlyList<AgentDefinition> agents = _agents;
+            var profiles = _profiles;
+            Goal? goal = Goal;
+            return CliPersistentStateRunner.ExecuteCommand(["subscription-dispatch", "1", "--confirm-dispatch-start"],
+                Evidence, _workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref goal);
+        }
+
+        internal SubscriptionStartResult Start(AgentOrchestratorKernel? state = null)
+        {
+            state ??= _kernel;
+            return new GoalDispatchOperations().StartSubscriptionReadyTasks(
+                state, _workspace, state.GetGoal(_goalId), _agents, _profiles,
+                checkpointBeforeWorkerStart: (kernel, _, _, _) => Evidence.SaveAsync(kernel).GetAwaiter().GetResult(),
+                runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: _worker.Start),
+                sandboxOptions: new WorkerSandboxOptions(true, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget),
+                commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
+                claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => Now,
+                providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => Now));
+        }
 
         public void Dispose()
         {

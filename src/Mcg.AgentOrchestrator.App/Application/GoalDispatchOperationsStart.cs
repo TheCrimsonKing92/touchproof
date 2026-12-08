@@ -104,11 +104,7 @@ internal sealed partial class GoalDispatchOperations
             }
 
             var task = kernel.GetTask(goal.Id, taskId);
-            unavailableBlocks.Add(DispatchReadinessRules.BuildReadyBlockedDiagnostic(goal, task, inventory.Agents,
-                ProviderUnavailableHold.ReasonCode, [hold.Details]));
-            var note = $"{ProviderUnavailableHold.ReasonCode}: {hold.Details}; receipt={hold.EvidenceReceipt}";
-            if (!goal.Timeline.Any(evt => evt.TaskId == taskId && evt.Kind == ProgressKind.TaskNote && evt.Message == note))
-                kernel.RecordTaskNote(goal.Id, taskId, note, correctionSource: CriteriaCorrectionSource.AgentIntent);
+            unavailableBlocks.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
         }
 
         var retryReplayTasks = kernel.ExportGoalSnapshot(goal.Id).Tasks
@@ -237,6 +233,16 @@ internal sealed partial class GoalDispatchOperations
             OrderReadyBlockedDiagnostics(
                 [.. batch.Blocked.Where(item => !inventory.Blocked.ContainsKey(new TaskId(item.TaskId))),
                  .. unavailableBlocks, .. offlineAssignments.Blocked, .. inventory.Blocked.Values], safeBatch.Blocked));
+    }
+
+    private static ReadyBlockedDiagnostic RecordProviderUnavailableBlock(AgentOrchestratorKernel kernel, Goal goal,
+        TaskSpec task, ProviderUnavailableHold hold)
+    {
+        var note = $"{ProviderUnavailableHold.ReasonCode}: {hold.Details}; receipt={hold.EvidenceReceipt}";
+        if (!goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.Kind == ProgressKind.TaskNote && evt.Message == note))
+            kernel.RecordTaskNote(goal.Id, task.Id, note, correctionSource: CriteriaCorrectionSource.AgentIntent);
+        return new ReadyBlockedDiagnostic(goal.Id.Value[..8], TaskDisplayNumber.Resolve(goal, task.Id),
+            task.Id.Value, hold.ProfileName, ProviderUnavailableHold.ReasonCode, [hold.Details]);
     }
 
     internal static IReadOnlyList<ReadyBlockedDiagnostic> OrderReadyBlockedDiagnostics(

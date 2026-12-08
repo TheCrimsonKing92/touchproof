@@ -28,6 +28,12 @@ internal sealed class DispatchAssignmentHoldException(DispatchAssignmentHold hol
     internal DispatchAssignmentHold Hold { get; } = hold;
 }
 
+internal sealed class ProviderUnavailableDispatchException(ReadyBlockedDiagnostic diagnostic)
+    : InvalidOperationException(diagnostic.ToLine())
+{
+    internal ReadyBlockedDiagnostic Diagnostic { get; } = diagnostic;
+}
+
 public sealed record DispatchProcessStartRefusal(
     TaskId TaskId,
     string Reason,

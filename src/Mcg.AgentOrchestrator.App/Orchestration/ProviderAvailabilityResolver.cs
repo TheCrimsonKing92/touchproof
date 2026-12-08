@@ -16,12 +16,13 @@ internal sealed class ProviderAvailabilityResolver(
         new(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath),
             new ProviderConnectionStatusAdapters(workspace.RootDirectory), profiles, utcNow ?? (() => DateTimeOffset.UtcNow));
 
-    internal ProviderUnavailableHold? GetUnavailable(AgentDefinition agent)
+    internal ProviderUnavailableHold? GetUnavailable(AgentDefinition agent, string? overrideProfileName = null)
     {
-        if (agent.Subscription is not { } subscription) return null;
-        var profileName = LunaLaneNames.NormalizeProfileName(subscription.WorkerProfileName);
-        var identity = WorkerProviderCatalog.Default().ResolveProfile(profileName).Identity;
-        var cli = ProviderConnectionStatusAdapters.StatusCli(identity.Kind);
+        var selectedProfile = overrideProfileName ?? agent.Subscription?.WorkerProfileName;
+        if (selectedProfile is null) return null;
+        var profileName = LunaLaneNames.NormalizeProfileName(selectedProfile);
+        var provider = WorkerProviderCatalog.Default().ResolveProfile(profileName);
+        var cli = ProviderConnectionStatusAdapters.StatusCli(provider.Identity.Kind);
         if (cli is null) return null;
         var profile = profiles.Profiles.FirstOrDefault(item => item.Name.Equals(profileName, StringComparison.OrdinalIgnoreCase));
         if (profile is null) return null;
@@ -35,8 +36,9 @@ internal sealed class ProviderAvailabilityResolver(
         }
 
         return observation.Result is ProviderConnectionResult.ToolMissing or ProviderConnectionResult.SignedOut or ProviderConnectionResult.Expired
-            ? new(agent.Model.ProviderName, profile.Name, observation.Result, observation.ObservedAt,
-                ProviderUnavailableHold.DescribeFix(cli, identity.Kind, observation.Result))
+            ? new(overrideProfileName is null ? agent.Model.ProviderName : provider.ProviderName,
+                profile.Name, observation.Result, observation.ObservedAt,
+                ProviderUnavailableHold.DescribeFix(cli, provider.Identity.Kind, observation.Result))
             : null;
     }
 

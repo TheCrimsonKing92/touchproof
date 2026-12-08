@@ -31,27 +31,16 @@ public sealed partial class SqliteOrchestratorStateRepository
         CancellationToken cancellationToken = default)
     {
         ValidateConnectionObservation(profileId, observation);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (StateDbWriteSession.TryExecute(_dbPath, connection => WriteProviderConnectionObservation(profileId, observation, connection)))
+            return;
+
         var write = await BeginWriteAsync(nameof(SaveProviderConnectionObservationAsync), cancellationToken);
         await using var connection = write.Connection;
         try
         {
-            using var command = connection.CreateCommand();
-            command.CommandText = """
-                INSERT INTO provider_connection_observations
-                    (profile_id, execution_context, evidence_source, result, authentication_mode, observed_at)
-                VALUES ($profile, $context, $source, $result, $mode, $at)
-                ON CONFLICT(profile_id, execution_context) DO UPDATE SET
-                    evidence_source = excluded.evidence_source, result = excluded.result,
-                    authentication_mode = excluded.authentication_mode, observed_at = excluded.observed_at
-                WHERE excluded.observed_at >= provider_connection_observations.observed_at
-                """;
-            command.Parameters.AddWithValue("$profile", NormalizeConnectionProfileId(profileId));
-            command.Parameters.AddWithValue("$context", (int)observation.ExecutionContext);
-            command.Parameters.AddWithValue("$source", (int)observation.EvidenceSource);
-            command.Parameters.AddWithValue("$result", (int)observation.Result);
-            command.Parameters.AddWithValue("$mode", (int)observation.AuthenticationMode);
-            command.Parameters.AddWithValue("$at", observation.ObservedAt!.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            WriteProviderConnectionObservation(profileId, observation, connection);
             await RunNonQueryAsync(connection, "COMMIT", cancellationToken);
             write.Telemetry.Emit("commit");
         }
@@ -61,6 +50,28 @@ public sealed partial class SqliteOrchestratorStateRepository
             write.Telemetry.Emit("rollback", exception);
             throw;
         }
+    }
+
+    private static void WriteProviderConnectionObservation(string profileId, ProviderConnectionObservation observation,
+        SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO provider_connection_observations
+                (profile_id, execution_context, evidence_source, result, authentication_mode, observed_at)
+            VALUES ($profile, $context, $source, $result, $mode, $at)
+            ON CONFLICT(profile_id, execution_context) DO UPDATE SET
+                evidence_source = excluded.evidence_source, result = excluded.result,
+                authentication_mode = excluded.authentication_mode, observed_at = excluded.observed_at
+            WHERE excluded.observed_at >= provider_connection_observations.observed_at
+            """;
+        command.Parameters.AddWithValue("$profile", NormalizeConnectionProfileId(profileId));
+        command.Parameters.AddWithValue("$context", (int)observation.ExecutionContext);
+        command.Parameters.AddWithValue("$source", (int)observation.EvidenceSource);
+        command.Parameters.AddWithValue("$result", (int)observation.Result);
+        command.Parameters.AddWithValue("$mode", (int)observation.AuthenticationMode);
+        command.Parameters.AddWithValue("$at", observation.ObservedAt!.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        command.ExecuteNonQuery();
     }
 
     private static string NormalizeConnectionProfileId(string profileId)
