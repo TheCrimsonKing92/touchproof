@@ -10,6 +10,8 @@ public sealed class GoalRefinementTests
     [Xunit.Fact]
     public async Task FailedRefinementReviseResetsAndNextRunReadsRevisedBrief()
     {
+        const string originalCriterion = "Original criterion. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+        const string revisedCriterion = "Revised criterion. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
         var workspace = OrchestratorWorkspace.ForDirectory(CreateTempDirectory());
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         ModelFunctionCatalogStore.Save(workspace.ModelFunctionCatalogPath, new ModelFunctionCatalog([
@@ -17,7 +19,7 @@ public sealed class GoalRefinementTests
                 new ModelProfile("revision-refiner", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey))
         ]));
         var kernel = new AgentOrchestratorKernel();
-        var goal = kernel.CreateGoal("Original brief\n\n## Acceptance criteria\n\n1. Original criterion.");
+        var goal = kernel.CreateGoal("Original brief\n\n## Acceptance criteria\n\n1. " + originalCriterion);
         GoalRefinementWorkCoordinator.RecordPending(kernel, goal.Id);
         await repository.SaveAsync(kernel);
         GoalRefinementWorkCoordinator.TryEnsurePendingOutbox(workspace, goal.Id);
@@ -43,21 +45,21 @@ public sealed class GoalRefinementTests
         Xunit.Assert.True(SpecRefinementFailureResetEvaluation.Evaluate(workspace, goal));
 
         // A failed rerun can also leave a previously attached spec available for reuse.
-        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Old contract", ["Original criterion."],
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Old contract", [originalCriterion],
             VerificationClass.TestVerifiable, [], [])
         {
-            AcceptanceGateOwnedAcceptanceCriteria = ["Original criterion."],
-            CriterionEvidenceDeclarations = [new("Original criterion.")]
+            AcceptanceGateOwnedAcceptanceCriteria = [originalCriterion],
+            CriterionEvidenceDeclarations = [new(originalCriterion)]
         });
         await repository.SaveAsync(kernel);
         kernel = await repository.LoadAsync();
         goal = kernel.GetGoal(goal.Id);
-        Xunit.Assert.Equal("Original criterion.", Xunit.Assert.Single(goal.RefinedSpec!.CriterionEvidenceDeclarations).Criterion);
+        Xunit.Assert.Equal(originalCriterion, Xunit.Assert.Single(goal.RefinedSpec!.CriterionEvidenceDeclarations).Criterion);
         Xunit.Assert.Single(goal.CriterionEvidenceObligations);
         var store = SpecRefinementLaunchAttemptStore.ForWorkspace(workspace);
         store.Save(goal.Id, new SpecRefinementLaunchAttempt(DateTimeOffset.UtcNow, 3, DateTimeOffset.UtcNow,
             GoalRefinementWorkCoordinator.MessageId(goal.Id), workspace.SqliteStatePath));
-        const string revisedBrief = "Revised brief\n\n## Acceptance criteria\n\n1. Revised criterion.";
+        const string revisedBrief = "Revised brief\n\n## Acceptance criteria\n\n1. " + revisedCriterion;
         kernel.ReviseGoalBrief(goal.Id, revisedBrief,
             discardFailedRefinement: SpecRefinementFailureResetEvaluation.Evaluate(workspace, goal));
         GoalRefinementWorkCoordinator.ResetAfterBriefRevision(kernel, workspace, goal.Id);
@@ -69,8 +71,8 @@ public sealed class GoalRefinementTests
         Xunit.Assert.Empty(resetGoal.CriterionEvidenceObligations);
         Xunit.Assert.Null(store.Get(goal.Id));
         Xunit.Assert.True(GoalRefinementWorkCoordinator.HasPendingWork(resetGoal));
-        var goodProvider = new CountingResponseModelProvider("revision-refiner", """
-            {"behavioralContract":"New contract","acceptanceCriteria":[{"text":"Revised criterion.","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
+        var goodProvider = new CountingResponseModelProvider("revision-refiner", $$"""
+            {"behavioralContract":"New contract","acceptanceCriteria":[{"text":"{{revisedCriterion}}","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
             """);
         var processed = await GoalRefinementWorkCoordinator.ProcessAsync(repository, workspace,
             new InMemoryModelProviderRegistry([goodProvider]), WorkerProfileCatalog.Default(), goal.Id);
@@ -81,8 +83,8 @@ public sealed class GoalRefinementTests
         Xunit.Assert.Contains(goodProvider.LastRequest!.Messages,
             message => message.Content.Contains(revisedBrief, StringComparison.Ordinal));
         var refined = (await repository.LoadAsync()).GetGoal(goal.Id);
-        Xunit.Assert.Equal(["Revised criterion."], refined.RefinedSpec!.AcceptanceCriteria);
-        Xunit.Assert.Equal("Revised criterion.", Xunit.Assert.Single(refined.RefinedSpec.CriterionEvidenceDeclarations).Criterion);
+        Xunit.Assert.Equal([revisedCriterion], refined.RefinedSpec!.AcceptanceCriteria);
+        Xunit.Assert.Equal(revisedCriterion, Xunit.Assert.Single(refined.RefinedSpec.CriterionEvidenceDeclarations).Criterion);
         Xunit.Assert.False(SpecRefinementFailureResetEvaluation.Evaluate(workspace, refined));
         Xunit.Assert.Contains(refined.Timeline, entry => entry.Message == GoalRefinementWorkCoordinator.PendingPolicyReceipt);
     }
