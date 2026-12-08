@@ -52,7 +52,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
             new(oldGoal.Value, GoalStatus.Completed, _now.AddDays(-10)),
             new(recentGoal.Value, GoalStatus.Completed, _now.AddHours(-1))
         };
-        var retention = new TerminalBuildRootRetention(Storage, Registry(), _ => false, new FixedTimeProvider(_now));
+        var retention = new TerminalBuildRootRetention(Storage, Registry(),
+            TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), new FixedTimeProvider(_now));
 
         var result = retention.Run(facts, 1, 10, 0);
 
@@ -117,7 +118,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
                 new SpawnProcessIdentity(999999, _now.AddDays(-10), Path.Combine(_temp, "dotnet.exe")),
                 goal.Value, null, _now.AddDays(-10));
         var before = Snapshot(root);
-        var result = new TerminalBuildRootRetention(Storage, registry, _ => shape == "live", TimeProvider.System)
+        var result = new TerminalBuildRootRetention(Storage, registry,
+            TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => shape == "live"), TimeProvider.System)
             .Run(facts, 1, 10);
         Assert.Equal(before, Snapshot(root));
         Assert.Equal(0, result.ReclaimedCount);
@@ -305,7 +307,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var sizes = roots.Select(pair => Size(pair.Root)).ToArray();
         var reclaimedBytes = Size(eligible);
 
-        var result = new TerminalBuildRootRetention(Storage, registry, pid => pid == liveOwner,
+        var result = new TerminalBuildRootRetention(Storage, registry,
+            TerminalBuildRootOwnerIdentity.FromRunningProbe(pid => pid == liveOwner),
             new FixedTimeProvider(_now)).Run(facts, 1, 10, 0);
 
         Assert.Equal(eligible, Assert.Single(result.ReclaimedRoots));
@@ -338,7 +341,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var snapshots = roots.Select(pair => Snapshot(pair.Root)).ToArray();
         var sizes = roots.Select(pair => Size(pair.Root)).ToArray();
 
-        var result = new TerminalBuildRootRetention(Storage, Registry(), pid => pid == liveOwner,
+        var result = new TerminalBuildRootRetention(Storage, Registry(),
+            TerminalBuildRootOwnerIdentity.FromRunningProbe(pid => pid == liveOwner),
             new FixedTimeProvider(_now)).Run(facts, 1, 10);
 
         Assert.Empty(result.ReclaimedRoots);
@@ -394,7 +398,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
             Assert.True((File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0);
             Assert.True(File.Exists(Path.Combine(junction, "large.bin")));
 
-            var result = new TerminalBuildRootRetention(Storage, Registry(), _ => false,
+            var result = new TerminalBuildRootRetention(Storage, Registry(),
+                TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false),
                 new FixedTimeProvider(_now)).Run(
                 [new(parkedGoal.Value, GoalStatus.Parked, _now.AddDays(-10)),
                  new(terminalGoal.Value, GoalStatus.Completed, _now.AddDays(-10))], 1, 10, budget);
@@ -430,7 +435,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var incomplete = roots[2].Root;
         var lowerBound = 17L;
         var budget = Size(roots[1].Root) + lowerBound;
-        var result = new TerminalBuildRootRetention(Storage, Registry(), _ => false, TimeProvider.System,
+        var result = new TerminalBuildRootRetention(Storage, Registry(),
+            TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), TimeProvider.System,
             root => root == incomplete ? new(lowerBound, false) : new(Size(root), true))
             .Run(roots.Select(pair => pair.Fact).ToArray(), 1, 10, budget);
 
@@ -449,7 +455,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
     {
         var root = CreateRoot(new GoalId("11111111000000000000000000000000"));
         var fact = new StoredGoalRetentionFact("11111111000000000000000000000000", GoalStatus.Completed, _now.AddDays(-10));
-        var result = new TerminalBuildRootRetention(Storage, Registry(), _ => false, TimeProvider.System,
+        var result = new TerminalBuildRootRetention(Storage, Registry(),
+            TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), TimeProvider.System,
             _ => new(null, false)).Run([fact], days, 10, 0);
 
         Assert.Equal(expected, result.ReclaimedCount);
@@ -515,7 +522,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         return new OwnedRunRootRegistry(db);
     }
 
-    private TerminalBuildRootRetention Retention() => new(Storage, Registry(), _ => false, TimeProvider.System);
+    private TerminalBuildRootRetention Retention() => new(Storage, Registry(),
+        TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), TimeProvider.System);
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
