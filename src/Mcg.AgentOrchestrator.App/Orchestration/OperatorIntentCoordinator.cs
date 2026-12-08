@@ -243,7 +243,7 @@ internal sealed partial class OperatorIntentCoordinator
                 onlyDismissedHumanInput &= stored?.Verb == OperatorIntentVerbs.HumanInputDismiss;
                 if (stored is not null && (stored.Verb == OperatorIntentVerbs.CriterionEvidenceSupersede ||
                     stored.Verb == OperatorIntentVerbs.HumanInputDismiss ||
-                    OwnerQuestionAnswerHoldPreservation.ShouldPreserve(goal.CurrentHold, stored)))
+                    ShouldPreserveRecoveryHold(goal.CurrentHold, stored)))
                     preserveGoalHold = true;
 
                 if (stored?.Verb != OperatorIntentVerbs.TaskGraphRepair)
@@ -405,7 +405,7 @@ internal sealed partial class OperatorIntentCoordinator
                 preserveHold = (appliedVerbs.Count == 0 || preserveHold) &&
                     (attributionRetirement is not null ||
                      intent.Verb is OperatorIntentVerbs.CriterionEvidenceSupersede or OperatorIntentVerbs.HumanInputDismiss ||
-                     OwnerQuestionAnswerHoldPreservation.ShouldPreserve(goal.CurrentHold, intent));
+                     ShouldPreserveRecoveryHold(goal.CurrentHold, intent));
                 appliedVerbs.Add(intent.Verb);
                 if (!OperatorIntentBatchPolicy.CanShareTick(intent.Verb) &&
                     !OperatorIntentBatchPolicy.IsClarificationAnswer(intent))
@@ -452,6 +452,11 @@ internal sealed partial class OperatorIntentCoordinator
             OnlyDismissedHumanInput = appliedVerbs is [OperatorIntentVerbs.HumanInputDismiss]
         };
     }
+
+    private static bool ShouldPreserveRecoveryHold(GoalHoldState? hold, OperatorIntentRecord intent) =>
+        hold?.State == GoalHoldState.StrandedVerifyingRepeated
+            ? !OperatorIntentAdjudication.ReleasesCaseGHold(intent)
+            : OwnerQuestionAnswerHoldPreservation.ShouldPreserve(hold, intent);
 
     public IReadOnlyList<string> RejectPending(
         string goalId, string reason, string? reasonCode = null, IReadOnlySet<string>? intentIds = null)

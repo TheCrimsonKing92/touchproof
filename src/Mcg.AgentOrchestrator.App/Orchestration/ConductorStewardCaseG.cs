@@ -4,13 +4,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal enum ConductorStewardCaseGHold
-{
-    None,
-    LiveGate,
-    QueuedBehindOccupants
-}
-
 internal sealed class ConductorStewardCaseG(
     Func<GoalId, bool>? hasLiveAcceptanceAttempt,
     Func<GoalId, bool>? inUnreconciledGroupedGate,
@@ -20,6 +13,10 @@ internal sealed class ConductorStewardCaseG(
     Action? beginTick = null)
 {
     internal static readonly TimeSpan QuietThreshold = TimeSpan.FromMinutes(30);
+    internal const string Actor = "conductor";
+    internal const string Channel = "conductor-case-g";
+    internal const string ConductorPrecedentPrefix = "steward-case=G conductor head=";
+    internal const string StewardPrecedentPrefix = "steward-case=G trigger=";
 
     internal void BeginTick() => beginTick?.Invoke();
 
@@ -40,39 +37,16 @@ internal sealed class ConductorStewardCaseG(
         goal.Timeline.Count > 0 &&
         now - goal.Timeline.Max(item => item.OccurredAt) >= QuietThreshold;
 
-    internal IReadOnlyList<ConductorStewardTrigger> Detect(Goal goal, DateTimeOffset now) =>
-        Detect(goal, now, hasOpenTrigger: false, null, out _);
-
-    internal IReadOnlyList<ConductorStewardTrigger> Detect(Goal goal, DateTimeOffset now, bool hasOpenTrigger,
-        Func<Goal, bool?>? acceptanceHold, out ConductorStewardCaseGHold hold)
+    internal IReadOnlyList<ConductorStewardTrigger> Detect(Goal goal, DateTimeOffset now,
+        Func<Goal, bool?>? acceptanceHold = null)
     {
-        hold = ConductorStewardCaseGHold.None;
         var task = LastCompleted(goal);
-        var stranded = task is not null && IsStranded(goal, task, now);
-        if ((!stranded && !(hasOpenTrigger && goal.Status is GoalStatus.Verified or GoalStatus.Verifying)) ||
-            hasLiveAcceptanceAttempt is null ||
-            inUnreconciledGroupedGate is null || hasLandingEvidence is null || head is null)
-            return [];
+        if (task is null || !IsStranded(goal, task, now)) return [];
         string? sha;
         try
         {
-            if (hasLiveAcceptanceAttempt(goal.Id) || inUnreconciledGroupedGate(goal.Id))
-            {
-                hold = ConductorStewardCaseGHold.LiveGate;
-                return [];
-            }
-            if (hasLandingEvidence(goal)) return [];
-            var queued = acceptanceHold is null
-                ? queuedBehindOtherOccupants?.Invoke(goal.Id) ?? false
-                : acceptanceHold(goal);
-            if (queued is null) return [];
-            if (queued.Value)
-            {
-                hold = ConductorStewardCaseGHold.QueuedBehindOccupants;
-                return [];
-            }
-            if (!stranded || task is null) return [];
-            sha = head(goal);
+            if (GateSkipReason(goal, acceptanceHold) is not null) return [];
+            sha = head?.Invoke(goal);
         }
         catch { return []; }
         if (string.IsNullOrWhiteSpace(sha)) return [];
@@ -94,6 +68,44 @@ internal sealed class ConductorStewardCaseG(
             goal.RefinedSpec?.AcceptanceCriteria.ToArray() ?? [])];
     }
 
+    internal string? Recheck(Goal goal, TaskSpec task, ConductorStewardTrigger detection,
+        DateTimeOffset now, Func<Goal, bool?>? acceptanceHold)
+    {
+        if (goal.IsTerminal) return "goal-terminal";
+        if (!IsStranded(goal, task, now) || goal.Timeline.Max(item => item.OccurredAt) != detection.OccurredAt)
+            return "not-stranded";
+
+        BeginTick(); // Grouped attempts may have changed since detection.
+        return GateSkipReason(goal, acceptanceHold) ??
+            (string.Equals(head?.Invoke(goal), detection.CandidateSha, StringComparison.OrdinalIgnoreCase)
+                ? null : "head-changed");
+    }
+
+    private string? GateSkipReason(Goal goal, Func<Goal, bool?>? acceptanceHold)
+    {
+        if (hasLiveAcceptanceAttempt is null || inUnreconciledGroupedGate is null || hasLandingEvidence is null)
+            return "gate-state-unavailable";
+        if (hasLiveAcceptanceAttempt(goal.Id) || inUnreconciledGroupedGate(goal.Id)) return "live-gate";
+        if (hasLandingEvidence(goal)) return "landing-evidence";
+        var queued = acceptanceHold is null ? queuedBehindOtherOccupants?.Invoke(goal.Id) ?? false : acceptanceHold(goal);
+        return queued switch { true => "queued-gate", null => "live-census-unavailable", _ => null };
+    }
+
+    internal string? HoldReleaseReason(Goal goal, GoalHoldState hold)
+    {
+        if (goal.Status == GoalStatus.Parked) return "park-goal";
+        if (goal.IsTerminal) return "goal-terminal";
+        if (hasLandingEvidence?.Invoke(goal) == true) return "landing-evidence";
+        var currentHead = head?.Invoke(goal);
+        return !string.IsNullOrWhiteSpace(currentHead) &&
+            !hold.Blocker.StartsWith($"branch-head={currentHead} ", StringComparison.OrdinalIgnoreCase)
+                ? "new-candidate-head" : null;
+    }
+
+    internal static bool IsConductorRegate(OperatorIntentRecord intent) =>
+        intent is { Actor: Actor, ActorKind: OperatorActorKind.Agent, Channel: Channel,
+            Verb: OperatorIntentVerbs.Adjudicate, AuthenticationAssurance: OperatorIntentAdjudication.StewardAssurance };
+
     internal static string ComposeNote(ConductorStewardTrigger trigger, string workerResult) =>
         ConductorStewardCaseDAdmission.ComposeText(trigger.Evidence, workerResult);
 
@@ -104,7 +116,8 @@ internal sealed class ConductorStewardCaseG(
             .Where(reference => reference?.StartsWith("steward-case=", StringComparison.Ordinal) == true).ToArray();
         return string.Equals(payload.Shape?.Trim(), "reopen-regate", StringComparison.OrdinalIgnoreCase) &&
             cases.Length == 1 && cases[0] == "steward-case=G" &&
-            payload.Precedent?.StartsWith("steward-case=G trigger=", StringComparison.Ordinal) == true &&
+            (payload.Precedent?.StartsWith(StewardPrecedentPrefix, StringComparison.Ordinal) == true ||
+             payload.Precedent?.StartsWith(ConductorPrecedentPrefix, StringComparison.Ordinal) == true) &&
             IsStranded(goal, task, now);
     }
 
