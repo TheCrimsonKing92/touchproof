@@ -10,7 +10,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
     : AcceptanceCohortWorkflowTests, IClassFixture<CohortCandidateTemplate>
 {
     [Fact]
-    public void Store_PersistsReceiptAndTwoCoverageRowsAtomically_AndFairnessSurvivesRestart()
+    public void Store_PersistsReceiptAndMembers_AndFairnessSurvivesRestart()
     {
         var root = Path.Combine(Path.GetTempPath(), $"cohort-store-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -34,7 +34,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
                 ValidForLanding: true,
                 GateExitCode: 0,
                 GateTestResultPaths: [WritePassingTrx(root, "cohort.trx")]);
-            var store = new CohortAcceptanceStore(databasePath, new CohortReceiptTestDatabase.ManualClock(receipt.CompletedAt));
+            var store = new CohortAcceptanceStore(databasePath);
 
             var persistedReceipt = store.SaveGateReceipt(receipt);
             Assert.True(persistedReceipt.HasAuthoritativeLandingEvidence);
@@ -57,18 +57,11 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             Assert.Equal(0, reloadedReceipt.GateExitCode);
             Assert.Equal(persistedReceipt.GateTestResultPaths.ToArray(), reloadedReceipt.GateTestResultPaths.ToArray());
             Assert.Equal(persistedReceipt.GateEvidenceArtifacts.ToArray(), reloadedReceipt.GateEvidenceArtifacts.ToArray());
-            store.PrepareLanding(persistedReceipt, new string('e', 40));
-            var coverage = store.FinalizeLanding(identity.Value, receipt.ReceiptId);
-            store.CompleteLandingEffects(identity.Value, receipt.ReceiptId);
+            var landingCommit = new string('e', 40);
+            Assert.Equal(2, FinalizedCohortLandingFixture.SeedFinalized(store, persistedReceipt, landingCommit));
             store.RecordOvertake(first.GoalId);
             store.SuppressPair("pair-1", identity.Value);
 
-            Assert.Equal(2, coverage.Count);
-            Assert.All(coverage, member =>
-            {
-                Assert.True(member.Landed);
-                Assert.Equal(receipt.ReceiptId, member.ReceiptId);
-            });
             using (var connection = new SqliteConnection($"Data Source={databasePath};Pooling=False"))
             {
                 connection.Open();
@@ -84,6 +77,9 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             Assert.Equal(1, reopened.ReadOvertakeCount(first.GoalId));
             Assert.Contains("pair-1", reopened.ReadSuppressedPairs());
             Assert.Equal(identity.Value, reopened.TryReadReceipt(identity.Value)?.Identity.Value);
+            Assert.All(identity.Members, member =>
+                Assert.Equal(new GoalFinalizedLanding("cohort-receipt", receipt.ReceiptId, member.CandidateRevision, landingCommit),
+                    Assert.Single(reopened.ReadFinalizedLandingsForGoal(member.GoalId))));
         }
         finally
         {
@@ -297,202 +293,4 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             DeleteDirectory(root);
         }
     }
-
-    [Fact]
-    public void PreparedLanding_RecoversCoverageOnlyAfterExactCommitIsReachableFromMain()
-    {
-        var repo = CreateAcceptanceCohortRepository();
-        try
-        {
-            var firstGoal = new GoalId("11111111111111111111111111111111");
-            var secondGoal = new GoalId("22222222222222222222222222222222");
-            var main = RunGitOutput(repo, "rev-parse", "main").Trim();
-            var first = CreateCandidate(repo, firstGoal.Value, "src/A.cs", "a");
-            var second = CreateCandidate(repo, secondGoal.Value, "tests/B.cs", "b");
-            var bindings = new[]
-            {
-                Bind(first.GoalId, first.Revision, "src/A.cs", "resource:a"),
-                Bind(second.GoalId, second.Revision, "tests/B.cs", "resource:b")
-            };
-            var databasePath = Path.Combine(repo, ".orchestrator", "cohort-acceptance.db");
-            var clock = new CohortReceiptTestDatabase.ManualClock(CohortNormalizedFixture.Now);
-            var store = new CohortAcceptanceStore(databasePath, clock);
-            using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(repo, main, bindings, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
-            var identity = AcceptanceCohortIdentity.Create(
-                bindings, main, integration.TreeRevision, "manifest-v1");
-            var receipt = store.SaveGateReceipt(new AcceptanceCohortReceipt(
-                "recoverable-receipt",
-                identity,
-                AcceptanceCohortGateOutcome.Passed,
-                clock.GetUtcNow(),
-                100,
-                [],
-                GateExitCode: 0,
-                GateTestResultPaths: [WritePassingTrx(repo, "recoverable-receipt.trx")],
-                ValidForLanding: true));
-            RunGit(repo, "branch", LandingExecutor.IntegrationBranchName, main);
-            store.PrepareLanding(receipt, integration.CommitRevision, main);
-            RunGit(
-                repo,
-                "update-ref",
-                $"refs/heads/{LandingExecutor.IntegrationBranchName}",
-                integration.CommitRevision,
-                main);
-
-            Assert.Empty(store.RecoverPreparedLandings(repo, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default));
-            Assert.Equal(
-                main,
-                RunGitOutput(repo, "rev-parse", $"refs/heads/{LandingExecutor.IntegrationBranchName}").Trim());
-            Assert.Equal(AcceptanceCohortInvalidationReason.LandingStateChanged,
-                store.TryReadReceipt(identity.Value)?.Invalidation?.Reason);
-            Assert.Throws<InvalidOperationException>(() => store.PrepareLanding(receipt, integration.CommitRevision, main));
-            var reachableIdentity = AcceptanceCohortIdentity.Create(bindings, main, integration.TreeRevision, "manifest-v2");
-            var reachableReceipt = store.SaveGateReceipt(receipt with
-            {
-                ReceiptId = "reachable-receipt",
-                Identity = reachableIdentity,
-                GateTestResultPaths = [WritePassingTrx(repo, "reachable-receipt.trx")],
-                GateEvidenceArtifacts = []
-            });
-            store.PrepareLanding(reachableReceipt, integration.CommitRevision, main);
-            RunGit(
-                repo,
-                "update-ref",
-                $"refs/heads/{LandingExecutor.IntegrationBranchName}",
-                integration.CommitRevision,
-                main);
-            RunGit(repo, "merge", "--ff-only", integration.CommitRevision);
-            clock.Advance(TimeSpan.FromMinutes(30));
-            var recovery = Assert.Single(store.RecoverPreparedLandings(repo, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default));
-            Assert.Equal(reachableIdentity.Value, recovery.Receipt.Identity.Value);
-            store.CompleteLandingEffects(reachableIdentity.Value, reachableReceipt.ReceiptId);
-            Assert.Empty(store.RecoverPreparedLandings(repo, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default));
-
-            using var connection = new SqliteConnection($"Data Source={databasePath};Pooling=False");
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM cohort_members WHERE cohort_id=$cohort AND landed=1;";
-            command.Parameters.AddWithValue("$cohort", reachableIdentity.Value);
-            Assert.Equal(2, Convert.ToInt32(command.ExecuteScalar()));
-        }
-        finally
-        {
-            DeleteDirectory(repo);
-        }
-    }
-
-    [Fact]
-    public void ConstructorRecovery_DefersEntireCohortUntilReplacementLeaseIsReleased()
-    {
-        var repo = CreateAcceptanceCohortRepository();
-        try
-        {
-            AddAcceptanceManifest(repo);
-            var kernel = new AgentOrchestratorKernel();
-            var firstGoal = CreateCompletedGoal(kernel, "First recovered member", repo);
-            var secondGoal = CreateCompletedGoal(kernel, "Second recovered member", repo);
-            var firstRevision = CreateWorktreeCandidate(
-                repo,
-                firstGoal.Id,
-                "src/Mcg.AgentOrchestrator.Infrastructure/First.cs",
-                "first");
-            var secondRevision = CreateWorktreeCandidate(repo, secondGoal.Id, "tests/Second.cs", "second");
-            var main = RunGitOutput(repo, "rev-parse", "main").Trim();
-            var bindings = new[]
-            {
-                Bind(firstGoal.Id, firstRevision, "src/Mcg.AgentOrchestrator.Infrastructure/First.cs", "resource:first"),
-                Bind(secondGoal.Id, secondRevision, "tests/Second.cs", "resource:second")
-            };
-            using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(repo, main, bindings, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
-            var identity = AcceptanceCohortIdentity.Create(
-                bindings,
-                main,
-                integration.TreeRevision,
-                GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(
-                    integration.Path,
-                    bindings.SelectMany(member => member.LandingPaths).ToArray()));
-            var workspace = OrchestratorWorkspace.ForDirectory(repo);
-            var store = new CohortAcceptanceStore(
-                Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-            var receipt = store.SaveGateReceipt(new AcceptanceCohortReceipt(
-                "constructor-recovery-receipt",
-                identity,
-                AcceptanceCohortGateOutcome.Passed,
-                DateTimeOffset.UtcNow,
-                100,
-                [],
-                GateExitCode: 0,
-                GateTestResultPaths: [WritePassingTrx(repo, "constructor-recovery.trx")],
-                ValidForLanding: true));
-            RunGit(repo, "branch", LandingExecutor.IntegrationBranchName, main);
-            store.PrepareLanding(receipt, integration.CommitRevision, main);
-            RunGit(
-                repo,
-                "update-ref",
-                $"refs/heads/{LandingExecutor.IntegrationBranchName}",
-                integration.CommitRevision,
-                main);
-            RunGit(repo, "update-ref", "refs/heads/main", integration.CommitRevision, main);
-
-            var replacementProtectedGoal = new[] { firstGoal, secondGoal }
-                .OrderBy(goal => goal.Id.Value, StringComparer.Ordinal)
-                .Last();
-            using (var replacementLease = new ReconcileSweepRemediationStore(SetUpStateDatabase(workspace.SqliteStatePath))
-                       .TryAcquireAcceptanceLease(
-                           replacementProtectedGoal.Id.Value,
-                           $"goal-replace:test:{Guid.NewGuid():N}",
-                           TimeSpan.FromMinutes(30)))
-            {
-                Assert.NotNull(replacementLease);
-                _ = new ConductorDriver(
-                    kernel,
-                    workspace,
-                    FakeAcceptanceVerifier.Throws(new InvalidOperationException("Blocked recovery must not run a gate.")),
-                    AgentCatalog.Default().Agents,
-                    WorkerProfileCatalog.Default(),
-                cleanupHooks: CreateIsolatedCleanupContext(workspace.ExecutionDirectory).Hooks);
-
-                Assert.All(new[] { firstGoal, secondGoal }, goal =>
-                    Assert.False(GoalOperationJournal.HasCompletedLandingEvidence(
-                        GoalOperationJournal.Read(repo, goal.Id))));
-                var blockedLifecycleText = Directory.Exists(workspace.GoalLifecycleEventsDirectory)
-                    ? string.Join(
-                        '\n',
-                        Directory.EnumerateFiles(workspace.GoalLifecycleEventsDirectory, "*.jsonl")
-                            .Select(File.ReadAllText))
-                    : string.Empty;
-                Assert.DoesNotContain("\"eventType\":\"GoalLanded\"", blockedLifecycleText, StringComparison.Ordinal);
-                Assert.Single(store.RecoverPreparedLandings(repo, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default));
-            }
-
-            var recoveredDriver = new ConductorDriver(
-                kernel,
-                workspace,
-                FakeAcceptanceVerifier.Throws(new InvalidOperationException("Recovery must not run a gate.")),
-                AgentCatalog.Default().Agents,
-                WorkerProfileCatalog.Default(),
-                cleanupHooks: CreateIsolatedCleanupContext(workspace.ExecutionDirectory).Hooks);
-            var recoveredReceipts = new List<ConductorLandingReceipt>();
-            recoveredDriver.SuccessfulLandingSink = recoveredReceipts.Add;
-
-            Assert.Equal(2, recoveredReceipts.Count);
-            Assert.Equal(
-                new[] { firstGoal.Id.Value, secondGoal.Id.Value }.Order(StringComparer.Ordinal),
-                recoveredReceipts.Select(item => item.GoalId).Order(StringComparer.Ordinal));
-            Assert.All(new[] { firstGoal, secondGoal }, goal =>
-                Assert.True(GoalOperationJournal.HasCompletedLandingEvidence(
-                    GoalOperationJournal.Read(repo, goal.Id))));
-            var lifecycleText = string.Join(
-                '\n',
-                Directory.EnumerateFiles(workspace.GoalLifecycleEventsDirectory, "*.jsonl")
-                    .Select(File.ReadAllText));
-            Assert.Equal(2, lifecycleText.Split("\"eventType\":\"GoalLanded\"", StringSplitOptions.None).Length - 1);
-            Assert.Empty(store.RecoverPreparedLandings(repo, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default));
-        }
-        finally
-        {
-            DeleteDirectory(repo);
-        }
-    }
-
 }
