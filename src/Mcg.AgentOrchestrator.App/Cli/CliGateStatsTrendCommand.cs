@@ -277,6 +277,7 @@ internal static class CliGateStatsTrendCommand
             Warn(error, path, ex.Message);
             return new(null, null);
         }
+        if (total == 0 && imageValid && classes.Count == 0) git = 0;
         if (!imageValid || git > total) git = null;
         if (total is null || git is null) Warn(error, path, "total and/or git launch count unavailable");
         return new(total, git);

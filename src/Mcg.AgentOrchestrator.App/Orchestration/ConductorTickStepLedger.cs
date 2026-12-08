@@ -7,7 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // One tick owns this telemetry. Ambient scope reaches synchronous CLI/store seams,
 // but is restored on every exit and cannot keep recording after the tick ends.
-internal sealed class ConductorTickStepLedger
+internal sealed partial class ConductorTickStepLedger
 {
     private const string KernelReloadStepName = "kernel-reload";
     private const string BoardFillStepName = "board-fill";

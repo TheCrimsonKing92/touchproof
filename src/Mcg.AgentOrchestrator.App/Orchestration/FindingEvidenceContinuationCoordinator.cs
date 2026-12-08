@@ -43,8 +43,10 @@ internal static class FindingEvidenceContinuationCoordinator
     {
         continuation = null;
         reason = "candidate-unavailable";
-        var identity = driver._resolveCandidateIdentity(goal).Identity;
+        var identity = ConductorTickStepLedger.MeasureWalkSubstep("candidate-identity",
+            () => driver._resolveCandidateIdentity(goal)).Identity;
         var sha = driver._getPreReviewEvidenceContext(goal).CandidateSha?.Trim();
+        ConductorTickStepLedger.ObserveWalkSubstepCandidate(sha);
         if (identity is null || !ConductorGitRevisionReader.IsValid(sha)) return false;
         var settings = driver._getFindingEvidenceEngineSettings(goal);
         var selected = FindingEvidenceReceiptSelector.TrySelectReviewContinuation(goal, reviewer, sha!, identity,

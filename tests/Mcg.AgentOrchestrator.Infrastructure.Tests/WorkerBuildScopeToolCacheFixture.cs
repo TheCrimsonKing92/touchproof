@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -12,7 +13,20 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
     internal string Cache => Path.Combine(Parent, "cache");
     internal string Home => Path.Combine(Parent, "home");
     internal string Stub => Path.Combine(Parent, "dotnet.ps1");
+    private string FullBuildOutput => Path.Combine(Parent, "build-output");
     private static readonly string GitPath = ResolveGitPath();
+    private static readonly string HostPlatform = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
+    private static readonly string HostRid = $"{HostPlatform}-{RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}";
+    private static readonly string HostNative = $"runtimes/{HostRid}/native/stub-native.bin";
+    private static readonly string FallbackManaged = $"runtimes/{HostPlatform}/lib/net10.0/Stub.Host.dll";
+    private static readonly string[] RuntimeAssets =
+    [
+        "Mcg.AgentOrchestrator.Execution.dll", "Stub.Managed.dll", "de/Stub.Managed.resources.dll",
+        "stub-portable.bin", HostNative, FallbackManaged
+    ];
+
+    internal static IEnumerable<string> ExpectedClosure => RuntimeAssets.Concat(
+        ["WorkerBuildScopeTool.dll", "WorkerBuildScopeTool.runtimeconfig.json", "WorkerBuildScopeTool.deps.json", "manifest.json"]);
 
     private static string ResolveGitPath()
     {
@@ -57,7 +71,8 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
         WriteHome("global.json", "{}");
         WriteHome(".gitignore", "**/bin/\n**/obj/\n");
         InitGit(Home);
-        File.WriteAllText(Stub, """
+        WriteFullBuildOutput();
+        File.WriteAllText(Stub, $$"""
             # Replace only the external command. Both production scripts and their
             # git, validation, publication and receipt logic execute unchanged.
             function global:dotnet {
@@ -65,6 +80,7 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
                 $global:LASTEXITCODE = 0
                 if ($values.Count -eq 1 -and $values[0] -eq '--version') { '10.0.100-fixture'; return }
                 [IO.File]::AppendAllText($env:CACHE_VECTOR_LOG, (ConvertTo-Json -InputObject $values -Compress) + "`n")
+                if ($values.Count -eq 1 -and $values[0] -eq '--info') { $global:LASTEXITCODE = 9; return }
                 if ($values[0] -eq 'build' -and $values[1].EndsWith('WorkerBuildScopeTool.csproj')) {
                     if ($env:CACHE_BUILD_MODE -eq 'fail') { $global:LASTEXITCODE = 9; return }
                     if ($env:CACHE_BUILD_MODE -eq 'barrier') {
@@ -81,9 +97,9 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
                     if ($index -lt 0) { throw 'Scope build omitted --output.' }
                     $output = $values[$index + 1]
                     [void][IO.Directory]::CreateDirectory($output)
-                    [IO.File]::WriteAllText((Join-Path $output 'WorkerBuildScopeTool.dll'), 'fixture scope-tool output v1')
-                    [IO.File]::WriteAllText((Join-Path $output 'WorkerBuildScopeTool.runtimeconfig.json'), '{}')
-                    [IO.File]::WriteAllText((Join-Path $output 'WorkerBuildScopeTool.deps.json'), '{}')
+                    $buildOutput = Join-Path ([IO.Path]::GetDirectoryName($env:CACHE_STUB)) 'build-output'
+                    Get-ChildItem -LiteralPath $buildOutput | Copy-Item -Destination $output -Recurse -ErrorAction Stop
+                    if ($values -ccontains '-getProperty:NETCoreSdkPortableRuntimeIdentifier') { '{{HostRid}}' }
                     return
                 }
                 if ([IO.Path]::GetFileName($values[0]) -eq 'WorkerBuildScopeTool.dll') {
@@ -98,6 +114,12 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
                         finally { $ready.Dispose(); $release.Dispose() }
                     }
                     if ([IO.File]::ReadAllText($values[0]) -cne 'fixture scope-tool output v1') { throw 'Executed corrupt scope output.' }
+                    $toolDirectory = [IO.Path]::GetDirectoryName($values[0])
+                    foreach ($asset in @('{{string.Join("', '", RuntimeAssets)}}')) {
+                        if (-not (Test-Path -LiteralPath (Join-Path $toolDirectory $asset) -PathType Leaf)) {
+                            throw "Executed scope output without runtime asset: $asset"
+                        }
+                    }
                     @{ Projects = @('One.csproj'); RequestedProjects = @('One.csproj'); RequiredProjects = @('One.csproj')
                        MetadataDigest = 'none'; StableMetadataDigest = 'none'; Identity = 'fixture-scope-v1' } |
                         ConvertTo-Json | Set-Content -LiteralPath $values[2] -Encoding UTF8
@@ -117,6 +139,79 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
             & (Join-Path $env:CACHE_HOME 'scripts/Invoke-WorkerBuildCheck.ps1') $env:CACHE_PROJECT
             exit $LASTEXITCODE
             """);
+    }
+
+    private void WriteFullBuildOutput()
+    {
+        var otherWindows = HostRid == "win-x64" ? "win-arm64" : "win-x64";
+        var otherLinux = HostRid == "linux-x64" ? "linux-arm64" : "linux-x64";
+        var otherMac = HostRid == "osx-arm64" ? "osx-x64" : "osx-arm64";
+        var alternateNative = $"runtimes/{HostPlatform}/native/stub-native.bin";
+        string[] unusedAssets =
+        [
+            $"runtimes/{otherWindows}/native/stub-native.bin",
+            $"runtimes/{otherLinux}/native/stub-native.bin",
+            $"runtimes/{otherMac}/native/stub-native.bin",
+            alternateNative, "WorkerBuildScopeTool.pdb", "WorkerBuildScopeTool.exe", "unlisted.txt"
+        ];
+        foreach (var relative in RuntimeAssets.Concat(unusedAssets))
+        {
+            var path = Path.Combine(FullBuildOutput, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, relative);
+        }
+        File.WriteAllText(Path.Combine(FullBuildOutput, "WorkerBuildScopeTool.dll"), "fixture scope-tool output v1");
+        File.WriteAllText(Path.Combine(FullBuildOutput, "WorkerBuildScopeTool.runtimeconfig.json"), "{}");
+        File.WriteAllText(Path.Combine(FullBuildOutput, "WorkerBuildScopeTool.deps.json"), $$"""
+            {
+              "runtimeTarget": { "name": ".NETCoreApp,Version=v10.0", "signature": "" },
+              "targets": {
+                ".NETCoreApp,Version=v10.0": {
+                  "WorkerBuildScopeTool/1.0.0": {
+                    "dependencies": { "Mcg.AgentOrchestrator.Execution": "1.0.0" },
+                    "runtime": { "WorkerBuildScopeTool.dll": {} }
+                  },
+                  "Mcg.AgentOrchestrator.Execution/1.0.0": {
+                    "dependencies": { "Stub.Managed": "1.0.0", "Stub.Host": "1.0.0" },
+                    "runtime": { "Mcg.AgentOrchestrator.Execution.dll": {} }
+                  },
+                  "Stub.Managed/1.0.0": {
+                    "compile": { "ref/net10.0/Stub.Managed.dll": {} },
+                    "runtime": { "lib/net10.0/Stub.Managed.dll": {} },
+                    "resources": { "lib/net10.0/de/Stub.Managed.resources.dll": { "locale": "de" } },
+                    "native": { "native/stub-portable.bin": {} }
+                  },
+                  "Stub.Host/1.0.0": {
+                    "runtimeTargets": {
+                      "{{HostNative}}": { "rid": "{{HostRid}}", "assetType": "native" },
+                      "{{alternateNative}}": { "rid": "{{HostPlatform}}", "assetType": "native" },
+                      "runtimes/{{otherWindows}}/native/stub-native.bin": { "rid": "{{otherWindows}}", "assetType": "native" },
+                      "runtimes/{{otherLinux}}/native/stub-native.bin": { "rid": "{{otherLinux}}", "assetType": "native" },
+                      "runtimes/{{otherMac}}/native/stub-native.bin": { "rid": "{{otherMac}}", "assetType": "native" },
+                      "{{FallbackManaged}}": { "rid": "{{HostPlatform}}", "assetType": "runtime" }
+                    }
+                  }
+                }
+              },
+              "libraries": {
+                "WorkerBuildScopeTool/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                "Mcg.AgentOrchestrator.Execution/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                "Stub.Managed/1.0.0": { "type": "package", "serviceable": true, "sha512": "", "path": "stub.managed/1.0.0" },
+                "Stub.Host/1.0.0": { "type": "package", "serviceable": true, "sha512": "", "path": "stub.host/1.0.0" }
+              },
+              "runtimes": { "{{HostRid}}": ["{{HostPlatform}}", "any"] }
+            }
+            """);
+    }
+
+    internal void RestoreFullBuildOutput(string entry)
+    {
+        foreach (var source in Directory.EnumerateFiles(FullBuildOutput, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(entry, Path.GetRelativePath(FullBuildOutput, source));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(source, destination, overwrite: true);
+        }
     }
 
     private void WriteHome(string relative, string content)
