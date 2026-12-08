@@ -181,7 +181,8 @@ internal static partial class TerminalGoalSweep
         string? canonicalRepoRoot = null, OrchestratorProjectRegistry? projectRegistry = null,
         bool reclaimGoalRoots = true, bool requireSharedRootOwnership = false,
         ConductorAutonomyPolicy? policy = null, TimeProvider? timeProvider = null,
-        bool useIncrementalRetainedBytes = false)
+        bool useIncrementalRetainedBytes = false,
+        Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectGoalOwner = null)
     {
         ArgumentNullException.ThrowIfNull(storageRoot);
         ArgumentNullException.ThrowIfNull(state);
@@ -251,7 +252,10 @@ internal static partial class TerminalGoalSweep
                     path => GoalStoreReadFailureLabeler.Describe(path, repoRoot, projectRegistry));
                 if (read.Unavailable.Count == 0 || read.ReadableStoreCount > 0)
                     retentionSummary = new TerminalBuildRootRetention(storageRoot, registry,
-                        isOwnerRunning ?? TerminalBuildRootRetention.IsOwnerProcessRunning, timeProvider ?? TimeProvider.System,
+                        inspectGoalOwner ?? (isOwnerRunning is null
+                            ? TerminalBuildRootOwnerIdentity.Inspect
+                            : TerminalBuildRootOwnerIdentity.FromRunningProbe(isOwnerRunning)),
+                        timeProvider ?? TimeProvider.System,
                         useIncrementalRetainedBytes && maxBytes is null ? state.RetainedBytes.ForStorage(storageRoot) : null)
                         .Run(read.ReadableFacts, retentionDays, MaxTerminalBuildRootReclaimsPerSweep, maxBytes).SummaryLine;
                 if (retentionDays > 0 && SchemaBehindGoalIdReader.TryReadAll(read.Unavailable, out var fallbackIds))

@@ -54,7 +54,8 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
     }
 
     internal static async Task<AcceptanceVerificationResult> CompleteWithLateRemoteAsync(
-        Action<AcceptanceGateProgress>? progress = null, Action<string>? progressLine = null, bool confirmRemoteStart = false)
+        Action<AcceptanceGateProgress>? progress = null, Action<string>? progressLine = null,
+        bool confirmRemoteStart = false, bool submissionBeforeDiscardCheck = true)
     {
         using var scenario = Create(out var clock);
         var pendingSubmission = new TaskCompletionSource<RemoteLaneSubmission>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -64,10 +65,16 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
         var handle = new FakeRemoteLaneExecutor.Handle(clock.GetUtcNow());
         var queuedHandle = new QueuedHandle(handle);
         RemoteLaneResult? lateResult = null;
+        Task? startObservedBeforeDiscard = null;
         var started = Signal();
         var localDecided = Signal();
+        var superseded = Signal();
         var discard = Signal();
         var releaseOtherLane = Signal();
+        scenario.Overrides.OnRemoteLaneOutcomeForTests = (lane, outcome) =>
+        {
+            if (lane == Lane && outcome == RemoteLaneOutcomeCode.SupersededByLocal) superseded.TrySetResult();
+        };
         scenario.BeforeLocal = (index, token) => index == 1 ? releaseOtherLane.Task.WaitAsync(token) : Task.CompletedTask;
         scenario.OnProgress = status =>
         {
@@ -77,7 +84,15 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
             if (status.Phase == "remote-lane-decided")
             {
                 if (confirmRemoteStart) handle.Publish(lateResult!);
+                else if (submissionBeforeDiscardCheck)
+                {
+                    ReturnLateSubmission();
+                    startObservedBeforeDiscard = Event(queuedHandle.StartRead.Task, "late submission start read before discard check");
+                }
                 localDecided.TrySetResult();
+                // Hold the decision callback before it cancels the remote wait. The test also awaits
+                // this task so a missing event surfaces even if the progress reporter swallows the exception.
+                startObservedBeforeDiscard?.GetAwaiter().GetResult();
             }
             if (status.Phase == "remote-lane-discard") discard.TrySetResult();
         };
@@ -100,11 +115,12 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
             }
             else clock.Advance(800);
             await Event(localDecided.Task, "local verdict settled before remote verdict");
-            if (!confirmRemoteStart)
+            if (startObservedBeforeDiscard is not null) await startObservedBeforeDiscard;
+            else if (!confirmRemoteStart)
             {
+                await Event(superseded.Task, "coordinator recorded superseded lane with submission pending");
                 Assert.False(started.Task.IsCompleted);
-                handle.Publish(lateResult);
-                pendingSubmission.SetResult(new(handle));
+                ReturnLateSubmission();
             }
             await Event(discard.Task, "late remote verdict discarded");
             await Event(handle.Abandoned.Task, "late handle abandoned");
@@ -119,12 +135,29 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
             await stop.CancelAsync();
             await Drain(gate);
         }
+
+        void ReturnLateSubmission()
+        {
+            handle.Publish(lateResult!);
+            queuedHandle.Start();
+            pendingSubmission.SetResult(new(queuedHandle));
+        }
     }
 
     private sealed class QueuedHandle(FakeRemoteLaneExecutor.Handle handle) : IRemoteLaneHandle
     {
         private volatile bool _hasStarted;
-        public bool HasStartedExecution => _hasStarted;
+        internal TaskCompletionSource StartRead { get; } = Signal();
+
+        public bool HasStartedExecution
+        {
+            get
+            {
+                var hasStarted = _hasStarted;
+                if (hasStarted) StartRead.TrySetResult();
+                return hasStarted;
+            }
+        }
         public DateTimeOffset? NewestHeartbeat => handle.NewestHeartbeat;
         public RemoteLaneResult? TryGetResult() => handle.TryGetResult();
         public void Abandon() => handle.Abandon();
