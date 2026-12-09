@@ -74,7 +74,8 @@ internal sealed class OwnerConsoleStartupLoader(OwnerConsoleViewModelBuilder bui
                 activityLoaded(loaded);
                 Update(current =>
                 {
-                    loadedInputs = inputs with { RecentEvents = loaded.Recent, LastConductEvent = loaded.LastActivity, LandedToday = loaded.LandedToday };
+                    loadedInputs = inputs with { RecentEvents = loaded.Recent, LastConductEvent = loaded.LastActivity,
+                        LandedToday = loaded.LandedToday, RestartContext = loaded.RestartContext };
                     loadedEvidence = resolved;
                     return builder.WithActivity(current, loadedInputs, loadedEvidence) with { ActivityState = null };
                 });
