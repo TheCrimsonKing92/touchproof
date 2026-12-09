@@ -65,29 +65,42 @@ internal sealed partial class GoalDispatchOperations
                 !ProviderHoldAgentSubstitution.TryGetSubscriptionCooldown(goal, task, assigned, utcNow(), out _))
             .Where(task => !excludedTaskIds.Contains(task.Id)).ToArray();
         // Workspaces without a saved roster could already have assignments from the in-memory defaults.
-        // Keep an omitted seat's binding for provider holds. It remains outside the launch inventory.
+        // Keep an omitted binding for its hold and allow its assigned task to resume after sign-in.
         var omittedSeats = new Dictionary<AgentId, AgentDefinition>();
+        var omittedTaskIds = new HashSet<TaskId>();
         if (providerAvailability is not null)
         {
             foreach (var task in offlineRepairCandidates)
             {
-                if (FormerDefaultSeats.FirstOrDefault(seat => seat.Id == task.AssignedAgentId && seat.Role == task.RequiredRole) is { } seat &&
-                    !omittedSeats.ContainsKey(seat.Id) && !agents.Any(agent => agent.Id == seat.Id) &&
-                    DispatchReadinessRules.IsRefinementEligible(goal, task) &&
-                    DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length == 0 &&
-                    providerAvailability.GetUnavailable(seat) is not null)
-                {
-                    omittedSeats.Add(seat.Id, seat with { Status = AgentStatus.Offline });
-                }
+                if (FormerDefaultSeats.FirstOrDefault(seat => seat.Id == task.AssignedAgentId && seat.Role == task.RequiredRole) is not { } seat ||
+                    agents.Any(agent => agent.Id == seat.Id) ||
+                    !DispatchReadinessRules.IsRefinementEligible(goal, task) ||
+                    DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length != 0)
+                    continue;
+
+                var profileName = WorkerProfileDispatcher.ResolveSubscriptionProfileName(seat);
+                var (hold, signedIn) = providerAvailability.GetAvailabilityForProfile(profileName, seat.Model.ProviderName);
+                if (hold is null && (!signedIn || !goal.Timeline.Any(evt =>
+                        evt.TaskId == task.Id && evt.Kind == ProgressKind.TaskNote &&
+                        evt.Message.StartsWith(
+                            $"{ProviderUnavailableHold.ReasonCode}: provider={seat.Model.ProviderName}; profile={profileName};",
+                            StringComparison.Ordinal))))
+                    continue;
+
+                omittedTaskIds.Add(task.Id);
+                omittedSeats.TryAdd(seat.Id, hold is null ? seat : seat with { Status = AgentStatus.Offline });
             }
         }
         var offlineAssignments = OfflineAssignedAgentRedelegation.Apply(kernel, goal, agents,
-            offlineRepairCandidates.Where(task => task.AssignedAgentId is not { } id || !omittedSeats.ContainsKey(id))
-                .Select(task => task.Id));
+            offlineRepairCandidates.Select(task => task.Id).Where(id => !omittedTaskIds.Contains(id)));
         goal = kernel.GetGoal(goal.Id);
         var inventory = InventoryAssignedDispatchAgents.ForBatch(workspace, goal, agents, profiles, excludedTaskIds);
         excludedTaskIds = excludedTaskIds.Concat(offlineAssignments.ExcludedTaskIds).Concat(inventory.Blocked.Keys).ToHashSet();
-        IReadOnlyList<AgentDefinition> assignedBindings = omittedSeats.Count == 0 ? agents : [.. agents, .. omittedSeats.Values];
+        // Recovered seats can serve their existing assignments. Keep them out of the substitution pool.
+        IReadOnlyList<AgentDefinition> assignedBindings = omittedSeats.Count == 0 ? agents :
+            [.. agents, .. omittedSeats.Values.Select(seat => seat with { Status = AgentStatus.Offline })];
+        IReadOnlyList<AgentDefinition> dispatchAgents = omittedSeats.Count == 0 ? inventory.Agents :
+            [.. inventory.Agents, .. omittedSeats.Values.Where(seat => seat.Status == AgentStatus.Available)];
         var safeBatch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, assignedBindings, approveHighRiskOwnership, excludedTaskIds, utcNow());
         EnsureRefinedForSelectedTasks(kernel, workspace, providers, goal, safeBatch.TaskIds);
         goal = kernel.GetGoal(goal.Id);
@@ -99,12 +112,12 @@ internal sealed partial class GoalDispatchOperations
         var cheapModel = ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy);
         var mechanicalReworkCheap = ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy);
         string ResolveProfile(Goal viewGoal, TaskSpec viewTask, AgentDefinition agent) =>
-            omittedSeats.ContainsKey(agent.Id)
+            omittedSeats.GetValueOrDefault(agent.Id)?.Status == AgentStatus.Offline
                 ? WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent)
                 : WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent, viewGoal, viewTask, profiles,
                     sandbox, commandExists, cheapFirst, cheapModel, mechanicalReworkCheap, claudeAuthProbe);
         Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight = (viewGoal, viewTask, holdScope) =>
-            WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, inventory.Agents, profiles,
+            WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, dispatchAgents, profiles,
                 workerExecutionDirectory, utcNow(),
                 allowGitReference: sandbox.Enabled,
                 commandExists: commandExists, claudeAuthProbe: claudeAuthProbe, sandboxOptions: sandbox,
@@ -114,14 +127,15 @@ internal sealed partial class GoalDispatchOperations
                 targetHome: WorkerTargetHomeFactory.For(home, workspace));
         if (admitProviderBudgetProbe)
             ProviderBudgetProbeAdmission.Apply(kernel, goal, safeBatch.TaskIds.Where(taskId =>
-                kernel.GetTask(goal.Id, taskId).AssignedAgentId is not { } id || !omittedSeats.ContainsKey(id)).ToArray(), preflight, utcNow());
+                kernel.GetTask(goal.Id, taskId).AssignedAgentId is not { } id ||
+                omittedSeats.GetValueOrDefault(id)?.Status != AgentStatus.Offline).ToArray(), preflight, utcNow());
         new ProviderHoldAgentSubstitution(kernel, assignedBindings, preflight, utcNow, providerAvailability, ResolveProfile)
             .ApplyBatch(goal, safeBatch.TaskIds);
         ProviderUnavailableHold? GetUnavailable(TaskId taskId)
         {
             var currentGoal = kernel.GetGoal(goal.Id);
             var task = kernel.GetTask(goal.Id, taskId);
-            var assigned = inventory.Agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId)
+            var assigned = dispatchAgents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId)
                 ?? (task.AssignedAgentId is { } id ? omittedSeats.GetValueOrDefault(id) : null);
             return providerAvailability is not null && assigned is not null
                 ? providerAvailability.GetUnavailableForProfile(ResolveProfile(currentGoal, task, assigned)) : null;
@@ -149,7 +163,7 @@ internal sealed partial class GoalDispatchOperations
         var batch = WorkerProfileDispatcher.PrepareSubscriptionReadyBatch(
             kernel,
             goal,
-            inventory.Agents,
+            dispatchAgents,
             profiles,
             workspace.PromptDirectory,
             workerExecutionDirectory,
@@ -252,7 +266,7 @@ internal sealed partial class GoalDispatchOperations
             batch.Dispatches.Select(dispatch => dispatch.Task.Id)
                 .Except(provisioningFailures.Select(failure => failure.TaskId)).ToHashSet(),
             refreshBeforeStart: false,
-            agents,
+            dispatchAgents,
             profiles,
             providers,
             checkpointBeforeWorkerStart,

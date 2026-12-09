@@ -74,6 +74,53 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
     }
 
     [Fact]
+    public async Task PersistedDefaultAssignment_OmittedSeatHoldsAndDispatchesAfterSignIn()
+    {
+        using var fixture = new Fixture();
+        await fixture.SaveKernelAsync();
+        var roster = await fixture.ComposeClaudeOnlyRosterAsync();
+        Assert.DoesNotContain(roster, agent => agent.Id == CodexDeveloper.Id);
+        var goalId = fixture.Goal.Id;
+        var taskId = fixture.Task.Id;
+        var restored = await fixture.Evidence.LoadAsync();
+        fixture.DispatchNow = Now.AddSeconds(1);
+        await fixture.Evidence.SaveProviderConnectionObservationAsync("claude-cli",
+            new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
+                ProviderConnectionResult.SignedOut, ObservedAt: fixture.DispatchNow));
+
+        var held = fixture.Start(restored, roster, admitProviderBudgetProbe: true);
+
+        Assert.Empty(held.Dispatches);
+        Assert.Empty(held.Processes.Tasks);
+        Assert.Equal(GoalStatus.Active, restored.GetGoal(goalId).Status);
+        var assigned = restored.GetTask(goalId, taskId);
+        Assert.Equal(WorkTaskStatus.Assigned, assigned.Status);
+        Assert.Equal(CodexDeveloper.Id, assigned.AssignedAgentId);
+        Assert.Null(assigned.LastDispatch);
+        var diagnostic = Assert.Single(held.BlockedDiagnostics, item => item.Reason == "provider-unavailable");
+        Assert.Equal(taskId.Value, diagnostic.TaskId);
+        var details = Assert.Single(diagnostic.Details!);
+        Assert.Contains("provider=OpenAI", details);
+        Assert.Contains("state=SignedOut", details);
+        Assert.Contains("codex login", details);
+
+        await fixture.Evidence.SaveAsync(restored);
+        restored = await fixture.Evidence.LoadAsync();
+        fixture.DispatchNow = Now.AddSeconds(2);
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedIn, fixture.DispatchNow);
+
+        var released = fixture.Start(restored, roster, admitProviderBudgetProbe: true);
+
+        Assert.Empty(released.BlockedDiagnostics);
+        var dispatch = Assert.Single(released.Dispatches).Task;
+        Assert.Equal(taskId, dispatch.Id);
+        Assert.Equal(CodexDeveloper.Id, dispatch.AssignedAgentId);
+        Assert.Equal("codex-cli", dispatch.LastDispatch!.WorkerName);
+        Assert.Equal(taskId, Assert.Single(released.Processes.Tasks).Id);
+        Assert.Equal(0, fixture.CheckCalls);
+    }
+
+    [Fact]
     public async Task NoSameRoleSeatOnAvailableProvider_HoldsWithTypedReasonAndReleasesOnSignedIn()
     {
         var claudeTester = AgentCatalog.AnthropicDefault().Agents.Single(agent => agent.Role == AgentRole.Tester);
