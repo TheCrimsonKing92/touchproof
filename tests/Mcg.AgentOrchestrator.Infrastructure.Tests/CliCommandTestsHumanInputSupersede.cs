@@ -369,7 +369,7 @@ public sealed class CliCommandTestsHumanInputSupersede : CliCommandTestBase
               "acceptanceCriteria": ["Charge applied"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -383,7 +383,7 @@ public sealed class CliCommandTestsHumanInputSupersede : CliCommandTestBase
             CollaborationItemType.Clarification,
             goal.Id.Value,
             "Spec clarification needed: Stripe or Paddle?",
-            "Fork kind: external-contract\nQuestion: Stripe or Paddle?",
+            "Fork kind: security\nQuestion: Stripe or Paddle?",
             correlationKey);
         Assert.True(await store.TryResolveAsync(
             correlationKey,

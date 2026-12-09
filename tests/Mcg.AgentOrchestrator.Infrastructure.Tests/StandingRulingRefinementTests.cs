@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: each scenario owns its collaboration database, ruling file and logs.
 public sealed class StandingRulingRefinementTests
 {
-    private const string ForkKind = "ownership-lifecycle";
+    private const string ForkKind = "security";
     private const string TopicKey = "file-identity-cache";
     private const string Question = "What should key the in-process cache?";
     private const string Decision = "Use the file identity. Keep the normalized path for display only.";
@@ -59,7 +59,7 @@ public sealed class StandingRulingRefinementTests
         var actual = await AssertClarificationAsync(scenario, await scenario.RefineAsync());
 
         Assert.Equal(TopicKey, actual.Subject);
-        Assert.Equal($"""
+        var expectedBody = $"""
             Question: {Question}
             Fork kind: {ForkKind}
             Topic key: {TopicKey}
@@ -69,7 +69,8 @@ public sealed class StandingRulingRefinementTests
             Please provide your answer to resolve this ambiguity before the goal can proceed.
 
             Goal objective: {Objective}
-            """, actual.Body);
+            """;
+        Assert.Equal(expectedBody.ReplaceLineEndings("\n"), actual.Body.ReplaceLineEndings("\n"));
         Assert.Equal($"spec-clarification:{scenario.GoalId.Value}:{TopicKey}", actual.CorrelationKey);
         Assert.DoesNotContain(scenario.PolicyMessages(),
             message => message.Contains("standing ruling", StringComparison.OrdinalIgnoreCase));

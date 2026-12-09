@@ -23,7 +23,7 @@ internal sealed class ClarifyingGoalRefinerProvider : IModelProvider
               "decisions": [],
               "forks": [
                 {
-                  "kind": "external-contract",
+                  "kind": "security",
                   "topicKey": "goal-create-api-contract",
                   "refinerConfidence": "low",
                   "blastRadius": "high",

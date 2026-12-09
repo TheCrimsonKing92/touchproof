@@ -588,5 +588,6 @@ internal static partial class GoalRefinementWorkCoordinator
             new SpecRefinerPrecedentStore(workspace.SpecRefinerPrecedentsPath),
             workerProfiles,
             rawOutputDirectory: workspace.LogDirectory,
-            rawOutputStamp: rawOutputStamp);
+            rawOutputStamp: rawOutputStamp,
+            briefGapRepository: new GitBriefGapRepository(workspace.ExecutionDirectory, workspace.IntegrationBranch));
 }
