@@ -388,9 +388,16 @@ public static partial class GoalWorktrees
             if (resumed.Status != GoalWorktreeRebaseStatus.Rebased)
                 return resumed;
 
+            if (pending!.RatchetOnly)
+            {
+                return new(GoalWorktreeRebaseStatus.Failed, branch,
+                    $"Saved ratchet merge for {branch} still requires a build check and evidence rebind before Developer dispatch.",
+                    [], null);
+            }
+
             try
             {
-                pending!.Complete();
+                pending.Complete();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

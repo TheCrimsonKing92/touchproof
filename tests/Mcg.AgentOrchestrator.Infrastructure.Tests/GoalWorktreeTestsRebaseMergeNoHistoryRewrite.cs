@@ -261,6 +261,51 @@ public sealed class GoalWorktreeTestsRebaseMergeNoHistoryRewrite : GoalWorktreeT
             GoalBranchMainMerge.TryMergeMainIntoGoalBranch(fixture.Repository, goal.Id).Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CliWorkspaceRebasePreservesPendingRatchetBuildForDeveloperDispatch(bool buildPasses)
+    {
+        var (kernel, goal) = ConductorDriverTests.SimpleGoal();
+        using var fixture = new AdditiveConflictGitFixture(RatchetFiles(), goal.Id);
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
+            ["acceptance evidence"], VerificationClass.TestVerifiable, [], []));
+        kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance, "seed",
+            CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: fixture.OriginalHead);
+        var pending = LeaveAdditiveValidationPending(fixture);
+        Assert.True(pending.RatchetOnly);
+        var workspace = OrchestratorWorkspace.ForDirectory(fixture.Repository);
+        IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+        var providers = new InMemoryModelProviderRegistry([]);
+        var profiles = WorkerProfileCatalog.Default();
+        Goal? currentGoal = goal;
+
+        var output = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
+            ["workspace", "rebase"], kernel, workspace, ref agents, providers, ref profiles, ref currentGoal,
+            cleanupContext: CreateIsolatedCleanupContext(workspace.ExecutionDirectory)));
+
+        var builtHeads = new List<string>();
+        var integration = new RatchetConflictDispatchIntegration(kernel, fixture.Repository, TrunkBranchName.Default,
+            workspace.ConductEventsLogPath, path =>
+            {
+                builtHeads.Add(Git(path, "rev-parse", "HEAD").Trim());
+                return buildPasses ? new(true, 0, "build passes") : new(true, 1, "ratchet build failed");
+            });
+        var preserved = GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree);
+        var result = integration.IntegrateMainBeforeDeveloperDispatch(goal);
+
+        Assert.Equal(pending.CandidateHead, Assert.Single(builtHeads));
+        Assert.Equal(buildPasses, result.CanDispatch);
+        Assert.Equal(pending, preserved);
+        Assert.Contains("still requires a build check and evidence rebind before Developer dispatch", output);
+        Assert.Null(GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree));
+        var expectedHead = buildPasses ? pending.CandidateHead : fixture.OriginalHead;
+        Assert.Equal(expectedHead, Git(fixture.Worktree, "rev-parse", "HEAD").Trim());
+        Assert.Equal(expectedHead, Assert.Single(goal.OutstandingCriterionEvidenceObligations).ExpectedCandidateSha);
+        if (!buildPasses)
+            Assert.Contains("ratchet build failed", result.Message);
+    }
+
     private static GoalWorktrees.PendingAdditiveMergeValidation LeaveAdditiveValidationPending(AdditiveConflictGitFixture fixture)
     {
         var scans = 0;
