@@ -82,7 +82,8 @@ public sealed class LaunchLockAttributionTests
         for (var i = 0; i < lines.Length; i++)
             Assert.StartsWith($"LAUNCH_LOCK_BY_CLASS pid=4242 class=Class{59 - i:D2} launches={60 - i} ", lines[i]);
         Assert.Equal("LAUNCH_LOCK_BY_CLASS pid=4242 class=Class59 launches=60 create_ms_total=60000.000 " +
-            "by_entry=AcquireConsoleForChildSpawn:0,AcquireSuppressedChildSpawn:0,AcquireErrorModeForChildSpawn:0,Start:0,GitCli:60", lines[0]);
+            "by_entry=AcquireConsoleForChildSpawn:0,AcquireSuppressedChildSpawn:0,AcquireErrorModeForChildSpawn:0,Start:0,GitCli:60 " +
+            "wait_ms_total=0.000 wait_max_ms=0.000", lines[0]);
     }
 
     [Fact]
