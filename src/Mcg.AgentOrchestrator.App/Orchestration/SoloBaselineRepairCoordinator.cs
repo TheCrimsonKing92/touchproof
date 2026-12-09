@@ -383,7 +383,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                     $"Waiting for focused attribution of check {finding.Check}, test {finding.Identity}, request {requestKey}.", request));
                 if (Escalated(observation) && observation.Reconciled is null) continue;
 
-                var result = observation.Reconciled ?? RunSoloRepairCheck(requestKey, finding, candidate, main,
+                var result = observation.Reconciled ?? RunSoloRepairCheck(goal.Id.Value, requestKey, finding, candidate, main,
                     pending, runBaseline: true, allowCandidatePass: allowCandidatePass);
                 if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
                 if (result.Outcome == "passed")
@@ -513,7 +513,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             {
                 if (pass.HasValue && main != finding.Baseline)
                 {
-                    validation ??= RunSoloRepairCheck(validationKey, finding, main, main, pending, runBaseline: false);
+                    validation ??= RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                     if (validation.Outcome == "passed" && observeRevisions(goal) == current &&
                         _store.RetireEscalatedLinkFixedOnMain(goal.Id.Value, finding, main, validationKey))
                         continue;
@@ -535,7 +535,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             // The original attribution already established failure at the finding's baseline.
             if (validation is null && (landed is not null || main != finding.Baseline))
             {
-                validation = RunSoloRepairCheck(validationKey, finding, main, main, pending, runBaseline: false);
+                validation = RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                 if (validation.Outcome == "passed" && pass is { } validationTick)
                 {
                     foreach (var validated in unvalidatedBindings.Where(binding => landed is null || landings.ContainsKey(binding.Key)))
@@ -785,7 +785,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         return resolver.TryResolve(repair, out var evidence) ? evidence!.IntegrateSha : null;
     }
 
-    private SoloRepairCheckReceipt RunSoloRepairCheck(string key, SoloRepairFinding finding, string checkoutSha,
+    private SoloRepairCheckReceipt RunSoloRepairCheck(string goalId, string key, SoloRepairFinding finding, string checkoutSha,
         string baselineSha, Dictionary<string, SoloRepairCheckRequest> pending, bool runBaseline, bool allowCandidatePass = false)
     {
         var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, checkoutSha, baselineSha,
@@ -794,7 +794,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (finding.Request is null)
             return new("unresolved", "An exact focused verifier execution is required.", []);
         var request = new SoloRepairCheckRequest(key, finding, checkoutSha, baselineSha, runBaseline,
-            allowCandidatePass, proofIdentity);
+            allowCandidatePass, proofIdentity, GoalId: goalId);
         if (checkAttempts is null)
             return SoloRepairCheckRunner.Run(workspace, _store, verifier, acquireStableSlot, request);
 
