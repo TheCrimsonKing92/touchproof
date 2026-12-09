@@ -23,6 +23,7 @@ internal interface IOwnedRunRootProcessInspector
 internal interface IOwnedRunRootFileSystem
 {
     bool DirectoryExists(string path);
+    bool IsDirectoryAbsent(string path);
     void DeleteDirectory(string path);
 }
 
@@ -216,6 +217,23 @@ internal sealed class SystemOwnedRunRootProcessInspector : IOwnedRunRootProcessI
 internal sealed class SystemOwnedRunRootFileSystem : IOwnedRunRootFileSystem
 {
     public bool DirectoryExists(string path) => Directory.Exists(path);
+
+    public bool IsDirectoryAbsent(string path)
+    {
+        try
+        {
+            // Directory.Exists also returns false when the path cannot be inspected.
+            return (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     public void DeleteDirectory(string path) => Directory.Delete(path, recursive: true);
 }

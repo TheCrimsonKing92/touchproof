@@ -8,11 +8,12 @@ using System.Text.Json.Serialization;
 public sealed class DeveloperBuildReportEvidenceClosureTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void StoredBuildReport_ClosesAutomaticallyAndPreservesAuthority(bool historical)
+    [InlineData(true, "")]
+    [InlineData(false, "")]
+    [InlineData(false, "restored")]
+    public void StoredBuildReport_ClosesAutomaticallyAndPreservesAuthority(bool historical, string change)
     {
-        var fixture = new Records(historical);
+        var fixture = new Records(historical, change);
         var payload = fixture.Wait.PlannerEvidence;
         var identity = fixture.Wait.PlannerIdentity;
         var fingerprint = fixture.Wait.QuestionFingerprint;
@@ -229,6 +230,14 @@ public sealed class DeveloperBuildReportEvidenceClosureTests
                 "missing-project" => Invocation with { Projects = ["tests/Other/Other.csproj"] },
                 "failed-compiler" => Invocation with { Outcome = WorkerBuildOutcome.CompilerFailure, CompilerExitCode = 1 },
                 "invalid-compiler" => Invocation with { CompilerExitCode = 1 },
+                "restored" => Invocation with
+                {
+                    Observations = [Invocation.Observations[0], new(WorkerBuildPhase.BuildSlotAcquired, started.AddSeconds(15)),
+                        new(WorkerBuildPhase.OutputsRestored, started.AddSeconds(20), new(digest, new string('a', 64))),
+                        Invocation.Observations[^1]],
+                    Children = [],
+                    CompilerExitCode = null
+                },
                 _ => Invocation
             };
             var snapshot = kernel.ExportSnapshot();

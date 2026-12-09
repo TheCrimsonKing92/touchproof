@@ -1,5 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Scenario = SoloRepairFindingRetirementTests.Scenario;
 
 public sealed class SoloRepairFindingRecheckReplayTests
@@ -105,6 +107,147 @@ public sealed class SoloRepairFindingRecheckReplayTests
         Assert.Equal(17, retired.Count);
         Assert.All(retired, row => Assert.Equal(receipts[row.Finding.Key], row.SupersedingAttempt));
         Assert.Equal(2, scenario.ScopeReads);
+    }
+
+    [Fact]
+    public void HoldIfUnprepared_AffectedFocusedRetirement_ReadsRevisionsOnce()
+    {
+        using var scenario = new Scenario();
+        var finding = RetireFocusedFinding(scenario);
+        scenario.MoveMain();
+        SelectFinding(scenario, finding);
+        var reads = 0;
+        var coordinator = CreateHoldCoordinator(scenario, _ =>
+        {
+            reads++;
+            return scenario.Pair;
+        });
+
+        var result = Assert.IsType<ConductorAdvanceResult>(coordinator.HoldIfUnprepared(
+            scenario.Goal, scenario.Goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive));
+
+        Assert.Equal(1, reads);
+        SoloRepairWorkflowTests.AssertHold(result, SoloHoldReasons.RepairPending);
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal($"{SoloHoldReasons.RepairPending}. Revalidating the prepared candidate's baseline. " +
+            "Wait for the repair or revision-bound check.", hold.Reason);
+    }
+
+    [Fact]
+    public void HoldIfUnprepared_EscalatedAttribution_PreservesOperatorHold()
+    {
+        using var scenario = new Scenario { Scope = FindingScope([]) };
+        scenario.Retain(scenario.Finding(scenario.Candidate, "current"));
+        scenario.Advance(pass: Guid.NewGuid());
+        Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance(pass: Guid.NewGuid());
+        var detail = SoloBaselineRepairTransitions.ReadEscalatedAttribution(
+            scenario.Store, scenario.Goal.Id.Value, scenario.Candidate, scenario.Main);
+        Assert.NotNull(detail);
+        Assert.Contains("FocusedPassedOnUnmovedPair", detail);
+        var reads = 0;
+        var coordinator = CreateHoldCoordinator(scenario, _ =>
+        {
+            reads++;
+            return scenario.Pair;
+        });
+
+        var result = Assert.IsType<ConductorAdvanceResult>(coordinator.HoldIfUnprepared(
+            scenario.Goal, scenario.Goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive));
+
+        Assert.Equal(1, reads);
+        SoloRepairWorkflowTests.AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal(ConductorHoldOwner.Operator, hold.Owner);
+        var findingKey = SoloBaselineRepairStore.AttributionFindingKey(scenario.Finding(scenario.Candidate, "current"));
+        Assert.Contains($"[{findingKey}] {detail}", hold.Reason);
+        Assert.Contains("Run resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <reference>.",
+            hold.Reason);
+        Assert.Contains("Each listed finding needs its own resolution.", hold.Reason);
+    }
+
+    [Fact]
+    public void HoldIfUnprepared_CurrentEvidence_PreservesNoHold()
+    {
+        using var scenario = new Scenario();
+        var finding = RetireFocusedFinding(scenario);
+        SelectFinding(scenario, finding);
+        Assert.True(scenario.Store.IsEvidenceCurrent(
+            scenario.Goal.Id.Value, [finding], scenario.Candidate, scenario.Main));
+        var reads = 0;
+        var coordinator = CreateHoldCoordinator(scenario, _ =>
+        {
+            reads++;
+            return scenario.Pair;
+        });
+
+        var result = coordinator.HoldIfUnprepared(
+            scenario.Goal, scenario.Goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+
+        Assert.Equal(1, reads);
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void HoldAndObligationChecks_NoFindings_ReadRevisionsOncePerCall()
+    {
+        using var scenario = new Scenario();
+        var reads = 0;
+        var coordinator = CreateHoldCoordinator(scenario, _ =>
+        {
+            reads++;
+            return scenario.Pair;
+        });
+
+        Assert.False(coordinator.HasObligations(scenario.Goal));
+        Assert.Equal(1, reads);
+        Assert.Null(coordinator.HoldIfUnprepared(
+            scenario.Goal, scenario.Goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive));
+        Assert.Equal(2, reads);
+    }
+
+    private static SoloRepairFinding RetireFocusedFinding(Scenario scenario)
+    {
+        scenario.Scope = FindingScope([]);
+        var finding = scenario.OlderFinding('1');
+        scenario.Retain(finding);
+        scenario.Advance();
+        var check = Assert.Single(scenario.Launches);
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+        var (active, focusedRetired) = scenario.Store.ReadRepairCandidates(scenario.Goal.Id.Value);
+        Assert.Empty(active);
+        var retired = Assert.Single(focusedRetired);
+        Assert.Equal(finding.Key, retired.Finding.Key);
+        Assert.Equal(check.Key, retired.SupersedingAttempt);
+        return retired.Finding;
+    }
+
+    private static void SelectFinding(Scenario scenario, SoloRepairFinding finding)
+    {
+        scenario.Scope = FindingScope(["SoloTests"]);
+        Assert.True(new SoloRepairFindingRecheckEligibility(scenario.Scope).IsAffected(finding));
+    }
+
+    private static SoloRepairRecheckScope FindingScope(string[] selectedClasses) =>
+        new(true, ["src/Changed.cs"], ReverseDependencyTestSelection.Resolved(selectedClasses),
+            new Dictionary<string, IReadOnlyList<string>>
+            {
+                ["Sample.Tests.SoloTests"] = ["tests/Sample.Tests/SoloTests.cs"]
+            }) { Reason = "resolved" };
+
+    private static SoloBaselineRepairCoordinator CreateHoldCoordinator(
+        Scenario scenario, Func<Goal, GateReadyCandidateRevisionPair?> readRevisions)
+    {
+        var workspace = OrchestratorWorkspace.ForProject("solo-repair-test", Path.Combine(scenario.Root, "repo"),
+            integrationBranch: "main", dataRootDirectory: Path.Combine(scenario.Root, "data"));
+        Assert.Equal(scenario.StorePath, Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        return new(workspace, new AgentOrchestratorKernel(), new SoloRepairWorkflowTests.ControlledVerifier(scenario.Root),
+            readRevisions, _ => null, () => throw new InvalidOperationException("Unexpected routing."),
+            _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            (_, _) => throw new InvalidOperationException("Unexpected inline execution."),
+            readRecheckScope: (_, _, _) => scenario.Scope);
     }
 
     private static string ClassOf(string identity) => identity[..identity.LastIndexOf('.')];

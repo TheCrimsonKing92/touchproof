@@ -124,15 +124,15 @@ internal static WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult RunGit
     else if (GitProbeRefFileFastPath.TryAnswer(workingDirectory, arguments, hasSeamOverrideOrHook, out var answer))
         return answer;
 
-    if (InProcessGitFunnel.Eligible(
-            GitProbeSeamScope.Value is not null || startProcess is not null || inheritedEnvironment is not null ||
-            verificationEnvironment is not null || beforeOwnedCaptureRead is not null || beforeOwnedExitObservation is not null,
-            GitProbeLaunchCounterScope.Value is not null, commandEnvironment) &&
-        InProcessGitFunnel.TryServe(workingDirectory, arguments, commandEnvironment,
-            () => ResolveNativeGitExecutable(null), out var fixtureAnswer))
+    var hasProbeHook = startProcess is not null || inheritedEnvironment is not null ||
+        verificationEnvironment is not null || beforeOwnedCaptureRead is not null ||
+        beforeOwnedExitObservation is not null;
+
+    if (TryServeFixtureGit(workingDirectory, arguments, commandEnvironment,
+            hasProbeHook, out var fixtureAnswer, out var decline))
         return fixtureAnswer;
 
-    InProcessGitFunnel.RecordLaunch(arguments, GitProbeLaunchCounterScope.Value is not null);
+    InProcessGitFunnel.RecordLaunch(arguments, decline, GitProbeLaunchCounterScope.Value is not null);
     RecordGitProbeLaunch();
     var seam = GitProbeSeamScope.Value;
     inheritedEnvironment ??= seam?.InheritedEnvironment;
@@ -396,7 +396,7 @@ internal static WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult RunGit
     }
 }
 
-private static WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult RunGitProbeWithOwnedFileCapture(
+internal static WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult RunGitProbeWithOwnedFileCapture(
     ProcessStartInfo startInfo,
     string workingDirectory,
     string command,
@@ -831,4 +831,56 @@ internal sealed class CapturingHandler : HttpMessageHandler
             : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         return _responseFactory(request);
     }
+}
+
+// EnvMutationLaneAuditGuardTestsForLaneA identifies environment writes by owning type and member.
+internal static partial class InfrastructureTestSupport
+{
+internal static GitCli.GitResult RunFixtureGit(
+    string workingDirectory, string[] arguments,
+    Func<GitCli.GitResult>? fallback = null, IReadOnlyDictionary<string, string>? identity = null)
+    => RunGitProbe(fallback ?? (() => GitCli.Run(workingDirectory, arguments)), workingDirectory, arguments, identity);
+
+private static GitCli.GitResult RunGitProbe(
+    Func<GitCli.GitResult> fallback, string workingDirectory, IReadOnlyList<string> arguments,
+    IReadOnlyDictionary<string, string>? identity)
+{
+    var hasCounter = GitProbeLaunchCounterScope.Value is not null;
+    if (InProcessGitFunnel.PreservesCensusLaunches)
+    {
+        // The fixture runner owns intentional census launches. Keep them in the
+        // recorder while the fallback observer reports calls declined by the funnel.
+        var reason = InProcessGitFunnel.EligibilityDecline(GitProbeSeamScope.Value is not null,
+            hasCounter: true, identity)
+            ?? throw new InvalidOperationException("A census-preserving Git launch requires a reason.");
+        InProcessGitFunnel.RecordDirectLaunch(arguments, reason, hasCounter);
+        return fallback();
+    }
+
+    if (TryServeFixtureGit(workingDirectory, arguments, identity,
+            hasProbeHook: false, out var result, out var decline))
+        return new(result.ExitCode ?? -1, result.StandardOutput, result.StandardError,
+            result.DrainTimedOut, result.ProcessStarted);
+
+    InProcessGitFunnel.RecordLaunch(arguments, decline, hasCounter);
+    return fallback();
+}
+
+private static bool TryServeFixtureGit(
+    string workingDirectory, IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string>? commandEnvironment,
+    bool hasProbeHook, out WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult result,
+    out InProcessGitFunnel.DeclineReason decline)
+{
+    result = null!;
+    var reason = InProcessGitFunnel.EligibilityDecline(GitProbeSeamScope.Value is not null || hasProbeHook,
+        GitProbeLaunchCounterScope.Value is not null, commandEnvironment);
+    if (reason is null && InProcessGitFunnel.TryServe(workingDirectory, arguments, commandEnvironment,
+            () => ResolveNativeGitExecutable(null), out result, out reason))
+    {
+        decline = default;
+        return true;
+    }
+    decline = reason ?? throw new InvalidOperationException("A fixture Git decline requires a reason.");
+    return false;
+}
 }

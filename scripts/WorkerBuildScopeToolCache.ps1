@@ -173,6 +173,149 @@ function Test-WorkerBuildScopeToolCacheEntry {
     catch { return $false }
 }
 
+function Get-WorkerBuildScopeToolCacheLease {
+    param([string]$Entry, [string]$Digest)
+    try {
+        # Readers share the published manifest. Omitting Delete blocks directory
+        # retirement on Windows without updating the entry's written time.
+        $lease = [IO.File]::Open((Join-Path $Entry 'manifest.json'), 'Open', 'Read', 'Read')
+    }
+    catch [IO.IOException] { return $null }
+    catch [UnauthorizedAccessException] { return $null }
+
+    $valid = $false
+    try {
+        $valid = Test-WorkerBuildScopeToolCacheEntry -Entry $Entry -Digest $Digest
+        if ($valid) { return $lease }
+    }
+    finally {
+        if (-not $valid) { $lease.Dispose() }
+    }
+}
+
+function Get-WorkerBuildScopeToolDepsProperty {
+    param($Object, [string]$Name)
+    if ($Object -is [pscustomobject]) {
+        $property = $Object.PSObject.Properties[$Name]
+        if ($null -ne $property) { return ,$property.Value }
+    }
+}
+
+function Get-WorkerBuildScopeToolHostRids {
+    param($RuntimeGraph, [string]$BootstrapLog)
+    foreach ($line in Get-Content -LiteralPath $BootstrapLog -ErrorAction Stop) {
+        if ($line -cmatch '^(?<rid>(?<platform>[a-z0-9-]+)-(?<arch>[a-z0-9]+))$') {
+            $hostRid = $Matches.rid
+            $platform = $Matches.platform
+            $architecture = $Matches.arch
+            $hostRid
+            $fallbacks = Get-WorkerBuildScopeToolDepsProperty $RuntimeGraph $hostRid
+            if ($null -ne $fallbacks) {
+                $fallbacks
+                return
+            }
+            $platform
+            if ($platform -eq 'linux-musl') { "linux-$architecture"; 'linux' }
+            if ($platform -ne 'win') { "unix-$architecture"; 'unix' }
+            'any'
+            return
+        }
+    }
+    throw 'Scope tool host runtime identifier is missing from the bootstrap build output.'
+}
+
+function Get-WorkerBuildScopeToolRuntimeClosure {
+    param([string]$BuildBin, [string]$BootstrapLog)
+    $depsFile = 'WorkerBuildScopeTool.deps.json'
+    $deps = Get-Content -LiteralPath (Join-Path $BuildBin $depsFile) -Raw -Encoding UTF8 -ErrorAction Stop |
+        ConvertFrom-Json -ErrorAction Stop
+    $runtimeTarget = Get-WorkerBuildScopeToolDepsProperty $deps 'runtimeTarget'
+    $targetName = Get-WorkerBuildScopeToolDepsProperty $runtimeTarget 'name'
+    if ($targetName -isnot [string] -or [string]::IsNullOrWhiteSpace($targetName)) {
+        throw 'Scope tool dependency manifest is invalid.'
+    }
+    $target = Get-WorkerBuildScopeToolDepsProperty (Get-WorkerBuildScopeToolDepsProperty $deps 'targets') $targetName
+    $libraries = Get-WorkerBuildScopeToolDepsProperty $deps 'libraries'
+    if ($target -isnot [pscustomobject] -or $libraries -isnot [pscustomobject] -or -not @($target.PSObject.Properties).Count) {
+        throw 'Scope tool dependency manifest is invalid.'
+    }
+    $hostRids = @(Get-WorkerBuildScopeToolHostRids (Get-WorkerBuildScopeToolDepsProperty $deps 'runtimes') -BootstrapLog $BootstrapLog)
+    $paths = [Collections.Generic.List[string]]::new()
+    $paths.AddRange([string[]]@('WorkerBuildScopeTool.dll', 'WorkerBuildScopeTool.runtimeconfig.json', $depsFile))
+    $assetTypes = @('runtime', 'native', 'resources')
+    foreach ($library in $target.PSObject.Properties) {
+        if ($library.Value -isnot [pscustomobject] -or $null -eq $libraries.PSObject.Properties[$library.Name]) {
+            throw "Scope tool dependency manifest has an invalid library: $($library.Name)"
+        }
+        if (Get-WorkerBuildScopeToolDepsProperty $library.Value 'compileOnly') { continue }
+
+        $runtimeTargets = Get-WorkerBuildScopeToolDepsProperty $library.Value 'runtimeTargets'
+        $byTypeAndRid = @{}
+        if ($null -ne $runtimeTargets) {
+            if ($runtimeTargets -isnot [pscustomobject]) { throw 'Scope tool dependency manifest has invalid runtime targets.' }
+            foreach ($asset in $runtimeTargets.PSObject.Properties) {
+                $type = Get-WorkerBuildScopeToolDepsProperty $asset.Value 'assetType'
+                $rid = Get-WorkerBuildScopeToolDepsProperty $asset.Value 'rid'
+                if ($type -notin $assetTypes -or $rid -isnot [string] -or [string]::IsNullOrWhiteSpace($rid)) {
+                    throw "Scope tool dependency manifest has an invalid runtime target: $($asset.Name)"
+                }
+                $key = "$type/$rid"
+                if (-not $byTypeAndRid.ContainsKey($key)) { $byTypeAndRid[$key] = [Collections.Generic.List[Management.Automation.PSPropertyInfo]]::new() }
+                $byTypeAndRid[$key].Add($asset)
+            }
+        }
+
+        foreach ($type in $assetTypes) {
+            # Host policy selects one RID group per asset type and library.
+            $assets = $null
+            foreach ($rid in $hostRids) {
+                $assets = $byTypeAndRid["$type/$rid"]
+                if ($null -ne $assets) { break }
+            }
+            $ridSpecific = $null -ne $assets
+            if (-not $ridSpecific) {
+                $portable = Get-WorkerBuildScopeToolDepsProperty $library.Value $type
+                if ($null -eq $portable) { continue }
+                if ($portable -isnot [pscustomobject]) { throw "Scope tool dependency manifest has invalid $type assets." }
+                $assets = $portable.PSObject.Properties
+            }
+
+            foreach ($asset in $assets) {
+                if ([IO.Path]::IsPathRooted($asset.Name) -or $asset.Name -match '(^|[/\\])\.\.([/\\]|$)|:') {
+                    throw "Scope tool dependency manifest has an invalid asset path: $($asset.Name)"
+                }
+                $leaf = [IO.Path]::GetFileName($asset.Name)
+                if ($leaf -eq '_._') { continue }
+                $localPath = Get-WorkerBuildScopeToolDepsProperty $asset.Value 'localPath'
+                if ($localPath) { $paths.Add($localPath) }
+                elseif ($ridSpecific) { $paths.Add($asset.Name) }
+                elseif ($type -eq 'resources') {
+                    $locale = Get-WorkerBuildScopeToolDepsProperty $asset.Value 'locale'
+                    if ($locale -isnot [string] -or $locale -notmatch '^[a-z0-9-]+$') {
+                        throw "Scope tool dependency manifest has an invalid resource locale: $($asset.Name)"
+                    }
+                    $paths.Add("$locale/$leaf")
+                }
+                else { $paths.Add($leaf) }
+            }
+        }
+    }
+
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in $paths) {
+        $relative = $path.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        if ([string]::IsNullOrWhiteSpace($relative) -or [IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[/\\])\.\.([/\\]|$)|:') {
+            throw "Scope tool dependency manifest has an invalid asset path: $path"
+        }
+        if ($seen.Add($relative)) {
+            if (-not (Test-Path -LiteralPath (Join-Path $BuildBin $relative) -PathType Leaf)) {
+                throw "Scope tool runtime closure asset missing: $relative"
+            }
+            $relative
+        }
+    }
+}
+
 function Resolve-WorkerBuildScopeTool {
     param([string]$ToolProject, [string]$WorkingDirectory, [string]$BuildRoot, [string]$BuildBin, [string]$BootstrapLog)
     $cacheRoot = Get-WorkerBuildScopeToolCacheRoot
@@ -181,18 +324,31 @@ function Resolve-WorkerBuildScopeTool {
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         $digest = Get-WorkerBuildScopeToolDigest -ToolProject $ToolProject -WorkingDirectory $WorkingDirectory
         $entry = Join-Path $cacheRoot $digest
+        $cachedDll = Join-Path $entry 'WorkerBuildScopeTool.dll'
         $line = "scope-tool: cache=hit digest=$($digest.Substring(0, 12))"
-        if ($attempt -eq 0 -and (Test-WorkerBuildScopeToolCacheEntry -Entry $entry -Digest $digest)) {
-            return [pscustomobject]@{ Dll = Join-Path $entry 'WorkerBuildScopeTool.dll'; Line = $line; Failure = $null }
+        if ($attempt -eq 0) {
+            $lease = Get-WorkerBuildScopeToolCacheLease -Entry $entry -Digest $digest
+            if ($null -ne $lease) {
+                return [pscustomobject]@{ Dll = $cachedDll; Line = $line; Failure = $null; Lease = $lease }
+            }
+            # An entry retired before acquisition is a cache miss. Re-select
+            # after bootstrap, when this process also has a private copy.
         }
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        & dotnet build $ToolProject --nologo --configuration Debug --verbosity minimal --artifacts-path $BuildRoot --output $BuildBin -maxcpucount:1 -p:BuildInParallel=false -tl:off *> $BootstrapLog
-        $buildExit = $LASTEXITCODE
+        # The SDK reports the RID of the dotnet doing the build, including
+        # when PowerShell runs under a different architecture.
+        $buildExit = & {
+            # MSBuild sends diagnostics to stderr when a property is requested.
+            # Keep them in the log on Windows PowerShell and use dotnet's exit code.
+            $ErrorActionPreference = 'Continue'
+            & dotnet build $ToolProject --nologo --configuration Debug --verbosity minimal --artifacts-path $BuildRoot --output $BuildBin -maxcpucount:1 -p:BuildInParallel=false -tl:off -target:Build '-getProperty:NETCoreSdkPortableRuntimeIdentifier' *> $BootstrapLog
+            $LASTEXITCODE
+        }
         $watch.Stop()
         $elapsed += $watch.ElapsedMilliseconds
         $line = "scope-tool: cache=miss digest=$($digest.Substring(0, 12)) build_ms=$elapsed"
         if ($buildExit -ne 0) {
-            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = "worker build scope tool bootstrap failed; complete-log: $BootstrapLog" }
+            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = "worker build scope tool bootstrap failed; complete-log: $BootstrapLog"; Lease = $null }
         }
         if ((Get-WorkerBuildScopeToolDigest -ToolProject $ToolProject -WorkingDirectory $WorkingDirectory) -cne $digest) {
             if ($attempt -eq 0) {
@@ -202,11 +358,11 @@ function Resolve-WorkerBuildScopeTool {
                 $BuildBin = Join-Path $BuildRoot 'bin'
                 continue
             }
-            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = 'scope tool sources changed during bootstrap' }
+            return [pscustomobject]@{ Dll = $null; Line = $line; Failure = 'scope tool sources changed during bootstrap'; Lease = $null }
         }
         $dll = Join-Path $BuildBin 'WorkerBuildScopeTool.dll'
         if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
-            return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null }
+            return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null; Lease = $null }
         }
         $token = "$PID-$([Guid]::NewGuid().ToString('N'))"
         $staging = Join-Path $cacheRoot ".stage-$token"
@@ -214,7 +370,11 @@ function Resolve-WorkerBuildScopeTool {
         $publishLock = $null
         try {
             [void][IO.Directory]::CreateDirectory($staging)
-            Get-ChildItem -LiteralPath $BuildBin -Force | Copy-Item -Destination $staging -Recurse -Force
+            foreach ($relative in @(Get-WorkerBuildScopeToolRuntimeClosure -BuildBin $BuildBin -BootstrapLog $BootstrapLog)) {
+                $destination = Join-Path $staging $relative
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+                Copy-Item -LiteralPath (Join-Path $BuildBin $relative) -Destination $destination -Force -ErrorAction Stop
+            }
             @{ sourceDigest = $digest; dllSha256 = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() } |
                 ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding UTF8
             if (-not (Test-WorkerBuildScopeToolCacheEntry -Entry $staging -Digest $digest)) { throw 'Scope tool staging output failed validation.' }
@@ -222,14 +382,15 @@ function Resolve-WorkerBuildScopeTool {
                 # Lock files persist; deleting one after release would allow a second
                 # publisher to lock a different file identity for the same digest.
                 $publishLock = [IO.File]::Open((Join-Path $cacheRoot ".publish-$digest.lock"), 'OpenOrCreate', 'ReadWrite', 'None')
-                if (-not (Test-WorkerBuildScopeToolCacheEntry -Entry $entry -Digest $digest)) {
+                $winnerLease = Get-WorkerBuildScopeToolCacheLease -Entry $entry -Digest $digest
+                if ($null -ne $winnerLease) { $winnerLease.Dispose() }
+                else {
                     if (Test-Path -LiteralPath $entry) { [IO.Directory]::Move($entry, $retired) }
                     [IO.Directory]::Move($staging, $entry)
                 }
             }
             catch [IO.IOException] { } # Another publisher or publication-only failure: use validated winner or local output.
             catch [UnauthorizedAccessException] { }
-            if (Test-WorkerBuildScopeToolCacheEntry -Entry $entry -Digest $digest) { $dll = Join-Path $entry 'WorkerBuildScopeTool.dll' }
         }
         finally {
             if ($null -ne $publishLock) { $publishLock.Dispose() }
@@ -241,6 +402,8 @@ function Resolve-WorkerBuildScopeTool {
                 if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }
             }
         }
-        return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null }
+        $lease = Get-WorkerBuildScopeToolCacheLease -Entry $entry -Digest $digest
+        if ($null -ne $lease) { $dll = $cachedDll }
+        return [pscustomobject]@{ Dll = $dll; Line = $line; Failure = $null; Lease = $lease }
     }
 }

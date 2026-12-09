@@ -40,6 +40,9 @@ internal sealed class SoloRepairFindingRecheckEligibility(SoloRepairRecheckScope
             if (_changedPaths.TryGetValue(NormalizePath(path), out var changedPath))
                 return new(true, "closure-hit", changedPath);
         }
+        if (scope.ProjectClosureHits.TryGetValue(className, out var projectHit))
+            return new(true, "closure-hit", projectHit.Path, $"test-project:{projectHit.Owner}");
+
         var shortName = className.Split('.', '+').Last();
         bool SelectsFinding(IReadOnlySet<string> classes) => classes.Contains(className) || classes.Contains(shortName);
         if (SelectsFinding(_selectedClasses))

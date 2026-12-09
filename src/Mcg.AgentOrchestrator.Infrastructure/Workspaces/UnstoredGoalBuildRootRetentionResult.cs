@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record UnstoredGoalBuildRootRetentionResult(
@@ -7,4 +9,8 @@ internal sealed record UnstoredGoalBuildRootRetentionResult(
     IReadOnlyDictionary<UnstoredGoalBuildRootKeepReason, int> Kept,
     IReadOnlyList<string> ReclaimedRoots,
     string? NextCursor,
-    string SummaryLine);
+    string SummaryLine)
+{
+    public IReadOnlyDictionary<string, long> ReclaimedBytesByReason { get; init; } = ReadOnlyDictionary<string, long>.Empty;
+    public IReadOnlyList<BuildRootReclaimTarget> Targets { get; init; } = [];
+}

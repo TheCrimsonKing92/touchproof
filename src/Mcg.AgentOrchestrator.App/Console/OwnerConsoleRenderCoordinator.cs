@@ -98,6 +98,7 @@ internal sealed class OwnerConsoleRenderCoordinator
     internal void RenderStatus()
     {
         if (_controller.Model is not { } model) return;
+        NoticeStrip.SetRestartDrain(model.Status.Restart);
         _status.Text = _statusPresenter.Compose(model.Status, model.Gate, _controller.BellStatusText,
             _refreshedAt(), _clock.GetUtcNow(), _clock.LocalTimeZone, _refreshInterval, _working(), _status.Viewport.Width);
     }

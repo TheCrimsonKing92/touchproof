@@ -4,6 +4,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static partial class StorageRetentionMaintenance
 {
+    private const string FinishedSummarySourceChangedReason = "finished-attempt-summary-source-changed";
+
     internal static bool IsReclaimableTerminalStatus(Mcg.AgentOrchestrator.Core.GoalStatus status) =>
         status is Mcg.AgentOrchestrator.Core.GoalStatus.Completed or
             Mcg.AgentOrchestrator.Core.GoalStatus.Cancelled or
@@ -142,12 +144,16 @@ internal static partial class StorageRetentionMaintenance
             if (blocksUnitReclaim)
                 continue;
 
-            var payloadDeleteFailed = false;
-            foreach (var entry in entries.OrderBy(entry =>
-                entry.Name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase) ? 1 : 0))
+            var metadataName = attempt.AttemptId + AttemptRecordGroup.MetadataSuffix;
+            var deletionOrder = entries
+                .Select(entry => (Entry: entry, Rank: AttemptRecordGroup.RemovalRank(entry.Name, metadataName)))
+                .OrderBy(item => item.Rank);
+            var deleteFailed = false;
+            foreach (var (entry, rank) in deletionOrder)
             {
-                if (payloadDeleteFailed && entry.Name.EndsWith(".attempt.json", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                // A failed removal protects all remaining record files, including the attempt record itself.
+                if (deleteFailed && rank > 0)
+                    break;
                 var (decision, _) = ReclaimAgedEntry(entry, family, goal.GoalId,
                     EvidenceOwnerResolution.UniqueTerminal, "terminal-goal-attempt-past-age",
                     ageLimit, now, attempt);
@@ -158,7 +164,7 @@ internal static partial class StorageRetentionMaintenance
                 }
                 else
                 {
-                    payloadDeleteFailed = true;
+                    deleteFailed = true;
                     retainedAttemptIds.Add(attempt.AttemptId);
                 }
             }
@@ -172,6 +178,88 @@ internal static partial class StorageRetentionMaintenance
             foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
                 yield return entry;
         }
+    }
+
+    private static Dictionary<string, IReadOnlyDictionary<string, FinishedAttemptEvidenceSummary.FileStamp>?>?
+        PrepareFinishedAttemptSummaries(
+            string root, string directory, EvidenceArtifactFamily family, StorageRetentionGoal goal,
+            IReadOnlyCollection<RetentionAttemptIdentity> attempts, IReadOnlySet<string> protectedAttemptIds,
+            IReadOnlySet<string> retainedMtpAttemptOwnerKeys, bool pastTerminalWindow,
+            AcceptanceArtifactOwnerRecord.ReadScope ownerRecords, AttemptRetentionDecisions decisions)
+    {
+        var isPreReview = family == EvidenceArtifactFamily.PreReviewEvidenceAttempts;
+        var eligibleAttempts = attempts.Where(attempt =>
+            !retainedMtpAttemptOwnerKeys.Contains(AttemptOwnerKey(goal.GoalId, attempt.AttemptId)) &&
+            (!isPreReview || !protectedAttemptIds.Contains(attempt.AttemptId)) &&
+            (!pastTerminalWindow || protectedAttemptIds.Contains(attempt.AttemptId))).ToArray();
+        if (isPreReview && eligibleAttempts.Length == 0)
+            return null;
+
+        var reductions = new Dictionary<string, IReadOnlyDictionary<string, FinishedAttemptEvidenceSummary.FileStamp>?>(
+            StringComparer.OrdinalIgnoreCase);
+        var inventory = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .Select(path => (Path: path, Owner: ResolveFinishedAttemptOwner(root, goal.GoalId, attempts, path, ownerRecords)))
+            .Where(item => item.Owner.Attempt is not null)
+            .ToLookup(item => item.Owner.Attempt!.AttemptId, StringComparer.OrdinalIgnoreCase);
+        foreach (var attempt in eligibleAttempts)
+        {
+            var attemptId = attempt.AttemptId;
+            var artifacts = inventory[attemptId];
+            var reclaimablePaths = artifacts.Select(item => item.Path).Where(path =>
+                IsFinishedAttemptPayload(attemptId, path));
+            var coverage = FinishedAttemptEvidenceSummary.TryEnsure(directory, attemptId, reclaimablePaths,
+                out var failureExceptionType);
+            reductions.Add(attemptId, coverage);
+            if (coverage is not null)
+                continue;
+
+            foreach (var item in artifacts)
+            {
+                decisions.AddFile(new EvidenceRetentionDecision(family, EvidenceRetentionAction.Preserved,
+                    item.Path, goal.GoalId, EvidenceOwnerResolution.UniqueTerminal,
+                    FinishedAttemptEvidenceSummary.FailureReason, attemptId, attempt.Ordinal,
+                    FailureExceptionType: failureExceptionType, OwnershipSource: item.Owner.Source));
+            }
+        }
+        return reductions;
+    }
+
+    private static RetentionPathOwner ResolveFinishedAttemptOwner(
+        string root, string goalId, IReadOnlyCollection<RetentionAttemptIdentity> attempts,
+        string path, AcceptanceArtifactOwnerRecord.ReadScope ownerRecords)
+    {
+        if (AcceptanceArtifactOwnerRecord.IsCommittedPath(path))
+        {
+            var (recordedAttempt, fault) = ownerRecords.ReadCommittedRecord(path);
+            var recordedOwner = fault is null ? attempts.FirstOrDefault(attempt =>
+                attempt.AttemptId.Equals(recordedAttempt, StringComparison.OrdinalIgnoreCase)) : null;
+            return new RetentionPathOwner(recordedOwner, EvidenceOwnershipSource.RecordedAtCreation, fault is not null);
+        }
+
+        var owner = EvidenceRetentionPolicy.ResolveOwner(attempts, path, ownerRecords);
+        if (owner.Attempt is not null || owner.Ambiguous)
+            return owner;
+
+        // Attempt-prefixed sidecars need not be listed in the original artifact declarations.
+        owner = EvidenceRetentionPolicy.ResolveLegacyOwner(attempts, path);
+        if (owner.Attempt is not null || owner.Ambiguous)
+            return owner;
+
+        if (AttemptDirectoryGoalOwner.TryResolve(root, path, goalId, out var directoryAttempt) &&
+            attempts.FirstOrDefault(attempt => attempt.AttemptId.Equals(directoryAttempt, StringComparison.OrdinalIgnoreCase))
+                is { } directoryOwner)
+            return new RetentionPathOwner(directoryOwner, EvidenceOwnershipSource.InferredFromDirectory, Ambiguous: false);
+
+        return owner;
+    }
+
+    private static bool IsFinishedAttemptPayload(string attemptId, string path)
+    {
+        var fileName = Path.GetFileName(path);
+        return !ProtectedAttemptEvidenceKeepSet.Contains(attemptId, fileName) &&
+            !AcceptanceArtifactOwnerRecord.IsCommittedPath(path) && !IsAcceptanceSequenceIndex(path) &&
+            !(fileName.StartsWith(attemptId + FinishedAttemptEvidenceSummary.ArtifactSuffix + ".", StringComparison.OrdinalIgnoreCase) &&
+              fileName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
     }
 
     private static void TryRemoveEmptyAttemptDirectory(

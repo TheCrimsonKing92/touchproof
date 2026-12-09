@@ -1572,10 +1572,13 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
             Environment.SetEnvironmentVariable(
                 DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable,
                 occupiedBuildRoot);
+            var storageRoot = DotnetBuildEnvironmentManager.CaptureStorageRoot();
+            using var binding = PrivateOwnedRunRootBinding.Bind(
+                storageRoot, Path.Combine(occupiedBuildRoot, ".orchestrator"));
             using var firstForeignSlot = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
-                TimeSpan.Zero);
+                TimeSpan.Zero, storageRoot: storageRoot);
             using var secondForeignSlot = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
-                TimeSpan.Zero);
+                TimeSpan.Zero, storageRoot: storageRoot);
             Assert.Equal(
                 DotnetBuildEnvironmentManager.StableSlotCount,
                 new[]

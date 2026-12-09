@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -20,11 +23,12 @@ public sealed class PackageHelperHiddenLaunchTestsLauncherScriptTests
     [InlineData("Invoke-PackageAudit.ps1", "-p:AuditPipeline=true", 0)]
     [InlineData("Invoke-PackageBootstrap.ps1", "-p:NuGetAudit=false", 37)]
     [InlineData("Invoke-PackageAudit.ps1", "-p:AuditPipeline=true", 37)]
+    [SupportedOSPlatform("windows")]
     public async Task Helpers_preserve_native_arguments_streams_directory_and_exit(
         string helper, string property, int exitCode)
     {
         var releaseName = "Local\\mcg-package-helper-" + Guid.NewGuid().ToString("N");
-        using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName, out var created);
+        using var release = ExplicitAccessNamedEvent.Create(false, EventResetMode.ManualReset, releaseName, out var created);
         Assert.True(created, "The probe release event must be invocation-owned.");
         using var run = new Invocation();
         var target = Path.Combine(run.Root, "target with spaces", "quoted\"name\\\"tail.sln\\");
@@ -36,6 +40,9 @@ public sealed class PackageHelperHiddenLaunchTestsLauncherScriptTests
             Assert.Equal((int)'Z', executable.ReadByte());
         }
         var start = run.StartInfo(helper, probe, target);
+        start.Environment.TryGetValue("PATH", out var childPath);
+        var powerShellPath = PackageHelperLaunchSecurityFacts.ResolvePowerShellPath(start.FileName, childPath);
+        start.FileName = powerShellPath;
         start.Environment["NATIVE_ARGUMENT_PROBE_RECORD"] = run.RecordPath;
         start.Environment["NATIVE_ARGUMENT_PROBE_RELEASE"] = releaseName;
         start.Environment["NATIVE_ARGUMENT_PROBE_EXIT_CODE"] = exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -66,7 +73,8 @@ public sealed class PackageHelperHiddenLaunchTestsLauncherScriptTests
                 $"{exception.Message} Helper={helper}; exitCode={run.Process.ExitCode}; " +
                 $"probe={probe}; recordExists={File.Exists(run.RecordPath)}; " +
                 $"stdoutBytes={(await output).Length}; stderrBytes={stderr.Length}; " +
-                $"stderrPrefix={JsonSerializer.Serialize(diagnostic)}", exception);
+                $"stderrPrefix={JsonSerializer.Serialize(diagnostic)}{Environment.NewLine}" +
+                PackageHelperLaunchSecurityFacts.Render(release, releaseName, powerShellPath), exception);
         }
         finally
         {
@@ -83,6 +91,43 @@ public sealed class PackageHelperHiddenLaunchTestsLauncherScriptTests
         Assert.Equal(run.Root, record.WorkingDirectory);
         Assert.True(record.Pid > 0);
         Assert.DoesNotContain((uint)run.Process.Id, record.ConsolePids);
+    }
+
+    [Fact]
+    public void Release_event_has_explicit_grants_and_reports_security_facts()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Requires Windows kernel object security.");
+            return;
+        }
+
+        var name = "Local\\mcg-package-helper-" + Guid.NewGuid().ToString("N");
+        using var release = ExplicitAccessNamedEvent.Create(false, EventResetMode.ManualReset, name, out var created);
+        Assert.True(created, "The probe release event must be invocation-owned.");
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = Assert.IsType<SecurityIdentifier>(identity.User);
+        var security = release.GetAccessControl();
+        var rules = security.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+            .Cast<EventWaitHandleAccessRule>().ToArray();
+        const EventWaitHandleRights rights = EventWaitHandleRights.Synchronize | EventWaitHandleRights.Modify;
+        foreach (var sid in new[] { user.Value, "S-1-5-11" })
+        {
+            Assert.Contains(rules, rule => rule.IdentityReference.Value == sid &&
+                rule.AccessControlType == AccessControlType.Allow && (rule.EventWaitHandleRights & rights) == rights);
+        }
+
+        var powerShellPath = PackageHelperLaunchSecurityFacts.ResolvePowerShellPath("powershell.exe", Environment.GetEnvironmentVariable("PATH"));
+        var facts = PackageHelperLaunchSecurityFacts.Render(release, name, powerShellPath);
+        var owner = Assert.IsType<SecurityIdentifier>(security.GetOwner(typeof(SecurityIdentifier)));
+        Assert.Matches(@"parentIntegrity=""S-1-16-\d+""", facts);
+        Assert.Contains($"parentUser={JsonSerializer.Serialize(user.Value)}", facts);
+        Assert.Matches(@"parentLogonSession=""0x[0-9A-F]{16}""", facts);
+        Assert.Contains($"powershellPath={JsonSerializer.Serialize(powerShellPath)}", facts);
+        Assert.Contains($"eventOwner={JsonSerializer.Serialize(owner.Value)}", facts);
+        Assert.Matches(@"eventSddl=""O:[^""]+G:[^""]+D:[^""]+""", facts);
+        Assert.DoesNotContain('\r', facts);
+        Assert.DoesNotContain('\n', facts);
     }
 
     [Theory]

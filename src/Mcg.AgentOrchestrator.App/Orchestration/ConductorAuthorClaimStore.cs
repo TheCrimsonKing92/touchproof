@@ -56,9 +56,10 @@ internal sealed class ConductorAuthorClaimStore
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE author_claims SET outcome = 'ready', output = $output WHERE identity = $identity AND outcome = 'in-flight'";
+        command.CommandText = "UPDATE author_claims SET outcome = 'ready', output = $output, item_json = $item WHERE identity = $identity AND outcome = 'in-flight'";
         command.Parameters.AddWithValue("$identity", item.Identity);
         command.Parameters.AddWithValue("$output", output);
+        command.Parameters.AddWithValue("$item", JsonSerializer.Serialize(item));
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException($"Author claim {item.Identity} is no longer in flight.");
     }

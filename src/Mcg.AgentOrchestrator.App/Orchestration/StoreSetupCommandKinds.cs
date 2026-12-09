@@ -31,7 +31,8 @@ internal static class StoreSetupCommandKinds
             OperatorIntentVerbs.CriterionEvidenceRecord or
             OperatorIntentVerbs.CriterionEvidenceSupersede or
             OperatorIntentVerbs.CriterionEvidenceRepair or
-            OperatorIntentVerbs.CriterionEvidenceRephase;
+            OperatorIntentVerbs.CriterionEvidenceRephase or
+            OperatorIntentVerbs.CriterionEvidenceBindPublication;
 
     private static bool HasFlag(IReadOnlyList<string> args, string flag) =>
         args.Any(arg => arg.Equals(flag, StringComparison.OrdinalIgnoreCase));

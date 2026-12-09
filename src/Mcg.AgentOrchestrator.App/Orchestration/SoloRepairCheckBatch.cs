@@ -41,7 +41,7 @@ internal sealed record SoloRepairCheckBatch(string GoalId, IReadOnlyList<SoloRep
             if (settings is null || GoPackageFocusedEvidence.Applies(settings) ||
                 CrosswalkFocusedEvidence.Applies(settings) || RustNextestFocusedEvidence.Applies(settings)) continue;
 
-            foreach (var project in checkout.Select(request => ResolveMember(request, settings))
+            foreach (var project in checkout.Select(request => ResolveMember(request with { GoalId = goalId }, settings))
                          .Where(item => item.HasValue).Select(item => item.GetValueOrDefault())
                          .GroupBy(item => item.Project, StringComparer.OrdinalIgnoreCase))
             {

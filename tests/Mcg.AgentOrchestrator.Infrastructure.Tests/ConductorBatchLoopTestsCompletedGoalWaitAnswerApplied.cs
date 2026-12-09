@@ -10,9 +10,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {
-    private const int CompletedWaitAnswerHangFailsafeMilliseconds = 30_000;
-
-    [Theory(Timeout = CompletedWaitAnswerHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(false, 1, false)]
     [InlineData(true, 1, false)]
     [InlineData(false, 2, false)]
@@ -177,8 +175,8 @@ public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied(ITestO
                 });
             var runner = new BackgroundDispatchRunner(isStillRunning: _ => false);
             return new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(Store),
-                prepareOperatorIntentTarget: (current, id, supersessionOnly) => OperatorIntentTargetPreparation.PrepareOperatorIntentTarget(
-                    context, current, id, runner, observations, supersessionOnly: supersessionOnly),
+                prepareOperatorIntentTarget: (current, id, skipGoalPreparation) => OperatorIntentTargetPreparation.PrepareOperatorIntentTarget(
+                    context, current, id, runner, observations, skipGoalPreparation: skipGoalPreparation),
                 goalReloadObservation: id => observations.GetValueOrDefault(id) ?? new ConductorGoalReloadObservation.NotObserved())
                 .Run(Kernel, driver, ConductorAutonomyPolicy.Conservative, Path.Combine(_root, "stop"),
                     // Application and durable confirmation each consume one tick; no daemon idle polling.

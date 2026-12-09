@@ -604,10 +604,10 @@ private static bool? TryExecuteTaskCommand(string command, IReadOnlyList<string>
                 authoritativeText = updated.AuthoritativeAnswer?.Text ?? updated.Resolution!;
                 supersededId = ClarificationId(updated, identityUniverse);
                 RefreshSpecRefinerPrecedentSnapshot(context.Workspace, updated);
+                new StandingRulingActivityLog(context.Workspace.StandingRulingActivityPath).RecordCorrectionsAsync(supersedeGoal.Id.Value, updated.CorrelationKey, authoritativeText, Console.Error).GetAwaiter().GetResult();
             }
             context.CurrentGoal = supersedeGoal;
-            Console.WriteLine(
-                $"Superseded clarification {supersededId}. " +
+            Console.WriteLine($"Superseded clarification {supersededId}. " +
                 $"Authoritative answer: {authoritativeText}");
             GoalTextView.PrintGoal(context.CurrentGoal);
             return true;

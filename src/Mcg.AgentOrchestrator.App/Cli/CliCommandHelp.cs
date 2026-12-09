@@ -29,7 +29,7 @@ internal static class CliCommandHelp
     public const string RecoverUsage = "Usage: recover <goal-prefix> <note> | recover <goal-prefix> --text-file <path>";
     public const string AcceptanceRetryUsage = "Usage: acceptance-retry <goal-prefix> <reason> --confirm-acceptance-retry";
     public const string GoalAmendUsage = "Usage: goal-amend <goal-prefix> --waive <criterion-number|exact-text> --reason <reason> [--disposition <criterion-reference>=<prose>] [--disposition-file <criterion-reference>=<path>] [--actor <name>] | goal-amend <goal-prefix> --waive <criterion-number|exact-text> --reason-file <path> [--disposition <criterion-reference>=<prose>] [--disposition-file <criterion-reference>=<path>] [--actor <name>]";
-    public const string ReviseUsage = "Usage: revise <goal-prefix> <new-brief> [--reason <reason>] [--supersede-answer <clarification-id>=<replacement>...] | revise <goal-prefix> --brief-file <path|-> [--reason <reason>|--reason-file <path|->] [--supersede-answer <clarification-id>=<replacement>...] | revise <goal-prefix> --history (- reads stdin for revise file flags)";
+    public const string ReviseUsage = "Usage: revise <goal-prefix> <new-brief> [--reason <reason>] [--supersede-answer <clarification-id>=<replacement>...] [--correct-ruling <ruling-id>=<replacement>...] | revise <goal-prefix> --brief-file <path|-> [--reason <reason>|--reason-file <path|->] [--supersede-answer <clarification-id>=<replacement>...] [--correct-ruling <ruling-id>=<replacement>...] | revise <goal-prefix> --history (- reads stdin for revise file flags)";
     public const string AnswerUsage = "Usage: answer <request-id> <answer> [--gate-deliverable <id>...] | answer <request-id> --text-file <path> [--gate-deliverable <id>...]";
     public const string SupersedeUsage = "Usage: supersede <goal-id> <clarification-id> <answer> | supersede <goal-id> <clarification-id> --text-file <path>";
     public const string GateSatisfiedUsage = "Usage: gate-satisfied <request-id|task-note-record-id> <deliverable-id> <evidence> | gate-satisfied <request-id|task-note-record-id> <deliverable-id> --text-file <path>";
@@ -128,7 +128,7 @@ internal static class CliCommandHelp
     public const string OwnerDigestUsage = "Usage: owner-digest [--since <ISO-8601-with-offset>] [--until <ISO-8601-with-offset>] [--json] [--rounds] [--relaunch]";
     public const string FailureClustersUsage = "Usage: failure-clusters [--since <ISO-8601>] [--until <ISO-8601>] [--top <n>] [--json]";
     public const string StorageHealthUsage = "Usage: storage-health [--json]";
-    public const string GateStatsUsage = "Usage: gate-stats lanes [--last <n>] [--json] | gate-stats classes [--last <n>] [--lane <name>] [--top <k>] [--json] | gate-stats compare --before <iso-time> --after <iso-time> [--last <n>] [--json] | gate-stats flakes [--last <n>] [--top <k>] [--json] | gate-stats waits [--last <n>] [--top <k>] [--json] | gate-stats failures [--last <n>] [--json] | gate-stats failure --attempt <id> [--json] | gate-stats replay --gate <manifest.json> [--gate <manifest.json> ...] | gate-stats launches [--last <n>] [--top <k>] [--by-site [--class <name>]] [--by-image] | gate-stats builds [--last-hours <n>] | gate-stats cpu [--last <n>] [--top <k>] | gate-stats git [--last <n>] [--top <k>] | gate-stats memory [--last <n>] [--top <k>] | gate-stats host [--last <n>] [--json]";
+    public const string GateStatsUsage = "Usage: gate-stats lanes [--last <n>] [--json] | gate-stats classes [--last <n>] [--lane <name>] [--top <k>] [--json] | gate-stats compare --before <iso-time> --after <iso-time> [--last <n>] [--json] | gate-stats flakes [--last <n>] [--top <k>] [--json] | gate-stats waits [--last <n>] [--top <k>] [--json] | gate-stats failures [--last <n>] [--json] | gate-stats failure --attempt <id> [--json] | gate-stats replay --gate <manifest.json> [--gate <manifest.json> ...] | gate-stats launches [--last <n>] [--top <k>] [--by-site [--class <name>]] [--by-shape [--class <name>]] [--by-image] [--scanner-declines] | gate-stats builds [--last-hours <n>] | gate-stats cpu [--last <n>] [--top <k>] | gate-stats git [--last <n>] [--top <k>] | gate-stats memory [--last <n>] [--top <k>] | gate-stats host [--last <n>] [--json] | gate-stats trend [--since <iso-time>] [--window <n>] [--json]";
     public const string BuildAttributionUsage = "Usage: build-attribution [--since <ISO-8601>] [--until <ISO-8601>] [--json]";
     public const string IntentCoverageUsage = "Usage: intent-coverage [--since <ISO-8601>] [--until <ISO-8601>] [--min-cases <n>] [--json]";
     public const string RemoteExecutorsUsage = "Usage: remote-executors [--since <ISO-8601>] [--last <N>] [--json]";
@@ -143,7 +143,9 @@ internal static class CliCommandHelp
     public const string LessonUsage = "Usage: lesson record --situation <text> --rule <text> --evidence <ref>... [--applies-to <tag>...] [--goal <goal-prefix>] [--until-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json] | lesson retire <lesson-id> --reason <text> [--evidence <ref>...] [--wait[=<seconds>]] [--json]" +
         " [--operator-actor <actor>] [--idempotency-key <key>]";
     public const string LessonsUsage = "Usage: lessons [--all] [--applies-to <tag>] [--json]";
-    public const string StandingRulingsUsage = "Usage: standing-rulings [--all] [--json]";
+    private const string StandingRulingsSyntax =
+        "standing-rulings [--all] [--json] | standing-rulings --activity [--all] [--json]";
+    public const string StandingRulingsUsage = "Usage: " + StandingRulingsSyntax;
     public const string StandingRulingUsage =
         "Usage: standing-ruling record --question-pattern <text> --decision <text> --scope <description> " +
         "--fork-kind <kind> [--fork-kind <kind> ...] [--topic-key <key> ...] --source-answer <id> " +
@@ -151,7 +153,7 @@ internal static class CliCommandHelp
         " | standing-ruling supersede <ruling-id> --by <replacement-id> --reason <text>" +
         " | standing-ruling retire <ruling-id> --reason <text>" +
         " | standing-ruling seed" +
-        " | standing-rulings [--all] [--json]";
+        " | " + StandingRulingsSyntax;
     public const string DirectiveUsage = "Usage: directive record --kind intake|pacing|scope --text-file <path> [--expires-at <utc> | --until-handoff] [--actor-kind human|agent] [--operator-actor <actor>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json] | directive retire <id> --reason <text> [--wait[=<seconds>]] [--json] | directive handoff [--note <text>] [--wait[=<seconds>]] [--json]";
     public const string DirectivesUsage = "Usage: directives [--json]";
     public const string EscapeUsage = "Usage: escape record --goal <landed-goal-prefix> --reason <text> --evidence <ref>... [--found-by-goal <goal-prefix>] [--actor-kind human|agent] [--wait[=<seconds>]] [--json]" +
@@ -161,7 +163,7 @@ internal static class CliCommandHelp
     public const string DriverUsageUsage = """
         Usage: driver-usage register --context <context> --driver-session <label> --surface <claude-code|codex-desktop|codex-cli> --source-session <id> --source-file <path> --from <timestamp> --to <timestamp> [--model <model>] [--parent-source-session <id>] [--mixed] [--operator-actor <actor>] [--actor-kind <human|agent>]
                driver-usage collect --association <registration-intent-id> [--apply] [--operator-actor <actor>] [--actor-kind <human|agent>]
-               driver-usage report --context <context> --from <timestamp> --to <timestamp>
+               driver-usage report --context <context> --from <timestamp> --to <timestamp> [--context-target <positive-integer>]
         """;
     public const string PromotionFactsBackfillUsage = "Usage: promotion-facts-backfill [--apply] [--json]";
     public const string AuthorDraftUsage = "Usage: author-draft <backlog-id-prefix>";
@@ -302,6 +304,7 @@ internal static class CliCommandHelp
         " [--driver-session <label>]";
 
     public const string CriterionEvidenceRephaseUsage = "Usage: criterion-evidence-rephase --goal <goal-prefix> <obligation-id> <repositorystate|runtime> <condition> <target> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
+    public const string CriterionEvidenceBindPublicationUsage = "Usage: criterion-evidence-bind-publication --goal <goal-prefix> <obligation-id> <reason> [--idempotency-key <key>] [--operator-actor <actor>] [--json]";
 
     private static readonly CommandHelpEntry CriterionEvidenceMap = new(
         CriterionEvidenceMapUsage,
@@ -322,6 +325,10 @@ internal static class CliCommandHelp
     private static readonly CommandHelpEntry CriterionEvidenceRephase = new(
         CriterionEvidenceRephaseUsage + " [--wait[=<seconds>]] [--actor-kind <human|agent>] [--driver-session <label>]",
         "Queue an attributed decision to move one pending Operator obligation to PostLanding with an explicit observation scope.");
+
+    private static readonly CommandHelpEntry CriterionEvidenceBindPublication = new(
+        CriterionEvidenceBindPublicationUsage + " [--wait[=<seconds>]] [--actor-kind <human|agent>] [--driver-session <label>]",
+        "Queue a request to bind one pending, receipt-free post-landing duty on a completed goal to its stored landing publication.");
 
     private static readonly CommandHelpEntry Recover = new(
         RecoverUsage +
@@ -668,7 +675,7 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry GateStats = new(
         GateStatsUsage,
-        "Read gate timings (default last=10, top=20), test flakes (default last=20, top=20), and failures (default last=20). Drill into one failure with --attempt. Lane timings use recorded observations; classes use TRX lane slugs. P90 is nearest rank; ISO times require Z or an offset.");
+        "Read gate timings (default last=10, top=20), test flakes (default last=20, top=20), and failures (default last=20). Drill into one failure with --attempt. Lane timings use recorded observations; classes use TRX lane slugs. P90 is nearest rank; ISO times require Z or an offset. Trend groups routine gates (solo and grouped train or cohort) and main full verification by build adoption, with an optional trailing routine-gate window.");
 
     private static readonly CommandHelpEntry BuildAttribution = new(
         BuildAttributionUsage,
@@ -694,7 +701,7 @@ internal static class CliCommandHelp
     public const string GateCancelUsage = "Usage: gate-cancel <goal-prefix> --text-file <path> [--attempt <attempt-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     public const string ResolveAttributionUsage = "Usage: resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <ref> [--evidence <ref>...] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry ResolveAttribution = new(
-        ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's escalated attribution on the next conductor tick.");
+        ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's unresolved attribution. If none exists, retired targets the oldest escalated-link finding.");
     public const string ObligationRebindUsage = "Usage: obligation-rebind <goal-prefix> <OldClass> <NewClass> --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
         "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --to \"<new selector>\" --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]\n" +
         "       obligation-rebind <goal-prefix> --selector \"<old selector>\" --drop --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
@@ -740,7 +747,8 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry StandingRulings = new(
         StandingRulingsUsage,
-        "List active standing rulings. Use --all to include superseded and retired rulings.");
+        "List active standing rulings. Use --all to include superseded and retired rulings. " +
+        "Use --activity to report clarification, application, and correction counts.");
 
     private static readonly CommandHelpEntry Directive = new(
         DirectiveUsage,
@@ -947,7 +955,7 @@ internal static class CliCommandHelp
         Console.WriteLine("  planner-evidence  Print stored Planner evidence request lines.");
         Console.WriteLine("  status            Show goal or orchestrator status.");
         Console.WriteLine("  standing-ruling   Record, supersede, retire or seed standing rulings.");
-        Console.WriteLine("  standing-rulings  List workspace standing rulings.");
+        Console.WriteLine("  standing-rulings  List workspace standing rulings or report --activity.");
         Console.WriteLine("  impact-replay     Measure historical lane savings and missed failures.");
         Console.WriteLine($"  {CliShadowStartCommand.Name,-17}{CliShadowStartCommandHelp.Description}");
         Console.WriteLine("  experiment-replay Import recorded rounds; register, execute and report the paired pilot.");
@@ -1274,6 +1282,12 @@ internal static class CliCommandHelp
         if (args[0].Equals("criterion-evidence-rephase", StringComparison.OrdinalIgnoreCase))
         {
             entry = CriterionEvidenceRephase;
+            return true;
+        }
+
+        if (args[0].Equals(OperatorIntentVerbs.CriterionEvidenceBindPublication, StringComparison.OrdinalIgnoreCase))
+        {
+            entry = CriterionEvidenceBindPublication;
             return true;
         }
 

@@ -23,7 +23,7 @@ internal static class BatchLoopGitRepositoryTemplate
         try
         {
             Directory.CreateDirectory(root);
-            RunGit(root, "init");
+            RunGit(root, "init", "--template=");
             RunGit(root, "checkout", "-b", "main");
             RunGit(root, "config", "user.email", "tests@example.com");
             RunGit(root, "config", "user.name", "Batch Loop Tests");

@@ -17,13 +17,6 @@ internal sealed partial class ConductorDriver
             _executionDirectory,
             TryResolveGitHead);
 
-    private AcceptanceCohortReceipt? RunAcceptanceCohortSourceSizePreflight(
-        string integrationPath,
-        AcceptanceCohortIdentity identity,
-        CohortAcceptanceStore store) =>
-        SourceSizeLandingPreflightExecutor.RunAcceptanceCohortSourceSizePreflight(
-            integrationPath, identity, store, GroupedGateDetail.Bound, _utcNow());
-
     private static MergeTrainReceipt? RunMergeTrainSourceSizePreflight(
         string integrationPath,
         MergeTrainIdentity identity,

@@ -31,6 +31,7 @@ public static class OperatorIntentVerbs
     public const string CriterionEvidenceSupersede = "criterion-evidence-supersede";
     public const string CriterionEvidenceRepair = "criterion-evidence-repair";
     public const string CriterionEvidenceRephase = "criterion-evidence-rephase";
+    public const string CriterionEvidenceBindPublication = "criterion-evidence-bind-publication";
     public const string LessonRecord = "lesson-record";
     public const string LessonRetire = "lesson-retire";
     public const string DirectiveRecord = "directive-record";
@@ -97,7 +98,8 @@ public sealed record AnswerOperatorIntentPayload(
     string? RouteCause = null,
     PlannerBriefAmendmentDisposition? AmendmentDisposition = null,
     OperatorScopeGrant? ScopeGrant = null,
-    OperatorCriterionOwnerMapping? CriterionOwnerMapping = null);
+    OperatorCriterionOwnerMapping? CriterionOwnerMapping = null,
+    IReadOnlyList<OperatorScopeGrant>? AdditionalScopeGrants = null);
 
 public sealed record AdjudicateOperatorIntentPayload(
     string Shape,
@@ -162,6 +164,8 @@ public sealed record CriterionEvidenceRepairOperatorIntentPayload(
     string Reason);
 
 public sealed record CriterionEvidenceSupersedeOperatorIntentPayload(string ObligationId, string Reason);
+
+public sealed record CriterionEvidenceBindPublicationOperatorIntentPayload(string ObligationId, string Reason);
 
 public sealed record CriterionEvidenceRephaseOperatorIntentPayload(
     string ObligationId,

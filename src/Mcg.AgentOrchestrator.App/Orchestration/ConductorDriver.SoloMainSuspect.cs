@@ -11,7 +11,7 @@ internal sealed partial class ConductorDriver
         AcceptanceVerificationSummary acceptance, IReadOnlyList<ExcludedAcceptanceFailure> excluded,
         string? candidateSha, string? mainSha, IReadOnlyList<string>? changedPaths, bool repairRouting = false)
     {
-        if (_cohortWorkspace is not { } workspace || _cohortAcceptanceStore is not { } store ||
+        if (_cohortWorkspace is not { } workspace ||
             excluded.Count == 0 || excluded.Any(failure => failure.Kind != AcceptanceRetryExclusionKind.Inherited) ||
             string.IsNullOrWhiteSpace(candidateSha) || string.IsNullOrWhiteSpace(mainSha) || changedPaths is null ||
             acceptance.RequiredUnmetCriteria.Any(check => check.LaneToolResolution is not { MissingTool: null }))
@@ -41,11 +41,11 @@ internal sealed partial class ConductorDriver
                     !string.Equals(item.Evidence[prefix.Length..], mainSha, StringComparison.OrdinalIgnoreCase)))
                     return;
             }
-
-            store.RecordSoloInheritedReceipt(new(goal.Id, candidateSha, mainSha, mainSha, identities, changedPaths));
+            var store = new SoloInheritedReceiptStore(Path.Combine(workspace.OrchestratorDirectory, SoloInheritedReceiptStore.FileName));
+            store.Record(new(goal.Id, candidateSha, mainSha, mainSha, identities, changedPaths));
             // The canonical repair itself needs the normal acceptance engine to land.
             if (repairRouting) return;
-            foreach (var earlier in store.ReadSoloInheritedReceipts(mainSha, goal.Id, candidateSha))
+            foreach (var earlier in store.Read(mainSha, goal.Id, candidateSha))
             {
                 var shared = ConductorAcceptanceCohortMainSuspect.KeepUntouched(
                     identities.Intersect(earlier.InheritedTests, StringComparer.Ordinal),

@@ -69,7 +69,7 @@ public sealed class GoalAcceptanceVerifierResolveGitScalarTests
     [InlineData("merge-base")]
     [InlineData("verify")]
     [InlineData("option")]
-    public void ResolveGitScalar_OtherArgumentShapes_StillLaunchGit(string shape)
+    public void ResolveGitScalar_OnlyVerifiedRevisionAvoidsLaunch(string shape)
     {
         using var fixture = new GitRefFileResolverParityTests.Fixture();
         string[] arguments = shape switch
@@ -82,12 +82,12 @@ public sealed class GoalAcceptanceVerifierResolveGitScalarTests
         Assert.Equal(shape == "option", expected is null);
         using var capture = LaunchLockTelemetry.BeginCapture();
         Assert.Equal(expected, GoalAcceptanceVerifier.ResolveGitScalar(fixture.Repo, arguments));
-        Assert.Equal(1, capture.Snapshot().Launches);
+        Assert.Equal(shape == "verify" ? 0 : 1, capture.Snapshot().Launches);
     }
 
     private static string? Oracle(string repo, params string[] arguments)
     {
-        var result = GitCli.Run(repo, arguments);
+        var result = GitCli.RunDirect(repo, arguments);
         Assert.True(result.ProcessStarted);
         Assert.False(result.DrainTimedOut);
         var value = result.Output.Trim();

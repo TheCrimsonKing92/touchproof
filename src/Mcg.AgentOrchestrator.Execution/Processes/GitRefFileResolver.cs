@@ -13,24 +13,23 @@ internal static class GitRefFileResolver
 
     internal static bool TryResolve(string directory, string revision, out string objectId,
         Func<string, string?> environment)
-        => TryResolveCore(directory, revision, out objectId, environment, fullReference: false);
+        => TryResolveCore(directory, revision, out objectId, environment);
 
     internal static bool TryResolveFullReference(string directory, string revision, out string objectId,
         Func<string, string?> environment)
     {
         objectId = string.Empty;
         return (revision == "HEAD" || IsFullReference(revision)) &&
-            TryResolveCore(directory, revision, out objectId, environment, fullReference: true);
+            TryResolveCore(directory, revision, out objectId, environment);
     }
 
     private static bool TryResolveCore(string directory, string revision, out string objectId,
-        Func<string, string?> environment, bool fullReference)
+        Func<string, string?> environment)
     {
         objectId = string.Empty;
         try
         {
-            foreach (var name in new[] { "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG" })
-                if (environment(name) is not null) return false;
+            if (HasRefEnvironmentOverride(environment)) return false;
             if (revision.EndsWith("^{commit}", StringComparison.Ordinal) ||
                 revision.EndsWith("^{tree}", StringComparison.Ordinal))
                 return TryResolveCommitExpression(directory, revision, environment, out objectId);
@@ -46,12 +45,15 @@ internal static class GitRefFileResolver
                 return false;
             }
             if (!TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory) ||
-                !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength)) return false;
-            if (fullReference && !FullReferenceUnambiguous(gitDirectory, commonDirectory, revision)) return false;
-            var shorthand = !fullReference && revision != "HEAD" && !IsFullBranchRef(revision) ? revision : null;
+                !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength) ||
+                !TryReadSupportedRefs(commonDirectory, idLength, out var packed)) return false;
+            var fullReference = revision == "HEAD" || IsFullReference(revision);
+            if (fullReference && !AlternativesAbsent(gitDirectory, commonDirectory, packed, revision,
+                includeBranch: true, includeExact: false)) return false;
+            var shorthand = fullReference ? null : revision;
             if (shorthand is not null)
             {
-                if (!CanUseBranchShorthand(gitDirectory, commonDirectory, shorthand)) return false;
+                if (!CanUseBranchShorthand(gitDirectory, commonDirectory, packed, shorthand)) return false;
                 revision = "refs/heads/" + shorthand;
             }
             var headPath = Path.Combine(gitDirectory, "HEAD");
@@ -69,7 +71,7 @@ internal static class GitRefFileResolver
                     if (head is null || !head.StartsWith(prefix, StringComparison.Ordinal)) return false;
                     reference = head[prefix.Length..];
                 }
-                if (!(fullReference ? IsFullReference(reference) : IsFullBranchRef(reference)) ||
+                if (!IsFullReference(reference) ||
                     !TryProbeLooseRef(commonDirectory, reference, out var exists, out var refPath) ||
                     Locked(refPath)) return false;
                 if (exists)
@@ -79,23 +81,22 @@ internal static class GitRefFileResolver
                 }
                 else
                 {
-                    if (!TryReadPackedRefs(commonDirectory, out var entries)) return false;
-                    var matches = entries.Where(entry => entry.Name.Equals(reference,
-                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)).ToArray();
+                    var matches = packed.Where(entry => MatchesRef(entry.Name, reference)).ToArray();
                     if (matches.Length != 1 || matches[0].Name != reference) return false;
                     id = matches[0].Id;
                     // A loose writer takes precedence over the packed value, including malformed content.
-                    if (!TryProbeLooseRef(commonDirectory, reference, out exists, out _) || exists ||
-                        !TryReadPackedRefs(commonDirectory, out var reread) || !entries.SequenceEqual(reread)) return false;
+                    if (!TryProbeLooseRef(commonDirectory, reference, out exists, out _) || exists) return false;
                 }
                 if (Locked(refPath)) return false;
             }
-            if (!ValidId(id, idLength) || Locked(headPath) || Locked(packedPath) ||
+            if (!ValidId(id, idLength) || Locked(headPath) ||
                 ReadBranchMetadataLine(headPath) != head ||
                 !TryLocateRefStore(directory, environment, out var finalGit, out var finalCommon) ||
                 finalGit != gitDirectory || finalCommon != commonDirectory ||
-                shorthand is not null && !CanUseBranchShorthand(finalGit, finalCommon, shorthand) ||
-                fullReference && !FullReferenceUnambiguous(finalGit, finalCommon, revision)) return false;
+                !TryReadSupportedRefs(commonDirectory, idLength, out var reread) || !packed.SequenceEqual(reread) ||
+                shorthand is not null && !CanUseBranchShorthand(finalGit, finalCommon, packed, shorthand) ||
+                fullReference && !AlternativesAbsent(finalGit, finalCommon, packed, revision,
+                    includeBranch: true, includeExact: false)) return false;
             objectId = id!;
             return true;
         }
@@ -103,6 +104,79 @@ internal static class GitRefFileResolver
         {
             return false;
         }
+    }
+
+    internal static bool TryReadSymbolicHead(string directory, Func<string, string?> environment,
+        bool shortName, out string? name)
+    {
+        name = null;
+        if (!TryReadHead(directory, environment, out var head)) return false;
+        if (head.Reference is null) return true;
+        if (!shortName)
+        {
+            name = head.Reference;
+            return true;
+        }
+
+        var branch = head.Reference["refs/heads/".Length..];
+        if (!AlternativesAbsent(head.GitDirectory, head.CommonDirectory, head.Packed, branch, includeBranch: false))
+            return false;
+        name = branch;
+        return true;
+    }
+
+    internal static bool TryConfirmUnbornHead(string directory, Func<string, string?> environment) =>
+        TryReadHead(directory, environment, out var head) && head.Reference is not null && !head.TargetExists &&
+        AlternativesAbsent(head.GitDirectory, head.CommonDirectory, head.Packed, "HEAD", includeBranch: true, includeExact: false);
+
+    private readonly record struct Head(string GitDirectory, string CommonDirectory, List<(string Id, string Name)> Packed,
+        string? Reference, bool TargetExists);
+
+    private static bool TryReadHead(string directory, Func<string, string?> environment, out Head head)
+    {
+        head = default;
+        if (HasRefEnvironmentOverride(environment) ||
+            !TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory) ||
+            !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength) ||
+            !TryReadSupportedRefs(commonDirectory, idLength, out var packed)) return false;
+
+        var path = Path.Combine(gitDirectory, "HEAD");
+        if (Locked(path)) return false;
+        var line = ReadBranchMetadataLine(path);
+        string? reference = null;
+        var exists = false;
+        if (!ValidId(line, idLength))
+        {
+            if (line is null || !line.StartsWith("ref: ", StringComparison.Ordinal)) return false;
+            reference = line[5..];
+            if (!IsFullBranchRef(reference) || !TryProbeLooseRef(commonDirectory, reference, out exists, out var refPath) ||
+                Locked(refPath) || exists && !ValidId(ReadBranchMetadataLine(refPath), idLength)) return false;
+            if (!exists)
+            {
+                var matches = packed.Where(entry => MatchesRef(entry.Name, reference)).ToArray();
+                if (matches.Length > 1 || matches.Length == 1 && matches[0].Name != reference) return false;
+                if (!TryProbeLooseRef(commonDirectory, reference, out var nowLoose, out _) || nowLoose ||
+                    !TryReadSupportedRefs(commonDirectory, idLength, out var reread) || !packed.SequenceEqual(reread)) return false;
+                exists = matches.Length == 1;
+            }
+        }
+        if (Locked(path) || ReadBranchMetadataLine(path) != line) return false;
+        head = new Head(gitDirectory, commonDirectory, packed, reference, exists);
+        return true;
+    }
+
+    private static bool HasRefEnvironmentOverride(Func<string, string?> environment) =>
+        GitPathQuery.RefusingEnvironmentVariables.Any(name => environment(name) is not null) ||
+        environment("GIT_REPLACE_REF_BASE") is not null || environment("GIT_NO_REPLACE_OBJECTS") is not null;
+
+    private static bool TryReadSupportedRefs(string commonDirectory, int idLength, out List<(string Id, string Name)> packed)
+    {
+        packed = [];
+        return !Locked(Path.Combine(commonDirectory, "packed-refs")) &&
+            !WorkTreeMetadataEntryExists(Path.Combine(commonDirectory, "refs", "replace")) &&
+            TryReadPackedRefs(commonDirectory, out packed) && packed.All(entry => ValidId(entry.Id, idLength) &&
+                !entry.Name.StartsWith("refs/replace/", OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
     }
 
     // Peel only a proved loose commit. Packed objects, tags, replacements and ambiguous
@@ -116,15 +190,13 @@ internal static class GitRefFileResolver
         if (basis.IndexOfAny(['^', '~', ':', '@']) >= 0) return false;
         if (!TryLocateRefStore(directory, environment, out var gitDirectory, out var commonDirectory) ||
             !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength)) return false;
-        if (WorkTreeMetadataEntryExists(Path.Combine(commonDirectory, "refs", "replace")) ||
-            WorkTreeMetadataEntryExists(Path.Combine(commonDirectory, "info", "grafts")) ||
-            !TryReadPackedRefs(commonDirectory, out var packed) ||
-            packed.Any(entry => entry.Name.StartsWith("refs/replace/", StringComparison.Ordinal))) return false;
+        if (WorkTreeMetadataEntryExists(Path.Combine(commonDirectory, "info", "grafts")) ||
+            !TryReadSupportedRefs(commonDirectory, idLength, out var packed)) return false;
 
         string commit;
         if (ValidId(basis, idLength))
         {
-            if (!AlternativesAbsent(gitDirectory, commonDirectory, basis, includeBranch: true)) return false;
+            if (!AlternativesAbsent(gitDirectory, commonDirectory, packed, basis, includeBranch: true)) return false;
             commit = basis;
         }
         else
@@ -167,23 +239,26 @@ internal static class GitRefFileResolver
         return headers.StartsWith("committer "u8) && headers.IndexOf("\n\n"u8) >= 0;
     }
 
-    private static bool CanUseBranchShorthand(string gitDirectory, string commonDirectory, string name)
+    private static bool CanUseBranchShorthand(string gitDirectory, string commonDirectory,
+        List<(string Id, string Name)> packed, string name)
         => IsFullBranchRef("refs/heads/" + name) && !name.All(Uri.IsHexDigit) &&
-            AlternativesAbsent(gitDirectory, commonDirectory, name, includeBranch: false);
+            AlternativesAbsent(gitDirectory, commonDirectory, packed, name, includeBranch: false);
 
-    private static bool AlternativesAbsent(string gitDirectory, string commonDirectory, string name, bool includeBranch)
+    private static bool AlternativesAbsent(string gitDirectory, string commonDirectory,
+        List<(string Id, string Name)> packed, string name, bool includeBranch, bool includeExact = true)
     {
-        if (!TryReadPackedRefs(commonDirectory, out var packed)) return false;
         // Git's DWIM precedence includes pseudo refs, tags and remote refs. A branch
         // shorthand is safe only when every competing name is absent in both stores.
-        foreach (var alternative in new[] { name, "refs/" + name, "refs/tags/" + name,
-            "refs/remotes/" + name, "refs/remotes/" + name + "/HEAD" }
-            .Concat(includeBranch ? ["refs/heads/" + name] : Array.Empty<string>()))
+        var alternatives = new List<string> { "refs/" + name, "refs/tags/" + name,
+            "refs/remotes/" + name, "refs/remotes/" + name + "/HEAD" };
+        if (includeExact) alternatives.Add(name);
+        if (includeBranch) alternatives.Add("refs/heads/" + name);
+        foreach (var alternative in alternatives)
         {
-            if (!TryProbeLooseRef(commonDirectory, alternative, out var exists, out _) || exists ||
-                packed.Any(entry => entry.Name.Equals(alternative, OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))) return false;
-            if (gitDirectory != commonDirectory && WorkTreeMetadataEntryExists(Path.Combine(gitDirectory, alternative)))
+            if (!TryProbeLooseRef(commonDirectory, alternative, out var exists, out var path) || exists || Locked(path) ||
+                packed.Any(entry => MatchesRef(entry.Name, alternative))) return false;
+            if (gitDirectory != commonDirectory &&
+                (!TryProbeLooseRef(gitDirectory, alternative, out exists, out path) || exists || Locked(path)))
                 return false;
         }
         return true;
@@ -241,25 +316,14 @@ internal static class GitRefFileResolver
             revision.All(char.IsAscii) && !HasDescribeObjectSuffix(revision) &&
             (!OperatingSystem.IsWindows() || !revision.Split('/').Any(IsAmbiguousWindowsRefComponent));
 
-    private static bool FullReferenceUnambiguous(string gitDirectory, string commonDirectory, string name)
-    {
-        if (!TryReadPackedRefs(commonDirectory, out var packed)) return false;
-        foreach (var alternative in new[] { "refs/" + name, "refs/tags/" + name,
-            "refs/heads/" + name, "refs/remotes/" + name, "refs/remotes/" + name + "/HEAD" })
-        {
-            if (!TryProbeLooseRef(commonDirectory, alternative, out var exists, out _) || exists ||
-                packed.Any(entry => entry.Name.Equals(alternative, OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))) return false;
-            if (gitDirectory != commonDirectory && WorkTreeMetadataEntryExists(Path.Combine(gitDirectory, alternative)))
-                return false;
-        }
-        return true;
-    }
+    private static bool MatchesRef(string name, string candidate) => name.Equals(candidate,
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static bool Locked(string path) => WorkTreeMetadataEntryExists(path + ".lock");
 
     // The existing syntax guard accepts either hash length and uppercase. Positive answers also
     // require the repository's declared format and git's canonical lowercase ref representation.
     private static bool ValidId(string? id, int length)
-        => id is not null && IsBranchObjectId(id) && id.Length == length && !id.Any(char.IsAsciiLetterUpper);
+        => id is not null && IsBranchObjectId(id) && id.Length == length && !id.Any(char.IsAsciiLetterUpper) &&
+            id.Any(character => character != '0');
 }

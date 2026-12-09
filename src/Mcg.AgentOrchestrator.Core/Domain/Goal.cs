@@ -348,7 +348,11 @@ public sealed class Goal
     internal GoalStatusChange SetStatus(GoalStatus status)
     {
         var from = Status;
-        if (IsTerminalMetadataStatus(status)) LandingBlocker = null;
+        if (IsTerminalMetadataStatus(status))
+        {
+            LandingBlocker = null;
+            if (CurrentHold?.State == GoalHoldState.StrandedVerifyingRepeated) ClearHold();
+        }
         if (IsExplicitlyParked)
         {
             // Ordinary progress cannot release an explicit operator disposition. Retain the
@@ -382,6 +386,7 @@ public sealed class Goal
         {
             ParkedLifecycleStatus = lifecycle;
             Status = GoalStatus.Parked;
+            if (CurrentHold?.State == GoalHoldState.StrandedVerifyingRepeated) ClearHold();
         }
         else
         {
@@ -958,6 +963,57 @@ public sealed class Goal
             ReplacementOwner = replacement.Owner
         };
         return replacement;
+    }
+
+    internal CriterionEvidenceObligation BindPostLandingDutyToPublication(
+        string obligationId, GoalPromotionFact publication, string actor, string reason, DateTimeOffset recordedAt)
+    {
+        var index = _criterionEvidenceObligations.FindIndex(item => item.Id == obligationId);
+        if (index < 0)
+            throw new KeyNotFoundException($"Criterion evidence obligation '{obligationId}' was not found.");
+
+        var duty = _criterionEvidenceObligations[index];
+        var version = _refinedSpecVersions.SingleOrDefault(item => item.Version == duty.CriterionVersion);
+        ValidatePublicationBinding(Status, Id.Value, duty, publication, version?.RecordedAt);
+
+        var normalizedActor = NormalizeSingleLine(actor, nameof(actor));
+        var normalizedReason = NormalizeSingleLine(reason, nameof(reason));
+        var bound = duty with
+        {
+            Publication = publication,
+            ExpectedCandidateSha = publication.CandidateRevision,
+            Provenance = $"{duty.Provenance}; publication bound to landing by {normalizedActor} at {recordedAt:u}; reason={normalizedReason}"
+        };
+        if (!bound.HasValidEvidenceState)
+            throw new InvalidOperationException($"Criterion evidence obligation '{obligationId}' has an invalid evidence state.");
+
+        _criterionEvidenceObligations[index] = bound;
+        return bound;
+    }
+
+    internal static void ValidatePublicationBinding(
+        GoalStatus status, string goalId, CriterionEvidenceObligation duty, GoalPromotionFact publication,
+        DateTimeOffset? criterionVersionRecordedAt)
+    {
+        ArgumentNullException.ThrowIfNull(publication);
+        if (status != GoalStatus.Completed)
+            throw new InvalidOperationException("Binding a post-landing duty requires a Completed goal.");
+        if (publication.GoalId != goalId)
+            throw new InvalidOperationException("Publication belongs to another goal.");
+        if (!duty.IsValidatedPostLanding)
+            throw new InvalidOperationException($"Criterion evidence obligation '{duty.Id}' is not a validated post-landing duty.");
+        if (duty.State == CriterionEvidenceState.Superseded)
+            throw new InvalidOperationException($"Criterion evidence obligation '{duty.Id}' is Superseded.");
+        if (duty.ReceiptId is not null)
+            throw new InvalidOperationException($"Criterion evidence obligation '{duty.Id}' already has a receipt.");
+        if (duty.PriorReceipts is { Count: > 0 })
+            throw new InvalidOperationException($"Criterion evidence obligation '{duty.Id}' has prior receipts.");
+        if (duty.Publication is not null)
+            throw new InvalidOperationException($"Criterion evidence obligation '{duty.Id}' is already published.");
+        if (duty.State != CriterionEvidenceState.Pending)
+            throw new InvalidOperationException($"Criterion evidence obligation '{duty.Id}' must be Pending.");
+        if (criterionVersionRecordedAt is null || criterionVersionRecordedAt > publication.PromotedAt)
+            throw new InvalidOperationException($"Criterion evidence obligation '{duty.Id}' requires a criterion version recorded by the publication time.");
     }
 
     internal void BindPostLandingPublication(GoalPromotionFact publication)

@@ -80,6 +80,7 @@ internal static class OrchestratorArtifactRegistry
         Source("remote-executor-occupancy", "Infrastructure/Workspaces/RemoteExecutorOccupancy.cs"),
         Source("test-reuse-shadow", "Infrastructure/Workspaces/AcceptanceTestReuseShadow.cs"),
         Source("cohort-acceptance.db", "App/Orchestration/ConductorDriver.cs"),
+        Source("solo-inherited-receipts.db", "Execution/Persistence/SoloInheritedReceiptStore.cs"),
         Source("merge-train-acceptance.db", "App/Orchestration/ConductorDriver.cs"),
         Retired("follower-gate-acceptance.db", "Follower gate writer removed; existing database remains unmanaged and untouched."),
         Source("judge-panel.db", "App/Orchestration/ConductorJudgePanelHost.Default.cs"),
@@ -137,8 +138,8 @@ internal static class OrchestratorArtifactRegistry
             "scripts/Start-OrchestratorCommand.ps1", RetentionKind.KeepForever, null, 256 * MiB, "Last operator launch configuration."),
         new Entry(WorkerBuildScopeToolCacheIdentity.ClassPattern, "WorkerBuildScopeToolCache", WriterKind.Source,
             "scripts/WorkerBuildScopeToolCache.ps1", RetentionKind.WorkerBuildScopeToolCacheRetention,
-            WorkerBuildScopeToolCacheRetention.KeepAge, 4 * GiB,
-            "WorkerBuildScopeToolCacheRetention keeps the newest 8 digest entries and all entries written within 2 days.",
+            WorkerBuildScopeToolCacheRetention.KeepAge, WorkerBuildScopeToolCacheRetention.MaxBytes,
+            "Keeps the newest 8 digest entries. Retires older entries past 2 days, then oldest-written entries until within the byte budget or no candidates remain. Active consumer leases defer retirement.",
             WriterLiteral: "Get-WorkerBuildScopeToolCacheRoot")
         { ExternalRoot = WorkerBuildScopeToolCacheIdentity.Root },
         new Entry(TreeBuildOutputStore.DirectoryName, nameof(TreeBuildOutputStore), WriterKind.Source,

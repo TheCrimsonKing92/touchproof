@@ -18,7 +18,7 @@ public sealed class AcceptanceGateHostHealthRecordingTests : GoalAcceptanceVerif
             var time = new RecordingTimeProvider();
             var progress = new List<AcceptanceGateProgress>();
             var accountant = AcceptanceGatePhaseAccountant.Start(time, "goal", progress.Add);
-            accountant.BindHostHealthLedger(root, "attempt");
+            accountant.BindHostHealthLedger(root, "attempt", launchMeasurementEligible: true);
             time.Advance(TimeSpan.FromSeconds(2));
             accountant.MarkCompleted(true);
             accountant.Dispose();
@@ -52,7 +52,7 @@ public sealed class AcceptanceGateHostHealthRecordingTests : GoalAcceptanceVerif
             var progress = new List<AcceptanceGateProgress>();
             using (var accountant = AcceptanceGatePhaseAccountant.Start(new RecordingTimeProvider(), "goal", progress.Add))
             {
-                accountant.BindHostHealthLedger(root, "attempt");
+                accountant.BindHostHealthLedger(root, "attempt", launchMeasurementEligible: true);
                 accountant.MarkCompleted(true);
             }
             var emitted = Assert.Single(progress);
@@ -82,7 +82,7 @@ public sealed class AcceptanceGateHostHealthRecordingTests : GoalAcceptanceVerif
             var progress = new List<AcceptanceGateProgress>();
             using (var accountant = AcceptanceGatePhaseAccountant.Start(new RecordingTimeProvider(), "goal", progress.Add))
             {
-                accountant.BindHostHealthLedger(root, "attempt");
+                accountant.BindHostHealthLedger(root, "attempt", launchMeasurementEligible: true);
                 accountant.MarkCompleted(passed);
             }
             var emitted = Assert.Single(progress);
@@ -154,7 +154,7 @@ public sealed class AcceptanceGateHostHealthRecordingTests : GoalAcceptanceVerif
             var progress = new List<AcceptanceGateProgress>();
             using (var accountant = AcceptanceGatePhaseAccountant.Start(new RecordingTimeProvider(), "goal", progress.Add))
             {
-                accountant.BindHostHealthLedger(root, "attempt");
+                accountant.BindHostHealthLedger(root, "attempt", launchMeasurementEligible: true);
                 accountant.MarkCompleted(true);
             }
             var record = Assert.Single(GateHostHealthLedger.ReadRecent(GateHostHealthLedger.ResolveStorePath(root)));

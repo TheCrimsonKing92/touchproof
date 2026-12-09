@@ -4,4 +4,5 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal interface IRemoteLaneQueuedJobCancellation
 {
     void RequestQueuedJobCancellation();
+    Task<TimeSpan?> ReadCanceledExecutionElapsedAsync() => Task.FromResult<TimeSpan?>(null);
 }

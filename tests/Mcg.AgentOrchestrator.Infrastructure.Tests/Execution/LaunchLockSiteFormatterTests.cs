@@ -15,13 +15,38 @@ public sealed class LaunchLockSiteFormatterTests
                 new(i < 2 ? "Shared.Call" : $"Site{i}.Call", $"cmd{i}"));
         Assert.Equal(12, attribution.SiteSnapshot().Count);
         var lines = LaunchLockTelemetry.FormatTeardownLines(new LaunchLockCounters().Snapshot(), attribution, 42).ToArray();
-        Assert.Equal(13, lines.Length);
+        Assert.Equal(25, lines.Length);
         Assert.StartsWith("LAUNCH_LOCK_SUMMARY ", lines[0]);
         Assert.StartsWith("LAUNCH_LOCK_BY_CLASS ", lines[1]);
         Assert.StartsWith("LAUNCH_LOCK_BY_IMAGE ", lines[2]);
         Assert.Equal(Enumerable.Range(0, 10).Select(i =>
             $"LAUNCH_LOCK_BY_SITE pid=42 class=A site={(i < 2 ? "Shared.Call" : $"Site{i}.Call")} git=cmd{i} launches={12 - i}"),
-            lines.Skip(3));
+            lines.Skip(3).Take(10));
+        Assert.Equal(Enumerable.Range(0, 12).Select(i =>
+            $"LAUNCH_LOCK_BY_SHAPE pid=42 class=A site={(i < 2 ? "Shared.Call" : $"Site{i}.Call")} git=cmd{i} shape=- launches={12 - i}"),
+            lines.Skip(13));
+    }
+
+    [Fact]
+    public void Teardown_ShapeLimit_RanksCombinationsAndKeepsCompleteSiteTotals()
+    {
+        var attribution = new LaunchLockAttribution();
+        attribution.SetProvider(() => "A");
+        for (var i = 20; i >= 0; i--)
+            attribution.Record(LaunchLockEntryPoint.GitCli, 0, new("A.Call", "log", $"log -n{i:D2}"));
+        attribution.Record(LaunchLockEntryPoint.GitCli, 0, new("B.Call", "log", "log -n00"));
+        attribution.Record(LaunchLockEntryPoint.GitCli, 0, new("B.Call", "log", "log -n00"));
+        attribution.SetProvider(() => "B");
+        attribution.Record(LaunchLockEntryPoint.GitCli, 0, new("B.Call", "log", "log -n00"));
+
+        var lines = LaunchLockTelemetry.FormatTeardownLines(new LaunchLockCounters().Snapshot(), attribution, 42).ToArray();
+        Assert.Contains("LAUNCH_LOCK_BY_SITE pid=42 class=A site=A.Call git=log launches=21", lines);
+        Assert.Contains("LAUNCH_LOCK_BY_SITE pid=42 class=A site=B.Call git=log launches=2", lines);
+        Assert.Equal(new[] { "LAUNCH_LOCK_BY_SHAPE pid=42 class=A site=B.Call git=log shape=log_-n00 launches=2" }
+            .Concat(Enumerable.Range(0, 19).Select(i =>
+                $"LAUNCH_LOCK_BY_SHAPE pid=42 class=A site=A.Call git=log shape=log_-n{i:D2} launches=1"))
+            .Append("LAUNCH_LOCK_BY_SHAPE pid=42 class=B site=B.Call git=log shape=log_-n00 launches=1"),
+            lines.Where(line => line.StartsWith("LAUNCH_LOCK_BY_SHAPE ", StringComparison.Ordinal)));
     }
 
     [Fact]

@@ -30,7 +30,7 @@ public sealed class ConductorStewardCaseGSubmitAdmissionTests
         h.Host.ServiceTick(h.Kernel);
 
         Assert.Equal(scenario == "terminal" ? 1 : 2, calls);
-        await AssertSkipped(h, trigger, "goal-not-live");
+        await AssertSkipped(h, trigger, scenario == "terminal" ? "goal-terminal" : "goal-not-live");
     }
 
     [Xunit.Fact]
@@ -50,14 +50,14 @@ public sealed class ConductorStewardCaseGSubmitAdmissionTests
         h.Host.ServiceTick(h.Kernel);
 
         Assert.Equal(2, calls);
-        await AssertSkipped(h, trigger, "steward-capability-boundary");
+        await AssertSkipped(h, trigger, "not-stranded");
     }
 
     [Xunit.Fact]
-    public async Task Consecutive_ticks_over_skipped_trigger_record_one_skip()
+    public async Task Consecutive_ticks_over_skipped_detection_record_one_skip()
     {
         var calls = 0;
-        using var h = new StewardCaseGHarness(version: _ => ++calls == 1 ? 7 : null);
+        using var h = new StewardCaseGHarness(version: _ => ++calls % 2 == 1 ? 7 : null);
         var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
         h.Host.ServiceTick(h.Kernel);
         await AssertSkipped(h, trigger, "goal-not-live");
@@ -66,40 +66,34 @@ public sealed class ConductorStewardCaseGSubmitAdmissionTests
         h.Host.ServiceTick(h.Kernel);
 
         await AssertSkipped(h, trigger, "goal-not-live");
-        Assert.Equal(2, calls);
+        Assert.Equal(4, calls);
     }
 
     [Xunit.Fact]
-    public async Task Skipped_trigger_is_serviced_no_action_and_never_claimed()
+    public async Task Skipped_detection_creates_no_trigger_to_claim()
     {
         var calls = 0;
-        using var h = new StewardCaseGHarness(version: _ => ++calls == 1 ? 7 : null);
+        using var h = new StewardCaseGHarness(version: _ => ++calls % 2 == 1 ? 7 : null);
         var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
 
         h.Host.ServiceTick(h.Kernel);
         await AssertSkipped(h, trigger, "goal-not-live");
-        Assert.False(h.Triggers.NeedsInspection(trigger.GoalId, trigger.TaskId,
-            trigger.CandidateSha, trigger.Kind));
+        Assert.Null(h.Triggers.ClaimNext(h.Clock.UtcNow, new HashSet<string> { h.Goal.Id.Value }));
         Assert.Null(h.Triggers.ClaimReady(h.Clock.UtcNow, new HashSet<string> { h.Goal.Id.Value }));
         h.Host.ServiceTick(h.Kernel);
 
         await AssertSkipped(h, trigger, "goal-not-live");
-        Assert.Equal(2, calls);
+        Assert.Equal(4, calls);
     }
 
     [Xunit.Fact]
     public async Task Admissible_submit_enqueues_intent_the_coordinator_applies()
     {
         using var h = new StewardCaseGHarness();
-        var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
-
         h.Host.ServiceTick(h.Kernel);
 
         var intent = Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        var stored = h.Triggers.Observe(trigger);
-        Assert.Equal("serviced", stored.Status);
-        Assert.Equal("route-submitted", stored.Outcome);
-        Assert.Equal(intent.Id, stored.IntentId);
+        Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
         await AssertApplied(h, intent);
     }
 
@@ -142,19 +136,14 @@ public sealed class ConductorStewardCaseGSubmitAdmissionTests
     {
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
         var events = Events(h);
-        // A claimed trigger can end as serviced/no-action too, but emits a steward event.
-        Assert.DoesNotContain(events, record => record.EventKind == "steward" &&
-            record.Detail.Contains($"trigger={trigger.Identity} ", StringComparison.Ordinal));
-        var entry = Assert.Single(events.Where(record => record.EventKind == "steward-skip"));
+        var entry = Assert.Single(events);
+        Assert.Equal("conductor-case-g", entry.EventKind);
         Assert.Equal(h.Goal.Id.Value, entry.GoalId);
         Assert.Contains($"reason={reason}", entry.Detail);
         Assert.Contains("case=G", entry.Detail);
         Assert.Contains($"candidate={StewardCaseGHarness.Sha}", entry.Detail);
-        Assert.Contains($"trigger={trigger.Identity}", entry.Detail);
-        var stored = h.Triggers.Observe(trigger);
-        Assert.Equal("serviced", stored.Status);
-        Assert.Equal("no-action", stored.Outcome);
-        Assert.Null(stored.IntentId);
+        Assert.Contains($"quiet-since={trigger.OccurredAt:O}", entry.Detail);
+        Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
         Assert.Equal(0, h.Model.Calls);
         Assert.Null(h.Host.CurrentRound);
     }
@@ -164,7 +153,8 @@ public sealed class ConductorStewardCaseGSubmitAdmissionTests
         var decisions = CollaborationItemStore.ForDirectory(h.Root);
         var coordinator = new OperatorIntentCoordinator(h.Intents, utcNow: () => h.Clock.UtcNow,
             decisions: decisions, goalStateVersionResolver: _ => 7,
-            evidenceResolver: new AdjudicationEvidenceResolver(h.Root), hasLiveAcceptanceAttempt: _ => false);
+            evidenceResolver: new AdjudicationEvidenceResolver(h.Root), hasLiveAcceptanceAttempt: _ => false,
+            goalHeadResolver: _ => h.Head);
         var result = coordinator.ExecutePending(h.Kernel, h.Goal);
         Assert.True(result.MutatedGoalState);
         Assert.False(result.RejectedAdjudication);
@@ -173,7 +163,7 @@ public sealed class ConductorStewardCaseGSubmitAdmissionTests
         var decision = await decisions.GetDecisionStateAsync($"adjudicate-{intent.Id}");
         Assert.Equal(EffectReceiptStatus.Applied, decision!.Effect!.Status);
         Assert.NotEqual("steward-capability-boundary", decision.Effect.Result);
-        Assert.DoesNotContain(Events(h), record => record.EventKind == "steward-skip");
+        Assert.DoesNotContain(Events(h), record => record.Detail.Contains("kind=skip case=G"));
         Assert.Equal(0, h.Model.Calls);
         Assert.Null(h.Host.CurrentRound);
     }

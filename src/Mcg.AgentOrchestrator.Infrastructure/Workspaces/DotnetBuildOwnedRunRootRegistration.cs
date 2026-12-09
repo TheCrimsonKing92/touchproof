@@ -5,14 +5,10 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class DotnetBuildOwnedRunRootRegistration
 {
-    private static readonly Func<DotnetBuildStorageRoot, IOwnedRunRootRegistrar?> DefaultOwnedRunRootRegistrarFactory =
-        CreateDefaultOwnedRunRootRegistrar;
     private static readonly ConcurrentDictionary<string, IOwnedRunRootRegistrar> OwnedRunRootRegistrarsForTests =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private static readonly OwnedRunRootWriteFailureBuffer OwnedRunRootWriteFailures = new();
     internal static readonly AsyncLocal<Func<DotnetBuildStorageRoot, IOwnedRunRootRegistrar?>?> OwnedRunRootRegistrarFactoryOverride = new();
-    private static Func<DotnetBuildStorageRoot, IOwnedRunRootRegistrar?> OwnedRunRootRegistrarFactory =>
-        OwnedRunRootRegistrarFactoryOverride.Value ?? DefaultOwnedRunRootRegistrarFactory;
 
     internal static IOwnedRunRootRegistrar? RegisterOwnedRunRoot(
         DotnetBuildStorageRoot storageRoot,
@@ -22,11 +18,14 @@ internal static class DotnetBuildOwnedRunRootRegistration
         var canonicalRoot = Path.GetFullPath(root);
         try
         {
-            var registrar = ResolveOwnedRunRootRegistrar(storageRoot);
+            var registrar = ResolveOwnedRunRootRegistrar(storageRoot, out var foreignStorageRoot);
             if (registrar is null)
             {
-                EnqueueOwnedRunRootWriteFailure(canonicalRoot,
-                    $"owned-root registration unavailable; created as unregistered path={canonicalRoot}");
+                if (!foreignStorageRoot)
+                {
+                    EnqueueOwnedRunRootWriteFailure(canonicalRoot,
+                        $"owned-root registration unavailable; created as unregistered path={canonicalRoot}");
+                }
                 return null;
             }
 
@@ -68,18 +67,20 @@ internal static class DotnetBuildOwnedRunRootRegistration
         return prior;
     }
 
-    private static IOwnedRunRootRegistrar? ResolveOwnedRunRootRegistrar(DotnetBuildStorageRoot storageRoot)
+    private static IOwnedRunRootRegistrar? ResolveOwnedRunRootRegistrar(
+        DotnetBuildStorageRoot storageRoot,
+        out bool foreignStorageRoot)
     {
-        var factory = OwnedRunRootRegistrarFactory;
+        foreignStorageRoot = false;
         try
         {
-            if (!ReferenceEquals(factory, DefaultOwnedRunRootRegistrarFactory))
+            if (OwnedRunRootRegistrarFactoryOverride.Value is { } factory)
                 return factory(storageRoot);
 
             var key = Path.TrimEndingDirectorySeparator(Path.GetFullPath(storageRoot.RootPath));
             return OwnedRunRootRegistrarsForTests.TryGetValue(key, out var registrar)
                 ? registrar
-                : factory(storageRoot);
+                : CreateDefaultOwnedRunRootRegistrar(storageRoot, out foreignStorageRoot);
         }
         catch
         {
@@ -121,8 +122,16 @@ internal static class DotnetBuildOwnedRunRootRegistration
         return OwnedRunRootWriteFailures.Drain(maxCount, storageRoot?.RootPath);
     }
 
-    private static IOwnedRunRootRegistrar? CreateDefaultOwnedRunRootRegistrar(DotnetBuildStorageRoot _)
+    private static IOwnedRunRootRegistrar? CreateDefaultOwnedRunRootRegistrar(
+        DotnetBuildStorageRoot storageRoot,
+        out bool foreignStorageRoot)
     {
+        var configuredRoot = DotnetBuildStorageLayout.CaptureStorageRoot();
+        foreignStorageRoot = !string.Equals(storageRoot.RootPath, configuredRoot.RootPath,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        if (foreignStorageRoot)
+            return null;
+
         var repositoryRoot = Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT");
         if (string.IsNullOrWhiteSpace(repositoryRoot))
             repositoryRoot = Directory.GetCurrentDirectory();

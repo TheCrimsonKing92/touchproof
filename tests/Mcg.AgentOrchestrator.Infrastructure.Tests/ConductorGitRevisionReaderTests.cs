@@ -1,71 +1,73 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static GitWorkspaceLaunchFixture;
 
 public sealed class ConductorGitRevisionReaderTests
 {
-    [Xunit.Fact(DisplayName = "ConductorGitRevisionReader_ReadRequiredCommit_failure_carries_git_exit_code_and_error_text")]
-    public void ReadRequiredCommitFailureCarriesGitExitCodeAndErrorText()
+    [Fact]
+    public void ReadRequiredCommitMissingReferenceNamesReferenceWithoutGitDiagnostics()
     {
-        var repo = CreateSeededRepository();
-        try
-        {
-            const string missingReference = "refs/heads/reference-that-does-not-exist";
+        using var fixture = new GitWorkspaceLaunchFixture();
+        var repo = fixture.CreateRepository();
+        const string missingReference = "refs/heads/reference-that-does-not-exist";
 
-            // Capture what THIS git binary and locale actually print for the identical command, so the
-            // assertion pins the forwarding contract rather than a wording that varies by git version.
-            var expected = GitCli.Run(repo, "rev-parse", "--verify", missingReference);
-            Assert.False(expected.Succeeded);
-            Assert.False(
-                string.IsNullOrWhiteSpace(expected.Error),
-                "git printed no stderr for a missing reference, so the message check would pass vacuously.");
+        var gitFailure = GitCli.RunDirect(repo, "rev-parse", "--verify", missingReference);
+        Assert.False(gitFailure.Succeeded);
+        var gitError = gitFailure.Error.Trim();
+        Assert.NotEmpty(gitError);
 
-            var thrown = Assert.Throws<InvalidOperationException>(
-                () => ConductorGitRevisionReader.ReadRequiredCommit(repo, missingReference));
+        var thrown = Assert.Throws<InvalidOperationException>(
+            () => ConductorGitRevisionReader.ReadRequiredCommit(repo, missingReference));
 
-            Assert.Contains(missingReference, thrown.Message, StringComparison.Ordinal);
-            Assert.Contains($"{expected.ExitCode}", thrown.Message, StringComparison.Ordinal);
-            Assert.Contains(expected.Error.Trim(), thrown.Message, StringComparison.Ordinal);
-        }
-        finally
-        {
-            DeleteDirectory(repo);
-        }
+        Assert.Contains($"'{missingReference}'", thrown.Message, StringComparison.Ordinal);
+        Assert.Contains("in-process revision read could not resolve", thrown.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("git exit code", thrown.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(gitError, thrown.Message, StringComparison.Ordinal);
     }
 
-    private static string CreateSeededRepository()
+    [Fact]
+    public void ReadRequiredPairResolvesPackedRefsInMainCheckoutAndLinkedWorktree()
     {
-        var repo = Path.Combine(Path.GetTempPath(), "mcg-revision-reader-" + Guid.NewGuid().ToString("n"));
-        Directory.CreateDirectory(repo);
-        RunGit(repo, "init", "-q");
-        RunGit(repo, "config", "user.email", "tests@example.com");
-        RunGit(repo, "config", "user.name", "Conductor Git Revision Reader Tests");
-        RunGit(repo, "config", "commit.gpgsign", "false");
-        File.WriteAllText(Path.Combine(repo, "seed.txt"), "seed");
-        RunGit(repo, "add", "seed.txt");
-        RunGit(repo, "commit", "-q", "-m", "Seed");
-        return repo;
+        using var fixture = new GitWorkspaceLaunchFixture();
+        var repo = fixture.CreateRepository();
+        var worktree = GoalWorktrees.Ensure(repo, GoalId.New());
+        Git(worktree, "-c", "user.name=Launch Tests", "-c", "user.email=launch@example.test",
+            "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + Path.Combine(fixture.Root, "no-hooks"),
+            "commit", "--allow-empty", "-m", "advance goal");
+        Git(repo, "pack-refs", "--all");
+
+        var mainPair = ReadGitPair(repo);
+        var worktreePair = ReadGitPair(worktree);
+        Assert.NotEqual(worktreePair.BranchRevision, worktreePair.MainRevision);
+
+        const string mainRef = "refs/heads/main";
+        var worktreeRef = Git(worktree, "symbolic-ref", "HEAD");
+        var commonDirectory = CommonDirectory(repo);
+        var packedRefs = File.ReadAllLines(Path.Combine(commonDirectory, "packed-refs"));
+        Assert.False(File.Exists(Path.Combine(commonDirectory, mainRef)), $"Expected packed ref {mainRef}");
+        Assert.False(File.Exists(Path.Combine(commonDirectory, worktreeRef)), $"Expected packed ref {worktreeRef}");
+        Assert.Contains($"{mainPair.MainRevision} {mainRef}", packedRefs);
+        Assert.Contains($"{worktreePair.BranchRevision} {worktreeRef}", packedRefs);
+
+        foreach (var checkout in new[] { repo, worktree })
+        {
+            Assert.True(GitMetadataLookup.TryAnswerRead(checkout, ["rev-parse", "HEAD"],
+                Environment.GetEnvironmentVariable, out _));
+            Assert.True(GitMetadataLookup.TryAnswerRead(checkout, ["rev-parse", "main^{commit}"],
+                Environment.GetEnvironmentVariable, out _));
+        }
+
+        Assert.Equal(mainPair, ConductorGitRevisionReader.ReadRequiredPair(repo, "main"));
+        Assert.Equal(worktreePair, ConductorGitRevisionReader.ReadRequiredPair(worktree, "main"));
     }
 
-    private static void RunGit(string repo, params string[] arguments)
+    private static GateReadyCandidateRevisionPair ReadGitPair(string checkout)
     {
-        var result = GitCli.Run(repo, arguments);
-        Assert.True(
-            result.Succeeded,
-            $"git {string.Join(' ', arguments)} failed: exit={result.ExitCode}; stderr={result.Error}");
-    }
-
-    private static void DeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-        }
-        catch
-        {
-            // Best effort: a leaked temp repository must not fail the fact.
-        }
+        var result = GitCli.RunDirect(checkout, "rev-parse", "HEAD", "main^{commit}");
+        Assert.True(result.Succeeded, result.Error);
+        var revisions = result.Output.Trim().Split('\n', StringSplitOptions.TrimEntries);
+        Assert.Equal(2, revisions.Length);
+        return new(revisions[0], revisions[1]);
     }
 }

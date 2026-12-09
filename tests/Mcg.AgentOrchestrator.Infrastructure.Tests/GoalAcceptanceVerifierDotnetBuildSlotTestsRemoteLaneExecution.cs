@@ -157,7 +157,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
             if (fault == "throw-submit") throw new InvalidOperationException("fixture submit failed");
             if (fault == "refused") return Task.FromResult(new RemoteLaneSubmission(null, "fixture-unreachable"));
             var handle = new FakeRemoteLaneExecutor.Handle(scenario.Clock.GetUtcNow());
-            var result = scenario.RemoteResult(request, fault == "red" ? 1 : 0, fault == "zero" ? 0 : 1);
+            var result = scenario.RemoteResult(request, count: fault == "zero" ? 0 : 1);
+            if (fault == "red") result = result with { ExitCode = 1 };
             if (fault == "missing-trx") result = result with { TestResultPaths = [Path.Combine(scenario.RemoteDirectory, "absent.trx")] };
             handle.Publish(result);
             return Task.FromResult(new RemoteLaneSubmission(handle));
@@ -380,7 +381,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         return fake;
     }
 
-    private Scenario CreateScenario(int? keyedLane = null, int? keyedSecondLane = null)
+    internal Scenario CreateScenario(int? keyedLane = null, int? keyedSecondLane = null)
     {
         SetPartitionVerdictKeyHooks("candidate-tree", "main-sha", "verifying-commit");
         TestOverrides.PartitionVerdictWithinAttemptRerunEnabled = false;
@@ -455,7 +456,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         return root;
     }
 
-    private sealed class Scenario(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecution owner, string root) : IDisposable
+    internal sealed class Scenario(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecution owner, string root) : IDisposable
     {
         internal string Root { get; } = root;
         internal GoalId Goal { get; } = new(Guid.NewGuid().ToString("N"));
@@ -467,6 +468,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         internal ConcurrentQueue<string> Progress { get; } = new();
         internal int? RedLane { get; set; }
         internal Func<int, CancellationToken, Task>? BeforeLocal { get; set; }
+        internal GoalAcceptanceVerifierTestOverrides Overrides => owner.TestOverrides;
+        internal Action<AcceptanceGateProgress>? OnProgress { get; set; }
         internal void Configure(params int[] lanes) => Configure(lanes, 60);
         internal void Configure(int[] lanes, int leaseSeconds) => File.WriteAllText(ConfigurationPath,
             JsonSerializer.Serialize(new { executors = new[] { new { id = "fixture-executor", leaseSeconds } }, lanes = lanes.Select(Lane).ToArray() }));
@@ -480,7 +483,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
             await using var executionOwner = new AcceptanceAttemptExecutionOwner(
                 new AcceptanceAttemptIdentity(attemptId, Goal.Value, Root, "candidate-tree", "main-sha", "verifying-commit",
                     Path.Combine(LastAttemptFolder, "result"), slot, Environment.ProcessId, null),
-                AcceptanceGateEngineSettings.Load(Root), token);
+                AcceptanceGateEngineSettings.Load(Root), token, options: new(ProgressSink: OnProgress));
             return await verifier.RunOwnedAsync(Root, Goal, null, slot, lease, executionOwner);
         }
         internal Task<FocusedEvidenceRunResult> FocusedAsync() =>

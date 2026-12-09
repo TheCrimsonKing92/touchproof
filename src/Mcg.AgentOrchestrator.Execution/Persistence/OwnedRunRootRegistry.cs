@@ -67,6 +67,7 @@ internal interface IOwnedRunRootRegistrar
 internal interface IOwnedRunRootStore : IOwnedRunRootRegistrar
 {
     IReadOnlyList<OwnedRunRootEntry> ReadBatch(long afterId, int maxCount, DateTimeOffset now, DotnetBuildStorageRoot? storageRoot = null);
+    IReadOnlyList<OwnedRunRootEntry> ReadForeignBatch(DotnetBuildStorageRoot storageRoot, int maxCount);
     IReadOnlySet<string> ReadRegisteredPaths(IReadOnlyList<string> canonicalPaths);
 }
 
@@ -248,6 +249,34 @@ internal sealed class OwnedRunRootRegistry(string dbPath) : IOwnedRunRootStore
         command.Parameters.AddWithValue("$removed", OwnedRunRootCleanupState.Removed.ToString());
         command.Parameters.AddWithValue("$now", Format(now));
         command.Parameters.AddWithValue("$max_count", maxCount);
+        return ReadEntries(command);
+    }
+
+    public IReadOnlyList<OwnedRunRootEntry> ReadForeignBatch(DotnetBuildStorageRoot storageRoot, int maxCount)
+    {
+        ArgumentNullException.ThrowIfNull(storageRoot);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
+        using var connection = OpenReadConnection();
+        connection.CreateFunction<string, bool>("in_storage_root", storageRoot.ContainsPath, isDeterministic: true);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, canonical_path, purpose, owner_process_id, owner_process_started_at,
+                   owner_process_image_path, goal_id, dispatch_id, created_at, last_used_at,
+                   released_at, release_outcome, cleanup_state, cleanup_attempt_count,
+                   last_cleanup_holder, next_attempt_after
+            FROM owned_roots
+            WHERE cleanup_state <> $removed
+              AND NOT in_storage_root(canonical_path)
+            ORDER BY id
+            LIMIT $max_count
+            """;
+        command.Parameters.AddWithValue("$removed", OwnedRunRootCleanupState.Removed.ToString());
+        command.Parameters.AddWithValue("$max_count", maxCount);
+        return ReadEntries(command);
+    }
+
+    private static IReadOnlyList<OwnedRunRootEntry> ReadEntries(SqliteCommand command)
+    {
         using var reader = command.ExecuteReader();
         var entries = new List<OwnedRunRootEntry>();
         while (reader.Read())

@@ -456,7 +456,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         ArgumentException.ThrowIfNullOrWhiteSpace(worktreePath);
         var engineSettings = AcceptanceGateEngineSettings.Load(worktreePath, projectHomeDirectory);
         var plan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings, projectHomeDirectory,
-            AcceptanceInfrastructureLaneResolver.ResolveIdentity(engineSettings, worktreePath));
+            ClassifyDotnetShardDisposition(changedFiles) == DotnetShardDisposition.RunDotnetShards
+                ? AcceptanceInfrastructureLaneResolver.ResolveIdentity(engineSettings, worktreePath) : null);
         return ComputeEffectiveAcceptanceManifestIdentity(plan.Checks, engineSettings);
     }
 
@@ -526,8 +527,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     {
         using var phaseAccountant = AcceptanceGatePhaseAccountant.Start(
             _timeProvider, goalId?.Value, EmitGateProgress, cancellationToken);
-        phaseAccountant.BindHostHealthLedger(worktreePath,
-            (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId);
+        phaseAccountant.BindHostHealthLedger(_executionContext as AcceptanceAttemptExecutionOwner, worktreePath);
         AcceptanceGatePhaseAccountant.RecordCurrentSlotWait(stableSlotLease?.SlotWaitDuration);
         var untrackedSnapshot = CaptureGateWorktreeUntrackedSnapshot(worktreePath, goalId);
         try
@@ -573,8 +573,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var selectedExecution = await AcceptanceSelectedExecutionSession.CreateAsync(engineSettings, worktreePath, changedFiles,
             executionOwner.AttributionLaneScope is not null, _testOverrides, executionOwner.ProjectHomeDirectory, executionOwner.GateTestObligationSelectors, IntegrationBranch).ConfigureAwait(false);
         var effectivePlan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings,
-            executionOwner.ProjectHomeDirectory, selectedExecution: selectedExecution,
-            balanceFocusedSelection: true);
+            executionOwner.ProjectHomeDirectory, executionOwner.AttributionLaneScope is null ? null :
+                AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath), selectedExecution: selectedExecution,
+            balanceFocusedSelection: true, obligationSelectors: executionOwner.GateTestObligationSelectors);
         if (effectivePlan.UndeclaredTestProjects.Count > 0)
         {
             var message = StructuralCoverageFailureMessage.Build(worktreePath, executionOwner.ProjectHomeDirectory,
@@ -592,25 +593,46 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var policyRequiredChecks = effectivePlan.PolicyRequiredChecks;
         var (effectiveChecks, structuralCoverageApplies) = AcceptanceAttributionLaneScope.Apply(effectivePlan.Checks,
             executionOwner.AttributionLaneScope is null ? [] : ExpandBroadInfrastructureChecks(manifest.Checks, effectivePlan.CandidateLanes), effectivePlan.StructuralCoverageApplies && !selectedExecution.Applied, executionOwner.AttributionLaneScope, Console.Out);
+        // The solution can supply results for project checks without launching them.
+        var solutionCheck = effectiveChecks.FirstOrDefault(c =>
+            c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(c.Project) || c.Project.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)));
+        var focusedExpansion = effectivePlan.FocusedReverseDependentExpansion;
+        var scopedChecks = GoalAcceptanceVerifierHomeImpactScope.Applies(executionOwner.ProjectHomeDirectory) ? BuildChangeScopedChecks(worktreePath, solutionCheck, effectiveChecks, manifest.Checks, changedFiles, policyShardPlan, infrastructureTestLanes, focusedExpansion) : null;
+        var deferredChecks = solutionCheck is not null && scopedChecks is null
+            ? BuildDeferredChecks(solutionCheck, effectiveChecks, worktreePath, focusedExpansion?.FullGateReason is not null)
+            : [];
+        var scopedNames = scopedChecks?.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
+        var scopedDispatch = scopedNames is null ? effectiveChecks : effectiveChecks.Where(check =>
+            !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) || scopedNames.Contains(check.Name)).ToArray();
+        var deferredNames = deferredChecks.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
+        var executableChecks = deferredNames.Count == 0 ? scopedDispatch : scopedDispatch.Where(check => !deferredNames.Contains(check.Name)).ToArray();
+        var (dispatchedChecks, dispatchedLanes) = selectedExecution.RemoveClassOverlap(executableChecks,
+            infrastructureTestLanes, policyRequiredChecks, structuralCoverageApplies, executionOwner.MainTreeReuse);
         var (partitionVerdictCache, remoteLanes) = CreatePartitionVerdictCacheAndRemoteLanes(
-            goalId, worktreePath, effectiveChecks, engineSettings, executionOwner,
+            goalId, worktreePath, dispatchedChecks, engineSettings, executionOwner,
             engineSettings.BalancedLanePool is null ? null : ComputeEffectiveAcceptancePlanIdentity(
                 worktreePath, changedFiles, executionOwner.ProjectHomeDirectory));
+        var remoteOffers = remoteLanes is null ? null : RemoteLaneEarlyOffer.For(remoteLanes);
+        using var laneDurationReport = _laneDurationReport = AcceptanceLaneDurationStore.CreateBatchReport(
+            dispatchedChecks, deferredChecks, name => remoteOffers?.GetExecutionTiming(name),
+            _testOverrides.OnLaneDurationLineForTests, selectedExecution);
         using var remoteLaneScope = remoteLanes;
         var dotnetTestBuildPhase = GateUsesStableSlot(stableSlotIndex, stableSlotLease)
-            ? CreateDotnetTestBuildPhase(worktreePath, effectiveChecks, changedFiles, policyShardPlan)
+            ? CreateDotnetTestBuildPhase(worktreePath, dispatchedChecks, changedFiles, policyShardPlan)
             : null;
 
         var advisoryChecks = LoadAdvisoryChecks(worktreePath);
         var sanctionedRemovedTests = ResolveSanctionedTestRemovals(worktreePath, executionOwner);
         if (structuralCoverageApplies)
         {
-            _coverageHasIndependentChecks = effectiveChecks.Any(check =>
+            _coverageHasIndependentChecks = dispatchedChecks.Any(check =>
                 !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase));
             _coveragePreparationFactory = token => PrepareStructuralCoverageCheckAsync(
-                effectiveChecks, infrastructureTestLanes, worktreePath, goalId, stableSlotIndex,
+                ReferenceEquals(dispatchedChecks, executableChecks) ? effectiveChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
+                dispatchedLanes, worktreePath, goalId, stableSlotIndex,
                 stableSlotLease, partitionVerdictCache?.AttemptId, sanctionedRemovedTests,
-                manifest.Checks, engineSettings, ownerProtectedDecision.OwnerApprovalSatisfied, token);
+                manifest.Checks, engineSettings, ownerProtectedDecision.OwnerApprovalSatisfied, token, selectedExecution);
         }
 
         var checks = new List<AcceptanceCheckResult>();
@@ -627,30 +649,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var retried = false;
         phaseAccountant.TransitionTo(AcceptanceGatePhaseNames.CheckExecution);
 
-        // When the manifest has both a solution-wide dotnet-test check and granular
-        // per-project .csproj checks covered by it, run the solution once and synthesize
-        // results for the granular checks so the policy gate finds all required names
-        // without re-running the full test suite.
-        var solutionCheck = effectiveChecks.FirstOrDefault(c =>
-            c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
-            (string.IsNullOrWhiteSpace(c.Project) || c.Project.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)));
-
-        var focusedExpansion = effectivePlan.FocusedReverseDependentExpansion;
-        var scopedChecks = GoalAcceptanceVerifierHomeImpactScope.Applies(executionOwner.ProjectHomeDirectory) ? BuildChangeScopedChecks(worktreePath, solutionCheck, effectiveChecks, manifest.Checks, changedFiles, policyShardPlan, infrastructureTestLanes, focusedExpansion) : null;
-        var runSolutionCheck = solutionCheck is not null && scopedChecks is null;
-        var deferredChecks = runSolutionCheck
-            ? BuildDeferredChecks(solutionCheck, effectiveChecks, worktreePath, focusedExpansion?.FullGateReason is not null)
-            : [];
-
-        var scopedNames = scopedChecks?.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
-        var dispatchedChecks = scopedNames is null ? effectiveChecks : effectiveChecks.Where(check =>
-            !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) || scopedNames.Contains(check.Name)).ToArray();
         phaseAccountant.BalancedPlan = executionOwner.PublishGateLanePlan(focusedExpansion,
             AcceptanceGateLanePlanPublisher.Classify(
-            executionOwner.Identity.AttemptId, effectivePlan.CandidateLanes, infrastructureTestLanes,
+            executionOwner.Identity.AttemptId, effectivePlan.CandidateLanes, dispatchedLanes,
             manifest.Checks, policyRequiredChecks, policyShardPlan, effectivePlan.DotnetShardDisposition,
             effectivePlan.SemanticDeduplications, effectivePlan.Checks, effectiveChecks,
-            dispatchedChecks, engineSettings.DeclaredTestSettings, selectedExecution), dispatchedChecks,
+            deferredChecks.Count == 0 ? dispatchedChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
+            engineSettings.DeclaredTestSettings, selectedExecution)
+                .WithObligationRetainedChecks(effectivePlan.ObligationRetainedChecks, dispatchedChecks, effectivePlan.ObligationUnresolvedSelectors), dispatchedChecks,
             goalId, EmitGateProgress, _timeProvider, worktreePath, effectivePlan.BalancedLayout);
 
         if (scopedChecks is not null)
@@ -671,10 +677,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         }
         else if (deferredChecks.Count > 0)
         {
-            var deferredNames = deferredChecks.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
-
             var nonDotnetPassed = true;
-            foreach (var check in effectiveChecks.Where(c =>
+            foreach (var check in dispatchedChecks.Where(c =>
                 !c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase)))
             {
                 var checkResult = await RunCheckWithPartitionVerdictCacheAsync(check, partitionVerdictCache, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
@@ -690,7 +694,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
             if (nonDotnetPassed)
             {
-                var slnRun = await RunCheckWithCancellationProbeAsync(solutionCheck!, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
+                var slnRun = await RunCheckWithPartitionVerdictCacheAsync(solutionCheck!, partitionVerdictCache, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
                 retried |= slnRun.Retried;
                 checks.Add(slnRun.Result);
 
@@ -713,10 +717,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 if (slnRun.Result.Passed)
                 {
                     var batch = await RunCheckBatchAsync(
-                        effectiveChecks.Where(c =>
+                        dispatchedChecks.Where(c =>
                             c.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
-                            !c.Name.Equals(solutionCheck!.Name, StringComparison.Ordinal) &&
-                            !deferredNames.Contains(c.Name)).ToArray(),
+                            !c.Name.Equals(solutionCheck!.Name, StringComparison.Ordinal)).ToArray(),
                         partitionVerdictCache,
                         worktreePath,
                         goalId,
@@ -734,7 +737,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         else
         {
             var batch = await RunCheckBatchAsync(
-                effectiveChecks,
+                dispatchedChecks,
                 partitionVerdictCache,
                 worktreePath,
                 goalId,
@@ -751,6 +754,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         phaseAccountant.TransitionTo(AcceptanceGatePhaseNames.PolicySynthesis);
         if (partitionVerdictCache?.CompleteAttempt() is { } partitionCacheReceipt) checks.Add(partitionCacheReceipt);
         partitionVerdictCache?.RecordSemanticDeduplications(effectivePlan.SemanticDeduplications);
+        selectedExecution.AddOverlapCoverageResults(checks);
 
         if (effectivePlan.DotnetShardDisposition == DotnetShardDisposition.RunDotnetShards)
         {
@@ -1144,7 +1148,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         CancellationToken cancellationToken = default,
         FindingEvidenceNegativeControl? negativeControl = null, IReadOnlyList<string>? revertPaths = null, FindingEvidenceMutation? mutation = null, IReadOnlyList<string>? declaredPaths = null) =>
         FocusedEvidenceExecution.RunOwnedFocusedEvidenceAsync(
-            _executionContext, RunFocusedEvidenceArmAsync, RunBaselineFocusedEvidenceArmAsync,
+            _executionContext, FocusedEvidenceExecution.BindFocusedArmRouting(RunFocusedEvidenceArmAsync, null), RunBaselineFocusedEvidenceArmAsync,
             AddSourceRevertedEvidenceAsync, path => ResolveFocusedEvidenceMergeBase(path, IntegrationBranch),
             worktreePath, goalId, request, stableSlotIndex, stableSlotLease, runBaselineArm,
             cancellationToken, negativeControl, revertPaths, mutation, declaredPaths, SourceRevertedContinuation);
@@ -1162,10 +1166,15 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         CancellationToken cancellationToken,
         bool continueAfterFailure = false,
         IAcceptanceRunExecutionContext? executionOwner = null,
-        bool armContextApplied = false) =>
+        bool armContextApplied = false,
+        GoalId? remoteRoutingGoalId = null) =>
         FocusedEvidenceExecution.RunFocusedEvidenceArmAsync(
-            armContext => new GoalAcceptanceVerifier(this, armContext).RunFocusedEvidenceArmAsync,
-            RunFocusedEvidenceChecksAsync, CaptureLimitDetail,
+            armContext => FocusedEvidenceExecution.BindFocusedArmRouting(
+                new GoalAcceptanceVerifier(this, armContext).RunFocusedEvidenceArmAsync, remoteRoutingGoalId),
+            (path, checks, buildGoalId, slotIndex, lease, environment, token, keepGoing, owner) =>
+                RunFocusedEvidenceChecksAsync(path, checks, buildGoalId, slotIndex, lease, environment, token,
+                    keepGoing, owner, remoteRoutingGoalId),
+            CaptureLimitDetail,
             arm, sha, worktreePath, goalId, focusedChecks, coverage, stableSlotIndex, stableSlotLease,
             executionEnvironment, cancellationToken, continueAfterFailure, executionOwner, armContextApplied);
 
@@ -1184,7 +1193,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     {
         var baselineRoot = Path.Combine(Path.GetTempPath(), AcceptanceTempRootNames.FocusedEvidenceBaselinesRootDirectoryName);
         return FocusedEvidenceExecution.RunBaselineFocusedEvidenceArmAsync(
-            RunFocusedEvidenceArmAsync, () => baselineRoot, TryLabelFocusedEvidenceBaselineWorktree,
+            FocusedEvidenceExecution.BindFocusedArmRouting(RunFocusedEvidenceArmAsync, goalId),
+            () => FocusedEvidenceExecution.ResolveBaselineWorktreeRoot(candidateWorktreePath, goalId, baselineRoot),
+            TryLabelFocusedEvidenceBaselineWorktree,
             SelectBaselineFocusedChecks, CombineFindingBaselineArm, _storageRoot,
             candidateWorktreePath, baselineSha, goalId, focusedChecks, coverage, stableSlotIndex,
             stableSlotLease, cancellationToken, classifyMissingSelectionsAsAbsent, executionOwner,
@@ -1212,7 +1223,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         return trimmed.Length <= 500 ? trimmed : trimmed[..500];
     }
 
-    private async Task<IReadOnlyList<AcceptanceCheckResult>> RunFocusedEvidenceChecksAsync(
+    private Task<IReadOnlyList<AcceptanceCheckResult>> RunFocusedEvidenceChecksAsync(
         string worktreePath,
         IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
         GoalId? goalId,
@@ -1221,30 +1232,27 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         DotnetBuildEnvironment? executionEnvironment,
         CancellationToken cancellationToken,
         bool continueAfterFailure,
-        IAcceptanceRunExecutionContext? executionOwner)
+        IAcceptanceRunExecutionContext? executionOwner,
+        GoalId? remoteRoutingGoalId)
     {
         var dotnetTestBuildPhase = AcceptanceDotnetBuildPhase.WithoutAnalyzers(CreateDotnetTestBuildPhase(
-            worktreePath,
-            focusedChecks,
-            changedFiles: null,
-            PolicyShardPlan.NotApplicable("focused evidence")));
+            worktreePath, focusedChecks, changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence")));
         dotnetTestBuildPhase.BuildEnvironment = executionEnvironment ?? _executionContext?.FocusedRunBinding?.Environment;
         var shardCoreBudget =
             _testOverrides.ResolveShardCoreBudgetForTests?.Invoke() ?? Math.Max(1, Environment.ProcessorCount / 2);
         var shardConcurrencyBudget = Math.Min(EngineSettings.MaxConcurrentShards, shardCoreBudget);
-        // A reproduction owns its fresh output root; a remote or shadow run cannot
-        // establish that this partition's local build produced the loaded assembly.
-        if (_executionContext?.FocusedRunBinding is not null)
-            return (await RunCheckBatchAsync(focusedChecks, cacheContext: null, worktreePath, goalId,
-                stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, shardConcurrencyBudget,
-                cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results;
-        await using var shadow = RemoteFocusedEvidenceShadow.Start(
-            _testOverrides, _timeProvider, worktreePath, focusedChecks, goalId, executionOwner, cancellationToken);
-        var batch = await RemoteFirstFocusedEvidence.RunAsync(_testOverrides, _timeProvider, worktreePath, focusedChecks, goalId, executionOwner,
-            continueAfterFailure, async checks => (await RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
-                dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results, cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease)).ConfigureAwait(false);
-        await shadow.CompleteAsync(batch.Results).ConfigureAwait(false);
-        return batch.Results;
+        return FocusedEvidenceExecution.RunRoutedChecksAsync(
+            _executionContext?.FocusedRunBinding, focusedChecks, goalId, remoteRoutingGoalId, executionOwner,
+            async checks => (await RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
+                dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results,
+            (routingGoalId, owner) => RemoteFocusedEvidenceShadow.Start(
+                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, cancellationToken),
+            (routingGoalId, owner, runLocal) => RemoteFirstFocusedEvidence.RunAsync(
+                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, continueAfterFailure, runLocal,
+                cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease),
+                runTakeoverLocal: async (check, token, claim, superseded) => (await RunCheckWithPartitionVerdictCacheAsync(
+                    check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
+                    claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result));
     }
 
     private static bool ShouldStopAfterFailedCheck(
@@ -1290,6 +1298,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             return await RunOverlappedDotnetTestBatchAsync(batchChecks, cacheContext, worktreePath,
                 goalId, stableSlotIndex!.Value, stableSlotLease!, dotnetTestBuildPhase!,
                 maxConcurrentShards, cancellationToken, continueAfterFailure).ConfigureAwait(false);
+        var useParallelScheduler = stableSlotIndex.HasValue && stableSlotLease is not null && maxConcurrentShards > 1;
+        if (!useParallelScheduler && batchChecks.Any(check => check.SelectedCosts is not null))
+            batchChecks = AcceptanceDotnetTestBatchScheduler.Group(batchChecks, check => TryGetInfrastructurePartitionId(check, out _, out _))
+                .SelectMany(group => group.IsInfrastructurePartition
+                    ? LocalAdmissionOrder.Order(group.Checks, remoteEligibleKeys: null).Select(shard => shard.Check)
+                    : group.Checks).ToArray();
         var results = new List<AcceptanceCheckResult>(batchChecks.Count);
         var retried = false;
         for (var index = 0; index < batchChecks.Count;)
@@ -1300,10 +1314,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             }
 
             var check = batchChecks[index];
-            if (TryGetInfrastructurePartitionId(check, out _, out _) &&
-                stableSlotIndex.HasValue &&
-                stableSlotLease is not null &&
-                maxConcurrentShards > 1)
+            if (useParallelScheduler && TryGetInfrastructurePartitionId(check, out _, out _))
             {
                 var shardChecks = batchChecks
                     .Skip(index)
@@ -1314,8 +1325,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                     cacheContext,
                     worktreePath,
                     goalId,
-                    stableSlotIndex.Value,
-                    stableSlotLease,
+                    stableSlotIndex!.Value,
+                    stableSlotLease!,
                     dotnetTestBuildPhase,
                     maxConcurrentShards,
                     cancellationToken).ConfigureAwait(false);
@@ -1353,75 +1364,19 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     }
 
     internal static string ResolveInfrastructureShardResultsDirectory(
-        DotnetBuildEnvironment environment,
-        string? attemptPrefix = null)
-    {
-        var attemptDirectory = string.IsNullOrWhiteSpace(attemptPrefix)
-            ? null
-            : Path.GetDirectoryName(attemptPrefix);
-        return string.IsNullOrWhiteSpace(attemptDirectory)
-            ? Path.Combine(environment.ArtifactsPath, "TestResults")
-            : attemptDirectory;
-    }
+        DotnetBuildEnvironment environment, string? attemptPrefix = null) =>
+        InfrastructureShardResources.ResolveResultsDirectory(environment, attemptPrefix);
 
-    internal static IReadOnlyList<string> OrderExclusiveResourceKeys(
-        IEnumerable<string> resourceKeys) =>
-        resourceKeys
-            .Select(key => key.Trim())
-            .Order(StringComparer.OrdinalIgnoreCase)
-            .ThenBy(key => key, StringComparer.Ordinal)
-            .ToArray();
+    internal static IReadOnlyList<string> OrderExclusiveResourceKeys(IEnumerable<string> resourceKeys) =>
+        InfrastructureShardResources.OrderKeys(resourceKeys);
 
-    private void VerifyPrebuiltMtpArtifacts(
-        IReadOnlyList<AcceptanceManifestCheck> shardChecks,
-        DotnetTestBuildPhase buildPhase)
-    {
-        var buildEnvironment = buildPhase.BuildEnvironment
-            ?? throw new InvalidOperationException("Infrastructure shard prebuild completed without recording its build environment.");
-        foreach (var artifactPath in shardChecks
-            .Select(check => EngineSettings.ResolveMtpInvocation(check.Project))
-            .DistinctBy(invocation => invocation.Project, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(invocation => invocation.ResolveRequiredBuildArtifacts(buildEnvironment))
-            .Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (!File.Exists(artifactPath))
-            {
-                throw new InvalidDataException($"Infrastructure shard prebuild did not produce configured MTP artifact '{artifactPath}'.");
-            }
-        }
-    }
+    internal static void EmitShardTimingProgress(GoalId? goalId, string phase, string target, int slotIndex,
+        TimeSpan elapsed, int concurrentShardCount, DotnetBuildStorageRoot storageRoot,
+        Action<AcceptanceGateProgress>? progressSink, AcceptanceCheckResult? result = null) =>
+        AcceptanceGateLaneProgress.EmitShardTimingProgress(goalId, phase, target, slotIndex, elapsed,
+            concurrentShardCount, storageRoot, progressSink, result);
 
-    internal static void EmitShardTimingProgress(
-        GoalId? goalId,
-        string phase,
-        string target,
-        int slotIndex,
-        TimeSpan elapsed,
-        int concurrentShardCount,
-        DotnetBuildStorageRoot storageRoot,
-        Action<AcceptanceGateProgress>? progressSink,
-        AcceptanceCheckResult? result = null)
-    {
-        var now = DateTimeOffset.UtcNow;
-        progressSink?.Invoke(new AcceptanceGateProgress(
-            goalId?.Value,
-            phase,
-            target,
-            slotIndex,
-            Environment.ProcessId,
-            null,
-            now - elapsed,
-            now,
-            now,
-            elapsed,
-            0,
-            GateHeartbeatArtifacts.GetStableSlotPath(slotIndex, storageRoot),
-            GateLoadContextProbe.Capture(concurrentShardCount),
-            Outcome: result is null ? "unknown" : result.Passed ? "passed" : "failed",
-            FailedTestCount: result?.FailingTestIdentities?.Count ?? 0));
-    }
-
-    private async Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithPartitionVerdictCacheAsync(
+    private Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithPartitionVerdictCacheAsync(
         AcceptanceManifestCheck check,
         AcceptancePartitionVerdictCache? cacheContext,
         string worktreePath,
@@ -1431,7 +1386,31 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         DotnetTestBuildPhase? dotnetTestBuildPhase,
         CancellationToken cancellationToken,
         string? testResultsDirectoryOverride = null,
-        bool reuseConsulted = false)
+        bool reuseConsulted = false,
+        Func<bool>? claimExecution = null,
+        Func<bool>? executionSuperseded = null)
+    {
+        Task<(AcceptanceCheckResult Result, bool Retried)> Execute() =>
+            RunCheckWithPartitionVerdictCacheCoreAsync(check, cacheContext, worktreePath, goalId, stableSlotIndex,
+                stableSlotLease, dotnetTestBuildPhase, cancellationToken, testResultsDirectoryOverride, reuseConsulted,
+                claimExecution, executionSuperseded);
+
+        return _laneDurationReport?.MeasureLocalAsync(check, _timeProvider, Execute, executionSuperseded) ?? Execute();
+    }
+
+    private async Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithPartitionVerdictCacheCoreAsync(
+        AcceptanceManifestCheck check,
+        AcceptancePartitionVerdictCache? cacheContext,
+        string worktreePath,
+        GoalId? goalId,
+        int? stableSlotIndex,
+        DotnetBuildEnvironmentLease? stableSlotLease,
+        DotnetTestBuildPhase? dotnetTestBuildPhase,
+        CancellationToken cancellationToken,
+        string? testResultsDirectoryOverride,
+        bool reuseConsulted,
+        Func<bool>? claimExecution,
+        Func<bool>? executionSuperseded)
     {
         if (!reuseConsulted && cacheContext?.TryReuse(check) is { } reused)
         {
@@ -1446,9 +1425,10 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             stableSlotLease,
             dotnetTestBuildPhase,
             cancellationToken,
-            testResultsDirectoryOverride).ConfigureAwait(false);
-        var currentAttemptId = cacheContext?.AttemptId ??
-            (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId;
+            testResultsDirectoryOverride,
+            executionSuperseded: executionSuperseded).ConfigureAwait(false);
+        var attemptOwner = _executionContext as AcceptanceAttemptExecutionOwner;
+        var currentAttemptId = cacheContext?.AttemptId ?? attemptOwner?.Identity.AttemptId;
         var completionDecision = fresh.Result.CompletionDecision ?? InferPartitionCompletionDecision(fresh.Result);
         fresh = (fresh.Result with
         {
@@ -1456,6 +1436,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             CompletionDecision = completionDecision,
             FailureClassification = fresh.Result.FailureClassification ?? completionDecision.FailedPredicate
         }, fresh.Retried);
+
+        // Cache mutations and retry attribution belong to the deciding execution.
+        if (claimExecution?.Invoke() == false) return fresh;
 
         // A probe can replace the first-run verdict only under the cache's evidence policy.
         fresh = (cacheContext?.ObserveSharedApparatusEvidence(check, fresh.Result) ?? fresh.Result, fresh.Retried);
@@ -1513,15 +1496,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 await cacheContext.SelectPartitionVerdictAsync(check, original, rerunResult, RunNarrowedCheckAsync, cancellationToken).ConfigureAwait(false), rerunResult), true);
         }
 
-        if (cacheContext is not null && _testOverrides.PartitionVerdictWithinAttemptRerunEnabled &&
-            fresh.Result.CompletionDecision?.FailedPredicate is AcceptanceShardCompletionPredicates.FailingTrx or AcceptanceShardCompletionPredicates.IncompleteExecution)
+        if (_testOverrides.PartitionVerdictWithinAttemptRerunEnabled &&
+            AcceptanceLaneTestFailureRerun.ForGateLane(attemptOwner, cacheContext, worktreePath, check, fresh.Result) is { } laneRerun)
         {
-            var finalResult = await AcceptanceLaneTestFailureRerun.ForAttempt(cacheContext, worktreePath).RunAsync(
-                check, fresh.Result, RunNarrowedCheckAsync, result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId),
-                cacheContext.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
+            var finalResult = await laneRerun.RunAsync(check, fresh.Result, RunNarrowedCheckAsync,
+                result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId), cacheContext?.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
             fresh = (AcceptanceAssemblyCleanupEvidence.RetainFailureAfterLaneRerun(fresh.Result, finalResult), fresh.Retried || finalResult.LaneRerun is not null);
         }
-        var attemptIdentity = (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity;
+        var attemptIdentity = attemptOwner?.Identity;
         fresh = (AcceptanceLaneRerunAttributionReader.Attach(fresh.Result, goalId?.Value,
             cacheContext?.VerifyingCommitSha ?? attemptIdentity?.VerifyingCommitSha,
             cacheContext?.MainSha ?? attemptIdentity?.MainSha), fresh.Retried);
@@ -1540,11 +1522,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken,
                 testResultsDirectoryOverride, invocation).ConfigureAwait(false);
             var decision = rerun.Result.CompletionDecision ?? InferPartitionCompletionDecision(rerun.Result);
-            return cacheContext!.ObserveSharedApparatusEvidence(check, rerun.Result with
+            var rerunResult = rerun.Result with
             {
                 TestResultAttemptId = currentAttemptId, CompletionDecision = decision,
                 FailureClassification = rerun.Result.FailureClassification ?? decision.FailedPredicate
-            });
+            };
+            return cacheContext?.ObserveSharedApparatusEvidence(check, rerunResult) ?? rerunResult;
         }
     }
 
@@ -1557,7 +1540,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         DotnetTestBuildPhase? dotnetTestBuildPhase,
         CancellationToken cancellationToken,
         string? testResultsDirectoryOverride = null,
-        AcceptanceInvocationContext? invocationOverride = null)
+        AcceptanceInvocationContext? invocationOverride = null,
+        Func<bool>? executionSuperseded = null)
     {
         ThrowIfGateCancellationRequested(cancellationToken);
         var invocation = invocationOverride ?? AllocateTestTelemetryInvocation(check);
@@ -1577,7 +1561,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         (AcceptanceCheckResult Result, bool Retried) result;
         try { result = await (_executionContext?.TrackStarted(invocationTask) ?? invocationTask).ConfigureAwait(false); }
         finally { invocationVerifier._laneWait?.Stop(cancellationToken.IsCancellationRequested ? "cancelled" : "invocation-ended"); }
-        ThrowIfGateCancellationRequested(cancellationToken);
+        if (executionSuperseded?.Invoke() != true) ThrowIfGateCancellationRequested(cancellationToken);
         return AcceptanceInvocationEvidenceProvenance.Bind(result,
             (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId, invocation.Ordinal);
     }
@@ -1786,16 +1770,21 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         AcceptanceBalancedLaneExpansion? infrastructureLaneExpansion = null,
         AcceptanceSelectedExecutionSession? selectedExecution = null,
         SelectionSourceTexts? sourceTexts = null,
-        bool balanceFocusedSelection = false)
+        bool balanceFocusedSelection = false,
+        IReadOnlyList<string>? obligationSelectors = null,
+        Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>>? obligationProjectClasses = null,
+        AcceptanceManifest? manifest = null)
     {
-        var manifest = AcceptanceManifest.Load(worktreePath, changedFiles, projectHomeDirectory);
+        manifest ??= AcceptanceManifest.Load(worktreePath, changedFiles, projectHomeDirectory);
         var dotnetShardDisposition = ClassifyDotnetShardDisposition(changedFiles);
         var policyShardPlan = BuildPolicyShardPlan(changedFiles, null,
             CandidateTreeProbe.ForRepositoryRoot(worktreePath), AcceptanceProjectTopologySource.Create(projectHomeDirectory, manifest.Checks.Select(check => check.Project).OfType<string>()), manifest.Checks.Select(check => check.Project).OfType<string>());
         policyShardPlan = ApplyGateProjectRequirements(policyShardPlan, dotnetShardDisposition, manifest.Checks,
             selectedExecution?.ReadSupportFallbacks() ?? []);
 
-        var laneExpansion = infrastructureLaneExpansion ?? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath);
+        // Omitted shards need no repository-wide lane scan. Obligations read each project independently.
+        var laneExpansion = infrastructureLaneExpansion ?? (dotnetShardDisposition == DotnetShardDisposition.RunDotnetShards
+            ? AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath) : new([], null));
         var candidateLanes = laneExpansion.Lanes;
         var infrastructureTestLanes = SelectInfrastructureTestLanes(
             candidateLanes,
@@ -1812,7 +1801,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             laneExpansion with { Lanes = infrastructureTestLanes }, engineSettings, worktreePath, sourceTexts) : null;
         var fullInfrastructureGate = focusedExpansion?.FullGateReason is not null;
         infrastructureTestLanes = fullInfrastructureGate ? candidateLanes : selectedExecution?.GateTransform?.Invoke(infrastructureTestLanes,
-            AcceptanceWholeProjectCheck.Scheduled(manifest.Checks, policyRequiredChecks, policyShardPlan, dotnetShardDisposition, changedFiles)) ?? infrastructureTestLanes;
+            AcceptanceWholeProjectCheck.Scheduled(manifest.Checks, policyRequiredChecks, policyShardPlan, dotnetShardDisposition, changedFiles),
+            () => AcceptanceInfrastructureLaneResolver.ResolveSelectedCosts(worktreePath, engineSettings.BalancedLanePool,
+                laneExpansion, manifest.Checks.Concat(policyRequiredChecks))) ?? infrastructureTestLanes;
         var policyEffectiveChecks = BuildPolicyEffectiveChecks(
             worktreePath,
             manifest.Checks,
@@ -1827,12 +1818,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 manifest.Checks,
                 worktreePath)
             : new StructuralCoverageDeclarationPlan(policyEffectiveChecks, []);
+        var (obligationRetained, obligationUnresolved) = ResolveObligationRetainedChecks(worktreePath, dotnetShardDisposition, changedFiles,
+            obligationSelectors, manifest.Checks, obligationProjectClasses);
         var semanticDeduplication = DeduplicateSemanticExecutionChecks(ApplyDotnetShardDisposition(
             ExpandBroadInfrastructureChecks(
                 (fullInfrastructureGate ? null : selectedExecution?.TransformProjectChecks(structuralCoverageDeclarations.Checks)) ?? structuralCoverageDeclarations.Checks,
                 infrastructureTestLanes, keepUnshardedInfrastructure: fullInfrastructureGate ||
                     policyShardPlan.RequiresFullSupportRun(InfrastructureTestsProject)),
-            dotnetShardDisposition));
+            dotnetShardDisposition, obligationRetained));
         return new EffectiveGatePlan(
             manifest,
             semanticDeduplication.Checks,
@@ -1843,7 +1836,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             structuralCoverageDeclarations.UndeclaredProjects,
             structuralCoverageApplies,
             dotnetShardDisposition,
-            semanticDeduplication.Receipts, laneExpansion.Layout, focusedExpansion);
+            semanticDeduplication.Receipts, laneExpansion.Layout, obligationRetained.Select(item => item.Receipt).ToArray(), obligationUnresolved, focusedExpansion);
+
     }
 
     internal static IReadOnlyList<AcceptanceManifestCheck> BuildRequiredPolicyChecks(
@@ -2043,48 +2037,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         return $"effective-manifest-sha256-{Convert.ToHexStringLower(hash)}";
     }
 
-    internal static bool TryGetInfrastructurePartitionId(
-        AcceptanceManifestCheck check,
-        out string partitionId,
-        out string filter)
-    {
-        partitionId = string.Empty;
-        filter = string.Empty;
-        if (!check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(check.Project) ||
-            !ProjectMatches(check.Project, InfrastructureTestsProject) ||
-            !TryExtractFilter(check.Arguments, out filter))
-        {
-            return false;
-        }
-
-        var prefix = check.IsResolvedInfrastructureLane &&
-                     check.Name.StartsWith(FocusedReverseDependentLaneSplitter.ShardNamePrefix, StringComparison.OrdinalIgnoreCase)
-            ? FocusedReverseDependentLaneSplitter.ShardNamePrefix : "infrastructure tests: ";
-        if (!check.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(check.Name[prefix.Length..]))
-        {
-            return false;
-        }
-
-        partitionId = AcceptanceArtifactFileNames.Slug(check.Name[prefix.Length..]);
-        return true;
-    }
-
-    private static bool TryExtractFilter(IReadOnlyList<string> arguments, out string filter)
-    {
-        filter = string.Empty;
-        for (var index = 0; index < arguments.Count - 1; index++)
-        {
-            if (arguments[index].Equals("--filter", StringComparison.OrdinalIgnoreCase))
-            {
-                filter = arguments[index + 1];
-                return !string.IsNullOrWhiteSpace(filter);
-            }
-        }
-
-        return false;
-    }
+    internal static bool TryGetInfrastructurePartitionId(AcceptanceManifestCheck check, out string partitionId, out string filter) =>
+        AcceptanceLaneMembership.TryGetPartitionId(check, out partitionId, out filter);
 
     internal static string ShortHash(string value) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value.Trim())))[..16].ToLowerInvariant();
@@ -2554,7 +2508,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             : GoalAcceptanceVerifierTestTelemetry.ExtractTrxFailureIdentities(telemetry.Paths);
         var durableTestResultPaths = GoalAcceptanceVerifierTestTelemetry.CopyCompletedTestReceiptsToAttemptFolder(
             telemetry.Paths,
-            _executionContext?.ResultsPrefix);
+            testResultsDirectoryOverride is null ? _executionContext?.ResultsPrefix :
+                Path.Combine(testResultsDirectoryOverride, "receipt"));
         AcceptanceLaunchLockSummary.Preserve(result.Output, result.Stderr, telemetry.Paths[0], AcceptanceAttemptResultsPrefix);
         var outputTail = zeroTestApparatusFailure
             ? $"Focused evidence selection apparatus failure: {selectionDecision.ApparatusDetail}"
@@ -3213,17 +3168,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             project,
             destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
 
-    private static string[] ResolveDeletedTestFilesCore(
-        string worktreePath,
-        string project,
-        Func<string, string[], string?> resolveGitText)
-    {
-        return AcceptanceStructuralCoverageInputs.ParseDeletedTestFiles(
-            AcceptanceStructuralCoverageInputs.ResolveDeletedTestFileDiff(worktreePath, TrunkBranchName.Default, resolveGitText) ?? "",
-            project,
-            destination => AcceptanceStructuralCoverageInputs.ResolveOwningProject(worktreePath, destination)).Removed;
-    }
-
     internal static string[] ParseDeletedTestFilesForTests(
         string output,
         string project,
@@ -3257,14 +3201,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
     internal static string? ResolveGitScalar(string worktreePath, params string[] arguments)
     {
+        var handled = GitMetadataLookup.TryAnswerRead(worktreePath, arguments, Environment.GetEnvironmentVariable, out var answer);
         if (arguments is ["rev-parse", var revision] && !revision.StartsWith('-'))
-        {
-            var resolved = GitRefFileResolver.TryResolve(worktreePath, revision, out var id);
-            GitAncestryMemo.RecordResolverResult(resolved);
-            if (resolved) return id;
-        }
+            GitAncestryMemo.RecordResolverResult(handled);
+        if (handled) return answer.ExitCode == 0 ? ParseSha(answer.Output) : null;
         try
         {
+            if (arguments is ["merge-base", var first, var second] && !first.StartsWith('-') && !second.StartsWith('-'))
+                return CommitPairReadMemo.Shared.ResolveMergeBaseScalar(worktreePath, first, second);
             var startInfo = new ProcessStartInfo
             {
                 FileName = "git",
@@ -3284,17 +3228,15 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 try { process.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
-            if (process.ExitCode != 0)
-            {
-                return null;
-            }
-            var sha = process.StandardOutput.ReadToEnd().Trim();
-            return sha.Length >= 7 && sha.All(Uri.IsHexDigit) ? sha : null;
+            return process.ExitCode == 0 ? ParseSha(process.StandardOutput.ReadToEnd()) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             return null;
         }
+
+        static string? ParseSha(string output) => output.Trim() is { Length: >= 7 } sha && sha.All(Uri.IsHexDigit)
+            ? sha : null;
     }
 
     private static bool GateUsesStableSlot(int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease) =>
@@ -3757,6 +3699,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         bool StructuralCoverageApplies,
         DotnetShardDisposition DotnetShardDisposition,
         IReadOnlyList<SemanticExecutionDeduplicationReceipt> SemanticDeduplications, AcceptanceBalancedLaneLayout? BalancedLayout,
+        IReadOnlyList<AcceptanceObligationRetainedCheck> ObligationRetainedChecks, IReadOnlyList<AcceptanceObligationUnresolvedSelector> ObligationUnresolvedSelectors,
         FocusedReverseDependentLaneSplitter.Expansion? FocusedReverseDependentExpansion = null);
 
     internal sealed record SemanticExecutionDeduplicationReceipt(

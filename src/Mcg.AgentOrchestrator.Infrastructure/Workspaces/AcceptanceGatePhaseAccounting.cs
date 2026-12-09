@@ -145,6 +145,7 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
     private TimeSpan? _structuralCoveragePreparationWaitDuration;
     private string _outcome = "faulted";
     private string? _hostHealthLedgerPath;
+    private bool _launchMeasurementEligible;
     private string? _gateLaneLedgerPath;
     private string? _gateAttemptId;
     private GateHostSampler? _hostSampler;
@@ -352,8 +353,12 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
 
     internal void MarkCompleted(bool passed) => _outcome = passed ? "completed" : "failed";
 
-    internal void BindHostHealthLedger(string worktreePath, string? gateAttemptId)
+    internal void BindHostHealthLedger(AcceptanceAttemptExecutionOwner? owner, string worktreePath) =>
+        BindHostHealthLedger(worktreePath, owner?.Identity.AttemptId, owner?.LaunchMeasurementEligible == true);
+
+    internal void BindHostHealthLedger(string worktreePath, string? gateAttemptId, bool launchMeasurementEligible = false)
     {
+        _launchMeasurementEligible = launchMeasurementEligible;
         try
         {
             _hostHealthLedgerPath = GateHostHealthLedger.ResolveStorePath(worktreePath);
@@ -409,7 +414,7 @@ internal sealed class AcceptanceGatePhaseAccountant : IDisposable
             var breakdown = BuildBreakdown(completedTimestamp);
             BalancedPlan?.Complete(_outcome);
             var observedAt = _timeProvider.GetUtcNow();
-            var hostHealth = GateHostHealthProbe.Capture();
+            var hostHealth = GateHostHealthProbe.Capture(measureLaunch: _launchMeasurementEligible);
             if (hostHealth.LaunchMs.IsAvailable && _hostHealthLedgerPath is { } ledgerPath)
             {
                 try

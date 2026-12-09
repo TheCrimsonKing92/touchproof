@@ -64,6 +64,40 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
     }
 
     [Xunit.Theory]
+    [Xunit.InlineData("14")]
+    [Xunit.InlineData("0")]
+    public async Task QueueDrain_WritesExecutionReceiptForSkippedAndKilledJobs(string takenDays)
+    {
+        SeedBareRepository();
+        var queue = Directory.CreateDirectory(Path.Combine(_root, "queue")).FullName;
+        var tools = Directory.CreateDirectory(Path.Combine(_root, "tools")).FullName;
+        File.WriteAllText(Path.Combine(queue, "skipped.json"), "{}");
+        File.WriteAllText(Path.Combine(queue, "skipped.cancel"), "");
+        File.WriteAllText(Path.Combine(queue, "started.json"), "{}");
+        File.WriteAllText(Path.Combine(tools, "Invoke-ExecutorJob.ps1"), """
+            param([string]$JobPath, [string]$RunRoot)
+            if ([IO.Path]::GetFileNameWithoutExtension($JobPath) -ne 'started') { exit 1 }
+            [IO.File]::WriteAllText((Join-Path $RunRoot 'queue/started.cancel'), '')
+            # The marker signals the drain to kill this child. The timeout only bounds a hang.
+            [void][System.Threading.ManualResetEventSlim]::new().Wait([TimeSpan]::FromSeconds(30))
+            [IO.File]::WriteAllText((Join-Path $RunRoot 'child-survived-cancellation'), '')
+            throw 'Missing event: queue drain killed the canceled child'
+            """);
+
+        var result = await RunScript("Invoke-QueuedLanes.ps1",
+            ["-RunRoot", _root, "-Slots", "2", "-RunFolderFreeSpaceFloorGB", "0", "-TakenDays", takenDays]);
+
+        Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
+        var taken = Path.Combine(queue, "taken");
+        Assert.False(File.Exists(Path.Combine(_root, "child-survived-cancellation")), "Missing event: queue drain killed the canceled child");
+        Assert.Contains("started.json started", File.ReadAllText(Path.Combine(taken, "cancelled.log")));
+        using var started = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "started.execution.json")));
+        using var skipped = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "skipped.execution.json")));
+        Assert.True(started.RootElement.GetProperty("seconds").GetDouble() > 0);
+        Assert.Equal(JsonValueKind.Null, skipped.RootElement.GetProperty("seconds").ValueKind);
+    }
+
+    [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
     public async Task Retention_EntriesAroundEachWindow_RemovesOnlyExpiredAndKeepsCancelledLog(bool custom)
@@ -258,6 +292,7 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         SeedBareRepository();
         var run = AgedFolder("runs/111111111", 0.5);
         var job = AgedFile("queue/taken/old.json", 0.5);
+        var receipt = AgedFile("queue/taken/old.execution.json", 0.5);
         var resultFolder = AgedFolder("results/111111111/lane", 0.5);
         var log = AgedFile("queue/taken/cancelled.log", 60);
 
@@ -266,6 +301,7 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
         Assert.False(Directory.Exists(run));
         Assert.False(File.Exists(job));
+        Assert.False(File.Exists(receipt));
         Assert.False(Directory.Exists(resultFolder));
         Assert.Equal("fixture payload", File.ReadAllText(log));
     }

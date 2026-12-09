@@ -31,7 +31,9 @@ internal sealed class MainFullVerificationCoordinator(
         var store = new MainFullVerificationStore(workspace.RunEventStorePath);
         var events = new SqliteRunEventStore(workspace.RunEventStorePath, ensureSchema: false);
         var runner = new MainFullVerificationRunner(workspace, verifier, driver.ParallelAcceptanceAttemptCoordinator,
-            new SelectedExecutionBackstopStore(events), new EscapedFailureLedger(events));
+            new SelectedExecutionBackstopStore(events), new EscapedFailureLedger(events),
+            readTrainSources: tree => driver._groupedGateAttempts is { } grouped && driver.MergeTrainReceiptStore is { } trains
+                ? MainFullVerificationRunner.ReadTrainReuseSources(tree, grouped.ReadAll(), trains.TryReadReceipt) : []);
         var interval = MainFullVerificationSettings.ReadIntervalSeconds(
             Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), progress);
         progress($"{Event} result=configured intervalSeconds={interval}");

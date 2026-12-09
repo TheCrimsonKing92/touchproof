@@ -13,7 +13,8 @@ public sealed class CandidateMergeBaseResolverCallerTests
     {
         using var repo = new Repository();
         var (worktree, head, trunk) = CreateFixture(repo);
-        Assert.True(GoalWorktrees.TryResolveCandidateMergeBase(worktree, IntegrationBranch, out var expected));
+        var (resolved, expected) = ReadGitMergeBase(worktree, IntegrationBranch);
+        Assert.True(resolved);
         Assert.NotEqual(trunk, expected);
         using var census = GitLaunchWindowCensus.Install();
         using var window = census.OpenWindow("tick");
@@ -64,7 +65,8 @@ public sealed class CandidateMergeBaseResolverCallerTests
         using var repo = new Repository();
         var (worktree, head, _) = CreateFixture(repo);
         var workspace = OrchestratorWorkspace.ForDirectory(repo.Root) with { IntegrationBranch = IntegrationBranch };
-        Assert.True(GoalWorktrees.TryResolveCandidateMergeBase(worktree, workspace.IntegrationBranch, out var expected));
+        var (resolved, expected) = ReadGitMergeBase(worktree, workspace.IntegrationBranch);
+        Assert.True(resolved);
         Assert.NotEqual(head, expected);
         using var census = GitLaunchWindowCensus.Install();
         using var window = census.OpenWindow("tick");

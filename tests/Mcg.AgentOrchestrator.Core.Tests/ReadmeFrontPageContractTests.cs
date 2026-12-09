@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 // Parallel-safe: these contracts only read files from the candidate repository.
@@ -40,7 +41,7 @@ public sealed class ReadmeFrontPageContractTests
             new[]
             {
                 "Architecture", "How it works", "Design decisions", "Reading the history",
-                "Status and limits", "Running it", "Projects"
+                "Status and limits", "License", "Running it", "Projects"
             },
             lines.Where(line => line.StartsWith("## ", StringComparison.Ordinal))
                 .Select(line => line[3..]));
@@ -188,12 +189,37 @@ public sealed class ReadmeFrontPageContractTests
     }
 
     [Xunit.Fact]
-    public void PublicationReservesRightsWithoutAddingALicense()
+    public void LicenseFileMatchesPolyFormNoncommercialText()
     {
-        var section = string.Join('\n', ReadSection("README.md", "## Status and limits", "## "));
-        Xunit.Assert.Contains("all rights reserved", section, StringComparison.OrdinalIgnoreCase);
-        Xunit.Assert.Empty(Directory.EnumerateFiles(VerifiedRepositoryRoot.Find())
-            .Where(path => Path.GetFileName(path).StartsWith("LICENSE", StringComparison.OrdinalIgnoreCase)));
+        var path = Path.Combine(VerifiedRepositoryRoot.Find(), "LICENSE.md");
+        var text = Encoding.UTF8.GetString(File.ReadAllBytes(path)).Replace("\r\n", "\n", StringComparison.Ordinal);
+        var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text));
+
+        Xunit.Assert.Equal("c0ea4a896d2c8c394b29f9427589996db826cd501c512279ff0ed3ef48fabbe5",
+            Convert.ToHexStringLower(hash));
+        Xunit.Assert.EndsWith("PolyForm Noncommercial License 1.0.0", text.Split('\n', 2)[0], StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void ReadmeLicenseSectionGrantsNoncommercialUseAndLinksLicense()
+    {
+        var section = ReadSection("README.md", "## License", "## ");
+        var text = string.Join('\n', section);
+
+        Xunit.Assert.Contains("LICENSE.md", MarkdownLinkTargets(section));
+        Xunit.Assert.Contains("noncommercial purposes", text, StringComparison.Ordinal);
+        Xunit.Assert.Contains("Commercial use needs a separate license", text, StringComparison.Ordinal);
+        Xunit.Assert.DoesNotContain("all rights reserved", string.Join('\n', ReadLines("README.md")),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Xunit.Fact]
+    public void ContributingGuideRequiresContributorLicenseAgreement()
+    {
+        var lines = ReadLines("CONTRIBUTING.md");
+
+        Xunit.Assert.Contains("LICENSE.md", MarkdownLinkTargets(lines));
+        Xunit.Assert.Contains("contributor license agreement", string.Join('\n', lines), StringComparison.Ordinal);
     }
 
     private const string LandedStateStatus = @"**Current status (2026-10-01):** Remediated by later goals, with residual backlog items still open; the original record below is unchanged. Goal `81f85740` (landed as `cd5b6d28e` on 2026-07-27) made the conductor tick the only writer of goal state: recovery commands such as `retry`, `progress` and `verify-manual` now submit typed intents that the tick applies; see the [state model](../state-model.md) and the [operator runbook](../operator-runbook.md). Goal `38ae793c` (landed as `8d70e552f` on 2026-08-13) made branch integration conductor-owned, so workers no longer rebase; see Branch integration ownership in the [role capability matrix](../role-capability-matrix.md). Backlog items `b940ad5c`, `79ab3324` and `bb6f496a` remain open.";

@@ -4,6 +4,8 @@ This command and setup reference preserves the earlier README operator material.
 
 Use `driver-usage register`, `driver-usage collect`, and `driver-usage report` to associate a driving session, record usage, and compare intervals. See [Driver token accounting](driver-token-accounting.md) for examples and coverage.
 
+`driver-usage report` adds a `Context per call` line for each Claude Code session. Only individual allocated segments count, and a segment needs known fresh input, cache reads and cache writes to contribute. The line shows the included call count, median and maximum context, the target, the count strictly above target and the excluded unknown-segment count. The target defaults to 400000 tokens. Pass `--context-target <positive-integer>` to override it. Other surfaces display a message that per-call context is not reported.
+
 ## Git launch measurements
 
 `gate-stats git [--last <n>] [--top <k>]` reads the last measured gates (default 10)

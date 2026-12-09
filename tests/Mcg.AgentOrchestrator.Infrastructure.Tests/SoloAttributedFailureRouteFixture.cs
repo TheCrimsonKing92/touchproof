@@ -347,7 +347,7 @@ internal sealed class SoloAttributedFailureRouteFixture : IDisposable
 
     internal string Git(params string[] args)
     {
-        var result = GitCli.Run(Repo, args);
+        var result = InfrastructureTestSupport.RunFixtureGit(Repo, args);
         Assert.True(result.Succeeded, result.Error);
         return result.Output.Trim();
     }

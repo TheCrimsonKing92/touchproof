@@ -23,7 +23,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
         Assert.Equal(count == 5 ? new[] { 3, 2 } : new[] { count },
             scenario.Trains.Select(members => members.Count));
         Assert.Equal(scenario.Goals.Select(goal => goal.Id), scenario.Trains.SelectMany(members => members));
-        Assert.Equal(0, scenario.CohortCalls);
         Assert.Empty(scenario.SoloGoals);
         Assert.Equal(count, summary.Advanced);
         Assert.Equal(0, summary.Held);
@@ -46,7 +45,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
         Assert.Contains(scenario.TickResult!.ProgressLines!, line =>
             line.StartsWith("ACCEPTANCE_TRAIN ", StringComparison.Ordinal) &&
             line.Contains("outcome=passed landings=2", StringComparison.Ordinal));
-        Assert.Equal(0, scenario.CohortCalls);
         Assert.Empty(scenario.SoloGoals);
     }
 
@@ -59,7 +57,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
 
         Assert.Equal(scenario.Goals.Select(goal => goal.Id), Assert.Single(scenario.Trains));
         Assert.Equal(scenario.Goals.Select(goal => goal.Id), scenario.SoloGoals);
-        Assert.Equal(0, scenario.CohortCalls);
     }
 
     [Fact]
@@ -71,7 +68,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
 
         Assert.Empty(scenario.Trains);
         Assert.Equal(scenario.Goals.Select(goal => goal.Id), scenario.SoloGoals);
-        Assert.Equal(0, scenario.CohortCalls);
     }
 
     [Fact]
@@ -83,7 +79,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
 
         Assert.Empty(scenario.Trains);
         Assert.Equal(scenario.Goals.Select(goal => goal.Id), scenario.SoloGoals);
-        Assert.Equal(0, scenario.CohortCalls);
     }
 
     [Fact]
@@ -95,7 +90,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
 
         Assert.Empty(scenario.Trains);
         Assert.Equal(scenario.Goals.Select(goal => goal.Id), scenario.SoloGoals);
-        Assert.Equal(0, scenario.CohortCalls);
     }
 
     [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -186,6 +180,9 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
                     AcceptanceCriteria = [.. spec.AcceptanceCriteria, operatorCriterion],
                     OperatorOwnedAcceptanceCriteria = [operatorCriterion]
                 }).Version;
+                // A passed solo attempt rebinds stale Acceptance-owned full-gate obligations to the tested SHA
+                // (src/Mcg.AgentOrchestrator.App/Orchestration/AcceptanceCriterionEvidence.cs:306), then satisfies them.
+                // That left Held at 0. The Operator obligation holds the first tick so we can rebind after the pass.
                 var operatorObligation = scenario.Kernel.MapCriterionEvidenceOwner(oldest.Id,
                     spec.AcceptanceCriteria.Count, version, CriterionEvidenceOwner.Operator, "operator",
                     expectedCandidateSha: branch);
@@ -288,7 +285,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
         internal Goal[] Goals { get; }
         internal List<IReadOnlyList<GoalId>> Trains { get; } = [];
         internal List<GoalId> SoloGoals { get; } = [];
-        internal int CohortCalls { get; private set; }
         internal BatchTickSummary? TickResult { get; private set; }
         private readonly ConductorDriver _driver;
         private readonly IDisposable _census = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
@@ -330,11 +326,6 @@ public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests
                 isVerificationGateSatisfied: _ => true,
                 gateReadyCandidateProjector: projector,
                 mergeTrainsEnabled: trainsEnabled,
-                runAcceptanceCohort: (_, _, _) =>
-                {
-                    CohortCalls++;
-                    throw new InvalidOperationException("New grouped admission must not create a cohort.");
-                },
                 runMergeTrain: (selection, _, policy) =>
                 {
                     Trains.Add(selection.Members.Select(member => member.GoalId).ToArray());

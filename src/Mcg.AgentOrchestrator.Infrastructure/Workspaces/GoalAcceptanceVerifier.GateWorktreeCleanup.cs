@@ -16,7 +16,7 @@ public sealed partial class GoalAcceptanceVerifier
         try
         {
             root = Path.GetFullPath(worktreePath).TrimEnd(Path.DirectorySeparatorChar);
-            var gitRoot = GitPathQuery.Run(root, () => GitCli.Run(root, "rev-parse", "--show-toplevel"), "--show-toplevel");
+            var gitRoot = ReadGateWorktreeTopLevel(root);
             if (!GitGateInspectionSucceeded(gitRoot))
             {
                 EmitGateWorktreeSkippedIfTopLevel(root, goalId, gitRoot.Error);
@@ -52,12 +52,16 @@ public sealed partial class GoalAcceptanceVerifier
         }
     }
 
-    private static HashSet<string>? ReadGateUntrackedPaths(string root)
+    internal static GitCli.GitResult ReadGateWorktreeTopLevel(string root) =>
+        GitMetadataLookup.Run(root, ["rev-parse", "--show-toplevel"], GitCli.Run);
+
+    internal static HashSet<string>? ReadGateUntrackedPaths(string root)
     {
+        if (WorktreeChangeSetScanner.TryReadStatus(root, "GoalAcceptanceVerifier.ReadGateUntrackedPaths", out var scanned))
+            return new(scanned.Untracked, GatePathComparer);
         var status = GitCli.Run(root, "status", "--porcelain=v1", "-z", "--untracked-files=all");
         if (!GitGateInspectionSucceeded(status))
             return null;
-
         var paths = new HashSet<string>(GatePathComparer);
         var entries = status.Output.Split('\0');
         for (var index = 0; index < entries.Length; index++)
@@ -71,7 +75,6 @@ public sealed partial class GoalAcceptanceVerifier
             else if (entry[0] is 'R' or 'C' || entry[1] is 'R' or 'C')
                 index++;
         }
-
         return paths;
     }
 

@@ -534,14 +534,10 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             for (var index = 0; index < parts.Count; index++)
             {
                 if (!parts[index].Equals("--supersede-answer", StringComparison.OrdinalIgnoreCase))
-                {
                     continue;
-                }
 
                 if (index + 1 >= parts.Count || parts[index + 1].StartsWith("--", StringComparison.Ordinal))
-                {
                     throw new ArgumentException("--supersede-answer requires <clarification-id>=<replacement>.");
-                }
 
                 var value = parts[++index];
                 var separator = value.IndexOf('=');
@@ -557,6 +553,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 answerSupersessions.Add(new GoalBriefAnswerSupersession(request.Id, value[(separator + 1)..]));
             }
 
+            var activityLog = new StandingRulingActivityLog(context.Workspace.StandingRulingActivityPath);
+            var rulingCorrections = activityLog.PrepareRulingCorrections(goal.Id.Value, parts);
             if (GetFlagValue(parts, "--brief-file") is not null || GetFlagValue(parts, "--text-file") is not null)
                 PrintBriefLintAdvisory(newBrief, context.Workspace.ExecutionDirectory);
 
@@ -571,6 +569,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 ? GoalRefinementWorkCoordinator.ResetAfterBriefRevision(context.Kernel, context.Workspace, goal.Id)
                 : (OrchestratorStateOutboxRequeueOutcome?)null;
             GoalBriefRevisionReceipt.Write(result, goal, resetRefinement, refinementResetOutcome);
+            activityLog.RecordRulingCorrections(goal.Id.Value, rulingCorrections, Console.Out, Console.Error);
             return true;
         }
 
@@ -1698,8 +1697,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         homeBuildRelaunch: noDispatch || supervisorSetup.HomeBuildAdoption is null ? null : SupervisedSelfRelaunchGuard.ForWorkspace(context.Workspace),
                         postLandingCanary: postLandingCanary,
                         goalReloadObservation: resolveGoalReloadObservation,
-                        prepareOperatorIntentTarget: (loopKernel, goalId, supersessionOnly) => OperatorIntentTargetPreparation.PrepareOperatorIntentTarget(
-                            context, loopKernel, goalId, loopReaper, intentGoalReloadObservations, supersessionOnly: supersessionOnly),
+                        prepareOperatorIntentTarget: (loopKernel, goalId, skipGoalPreparation) => OperatorIntentTargetPreparation.PrepareOperatorIntentTarget(
+                            context, loopKernel, goalId, loopReaper, intentGoalReloadObservations, skipGoalPreparation: skipGoalPreparation),
                         lifecycleRecorder: new ConductorLifecycleRecorder(
                             new SqliteRunEventStore(context.Workspace.RunEventStorePath),
                             readAdoptionCensus: noDispatch ? null : WorkerAdoptionCensus.CreateDefault(context.Workspace.SqliteStatePath),
@@ -1849,7 +1848,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         context.WorkerProfiles, new ConductEventLogWriter(context.Workspace.ConductEventsLogPath),
                         () => conductDriver.CountLiveGroupedGateAttempts(relaunchBlockingOnly: false) > 0).ObserveTick,
                     operatorIntents: OperatorIntentCoordinator.CreateDefault(context.Workspace, new(context.Workspace, new CliGoalIntentConstruction())),
-                    prepareOperatorIntentTarget: (wk, goalId, supersessionOnly) => supersessionOnly || OperatorIntentTargetPreparation.PrepareLoadedOperatorIntentTarget(
+                    prepareOperatorIntentTarget: (wk, goalId, skipGoalPreparation) => skipGoalPreparation || OperatorIntentTargetPreparation.PrepareLoadedOperatorIntentTarget(
                         context, wk, wk.GetGoal(goalId), watchReaper),
                     goalReloadObservation: _ => new ConductorGoalReloadObservation.NotObserved(),
                     progressiveReviewGlances: ProgressiveReviewGlanceCoordinator.CreateDefault(context.Workspace, context.WorkerProfiles),

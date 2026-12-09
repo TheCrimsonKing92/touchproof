@@ -22,7 +22,11 @@ internal sealed class DispatchWorktreeCommitter
         Action? beforeWorktreeInspection = null,
         Func<string, string, string?>? resolveRevision = null)
     {
-        _runGit = runGit ?? ((workingDirectory, arguments) => GitCli.Run(workingDirectory, arguments));
+        _runGit = runGit ?? ((workingDirectory, arguments) =>
+            arguments is ["status", "--short", "--untracked-files=all"] &&
+            WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchWorktreeCommitter.InspectGoalWorktreeCore",
+                WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status)
+                ? status : GitCli.Run(workingDirectory, arguments));
         _resolveRevision = runGit is null ? resolveRevision ??
             ((directory, revision) => GitRevisionReader.Shared.TryResolve(directory, revision, out var id) ? id : null) : null;
         _directoryExists = directoryExists ?? Directory.Exists;

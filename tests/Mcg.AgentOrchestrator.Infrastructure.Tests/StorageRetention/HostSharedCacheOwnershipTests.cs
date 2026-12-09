@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 
 // Parallel-safe: each run uses its own temporary cache roots and storage-health entries.
@@ -61,14 +62,62 @@ public sealed class HostSharedCacheOwnershipTests
         Assert.All(surplus, entry => Assert.False(Directory.Exists(entry), entry));
         var toolDecisions = result.Decisions.Where(row => row.Family == EvidenceArtifactFamily.WorkerBuildScopeToolCaches)
             .ToArray();
-        Assert.Equal(surplus.Length, toolDecisions.Length);
+        Assert.Equal(surplus.Length + 1, toolDecisions.Length);
+        var totals = Assert.Single(toolDecisions, row => row.Reason == "worker-build-scope-tool-cache-sweep-totals");
+        Assert.Equal(Path.GetDirectoryName(toolEntries[0]), totals.Path);
+        Assert.Equal(totals.TotalBytesBefore - toolDecisions.Sum(row => row.BytesReclaimed), totals.TotalBytesAfter);
         foreach (var entry in surplus)
             AssertEvicted(Assert.Single(toolDecisions, row => row.Path == entry), entry,
                 "worker-build-scope-tool-cache-evicted");
     }
 
+    [Fact]
+    public void NonOwner_AgedUnattributedMtpRun_PreservesRunAndReportsOneSkipDecision()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var ownerRoot = Path.Combine(fixture.ExecutionDirectory, "other-home");
+        var home = OrchestratorHome.Resolve(ownerRoot, _ => null);
+        var mtpResultsRoot = Path.Combine(fixture.ExecutionDirectory, "mtp-results");
+        var run = WriteAgedUnattributedMtpRun(mtpResultsRoot);
+
+        var (result, _, _) = RunWithSeededCaches(fixture, home, mtpResultsRoot);
+
+        Assert.True(Directory.Exists(run), run);
+        AssertSkipped(result, EvidenceArtifactFamily.MtpTestRuns, ownerRoot);
+    }
+
+    [Fact]
+    public void Owner_IdenticalAgedUnattributedMtpRun_ReclaimsRun()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var home = OrchestratorHome.Resolve(fixture.ExecutionDirectory, _ => null);
+        var mtpResultsRoot = Path.Combine(fixture.ExecutionDirectory, "mtp-results");
+        var run = WriteAgedUnattributedMtpRun(mtpResultsRoot);
+
+        var (result, _, _) = RunWithSeededCaches(fixture, home, mtpResultsRoot);
+
+        Assert.False(Directory.Exists(run), run);
+        var decision = Assert.Single(result.Decisions, row => row.Family == EvidenceArtifactFamily.MtpTestRuns);
+        AssertEvicted(decision, run, "mtp-unattributed-past-age-bound");
+    }
+
+    private static string WriteAgedUnattributedMtpRun(string mtpResultsRoot)
+    {
+        var directory = Path.Combine(mtpResultsRoot, "aged-unattributed-run");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, ".mtp-run-ownership.json"), JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            attemptId = "unowned",
+            machineName = Environment.MachineName,
+            createdAt = Now.AddHours(-50)
+        }));
+        File.WriteAllBytes(Path.Combine(directory, "payload.bin"), new byte[128]);
+        return directory;
+    }
+
     private static (StorageRetentionResult Result, string StaleRelaunchCache, string[] ToolEntries) RunWithSeededCaches(
-        RetentionReclaimFixture fixture, OrchestratorHome home)
+        RetentionReclaimFixture fixture, OrchestratorHome home, string? mtpResultsRoot = null)
     {
         var relaunchParent = Path.Combine(fixture.ExecutionDirectory, "relaunch-caches");
         var staleRelaunchCache = Path.Combine(relaunchParent, "1111111111111111");
@@ -87,7 +136,7 @@ public sealed class HostSharedCacheOwnershipTests
 
         var result = StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory,
             fixture.ExecutionDirectory, [], Now,
-            mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"),
+            mtpResultsRoot: mtpResultsRoot ?? Path.Combine(fixture.ExecutionDirectory, "empty-mtp"),
             storageHealthSnapshotWriter: new StorageHealthSnapshotWriter(entries: []),
             workerBuildScopeToolCacheRoot: toolRoot,
             hostSharedCacheOwnership: HostSharedCacheOwnership.Resolve(home, fixture.ExecutionDirectory),

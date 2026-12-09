@@ -9,9 +9,7 @@ using static ConductorDriverTests;
 // Parallel-safe: synthetic workers, goal-local state and uniquely owned repository copies. No worker is launched.
 public sealed class FindingRoundBatchCompletionTests
 {
-    private const int CrossTickHangFailsafeMilliseconds = 30_000;
-
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     [InlineData(false)]
     [InlineData(true)]
@@ -70,7 +68,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.DoesNotContain(scenario.Goal.Tasks, task => task.LastProcess is { IsRunning: true });
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void PartialGreenReceipt_DoesNotCountAnAvoidedTesterCall()
     {
@@ -110,7 +108,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, closed.PaidVerificationCallsAvoided);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     [InlineData(false)]
     [InlineData(true)]
@@ -150,7 +148,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Category", "CrossTick")]
@@ -190,7 +188,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void GroupedFailureBeforePartialGreen_ExhaustsRemainderAfterReload()
     {
@@ -226,7 +224,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     [InlineData(false)]
     [InlineData(true)]
@@ -271,7 +269,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(summary.BatchSize, scenario.ClosingSummary().BatchSize);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void TerminalFailure_SettlesUnavailableAndDrainsLaterRequests()
     {
@@ -295,7 +293,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void FailedEscalationDelivery_LeavesBatchReplayable()
     {
@@ -328,7 +326,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void FailedAttemptDispositionWrite_ReplaysBeforePublishingTaskReceipt()
     {
@@ -353,7 +351,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Empty(scenario.Prepared);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Category", "CrossTick")]
@@ -417,7 +415,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(expected.PaidVerificationCallsAvoided, restored.PaidVerificationCallsAvoided);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Category", "CrossTick")]
@@ -445,7 +443,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Contains(target.RequiredRole.ToString(), summary.RoutingReason, StringComparison.Ordinal);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Category", "CrossTick")]
@@ -474,7 +472,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData("rejected")]
     [InlineData("run-failed")]
     [Trait("Category", "CrossTick")]
@@ -502,7 +500,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void ExhaustedTransientFailure_DrainsLaterMembersWithoutRetry()
     {
@@ -522,7 +520,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [InlineData("accepted-apparatus-failure", "selection-apparatus-failure", false)]
     [InlineData("accepted-apparatus-failure", "selection-apparatus-failure", true)]
     [InlineData("accepted-inconclusive", "run-failed", false)]
@@ -583,7 +581,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Theory(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     [InlineData("launch-failed", nameof(ConductorParallelAcceptanceAttemptOutcome.LaunchFailed))]
     [InlineData("process-died", nameof(ConductorParallelAcceptanceAttemptOutcome.ProcessDied))]
@@ -648,7 +646,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(0, scenario.ProcessStarts);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public async Task FailedRunChargeWrite_ReplaysAndChargesTheAttemptOnce()
     {
@@ -680,7 +678,7 @@ public sealed class FindingRoundBatchCompletionTests
         using var barrier = new Barrier(2);
         Task<FailedGoalFindingObservation> Replay() => Task.Run(() =>
         {
-            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30)))
+            if (!barrier.SignalAndWait(TestHangGuard.HangSafetyBound))
                 throw new TimeoutException("Both charge observers did not reach the barrier.");
             return FindingRoundBatchCoordinator.ObserveUnfinishedExecution(
                 scenario.Driver, scenario.Goal, scenario.Tester, batch, true, attempt.BranchHeadSha!,
@@ -705,7 +703,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.All(scenario.FailedAttemptRequests, requestText => Assert.Contains("AlphaTests", requestText));
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void PermanentRefusal_ReplaysFromRunChargeWithoutRelaunch()
     {
@@ -755,7 +753,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(1, summary.Unavailable);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void CoalescedPermanentRefusal_ReplaysAllMembersAfterPartialWrite()
     {
@@ -802,7 +800,7 @@ public sealed class FindingRoundBatchCompletionTests
         Assert.Equal(2, scenario.ClosingSummary().Unavailable);
     }
 
-    [Fact(Timeout = CrossTickHangFailsafeMilliseconds)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public async Task ConcurrentClose_AdmitsOneRetryAndSurvivesSnapshot()
     {
@@ -832,7 +830,7 @@ public sealed class FindingRoundBatchCompletionTests
         var applied = 0;
         async Task<bool> Close() => await Task.Run(() =>
         {
-            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30)))
+            if (!barrier.SignalAndWait(TestHangGuard.HangSafetyBound))
                 throw new TimeoutException("Both batch close attempts did not reach the admission barrier.");
             return FindingRoundBatchCoordinator.TryApply(scenario.Driver, scenario.Goal, closure, () => true, () =>
             {

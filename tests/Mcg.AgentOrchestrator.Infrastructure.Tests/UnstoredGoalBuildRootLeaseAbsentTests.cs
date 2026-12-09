@@ -32,7 +32,8 @@ public sealed class UnstoredGoalBuildRootLeaseAbsentTests : IDisposable
         Assert.Equal(root, Assert.Single(result.ReclaimedRoots));
         Assert.False(Directory.Exists(root));
         Assert.Empty(result.Kept);
-        Assert.EndsWith("kept=0 reasons=none", result.SummaryLine);
+        Assert.EndsWith(FormattableString.Invariant(
+            $"kept=0 reasons=none reclaimed-bytes-by-reason=lease-absent:{(lockOnly ? 2955 : 2938)}"), result.SummaryLine);
         Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(Storage.RootPath, "goal-root-reclaim")));
     }
 
@@ -51,7 +52,8 @@ public sealed class UnstoredGoalBuildRootLeaseAbsentTests : IDisposable
 
         AssertKept(root, before, result, leaseFolder
             ? UnstoredGoalBuildRootKeepReason.LeaseAbsent : UnstoredGoalBuildRootKeepReason.WithinWindow);
-        Assert.EndsWith(leaseFolder ? "reasons=lease-absent:1" : "reasons=within-window:1", result.SummaryLine);
+        var reason = leaseFolder ? "lease-absent" : "within-window";
+        Assert.EndsWith($"reasons={reason}:1 reclaimed-bytes-by-reason=none", result.SummaryLine);
     }
 
     [Theory]
@@ -69,7 +71,7 @@ public sealed class UnstoredGoalBuildRootLeaseAbsentTests : IDisposable
         var result = Run();
 
         AssertKept(root, before, result, UnstoredGoalBuildRootKeepReason.LeaseUnreadable);
-        Assert.EndsWith("reasons=lease-unreadable:1", result.SummaryLine);
+        Assert.EndsWith("reasons=lease-unreadable:1 reclaimed-bytes-by-reason=none", result.SummaryLine);
     }
 
     [Fact]
@@ -98,7 +100,7 @@ public sealed class UnstoredGoalBuildRootLeaseAbsentTests : IDisposable
         var result = Run();
 
         AssertKept(root, before, result, UnstoredGoalBuildRootKeepReason.WithinWindow);
-        Assert.EndsWith("reasons=within-window:1", result.SummaryLine);
+        Assert.EndsWith("reasons=within-window:1 reclaimed-bytes-by-reason=none", result.SummaryLine);
     }
 
     private string CreateRoot()
@@ -165,6 +167,8 @@ public sealed class UnstoredGoalBuildRootLeaseAbsentTests : IDisposable
     {
         public IReadOnlySet<string> ReadRegisteredPaths(IReadOnlyList<string> canonicalPaths) => new HashSet<string>();
         public IReadOnlyList<OwnedRunRootEntry> ReadBatch(long afterId, int maxCount, DateTimeOffset now, DotnetBuildStorageRoot? storageRoot = null) =>
+            throw new NotSupportedException();
+        public IReadOnlyList<OwnedRunRootEntry> ReadForeignBatch(DotnetBuildStorageRoot storageRoot, int maxCount) =>
             throw new NotSupportedException();
         public void Register(string canonicalPath, OwnedRunRootPurpose purpose, SpawnProcessIdentity owner,
             string? goalId, string? dispatchId, DateTimeOffset now) => throw new NotSupportedException();

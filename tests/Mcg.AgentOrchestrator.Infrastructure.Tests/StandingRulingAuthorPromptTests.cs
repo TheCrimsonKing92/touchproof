@@ -99,20 +99,69 @@ public sealed class StandingRulingAuthorPromptTests
         Assert.Contains("return ask-owner and name the conflicting ruling ids", prompt, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("Use file identity (`ruling-cache-identity`, [ruling-cache-secondary]). See `ruling-cache-identity`.", true)]
+    [InlineData("Use file identity.", false)]
+    [InlineData("Use file identity. See xruling-cache-identity and ruling-cache-secondary2.", false)]
+    [InlineData("Use file identity. See `RULING-CACHE-IDENTITY` and `ruling-cache-uncovered`.", false)]
+    public async Task SubmittedAnswer_RecordsOnlyDistinctCoveringCitations(string text, bool citesCoveringIds)
+    {
+        var second = Ruling with { Id = "ruling-cache-secondary" };
+        var uncovered = Ruling with { Id = "ruling-cache-uncovered", Scope = Ruling.Scope with { TopicKeys = ["other"] } };
+
+        var result = await RunAuthorAsync(Topic, "file-cache-v2", [Ruling, second, uncovered], answerText: text);
+
+        Assert.Equal(new[] { Ruling.Id, second.Id }, result.Input.CoveringRulings!.Select(ruling => ruling.Id));
+        string[] expectedIds = citesCoveringIds ? [Ruling.Id, second.Id] : [];
+        Assert.Equal(expectedIds, result.Activity.Select(entry => entry.RulingId));
+        Assert.All(result.Activity, entry =>
+        {
+            Assert.Equal(StandingRulingActivityKind.Applied, entry.Kind);
+            Assert.Equal(result.Input.Item.GoalId, entry.GoalId);
+            Assert.Equal($"spec-clarification:{entry.GoalId}:file-cache-v2", entry.CorrelationKey);
+        });
+    }
+
+    [Fact]
+    public async Task RecoveredAnswer_UsesCoverageProvidedAtDispatch()
+    {
+        var added = Ruling with { Id = "ruling-added-later" };
+        var result = await RunAuthorAsync(Topic, "file-cache-v2", [Ruling],
+            answerText: $"Use file identity ({Ruling.Id}, {added.Id}).",
+            beforeAnswer: async rulings =>
+            {
+                var retirement = await rulings.RetireAsync(Ruling.Id, "Replaced after dispatch.");
+                Assert.True(retirement.Succeeded, retirement.Failure);
+                var recorded = await rulings.RecordAsync(added);
+                Assert.True(recorded.Succeeded, recorded.Failure);
+            });
+
+        var applied = Assert.Single(result.Activity);
+        Assert.Equal(Ruling.Id, applied.RulingId);
+    }
+
     private static async Task<ConductorAuthorRoundInput> DispatchAsync(
-        string? topic, string correlationTopic, StandingRuling ruling, bool legacySpec = false)
+        string? topic, string correlationTopic, StandingRuling ruling, bool legacySpec = false) =>
+        (await RunAuthorAsync(topic, correlationTopic, [ruling], legacySpec)).Input;
+
+    private static async Task<(ConductorAuthorRoundInput Input, IReadOnlyList<StandingRulingActivity> Activity)> RunAuthorAsync(
+        string? topic, string correlationTopic, IReadOnlyList<StandingRuling> initialRulings, bool legacySpec = false,
+        string? answerText = null, Func<StandingRulingStore, Task>? beforeAnswer = null)
     {
         var root = Directory.CreateTempSubdirectory("standing-ruling-author-").FullName;
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         var collaboration = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         var precedents = new SpecRefinerPrecedentStore(workspace.SpecRefinerPrecedentsPath);
         var rulings = new StandingRulingStore(workspace.StandingRulingsPath);
+        var activity = new StandingRulingActivityLog(workspace.StandingRulingActivityPath);
         var model = new RecordingModel();
-        var host = new ConductorAuthorHost(
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        ConductorAuthorHost CreateHost() => new(
             new ConductorAuthorClaimStore(Path.Combine(workspace.OrchestratorDirectory, "author-claims.db")),
-            collaboration, model, SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory),
+            collaboration, model, intents,
             precedents, _ => root, new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory),
-            new ConductEventLogWriter(workspace.ConductEventsLogPath), standingRulings: rulings);
+            new ConductEventLogWriter(workspace.ConductEventsLogPath), standingRulings: rulings, standingRulingActivity: activity);
+        var host = CreateHost();
         try
         {
             var kernel = new AgentOrchestratorKernel();
@@ -153,11 +202,34 @@ public sealed class StandingRulingAuthorPromptTests
             }
 
             await precedents.RecordPrecedentAsync(ForkKind, "Use the normalized path as the key.", "Previous decision.");
-            var recorded = await rulings.RecordAsync(ruling);
-            Assert.True(recorded.Succeeded, recorded.Failure);
+            foreach (var ruling in initialRulings)
+            {
+                var recorded = await rulings.RecordAsync(ruling);
+                Assert.True(recorded.Succeeded, recorded.Failure);
+            }
 
             host.ServiceTick(kernel);
-            return await model.Input.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var input = await model.Input.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            if (answerText is null)
+                return (input, []);
+
+            if (beforeAnswer is not null)
+                await beforeAnswer(rulings);
+            model.Output.SetResult(JsonSerializer.Serialize(new
+            {
+                kind = "answer", text = answerText, evidenceReferences = new[] { "src/Cache.cs:1" }
+            }));
+            await Task.WhenAll(host.CurrentRounds).WaitAsync(TimeSpan.FromSeconds(30));
+
+            if (beforeAnswer is not null)
+            {
+                host.Stop();
+                host = CreateHost();
+            }
+            host.ServiceTick(kernel);
+            var intent = Assert.Single(await intents.ListForGoalAsync(goal.Id.Value, int.MaxValue));
+            Assert.Equal(OperatorIntentVerbs.Answer, intent.Verb);
+            return (input, await activity.ListAllAsync());
         }
         finally
         {
@@ -170,12 +242,13 @@ public sealed class StandingRulingAuthorPromptTests
     {
         public TaskCompletionSource<ConductorAuthorRoundInput> Input { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string> Output { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<string> DispatchAsync(
             ConductorAuthorRoundInput input, string workingDirectory, CancellationToken cancellationToken)
         {
             Input.SetResult(input);
-            return Task.FromResult("""{"kind":"ask-owner","question":"What should key the cache?","recommendation":"Review the cache policy."}""");
+            return Output.Task.WaitAsync(cancellationToken);
         }
     }
 }

@@ -8,7 +8,8 @@ internal sealed partial class ConductorBatchLoop
     internal enum SoloAcceptanceAdmissionKind
     {
         Admissible, Completed, VerificationGate, EngineCircuit, SlotSettings,
-        Capacity, Fairness, CandidateUnavailable, ResourceConflict, WorkspaceProbeBackoff, UnresolvedObligationSelector, Seniority
+        Capacity, Fairness, CandidateUnavailable, ResourceConflict, WorkspaceProbeBackoff, UnresolvedObligationSelector,
+        Seniority, RepairReservation
     }
 
     internal sealed record SoloAcceptanceAdmission(
@@ -20,13 +21,24 @@ internal sealed partial class ConductorBatchLoop
         ParallelAcceptanceOldestWaiterObservation? StalledOldestBypass = null,
         bool OldestRepairPending = false);
 
-    // Observe without escalating or holding: grouped selection and solo admission share every skip.
+    // Hypothetical passed-pair and grouped probes cannot arm a solo reservation.
     private SoloAcceptanceAdmission EvaluateSoloAcceptanceAdmissibility(
         AgentOrchestratorKernel kernel, ConductorDriver driver, Goal goal,
         ConductorAutonomyPolicy policy, LiveAcceptanceCensus census, int configuredWidth,
         IReadOnlySet<int> activeSlots, IReadOnlyList<ConductorParallelAcceptanceCandidate> activeCandidates,
         IReadOnlySet<string> liveGoalIds, ParallelAcceptanceOldestWaiterObservation oldestObservation,
-        bool oldestServedThisTick, int tick, GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass? selectorInventory = null)
+        bool oldestServedThisTick, int tick, GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass? selectorInventory = null) =>
+        BypassSeniority.ApplyReservation(EvaluateSoloAcceptanceCandidate(kernel, driver, goal, policy, census, configuredWidth,
+            activeSlots, activeCandidates, liveGoalIds, oldestObservation, oldestServedThisTick, tick, selectorInventory),
+            goal, driver, oldestObservation.Waiter, liveGoalIds.Contains(goal.Id.Value), tick,
+            oldestServedThisTick ? null : selectorInventory?.Emit);
+
+    private SoloAcceptanceAdmission EvaluateSoloAcceptanceCandidate(
+        AgentOrchestratorKernel kernel, ConductorDriver driver, Goal goal,
+        ConductorAutonomyPolicy policy, LiveAcceptanceCensus census, int configuredWidth,
+        IReadOnlySet<int> activeSlots, IReadOnlyList<ConductorParallelAcceptanceCandidate> activeCandidates,
+        IReadOnlySet<string> liveGoalIds, ParallelAcceptanceOldestWaiterObservation oldestObservation,
+        bool oldestServedThisTick, int tick, GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass? selectorInventory)
     {
         if (goal.Status == GoalStatus.Completed)
         {
@@ -99,8 +111,8 @@ internal sealed partial class ConductorBatchLoop
                     ProgressLine: $"ADMISSION tick={tick} result=held reason=parallel-acceptance-candidate-none goal={goal.Id.Value[..8]} detail={declineReason}",
                     OldestRepairPending: oldestRepairPending)
                 : new(SoloAcceptanceAdmissionKind.CandidateUnavailable,
-                    Reason: FormatParallelAcceptanceCandidateUnavailable(buildException),
-                    ProgressLine: $"ADMISSION tick={tick} result=held reason=parallel-acceptance-candidate goal={goal.Id.Value[..8]} detail={FormatParallelAcceptanceCandidateUnavailableDetail(buildException)}",
+                    Reason: SoloAcceptanceCandidatePreparation.FormatUnavailable(buildException),
+                    ProgressLine: $"ADMISSION tick={tick} result=held reason=parallel-acceptance-candidate goal={goal.Id.Value[..8]} detail={SanitizeReason(buildException.Message)}",
                     OldestRepairPending: oldestRepairPending);
         }
         if (driver.ParallelAcceptanceAttemptCoordinator.TryReadWorkspaceProbeBackoff(candidate, out var notBefore))
@@ -155,7 +167,7 @@ internal sealed partial class ConductorBatchLoop
                 ParallelAcceptanceHeld(admission.Candidate!, policy, admission.Reason!),
             SoloAcceptanceAdmissionKind.Fairness or SoloAcceptanceAdmissionKind.ResourceConflict =>
                 ParallelAcceptanceHeld(admission.Candidate!, policy, admission.Reason!, ConductorHoldOwner.AcceptanceQueue),
-            SoloAcceptanceAdmissionKind.Seniority =>
+            SoloAcceptanceAdmissionKind.Seniority or SoloAcceptanceAdmissionKind.RepairReservation =>
                 ParallelAcceptanceHeld(goal, policy, admission.Reason!, ConductorHoldOwner.AcceptanceQueue),
             SoloAcceptanceAdmissionKind.Completed or SoloAcceptanceAdmissionKind.EngineCircuit =>
                 ParallelAcceptanceHeld(goal, policy, admission.Reason!),
@@ -176,7 +188,7 @@ internal sealed partial class ConductorBatchLoop
         AgentOrchestratorKernel kernel, ConductorDriver driver,
         ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines, Func<bool> suppressNewAcceptanceAdmission)
     {
-        if (suppressNewAcceptanceAdmission() || !(driver.MergeTrainsEnabled || driver.AcceptanceCohortsEnabled)) return null;
+        if (suppressNewAcceptanceAdmission() || !driver.MergeTrainsEnabled) return null;
         foreach (var goal in state.OrderedEligible)
         {
             if (!interactionOnlyGoalIds.Contains(goal.Id.Value) || state.Results.ContainsKey(goal.Id.Value)) continue;

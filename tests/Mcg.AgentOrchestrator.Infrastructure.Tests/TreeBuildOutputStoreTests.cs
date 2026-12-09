@@ -342,6 +342,45 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
     }
 
     [Fact]
+    public void Restore_TargetValidationFailureRollsBackInstalledBytes()
+    {
+        Directory.CreateDirectory(Source);
+        File.WriteAllText(Path.Combine(Source, "replace.dll"), "cached");
+        File.WriteAllText(Path.Combine(Source, "new.dll"), "cached");
+        Directory.CreateDirectory(Target);
+        File.WriteAllText(Path.Combine(Target, "replace.dll"), "original");
+        var store = new TreeBuildOutputStore(StoreRoot);
+        Assert.True(store.Publish(Tree, Identity, Source));
+
+        var restore = store.TryRestore(Tree, Identity, Target, validateTarget: () =>
+        {
+            Assert.Equal("cached", File.ReadAllText(Path.Combine(Target, "replace.dll")));
+            throw new IOException("Candidate changed during installation.");
+        });
+
+        Assert.Equal(TreeBuildOutputRefusal.CacheIoFailure, restore.Refusal);
+        Assert.Equal("original", File.ReadAllText(Path.Combine(Target, "replace.dll")));
+        Assert.False(File.Exists(Path.Combine(Target, "new.dll")));
+    }
+
+    [Fact]
+    public void Publish_ValidationFailurePreservesThePreviousSnapshot()
+    {
+        Directory.CreateDirectory(Source);
+        var source = Path.Combine(Source, "original.dll");
+        File.WriteAllText(source, "cached");
+        var store = new TreeBuildOutputStore(StoreRoot);
+        Assert.True(store.Publish(Tree, Identity, Source));
+        File.WriteAllText(source, "replacement");
+
+        Assert.False(store.Publish(Tree, Identity, Source, validatePublication: () =>
+            throw new IOException("Candidate changed during publication.")));
+
+        Assert.True(store.TryRestore(Tree, Identity, Target).Hit);
+        Assert.Equal("cached", File.ReadAllText(Path.Combine(Target, "original.dll")));
+    }
+
+    [Fact]
     public void SizeBudget_RestoreProtectsActiveEntryAndHoldsStoreLock()
     {
         var clock = new CacheClock();

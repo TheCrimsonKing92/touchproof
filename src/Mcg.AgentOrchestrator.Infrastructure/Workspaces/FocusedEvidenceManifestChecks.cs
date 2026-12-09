@@ -1,6 +1,8 @@
 using Mcg.AgentOrchestrator.Core;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using FocusedEvidencePlannedCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidencePlannedCheck;
+using FocusedEvidenceTokenKind = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceTokenKind;
+using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -12,6 +14,10 @@ internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings
         .Where(group => group.Count() > 1)
         .Select(group => group.Key)
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Lazy<(AcceptanceTestLane Lane, Func<string, bool> Matches)[]> _infrastructureLanes = new(() =>
+        AcceptanceLaneMembership.ResolveOwnedCollections(engineSettings.InfrastructureTestLanes, worktreePath)
+            .Select(lane => (lane, AcceptanceLaneMembership.CreateClassMatcher(lane))).ToArray());
 
     internal static string FocusedTestCheckName(string projectLabel, string filter) =>
         $"reviewer focused evidence: {projectLabel} {filter}";
@@ -46,9 +52,32 @@ internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings
                 .ToArray(),
             IsFocusedEvidenceSelection = item.Filter is not null,
             FocusedEvidenceMatchedClasses = matchedClasses,
+            EstimatedSerialSeconds = ResolveManifestEstimate(item, matchedClasses),
             TimeoutMinutes = usesDeclaredVstestCheck
                 ? declaringCheck.TimeoutMinutes
                 : targetCount <= GoalAcceptanceVerifier.FocusedEvidenceShortTimeoutTargetLimit ? 10 : null
         };
+    }
+
+    private double ResolveManifestEstimate(FocusedEvidencePlannedCheck item,
+        IReadOnlyList<FocusedEvidenceMatchedClassSelection> matchedClasses)
+    {
+        var projectEstimate = CheckDeclaredTestProjects.TryFindDeclaringCheck(
+            item.Project, engineSettings.DeclaredDotnetTestChecks, out var declared) ? declared.EstimatedSerialSeconds : 0;
+        if (item.Filter is null || !ProjectMatches(item.Project, InfrastructureTestsProject)) return projectEstimate;
+
+        var classes = item.Filter.Tokens
+            .Where(token => token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method)
+            .SelectMany(token => matchedClasses.FirstOrDefault(match => match.CanonicalToken == token.CanonicalToken)?.ClassNames
+                ?? [token.ContainingClass]);
+        var selectedLanes = new HashSet<AcceptanceTestLane>();
+        foreach (var name in classes.Distinct(StringComparer.Ordinal))
+        {
+            var lanes = _infrastructureLanes.Value.Where(lane => lane.Matches(name)).Select(lane => lane.Lane).ToArray();
+            if (lanes.Length == 0 || lanes.Any(lane => lane.EstimatedSerialSeconds == 0)) return projectEstimate;
+            selectedLanes.UnionWith(lanes);
+        }
+
+        return selectedLanes.Count == 0 ? projectEstimate : selectedLanes.Sum(lane => lane.EstimatedSerialSeconds);
     }
 }

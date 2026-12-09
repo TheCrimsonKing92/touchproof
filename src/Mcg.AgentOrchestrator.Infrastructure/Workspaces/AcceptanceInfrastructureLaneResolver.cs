@@ -1,10 +1,23 @@
 using Mcg.AgentOrchestrator.Core;
+using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns infrastructure lane expansion for measured execution and stable coverage identity.
 internal static class AcceptanceInfrastructureLaneResolver
 {
+    internal static AcceptanceSelectedLaneCostInputs? ResolveSelectedCosts(
+        string worktreePath, AcceptanceBalancedLanePoolSettings? pool, AcceptanceBalancedLaneExpansion expansion,
+        IEnumerable<Check> checks)
+    {
+        var broadCheck = checks.FirstOrDefault(AcceptancePolicyShardPlanner.IsBroadInfrastructureTestCheck);
+        if (broadCheck is null) return null;
+        var medians = expansion.ClassMedians ?? AcceptanceClassDurationHistoryStore.ReadMedians(
+            worktreePath, pool?.HistoryWindow ?? new AcceptanceBalancedLanePoolSettings().HistoryWindow);
+        return new(medians, lane => AcceptanceLaneDurationStore.ResolveSortSeconds(
+            GoalAcceptanceVerifier.BuildInfrastructureShardCheck(broadCheck, lane)), pool);
+    }
+
     internal static AcceptanceBalancedLaneExpansion ResolveExecution(
         AcceptanceGateEngineSettings settings, string worktreePath)
     {
@@ -14,7 +27,7 @@ internal static class AcceptanceInfrastructureLaneResolver
         var medians = inputs.ToDictionary(pair => pair.Key, pair => pair.Value.Seconds, StringComparer.Ordinal);
         var expansion = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes,
             AcceptanceTestClassSourceScanner.Scan(worktreePath), medians, pool, inputs);
-        return expansion with { Layout = expansion.Layout! with { HistoryReadFailure = failureReason } };
+        return expansion with { Layout = expansion.Layout! with { HistoryReadFailure = failureReason }, ClassMedians = medians };
     }
 
     internal static AcceptanceBalancedLaneExpansion ResolveIdentity(

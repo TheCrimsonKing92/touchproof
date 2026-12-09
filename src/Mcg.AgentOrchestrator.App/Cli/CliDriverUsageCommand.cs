@@ -58,8 +58,9 @@ internal static class CliDriverUsageCommand
                     foreach (var limitation in collection.Limitations) output.WriteLine($"  {limitation}");
                     break;
                 case "report":
+                    var contextTarget = ReadContextTarget(options);
                     var report = DriverUsageReportReader.Read(workspace, Required(options, "--context"), ReadWindow(options));
-                    DriverUsageReportTextView.Write(output, report);
+                    DriverUsageReportTextView.Write(output, report, contextTarget);
                     break;
                 default:
                     throw new ArgumentException(CliCommandHelp.DriverUsageUsage);
@@ -81,7 +82,7 @@ internal static class CliDriverUsageCommand
             "register" => ["--context", "--driver-session", "--surface", "--source-session", "--source-file", "--from", "--to",
                 "--model", "--parent-source-session", "--mixed", "--operator-actor", "--actor-kind"],
             "collect" => ["--association", "--apply", "--operator-actor", "--actor-kind"],
-            "report" => ["--context", "--from", "--to"],
+            "report" => ["--context", "--from", "--to", "--context-target"],
             _ => throw new ArgumentException(CliCommandHelp.DriverUsageUsage)
         };
         var options = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
@@ -99,6 +100,15 @@ internal static class CliDriverUsageCommand
 
     private static string Required(Dictionary<string, string?> options, string option) =>
         options.GetValueOrDefault(option) ?? throw new ArgumentException($"Missing {option}.");
+
+    private static long ReadContextTarget(Dictionary<string, string?> options)
+    {
+        if (!options.TryGetValue("--context-target", out var value))
+            return DriverContextPerCallSummary.DefaultTarget;
+
+        return long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var target) && target > 0
+            ? target : throw new ArgumentException("--context-target requires a positive integer.");
+    }
 
     private static DriverUsageInterval ReadWindow(Dictionary<string, string?> options)
     {

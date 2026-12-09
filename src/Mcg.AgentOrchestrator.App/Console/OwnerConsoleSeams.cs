@@ -77,7 +77,8 @@ internal enum OwnerQuestionKind { Clarification, HumanInput, StewardHold, Experi
 
 internal sealed record OwnerQuestion(
     string ItemId, string GoalId, OwnerQuestionKind Kind, string Text,
-    string? BlastRadius = null, string? Confidence = null, string? ProposedDefault = null, bool CanAnswer = true);
+    string? BlastRadius = null, string? Confidence = null, string? ProposedDefault = null, bool CanAnswer = true,
+    bool AuthorPending = false, string? AuthorReason = null);
 
 internal sealed record OwnerQuestionSnapshot(
     IReadOnlyList<OwnerQuestion> Live, IReadOnlyList<HiddenOwnerQuestion> Hidden,

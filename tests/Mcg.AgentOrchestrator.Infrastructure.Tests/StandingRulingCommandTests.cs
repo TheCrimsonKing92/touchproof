@@ -222,7 +222,13 @@ public sealed class StandingRulingCommandTests
         Assert.Contains("standing-ruling retire", usage);
         Assert.Contains("standing-ruling seed", usage);
         Assert.Contains("standing-rulings [--all] [--json]", usage);
-        Assert.Equal("Usage: standing-rulings [--all] [--json]", CliCommandHelp.GetUsage(["standing-rulings"]));
+        Assert.Contains("standing-rulings --activity [--all] [--json]", usage);
+        Assert.Equal("Usage: standing-rulings [--all] [--json] | standing-rulings --activity [--all] [--json]",
+            CliCommandHelp.GetUsage(["standing-rulings"]));
+
+        var help = AsyncLocalConsoleRouter.Capture(() =>
+            Assert.True(CliCommandHelp.TryPrintStartupHelp(["standing-rulings", "--help"])));
+        Assert.Contains("Use --activity to report clarification, application, and correction counts.", help);
     }
 
     private static string RulingLine(string id, string status) =>

@@ -161,22 +161,36 @@ internal sealed class SshRemoteLaneExecutor(
         }
         await File.WriteAllTextAsync(Path.Combine(staging, "job.json"), JsonSerializer.Serialize(job),
             cancellationToken).ConfigureAwait(false);
-        startedAt = clock.GetUtcNow();
-        var copy = await transport([ScpPath, "-o", "BatchMode=yes", "job.json",
-            $"{entry.RunnerAlias}:{entry.RunRoot}/queue/{jobName}"], staging, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
-        steps.Add(RemoteLaneDiagnosticFiles.Step(staging, "job-copy", copy.ExitCode, copy.TimedOut,
-            startedAt, clock.GetUtcNow(), copy.Output, copy.Stderr));
-        if (copy.ExitCode != 0 || copy.TimedOut) return new(null, "job-copy-failed", steps.ToArray());
         cancellationToken.ThrowIfCancellationRequested();
-        startedAt = clock.GetUtcNow();
-        var trigger = await transport([SshPath, "-o", "BatchMode=yes", entry.AdminAlias!,
-            "schtasks", "/run", "/tn", "mcg-executor-lane"], staging, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
-        steps.Add(RemoteLaneDiagnosticFiles.Step(staging, "trigger", trigger.ExitCode, trigger.TimedOut,
-            startedAt, clock.GetUtcNow(), trigger.Output, trigger.Stderr));
-        if (trigger.ExitCode != 0 || trigger.TimedOut) return new(null, "trigger-failed", steps.ToArray());
-        cancellationToken.ThrowIfCancellationRequested();
-        return new(new SshRemoteLaneHandle(request, entry, staging, shortSha, laneKey, clock, transport,
-            pollInterval ?? TimeSpan.FromSeconds(entry.PollSeconds), onPollCompleted, owner), Steps: steps.ToArray());
+        try
+        {
+            startedAt = clock.GetUtcNow();
+            var copy = await transport([ScpPath, "-o", "BatchMode=yes", "job.json",
+                $"{entry.RunnerAlias}:{entry.RunRoot}/queue/{jobName}"], staging, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
+            steps.Add(RemoteLaneDiagnosticFiles.Step(staging, "job-copy", copy.ExitCode, copy.TimedOut,
+                startedAt, clock.GetUtcNow(), copy.Output, copy.Stderr));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (copy.ExitCode != 0 || copy.TimedOut) return new(null, "job-copy-failed", steps.ToArray());
+            startedAt = clock.GetUtcNow();
+            var trigger = await transport([SshPath, "-o", "BatchMode=yes", entry.AdminAlias!,
+                "schtasks", "/run", "/tn", "mcg-executor-lane"], staging, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
+            steps.Add(RemoteLaneDiagnosticFiles.Step(staging, "trigger", trigger.ExitCode, trigger.TimedOut,
+                startedAt, clock.GetUtcNow(), trigger.Output, trigger.Stderr));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (trigger.ExitCode != 0 || trigger.TimedOut) return new(null, "trigger-failed", steps.ToArray());
+            return new(CreateHandle(startPolling: true), Steps: steps.ToArray());
+        }
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            // A transport cancellation can arrive after the queue file is visible to the drain.
+            var handle = CreateHandle(startPolling: false);
+            handle.RequestQueuedJobCancellation();
+            throw new RemoteLaneSubmissionCanceledException(handle, ex, cancellationToken);
+        }
+
+        SshRemoteLaneHandle CreateHandle(bool startPolling) =>
+            new(request, entry, staging, shortSha, laneKey, clock, transport,
+                pollInterval ?? TimeSpan.FromSeconds(entry.PollSeconds), onPollCompleted, owner, startPolling);
     }
 
     private async Task<string?> CheckToolsDigestAsync(RemoteLaneExecutorEntry entry, string staging,

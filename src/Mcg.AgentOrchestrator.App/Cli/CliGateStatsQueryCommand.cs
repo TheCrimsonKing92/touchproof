@@ -17,6 +17,12 @@ internal static class CliGateStatsQueryCommand
         var form = args[1].ToLowerInvariant();
         if (form == "replay") { CliGateStatsReplayCommand.Execute(args, Console.Out); return; }
         if (form == "launches") { CliGateStatsLaunchesCommand.Execute(args, workspace.OrchestratorDirectory, Console.Out); return; }
+        if (form == "trend")
+        {
+            CliGateStatsTrendCommand.Execute(args, workspace.OrchestratorDirectory, workspace.ConductEventsLogPath,
+                Console.Out, Console.Error, repositoryDirectory: workspace.ExecutionDirectory);
+            return;
+        }
         if (form == "builds") { CliGateStatsBuildsCommand.Execute(args, workspace.OrchestratorDirectory, Console.Out, worktreePath: workspace.ExecutionDirectory); return; }
         if (form == "cpu") { CliGateStatsCpuCommand.Execute(args, workspace.OrchestratorDirectory, Console.Out); return; }
         if (form == "memory") { CliGateStatsMemoryCommand.Execute(args, workspace.OrchestratorDirectory, Console.Out); return; }

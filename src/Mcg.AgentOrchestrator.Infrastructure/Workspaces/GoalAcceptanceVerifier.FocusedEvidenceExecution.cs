@@ -20,6 +20,28 @@ internal static class FocusedEvidenceExecution
         IAcceptanceRunExecutionContext? executionOwner = null,
         bool armContextApplied = false);
 
+    internal delegate Task<FocusedEvidenceArmRunResult> RoutedFocusedEvidenceArmRunner(
+        FindingEvidenceArm arm,
+        string sha,
+        string worktreePath,
+        GoalId? goalId,
+        IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
+        FocusedEvidenceCoverage coverage,
+        int? stableSlotIndex,
+        DotnetBuildEnvironmentLease? stableSlotLease,
+        DotnetBuildEnvironment? executionEnvironment,
+        CancellationToken cancellationToken,
+        bool continueAfterFailure,
+        IAcceptanceRunExecutionContext? executionOwner,
+        bool armContextApplied,
+        GoalId? remoteRoutingGoalId);
+
+    internal static FocusedEvidenceArmRunner BindFocusedArmRouting(
+        RoutedFocusedEvidenceArmRunner runArm, GoalId? remoteRoutingGoalId) =>
+        (arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease, environment, token, keepGoing, owner, applied) =>
+            runArm(arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease, environment, token, keepGoing, owner,
+                applied, remoteRoutingGoalId);
+
     internal delegate Task<FocusedEvidenceArmRunResult> FocusedEvidenceBaselineArmRunner(
         string candidateWorktreePath,
         string? baselineSha,
@@ -429,8 +451,8 @@ internal static class FocusedEvidenceExecution
                     FindingEvidenceArm.Baseline,
                     baselineSha,
                     baselinePath,
-                    // Ownerless execution gets an invocation-local build environment. Passing the goal
-                    // id here would reuse candidate artifacts and invalidate the negative control.
+                    // The verifier binds the owning goal for remote routing. Keep the build goal id
+                    // null so the baseline uses its invocation-local artifacts.
                     null,
                     sourcePlan.ExecutableChecks,
                     coverage,
@@ -464,6 +486,74 @@ internal static class FocusedEvidenceExecution
                 DotnetBuildEnvironmentManager.TryDeleteGoalArtifacts(baselineEnvironmentId, storageRoot);
             }
         }
+    }
+
+    internal static string ResolveBaselineWorktreeRoot(string candidateWorktreePath, GoalId? goalId, string fallbackRoot)
+    {
+        var candidateParent = Directory.GetParent(candidateWorktreePath);
+        // The managed layout preserves the host's executor configuration and capacity state.
+        if (goalId is not null && candidateParent?.Name.Equals(GoalWorktrees.DirectoryName, StringComparison.OrdinalIgnoreCase) == true &&
+            RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(
+                RemoteLaneExecutorConfiguration.ResolveStorePath(candidateWorktreePath)).FocusedEvidence.Mode is "remote-first" or "shadow")
+            return candidateParent.FullName;
+
+        return fallbackRoot;
+    }
+
+    internal static async Task<IReadOnlyList<AcceptanceCheckResult>> RunRoutedChecksAsync(
+        AcceptanceFocusedRunBinding? focusedRunBinding,
+        IReadOnlyList<AcceptanceManifestCheck> checks,
+        GoalId? goalId,
+        GoalId? remoteRoutingGoalId,
+        IAcceptanceRunExecutionContext? executionOwner,
+        Func<IReadOnlyList<AcceptanceManifestCheck>, Task<IReadOnlyList<AcceptanceCheckResult>>> runLocal,
+        Func<GoalId?, IAcceptanceRunExecutionContext?, RemoteFocusedEvidenceShadow> startShadow,
+        Func<GoalId?, IAcceptanceRunExecutionContext?,
+            Func<IReadOnlyList<AcceptanceManifestCheck>, Task<IReadOnlyList<AcceptanceCheckResult>>>,
+            Task<RemoteFirstFocusedEvidence.Outcome>> runRemoteFirst)
+    {
+        // A reproduction owns its fresh output root. Its local build must produce the loaded assembly.
+        if (focusedRunBinding is not null)
+            return await runLocal(checks).ConfigureAwait(false);
+
+        var remoteGoalId = remoteRoutingGoalId ?? goalId;
+        var remoteOwner = remoteRoutingGoalId is not null && executionOwner is not null
+            ? new FocusedBaselineRemoteExecutionContext(executionOwner)
+            : executionOwner;
+        await using var shadow = startShadow(remoteGoalId, remoteOwner);
+        var batch = await runRemoteFirst(remoteGoalId, remoteOwner, runLocal).ConfigureAwait(false);
+        await shadow.CompleteAsync(batch.Results).ConfigureAwait(false);
+        return batch.Results;
+    }
+
+    // Both the remote job name and the retained receipt directory use the run id.
+    private sealed class FocusedBaselineRemoteExecutionContext(IAcceptanceRunExecutionContext owner)
+        : IAcceptanceRunExecutionContext
+    {
+        public string RunId => owner.RunId + "-baseline";
+        public string IntegrationBranch => owner.IntegrationBranch;
+        public string ResultsPrefix => owner.ResultsPrefix;
+        public string ApparatusReceiptPath => owner.ApparatusReceiptPath;
+        public AcceptanceGateEngineSettings Settings => owner.Settings;
+        public long TreeOutputStoreMaxBytes => owner.TreeOutputStoreMaxBytes;
+        public CancellationToken CancellationToken => owner.CancellationToken;
+        public AcceptanceAttemptArtifactCustodyContext? ArtifactCustody => owner.ArtifactCustody;
+        public AcceptanceFocusedRunBinding? FocusedRunBinding => owner.FocusedRunBinding;
+        public string? TreeRevision => owner.TreeRevision;
+        public string? EvidenceKind => owner.EvidenceKind;
+        public AcceptanceLaneWaitCollector? GetLaneWaitCollector(TimeProvider clock) => owner.GetLaneWaitCollector(clock);
+        public AcceptanceInvocationContext CreateInvocation(string name) => owner.CreateInvocation(name);
+        public T TrackStarted<T>(T task) where T : Task => owner.TrackStarted(task);
+        public void Cancel() => owner.Cancel();
+        public void TrackEnvironment(DotnetBuildEnvironment environment) => owner.TrackEnvironment(environment);
+        public void MarkSuccessful() => owner.MarkSuccessful();
+        public void ReportProgress(AcceptanceGateProgress progress) => owner.ReportProgress(progress);
+        public void ReportRemoteLaneEvent(string detail) => owner.ReportRemoteLaneEvent(detail);
+        public Func<bool>? ResolveCancellationProbe(bool boundary) => owner.ResolveCancellationProbe(boundary);
+        public void ApplyApparatusReceiptEnvironment(IDictionary<string, string?> environment) =>
+            owner.ApplyApparatusReceiptEnvironment(environment);
+        public Task DrainAsync(CancellationToken cancellationToken = default) => owner.DrainAsync(cancellationToken);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static FindingEvidenceArmDisposition ClassifyFocusedEvidenceArm(
