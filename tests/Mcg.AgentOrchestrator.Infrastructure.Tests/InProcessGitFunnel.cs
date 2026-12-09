@@ -1435,10 +1435,11 @@ internal static class InProcessGitFunnel
             if (resolved is not null && resolved.StartsWith("ref: refs/heads/", StringComparison.Ordinal))
                 reference = resolved[5..];
         }
-        else if (Regex.IsMatch(revision, "^[0-9a-f]{40}$"))
+        else if (revision.Length == 40 && revision.All(char.IsAsciiHexDigit))
         {
             if (HasConflictingRevision(writer, revision, primary: null))
                 return false;
+            resolved = revision.ToLowerInvariant();
         }
         else
         {

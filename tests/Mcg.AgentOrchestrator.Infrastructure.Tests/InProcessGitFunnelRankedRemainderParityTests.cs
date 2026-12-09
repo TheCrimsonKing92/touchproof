@@ -180,6 +180,63 @@ public sealed class InProcessGitFunnelRankedRemainderParityTests
         ];
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RevList_UppercaseObjectId_MatchesGit(bool showParents, bool collidingBranch)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithRepositories((servedRoot, realRoot) =>
+        {
+            var id = SeedRevision(servedRoot);
+            Assert.Equal(id, SeedRevision(realRoot));
+            var revision = id.ToUpperInvariant();
+            Assert.NotEqual(id, revision);
+            string[] args = showParents ? ["rev-list", "--parents", "-1", revision] : ["rev-list", "--count", revision];
+            var before = Snapshot(servedRoot);
+            Assert.Equal(before, Snapshot(realRoot));
+
+            var real = RunReal(realRoot, args);
+            Assert.Equal(0, real.ExitCode);
+            Assert.Equal(showParents ? id + "\n" : "1\n", real.StandardOutput);
+            Assert.Equal(collidingBranch, real.StandardError.Length > 0);
+            GitProbeResult actual;
+            if (collidingBranch)
+            {
+                using var observation = InProcessGitFunnel.Observe();
+                string[]? atLaunch = null;
+                observation.Launching += () => atLaunch = Snapshot(servedRoot);
+                actual = RunGit(servedRoot, args);
+                AssertLaunched(actual, observation, args[0]);
+                Assert.Equal(before, atLaunch);
+            }
+            else
+            {
+                actual = AssertServed(servedRoot, args, showParents ? "rev-list-parents" : "rev-list-count");
+            }
+
+            AssertSameResult(real, actual);
+            Assert.Equal(before, Snapshot(servedRoot));
+            Assert.Equal(Snapshot(realRoot), Snapshot(servedRoot));
+            Assert.Equal(ReadWithGit(realRoot), ReadWithGit(servedRoot));
+        });
+
+        string SeedRevision(string root)
+        {
+            var id = Seed(root, "root-parents")[^1];
+            if (collidingBranch)
+            {
+                var writer = new FixtureRepositoryWriter(root);
+                var branchId = writer.ReadRef("refs/heads/left");
+                Assert.NotNull(branchId);
+                writer.WriteRef("refs/heads/" + id.ToUpperInvariant(), branchId);
+            }
+            return id;
+        }
+    }
+
     private static string[] Seed(string root, string form)
     {
         var writer = new FixtureRepositoryWriter(root);
