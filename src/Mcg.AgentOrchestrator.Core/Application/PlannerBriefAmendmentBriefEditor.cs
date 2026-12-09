@@ -184,6 +184,8 @@ internal static class PlannerBriefAmendmentAnswer
             // The answer's brief version binds the recorded grant to this amendment, including answers
             // written before the amendment's resolution text included grant progress.
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (reason.EndsWith("; " + ScopeGrantSummary(listed, listed), comparison))
+                return listed;
             var path = listed.Except(granted, PlannerBriefAmendmentBriefEditor.ScopePathComparer).FirstOrDefault(candidate =>
                 reason.EndsWith("; " + ScopeGrantSummary([.. granted, candidate], listed), comparison));
             if (path is not null)
@@ -229,7 +231,8 @@ internal static class PlannerBriefAmendmentAnswer
     }
 
     internal static bool TryApplyScopeOnlyAnswer(AgentOrchestratorKernel kernel, Goal goal, HumanInputRequest request,
-        string note, string intentId, OperatorScopeGrant grant, Func<OperatorScopeGrantBriefEdit> prepareEdit, bool isDecisionReplay)
+        string note, string intentId, OperatorScopeGrant grant, Func<OperatorScopeGrantBriefEdit> prepareEdit,
+        bool isDecisionReplay, IReadOnlyList<string>? validatedAdditions = null)
     {
         if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(request.Amendment!) is not { } listed)
             return false;
@@ -249,7 +252,9 @@ internal static class PlannerBriefAmendmentAnswer
 
         var path = PlannerBriefAmendmentBriefEditor.NormalizeScopePath(grant.Path);
         var comparer = PlannerBriefAmendmentBriefEditor.ScopePathComparer;
-        var listedPath = listed.FirstOrDefault(candidate => comparer.Equals(candidate, path));
+        var listedPath = validatedAdditions is null
+            ? listed.FirstOrDefault(candidate => comparer.Equals(candidate, path))
+            : validatedAdditions.SequenceEqual(listed, comparer) && granted.Length == 0 ? listed.FirstOrDefault() : null;
         if (listedPath is null)
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 $"The scope grant `{path}` is not a Scope addition listed by the amendment " +
@@ -278,7 +283,7 @@ internal static class PlannerBriefAmendmentAnswer
             throw new PlannerBriefAmendmentAcceptRejectedException(ex.Message, ex);
         }
 
-        var summary = ScopeGrantSummary([.. granted, listedPath], listed);
+        var summary = ScopeGrantSummary(validatedAdditions is null ? [.. granted, listedPath] : listed, listed);
         var reason = $"{ScopeGrantReasonPrefix(request.Id)}{grant.Purpose?.Trim()}; {summary}";
         var scopeOnlyEdit = new PlannerAmendmentScopeGrant(path, reason, isContinuation, brief.Version, previousAnswer?.Id, edit);
         var resolution = $"{note.Trim()}\n{summary}{intentMarker}";
