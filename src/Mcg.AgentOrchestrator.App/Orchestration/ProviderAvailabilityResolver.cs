@@ -9,7 +9,7 @@ internal sealed class ProviderAvailabilityResolver(
     WorkerProfileCatalog profiles, Func<DateTimeOffset> utcNow)
 {
     private static readonly TimeSpan FreshnessWindow = TimeSpan.FromMinutes(10);
-    private readonly Dictionary<string, ProviderConnectionObservation> _observations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ProviderConnectionObservation?> _unavailable = new(StringComparer.OrdinalIgnoreCase);
 
     internal static ProviderAvailabilityResolver ForWorkspace(
         OrchestratorWorkspace workspace, WorkerProfileCatalog profiles, Func<DateTimeOffset>? utcNow = null) =>
@@ -32,27 +32,27 @@ internal sealed class ProviderAvailabilityResolver(
         var source = ProviderConnectionStatusAdapters.ApplicableHostStatusSource(profile, cli);
         if (source == ProviderConnectionSource.None) return null;
 
-        if (!_observations.TryGetValue(profile.Name, out var observation))
+        if (!_unavailable.TryGetValue(profile.Name, out var observation))
         {
-            observation = ObserveAsync(profile, source).GetAwaiter().GetResult();
-            _observations.Add(profile.Name, observation);
+            observation = ObserveUnavailableAsync(profile, source).GetAwaiter().GetResult();
+            _unavailable.Add(profile.Name, observation);
         }
 
-        return observation.Result is ProviderConnectionResult.ToolMissing or ProviderConnectionResult.SignedOut or ProviderConnectionResult.Expired
+        return observation is not null
             ? new(providerName ?? provider.ProviderName,
                 profile.Name, observation.Result, observation.ObservedAt,
                 ProviderUnavailableHold.DescribeFix(cli, provider.Identity.Kind, observation.Result))
             : null;
     }
 
-    private async Task<ProviderConnectionObservation> ObserveAsync(WorkerProfile profile, ProviderConnectionSource source)
+    private async Task<ProviderConnectionObservation?> ObserveUnavailableAsync(WorkerProfile profile, ProviderConnectionSource source)
     {
-        var observation = await store.ReadHostProviderConnectionObservationAsync(profile.Name, source);
-        if (observation?.ObservedAt is { } observedAt && utcNow() - observedAt < FreshnessWindow)
-            return observation;
+        var evidence = await store.ReadHostProviderDispatchEvidenceAsync(profile.Name, source);
+        if (evidence.Latest?.ObservedAt is { } observedAt && utcNow() - observedAt < FreshnessWindow)
+            return evidence.Unavailable;
 
-        observation = await adapters.CheckAsync(profile);
+        var observation = await adapters.CheckAsync(profile);
         await store.SaveProviderConnectionObservationAsync(profile.Name, observation);
-        return observation;
+        return (await store.ReadHostProviderDispatchEvidenceAsync(profile.Name, source)).Unavailable;
     }
 }

@@ -84,6 +84,43 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
     }
 
     [Fact]
+    public async Task StaleSignedOutObservation_TimeoutPreservesHoldAcrossDispatchPassesUntilSignedIn()
+    {
+        using var fixture = new Fixture { CodexTimesOut = true, DispatchNow = Now.AddMinutes(-1) };
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, Now.AddMinutes(-10));
+        Assert.Equal("provider-unavailable", Assert.Single(fixture.Start().BlockedDiagnostics).Reason);
+
+        fixture.DispatchNow = Now;
+        var timedOut = fixture.Start();
+        Assert.Empty(timedOut.Dispatches);
+        Assert.Empty(timedOut.Processes.Tasks);
+        var diagnostic = Assert.Single(timedOut.BlockedDiagnostics);
+        Assert.Equal("provider-unavailable", diagnostic.Reason);
+        Assert.Contains("provider=OpenAI", Assert.Single(diagnostic.Details!));
+        Assert.Contains("state=SignedOut", Assert.Single(diagnostic.Details!));
+        Assert.Contains("codex login", Assert.Single(diagnostic.Details!));
+        var latest = await fixture.Evidence.ReadHostProviderConnectionObservationAsync(
+            "codex-cli", ProviderConnectionSource.CodexLoginStatus);
+        Assert.Equal(ProviderConnectionResult.TimedOut, latest?.Result);
+
+        fixture.DispatchNow = Now.AddSeconds(1);
+        await fixture.SaveCodexAsync(ProviderConnectionResult.Unknown, fixture.DispatchNow);
+        var heldAgain = fixture.Start();
+        Assert.Empty(heldAgain.Dispatches);
+        Assert.Equal(diagnostic.Details, Assert.Single(heldAgain.BlockedDiagnostics).Details);
+        Assert.Equal(GoalStatus.Active, fixture.Goal.Status);
+        Assert.Equal(WorkTaskStatus.Assigned, fixture.Task.Status);
+        Assert.Equal(1, fixture.CheckCalls);
+
+        fixture.DispatchNow = Now.AddSeconds(2);
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedIn, fixture.DispatchNow);
+        var released = fixture.Start();
+        Assert.Empty(released.BlockedDiagnostics);
+        Assert.Equal(fixture.Task.Id, Assert.Single(released.Processes.Tasks).Id);
+        Assert.Equal(1, fixture.CheckCalls);
+    }
+
+    [Fact]
     public async Task ObservationAtTenMinutes_RefreshesOnceAndPersistsRecovery()
     {
         using var fixture = new Fixture();
@@ -243,6 +280,28 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
     }
 
     [Fact]
+    public void Conductor_ReadyBatchWithOnlyProviderRefusalDefersWithTypedReason()
+    {
+        var task = new TaskSpec(TaskId.New(), "Update the fixture.", AgentRole.Developer);
+        var goal = new AgentOrchestratorKernel().CreateGoal("Update the fixture.", [task]);
+        var plan = new ProcessBatchPlan(goal.Id, goal.Objective, goal.Status, ProcessBatchActionKind.StartDispatches,
+            ReadyCount: 1, SkippedCount: 0, Items: []);
+        var hold = new ReadyBlockedDiagnostic(goal.Id.Value[..8], 1, task.Id.Value, "codex-cli", "provider-unavailable",
+            ["provider=OpenAI; state=SignedOut; fix=codex login"]);
+        var refusal = new DispatchProcessStartRefusal(task.Id, hold.ToLine()) { ProviderHold = hold };
+        var result = new SubscriptionStartResult([new(task, "prompt.md")],
+            new ProcessBatchExecutionResult(plan, [], StartRefusals: [refusal]), new ParallelExecutionPlan([], []), []);
+
+        var outcome = ConductorDriver.ClassifySubscriptionStartForConductor(result);
+
+        Assert.Equal(DispatchStartOutcomeCategory.Deferred, outcome.Category);
+        Assert.Contains("provider-unavailable", outcome.Reason);
+        Assert.Contains("provider=OpenAI", outcome.Reason);
+        Assert.Contains("state=SignedOut", outcome.Reason);
+        Assert.Contains("codex login", outcome.Reason);
+    }
+
+    [Fact]
     public async Task Conductor_RecordedDispatchWithSignedOutProvider_HoldsWithoutLaunching()
     {
         using var fixture = new Fixture();
@@ -350,6 +409,8 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         private readonly ProviderConnectionStatusAdapters _adapter;
         internal readonly SqliteOrchestratorStateRepository Evidence;
         internal bool CodexSignedIn { get; init; } = true;
+        internal bool CodexTimesOut { get; init; }
+        internal DateTimeOffset DispatchNow { get; set; } = Now;
         internal int LocateCalls { get; private set; }
         internal int CheckCalls { get; private set; }
         internal Goal Goal => _kernel.GetGoal(_goalId);
@@ -372,6 +433,9 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             {
                 CheckCalls++;
                 Assert.Equal(new[] { "login", "status" }, request.Arguments);
+                if (CodexTimesOut)
+                    return System.Threading.Tasks.Task.FromResult(new WorkerProcessRunResult(124, "", "", TimedOut: true));
+
                 return System.Threading.Tasks.Task.FromResult(CodexSignedIn
                     ? new WorkerProcessRunResult(0, "Logged in using ChatGPT", "")
                     : new WorkerProcessRunResult(1, "Not logged in", ""));
@@ -436,8 +500,8 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: _worker.Start),
                 sandboxOptions: _sandbox,
                 commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
-                claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => Now,
-                providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => Now));
+                claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => DispatchNow,
+                providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow));
         }
 
         public void Dispose()

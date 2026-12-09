@@ -9,13 +9,13 @@ public sealed class StateSchemaAcceptAheadTests
     public void AcceptsExpandAheadUntilTheRecordedMinimumExceedsRuntime()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
-        Assert.Equal("17", Assert.Single(fixture.Rows("SELECT CAST(MAX(migration_number) AS TEXT) FROM schema_migrations")));
+        Assert.Equal("18", Assert.Single(fixture.Rows("SELECT CAST(MAX(migration_number) AS TEXT) FROM schema_migrations")));
         Assert.Equal("16", Assert.Single(fixture.Rows(ReadMinimum)));
 
         AssertCurrent(fixture.DatabasePath, 16);
 
         SetMinimum(fixture, "17");
-        AssertNewer(fixture.DatabasePath, 16, highest: 17);
+        AssertNewer(fixture.DatabasePath, 16, highest: 18);
     }
 
     [Fact]
@@ -24,8 +24,8 @@ public sealed class StateSchemaAcceptAheadTests
         using var fixture = new GoalTaskHistoryTestFixture();
         Assert.Equal(1, Execute(fixture, "DELETE FROM meta WHERE key = 'min_compatible_reader_version'"));
 
-        AssertNewer(fixture.DatabasePath, 16, highest: 17);
-        AssertCurrent(fixture.DatabasePath, 17);
+        AssertNewer(fixture.DatabasePath, 16, highest: 18);
+        AssertCurrent(fixture.DatabasePath, 18);
         Assert.Empty(fixture.Rows(ReadMinimum));
     }
 
@@ -34,14 +34,14 @@ public sealed class StateSchemaAcceptAheadTests
     {
         using var fixture = new GoalTaskHistoryTestFixture();
         Execute(fixture, "DROP TABLE meta");
-        AssertNewer(fixture.DatabasePath, 16, highest: 17);
+        AssertNewer(fixture.DatabasePath, 16, highest: 18);
     }
 
     [Theory]
     [InlineData("invalid")]
     [InlineData("0")]
     [InlineData("-1")]
-    [InlineData("18")]
+    [InlineData("19")]
     public void InvalidMinimumDoesNotAuthorizeAnAheadStore(string value)
     {
         using var fixture = new GoalTaskHistoryTestFixture();
@@ -55,7 +55,7 @@ public sealed class StateSchemaAcceptAheadTests
     public void MissingStepInAheadPartOfHistoryIsStillRejected()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
-        Assert.Equal(1, Execute(fixture, "UPDATE schema_migrations SET migration_number = 18 WHERE migration_number = 17"));
+        Assert.Equal(1, Execute(fixture, "DELETE FROM schema_migrations WHERE migration_number = 17"));
         var error = Assert.Throws<InvalidOperationException>(() => StateDbMigrations.Plan(fixture.DatabasePath, 16));
         Assert.Contains("State migration history has gaps", error.Message);
         Assert.False(StateDbMigrations.IsUpToDate(fixture.DatabasePath, 16));
@@ -65,7 +65,7 @@ public sealed class StateSchemaAcceptAheadTests
     public void BehindStoreStillRequiresSetup()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
-        Assert.Equal(2, Execute(fixture, "DELETE FROM schema_migrations WHERE migration_number > 15"));
+        Assert.Equal(3, Execute(fixture, "DELETE FROM schema_migrations WHERE migration_number > 15"));
         Assert.Equal("16", Assert.Single(fixture.Rows(ReadMinimum)));
         var plan = StateDbMigrations.Plan(fixture.DatabasePath);
         Assert.Equal(15, plan.RecordedVersion);

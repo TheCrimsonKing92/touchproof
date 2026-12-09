@@ -9,18 +9,18 @@ public sealed class StateSchemaMinimumReaderVersionTests
     private const string ReadHighest = "SELECT CAST(MAX(migration_number) AS TEXT) FROM schema_migrations";
 
     private static readonly StateDbMigrations.Migration Expand = new(
-        18, "synthetic-expand", StateSchemaCompatibility.Expand,
+        19, "synthetic-expand", StateSchemaCompatibility.Expand,
         connection => Execute(connection, "CREATE INDEX IF NOT EXISTS ix_schema_fixture ON goals (objective)"));
 
     private static readonly StateDbMigrations.Migration Breaking = new(
-        19, "synthetic-breaking", StateSchemaCompatibility.Breaking("Drops the test index."),
+        20, "synthetic-breaking", StateSchemaCompatibility.Breaking("Drops the test index."),
         connection => Execute(connection, "DROP INDEX ix_schema_fixture"));
 
     [Fact]
     public void FreshSetupRecordsMinimumAtLastBreakingStep()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
-        Assert.Equal("17", Assert.Single(fixture.Rows(ReadHighest)));
+        Assert.Equal("18", Assert.Single(fixture.Rows(ReadHighest)));
         Assert.Equal("16", Assert.Single(fixture.Rows(ReadMinimum)));
     }
 
@@ -30,13 +30,13 @@ public sealed class StateSchemaMinimumReaderVersionTests
         using var fixture = new GoalTaskHistoryTestFixture();
         var initial = Assert.Single(fixture.Rows(ReadMinimum));
         Apply(fixture, [Expand]);
-        AssertApplied(fixture, 18);
+        AssertApplied(fixture, 19);
         Assert.Equal(initial, Assert.Single(fixture.Rows(ReadMinimum)));
         Assert.Single(fixture.Rows("SELECT name FROM sqlite_schema WHERE name = 'ix_schema_fixture'"));
 
         Apply(fixture, [Expand, Breaking]);
-        AssertApplied(fixture, 19);
-        Assert.Equal("19", Assert.Single(fixture.Rows(ReadMinimum)));
+        AssertApplied(fixture, 20);
+        Assert.Equal("20", Assert.Single(fixture.Rows(ReadMinimum)));
         Assert.Empty(fixture.Rows("SELECT name FROM sqlite_schema WHERE name = 'ix_schema_fixture'"));
     }
 
@@ -50,9 +50,9 @@ public sealed class StateSchemaMinimumReaderVersionTests
 
         Apply(fixture, [Expand]);
 
-        AssertApplied(fixture, 18);
-        Assert.Equal("17", Assert.Single(fixture.Rows(ReadMinimum)));
-        Assert.True(StateDbMigrations.IsUpToDate(fixture.DatabasePath, 17));
+        AssertApplied(fixture, 19);
+        Assert.Equal("18", Assert.Single(fixture.Rows(ReadMinimum)));
+        Assert.True(StateDbMigrations.IsUpToDate(fixture.DatabasePath, 18));
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public sealed class StateSchemaMinimumReaderVersionTests
     {
         using var fixture = new GoalTaskHistoryTestFixture();
         Apply(fixture, [Expand]);
-        AssertApplied(fixture, 18);
+        AssertApplied(fixture, 19);
         var initial = Assert.Single(fixture.Rows(ReadMinimum));
         Assert.Single(fixture.Rows("SELECT name FROM sqlite_schema WHERE name = 'ix_schema_fixture'"));
 
@@ -72,7 +72,7 @@ public sealed class StateSchemaMinimumReaderVersionTests
         }));
         Assert.Same(failure, error);
 
-        AssertApplied(fixture, 18);
+        AssertApplied(fixture, 19);
         Assert.Equal(initial, Assert.Single(fixture.Rows(ReadMinimum)));
         Assert.Single(fixture.Rows("SELECT name FROM sqlite_schema WHERE name = 'ix_schema_fixture'"));
     }

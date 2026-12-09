@@ -1194,7 +1194,7 @@ internal sealed partial class ConductorDriver
 
     internal static DispatchStartOutcome ClassifySubscriptionStartForConductor(SubscriptionStartResult result)
     {
-        if (DispatchStartClassifier.ClassifyProcessStart(result.Processes) is { } outcome)
+        if (DispatchStartClassifier.ClassifyProcessStart(result.Processes, FormatReadyBlockedDiagnostic) is { } outcome)
             return outcome;
 
         var reason = result.Dispatches.Count == 0

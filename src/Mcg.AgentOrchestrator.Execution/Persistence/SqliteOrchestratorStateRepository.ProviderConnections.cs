@@ -56,11 +56,20 @@ public sealed partial class SqliteOrchestratorStateRepository
         SqliteConnection connection)
     {
         using var command = connection.CreateCommand();
+        // The latest observation controls freshness. Retained unavailability keeps its original state and time.
         command.CommandText = """
             INSERT INTO provider_connection_observations
                 (profile_id, execution_context, evidence_source, result, authentication_mode, observed_at)
             VALUES ($profile, $context, $source, $result, $mode, $at)
             ON CONFLICT(profile_id, execution_context) DO UPDATE SET
+                prior_unavailable_result = CASE
+                    WHEN $decisive OR evidence_source <> excluded.evidence_source OR result = $signedIn THEN NULL
+                    WHEN result IN ($toolMissing, $signedOut, $expired) THEN result
+                    ELSE prior_unavailable_result END,
+                prior_unavailable_at = CASE
+                    WHEN $decisive OR evidence_source <> excluded.evidence_source OR result = $signedIn THEN NULL
+                    WHEN result IN ($toolMissing, $signedOut, $expired) THEN observed_at
+                    ELSE prior_unavailable_at END,
                 evidence_source = excluded.evidence_source, result = excluded.result,
                 authentication_mode = excluded.authentication_mode, observed_at = excluded.observed_at
             WHERE excluded.observed_at >= provider_connection_observations.observed_at
@@ -69,6 +78,12 @@ public sealed partial class SqliteOrchestratorStateRepository
         command.Parameters.AddWithValue("$context", (int)observation.ExecutionContext);
         command.Parameters.AddWithValue("$source", (int)observation.EvidenceSource);
         command.Parameters.AddWithValue("$result", (int)observation.Result);
+        command.Parameters.AddWithValue("$decisive", observation.Result == ProviderConnectionResult.SignedIn ||
+            ProviderConnectionStatusAdapters.IsUnavailable(observation.Result));
+        command.Parameters.AddWithValue("$signedIn", (int)ProviderConnectionResult.SignedIn);
+        command.Parameters.AddWithValue("$toolMissing", (int)ProviderConnectionResult.ToolMissing);
+        command.Parameters.AddWithValue("$signedOut", (int)ProviderConnectionResult.SignedOut);
+        command.Parameters.AddWithValue("$expired", (int)ProviderConnectionResult.Expired);
         command.Parameters.AddWithValue("$mode", (int)observation.AuthenticationMode);
         command.Parameters.AddWithValue("$at", observation.ObservedAt!.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
         command.ExecuteNonQuery();
@@ -111,25 +126,53 @@ public sealed partial class SqliteOrchestratorStateRepository
     }
 
     public async Task<ProviderConnectionObservation?> ReadHostProviderConnectionObservationAsync(
-        string profileId, ProviderConnectionSource source, CancellationToken cancellationToken = default)
+        string profileId, ProviderConnectionSource source, CancellationToken cancellationToken = default) =>
+        (await ReadHostProviderDispatchEvidenceAsync(profileId, source, cancellationToken)).Latest;
+
+    Task<(ProviderConnectionObservation? Latest, ProviderConnectionObservation? Unavailable)>
+        IProviderConnectionEvidenceStore.ReadHostProviderDispatchEvidenceAsync(
+            string profileId, ProviderConnectionSource source, CancellationToken cancellationToken) =>
+        ReadHostProviderDispatchEvidenceAsync(profileId, source, cancellationToken);
+
+    private async Task<(ProviderConnectionObservation? Latest, ProviderConnectionObservation? Unavailable)>
+        ReadHostProviderDispatchEvidenceAsync(
+            string profileId, ProviderConnectionSource source, CancellationToken cancellationToken)
     {
+        (ProviderConnectionObservation? Latest, ProviderConnectionObservation? Unavailable) evidence = default;
+        if (StateDbWriteSession.TryExecute(_dbPath, connection =>
+                evidence = ReadHostProviderDispatchEvidence(connection, profileId, source, cancellationToken)))
+            return evidence;
+
         await using var connection = OpenConnection();
+        return ReadHostProviderDispatchEvidence(connection, profileId, source, cancellationToken);
+    }
+
+    private static (ProviderConnectionObservation? Latest, ProviderConnectionObservation? Unavailable)
+        ReadHostProviderDispatchEvidence(
+            SqliteConnection connection, string profileId, ProviderConnectionSource source, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT result, authentication_mode, observed_at
+            SELECT result, authentication_mode, observed_at, prior_unavailable_result, prior_unavailable_at
             FROM provider_connection_observations
             WHERE profile_id = $profile AND execution_context = $context AND evidence_source = $source
             """;
         command.Parameters.AddWithValue("$profile", NormalizeConnectionProfileId(profileId));
         command.Parameters.AddWithValue("$context", (int)ProviderConnectionContext.Host);
         command.Parameters.AddWithValue("$source", (int)source);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken)) return null;
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return default;
         var observation = new ProviderConnectionObservation(ProviderConnectionContext.Host, source,
             (ProviderConnectionResult)reader.GetInt32(0), (ProviderConnectionAuthMode)reader.GetInt32(1),
             DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture));
         ValidateConnectionObservation(profileId, observation);
-        return observation;
+        if (ProviderConnectionStatusAdapters.IsUnavailable(observation.Result)) return (observation, observation);
+        if (observation.Result == ProviderConnectionResult.SignedIn || reader.IsDBNull(3)) return (observation, null);
+        var priorUnavailable = new ProviderConnectionObservation(ProviderConnectionContext.Host, source,
+            (ProviderConnectionResult)reader.GetInt32(3),
+            ObservedAt: DateTimeOffset.Parse(reader.GetString(4), CultureInfo.InvariantCulture));
+        return (observation, priorUnavailable);
     }
 
     public async Task<IReadOnlyList<ProviderConnectionObservation>> ReadProviderConnectionEvidenceAsync(string profileId,

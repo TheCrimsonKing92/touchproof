@@ -30,6 +30,9 @@ public sealed class ProviderConnectionStatusAdapters(
         _ => ProviderConnectionSource.None
     };
 
+    internal static bool IsUnavailable(ProviderConnectionResult result) =>
+        result is ProviderConnectionResult.ToolMissing or ProviderConnectionResult.SignedOut or ProviderConnectionResult.Expired;
+
     internal static ProviderConnectionSource ApplicableHostStatusSource(WorkerProfile profile, string cli) =>
         TryGetHostExecutable(profile, cli, out _) ? StatusSource(cli) : ProviderConnectionSource.None;
 
