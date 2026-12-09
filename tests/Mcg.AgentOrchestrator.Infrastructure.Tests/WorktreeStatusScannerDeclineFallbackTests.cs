@@ -179,7 +179,7 @@ public sealed class WorktreeStatusScannerDeclineFallbackTests
         try
         {
             Assert.True(WorkerGitContext.TryRunGit(fixture.Repo, arguments, out var actual,
-                requireComplete: true, scanStatus: true));
+                out _, requireComplete: true, scanStatus: true));
             Assert.Equal(expected, actual);
         }
         finally

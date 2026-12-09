@@ -796,10 +796,10 @@ internal sealed class WorkerGitContext
     }
 
     internal static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
-        bool requireComplete = false, bool scanStatus = false) =>
-        TryRunGit(workingDirectory, arguments, out output, out _, requireComplete, scanStatus);
+        bool scanStatus = false) =>
+        TryRunGit(workingDirectory, arguments, out output, out _, requireComplete: false, scanStatus: scanStatus);
 
-    private static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
+    internal static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
         out WorktreeScanDeadlineFailure? scanDeadline, bool requireComplete, bool scanStatus)
     {
         GitCli.GitResult result;
