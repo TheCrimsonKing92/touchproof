@@ -65,6 +65,23 @@ public sealed class GateStatsHostMeasurementReadTests
     }
 
     [Fact]
+    public void Launches_ReadableLaneWithoutSummaryMakesAttemptWaitUnknown()
+    {
+        using var fixture = new AttemptFiles();
+        var attempt = fixture.Write("current", 1, Summary(42, "0", "0", "0"));
+        Assert.EndsWith("\twait_ms_total=0.000\twait_p95_ms=0.000\twait_max_ms=0.000",
+            Row(fixture.Run("launches"), attempt));
+        fixture.WriteLane("current", 1, "class-only", out _,
+            ClassLine("Readable", " wait_ms_total=7 wait_max_ms=5", pid: 43));
+
+        var report = fixture.Run("launches");
+
+        Assert.EndsWith("\twait_ms_total=7.000\twait_max_ms=5.000", Row(report, "class=Readable"));
+        Assert.EndsWith("\twait_ms_total=unknown\twait_p95_ms=unknown\twait_max_ms=unknown", Row(report, attempt));
+        Assert.Contains("attempts=1\tskipped=0", report);
+    }
+
+    [Fact]
     public void Cpu_ShowsKernelComponentAndPreservesTotalForNewAndLegacyClasses()
     {
         using var fixture = new AttemptFiles();

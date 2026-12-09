@@ -100,10 +100,12 @@ internal static class CliGateStatsLaunchesCommand
                 skipped++;
                 continue;
             }
+            var hasSummary = false;
             foreach (var line in lines)
             {
                 if (line.StartsWith("LAUNCH_LOCK_SUMMARY ", StringComparison.Ordinal) || line == "LAUNCH_LOCK_SUMMARY")
                 {
+                    hasSummary = true;
                     attemptWaits[attempt.Key].Add(line);
                     continue;
                 }
@@ -154,6 +156,8 @@ internal static class CliGateStatsLaunchesCommand
                 total.WaitMs += wait.Total;
                 total.WaitMaxMs = Max(total.WaitMaxMs, wait.Max);
             }
+            if (!hasSummary)
+                attemptWaits[attempt.Key].Add(line: null);
         }
 
         if (byImage)
