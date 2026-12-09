@@ -163,6 +163,11 @@ internal sealed class WallClockFlow(WallClockSymbols symbols, CancellationToken 
     private Provenance Evaluate(ControlFlowGraph graph, IOperation operation, WallClockFlowState state, bool report)
     {
         Provenance Read(IOperation value) => Evaluate(graph, value, state, report);
+        Provenance CompleteTask(Provenance task)
+        {
+            state.FixedWaits = state.FixedWaits.Union(task.Delays);
+            return task.AwaitedResult();
+        }
 
         switch (operation)
         {
@@ -191,6 +196,8 @@ internal sealed class WallClockFlow(WallClockSymbols symbols, CancellationToken 
                 return Invoke(graph, call, state, report);
             case IPropertyReferenceOperation property:
                 var receiver = property.Instance is null ? Provenance.Empty : Read(property.Instance);
+                if (symbols.IsTaskResult(property.Property))
+                    return CompleteTask(receiver);
                 var indexClock = property.Arguments.Aggregate(ClockValue.None, (clock, argument) => clock | Read(argument.Value).Clock);
                 return new Provenance(symbols.PropertyOrigin(property.Property) | receiver.Clock | indexClock);
             case IFieldReferenceOperation field:
@@ -198,9 +205,7 @@ internal sealed class WallClockFlow(WallClockSymbols symbols, CancellationToken 
                     Read(field.Instance);
                 return Provenance.Empty;
             case IAwaitOperation awaitOperation:
-                var task = Read(awaitOperation.Operation);
-                state.FixedWaits = state.FixedWaits.Union(task.Delays);
-                return task.AwaitedResult();
+                return CompleteTask(Read(awaitOperation.Operation));
             case IConversionOperation conversion:
                 var converted = Read(conversion.Operand);
                 return conversion.OperatorMethod is null ? converted : new Provenance(converted.Clock);

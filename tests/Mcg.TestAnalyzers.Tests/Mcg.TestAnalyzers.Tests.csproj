@@ -9,10 +9,10 @@
     <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../src/Mcg.TestAnalyzers.csproj" />
+    <ProjectReference Include="../../tools/Mcg.TestAnalyzers/src/Mcg.TestAnalyzers.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
     <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
-    <Compile Include="../../../tests/Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs" Link="VerifiedRepositoryRoot.cs" />
+    <Compile Include="../Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs" Link="VerifiedRepositoryRoot.cs" />
   </ItemGroup>
 </Project>

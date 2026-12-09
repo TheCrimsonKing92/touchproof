@@ -128,6 +128,9 @@ internal sealed class WallClockSymbols
     internal bool IsTaskWait(IMethodSymbol method) =>
         method.Name == "Wait" && IsType(method.ContainingType, "System.Threading.Tasks.Task");
 
+    internal bool IsTaskResult(IPropertySymbol property) =>
+        property.Name == "Result" && IsType(property.ContainingType.OriginalDefinition, "System.Threading.Tasks.Task`1");
+
     internal bool CarriesTaskProvenance(IMethodSymbol method) =>
         method.Name is "ConfigureAwait" or "GetAwaiter" or "WaitAsync" &&
         IsType(method.ContainingType, "System.Threading.Tasks.Task") ||

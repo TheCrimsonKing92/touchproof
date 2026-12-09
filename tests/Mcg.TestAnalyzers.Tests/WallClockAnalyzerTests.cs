@@ -27,6 +27,7 @@ public sealed class WallClockAnalyzerTests
     [InlineData("Assert.True(/* report */SpinWait.SpinUntil(() => true, 10));")]
     [InlineData("using var semaphore = new SemaphoreSlim(0); await /* report */semaphore.WaitAsync(10);")]
     [InlineData("using var semaphore = new SemaphoreSlim(0); var entered = await /* report */semaphore.WaitAsync(TimeSpan.FromSeconds(1)); Assert.True(entered);")]
+    [InlineData("using var semaphore = new SemaphoreSlim(0); Assert.True(/* report */semaphore.WaitAsync(10).Result);")]
     [InlineData("using var done = new ManualResetEventSlim(); var signalled = /* report */done.Wait(10); if (Environment.GetCommandLineArgs().Length != 0) return; Assert.True(signalled, \"worker never signalled completion\");")]
     [InlineData("using var done = new ManualResetEventSlim(); var signalled = /* report */done.Wait(10); if (Environment.GetCommandLineArgs().Length != 0) signalled = true; Assert.True(signalled, \"worker never signalled completion\");")]
     public async Task ReportsAtTimingAssertionThrowOrWait(string body)
@@ -58,6 +59,7 @@ public sealed class WallClockAnalyzerTests
     [InlineData("Assert.True(SpinWait.SpinUntil(() => true, 10), \"worker never started processing\");")]
     [InlineData("using var semaphore = new SemaphoreSlim(0); var entered = await semaphore.WaitAsync(10); Assert.True(entered, \"worker never released permit\");")]
     [InlineData("using var semaphore = new SemaphoreSlim(0); Assert.True(await semaphore.WaitAsync(10).ConfigureAwait(false), \"worker never released permit\");")]
+    [InlineData("using var semaphore = new SemaphoreSlim(0); Assert.True(semaphore.WaitAsync(10).Result, \"worker never released permit\");")]
     [InlineData("using var semaphore = new SemaphoreSlim(0); var wait = semaphore.WaitAsync(10); Assert.Same(wait, await Task.WhenAny(wait)); Assert.True(await wait, \"worker never released permit\");")]
     [InlineData("using var semaphore = new SemaphoreSlim(0); await semaphore.WaitAsync(CancellationToken.None);")]
     [InlineData("var signal = new TaskCompletionSource(); await signal.Task.WaitAsync(TimeSpan.FromSeconds(1));")]

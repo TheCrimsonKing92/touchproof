@@ -36,7 +36,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.ConductorHeapOwnerRepor
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.TestAnalyzers", "tools\Mcg.TestAnalyzers\src\Mcg.TestAnalyzers.csproj", "{051F6D4C-305A-41CD-90A6-FBC86A24459C}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.TestAnalyzers.Tests", "tools\Mcg.TestAnalyzers\tests\Mcg.TestAnalyzers.Tests.csproj", "{9FF4A473-B738-4112-819A-74B07A14ECBC}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.TestAnalyzers.Tests", "tests\Mcg.TestAnalyzers.Tests\Mcg.TestAnalyzers.Tests.csproj", "{9FF4A473-B738-4112-819A-74B07A14ECBC}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

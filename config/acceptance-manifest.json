@@ -348,7 +348,7 @@
         ]
       },
       {
-        "project": "tools/Mcg.TestAnalyzers/tests/Mcg.TestAnalyzers.Tests.csproj",
+        "project": "tests/Mcg.TestAnalyzers.Tests/Mcg.TestAnalyzers.Tests.csproj",
         "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
         "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
         "arguments": [
@@ -483,7 +483,7 @@
       "name": "wall-clock analyzer tests",
       "type": "dotnet-test",
       "runner": "mtp",
-      "project": "tools/Mcg.TestAnalyzers/tests/Mcg.TestAnalyzers.Tests.csproj",
+      "project": "tests/Mcg.TestAnalyzers.Tests/Mcg.TestAnalyzers.Tests.csproj",
       "exclusiveResourceKeys": [ "host:WallClockManifestOutputs" ],
       "arguments": [ "--verbosity", "minimal" ]
     },
