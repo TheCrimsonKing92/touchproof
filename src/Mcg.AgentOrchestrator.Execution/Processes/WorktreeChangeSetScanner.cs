@@ -51,14 +51,19 @@ internal static class WorktreeChangeSetScanner
         public void Dispose() => ForcedDecline.Value = previous;
     }
 
-    internal static bool TryReadStatus(string root, string site, [NotNullWhen(true)] out StatusSnapshot? status)
+    internal static bool TryReadStatus(string root, string site, [NotNullWhen(true)] out StatusSnapshot? status) =>
+        TryReadStatus(root, site, out status, out _);
+
+    private static bool TryReadStatus(string root, string site, [NotNullWhen(true)] out StatusSnapshot? status,
+        out WorktreeScanDeadlineFailure? deadlineFailure)
     {
         status = null;
+        deadlineFailure = null;
         var resolve = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
         if (resolve is null) return RecordDecline(site, "HEAD tree resolver unavailable");
         if (!TryScan(root, Environment.GetEnvironmentVariable, resolve,
             id => WorktreeDirtyTreeHasher.ReadHead(root, id, WorktreeTreeDigest.Run), out var result,
-            site: site, reportStatus: true)) return false;
+            out deadlineFailure, site: site, reportStatus: true)) return false;
         status = result.Status!;
         return true;
     }
@@ -66,10 +71,14 @@ internal static class WorktreeChangeSetScanner
     // The short and porcelain v1 formats coincide for these options at the worktree root
     // when no path requires quoting and no staged pair can be detected as a rename.
     internal static bool TryReadStatusOutput(string root, string site, StatusUntracked untracked,
-        bool nulDelimited, out GitCli.GitResult result)
+        bool nulDelimited, out GitCli.GitResult result) =>
+        TryReadStatusOutput(root, site, untracked, nulDelimited, out result, out _);
+
+    internal static bool TryReadStatusOutput(string root, string site, StatusUntracked untracked,
+        bool nulDelimited, out GitCli.GitResult result, out WorktreeScanDeadlineFailure? deadlineFailure)
     {
         result = default;
-        if (!TryReadStatus(root, site, out var status)) return false;
+        if (!TryReadStatus(root, site, out var status, out deadlineFailure)) return false;
         if (status.CouldContainRename) return RecordDecline(site, "possible staged rename");
         IReadOnlyList<string> paths = untracked switch
         {

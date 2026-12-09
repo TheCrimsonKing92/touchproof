@@ -18,20 +18,21 @@ internal static class WorktreeTreeDigest
         Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep>? gitRunner = null,
         Action<string>? temporaryRootObserver = null,
         Func<string, string?>? environment = null,
-        bool useCachedDigest = true)
+        bool useCachedDigest = true,
+        bool isReceiptCandidate = true)
     {
         var evaluation = gitRunner is null && temporaryRootObserver is null && environment is null
             ? SweepReceiptDigestEvaluation.ForRoot(worktreeRoot) : null;
-        if (useCachedDigest && evaluation?.CachedDigest is { } cached)
+        if (isReceiptCandidate && useCachedDigest && evaluation?.CachedDigest is { } cached)
         {
             (digest, reason, failure) = (cached.Digest, cached.Reason, cached.Failure);
             return cached.Succeeded;
         }
-        var started = evaluation is null ? 0 : Stopwatch.GetTimestamp();
+        var started = evaluation is not null && isReceiptCandidate ? Stopwatch.GetTimestamp() : 0;
         SweepReceiptDigestEvaluation.ComputationObserved.Value?.Invoke(worktreeRoot);
         var succeeded = Compute(worktreeRoot, out digest, out reason, out failure,
             gitRunner, temporaryRootObserver, environment);
-        evaluation?.Record(new(succeeded, digest, reason, failure), started, useCachedDigest);
+        evaluation?.Record(new(succeeded, digest, reason, failure), started, useCachedDigest, isReceiptCandidate);
         return succeeded;
     }
 

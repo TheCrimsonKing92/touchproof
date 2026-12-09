@@ -62,10 +62,11 @@ internal sealed class SweepReceiptDigestEvaluation : IDisposable
     internal bool Attempted { get; private set; }
     internal bool PollingPendingOperation { get; set; }
 
-    internal void Record(Result result, long started, bool useCachedDigest)
+    internal void Record(Result result, long started, bool useCachedDigest, bool isReceiptCandidate)
     {
-        Attempted = true;
         Deadline ??= result.Failure?.ScanDeadline;
+        if (!isReceiptCandidate) return;
+        Attempted = true;
         if (metrics is null) return;
         if (useCachedDigest) CachedDigest = result;
         metrics.RecordAttempt(started);

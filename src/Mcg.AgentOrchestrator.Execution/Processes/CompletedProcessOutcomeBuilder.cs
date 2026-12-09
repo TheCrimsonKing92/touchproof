@@ -376,6 +376,8 @@ internal sealed class CompletedProcessOutcomeBuilder
                 task.LastDispatch!.DispatchedAt,
                 forceRefresh: true)
             : null;
+        if (completedWorktreeInspection?.ScanDeadline is { } statusDeadline)
+            return DeferForScanDeadline(statusDeadline);
         var worktreeEvidenceAvailable = completedWorktreeInspection is { IsAvailable: true };
         var initialWorktreeEvidence = worktreeEvidenceAvailable
             ? completedWorktreeInspection!.Evidence
