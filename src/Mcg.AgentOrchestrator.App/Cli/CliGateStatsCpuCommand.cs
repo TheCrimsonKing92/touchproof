@@ -78,7 +78,7 @@ internal static class CliGateStatsCpuCommand
         child = inProcess = 0;
         childKernel = null;
         var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length is not (5 or 6) || tokens[0] != "LAUNCH_LOCK_CPU_BY_CLASS" ||
+        if (tokens.Length < 5 || tokens[0] != "LAUNCH_LOCK_CPU_BY_CLASS" ||
             !tokens[1].StartsWith("pid=", StringComparison.Ordinal) ||
             !int.TryParse(tokens[1].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0 ||
             !tokens[2].StartsWith("class=", StringComparison.Ordinal) || tokens[2].Length <= 6 ||
@@ -86,13 +86,13 @@ internal static class CliGateStatsCpuCommand
             !ReadCpu(tokens[3], "child_cpu_ms=", out child) ||
             !ReadCpu(tokens[4], "inproc_cpu_ms_apportioned=", out inProcess)) return false;
         name = tokens[2][6..];
-        if (tokens.Length == 6)
+        foreach (var token in tokens.Skip(5))
         {
-            if (tokens[5] != "child_kernel_ms" && !tokens[5].StartsWith("child_kernel_ms=", StringComparison.Ordinal))
+            if (token != "child_kernel_ms" && !token.StartsWith("child_kernel_ms=", StringComparison.Ordinal))
                 return false;
-            if (ReadCpu(tokens[5], "child_kernel_ms=", out var kernel))
-                childKernel = kernel;
         }
+        if (tokens.Length == 6 && ReadCpu(tokens[5], "child_kernel_ms=", out var kernel))
+            childKernel = kernel;
         return true;
     }
 

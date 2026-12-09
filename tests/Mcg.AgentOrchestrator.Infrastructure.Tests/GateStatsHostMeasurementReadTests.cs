@@ -48,6 +48,23 @@ public sealed class GateStatsHostMeasurementReadTests
     }
 
     [Fact]
+    public void Launches_UnreadableLaneMakesAttemptWaitUnknownAndKeepsReadableDetail()
+    {
+        using var fixture = new AttemptFiles();
+        var attempt = fixture.Write("current", 1, Summary(42, "0", "0", "0"),
+            ClassLine("Readable", " wait_ms_total=0 wait_max_ms=0"));
+        fixture.WriteLane("current", 1, "locked", out var lockedPath, Summary(43, "7", "2", "5"));
+        using var holder = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.ThrowsAny<IOException>(() => File.ReadAllLines(lockedPath));
+
+        var report = fixture.Run("launches");
+
+        Assert.EndsWith("\twait_ms_total=0.000\twait_max_ms=0.000", Row(report, "class=Readable"));
+        Assert.EndsWith("\twait_ms_total=unknown\twait_p95_ms=unknown\twait_max_ms=unknown", Row(report, attempt));
+        Assert.Contains("attempts=1\tskipped=1", report);
+    }
+
+    [Fact]
     public void Cpu_ShowsKernelComponentAndPreservesTotalForNewAndLegacyClasses()
     {
         using var fixture = new AttemptFiles();
@@ -66,6 +83,20 @@ public sealed class GateStatsHostMeasurementReadTests
         Assert.EndsWith("\tchild_kernel_ms=0.000", Row(report, "class=Zero"));
         Assert.EndsWith("\tchild_kernel_ms=unknown", Row(report, "class=Malformed"));
         Assert.Contains("attempts=2\tskipped=0", report);
+    }
+
+    [Fact]
+    public void Cpu_DuplicateKernelFieldsMakeKernelUnknownAndKeepLegacyTotals()
+    {
+        using var fixture = new AttemptFiles();
+        fixture.Write("current", 1,
+            CpuLine("Mixed", " child_kernel_ms=3 child_kernel_ms=4"),
+            CpuLine("Mixed", " child_kernel_ms=0", pid: 43));
+
+        var report = fixture.Run("cpu");
+
+        Assert.EndsWith("\tchild_cpu_ms=20.000\tinproc_active_share_ms=4.000\tchild_kernel_ms=unknown", Row(report, "class=Mixed"));
+        Assert.Contains("attempts=1\tskipped=0", report);
     }
 
     [Fact(Skip = "Requires Windows launch-lock telemetry.", SkipUnless = nameof(IsWindows))]
@@ -167,12 +198,16 @@ public sealed class GateStatsHostMeasurementReadTests
     {
         private readonly string root = InfrastructureTestSupport.CreateTempDirectory();
 
-        internal string Write(string goal, int day, params string[] lines)
+        internal string Write(string goal, int day, params string[] lines) =>
+            WriteLane(goal, day, "lane", out _, lines);
+
+        internal string WriteLane(string goal, int day, string lane, out string path, params string[] lines)
         {
             var folder = Path.Combine(root, "acceptance-gate-attempts", goal);
             Directory.CreateDirectory(folder);
             var attempt = $"attempt-0-202612{day:D2}120000000-00000000000000000000000000000000";
-            File.WriteAllLines(Path.Combine(folder, $"{attempt}.lane.launch-lock-summary.txt"), lines);
+            path = Path.Combine(folder, $"{attempt}.{lane}.launch-lock-summary.txt");
+            File.WriteAllLines(path, lines);
             return "attempt=" + Path.Combine(goal, attempt);
         }
 

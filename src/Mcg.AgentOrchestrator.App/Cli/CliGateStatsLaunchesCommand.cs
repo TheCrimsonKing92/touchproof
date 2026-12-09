@@ -94,7 +94,12 @@ internal static class CliGateStatsLaunchesCommand
             // Read atomically: an unreadable file contributes no partial totals.
             string[] lines;
             try { lines = File.ReadAllLines(file.Path); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; continue; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                attemptWaits[attempt.Key].Add(line: null);
+                skipped++;
+                continue;
+            }
             foreach (var line in lines)
             {
                 if (line.StartsWith("LAUNCH_LOCK_SUMMARY ", StringComparison.Ordinal) || line == "LAUNCH_LOCK_SUMMARY")
@@ -376,21 +381,21 @@ internal static class CliGateStatsLaunchesCommand
 
     private sealed class AttemptWait
     {
-        private bool hasSummary;
+        private bool hasContribution;
         internal double? Total { get; private set; }
         internal double? P95 { get; private set; }
         internal double? Max { get; private set; }
 
-        internal void Add(string line)
+        internal void Add(string? line)
         {
-            var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var tokens = line?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
             var total = ReadMilliseconds(tokens, "wait_ms_total");
             var p95 = ReadMilliseconds(tokens, "wait_p95_ms");
             var max = ReadMilliseconds(tokens, "wait_max_ms");
-            Total = hasSummary ? Total + total : total;
-            P95 = hasSummary ? CliGateStatsLaunchesCommand.Max(P95, p95) : p95;
-            Max = hasSummary ? CliGateStatsLaunchesCommand.Max(Max, max) : max;
-            hasSummary = true;
+            Total = hasContribution ? Total + total : total;
+            P95 = hasContribution ? CliGateStatsLaunchesCommand.Max(P95, p95) : p95;
+            Max = hasContribution ? CliGateStatsLaunchesCommand.Max(Max, max) : max;
+            hasContribution = true;
         }
     }
 }
