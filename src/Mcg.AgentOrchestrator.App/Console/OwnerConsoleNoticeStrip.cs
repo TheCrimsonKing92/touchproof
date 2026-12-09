@@ -1,7 +1,7 @@
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
 internal enum OwnerConsoleNoticeSeverity { Success, Failure, Announcement }
-internal enum OwnerConsoleNoticeSource { Refresh, Action, ProgramHealth, Announcement }
+internal enum OwnerConsoleNoticeSource { Refresh, Action, ProgramHealth, Announcement, RestartDrain }
 
 internal sealed record OwnerConsoleNotice(string Text, DateTimeOffset RaisedAt,
     OwnerConsoleNoticeSeverity Severity, OwnerConsoleNoticeSource Source);
@@ -59,13 +59,23 @@ internal sealed class OwnerConsoleNoticeStrip(TimeProvider clock)
     internal void RefreshSucceeded() => Recover(OwnerConsoleNoticeSource.Refresh);
     internal void ActionStarted() => Recover(OwnerConsoleNoticeSource.Action);
 
-    internal void SetProgramHealth(string? text)
+    internal void SetProgramHealth(string? text) => Replace(OwnerConsoleNoticeSource.ProgramHealth, text);
+
+    internal void SetRestartDrain(OwnerRestartState? restart)
     {
-        var current = _entries.Where(entry => entry.Source == OwnerConsoleNoticeSource.ProgramHealth).ToArray();
-        if (text is not null && current.Length == 1 && current[0].Text == text) return;
-        _entries.RemoveAll(entry => entry.Source == OwnerConsoleNoticeSource.ProgramHealth);
+        var text = restart?.OpenedAt is { } opened
+            ? $"Restart drain since {TimeZoneInfo.ConvertTime(opened, clock.LocalTimeZone):HH:mm}: no new dispatch, Author or Steward rounds until the conductor restarts."
+            : null;
+        Replace(OwnerConsoleNoticeSource.RestartDrain, text);
+    }
+
+    private void Replace(OwnerConsoleNoticeSource source, string? text)
+    {
+        var current = _entries.Find(entry => entry.Source == source);
+        if (current?.Text == text) return;
+        _entries.RemoveAll(entry => entry.Source == source);
         if (text is not null)
-            _entries.Insert(0, new(text, clock.GetLocalNow(), OwnerConsoleNoticeSeverity.Failure, OwnerConsoleNoticeSource.ProgramHealth));
+            _entries.Insert(0, new(text, clock.GetLocalNow(), OwnerConsoleNoticeSeverity.Failure, source));
         Trim();
     }
 

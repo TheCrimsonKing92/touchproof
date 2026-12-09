@@ -137,7 +137,7 @@ public interface IOrchestratorStateQueries : IProviderConnectionEvidenceQueries
 
 public sealed record OwnerQuestionGoalFact(
     string GoalId, bool HasStewardOwnerQuestion, bool HasRepairableHumanWait, bool AllTasksCompleted,
-    GoalStatus? StatusAfterWaitRepair = null);
+    GoalStatus? StatusAfterWaitRepair = null, string? AuthorOwnerQuestionBlocker = null);
 
 public sealed record TerminalOwnerQuestionHold(
     string GoalId, string Identity, string State, string Blocker, DateTimeOffset StartedAt);

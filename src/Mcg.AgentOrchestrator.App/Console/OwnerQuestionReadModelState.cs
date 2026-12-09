@@ -5,7 +5,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
 internal sealed record OwnerQuestionStateSnapshot(IReadOnlyDictionary<string, GoalStatus> Goals,
-    IReadOnlySet<string> AwaitingVerification, IReadOnlyList<OwnerQuestionCandidate> Candidates);
+    IReadOnlySet<string> AwaitingVerification, IReadOnlyList<OwnerQuestionCandidate> Candidates,
+    IReadOnlyDictionary<string, AuthorOwnerQuestionHold?> AuthorHolds);
 
 internal sealed record OwnerQuestionCandidate(
     OwnerQuestion Question, DateTimeOffset CreatedAt, bool BlocksActiveWork = true);
@@ -44,8 +45,8 @@ internal sealed class OwnerQuestionReadModelState(
         // Terminal questions continue to use the terminal projection and detached requests.
         loadedIds.ExceptWith(terminal.Select(item => item.Id));
         var loadedGoals = (loaded?.Goals ?? kernel!.Goals).Where(goal => loadedIds.Contains(goal.Id.Value)).ToArray();
-        var goals = loadedGoals.ToDictionary(goal => goal.Id.Value, goal => goal.Status,
-            StringComparer.OrdinalIgnoreCase);
+        var goalsById = loadedGoals.ToDictionary(goal => goal.Id.Value, StringComparer.OrdinalIgnoreCase);
+        var goals = goalsById.ToDictionary(pair => pair.Key, pair => pair.Value.Status, StringComparer.OrdinalIgnoreCase);
         var awaitingVerificationGoals = loadedGoals
             .Where(goal => GoalLifecycle.ResolveState(goal) == GoalLifecycleState.AwaitingVerification)
             .Select(goal => goal.Id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -66,11 +67,11 @@ internal sealed class OwnerQuestionReadModelState(
         // supply terminal and orphan requests, while retaining main's stable request order and ties.
         var detached = requests.Where(request => !loadedIds.Contains(request.GoalId)).ToArray();
         var detachedKernel = AgentOrchestratorKernel.FromSnapshot(new OrchestratorSnapshot([], detached));
-        var authorHolds = loadedGoals.ToDictionary(goal => goal.Id.Value,
-            goal => AuthorOwnerQuestionHold.TryParse(goal.CurrentHold), StringComparer.OrdinalIgnoreCase);
+        var authorHolds = ReadAuthorHolds(loadedGoals, projected);
         var open = (loaded?.Requests ?? kernel!.HumanInputRequests).Where(request => !request.IsCompleted && loadedIds.Contains(request.GoalId.Value))
             .Concat(detachedKernel.HumanInputRequests.Where(request => !request.IsCompleted))
-            .Select(request => RequestCandidate(request, authorHolds.GetValueOrDefault(request.GoalId.Value)))
+            .Select(request => RequestCandidate(request, authorHolds.GetValueOrDefault(request.GoalId.Value),
+                goalsById.GetValueOrDefault(request.GoalId.Value)))
             .ToDictionary(candidate => candidate.Question.ItemId, StringComparer.Ordinal);
         var ordered = requests.Select(request => request.Id).Concat(open.Keys).Distinct(StringComparer.Ordinal);
         candidates.AddRange(ordered.Where(open.ContainsKey).Select(id => open[id]));
@@ -82,7 +83,18 @@ internal sealed class OwnerQuestionReadModelState(
                     OwnerQuestionKind.StewardHold, StewardQuestionText(hold.Blocker)), hold.StartedAt));
         }
         candidates.AddRange(_terminalHolds.Values);
-        return new(goals, awaitingVerificationGoals, candidates);
+        return new(goals, awaitingVerificationGoals, candidates, authorHolds);
+    }
+
+    private static Dictionary<string, AuthorOwnerQuestionHold?> ReadAuthorHolds(
+        IReadOnlyList<Goal> loadedGoals, IEnumerable<OwnerQuestionGoalFact>? projected)
+    {
+        var holds = loadedGoals.ToDictionary(goal => goal.Id.Value,
+            goal => AuthorOwnerQuestionHold.TryParse(goal.CurrentHold), StringComparer.OrdinalIgnoreCase);
+        foreach (var fact in projected ?? [])
+            if (AuthorOwnerQuestionHold.TryParseBlocker(fact.AuthorOwnerQuestionBlocker) is { } hold)
+                holds.TryAdd(fact.GoalId, hold);
+        return holds;
     }
 
     private GoalId[] SelectGoalIds(IReadOnlyList<GoalSummary> metadata,
@@ -124,14 +136,15 @@ internal sealed class OwnerQuestionReadModelState(
         Enum.TryParse<GoalStatus>(status, ignoreCase: true, out var parsed) &&
         parsed is GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded;
 
-    private static OwnerQuestionCandidate RequestCandidate(HumanInputRequest request, AuthorOwnerQuestionHold? author)
+    private static OwnerQuestionCandidate RequestCandidate(HumanInputRequest request, AuthorOwnerQuestionHold? author, Goal? goal)
     {
-        var matches = author is { TargetKind: nameof(OperatorAnswerTargetKind.HumanInput) } &&
-            string.Equals(author.TargetId, request.Id.Value, StringComparison.OrdinalIgnoreCase);
+        var matches = author?.Names(OperatorAnswerTargetKind.HumanInput, request.Id.Value) == true;
         return new(new OwnerQuestion(request.Id.Value, request.GoalId.Value, OwnerQuestionKind.HumanInput,
             request.Question, BlastRadius: matches ? author!.BlastRadius : null,
             ProposedDefault: matches && string.IsNullOrWhiteSpace(request.SuggestedDefaultAnswer)
-                ? author!.Recommendation : request.SuggestedDefaultAnswer), request.RequestedAt,
+                ? author!.Recommendation : request.SuggestedDefaultAnswer,
+            AuthorPending: !matches && goal is not null && ConductorAuthorItems.IsAuthorOfferedHumanInput(request, goal),
+            AuthorReason: matches ? author!.Reason : null), request.RequestedAt,
             HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind));
     }
 
