@@ -396,6 +396,59 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BudgetOrCooldown_SkipsCandidateRoutedToSignedOutProvider(bool cooldown)
+    {
+        var primary = ProviderHoldAgentSubstitutionTests.Scenario.Agent("grok-reviewer", "xAI", "grok-cli", "grok-4.6")
+            with { Role = AgentRole.Reviewer };
+        using var fixture = new Fixture(primary, sandboxEnabled: false, RoutedReviewer, CodexReviewer);
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedIn, Now);
+        await fixture.Evidence.SaveProviderConnectionObservationAsync("claude-cli",
+            new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
+                ProviderConnectionResult.SignedOut, ObservedAt: Now));
+        Assert.Equal(primary.Id, fixture.Task.AssignedAgentId);
+        Assert.Equal("codex-cli", RoutedReviewer.Subscription!.WorkerProfileName);
+
+        const string binding = "xai::<provider-default>";
+        const string receipt = "fixture-limit";
+        var sourceTask = TaskId.New();
+        var blocked = cooldown
+            ? new WorkerSubscriptionPreflightResult(false, "grok-cli", "blocked", [])
+            {
+                BlockedSubscriptionCooldown = new("xAI", sourceTask, Now.AddHours(1))
+                {
+                    BindingKey = binding, EvidenceReceipt = receipt, DispatchStartedAt = Now.AddMinutes(-2)
+                }
+            }
+            : new WorkerSubscriptionPreflightResult(false, "grok-cli", "blocked", [],
+                WorkerProfileDispatcher.ProviderBudgetExhaustionErrorCode)
+            {
+                BlockedProviderHold = new("xAI", binding, "credential", GoalId.New(), sourceTask,
+                    Now.AddMinutes(-1), receipt)
+            };
+        List<(AgentId Agent, string Profile)> candidates = [];
+
+        fixture.SubstituteAssigned((agent, profile) =>
+        {
+            if (agent.Id == primary.Id) return blocked;
+            candidates.Add((agent.Id, profile));
+            return new(true, profile, "ready", []);
+        });
+
+        Assert.Equal(CodexReviewer.Id, fixture.Task.AssignedAgentId);
+        Assert.Equal(new[] { (RoutedReviewer.Id, "claude-cli"), (CodexReviewer.Id, "codex-cli") }, candidates);
+        var substitution = Assert.Single(fixture.Goal.Timeline, item => item.Kind == ProgressKind.ProviderHoldSubstituted);
+        Assert.Contains($"held binding={binding}", substitution.Message);
+        Assert.Contains($"receipt={receipt}", substitution.Message);
+        var rejection = Assert.Single(fixture.Goal.Timeline, item => item.Kind == ProgressKind.TaskNote &&
+            item.Message.Contains($"seat '{RoutedReviewer.Id.Value}'", StringComparison.Ordinal));
+        Assert.Contains("provider=Anthropic", rejection.Message);
+        Assert.Contains("state=SignedOut", rejection.Message);
+        Assert.Equal(0, fixture.CheckCalls);
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = CreateSeededDispatchRepository();
@@ -454,6 +507,20 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         internal string ResolveInitialProfile() => WorkerProfileDispatcher.ResolveSubscriptionProfileName(_agents[0], Goal,
             Task, _profiles, _sandbox, DispatcherProviderProbeFakes.ProviderCommandsPresent);
+
+        internal void SubstituteAssigned(Func<AgentDefinition, string, WorkerSubscriptionPreflightResult> preflight)
+        {
+            string ResolveProfile(Goal goal, TaskSpec task, AgentDefinition agent) =>
+                WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent, goal, task, _profiles, _sandbox,
+                    DispatcherProviderProbeFakes.ProviderCommandsPresent);
+
+            var availability = new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => Now);
+            new ProviderHoldAgentSubstitution(_kernel, _agents, (goal, task, _) =>
+            {
+                var agent = _agents.Single(agent => agent.Id == task.AssignedAgentId);
+                return preflight(agent, ResolveProfile(goal, task, agent));
+            }, () => Now, availability, ResolveProfile).ApplyBatch(Goal, [Task.Id]);
+        }
 
         internal TestOwnedDispatchProcesses TrackProcesses() => new(_kernel, Goal);
 

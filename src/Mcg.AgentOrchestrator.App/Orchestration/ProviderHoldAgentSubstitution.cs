@@ -80,7 +80,7 @@ internal sealed class ProviderHoldAgentSubstitution(
                         ? candidateProvider.ProviderName : candidate.Model.ProviderName,
                     StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (availability?.GetUnavailable(candidate, unavailable is null ? null : check.ProfileName) is { } candidateUnavailable)
+            if (availability?.GetUnavailableForProfile(check.ProfileName) is { } candidateUnavailable)
             {
                 rejections.Add(new(candidate.Id, [candidateUnavailable.Details]));
                 continue;
