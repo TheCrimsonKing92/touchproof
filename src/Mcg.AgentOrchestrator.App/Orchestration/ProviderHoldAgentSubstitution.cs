@@ -10,8 +10,11 @@ internal sealed class ProviderHoldAgentSubstitution(
     IReadOnlyList<AgentDefinition> agents,
     Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight,
     Func<DateTimeOffset>? utcNow = null,
-    ProviderAvailabilityResolver? availability = null)
+    ProviderAvailabilityResolver? availability = null,
+    Func<Goal, TaskSpec, AgentDefinition, string>? resolveAssignedProfile = null)
 {
+    private static readonly WorkerProviderCatalog WorkerProviders = WorkerProviderCatalog.Default();
+
     internal sealed record CandidateRejection(AgentId AgentId, IReadOnlyList<string> Findings);
 
     internal abstract record Result
@@ -32,7 +35,8 @@ internal sealed class ProviderHoldAgentSubstitution(
             goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.Kind == ProgressKind.ProviderHoldSubstituted))
             return new Result.None([]);
 
-        var unavailable = preparedUnavailable ?? availability?.GetUnavailable(assignedAgent);
+        var unavailable = preparedUnavailable ?? availability?.GetUnavailable(assignedAgent,
+            resolveAssignedProfile?.Invoke(goal, task, assignedAgent));
         var assigned = unavailable is null ? preflight(goal, task, kernel.ProviderHoldScope) : null;
         var findings = assigned?.Findings ?? [$"blocked: {ProviderUnavailableHold.ReasonCode}: {unavailable!.Details}"];
         var hold = assigned is { ErrorCode: WorkerProfileDispatcher.ProviderBudgetExhaustionErrorCode }
@@ -54,9 +58,6 @@ internal sealed class ProviderHoldAgentSubstitution(
             if (candidate.Status != AgentStatus.Available || candidate.Role != task.RequiredRole ||
                 candidate.Id == task.AssignedAgentId || !AgentExecutionPolicies.AllowsSubscription(candidate.ExecutionPolicy))
                 continue;
-            if (unavailable is not null && candidate.Model.ProviderName.Equals(
-                assignedAgent.Model.ProviderName, StringComparison.OrdinalIgnoreCase))
-                continue;
             var scratch = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot(), new SubstitutionClock(now));
             scratch.ProviderHoldHistory.CopyFrom(kernel.ProviderHoldHistory);
             if (task.Status == WorkTaskStatus.Running)
@@ -73,7 +74,13 @@ internal sealed class ProviderHoldAgentSubstitution(
                 rejections.Add(new(candidate.Id, blocked.Length > 0 ? blocked : check.Findings));
                 continue;
             }
-            if (availability?.GetUnavailable(candidate, preparedUnavailable is null ? null : check.ProfileName) is { } candidateUnavailable)
+            if (unavailable is not null &&
+                string.Equals(unavailable.Provider,
+                    WorkerProviders.TryResolveProfile(check.ProfileName, out var candidateProvider)
+                        ? candidateProvider.ProviderName : candidate.Model.ProviderName,
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (availability?.GetUnavailable(candidate, unavailable is null ? null : check.ProfileName) is { } candidateUnavailable)
             {
                 rejections.Add(new(candidate.Id, [candidateUnavailable.Details]));
                 continue;

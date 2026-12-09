@@ -46,6 +46,7 @@ internal sealed class ProgressiveReviewSteeringCoordinator
     private readonly Action<AgentOrchestratorKernel, Goal, TaskSpec, string, ConductorAutonomyPolicy?>? _prepareFreshDispatchWithPolicy;
     private readonly Func<string, string?> _headResolver;
     private readonly Func<string, string?, string?, bool> _capturedHeadIsAncestor;
+    private readonly Func<ProviderAvailabilityResolver>? _createProviderAvailability;
 
     public ProgressiveReviewSteeringCoordinator(
         OrchestratorWorkspace workspace,
@@ -65,7 +66,8 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         Func<string, string?, string?, bool>? capturedHeadIsAncestor = null,
         Action<AgentOrchestratorKernel, Goal, TaskSpec, string, ConductorAutonomyPolicy?>? prepareFreshDispatchWithPolicy = null,
         Func<int, SpawnProcessIdentity?>? readProcessIdentity = null,
-        Func<int, DateTimeOffset, IReadOnlyList<int>>? listConservativeLineageDescendants = null)
+        Func<int, DateTimeOffset, IReadOnlyList<int>>? listConservativeLineageDescendants = null,
+        Func<ProviderAvailabilityResolver>? createProviderAvailability = null)
     {
         _workspace = workspace;
         _agents = agents;
@@ -92,6 +94,7 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         _prepareFreshDispatchWithPolicy = prepareFreshDispatchWithPolicy;
         _headResolver = headResolver ?? TryResolveHead;
         _capturedHeadIsAncestor = capturedHeadIsAncestor ?? CapturedHeadIsAncestor;
+        _createProviderAvailability = createProviderAvailability;
     }
 
     public static ProgressiveReviewSteeringCoordinator CreateDefault(
@@ -100,7 +103,8 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         WorkerProfileCatalog profiles,
         IModelProviderRegistry providers)
     {
-        return new ProgressiveReviewSteeringCoordinator(workspace, agents, profiles, providers);
+        return new ProgressiveReviewSteeringCoordinator(workspace, agents, profiles, providers,
+            createProviderAvailability: () => ProviderAvailabilityResolver.ForWorkspace(workspace, profiles));
     }
 
     internal bool HasPendingIntent(Goal goal) =>
@@ -238,12 +242,20 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         var refreshedGoal = kernel.GetGoal(goal.Id);
         var refreshedTask = refreshedGoal.Tasks.Single(candidate => candidate.Id == taskId);
         var admission = BuildAdmission(refreshedGoal, refreshedTask, originalDispatch, originalProcess, intent);
-        var decision = admission.AllowsResume ? "warm-resume" : "fresh-dispatch";
+        var availability = _createProviderAvailability?.Invoke();
+        var warmUnavailable = admission.AllowsResume
+            ? availability?.GetUnavailableForProfile(originalDispatch.WorkerName)
+            : null;
+        var resume = admission.AllowsResume && warmUnavailable is null;
+        var decision = resume ? "warm-resume" : "fresh-dispatch";
+        var admissionChecks = admission.Checks.Select(check => $"{check.Kind}:{check.Status}:{check.Reason}").ToList();
+        if (warmUnavailable is not null)
+            admissionChecks.Add($"{ProviderUnavailableHold.ReasonCode}:{warmUnavailable.Details}");
         TaskProcessRecord started;
         TaskDispatchRecord? startedDispatch = null;
         try
         {
-            if (admission.AllowsResume)
+            if (resume)
                 PrepareWarmResumeDispatch(
                     kernel,
                     refreshedGoal,
@@ -257,10 +269,29 @@ internal sealed class ProgressiveReviewSteeringCoordinator
                     refreshedGoal,
                     refreshedTask,
                     effectiveGuidanceText,
-                    conductorPolicy);
+                    conductorPolicy,
+                    availability);
 
-            startedDispatch = kernel.GetTask(goal.Id, taskId).LastDispatch;
+            var prepared = kernel.GetTask(goal.Id, taskId);
+            startedDispatch = prepared.LastDispatch;
+            if (startedDispatch is not null && availability?.GetUnavailableForProfile(startedDispatch.WorkerName) is { } unavailable)
+            {
+                kernel.DiscardUnstartedPreparedDispatch(goal.Id, taskId, startedDispatch.DispatchedAt,
+                    "Steering restart preparation discarded because its provider is unavailable.");
+                throw new ProviderUnavailableDispatchException(GoalDispatchOperations.RecordProviderUnavailableBlock(
+                    kernel, kernel.GetGoal(goal.Id), prepared, unavailable));
+            }
             started = _startProcess(kernel, goal.Id, taskId);
+        }
+        catch (ProviderUnavailableDispatchException ex)
+        {
+            var heldAt = _utcNow();
+            var holdReceipt = BuildReceipt(effectiveIntent, cancelConfirmation.Proof, decision, admissionChecks,
+                originalDispatch, originalProcess, null, null, ex.Diagnostic.ToLine(), heldAt);
+            _store.AppendReceiptAsync(holdReceipt).GetAwaiter().GetResult();
+            _store.CompleteIntentAsync(intent.Id, heldAt).GetAwaiter().GetResult();
+            lines.Add(ex.Diagnostic.ToLine());
+            return new ProgressiveReviewSteeringResult(true, lines);
         }
         catch (Exception ex)
         {
@@ -269,7 +300,7 @@ internal sealed class ProgressiveReviewSteeringCoordinator
                 effectiveIntent,
                 cancelConfirmation.Proof,
                 "operator-attention",
-                admission.Checks.Select(check => $"{check.Kind}:{check.Status}:{check.Reason}").Concat([$"RestartDecision:{decision}"]).ToArray(),
+                [.. admissionChecks, $"RestartDecision:{decision}"],
                 originalDispatch,
                 originalProcess,
                 startedDispatch,
@@ -287,7 +318,7 @@ internal sealed class ProgressiveReviewSteeringCoordinator
             effectiveIntent,
             cancelConfirmation.Proof,
             decision,
-            admission.Checks.Select(check => $"{check.Kind}:{check.Status}:{check.Reason}").ToArray(),
+            admissionChecks,
             originalDispatch,
             originalProcess,
             kernel.GetTask(goal.Id, taskId).LastDispatch,
@@ -524,7 +555,8 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         Goal goal,
         TaskSpec task,
         string guidanceText,
-        ConductorAutonomyPolicy? conductorPolicy)
+        ConductorAutonomyPolicy? conductorPolicy,
+        ProviderAvailabilityResolver? availability)
     {
         _ = guidanceText;
         new GoalDispatchOperations().SubscriptionDispatchTask(
@@ -535,7 +567,8 @@ internal sealed class ProgressiveReviewSteeringCoordinator
             _agents,
             _profiles,
             providers: _providers,
-            conductorPolicy: conductorPolicy);
+            conductorPolicy: conductorPolicy,
+            providerAvailability: availability);
     }
 
     private void PrepareFreshDispatchWithGuidance(
@@ -543,12 +576,13 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         Goal goal,
         TaskSpec task,
         string guidanceText,
-        ConductorAutonomyPolicy? conductorPolicy)
+        ConductorAutonomyPolicy? conductorPolicy,
+        ProviderAvailabilityResolver? availability)
     {
         if (_prepareFreshDispatchWithPolicy is not null)
             _prepareFreshDispatchWithPolicy(kernel, goal, task, guidanceText, conductorPolicy);
         else if (_prepareFreshDispatch is null)
-            PrepareRawFreshSubscriptionDispatch(kernel, goal, task, guidanceText, conductorPolicy);
+            PrepareRawFreshSubscriptionDispatch(kernel, goal, task, guidanceText, conductorPolicy, availability);
         else
             _prepareFreshDispatch(kernel, goal, task, guidanceText);
         var prepared = kernel.GetTask(goal.Id, task.Id).LastDispatch

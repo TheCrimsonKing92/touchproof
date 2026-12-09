@@ -13,6 +13,13 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         AgentCatalog.Default().Agents.Single(agent => agent.Role == AgentRole.Developer);
     private static readonly AgentDefinition ClaudeDeveloper =
         AgentCatalog.AnthropicDefault().Agents.Single(agent => agent.Role == AgentRole.Developer);
+    private static readonly AgentDefinition RoutedReviewer = AgentCatalog.Default().Agents
+        .Single(agent => agent.Role == AgentRole.Reviewer) with { IsProviderRoutingConstrained = false };
+    private static readonly AgentDefinition CodexReviewer = RoutedReviewer with
+    {
+        Id = new AgentId("codex-reviewer-alternate"),
+        IsProviderRoutingConstrained = true
+    };
 
     [Fact]
     public async Task FreshCodexSignedOutObservation_SubstitutesAvailableAnthropicDeveloperSeatWithObservedState()
@@ -121,13 +128,20 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
     }
 
     [Fact]
-    public async Task ConfirmedSubscriptionDispatch_HoldsInPersistentCliWithoutPreparingOrLaunching()
+    public Task ConfirmedSubscriptionDispatch_HoldsInPersistentCliWithoutPreparingOrLaunching() =>
+        AssertConfirmedDispatchHolds("subscription-dispatch", "1", "--confirm-dispatch-start");
+
+    [Fact]
+    public Task ConfirmedProfileDispatch_HoldsInPersistentCliWithoutPreparingOrLaunching() =>
+        AssertConfirmedDispatchHolds("profile-dispatch", "1", "codex-cli", "--confirm-dispatch-start");
+
+    private static async Task AssertConfirmedDispatchHolds(params string[] command)
     {
         using var fixture = new Fixture();
         await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, DateTimeOffset.UtcNow);
         await fixture.SaveKernelAsync();
 
-        Assert.True(fixture.ExecuteCli("subscription-dispatch", "1", "--confirm-dispatch-start"));
+        Assert.True(fixture.ExecuteCli(command));
 
         var goal = (await fixture.Evidence.LoadAsync()).GetGoal(fixture.Goal.Id);
         var task = Assert.Single(goal.Tasks);
@@ -255,6 +269,49 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Equal(0, fixture.CheckCalls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadyBatch_RoutedReviewerUsesEffectiveProviderForHoldOrReplacement(bool hasReplacement)
+    {
+        using var fixture = new Fixture(RoutedReviewer, sandboxEnabled: false,
+            alternates: hasReplacement ? [CodexReviewer] : []);
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedIn, Now);
+        await fixture.Evidence.SaveProviderConnectionObservationAsync("claude-cli",
+            new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
+                ProviderConnectionResult.SignedOut, ObservedAt: Now));
+        Assert.Equal(RoutedReviewer.Id, fixture.Task.AssignedAgentId);
+        Assert.Equal("claude-cli", fixture.ResolveInitialProfile());
+
+        var result = fixture.Start();
+
+        Assert.Equal(GoalStatus.Active, fixture.Goal.Status);
+        Assert.Equal(0, fixture.CheckCalls);
+        if (hasReplacement)
+        {
+            Assert.Empty(result.BlockedDiagnostics);
+            Assert.Equal(CodexReviewer.Id, fixture.Task.AssignedAgentId);
+            Assert.Equal("codex-cli", Assert.Single(result.Dispatches).Task.LastDispatch!.WorkerName);
+            Assert.Single(result.Processes.Tasks);
+            var substitution = Assert.Single(fixture.Goal.Timeline, item => item.Kind == ProgressKind.ProviderHoldSubstituted);
+            Assert.Contains("provider=Anthropic", substitution.Message);
+            Assert.Contains("state=SignedOut", substitution.Message);
+        }
+        else
+        {
+            Assert.Empty(result.Dispatches);
+            Assert.Empty(result.Processes.Tasks);
+            Assert.Equal(WorkTaskStatus.Assigned, fixture.Task.Status);
+            Assert.Null(fixture.Task.LastDispatch);
+            var hold = Assert.Single(result.BlockedDiagnostics, diagnostic => diagnostic.Reason == "provider-unavailable");
+            Assert.Equal(fixture.Task.Id.Value, hold.TaskId);
+            var details = Assert.Single(hold.Details!);
+            Assert.Contains("provider=Anthropic", details);
+            Assert.Contains("state=SignedOut", details);
+            Assert.Contains("claude auth login", details);
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = CreateSeededDispatchRepository();
@@ -262,6 +319,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         private readonly OrchestratorWorkspace _workspace;
         private readonly IReadOnlyList<AgentDefinition> _agents;
         private readonly WorkerProfileCatalog _profiles = WorkerProfileCatalog.Default();
+        private readonly WorkerSandboxOptions _sandbox;
         private readonly GoalId _goalId;
         private readonly ProviderHoldFallbackScenarioTests.PreparationWorker _worker = new();
         private readonly ProviderConnectionStatusAdapters _adapter;
@@ -272,13 +330,16 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         internal Goal Goal => _kernel.GetGoal(_goalId);
         internal TaskSpec Task => Goal.Tasks.Single();
 
-        internal Fixture(params AgentDefinition[] alternates)
+        internal Fixture(params AgentDefinition[] alternates) : this(CodexDeveloper, true, alternates) { }
+
+        internal Fixture(AgentDefinition assigned, bool sandboxEnabled, params AgentDefinition[] alternates)
         {
-            _agents = [CodexDeveloper, .. alternates];
+            _agents = [assigned, .. alternates];
+            _sandbox = new(sandboxEnabled, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget);
             _workspace = OrchestratorWorkspace.ForDirectory(_root);
             var goal = InfrastructureTestSupport.MarkGoalRefined(_kernel, _kernel.CreateGoal("Update the fixture.",
-                [new TaskSpec(TaskId.New(), "Implement the fixture change.", AgentRole.Developer)]));
-            _kernel.ActivateGoal(goal.Id, [CodexDeveloper]);
+                [new TaskSpec(TaskId.New(), "Implement the fixture change.", assigned.Role)]));
+            _kernel.ActivateGoal(goal.Id, [assigned]);
             _goalId = goal.Id;
             GoalWorktrees.Ensure(_root, goal.Id);
             Evidence = InfrastructureTestSupport.CreateMigratedStateRepository(_workspace.SqliteStatePath);
@@ -301,6 +362,9 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus, state, ObservedAt: at));
 
         internal Task SaveKernelAsync() => Evidence.SaveAsync(_kernel);
+
+        internal string ResolveInitialProfile() => WorkerProfileDispatcher.ResolveSubscriptionProfileName(_agents[0], Goal,
+            Task, _profiles, _sandbox, DispatcherProviderProbeFakes.ProviderCommandsPresent);
 
         internal TestOwnedDispatchProcesses TrackProcesses() => new(_kernel, Goal);
 
@@ -336,7 +400,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 state, _workspace, state.GetGoal(_goalId), _agents, _profiles,
                 checkpointBeforeWorkerStart: (kernel, _, _, _) => Evidence.SaveAsync(kernel).GetAwaiter().GetResult(),
                 runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: _worker.Start),
-                sandboxOptions: new WorkerSandboxOptions(true, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget),
+                sandboxOptions: _sandbox,
                 commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
                 claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => Now,
                 providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => Now));

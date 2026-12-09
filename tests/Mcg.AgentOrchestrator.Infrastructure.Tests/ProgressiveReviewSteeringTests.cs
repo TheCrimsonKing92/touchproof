@@ -741,6 +741,63 @@ public sealed class ProgressiveReviewSteeringTests
         Assert.Contains("no second steer attempted", attention.Body, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SignedOutProviderHoldsBothWarmAndFreshSteeringWithoutRelaunch(bool warmEligible)
+    {
+        var now = new DateTimeOffset(2026, 7, 20, 12, 0, 0, TimeSpan.Zero);
+        var root = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            const string head = "current-head";
+            var (kernel, goal, task) = RunningDeveloper(root, now, warmEligible ? head : "older-head", "session-12345678");
+            InfrastructureTestSupport.MarkGoalRefined(kernel, goal);
+            var refinedGoal = kernel.GetGoal(goal.Id);
+            var promptPath = task.LastDispatch!.PromptPath!;
+            Directory.CreateDirectory(Path.GetDirectoryName(promptPath)!);
+            await File.WriteAllTextAsync(promptPath, EffectiveAcceptanceCriteriaVersion.ComputeHash(
+                refinedGoal.RefinedSpec!, refinedGoal.EffectiveAcceptanceCriteriaCorrections));
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            var evidence = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
+            await evidence.SaveProviderConnectionObservationAsync("codex-cli",
+                new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+                    ProviderConnectionResult.SignedOut, ObservedAt: now));
+            var store = new InMemoryProgressiveReviewSteeringStore();
+            await store.EnqueueIntentAsync(Intent(refinedGoal, task, now, "keep the fixture guidance"));
+            var coordinator = NewCoordinator(root, store, currentHead: head,
+                cancelProcess: CancelWithTerminalProof(now),
+                startProcess: (_, _, _) => throw new InvalidOperationException("Signed-out steering must not reach the launcher."),
+                createProviderAvailability: () => ProviderAvailabilityResolver.ForWorkspace(workspace,
+                    WorkerProfileCatalog.Default(), () => now));
+
+            var result = coordinator.ExecutePending(kernel, refinedGoal);
+
+            Assert.True(result.MutatedTaskState);
+            Assert.Contains(result.ProgressLines, line => line.Contains("reason=provider-unavailable", StringComparison.Ordinal));
+            var currentGoal = kernel.GetGoal(goal.Id);
+            var heldTask = kernel.GetTask(goal.Id, task.Id);
+            Assert.Equal(GoalStatus.Active, currentGoal.Status);
+            Assert.Equal(WorkTaskStatus.Assigned, heldTask.Status);
+            Assert.Null(heldTask.LastDispatch);
+            Assert.Null(heldTask.LastProcess);
+            var hold = Assert.Single(currentGoal.Timeline, item => item.TaskId == task.Id &&
+                item.Message.StartsWith("provider-unavailable:", StringComparison.Ordinal));
+            Assert.Contains("provider=OpenAI", hold.Message);
+            Assert.Contains("state=SignedOut", hold.Message);
+            Assert.Contains("codex login", hold.Message);
+            var receipt = Assert.Single(store.Receipts);
+            Assert.Equal("fresh-dispatch", receipt.Decision);
+            Assert.Equal(warmEligible, receipt.AdmissionChecks.Any(check =>
+                check.StartsWith("provider-unavailable:", StringComparison.Ordinal)));
+            Assert.Contains("reason=provider-unavailable", receipt.Outcome);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
+    }
+
     [Fact(DisplayName = "ProgressiveReviewSteering_falls_back_to_fresh_dispatch_when_admission_fails")]
     public void FallsBackToFreshDispatchWhenAdmissionFails()
     {
@@ -1400,7 +1457,8 @@ public sealed class ProgressiveReviewSteeringTests
         string? currentHead = null,
         Func<DateTimeOffset>? utcNow = null,
         Func<int, SpawnProcessIdentity?>? readProcessIdentity = null,
-        Func<int, DateTimeOffset, IReadOnlyList<int>>? listConservativeLineageDescendants = null)
+        Func<int, DateTimeOffset, IReadOnlyList<int>>? listConservativeLineageDescendants = null,
+        Func<ProviderAvailabilityResolver>? createProviderAvailability = null)
     {
         var workspace = OrchestratorWorkspace.ForDirectory(root);
         return new ProgressiveReviewSteeringCoordinator(
@@ -1421,7 +1479,8 @@ public sealed class ProgressiveReviewSteeringTests
             capturedHeadIsAncestor: currentHead is null ? null : SameHead,
             prepareFreshDispatchWithPolicy: prepareFreshDispatchWithPolicy,
             readProcessIdentity: readProcessIdentity ?? (processId => TestProcessIdentity(processId)),
-            listConservativeLineageDescendants: listConservativeLineageDescendants);
+            listConservativeLineageDescendants: listConservativeLineageDescendants,
+            createProviderAvailability: createProviderAvailability);
     }
 
     private static bool SameHead(string _, string? capturedHead, string? currentHead) =>

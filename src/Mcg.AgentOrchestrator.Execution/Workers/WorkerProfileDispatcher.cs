@@ -1396,7 +1396,8 @@ public static partial class WorkerProfileDispatcher
         TaskSpec task,
         WorkerProfileCatalog profiles,
         WorkerSandboxOptions? sandboxOptions = null,
-        Func<string, bool>? commandExists = null, bool cascadeTesterCheapFirst = true, string? cascadeCheapModelAlias = null, bool cascadeMechanicalReworkCheap = true)
+        Func<string, bool>? commandExists = null, bool cascadeTesterCheapFirst = true, string? cascadeCheapModelAlias = null, bool cascadeMechanicalReworkCheap = true,
+        Func<ClaudeCliAuthState>? claudeAuthProbe = null, DispatchModelOverride? modelOverride = null)
     {
         return ResolveSubscriptionProfileName(
             agent,
@@ -1404,7 +1405,9 @@ public static partial class WorkerProfileDispatcher
                 agent,
                 goal,
                 task,
+                modelOverride: modelOverride,
                 profiles: profiles,
+                claudeAuthProbe: claudeAuthProbe,
                 sandboxOptions: sandboxOptions,
                 commandExists: commandExists,
                 cascadeTesterCheapFirst: cascadeTesterCheapFirst, cascadeCheapModelAlias: cascadeCheapModelAlias, cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap));

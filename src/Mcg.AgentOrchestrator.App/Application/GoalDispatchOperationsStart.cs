@@ -72,24 +72,34 @@ internal sealed partial class GoalDispatchOperations
         EnsureDeveloperTestLaneReadiness(goal, workspace, safeBatch.TaskIds);
         var home = _resolveHome(workspace);
         var workerExecutionDirectory = GoalWorkerDirectory.Resolve(workspace, goal.Id);
+        var sandbox = sandboxOptions ?? WorkerSandboxOptions.FromEnvironment();
+        var cheapFirst = ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy);
+        var cheapModel = ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy);
+        var mechanicalReworkCheap = ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy);
+        string ResolveProfile(Goal viewGoal, TaskSpec viewTask, AgentDefinition agent) =>
+            WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent, viewGoal, viewTask, profiles,
+                sandbox, commandExists, cheapFirst, cheapModel, mechanicalReworkCheap, claudeAuthProbe);
         Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight = (viewGoal, viewTask, holdScope) =>
             WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, inventory.Agents, profiles,
                 workerExecutionDirectory, utcNow(),
-                allowGitReference: (sandboxOptions ?? WorkerSandboxOptions.FromEnvironment()).Enabled,
-                commandExists: commandExists, claudeAuthProbe: claudeAuthProbe, sandboxOptions: sandboxOptions,
+                allowGitReference: sandbox.Enabled,
+                commandExists: commandExists, claudeAuthProbe: claudeAuthProbe, sandboxOptions: sandbox,
                 providerHoldScope: holdScope,
-                cascadeTesterCheapFirst: ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy),
-                cascadeCheapModelAlias: ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy),
-                cascadeMechanicalReworkCheap: ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy),
+                cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel, cascadeMechanicalReworkCheap: mechanicalReworkCheap,
                 orchestratorSkillDirectory: ResolveOrchestratorSkillDirectory(home), integrationBranch: workspace.IntegrationBranch,
                 targetHome: WorkerTargetHomeFactory.For(home, workspace));
         if (admitProviderBudgetProbe)
             ProviderBudgetProbeAdmission.Apply(kernel, goal, safeBatch.TaskIds.ToArray(), preflight, utcNow());
-        new ProviderHoldAgentSubstitution(kernel, agents, preflight, utcNow, providerAvailability).ApplyBatch(goal, safeBatch.TaskIds);
-        ProviderUnavailableHold? GetUnavailable(TaskId taskId) =>
-            providerAvailability is not null && inventory.Agents.FirstOrDefault(
-                agent => agent.Id == kernel.GetTask(goal.Id, taskId).AssignedAgentId) is { } assigned
-                ? providerAvailability.GetUnavailable(assigned) : null;
+        new ProviderHoldAgentSubstitution(kernel, agents, preflight, utcNow, providerAvailability, ResolveProfile)
+            .ApplyBatch(goal, safeBatch.TaskIds);
+        ProviderUnavailableHold? GetUnavailable(TaskId taskId)
+        {
+            var currentGoal = kernel.GetGoal(goal.Id);
+            var task = kernel.GetTask(goal.Id, taskId);
+            return providerAvailability is not null &&
+                inventory.Agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is { } assigned
+                ? providerAvailability.GetUnavailableForProfile(ResolveProfile(currentGoal, task, assigned)) : null;
+        }
         var capabilityTaskIds = safeBatch.TaskIds.Where(taskId => GetUnavailable(taskId) is null);
         new ProviderCapabilityAgentSubstitution(kernel, agents, preflight).ApplyBatch(kernel.GetGoal(goal.Id), capabilityTaskIds);
         goal = kernel.GetGoal(goal.Id);
@@ -123,10 +133,10 @@ internal sealed partial class GoalDispatchOperations
             claudeAuthProbe: claudeAuthProbe,
             reviewAutoRetryStopRound: ResolveReviewAutoRetryStopRound(workspace, reviewAutoRetryStopRound, conductorPolicy),
             citedPriorEvidenceResolver: CreateCitedPriorEvidenceResolver(workspace),
-            sandboxOptions: sandboxOptions,
+            sandboxOptions: sandbox,
             plannerSampleCount: ResolvePlannerSampleCount(workspace, plannerSampleCount, conductorPolicy),
-            cascadeTesterCheapFirst: ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy),
-            cascadeCheapModelAlias: ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy), cascadeMechanicalReworkCheap: ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy),
+            cascadeTesterCheapFirst: cheapFirst,
+            cascadeCheapModelAlias: cheapModel, cascadeMechanicalReworkCheap: mechanicalReworkCheap,
             orchestratorSkillDirectory: ResolveOrchestratorSkillDirectory(home), integrationBranch: workspace.IntegrationBranch,
             targetHome: WorkerTargetHomeFactory.For(home, workspace),
             deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
@@ -224,7 +234,8 @@ internal sealed partial class GoalDispatchOperations
             runner: runner,
             sandboxOptions: sandboxOptions,
             admittedTaskIds: admittedTaskIds,
-            recordDurableGoalBaseline: recordDurableGoalBaseline);
+            recordDurableGoalBaseline: recordDurableGoalBaseline,
+            providerAvailability: providerAvailability);
         return new SubscriptionStartResult(
             batch.Dispatches,
             processes with { RequeueSkippedCount = processes.RequeueSkippedCount + rejectedRecoveryIds.Count,
@@ -235,7 +246,7 @@ internal sealed partial class GoalDispatchOperations
                  .. unavailableBlocks, .. offlineAssignments.Blocked, .. inventory.Blocked.Values], safeBatch.Blocked));
     }
 
-    private static ReadyBlockedDiagnostic RecordProviderUnavailableBlock(AgentOrchestratorKernel kernel, Goal goal,
+    internal static ReadyBlockedDiagnostic RecordProviderUnavailableBlock(AgentOrchestratorKernel kernel, Goal goal,
         TaskSpec task, ProviderUnavailableHold hold)
     {
         var note = $"{ProviderUnavailableHold.ReasonCode}: {hold.Details}; receipt={hold.EvidenceReceipt}";

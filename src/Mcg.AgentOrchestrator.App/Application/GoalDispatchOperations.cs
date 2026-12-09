@@ -82,7 +82,8 @@ internal sealed partial class GoalDispatchOperations
         ConductorAutonomyPolicy? conductorPolicy = null,
         bool? cascadeTesterCheapFirst = null,
         string? cascadeCheapModelAlias = null,
-        WorkerProfileCatalog? subscriptionProfiles = null, bool? cascadeMechanicalReworkCheap = null)
+        WorkerProfileCatalog? subscriptionProfiles = null, bool? cascadeMechanicalReworkCheap = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         if (InventoryModelAssignment.IsInventoryId(task.AssignedAgentId))
         {
@@ -100,6 +101,8 @@ internal sealed partial class GoalDispatchOperations
             TaskGraphIdentity.Compute(goal), workspace.SqliteStatePath);
         EnsureRefinedForTask(kernel, workspace, providers, goal, task);
         EnsureDeveloperTestLaneReadiness(kernel.GetGoal(goal.Id), workspace, [task.Id]);
+        if (providerAvailability?.GetUnavailableForProfile(profile.Name) is { } unavailable)
+            throw new ProviderUnavailableDispatchException(RecordProviderUnavailableBlock(kernel, goal, task, unavailable));
         var subscriptionMetadata = TryBuildProfileSubscriptionMetadata(goal, task, profile, agents,
             subscriptionProfiles, ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy),
             ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy), cascadeMechanicalReworkCheap: ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy));
@@ -555,10 +558,15 @@ internal sealed partial class GoalDispatchOperations
         var mechanicalReworkCheap = ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy);
         var skillDirectory = ResolveOrchestratorSkillDirectory(home);
         var targetHome = WorkerTargetHomeFactory.For(home, workspace);
+        string ResolveProfile(AgentDefinition agent) => modelOverride?.ProfileName is { Length: > 0 } explicitProfile
+            ? explicitProfile
+            : WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent, goal, task, profiles,
+                cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel,
+                cascadeMechanicalReworkCheap: mechanicalReworkCheap, modelOverride: modelOverride);
         if (providerAvailability is not null && DispatchReadinessRules.IsSubscriptionStartCandidate(task) &&
             task.LastVerification?.Succeeded is not true &&
             agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is { } assigned &&
-            providerAvailability.GetUnavailable(assigned, modelOverride?.ProfileName) is { } unavailable)
+            providerAvailability.GetUnavailableForProfile(ResolveProfile(assigned)) is { } unavailable)
         {
             // An explicit dispatch override belongs to the requested binding.
             if (modelOverride is null)
@@ -569,13 +577,17 @@ internal sealed partial class GoalDispatchOperations
                         cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel,
                         cascadeMechanicalReworkCheap: mechanicalReworkCheap, orchestratorSkillDirectory: skillDirectory,
                         integrationBranch: workspace.IntegrationBranch, targetHome: targetHome), availability: providerAvailability);
-                substitution.ApplyBatch(goal, [task.Id]);
+                substitution.ApplyPreparedUnavailable(goal, task.Id, unavailable);
                 goal = kernel.GetGoal(goal.Id);
                 task = kernel.GetTask(goal.Id, task.Id);
             }
 
             if (task.AssignedAgentId == assigned.Id)
                 throw new ProviderUnavailableDispatchException(RecordProviderUnavailableBlock(kernel, goal, task, unavailable));
+
+            var replacement = AssignedAgentResolver.Resolve(task, agents);
+            if (providerAvailability.GetUnavailableForProfile(ResolveProfile(replacement)) is { } replacementUnavailable)
+                throw new ProviderUnavailableDispatchException(RecordProviderUnavailableBlock(kernel, goal, task, replacementUnavailable));
         }
 
         WorkerProfileDispatchResult prepared;
