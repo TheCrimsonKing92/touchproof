@@ -20,6 +20,19 @@ internal sealed class RatchetConflictDispatchIntegration(
                 return new(DeveloperBranchIntegrationStatus.Failed, resumed.Message, []);
             if (pending!.RatchetOnly)
             {
+                var ancestry = ReadTrunkAncestry(worktree, pending.CandidateHead);
+                if (ancestry is not true)
+                {
+                    // The checkout has been validated. Restore the original head only when Git
+                    // proves the saved merge is stale, so a later attempt can merge current trunk.
+                    var restored = ancestry is false && TryRestore(worktree, goal.Id, pending.OriginalHead, pending.CandidateHead);
+                    if (restored)
+                        pending.Complete();
+                    return new(DeveloperBranchIntegrationStatus.Failed,
+                        restored
+                            ? $"Saved ratchet merge is behind {integrationBranch}. Restored the original candidate for a fresh integration."
+                            : $"Could not confirm that the saved ratchet merge contains current {integrationBranch}; dispatch is held.", []);
+                }
                 var conflict = new DeveloperBranchIntegrationResult(DeveloperBranchIntegrationStatus.Conflict,
                     resumed.Message, [SourceSizeRatchet.SourcePath]);
                 return BuildAndBindResolvedCandidate(goal, worktree, pending.OriginalHead, pending.CandidateHead,
@@ -78,12 +91,23 @@ internal sealed class RatchetConflictDispatchIntegration(
             return original with { Message = original.Message + Environment.NewLine + output +
                 (restored ? "" : Environment.NewLine + "Compare-and-swap reset did not restore the original head; operator recovery required.") };
         }
+        if (pending is not null && ReadTrunkAncestry(worktree, newHead) is not true)
+            return new(DeveloperBranchIntegrationStatus.Failed,
+                $"Could not confirm that the built ratchet merge contains current {integrationBranch}; dispatch is held.", []);
         ResolvedCandidateObligationRebinder.Rebind(kernel, goal, newHead);
         pending?.Complete();
         return new(DeveloperBranchIntegrationStatus.Integrated,
             $"Conductor integrated main by ratchet ceiling conflict resolution at {newHead}." +
                 (ManifestCommandBuildCheck.IsNoBuildDeclared(check) ? Environment.NewLine + check.Output : ""), [],
             OriginalCandidateSha: oldHead, IntegratedMainSha: ids[2], ResultingCandidateSha: newHead);
+    }
+
+    private bool? ReadTrunkAncestry(string worktree, string candidate)
+    {
+        var result = GitCli.Run(worktree, "merge-base", "--is-ancestor", $"refs/heads/{integrationBranch}", candidate);
+        if (!result.ProcessStarted || result.DrainTimedOut || !string.IsNullOrWhiteSpace(result.Error))
+            return null;
+        return result.ExitCode switch { 0 => true, 1 => false, _ => null };
     }
 
     internal static GoalWorktreeRebaseResult MergeMainBeforeLanding(

@@ -5,6 +5,33 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class LiveWorkerScanDeadlineTests : WorkerDispatchTestSupport
 {
     [Xunit.Fact]
+    public void DeadWorkerWithoutExitArtifactIsHeldAndReportsScanDeadline()
+    {
+        using var fixture = new FailedRoundCheckpointFixture();
+        fixture.WriteEdits();
+        var metrics = new SweepReceiptDigestMetrics(TimeProvider.System);
+        using var deadline = WorktreeScanDeadline.UseFactory((path, site) =>
+            path == fixture.Worktree && site == "DispatchWorktreeCommitter.InspectGoalWorktreeCore"
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0) : null);
+
+        DispatchRecoveryAction? action = null;
+        metrics.CollectRefresh(() => action = fixture.Runner.RefreshLatestProcessWithOutcome(
+            fixture.Kernel, fixture.Goal.Id, fixture.Worker.Id).RecoveryDecision?.Action);
+
+        Assert.Equal(DispatchRecoveryAction.Hold, action);
+        Assert.False(File.Exists(fixture.Process.ExitCodePath));
+        Assert.Null(fixture.Worker.LastVerification);
+        Assert.Equal(WorkTaskStatus.Running, fixture.Worker.Status);
+        Assert.Equal(0, metrics.Attempts);
+        var deadlineEvent = Assert.Single(metrics.Deadlines);
+        Assert.Equal(fixture.Goal.Id, deadlineEvent.Goal);
+        Assert.Equal(fixture.Worker.Id, deadlineEvent.Task);
+        Assert.Equal(fixture.DispatchId, deadlineEvent.DispatchId);
+        Assert.Equal(fixture.Worktree, deadlineEvent.Worktree);
+        Assert.Equal(new WorktreeScanDeadlineFailure(0, 60_000), deadlineEvent.Failure);
+    }
+
+    [Xunit.Fact]
     public void ProgressStallWithExpiredScanKeepsLiveWorker()
     {
         var root = CreateSeededDispatchRepository();

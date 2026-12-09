@@ -71,9 +71,13 @@ public static partial class GoalWorktrees
                 return false;
             if (!TryHashBaseClosure(worktreePath, baseSha, changedFiles, out var closureHash, out failureReason))
                 return false;
+            WorktreeScanDeadlineFailure? manifestDeadline = null;
             var manifest = manifestIdentity is not null
                 ? manifestIdentity(worktreePath, changedFiles)
-                : ComputeCandidateManifestIdentity(worktreePath, integrationBranch, baseSha, changedFiles, projectHomeDirectory, memo);
+                : ComputeCandidateManifestIdentity(worktreePath, integrationBranch, baseSha, changedFiles,
+                    projectHomeDirectory, memo, out manifestDeadline);
+            if (manifestDeadline is not null)
+                return Fail(manifestDeadline.Describe(), out failureReason);
             if (string.IsNullOrWhiteSpace(manifest))
                 return Fail("manifest-unavailable", out failureReason);
             identity = new CandidateIdentity(patchId, closureHash, manifest);
@@ -86,11 +90,12 @@ public static partial class GoalWorktrees
     }
 
     private static string ComputeCandidateManifestIdentity(string worktreePath, string integrationBranch,
-        string mergeBase, IReadOnlyList<string> changedFiles, string? projectHomeDirectory, CandidateManifestIdentityMemo? memo)
+        string mergeBase, IReadOnlyList<string> changedFiles, string? projectHomeDirectory, CandidateManifestIdentityMemo? memo,
+        out WorktreeScanDeadlineFailure? deadline)
     {
         memo ??= CandidateManifestIdentityMemo.ForWorktree(worktreePath, projectHomeDirectory);
         var planner = CandidateImpactPlanner.Value;
-        return memo.GetOrCompute(worktreePath, integrationBranch, mergeBase, changedFiles, projectHomeDirectory,
+        return memo.GetOrCompute(worktreePath, integrationBranch, mergeBase, changedFiles, projectHomeDirectory, out deadline,
             planner is null ? null : compute => ManifestScopedImpactPlan.WithRawPlanner(
                 (summary, root) => string.Equals(root, worktreePath, StringComparison.Ordinal)
                     ? planner(root, integrationBranch, mergeBase, summary) : null, compute));

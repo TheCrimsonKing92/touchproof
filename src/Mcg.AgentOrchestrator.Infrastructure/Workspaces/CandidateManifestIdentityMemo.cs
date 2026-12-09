@@ -31,9 +31,10 @@ internal sealed class CandidateManifestIdentityMemo(
             });
 
     internal string GetOrCompute(string worktree, string integrationBranch, string mergeBase,
-        IReadOnlyList<string> changedFiles, string? projectHome, Func<Func<string>, string>? withPlanner = null)
+        IReadOnlyList<string> changedFiles, string? projectHome, out WorktreeScanDeadlineFailure? deadline,
+        Func<Func<string>, string>? withPlanner = null)
     {
-        if (!TryCreateKey(worktree, integrationBranch, mergeBase, changedFiles, projectHome, out var key, out var deadline))
+        if (!TryCreateKey(worktree, integrationBranch, mergeBase, changedFiles, projectHome, out var key, out deadline))
             return deadline is null ? Compute(changedFiles) : string.Empty;
 
         lock (_gate)
@@ -44,10 +45,10 @@ internal sealed class CandidateManifestIdentityMemo(
             var identity = Compute(key.ChangedFiles);
             // The plan reads from disk. Do not publish under a key whose inputs moved during the read.
             if (!string.IsNullOrWhiteSpace(identity) &&
-                TryCreateKey(worktree, integrationBranch, mergeBase, key.ChangedFiles, projectHome, out var current, out _) &&
+                TryCreateKey(worktree, integrationBranch, mergeBase, key.ChangedFiles, projectHome, out var current, out deadline) &&
                 key.Equals(current))
                 _latest = (key, identity);
-            return identity;
+            return deadline is null ? identity : string.Empty;
         }
 
         string Compute(IReadOnlyList<string> files)

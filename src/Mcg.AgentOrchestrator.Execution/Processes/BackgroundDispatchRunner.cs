@@ -702,7 +702,7 @@ public sealed partial class BackgroundDispatchRunner
             heartbeatObserved: heartbeat =>
                 RecordProviderSessionFromHeartbeat(kernel, goalId, taskId, task, heartbeat));
 
-        if (verdict.ScanDeadline is { } scanDeadline)
+        if ((verdict.ScanDeadline ?? verdict.WorktreeInspectionStatus.ScanDeadline) is { } scanDeadline)
         {
             SweepReceiptDigestMetrics.ReportDeadline(SweepReceiptDigestMetrics.ActiveRefresh, new(goalId, taskId,
                 BuildDispatchId(goalId, taskId, task.LastDispatch!), processRecord.WorkingDirectory, scanDeadline));
@@ -812,7 +812,7 @@ public sealed partial class BackgroundDispatchRunner
                 : DispatchWorktreeInspectionStatus.Unavailable(
                     processRecord.WorkingDirectory,
                     inspection.UnavailableReason ?? "unknown",
-                    inspection.GitReceipt);
+                    inspection.GitReceipt) with { ScanDeadline = inspection.ScanDeadline };
     }
 
     public static void ApplyRefreshOutcome(

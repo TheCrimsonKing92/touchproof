@@ -64,7 +64,7 @@ public sealed class CandidateManifestIdentityMemoTests
         AssertVariant("changed file list", [CandidateFixture.DocsSource]);
 
         string ReadIdentity(IReadOnlyList<string> files) => memo.GetOrCompute(fixture.Worktree, "main", fixture.MergeBase,
-            files, fixture.ProjectHome);
+            files, fixture.ProjectHome, out _);
 
         void AssertVariant(string variant, IReadOnlyList<string> files)
         {
@@ -92,7 +92,7 @@ public sealed class CandidateManifestIdentityMemoTests
         Assert.Equal("2", Read(newMergeBase));
 
         string Read(string revision) =>
-            memo.GetOrCompute(fixture.Worktree, "main", revision, changedFiles, fixture.ProjectHome);
+            memo.GetOrCompute(fixture.Worktree, "main", revision, changedFiles, fixture.ProjectHome, out _);
     }
 
     [Fact]
@@ -112,7 +112,7 @@ public sealed class CandidateManifestIdentityMemoTests
         Assert.Equal("2", Read());
         Assert.Equal("2", Read());
 
-        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, changedFiles, fixture.ProjectHome);
+        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, changedFiles, fixture.ProjectHome, out _);
     }
 
     [Fact]
@@ -134,7 +134,7 @@ public sealed class CandidateManifestIdentityMemoTests
         Assert.Equal("2", Read());
         Assert.Equal("2", Read());
 
-        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, changedFiles, fixture.ProjectHome);
+        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, changedFiles, fixture.ProjectHome, out _);
     }
 
     [Theory]
@@ -156,25 +156,44 @@ public sealed class CandidateManifestIdentityMemoTests
         Assert.Equal("2", Read());
         Assert.Equal("3", Read());
 
-        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, [changedPath], fixture.ProjectHome);
+        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, [changedPath], fixture.ProjectHome, out _);
     }
 
-    [Fact]
-    public void DeadlineStopsBeforeDirectPlanFallback()
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    public void CandidateIdentityReportsManifestScanDeadline(int expiredScan, int expectedPlanReads)
     {
         using var policy = AcceptanceShardPolicySwitches.Use(new(FullShards: false, ChangeScoped: true));
         using var fixture = new CandidateFixture();
-        var mergeBase = fixture.MergeBase;
-        var files = fixture.ChangedFiles;
-        var memo = new CandidateManifestIdentityMemo((_, _, _) => "calculated plan", fixture.ReadEnvironment);
-        Assert.Equal("calculated plan", Read());
-
+        var scans = 0;
+        var planReads = 0;
+        var memo = new CandidateManifestIdentityMemo((_, _, _) =>
+        {
+            planReads++;
+            return "calculated plan";
+        }, fixture.ReadEnvironment);
         using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
-            root == fixture.Worktree && site == nameof(CandidateManifestIdentityMemo)
-                ? new(TimeProvider.System, TimeSpan.Zero) : null);
-        Assert.Equal(string.Empty, Read());
+            root == fixture.Worktree && site == nameof(CandidateManifestIdentityMemo) && ++scans == expiredScan
+                ? new(new FixedTimestampProvider(), TimeSpan.Zero) : null);
 
-        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, files, fixture.ProjectHome);
+        Assert.False(ReadCandidate(out var identity, out var failure));
+        Assert.Null(identity);
+        Assert.Equal("scan-deadline; entries=0; elapsed_ms=0", failure);
+        Assert.Equal(expiredScan, scans);
+        Assert.Equal(expectedPlanReads, planReads);
+        Assert.True(ReadCandidate(out identity, out failure), failure);
+        Assert.Equal("calculated plan", Assert.IsType<CandidateIdentity>(identity).ManifestIdentity);
+        Assert.Equal(expectedPlanReads + 1, planReads);
+
+        bool ReadCandidate(out CandidateIdentity? candidate, out string failureReason) =>
+            GoalWorktrees.TryComputeCandidateIdentity(fixture.Worktree, "main", out candidate,
+                out failureReason, manifestIdentity: null, projectHomeDirectory: fixture.ProjectHome, memo: memo);
+    }
+
+    private sealed class FixedTimestampProvider : TimeProvider
+    {
+        public override long GetTimestamp() => 0;
     }
 
     [Fact]
