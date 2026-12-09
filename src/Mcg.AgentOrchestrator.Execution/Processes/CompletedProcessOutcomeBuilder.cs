@@ -535,7 +535,13 @@ internal sealed class CompletedProcessOutcomeBuilder
                  (originalExitCode != 0 && successfulWorkerResult && !provider.Capabilities.CanSelfCommit && lowIntegrityConfinementEvidence));
 
             string? staleReceiptDiagnostic = null;
-            if (buildEvidence.Operation is { Phase: CompletionBuildEvidencePhase.Success } built)
+            // Reconciliation can mark the observed successful build stale using this same digest.
+            // Keep the receipt-specific diagnostic when the evidence below identifies the cause.
+            if (buildEvidence.Operation is { } built &&
+                (built.Phase == CompletionBuildEvidencePhase.Success ||
+                 built.Phase == CompletionBuildEvidencePhase.StaleCandidate &&
+                 currentBuild is { Phase: CompletionBuildEvidencePhase.Success } observedBuild &&
+                 observedBuild.HasSameOrigin(built)))
             {
                 var currentReceipt = EvaluateReceipt();
                 if (digestEvaluation.Deadline is { } receiptDeadline)

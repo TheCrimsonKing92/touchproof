@@ -81,37 +81,32 @@ public sealed class StaleBuildReceiptClassificationTests : WorkerDispatchTestSup
     private static TaskSpec RefreshWithChangeBeforeCommit(Action<CompletionBuildEvidenceFixture> change)
     {
         var fixture = new CompletionBuildEvidenceFixture();
-        var successReceiptReads = 0;
-        var changed = false;
+        var postBuildReceiptReads = 0;
         var runner = new BackgroundDispatchRunner(fixture.Clock,
             isStillRunning: _ => false,
             completionBuildEvidence: fixture.Coordinator(),
             resolveWorkerBuildReceiptPath: _ =>
             {
-                if (fixture.Task.CompletionBuildEvidence is { Phase: CompletionBuildEvidencePhase.Success } built)
-                {
-                    // The first read certifies the build result. Change the candidate only on
-                    // the next read, at the runner's final commit check, without a timing race.
-                    successReceiptReads++;
-                    if (successReceiptReads == 2)
-                    {
-                        var receipt = WorkerBuildReceipt.Evaluate(fixture.ReceiptPath, fixture.Task.LastProcess!.WorkingDirectory);
-                        Assert.True(receipt.Matches, receipt.Reason);
-                        Assert.Empty(WorkerBuildReceiptCoverage.FindMissingProjects(built.Projects, receipt.Projects));
-                        change(fixture);
-                        changed = true;
-                    }
-                }
+                if (fixture.Task.CompletionBuildEvidence?.Phase == CompletionBuildEvidencePhase.Success)
+                    postBuildReceiptReads++;
                 return fixture.ReceiptPath;
             });
 
         runner.RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
-        Assert.Equal(CompletionBuildEvidencePhase.Pending, fixture.Task.CompletionBuildEvidence!.Phase);
+        var pending = Assert.IsType<CompletionBuildEvidenceOperation>(fixture.Task.CompletionBuildEvidence);
+        Assert.Equal(CompletionBuildEvidencePhase.Pending, pending.Phase);
         Assert.Null(fixture.Task.LastVerification);
+
+        // Release publishes the successful build and its receipt before the runner observes them.
         fixture.Release();
+        var receipt = WorkerBuildReceipt.Evaluate(fixture.ReceiptPath, fixture.Task.LastProcess!.WorkingDirectory);
+        Assert.True(receipt.Matches, receipt.Reason);
+        Assert.Empty(WorkerBuildReceiptCoverage.FindMissingProjects(pending.Projects, receipt.Projects));
+        change(fixture);
+
         runner.RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
 
-        Assert.True(changed, "The candidate must change after build certification and before commit authorization.");
+        Assert.Equal(1, postBuildReceiptReads);
         Assert.Equal(1, fixture.Launches);
         Assert.Equal(CompletionBuildEvidencePhase.StaleCandidate, fixture.Task.CompletionBuildEvidence!.Phase);
         return fixture.Task;

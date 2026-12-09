@@ -84,7 +84,7 @@ public sealed class WorktreeStatusScannerDeclineFallbackTests
 
         Assert.True(observedDeadline);
         Assert.False(statusStarted);
-        Assert.True(GitCli.Run(root, "status", "--short").Succeeded);
+        Assert.True(InfrastructureTestSupport.RunFixtureGit(root, ["status", "--short"]).Succeeded);
         Assert.True(statusStarted);
     }
 
