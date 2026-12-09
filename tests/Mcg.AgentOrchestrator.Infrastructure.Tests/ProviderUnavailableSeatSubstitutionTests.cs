@@ -371,13 +371,14 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
     [Fact]
     public async Task PreparedApiOnlySeat_SignedOutCodexHarnessHoldsBeforeRefresh()
     {
-        using var fixture = new Fixture(CodexDeveloper with { ExecutionPolicy = AgentExecutionPolicy.ApiOnly, Subscription = null }, true);
+        using var fixture = new Fixture();
         var prepared = fixture.PrepareSingleDispatch();
         Assert.Equal("codex-cli", prepared.WorkerName);
         Assert.Equal(CodexDeveloper.Id.Value, prepared.AssignedAgentId);
+        var apiOnlySeat = CodexDeveloper with { ExecutionPolicy = AgentExecutionPolicy.ApiOnly, Subscription = null };
         await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, Now);
 
-        var error = Assert.Throws<ProviderUnavailableDispatchException>(() => fixture.RefreshPreparedDispatch());
+        var error = Assert.Throws<ProviderUnavailableDispatchException>(() => fixture.RefreshPreparedDispatch([apiOnlySeat]));
 
         Assert.Equal(ProviderUnavailableHold.ReasonCode, error.Diagnostic.Reason);
         Assert.Contains("state=SignedOut", error.Diagnostic.ToLine());
@@ -805,9 +806,10 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             _kernel, _workspace, Goal, Task, _profiles.GetRequired("codex-cli"), _agents,
             subscriptionProfiles: _profiles).Task.LastDispatch!;
 
-        internal WorkerProfileDispatchResult RefreshPreparedDispatch() => new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
-            _kernel, _workspace, Goal, Task, _agents, _profiles,
-            providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow));
+        internal WorkerProfileDispatchResult RefreshPreparedDispatch(IReadOnlyList<AgentDefinition>? agents = null) =>
+            new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
+                _kernel, _workspace, Goal, Task, agents ?? _agents, _profiles,
+                providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow));
 
         internal void SubstitutePrepared(Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight)
         {
