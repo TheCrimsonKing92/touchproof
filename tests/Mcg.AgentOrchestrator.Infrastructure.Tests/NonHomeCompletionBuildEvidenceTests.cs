@@ -6,6 +6,44 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class NonHomeCompletionBuildEvidenceTests
 {
     [Theory]
+    [InlineData(true, CompletionBuildEvidencePhase.ApparatusFailure)]
+    [InlineData(false, CompletionBuildEvidencePhase.StaleCandidate)]
+    public void CandidateCheckDistinguishesScanDeadlineFromDigestMismatch(bool expireScan, CompletionBuildEvidencePhase expected)
+    {
+        var fixture = new CompletionBuildEvidenceFixture();
+        try
+        {
+            var worker = fixture.Task.LastProcess!;
+            var root = worker.WorkingDirectory;
+            Assert.True(WorktreeTreeDigest.TryCompute(root, out var digest, out var reason), reason);
+            string[] projects = [WorkerBuildRequestFixture.Project];
+            var operation = new CompletionBuildEvidenceOperation(
+                Guid.NewGuid().ToString("N"), fixture.GoalId.Value, fixture.TaskId.Value,
+                fixture.Task.LastDispatch!.DispatchedAt, "fixture-dispatch", root,
+                expireScan ? digest : "different-candidate", projects, worker, DateTimeOffset.UtcNow.AddMinutes(5),
+                CompletionBuildEvidencePhase.Pending, fixture.StatePath, fixture.Root,
+                Path.Combine(fixture.Root, "result.json"), Environment.ProcessId, DateTimeOffset.UtcNow,
+                BuildTargets: projects);
+            using var deadline = WorktreeScanDeadline.UseFactory((scanRoot, _) =>
+                expireScan && scanRoot == root ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0) : null);
+
+            var result = NonHomeCompletionBuild.Run(operation, fixture.ReceiptPath, fixture.Storage);
+
+            Assert.Equal(expected, result.Phase);
+            Assert.Equal(-1, result.BuildExitCode);
+            Assert.False(File.Exists(fixture.ReceiptPath));
+            if (expireScan)
+                Assert.Contains("step=scan-deadline exit=-1 entries=0 elapsed_ms=60000", result.Diagnostic);
+            else
+                Assert.Equal("Candidate changed during completion build.", result.Diagnostic);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(fixture.Root);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task AutomaticBuildCompletesWithAReceiptForTheSelectedTargets(bool withSolution)
