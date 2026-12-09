@@ -44,7 +44,13 @@ internal sealed class SweepReceiptDigestMetrics(TimeProvider clock)
         elapsed += clock.GetElapsedTime(started);
     }
 
-    internal void RecordDeadline(DeadlineEvent deadline) => deadlines.Add(deadline);
+    internal static void ReportDeadline(SweepReceiptDigestMetrics? metrics, DeadlineEvent deadline)
+    {
+        if (metrics is null)
+            Console.Error.WriteLine(deadline.Format());
+        else
+            metrics.deadlines.Add(deadline);
+    }
 }
 
 // Track scan failures through one completion decision and share its candidate digest where authorized.

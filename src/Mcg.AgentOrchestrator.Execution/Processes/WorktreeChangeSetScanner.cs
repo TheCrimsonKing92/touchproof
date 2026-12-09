@@ -620,6 +620,7 @@ internal static class WorktreeChangeSetScanner
             pending.Push(("", rootRules, false));
             while (pending.TryPop(out var directory))
             {
+                if (!WithinDeadline()) return false;
                 var fullDirectory = FullPath(directory.Relative);
                 var rules = directory.Rules;
                 // Ignore rules in a subtree entered only for reporting cannot re-include its entries.

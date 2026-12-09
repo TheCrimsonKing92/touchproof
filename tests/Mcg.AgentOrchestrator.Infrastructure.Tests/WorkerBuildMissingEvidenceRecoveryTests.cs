@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Application;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -17,10 +18,14 @@ public sealed class WorkerBuildMissingEvidenceRecoveryTests
         Assert.Equal(WorkerBuildEvidenceGap.MissingApplicableInvocation, Consume(fixture).Gap);
         Assert.True(WorktreeTreeDigest.TryCompute(dispatch.WorkingDirectory, out var digest, out _));
 
-        Runner(fixture).RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+        var initialRefresh = new SweepReceiptDigestMetrics(TimeProvider.System);
+        var initialRunner = Runner(fixture);
+        initialRefresh.CollectRefresh(() =>
+            new GoalDispatchOperations().RefreshDispatches(fixture.Kernel, fixture.Goal, initialRunner));
 
         var operation = fixture.Task.CompletionBuildEvidence!;
         Assert.True(operation.IsPending);
+        Assert.Equal(1, initialRefresh.Attempts);
         Assert.Equal(digest, operation.TreeDigest);
         Assert.Equal(new[] { "src/Feature/Feature.csproj" }, operation.Projects);
         Assert.Equal(dispatch.DispatchedAt, operation.DispatchAt);

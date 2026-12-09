@@ -696,9 +696,17 @@ public sealed partial class BackgroundDispatchRunner
                 var standardError = _processLogReader.ReadBestEffort(processRecord, processRecord.StandardErrorPath);
                 return standardOutput.FinalOutputSeen || standardError.FinalOutputSeen;
             },
-            hasWorktreeProgress: () => HasRecoveryWorktreeProgress(task, processRecord, goalId),
+            inspectWorktreeProgress: () => task.LastDispatch is { } dispatch
+                ? _worktreeCommitter.InspectGoalWorktree(processRecord.WorkingDirectory, goalId, dispatch.DispatchedAt)
+                : null,
             heartbeatObserved: heartbeat =>
                 RecordProviderSessionFromHeartbeat(kernel, goalId, taskId, task, heartbeat));
+
+        if (verdict.ScanDeadline is { } scanDeadline)
+        {
+            SweepReceiptDigestMetrics.ReportDeadline(SweepReceiptDigestMetrics.ActiveRefresh, new(goalId, taskId,
+                BuildDispatchId(goalId, taskId, task.LastDispatch!), processRecord.WorkingDirectory, scanDeadline));
+        }
 
         if (verdict.Kind == DispatchProcessVerdictKind.CompletedFromExitFile)
         {
@@ -805,13 +813,6 @@ public sealed partial class BackgroundDispatchRunner
                     processRecord.WorkingDirectory,
                     inspection.UnavailableReason ?? "unknown",
                     inspection.GitReceipt);
-    }
-
-    private bool HasRecoveryWorktreeProgress(TaskSpec task, TaskProcessRecord processRecord, GoalId goalId)
-    {
-        return task.LastDispatch is { } dispatch &&
-            _worktreeCommitter.TryInspectGoalWorktree(processRecord.WorkingDirectory, goalId, dispatch.DispatchedAt, out var worktree) &&
-            (worktree.HasCommitAfterDispatch || !worktree.IsClean);
     }
 
     public static void ApplyRefreshOutcome(

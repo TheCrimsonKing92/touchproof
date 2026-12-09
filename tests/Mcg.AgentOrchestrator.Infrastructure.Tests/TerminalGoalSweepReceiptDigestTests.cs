@@ -35,7 +35,7 @@ public sealed class TerminalGoalSweepReceiptDigestTests
             };
             using var scanDeadline = WorktreeScanDeadline.UseFactory((root, site) =>
                 expireRefresh && root == worktree && site == nameof(WorktreeTreeDigest) && refreshAttempts.Count == 1
-                    ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2)
+                    ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(3)
                     : null);
             var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root) with { SqliteStatePath = fixture.StatePath };
             var coordinator = new ReconcileSweepRemediationCoordinator(
@@ -121,7 +121,7 @@ public sealed class TerminalGoalSweepReceiptDigestTests
                         return null;
 
                     deadlineScanStarted = true;
-                    return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2);
+                    return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(3);
                 }))
                 {
                     sweep = TerminalGoalSweep.Run(kernel, first.Root, TrunkBranchName.Default, dispatchRunner: runner);

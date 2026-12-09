@@ -318,16 +318,12 @@ internal sealed class CompletedProcessOutcomeBuilder
         var receiptMetrics = sweepReceiptDigests ?? SweepReceiptDigestMetrics.ActiveRefresh;
         using var digestEvaluation = new SweepReceiptDigestEvaluation(processRecord.WorkingDirectory, receiptMetrics)
         {
-            ReuseCandidateDigest = sweepReceiptDigests is not null
+            ReuseCandidateDigest = receiptMetrics is not null
         };
         DispatchRefreshOutcome DeferForScanDeadline(WorktreeScanDeadlineFailure deadline, string? worktree = null)
         {
-            var deadlineEvent = new SweepReceiptDigestMetrics.DeadlineEvent(goalId, taskId,
-                BuildDispatchId(goalId, taskId, task.LastDispatch!), worktree ?? processRecord.WorkingDirectory, deadline);
-            if (receiptMetrics is null)
-                Console.Error.WriteLine(deadlineEvent.Format());
-            else
-                receiptMetrics.RecordDeadline(deadlineEvent);
+            SweepReceiptDigestMetrics.ReportDeadline(receiptMetrics, new(goalId, taskId,
+                BuildDispatchId(goalId, taskId, task.LastDispatch!), worktree ?? processRecord.WorkingDirectory, deadline));
             return AwaitBuild(null);
         }
 

@@ -5,12 +5,12 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class WorktreeChangeSetScannerDeadlineTests
 {
     [Theory]
-    [InlineData(2)]
-    [InlineData(5)]
-    public void ScanStopsAtInjectedDeadlineWithEntryCount(int entries)
+    [InlineData(3, 2)]
+    [InlineData(6, 5)]
+    public void ScanStopsAtInjectedDeadlineWithEntryCount(int successfulChecks, int entries)
     {
         using var fixture = new WorktreeTreeDigestFixture();
-        var clock = new EntryClock(entries);
+        var clock = new ScanClock(successfulChecks);
         var resolveHead = Assert.IsType<Func<string, Func<string, string?>, string?>>(
             WorktreeCleanTreeFastPath.HeadTreeResolver);
 
@@ -21,7 +21,26 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
         Assert.Null(changeSet);
         Assert.Equal(new WorktreeScanDeadlineFailure(entries, 60_000), failure);
         Assert.Contains(": scan-deadline", WorktreeChangeSetScanner.LastDeclineReason);
-        Assert.Equal(entries + 2, clock.Reads);
+        Assert.Equal(successfulChecks + 2, clock.Reads);
+    }
+
+    [Fact]
+    public void ScanChecksDeadlineBetweenQueuedEmptyDirectories()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        Directory.CreateDirectory(Path.Combine(fixture.Repo, "empty-one"));
+        Directory.CreateDirectory(Path.Combine(fixture.Repo, "empty-two"));
+        var rootEntries = Directory.GetFileSystemEntries(fixture.Repo).Length;
+        var resolveHead = Assert.IsType<Func<string, Func<string, string?>, string?>>(
+            WorktreeCleanTreeFastPath.HeadTreeResolver);
+
+        // Allow the root, all its entries, and one empty directory before expiring.
+        Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment, resolveHead,
+            id => WorktreeDirtyTreeHasher.ReadHead(fixture.Repo, id, WorktreeTreeDigest.Run),
+            out var changeSet, out var failure, deadline: DeadlineAfter(rootEntries + 2)));
+
+        Assert.Null(changeSet);
+        Assert.Equal(new WorktreeScanDeadlineFailure(rootEntries, 60_000), failure);
     }
 
     [Fact]
@@ -35,7 +54,7 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
             buildOutcome = "success", generatedAtUtc = "2026-01-01T00:00:00Z",
             worktreeRoot = fixture.Repo, configuration = "Debug", projects = Array.Empty<string>()
         }));
-        using var deadline = WorktreeScanDeadline.UseFactory((_, _) => DeadlineAfter(2));
+        using var deadline = WorktreeScanDeadline.UseFactory((_, _) => DeadlineAfter(3));
 
         var verdict = WorkerBuildReceipt.Evaluate(receipt, fixture.Repo);
 
@@ -51,7 +70,7 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
         File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "changed\n");
         File.WriteAllText(Path.Combine(fixture.Repo, "new.txt"), "added\n");
         var expected = fixture.OriginalDigest();
-        var clock = new EntryClock(int.MaxValue);
+        var clock = new ScanClock(int.MaxValue);
         using var deadline = WorktreeScanDeadline.UseFactory((_, _) => new(clock, TimeSpan.FromSeconds(60)));
 
         Assert.Equal(expected, fixture.Compute());
@@ -59,14 +78,15 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
         Assert.DoesNotContain(fixture.Launches, launch => launch.Arguments[0] is "status" or "read-tree" or "add" or "write-tree");
     }
 
-    internal static WorktreeScanDeadline DeadlineAfter(int entries) => new(new EntryClock(entries), TimeSpan.FromSeconds(60));
+    internal static WorktreeScanDeadline DeadlineAfter(int successfulChecks) =>
+        new(new ScanClock(successfulChecks), TimeSpan.FromSeconds(60));
 
-    private sealed class EntryClock(int entries) : TimeProvider
+    private sealed class ScanClock(int successfulChecks) : TimeProvider
     {
         internal int Reads { get; private set; }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
         public override long GetTimestamp() =>
-            Reads++ <= entries ? 0 : TimeSpan.FromSeconds(60).Ticks;
+            Reads++ <= successfulChecks ? 0 : TimeSpan.FromSeconds(60).Ticks;
     }
 }
