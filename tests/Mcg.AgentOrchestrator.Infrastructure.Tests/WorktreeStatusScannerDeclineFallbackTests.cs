@@ -88,6 +88,58 @@ public sealed class WorktreeStatusScannerDeclineFallbackTests
         Assert.True(statusStarted);
     }
 
+    [Fact]
+    public void TestImpactKeepsTrackedDiffWithoutRetryingExpiredStatusScan()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = fixture.Repo;
+        File.AppendAllText(Path.Combine(root, "tracked.txt"), "changed\n");
+        File.WriteAllText(Path.Combine(root, "untracked.txt"), "new\n");
+        var scans = 0;
+        using var deadline = WorktreeScanDeadline.UseFactory((worktree, site) =>
+        {
+            if (worktree != root || site != "WorkerGitContext.TryRunGit")
+                return null;
+            scans++;
+            return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0);
+        });
+        var statusStarted = false;
+        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+        {
+            if (start.WorkingDirectory == root &&
+                start.ArgumentList.Skip(GitCli.HardeningArguments.Count).FirstOrDefault() == "status")
+                statusStarted = true;
+        });
+
+        var paths = new WorkerGitContext().ReadChangedFilesForTestImpact(root);
+
+        Assert.Equal(1, scans);
+        Assert.False(statusStarted);
+        Assert.Equal(new[] { "tracked.txt" }, paths);
+    }
+
+    [Fact]
+    public void CandidateIdentityReportsExpiredStatusScanWithItsDetails()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = fixture.Repo;
+        const string scanSite = "GoalWorktrees.TryComputeCandidateIdentity";
+        using var deadline = WorktreeScanDeadline.UseFactory((worktree, site) =>
+            worktree == root && site == scanSite ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0) : null);
+        var statusStarted = false;
+        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+        {
+            if (start.WorkingDirectory == root &&
+                start.ArgumentList.Skip(GitCli.HardeningArguments.Count).FirstOrDefault() == "status")
+                statusStarted = true;
+        });
+
+        Assert.False(GoalWorktrees.TryComputeCandidateIdentity(root, "fixture-main", out var identity, out var reason));
+        Assert.Null(identity);
+        Assert.Equal("scan-deadline; entries=0; elapsed_ms=60000", reason);
+        Assert.False(statusStarted);
+    }
+
     [Theory]
     [InlineData('\u007f', true, @"\177")]
     [InlineData('\u007f', false, @"\177")]

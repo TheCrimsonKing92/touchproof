@@ -53,7 +53,10 @@ public static partial class GoalWorktrees
             return Fail("missing-worktree", out failureReason);
         try
         {
-            if (GitCli.IsWorktreeDirty(worktreePath, "GoalWorktrees.TryComputeCandidateIdentity"))
+            var inspection = GitCli.InspectWorktreeStatus(worktreePath, "GoalWorktrees.TryComputeCandidateIdentity");
+            if (inspection.ScanDeadline is { } scanDeadline)
+                return Fail(scanDeadline.Describe(), out failureReason);
+            if (!inspection.Succeeded || inspection.IsDirty)
                 return Fail("dirty-worktree", out failureReason);
             if (!TryResolveCandidateMergeBase(worktreePath, integrationBranch, out var baseSha))
                 return Fail("missing-merge-base", out failureReason);
