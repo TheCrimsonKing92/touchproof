@@ -47,7 +47,14 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var configuredRegistryLane = Assert.Single(current.InfrastructureTestLanes, lane => lane.Name == registryLane.Name);
         Assert.Contains($"*{executionScopeClass}*", AcceptanceLaneMembership.MatchingIncludePatterns(configuredRegistryLane, executionScopeClass));
 
-        var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass)).Union(moved)
+        var measurementClass = typeof(GateStatsHostMeasurementReadTests).FullName!;
+        var accountingClass = typeof(TaskResourceKernelTimeTests).FullName!;
+        Assert.Contains(measurementClass, beforePool);
+        Assert.Equal("Isolated process spawning A",
+            Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, measurementClass)).Name);
+        Assert.Contains(accountingClass, afterPool);
+
+        var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass).Append(measurementClass)).Union(moved)
             .ToHashSet(StringComparer.Ordinal);
         var unexpected = afterPool.Except(expectedPool, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var missing = expectedPool.Except(afterPool, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();

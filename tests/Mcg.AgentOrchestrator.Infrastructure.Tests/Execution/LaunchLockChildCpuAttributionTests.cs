@@ -15,9 +15,9 @@ public sealed class LaunchLockChildCpuAttributionTests
         var token = Assert.IsType<LaunchLockChildCpuTracker.Token>(tracker.Capture(attribution));
         Assert.Empty(ledger.FormatCpuByClass(42)); // Pending CPU must not be presented as measured zero.
         key = "B";
-        token.Exited(TimeSpan.FromMilliseconds(120.25));
-        token.Exited(TimeSpan.FromMilliseconds(999));
-        Assert.Equal("LAUNCH_LOCK_CPU_BY_CLASS pid=42 class=A child_cpu_ms=120.250 inproc_cpu_ms_apportioned=0.000",
+        token.Exited(TimeSpan.FromMilliseconds(120.25), kernelMilliseconds: 37);
+        token.Exited(TimeSpan.FromMilliseconds(999), kernelMilliseconds: 99);
+        Assert.Equal("LAUNCH_LOCK_CPU_BY_CLASS pid=42 class=A child_cpu_ms=120.250 inproc_cpu_ms_apportioned=0.000 child_kernel_ms=37.000",
             Assert.Single(ledger.FormatCpuByClass(42)));
     }
 
@@ -33,7 +33,7 @@ public sealed class LaunchLockChildCpuAttributionTests
         var attribution = new LaunchLockAttribution();
         attribution.SetProvider(() => key == "throw" ? throw new InvalidOperationException() : key);
         tracker.Capture(attribution)!.Exited(TimeSpan.FromMilliseconds(5));
-        Assert.Equal("LAUNCH_LOCK_CPU_BY_CLASS pid=42 class=unattributed child_cpu_ms=5.000 inproc_cpu_ms_apportioned=0.000",
+        Assert.Equal("LAUNCH_LOCK_CPU_BY_CLASS pid=42 class=unattributed child_cpu_ms=5.000 inproc_cpu_ms_apportioned=0.000 child_kernel_ms=unknown",
             Assert.Single(ledger.FormatCpuByClass(42)));
     }
 
@@ -48,8 +48,8 @@ public sealed class LaunchLockChildCpuAttributionTests
         tracker.Capture(attribution)!.Exited(TimeSpan.FromMilliseconds(10));
         tracker.Capture(attribution)!.Exited(null);
         attribution.SetProvider(() => "B");
-        tracker.Capture(attribution)!.Exited(TimeSpan.Zero);
-        Assert.Equal("LAUNCH_LOCK_CPU_BY_CLASS pid=42 class=B child_cpu_ms=0.000 inproc_cpu_ms_apportioned=0.000",
+        tracker.Capture(attribution)!.Exited(TimeSpan.Zero, kernelMilliseconds: 0);
+        Assert.Equal("LAUNCH_LOCK_CPU_BY_CLASS pid=42 class=B child_cpu_ms=0.000 inproc_cpu_ms_apportioned=0.000 child_kernel_ms=0.000",
             Assert.Single(ledger.FormatCpuByClass(42)));
     }
 }
