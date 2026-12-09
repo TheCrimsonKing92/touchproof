@@ -22,7 +22,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     public void InvokeRepoScriptRunsFindOrchestratorLocksWithoutSyntheticArgument()
     {
         var repoRoot = FindCurrentSourceRoot();
-        using var appOutput = PrepareRepoProcessAppOutput(repoRoot);
+        using var appOutput = StageRepoProcessAppOutput(repoRoot);
         var startInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -39,6 +39,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         startInfo.ArgumentList.Add(Path.Combine(repoRoot, "scripts", "Invoke-RepoScript.ps1"));
         startInfo.ArgumentList.Add("scripts\\Find-OrchestratorLocks.ps1");
         startInfo.Environment["MCG_ORCHESTRATOR_APP_OUTPUT"] = appOutput.Path;
+        startInfo.Environment["TEMP"] = appOutput.TempDirectory;
 
         var result = RunRedirectedProcess(startInfo, "Find-OrchestratorLocks.ps1",
             timeoutMs: RepoScriptHangFailsafeMilliseconds);
@@ -211,7 +212,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     public void GetRepoProcessInfoReportsExactPidLineageThroughRepoPrefix()
     {
         var repoRoot = FindCurrentSourceRoot();
-        using var appOutput = PrepareRepoProcessAppOutput(repoRoot);
+        using var appOutput = StageRepoProcessAppOutput(repoRoot);
         var startInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -231,8 +232,10 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         startInfo.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
         startInfo.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = Path.Combine(repoRoot, "must-not-be-read");
         startInfo.Environment["MCG_ORCHESTRATOR_APP_OUTPUT"] = appOutput.Path;
+        startInfo.Environment["TEMP"] = appOutput.TempDirectory;
 
-        var result = RunRedirectedProcess(startInfo, "Get-RepoProcessInfo.ps1");
+        var result = RunRedirectedProcess(startInfo, "Get-RepoProcessInfo.ps1",
+            timeoutMs: RepoScriptHangFailsafeMilliseconds);
         var stdout = result.Stdout;
         var stderr = result.Stderr;
 
@@ -247,7 +250,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     public void StopRepoProcessRefusesExactPidWhenCommandGuardMismatches()
     {
         var repoRoot = FindCurrentSourceRoot();
-        using var appOutput = PrepareRepoProcessAppOutput(repoRoot);
+        using var appOutput = StageRepoProcessAppOutput(repoRoot);
         var targetStartInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -256,7 +259,8 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         };
         targetStartInfo.ArgumentList.Add("-NoProfile");
         targetStartInfo.ArgumentList.Add("-Command");
-        targetStartInfo.ArgumentList.Add("Start-Sleep -Seconds 120");
+        // Keep the disposable target alive beyond the wrapper's hang failsafe.
+        targetStartInfo.ArgumentList.Add("Start-Sleep -Seconds 600");
         using var target = Process.Start(targetStartInfo)
             ?? throw new InvalidOperationException("Failed to start disposable process.");
 
@@ -283,13 +287,16 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
             startInfo.ArgumentList.Add("definitely-not-in-this-process-command-line");
             startInfo.ArgumentList.Add("-Force");
             startInfo.Environment["MCG_ORCHESTRATOR_APP_OUTPUT"] = appOutput.Path;
+            startInfo.Environment["TEMP"] = appOutput.TempDirectory;
 
-            var result = RunRedirectedProcess(startInfo, "Stop-RepoProcess.ps1");
+            var result = RunRedirectedProcess(startInfo, "Stop-RepoProcess.ps1",
+                timeoutMs: RepoScriptHangFailsafeMilliseconds);
             var stdout = result.Stdout;
             var stderr = result.Stderr;
 
             Assert.Equal(1, result.ExitCode);
             Assert.True(string.IsNullOrWhiteSpace(stderr), stderr);
+            Assert.Contains("MCG_PHASE=run-cli-direct", stdout, StringComparison.Ordinal);
             Assert.True(
                 stdout.Contains($"PROCESS id={target.Id} status=refused reason=command-mismatch", StringComparison.Ordinal),
                 stdout);
@@ -320,7 +327,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         {
             Assert.False(File.Exists(Path.Combine(repo, "mcg-orchestrator.cmd")));
             Assert.False(Directory.Exists(Path.Combine(repo, "src")));
-            using var appOutput = PrepareRepoProcessAppOutput(repo, isolateRuntimeCache: true);
+            using var appOutput = StageRepoProcessAppOutput(repo);
             string[] helperScripts =
             [
                 "Get-RepoProcessInfo.ps1",
@@ -336,6 +343,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
 
                 AssertRepoProcessHelperResult(helperScript, first);
                 Assert.False(first.TimedOut);
+                Assert.True(Directory.Exists(Path.Combine(appOutput.TempDirectory, "mcg-run")));
 
                 var second = RunRedirectedProcess(
                     CreateRepoProcessHelperStartInfo(repo, helperScript, appOutput.Path, appOutput.TempDirectory),
@@ -1094,7 +1102,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         }
     }
 
-    private static PreparedAppOutput PrepareRepoProcessAppOutput(string repositoryRoot, bool isolateRuntimeCache = false)
+    private static PreparedAppOutput StageRepoProcessAppOutput(string repositoryRoot)
     {
         // The staged closure adds a digest and nested runtime paths. Keep it under a short
         // private temp directory so Windows PowerShell can copy it from a nested worktree.
@@ -1109,25 +1117,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
             var repositoryHead = RunGitOutput(repositoryRoot, "rev-parse", "--verify", "HEAD");
             File.WriteAllText(appDll + ".git-head", repositoryHead, Encoding.ASCII);
 
-            var resolverStartInfo = CreateRepoScriptStartInfo(repositoryRoot, "scripts\\Resolve-RepoProcessAppDll.ps1");
-            resolverStartInfo.ArgumentList.Add("-RepositoryRoot");
-            resolverStartInfo.ArgumentList.Add(repositoryRoot);
-            resolverStartInfo.Environment["MCG_ORCHESTRATOR_APP_OUTPUT"] = appOutput;
-            if (isolateRuntimeCache)
-                resolverStartInfo.Environment["TEMP"] = tempDirectory;
-            var resolverResult = RunRedirectedProcess(
-                resolverStartInfo,
-                "Resolve-RepoProcessAppDll.ps1 preparation");
-            Assert.True(resolverResult.ExitCode == 0,
-                $"App resolver exited {resolverResult.ExitCode}.{Environment.NewLine}{resolverResult.Stdout}{Environment.NewLine}{resolverResult.Stderr}");
-            var resolvedDll = resolverResult.Stdout.Trim();
-            if (isolateRuntimeCache)
-                Assert.StartsWith(Path.Combine(tempDirectory, "mcg-run") + Path.DirectorySeparatorChar,
-                    resolvedDll, StringComparison.OrdinalIgnoreCase);
-            Assert.True(
-                File.Exists(resolvedDll),
-                $"Resolver preparation did not produce a runnable App assembly: {resolverResult.Stdout}");
-
+            // The wrapper resolves and seals the runtime when it runs.
             return new PreparedAppOutput(appOutput, tempDirectory);
         }
         catch
