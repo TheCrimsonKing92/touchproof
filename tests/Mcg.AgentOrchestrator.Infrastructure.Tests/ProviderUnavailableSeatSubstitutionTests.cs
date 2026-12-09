@@ -381,6 +381,43 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
     }
 
     [Theory]
+    [InlineData("start-subscription-ready-goals")]
+    [InlineData("drain-goals", "--apply", "--confirm-goal-drain")]
+    public async Task CrossGoalConfirmedReplacementDefersWhenPreparedProviderQuotaIsUsed(string command, params string[] flags)
+    {
+        using var fixture = new Fixture(includeEarlierCheapGoal: true);
+        using var processes = fixture.TrackProcesses();
+        var earlierGoalId = Assert.IsType<Goal>(fixture.EarlierGoal).Id;
+        var laterGoalId = fixture.Goal.Id;
+        fixture.SetBehavioralContract(new string('x', 45_000));
+        var roster = await fixture.SaveWithUnavailableOmittedCodexAsync(claudeSignedIn: true);
+        var planned = CrossGoalSubscriptionStartPlanner.Build(await fixture.Evidence.LoadAsync(), roster,
+            WorkerProfileCatalog.Default(), costRiskConfirmed: true).FirstBatchCandidates;
+        Assert.Collection(planned,
+            earlier => Assert.Equal((earlierGoalId.Value, "Anthropic"), (earlier.GoalId, earlier.ProviderKey)),
+            later => Assert.Equal((laterGoalId.Value, "OpenAI"), (later.GoalId, later.ProviderKey)));
+
+        Assert.True(fixture.ExecuteCliWithRoster(roster,
+            [command, "--confirm-batch-start", "--confirm-readiness-risk", "--autonomy", "safe-auto",
+                SubscriptionPromptCostGuard.CliConfirmationFlag, .. flags]));
+
+        var persisted = await fixture.Evidence.LoadAsync();
+        var launched = Assert.Single(persisted.GetGoal(earlierGoalId).Tasks);
+        Assert.Equal("claude-cli", launched.LastDispatch?.WorkerName);
+        var process = Assert.IsType<TaskProcessRecord>(launched.LastProcess);
+        await TestOwnedDispatchProcesses.AwaitCompletionAsync(process);
+        Assert.True(DispatchExitArtifacts.TryRead(process.ExitCodePath, out var exitArtifact));
+        Assert.Equal(0, exitArtifact.ExitCode);
+        Assert.Equal(DispatchExitArtifactOrigin.Native, exitArtifact.Origin);
+
+        var laterTask = Assert.Single(persisted.GetGoal(laterGoalId).Tasks);
+        Assert.Equal(WorkTaskStatus.Assigned, laterTask.Status);
+        Assert.Equal(CodexDeveloper.Id, laterTask.AssignedAgentId);
+        Assert.Null(laterTask.LastDispatch);
+        Assert.Null(laterTask.LastProcess);
+    }
+
+    [Theory]
     [InlineData("start-subscription-ready", "--confirm-readiness-risk")]
     [InlineData("start-subscription-ready-goals", "--confirm-readiness-risk")]
     [InlineData("drain-goals", "--apply", "--confirm-goal-drain", "--confirm-readiness-risk")]

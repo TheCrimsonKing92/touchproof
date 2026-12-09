@@ -11,6 +11,7 @@ internal static class CliCrossGoalSubscriptionStart
         Goal goal,
         ProviderAvailabilityResolver providerAvailability,
         bool costConfirmed,
+        HashSet<string> providersStartedInCrossGoalBatch,
         List<string> failures,
         GoalDrainPolicy? drainPolicy = null)
     {
@@ -26,9 +27,20 @@ internal static class CliCrossGoalSubscriptionStart
         var beforeStart = costConfirmed ? null : context.Kernel.ExportGoalSnapshot(goal.Id);
         try
         {
-            return new GoalDispatchOperations().StartSubscriptionReadyTasks(
+            var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
                 context.Kernel, context.Workspace, goal, context.Agents, context.WorkerProfiles, context.Providers,
-                providerAvailability: providerAvailability, drainPolicy: drainPolicy, paidPromptCostConfirmed: costConfirmed);
+                providerAvailability: providerAvailability, drainPolicy: drainPolicy, paidPromptCostConfirmed: costConfirmed,
+                providersStartedInCrossGoalBatch: providersStartedInCrossGoalBatch);
+            foreach (var started in result.Processes.Tasks)
+            {
+                var dispatch = started.LastDispatch!;
+                if (GoalDispatchOperations.ResolveDispatchProvider(dispatch.WorkerName, dispatch.ProviderName) is { } provider)
+                    providersStartedInCrossGoalBatch.Add(provider);
+            }
+            if (context.CurrentGoal?.Id == goal.Id)
+                context.CurrentGoal = context.Kernel.GetGoal(goal.Id);
+
+            return result;
         }
         catch (PreparedSubscriptionConfirmationRequiredException refusalAfterPreparation) when (beforeStart is not null)
         {

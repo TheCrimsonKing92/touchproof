@@ -171,13 +171,14 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             var crossGoalChanged = false;
             var crossGoalStartFailures = new List<string>();
             var crossGoalProviderAvailability = ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles);
+            var crossGoalStartedProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var candidate in crossGoalPlan.FirstBatchCandidates)
             {
                 var goal = OrchestratorEntityResolver.ResolveGoal(context.Kernel, null, candidate.GoalId);
                 EnsureGoalReadinessAllowsStart(context, goal, HasCliConfirmation(parts, "--confirm-readiness-risk"));
                 RecordPolicyAllowed(context, goal, startGoalsPolicy, AutonomyAction.DispatchStart, "start-subscription-ready-goals");
                 var result = CliCrossGoalSubscriptionStart.StartBatch(context, goal, crossGoalProviderAvailability,
-                    crossGoalCostConfirmed, crossGoalStartFailures);
+                    crossGoalCostConfirmed, crossGoalStartedProviders, crossGoalStartFailures);
                 if (result is null)
                     break;
 

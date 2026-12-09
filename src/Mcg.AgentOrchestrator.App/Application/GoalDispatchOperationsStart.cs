@@ -15,6 +15,7 @@ internal sealed class PreparedSubscriptionConfirmationRequiredException(string m
 /// </summary>
 internal sealed partial class GoalDispatchOperations
 {
+    internal const string CrossGoalProviderQuotaReason = "cross-goal-provider-quota";
 
     public SubscriptionStartResult StartSubscriptionReadyTasks(
         AgentOrchestratorKernel kernel,
@@ -41,8 +42,11 @@ internal sealed partial class GoalDispatchOperations
         Func<DateTimeOffset>? utcNow = null,
         ProviderAvailabilityResolver? providerAvailability = null,
         GoalDrainPolicy? drainPolicy = null,
-        bool? paidPromptCostConfirmed = null)
+        bool? paidPromptCostConfirmed = null,
+        IReadOnlySet<string>? providersStartedInCrossGoalBatch = null)
     {
+        var beforeCrossGoalStart = providersStartedInCrossGoalBatch is { Count: > 0 }
+            ? kernel.ExportGoalSnapshot(goal.Id) : null;
         utcNow ??= () => DateTimeOffset.UtcNow;
         ReconcileExitedAssignedProcessRecords(kernel, workspace, goal);
         goal = kernel.GetGoal(goal.Id);
@@ -194,6 +198,26 @@ internal sealed partial class GoalDispatchOperations
         {
             throw new PreparedSubscriptionConfirmationRequiredException(confirmationFailure);
         }
+        if (beforeCrossGoalStart is not null)
+        {
+            foreach (var prepared in batch.Dispatches)
+            {
+                var dispatch = prepared.Task.LastDispatch!;
+                var provider = ResolveDispatchProvider(dispatch.WorkerName, dispatch.ProviderName);
+                if (provider is null || !providersStartedInCrossGoalBatch!.Contains(provider))
+                    continue;
+
+                // The cross-goal plan admits whole goals. Defer this goal before any
+                // admission or process start so its assigned tasks are ready for a later batch.
+                kernel.ReplaceGoalWithSnapshot(beforeCrossGoalStart);
+                goal = kernel.GetGoal(goal.Id);
+                var blocked = new ReadyBlockedDiagnostic(goal.Id.Value[..8], TaskDisplayNumber.Resolve(goal, prepared.Task.Id),
+                    prepared.Task.Id.Value, dispatch.WorkerName, CrossGoalProviderQuotaReason,
+                    [$"provider {provider} already started a worker in this cross-goal batch"]);
+                return new SubscriptionStartResult([], new ProcessBatchExecutionResult(
+                    kernel.BuildProcessBatchPlan(goal.Id, ProcessBatchActionKind.StartDispatches), []), safeBatch.Plan, [blocked]);
+            }
+        }
         foreach (var prepared in batch.Dispatches)
             intentStore.BindPreparedAdmission(intentAdmissions[prepared.Task.Id], prepared.Task.LastDispatch!.DispatchedAt);
         // Validate recovery authority before admission can hydrate a whole durable snapshot.
@@ -304,10 +328,13 @@ internal sealed partial class GoalDispatchOperations
     {
         if (policy is null)
             return null;
-        var provider = WorkerProviderCatalog.Default().TryResolveProfile(profileName, out var workerProvider)
-            ? workerProvider.ProviderName : fallbackProvider;
+        var provider = ResolveDispatchProvider(profileName, fallbackProvider);
         return policy.AllowsProvider(provider) ? null : provider ?? "unknown";
     }
+
+    internal static string? ResolveDispatchProvider(string profileName, string? fallbackProvider) =>
+        WorkerProviderCatalog.Default().TryResolveProfile(profileName, out var workerProvider)
+            ? workerProvider.ProviderName : fallbackProvider;
 
     internal static ReadyBlockedDiagnostic RecordProviderUnavailableBlock(AgentOrchestratorKernel kernel, Goal goal,
         TaskSpec task, ProviderUnavailableHold hold)
