@@ -8,7 +8,7 @@ internal static class RoleRequirementStackGuidance
     private const string TesterSelection = "- Conductor-run selections use FullyQualifiedName~Class or Name~Method-symbol syntax and reject DisplayName text and a bare class name.";
 
     private const string GoDeveloperReport = "- Report each go command and its result in `tests`.";
-    private const string GoDeveloperBuild = "- Build and test with the go commands in the Standing Rules.";
+    private const string GoDeveloperBuild = "- Run the Go commands listed in the Standing Rules.";
     private const string GoTesterEvidence = "- Name the packages and tests to run in evidence_request.";
     private const string GoTesterBuild = "- Build only with `go build ./...`; do not modify source files.";
     private const string GoTesterSelection = "- Go selections: test_project is a package directory relative to go.mod; test_class is test names joined by `|`, such as `TestParse|TestFormat`.";

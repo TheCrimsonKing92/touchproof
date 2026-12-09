@@ -21,7 +21,7 @@ public sealed class ForeignStackRoleRequirementDispatchTests : WorkerDispatchTes
     private static readonly string[] GoDeveloper =
     [
         "- Report each go command and its result in `tests`.",
-        "- Build and test with the go commands in the Standing Rules."
+        "- Run the Go commands listed in the Standing Rules."
     ];
     private static readonly string[] GoTester =
     [
