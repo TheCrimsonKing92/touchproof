@@ -18,9 +18,18 @@ public static partial class GoalWorktrees
                 return null;
             if (!TryEnsureNoGitOperation(worktree, (dir, args) => RunAdditiveGit(dir, args), out var failure))
                 return AdditiveMergeValidationFailure(branch, goalId, failure);
-            if (!IsAdditiveCheckoutClean(worktree, branch, pending.CandidateHead, out var deadline))
+            if (!TryReadCleanAdditiveHead(worktree, branch, out var head, out var deadline) ||
+                (head != pending.CandidateHead && head != pending.OriginalHead))
                 return AdditiveMergeValidationFailure(branch, goalId,
                     deadline?.Describe() ?? "pending additive merge checkout or candidate has changed");
+
+            if (head == pending.OriginalHead)
+            {
+                // The reset restored HEAD before rollback validation could finish.
+                pending.Complete();
+                pending = null;
+                return null;
+            }
 
             // The landing or dispatch caller still has to apply its candidate-specific obligations.
             return Rebased(branch, baseBranch, goalId, [], null) with { Detail = AdditiveMergeCompletedDetail };

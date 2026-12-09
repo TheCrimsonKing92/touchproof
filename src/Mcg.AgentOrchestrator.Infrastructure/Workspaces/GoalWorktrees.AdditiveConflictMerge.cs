@@ -191,8 +191,13 @@ public static partial class GoalWorktrees
         IsAdditiveCheckoutClean(path, branch, head, out _);
 
     private static bool IsAdditiveCheckoutClean(string path, string branch, string head,
+        out WorktreeScanDeadlineFailure? scanDeadline) =>
+        TryReadCleanAdditiveHead(path, branch, out var currentHead, out scanDeadline) && currentHead == head;
+
+    private static bool TryReadCleanAdditiveHead(string path, string branch, out string head,
         out WorktreeScanDeadlineFailure? scanDeadline)
     {
+        head = string.Empty;
         if (!WorktreeChangeSetScanner.TryReadStatusOutput(path, "GoalWorktrees.RunAdditiveGit",
             WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: true, out var status, out scanDeadline))
         {
@@ -202,8 +207,9 @@ public static partial class GoalWorktrees
         }
         var currentHead = RunAdditiveGit(path, "rev-parse", "HEAD");
         var currentBranch = RunAdditiveGit(path, "symbolic-ref", "--short", "HEAD");
+        head = currentHead.Output.Trim();
         return CompleteGit(status) && FilterInternalArtifactStatusEntries(status.Output).Length == 0 && CompleteGit(currentHead) &&
-            currentHead.Output.Trim() == head && CompleteGit(currentBranch) && currentBranch.Output.Trim() == branch;
+            CompleteGit(currentBranch) && currentBranch.Output.Trim() == branch;
     }
 
     private static bool TryPrepareAdditiveMerge(
