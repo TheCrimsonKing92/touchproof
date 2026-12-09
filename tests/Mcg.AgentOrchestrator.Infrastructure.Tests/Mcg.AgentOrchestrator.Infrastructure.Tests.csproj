@@ -28,16 +28,6 @@
     <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
   </ItemGroup>
   <ItemGroup>
-    <!-- RuntimeConfigurationTieredPgoTests reads generated configs from the isolated build closure. -->
-    <ProjectReference Include="Acceptance\Mcg.AgentOrchestrator.Infrastructure.Acceptance.Tests.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="Cli\Mcg.AgentOrchestrator.Infrastructure.Cli.Tests.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="Execution\Mcg.AgentOrchestrator.Infrastructure.Execution.Tests.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="OwnerConsole\Mcg.AgentOrchestrator.Infrastructure.OwnerConsole.Tests.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="ProviderEnvironment\Mcg.AgentOrchestrator.Infrastructure.ProviderEnvironment.Tests.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="StorageRetention\Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="..\Mcg.ConductorHeapOwnerReport.Tests\Mcg.ConductorHeapOwnerReport.Tests.csproj" ReferenceOutputAssembly="false" />
-  </ItemGroup>
-  <ItemGroup>
     <Compile Remove="Cli\**\*.cs" />
     <Compile Remove="Acceptance\**\*.cs" />
     <Compile Remove="Execution\**\*.cs" />
