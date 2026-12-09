@@ -38,13 +38,15 @@ internal static class ConductorAuthorOwnerClassCheck
         }),
         StringComparer.OrdinalIgnoreCase);
 
-    internal static string? Evaluate(string question, string answer, IReadOnlyList<string>? evidenceReferences)
+    internal static string? Evaluate(string question, string answer, IReadOnlyList<string>? evidenceReferences,
+        bool exemptQuestionAuthorityWidening = false)
     {
-        foreach (var text in new[] { question, answer })
+        foreach (var (text, exemptAuthorityWidening) in new[] { (question, exemptQuestionAuthorityWidening), (answer, false) })
         {
             var checkedText = BlankDescriptiveSentences(text ?? string.Empty);
             foreach (var (reason, pattern) in Rules)
-                if (pattern.IsMatch(checkedText)) return reason;
+                if (!(exemptAuthorityWidening && reason == "authority-widening") && pattern.IsMatch(checkedText))
+                    return reason;
         }
 
         if (evidenceReferences is null || evidenceReferences.Count == 0 ||

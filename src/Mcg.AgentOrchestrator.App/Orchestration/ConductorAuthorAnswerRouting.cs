@@ -6,8 +6,12 @@ internal sealed record ConductorAuthorAnswerRoute(string? EscalationReason, stri
 internal static class ConductorAuthorAnswerRouting
 {
     internal static ConductorAuthorAnswerRoute Decide(ConductorAuthorItem item, string answerText,
-        IReadOnlyList<string>? evidenceReferences, string? brief = null, IReadOnlyList<string>? briefCitations = null)
+        IReadOnlyList<string>? evidenceReferences, string? brief = null, IReadOnlyList<string>? briefCitations = null,
+        bool exemptQuestionAuthorityWidening = false)
     {
+        if (exemptQuestionAuthorityWidening)
+            return new(ConductorAuthorOwnerClassCheck.Evaluate(item.Question, answerText, evidenceReferences,
+                exemptQuestionAuthorityWidening: true), answerText);
         if (!string.Equals(item.ForkKind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.Ordinal))
             return Check(item, answerText, evidenceReferences, brief, briefCitations);
 
