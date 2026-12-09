@@ -2663,16 +2663,15 @@ public sealed class WorkerProcessJobsTests : IDisposable
     }
 
     [Xunit.Fact(DisplayName = "WorkerProcessJobs_fallback_taskkill_tree_kills_unregistered_wrapper_and_grandchild")]
-    public void WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild()
+    public async Task WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild()
     {
         if (!OperatingSystem.IsWindows())
         {
             return;
         }
 
-        var marker = Path.Combine(Path.GetTempPath(), "mcg-worker-job-tests", Guid.NewGuid().ToString("n") + ".pid");
-        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
         Process? wrapper = null;
+        Process? grandchild = null;
         try
         {
             wrapper = Process.Start(new ProcessStartInfo
@@ -2684,27 +2683,50 @@ public sealed class WorkerProcessJobsTests : IDisposable
                 RedirectStandardError = true
             }.WithArguments(
                 WorkerShell.BaseArguments().Concat([
-                    "$p = Start-Process ping.exe -ArgumentList '-n 9999 127.0.0.1' -PassThru -WindowStyle Hidden; " +
-                    $"Set-Content -LiteralPath '{marker}' -Value $p.Id; " +
-                    "Start-Sleep -Seconds 9999"
+                    "$p = Start-Process (Join-Path ([Environment]::SystemDirectory) 'ping.exe') " +
+                    "-ArgumentList '-n 9999 127.0.0.1' -PassThru -WindowStyle Hidden; " +
+                    "[Console]::WriteLine($p.Id); [Console]::Out.Flush(); " +
+                    "[Threading.ManualResetEvent]::new($false).WaitOne()"
                 ])))
                 ?? throw new InvalidOperationException("Failed to start wrapper process.");
-            var grandchildPid = WaitForPidFile(marker);
+            wrapper.BeginErrorReadLine();
+            var ready = await wrapper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.True(int.TryParse(ready, out var grandchildPid) && grandchildPid > 0, $"Missing child PID: {ready}");
+            grandchild = Process.GetProcessById(grandchildPid);
+            _ = grandchild.SafeHandle;
+            Assert.False(wrapper.HasExited);
+            Assert.False(grandchild.HasExited);
+            Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
 
-            Assert.True(WorkerProcessJobs.TryKillOrFallback(wrapper.Id));
+            var originalPath = Environment.GetEnvironmentVariable("PATH");
+            try
+            {
+                Environment.SetEnvironmentVariable("PATH", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+                Assert.True(WorkerProcessJobs.TryKillOrFallback(wrapper.Id),
+                    "The unregistered tree should be killed even without System32 on PATH.");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", originalPath);
+            }
 
-            Assert.True(WaitUntilNotRunning(wrapper.Id, TimeSpan.FromSeconds(2)));
-            Assert.True(WaitUntilNotRunning(grandchildPid, TimeSpan.FromSeconds(2)));
+            using var exitDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await wrapper.WaitForExitAsync(exitDeadline.Token);
+            await grandchild.WaitForExitAsync(exitDeadline.Token);
         }
         finally
         {
-            if (wrapper is not null)
+            if (grandchild is not null)
             {
-                try { WorkerProcessJobs.TryKillOrFallback(wrapper.Id); } catch { }
-                wrapper.Dispose();
+                try { if (!grandchild.HasExited) grandchild.Kill(); } catch { }
+                grandchild.Dispose();
             }
 
-            try { File.Delete(marker); } catch { }
+            if (wrapper is not null)
+            {
+                try { if (!wrapper.HasExited) wrapper.Kill(entireProcessTree: true); } catch { }
+                wrapper.Dispose();
+            }
         }
     }
 
