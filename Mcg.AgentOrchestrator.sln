@@ -34,6 +34,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.AgentOrchestrator.Infra
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.ConductorHeapOwnerReport.Tests", "tests\Mcg.ConductorHeapOwnerReport.Tests\Mcg.ConductorHeapOwnerReport.Tests.csproj", "{615211DC-DC58-4A8C-9467-DC554A9B0E23}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.TestAnalyzers", "tools\Mcg.TestAnalyzers\src\Mcg.TestAnalyzers.csproj", "{051F6D4C-305A-41CD-90A6-FBC86A24459C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mcg.TestAnalyzers.Tests", "tools\Mcg.TestAnalyzers\tests\Mcg.TestAnalyzers.Tests.csproj", "{9FF4A473-B738-4112-819A-74B07A14ECBC}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -104,5 +108,13 @@ Global
 		{A38FE195-41CE-4E94-A113-D09140F6C537}.Release|Any CPU.Build.0 = Release|Any CPU
 		{C8E72C32-ACD1-4EC3-BE32-2E793030589E}.Release|Any CPU.Build.0 = Release|Any CPU
 		{615211DC-DC58-4A8C-9467-DC554A9B0E23}.Release|Any CPU.Build.0 = Release|Any CPU
+		{051F6D4C-305A-41CD-90A6-FBC86A24459C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{051F6D4C-305A-41CD-90A6-FBC86A24459C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{051F6D4C-305A-41CD-90A6-FBC86A24459C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{051F6D4C-305A-41CD-90A6-FBC86A24459C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9FF4A473-B738-4112-819A-74B07A14ECBC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9FF4A473-B738-4112-819A-74B07A14ECBC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9FF4A473-B738-4112-819A-74B07A14ECBC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9FF4A473-B738-4112-819A-74B07A14ECBC}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
