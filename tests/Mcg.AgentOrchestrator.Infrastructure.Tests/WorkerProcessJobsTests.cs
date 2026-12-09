@@ -2672,6 +2672,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
 
         Process? wrapper = null;
         Process? grandchild = null;
+        ConductorSupervisorProcessIdentity? wrapperIdentity = null;
+        ConductorSupervisorProcessIdentity? grandchildIdentity = null;
         try
         {
             wrapper = Process.Start(new ProcessStartInfo
@@ -2689,11 +2691,16 @@ public sealed class WorkerProcessJobsTests : IDisposable
                     "[Threading.ManualResetEvent]::new($false).WaitOne()"
                 ])))
                 ?? throw new InvalidOperationException("Failed to start wrapper process.");
+            _ = wrapper.SafeHandle;
+            wrapperIdentity = TestOwnedProcessStop.Identify(wrapper);
+            Assert.NotNull(wrapperIdentity);
             wrapper.BeginErrorReadLine();
             var ready = await wrapper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20));
             Assert.True(int.TryParse(ready, out var grandchildPid) && grandchildPid > 0, $"Missing child PID: {ready}");
             grandchild = Process.GetProcessById(grandchildPid);
             _ = grandchild.SafeHandle;
+            grandchildIdentity = TestOwnedProcessStop.Identify(grandchild);
+            Assert.NotNull(grandchildIdentity);
             Assert.False(wrapper.HasExited);
             Assert.False(grandchild.HasExited);
             Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
@@ -2702,7 +2709,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
             try
             {
                 Environment.SetEnvironmentVariable("PATH", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
-                Assert.True(WorkerProcessJobs.TryKillOrFallback(wrapper.Id),
+                Assert.True(WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId),
                     "The unregistered tree should be killed even without System32 on PATH.");
             }
             finally
@@ -2716,17 +2723,10 @@ public sealed class WorkerProcessJobsTests : IDisposable
         }
         finally
         {
-            if (grandchild is not null)
-            {
-                try { if (!grandchild.HasExited) grandchild.Kill(); } catch { }
-                grandchild.Dispose();
-            }
-
-            if (wrapper is not null)
-            {
-                try { if (!wrapper.HasExited) wrapper.Kill(entireProcessTree: true); } catch { }
-                wrapper.Dispose();
-            }
+            TestOwnedProcessStop.StopTreeIfSame(grandchildIdentity);
+            TestOwnedProcessStop.StopTreeIfSame(wrapperIdentity);
+            grandchild?.Dispose();
+            wrapper?.Dispose();
         }
     }
 
