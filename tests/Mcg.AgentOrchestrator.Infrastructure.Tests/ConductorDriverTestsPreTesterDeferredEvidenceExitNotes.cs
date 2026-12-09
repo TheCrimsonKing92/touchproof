@@ -76,7 +76,9 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidenceExitNotes
         scenario.AssertSkipped("exit=changed-classes-not-runnable prior=<none> parsed=<none> not_run=DeferredAlphaTests" +
             " reason=The changed test classes have no configured focused evidence project, and no runnable test classes were declared.",
             (worktree, _, _) => PreTesterDiffTestClasses.Select(worktree,
-                ["tests/Unconfigured.Tests/DeferredAlphaTests.cs"], new DeferredTestSourceFacts()));
+                ["tests/Unconfigured.Tests/DeferredAlphaTests.cs"],
+                ["tests/Unconfigured.Tests/Unconfigured.Tests.csproj", "tests/Unconfigured.Tests/DeferredAlphaTests.cs"],
+                new DeferredTestSourceFacts()));
     }
 
     internal sealed class Scenario : IDisposable

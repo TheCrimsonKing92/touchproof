@@ -34,17 +34,17 @@ internal sealed class DeferredTestClassTestMethodProbe(DeferredTestSourceFacts.W
         return classes.Any(name => ClassName(name) == className);
     }
 
-    internal IReadOnlyList<string> TestClassesDeclaredIn(string projectDirectory, string sourcePath)
+    internal IReadOnlyList<string> TestClassesDeclaredIn(string project, string sourcePath,
+        Func<IEnumerable<string>> projectSources)
     {
         var declarations = facts is null
             ? CandidateIdentities(Read(sourcePath, requireReadableSource: true))
             : facts.ReadCandidateNames(sourcePath, CandidateIdentities, requireReadableSource: true) ?? [];
         if (declarations.Length == 0) return [];
-        if (!_testClasses.TryGetValue(projectDirectory, out var classes))
+        if (!_testClasses.TryGetValue(project, out var classes))
         {
-            classes = ResolveProject(DeveloperDeferredTestSelections.EnumerateSourceFiles(projectDirectory, null, facts),
-                requireReadableSources: true);
-            _testClasses.Add(projectDirectory, classes);
+            classes = ResolveProject(projectSources(), requireReadableSources: true);
+            _testClasses.Add(project, classes);
         }
         return declarations.Where(classes.Contains).Select(ClassName)
             .Distinct(StringComparer.Ordinal).ToArray();

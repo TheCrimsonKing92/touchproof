@@ -32,8 +32,12 @@ internal static class PreTesterDeferredEvidenceExitNote
             $"prior={priorOutcome ?? "<none>"} parsed={FormatNames(parsed)} not_run={FormatNames(notRun)}{reason}";
     }
 
-    public static string FormatSelected(IEnumerable<string> diff, IEnumerable<string> declared, string receiptId) =>
-        $"pre-tester-deferred-evidence selected: diff={FormatNames(diff)} declared={FormatNames(declared)} receipt={receiptId}";
+    public static string FormatSelected(PreTesterEvidenceEntry entry) =>
+        $"pre-tester-deferred-evidence selected: diff={FormatOrigins(entry.DiffSelections)} " +
+        $"declared={FormatOrigins(entry.DeclaredSelections)} receipt={entry.ReceiptId}";
+
+    private static string FormatOrigins(IReadOnlyList<string>? names) =>
+        names is null ? "<unknown>" : FormatNames(names);
 
     private static string FormatNames(IEnumerable<string> names) =>
         string.Join(",", names.Distinct(StringComparer.Ordinal).DefaultIfEmpty("<none>"));

@@ -89,6 +89,7 @@ internal sealed partial class ConductorDriver
             result = MakeResult(goal.Id.Value, goalPrefix, policy, FocusedEvidencePendingHeld(fromState, observation.Decision, observation.Kind));
             return true;
         }
+        var settings = _getFindingEvidenceEngineSettings(goal);
         IReadOnlyList<FindingEvidenceSelection> diff;
         try
         {
@@ -96,7 +97,7 @@ internal sealed partial class ConductorDriver
             diff = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-diff-classes",
                 () => PreTesterDiffSelection is { } read ? read(worktreePath, baseCommit, candidateSha!) :
                     _cohortWorkspace is null ? [] :
-                    PreTesterDiffTestClasses.Read(worktreePath, baseCommit, candidateSha!, _preTesterDiffSourceFacts));
+                    PreTesterDiffTestClasses.Read(worktreePath, baseCommit, candidateSha!, _preTesterDiffSourceFacts, settings));
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -109,7 +110,6 @@ internal sealed partial class ConductorDriver
         var declaration = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-declared-resolve",
             () => string.IsNullOrWhiteSpace(testsField) ? new DeveloperDeferredTestSelection([], []) :
                 _declaredResolutions.Resolve(worktreePath, testsField, _cohortWorkspace?.ProjectHomeDirectoryOrNull, candidateSha));
-        var settings = _getFindingEvidenceEngineSettings(goal);
         var normalizedDiff = DeveloperDeferredTestSelectionNormalization.Normalize(new(diff, []), settings);
         var normalizedDeclaration = DeveloperDeferredTestSelectionNormalization.Normalize(declaration, settings);
         var selected = normalizedDiff.Selections.Concat(normalizedDeclaration.Selections).ToList();
@@ -156,9 +156,7 @@ internal sealed partial class ConductorDriver
         if (abandoned) prior = null;
         needsReplacementStartedEntry |= abandoned;
         var distinct = augmented.Selections.ToArray();
-        var notRun = augmented.NotRun.ToList();
         var request = string.Join("; ", distinct.Select(FormatFindingEvidenceSelection));
-        var selectionNames = distinct.Select(FormatFindingEvidenceSelection).ToArray();
         var identity = FindingEvidenceExecutionClassifier.BuildRequestIdentity(new FindingEvidenceRequest(distinct));
         var refresh = PreTesterEvidenceRefreshRule.LatestForCandidate(goal, tester.Id, candidateSha!);
         var refreshId = CreateFindingEvidenceReceiptId(candidateSha!, "pre-tester-deferred-refresh", identity);
@@ -174,15 +172,19 @@ internal sealed partial class ConductorDriver
             "pre-tester-deferred",
             CreateFindingEvidenceBatchId(candidateSha!, salt, policy.Name, identity),
             [], ExecutionBasisIdentity: BuildFindingEvidenceExecutionBasisIdentity(settings), ReceiptId: receiptId);
+        var started = PreTesterStartedEvidence.CreateRequest(candidateSha!, receiptId, distinct, augmented.NotRun,
+            prior, normalizedDiff, normalizedDeclaration, guards);
+        void RecordStarted() => PreTesterStartedEvidence.RecordStarted(started,
+            (entry, line) => recorder.Request(goal.Id, tester.Id, entry, line));
         if (prior is null && needsReplacementStartedEntry)
-            PreTesterStartedEvidence.RecordStarted(candidateSha!, receiptId, selectionNames, notRun, (entry, line) => recorder.Request(goal.Id, tester.Id, entry, line));
+            RecordStarted();
         observation ??= PreTesterAttemptObservation.Reconcile(
             goal, policy, request, candidateSha, requestContext, TryReconcileFocusedEvidenceAttempt);
         var (completed, evidence, attempt, decision, kind) = observation;
         if (observation.IsPending)
         {
             if (prior is null && !needsReplacementStartedEntry && kind == ConductorParallelAcceptanceAttemptDecisionKind.Started)
-                PreTesterStartedEvidence.RecordStarted(candidateSha!, receiptId, selectionNames, notRun, (entry, line) => recorder.Request(goal.Id, tester.Id, entry, line));
+                RecordStarted();
             result = MakeResult(goal.Id.Value, goalPrefix, policy,
                 FocusedEvidencePendingHeld(fromState, decision, kind));
             return true;
@@ -206,12 +208,10 @@ internal sealed partial class ConductorDriver
                 otherFailures => EveryFailingTestIsInsideCandidateChanges(goal, attributionBatch, otherFailures, liveContext.FailureSourceRevisions)));
         if (attempt is not null)
             _focusedEvidenceAttemptCoordinator.RecordFocusedEvidenceRequestDispositions(attempt, requestContext.FindingRoundFingerprint, receiptId, []);
-        var runEntry = new PreTesterEvidenceEntry(outcome, candidateSha!, receiptId, selectionNames, notRun, attempt?.ResultPath, failingTests);
+        var runEntry = started with { Outcome = outcome, ResultPath = attempt?.ResultPath, FailingTests = failingTests };
         recorder.Run(goal.Id, tester.Id, runEntry, PreTesterUnusableReason.AppendTo(unusable, PreTesterFailureSignatureReader.AppendTo(
             PreTesterEvidenceIndexLines.FormatMarker(runEntry), outcome, failingTests, candidate?.TestResultPaths)));
-        _recordTaskNote(goal.Id, developer.Id, PreTesterDeferredEvidenceExitNote.FormatSelected(
-            normalizedDiff.Selections.Select(FormatFindingEvidenceSelection),
-            normalizedDeclaration.Selections.Select(FormatFindingEvidenceSelection), receiptId));
+        _recordTaskNote(goal.Id, developer.Id, PreTesterDeferredEvidenceExitNote.FormatSelected(runEntry));
         if (PreTesterEvidenceRefreshRule.DecideAfterRun(refresh, receiptId, outcome) == PreTesterEvidenceRefreshDecision.ContinueAfterUnusableRefresh)
         {
             _recordTaskNote(goal.Id, developer.Id,

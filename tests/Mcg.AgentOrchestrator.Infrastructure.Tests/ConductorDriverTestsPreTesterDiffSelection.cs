@@ -37,7 +37,51 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
 
         scenario.AssertSkipped($"exit=no-test-class-changed prior=<none> parsed={parsed} not_run={parsed}" +
             Scenario.EmptySelectionReason, (worktree, _, _) => PreTesterDiffTestClasses.Select(
-                worktree, ["src/Foo.cs", $"tests/{Project}/FixtureHelper.cs"], new DeferredTestSourceFacts()));
+                worktree, ["src/Foo.cs", $"tests/{Project}/FixtureHelper.cs"],
+                [$"tests/{Project}/{Project}.csproj", $"tests/{Project}/FixtureHelper.cs"], new DeferredTestSourceFacts()));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ResumedRequestUsesRecordedOriginsWhenSelectionDrifts(bool hasRecordedOrigins)
+    {
+        using var scenario = new Scenario("pass - AddedAlphaTests", prepareCandidate: PrepareCandidate);
+        var identity = ConductorDriver.BuildFindingEvidenceIdentity(new FindingEvidenceRequest(
+            [new("Infrastructure.Tests", "AddedAlphaTests"), new("Infrastructure.Tests", "DeferredGammaTests")]));
+        var receiptId = ConductorDriver.CreateFindingEvidenceReceiptId(scenario.Candidate, "pre-tester-deferred", identity);
+        var started = new PreTesterEvidenceEntry("started", scenario.Candidate, receiptId,
+            [Added, Declared], [], null, [],
+            DiffSelections: hasRecordedOrigins ? [Added] : null,
+            DeclaredSelections: hasRecordedOrigins ? [Declared] : null);
+        scenario.Kernel.RecordFindingEvidenceRequest(scenario.Goal.Id, scenario.Tester.Id,
+            PreTesterEvidenceIndexLines.FormatMarker(started));
+        var requests = new List<string>();
+        var roles = new List<AgentRole>();
+        var driver = scenario.Driver(request =>
+        {
+            requests.Add(request);
+            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                scenario.Root, request, scenario.Candidate);
+        }, roles.Add);
+        driver.PreTesterDiffSelection = (worktree, baseline, candidate) =>
+            PreTesterDiffTestClasses.Read(worktree, baseline, candidate, new DeferredTestSourceFacts());
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.Equal([Added, Declared], Assert.Single(requests).Split(';', StringSplitOptions.TrimEntries));
+        Assert.Equal([AgentRole.Tester], roles);
+        var receipt = Assert.IsType<PreTesterEvidenceEntry>(
+            PreTesterEvidenceIndexLines.Latest(scenario.Goal, scenario.Tester.Id, scenario.Candidate));
+        Assert.Equal("green", receipt.Outcome);
+        Assert.Equal(receiptId, receipt.ReceiptId);
+        Assert.Equal(started.DiffSelections, receipt.DiffSelections);
+        Assert.Equal(started.DeclaredSelections, receipt.DeclaredSelections);
+        var note = Assert.Single(scenario.Goal.Timeline, evt => evt.TaskId == scenario.Developer.Id &&
+            evt.Kind == ProgressKind.TaskNote && evt.Message.StartsWith(SelectedPrefix, StringComparison.Ordinal));
+        var diff = hasRecordedOrigins ? Added : "<unknown>";
+        var declared = hasRecordedOrigins ? Declared : "<unknown>";
+        Assert.Equal($"{SelectedPrefix}diff={diff} declared={declared} receipt={receipt.ReceiptId}", note.Message);
     }
 
     private static void AssertSelection(string? testsField, string[] expected, string declaredProvenance)
