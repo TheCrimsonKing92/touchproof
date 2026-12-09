@@ -56,6 +56,7 @@
     <Content Include="TestData\Fixtures\progressive-review-10bd7223.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\FocusedTrxProjection\retained.trx;TestData\Fixtures\FocusedTrxProjection\retained.ctrf.json"
              CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="TestData\Fixtures\PreTesterResolverCorpus\optimized-resolver.bundle" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\impact-replay-retained-3d6a5860.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\impact-replay-retained-94-regression.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\impact-replay-retained-94-regression.provenance.json" CopyToOutputDirectory="PreserveNewest" />
