@@ -19,7 +19,7 @@ public sealed class TaskResourceKernelTimeTests
             var kernel = new AgentOrchestratorKernel();
             var task = CreateTask(root, kernelMs);
             var goal = kernel.CreateGoal("Persist resource accounting", [task]);
-            await new SqliteOrchestratorStateRepository(db).SaveAsync(kernel);
+            await InfrastructureTestSupport.CreateMigratedStateRepository(db).SaveAsync(kernel);
             var reloaded = await new SqliteOrchestratorStateRepository(db).LoadGoalsAsync([goal.Id]);
 
             var saved = Assert.Single(reloaded.ExportGoalSnapshot(goal.Id).Tasks);
@@ -116,9 +116,13 @@ public sealed class TaskResourceKernelTimeTests
         foreach (var line in workerLines)
             Assert.Contains(kernel.GetTimeline(goal.Id), entry => entry.Kind == ProgressKind.TaskNote && entry.Message == line);
         const string heading = "## Accumulated retry/review feedback";
+        const string footer = "<!-- ACCUMULATED_RETRY_FEEDBACK_END -->";
         var brief = kernel.BuildTaskBrief(goal.Id, task.Id).Content;
-        Assert.Contains(heading, brief, StringComparison.Ordinal);
-        var feedback = brief[brief.IndexOf(heading, StringComparison.Ordinal)..];
+        var start = brief.IndexOf(heading, StringComparison.Ordinal);
+        Assert.True(start >= 0, "The brief has no accumulated retry feedback heading.");
+        var end = brief.IndexOf(footer, start, StringComparison.Ordinal);
+        Assert.True(end > start, "The accumulated retry feedback section has no closing marker.");
+        var feedback = brief[start..end];
         Assert.Contains(ordinaryNote, feedback, StringComparison.Ordinal);
         foreach (var line in workerLines)
             Assert.DoesNotContain(line, feedback, StringComparison.Ordinal);

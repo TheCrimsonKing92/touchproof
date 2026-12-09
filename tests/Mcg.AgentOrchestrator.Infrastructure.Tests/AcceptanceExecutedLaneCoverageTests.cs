@@ -47,14 +47,15 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var configuredRegistryLane = Assert.Single(current.InfrastructureTestLanes, lane => lane.Name == registryLane.Name);
         Assert.Contains($"*{executionScopeClass}*", AcceptanceLaneMembership.MatchingIncludePatterns(configuredRegistryLane, executionScopeClass));
 
-        var measurementClass = typeof(GateStatsHostMeasurementReadTests).FullName!;
-        var accountingClass = typeof(TaskResourceKernelTimeTests).FullName!;
-        Assert.Contains(measurementClass, beforePool);
-        Assert.Equal("Isolated process spawning A",
-            Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, measurementClass)).Name);
-        Assert.Contains(accountingClass, afterPool);
+        var currentLanes = AcceptanceLaneMembership.ResolveOwnedCollections(current.InfrastructureTestLanes, classes);
+        foreach (var fixtureClass in new[] { typeof(GateStatsHostMeasurementReadTests), typeof(TaskResourceKernelTimeTests) })
+        {
+            var name = fixtureClass.FullName!;
+            Assert.Equal("Remainder", Assert.Single(AcceptanceLaneMembership.LanesIncluding(currentLanes, name)).Name);
+            Assert.Contains(name, afterPool);
+        }
 
-        var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass).Append(measurementClass)).Union(moved)
+        var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass)).Union(moved)
             .ToHashSet(StringComparer.Ordinal);
         var unexpected = afterPool.Except(expectedPool, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var missing = expectedPool.Except(afterPool, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -66,7 +67,6 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             $"Missing from the executed pool: [{string.Join(", ", missing)}]");
 
         // The parallel manifest lane contributes its members to the executed balanced pool.
-        var currentLanes = AcceptanceLaneMembership.ResolveOwnedCollections(current.InfrastructureTestLanes, classes);
         foreach (var name in moved)
         {
             Assert.Equal("Process spawning", Assert.Single(AcceptanceLaneMembership.LanesIncluding(before.Lanes, name)).Name);
