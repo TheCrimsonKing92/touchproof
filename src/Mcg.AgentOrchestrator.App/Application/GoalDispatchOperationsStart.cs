@@ -151,11 +151,17 @@ internal sealed partial class GoalDispatchOperations
         goal = kernel.GetGoal(goal.Id);
         var taskIdsToPrepare = new HashSet<TaskId>();
         var dispatchBlocks = new List<ReadyBlockedDiagnostic>();
+        var deferredProviderHolds = new List<(TaskSpec Task, ProviderUnavailableHold Hold)>();
         foreach (var taskId in safeBatch.TaskIds)
         {
             var task = kernel.GetTask(goal.Id, taskId);
             if (GetUnavailable(taskId) is { } hold)
-                dispatchBlocks.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
+            {
+                if (beforeCrossGoalStart is null)
+                    dispatchBlocks.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
+                else
+                    deferredProviderHolds.Add((task, hold));
+            }
             else if (drainPolicy is not null && GetAssigned(task) is { } assigned &&
                 DrainBlockedProvider(drainPolicy, ResolveProfile(goal, task, assigned), assigned.Model.ProviderName) is { } blockedProvider)
             {
@@ -211,13 +217,19 @@ internal sealed partial class GoalDispatchOperations
                 // admission or process start so its assigned tasks are ready for a later batch.
                 kernel.ReplaceGoalWithSnapshot(beforeCrossGoalStart);
                 goal = kernel.GetGoal(goal.Id);
-                var blocked = new ReadyBlockedDiagnostic(goal.Id.Value[..8], TaskDisplayNumber.Resolve(goal, prepared.Task.Id),
+                // Record holds after restoring the goal, using the bindings that were checked.
+                var blocked = new List<ReadyBlockedDiagnostic>();
+                foreach (var (task, hold) in deferredProviderHolds)
+                    blocked.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
+                blocked.Add(new ReadyBlockedDiagnostic(goal.Id.Value[..8], TaskDisplayNumber.Resolve(goal, prepared.Task.Id),
                     prepared.Task.Id.Value, dispatch.WorkerName, CrossGoalProviderQuotaReason,
-                    [$"provider {provider} already started a worker in this cross-goal batch"]);
+                    [$"provider {provider} already started a worker in this cross-goal batch"]));
                 return new SubscriptionStartResult([], new ProcessBatchExecutionResult(
-                    kernel.BuildProcessBatchPlan(goal.Id, ProcessBatchActionKind.StartDispatches), []), safeBatch.Plan, [blocked]);
+                    kernel.BuildProcessBatchPlan(goal.Id, ProcessBatchActionKind.StartDispatches), []), safeBatch.Plan, blocked);
             }
         }
+        foreach (var (task, hold) in deferredProviderHolds)
+            dispatchBlocks.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
         foreach (var prepared in batch.Dispatches)
             intentStore.BindPreparedAdmission(intentAdmissions[prepared.Task.Id], prepared.Task.LastDispatch!.DispatchedAt);
         // Validate recovery authority before admission can hydrate a whole durable snapshot.

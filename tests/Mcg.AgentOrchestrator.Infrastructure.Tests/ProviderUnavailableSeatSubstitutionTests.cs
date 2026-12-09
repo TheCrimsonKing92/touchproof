@@ -417,6 +417,59 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Null(laterTask.LastProcess);
     }
 
+    [Fact]
+    public async Task CrossGoalQuotaDeferral_PreservesSiblingProviderHoldReceiptAndDiagnostic()
+    {
+        var claudeIdeation = AgentCatalog.AnthropicDefault().Agents.Single(agent => agent.Role == AgentRole.Ideation)
+            with { IsProviderRoutingConstrained = true };
+        using var fixture = new Fixture();
+        var goalId = fixture.Goal.Id;
+        var heldTaskId = fixture.Task.Id;
+        var quotaTaskId = fixture.AddAssignedTask(claudeIdeation, "Explore alternatives for the fixture.").Id;
+        await fixture.SaveKernelAsync();
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, Now);
+        await fixture.Evidence.SaveProviderConnectionObservationAsync("claude-cli",
+            new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: Now));
+        var state = await fixture.Evidence.LoadAsync();
+
+        var result = fixture.Start(state, roster: [CodexDeveloper, claudeIdeation],
+            providersStartedInCrossGoalBatch: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Anthropic" });
+
+        var selected = Assert.Single(result.ParallelPlan.Batches).IntentIds;
+        Assert.Equal(2, selected.Count);
+        Assert.Contains(heldTaskId.Value, selected);
+        Assert.Contains(quotaTaskId.Value, selected);
+        var quota = Assert.Single(result.BlockedDiagnostics, item =>
+            item.Reason == GoalDispatchOperations.CrossGoalProviderQuotaReason);
+        Assert.Equal(quotaTaskId.Value, quota.TaskId);
+        var unavailable = Assert.Single(result.BlockedDiagnostics, item => item.Reason == ProviderUnavailableHold.ReasonCode);
+        Assert.Equal(heldTaskId.Value, unavailable.TaskId);
+        var details = Assert.Single(unavailable.Details!);
+        Assert.Contains("provider=OpenAI", details);
+        Assert.Contains("state=SignedOut", details);
+        Assert.Contains("codex login", details);
+        Assert.Empty(result.Dispatches);
+        Assert.Empty(result.Processes.Tasks);
+
+        await fixture.Evidence.SaveAsync(state);
+        var persisted = (await fixture.Evidence.LoadAsync()).GetGoal(goalId);
+        Assert.Equal(GoalStatus.Active, persisted.Status);
+        Assert.All(persisted.Tasks, task =>
+        {
+            Assert.Equal(WorkTaskStatus.Assigned, task.Status);
+            Assert.Null(task.LastDispatch);
+            Assert.Null(task.LastProcess);
+        });
+        var entry = Assert.Single(persisted.Timeline, item => item.ProviderUnavailableHold is not null);
+        Assert.Equal(heldTaskId, entry.TaskId);
+        var receipt = Assert.IsType<ProviderUnavailableHoldReceipt>(entry.ProviderUnavailableHold);
+        Assert.Equal(CodexDeveloper.Id, receipt.AssignedAgentId);
+        Assert.Equal("OpenAI", receipt.Provider);
+        Assert.Equal(ProviderConnectionResult.SignedOut, receipt.State);
+        Assert.Contains("codex login", receipt.Fix);
+    }
+
     [Theory]
     [InlineData("start-subscription-ready", "--confirm-readiness-risk")]
     [InlineData("start-subscription-ready-goals", "--confirm-readiness-risk")]
@@ -827,6 +880,9 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         internal Task SaveKernelAsync() => Evidence.SaveAsync(_kernel);
 
+        internal TaskSpec AddAssignedTask(AgentDefinition assigned, string description) =>
+            _kernel.AddTask(_goalId, assigned.Role, description, [assigned]);
+
         internal void SetBehavioralContract(string contract) =>
             _kernel.SetGoalRefinedSpec(_goalId, Goal.RefinedSpec! with { BehavioralContract = contract });
 
@@ -944,7 +1000,8 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         internal SubscriptionStartResult Start(AgentOrchestratorKernel? state = null,
             IReadOnlyList<AgentDefinition>? roster = null, bool admitProviderBudgetProbe = false,
-            GoalDrainPolicy? drainPolicy = null, bool? paidPromptCostConfirmed = null)
+            GoalDrainPolicy? drainPolicy = null, bool? paidPromptCostConfirmed = null,
+            IReadOnlySet<string>? providersStartedInCrossGoalBatch = null)
         {
             state ??= _kernel;
             return new GoalDispatchOperations().StartSubscriptionReadyTasks(
@@ -956,7 +1013,8 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => DispatchNow,
                 admitProviderBudgetProbe: admitProviderBudgetProbe,
                 providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow),
-                drainPolicy: drainPolicy, paidPromptCostConfirmed: paidPromptCostConfirmed);
+                drainPolicy: drainPolicy, paidPromptCostConfirmed: paidPromptCostConfirmed,
+                providersStartedInCrossGoalBatch: providersStartedInCrossGoalBatch);
         }
 
         public void Dispose()
