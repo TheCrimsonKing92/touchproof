@@ -11,7 +11,6 @@ namespace Mcg.AgentOrchestrator.App.Application;
 /// </summary>
 internal sealed partial class GoalDispatchOperations
 {
-    private static readonly IReadOnlyList<AgentDefinition> FormerDefaultSeats = AgentCatalog.Default().Agents;
 
     public SubscriptionStartResult StartSubscriptionReadyTasks(
         AgentOrchestratorKernel kernel,
@@ -72,18 +71,9 @@ internal sealed partial class GoalDispatchOperations
         {
             foreach (var task in offlineRepairCandidates)
             {
-                if (FormerDefaultSeats.FirstOrDefault(seat => seat.Id == task.AssignedAgentId && seat.Role == task.RequiredRole) is not { } seat ||
-                    agents.Any(agent => agent.Id == seat.Id) ||
-                    !DispatchReadinessRules.IsRefinementEligible(goal, task) ||
-                    DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length != 0)
-                    continue;
-
-                var profileName = WorkerProfileDispatcher.ResolveSubscriptionProfileName(seat);
-                var (hold, signedIn) = providerAvailability.GetAvailabilityForProfile(profileName, seat.Model.ProviderName);
-                if (hold is null && (!signedIn || !goal.Timeline.Any(evt =>
-                        evt.TaskId == task.Id && evt.ProviderUnavailableHold is { } priorHold &&
-                        priorHold.AssignedAgentId == seat.Id && priorHold.Provider == seat.Model.ProviderName &&
-                        string.Equals(priorHold.ProfileName, profileName, StringComparison.OrdinalIgnoreCase))))
+                if (!DispatchReadinessRules.IsRefinementEligible(goal, task) ||
+                    DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length != 0 ||
+                    AssignedAgentResolver.ResolveOmittedDefaultSeat(goal, task, agents, providerAvailability, out var hold) is not { } seat)
                     continue;
 
                 omittedTaskIds.Add(task.Id);

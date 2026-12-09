@@ -170,6 +170,14 @@ internal sealed partial class GoalDispatchOperations
         var resolvedAgents = agents ?? AgentCatalogStore.Load(workspace.AgentCatalogPath).Agents;
         var resolvedProfiles = profiles ?? WorkerProfileStore.Load(workspace.WorkerProfilePath);
         var inventoryAgent = InventoryAssignedDispatchAgents.Resolve(workspace, task, resolvedProfiles);
+        var checkAvailability = providerAvailability is not null &&
+            task.Status is (WorkTaskStatus.Assigned or WorkTaskStatus.Running) &&
+            task.LastVerification?.Succeeded is not true;
+        ProviderUnavailableHold? omittedHold = null;
+        if (inventoryAgent is null && checkAvailability &&
+            AssignedAgentResolver.ResolveOmittedDefaultSeat(goal, task, resolvedAgents, providerAvailability, out omittedHold) is { } omittedSeat)
+            resolvedAgents = [.. resolvedAgents, omittedSeat];
+
         AgentDefinition assignedAgent;
         try
         {
@@ -227,9 +235,8 @@ internal sealed partial class GoalDispatchOperations
             }
 
             profile = ResolveSubscriptionProfile(assignedAgent);
-            if (providerAvailability is not null && task.Status is (WorkTaskStatus.Assigned or WorkTaskStatus.Running) &&
-                task.LastVerification?.Succeeded is not true &&
-                providerAvailability.GetUnavailable(assignedAgent, profile.Name) is { } unavailable)
+            if (providerAvailability is not null && checkAvailability &&
+                (omittedHold ?? providerAvailability.GetUnavailable(assignedAgent, profile.Name)) is { } unavailable)
             {
                 if (inventoryAgent is null)
                 {
@@ -563,10 +570,16 @@ internal sealed partial class GoalDispatchOperations
             : WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent, goal, task, profiles,
                 cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel,
                 cascadeMechanicalReworkCheap: mechanicalReworkCheap, modelOverride: modelOverride);
-        if (providerAvailability is not null && DispatchReadinessRules.IsSubscriptionStartCandidate(task) &&
-            task.LastVerification?.Succeeded is not true &&
+        var checkAvailability = providerAvailability is not null && DispatchReadinessRules.IsSubscriptionStartCandidate(task) &&
+            task.LastVerification?.Succeeded is not true;
+        ProviderUnavailableHold? omittedHold = null;
+        if (checkAvailability &&
+            AssignedAgentResolver.ResolveOmittedDefaultSeat(goal, task, agents, providerAvailability, out omittedHold) is { } omittedSeat)
+            agents = [.. agents, omittedSeat];
+
+        if (providerAvailability is not null && checkAvailability &&
             agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is { } assigned &&
-            providerAvailability.GetUnavailableForProfile(ResolveProfile(assigned)) is { } unavailable)
+            (omittedHold ?? providerAvailability.GetUnavailableForProfile(ResolveProfile(assigned))) is { } unavailable)
         {
             // Explicit profiles and models pin the binding. Reasoning effort can follow the replacement.
             if (modelOverride is null or { ProfileName: null or "", ModelName: null or "" })
