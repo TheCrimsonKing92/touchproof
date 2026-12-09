@@ -9,20 +9,18 @@ public sealed class OwnedBriefOwnershipEscalationControlTests
     [Theory]
     [InlineData(MissingOwnerBrief)]
     [InlineData(OperatorOwnedBrief)]
-    public async Task RefineAsync_IneligibleBrief_RaisesOwnershipClarification(string brief)
+    public async Task RefineAsync_IneligibleBrief_RecordsOwnershipForkDefault(string brief)
     {
         using var scenario = new RefinerScenario(brief);
 
         var result = await scenario.Service.RefineAsync(scenario.Kernel, scenario.Goal.Id);
 
-        Assert.Equal(RefinementOutcome.AwaitingClarification, result.Outcome);
-        var clarification = Assert.Single(scenario.Collaboration.Items);
-        Assert.Equal(CollaborationItemType.Clarification, clarification.Type);
-        Assert.Equal($"spec-clarification:{scenario.Goal.Id.Value}:{Topic}", clarification.CorrelationKey);
-        Assert.Contains(Question, clarification.Body);
-        var question = Assert.Single(result.Spec.OpenQuestions);
-        Assert.Equal("ownership-lifecycle", question.ForkKind);
-        Assert.Equal("Open", question.Status);
+        Assert.Equal(RefinementOutcome.AutoRefined, result.Outcome);
+        Assert.Empty(scenario.Collaboration.Items);
+        Assert.Empty(result.Spec.OpenQuestions);
+        var decision = Assert.Single(result.Spec.Decisions);
+        Assert.Equal(Question, decision.Question);
+        Assert.Equal(RefinerDefault, decision.Choice);
         Assert.DoesNotContain(scenario.Goal.Timeline, entry => entry.Message.StartsWith(PolicyPrefix, StringComparison.Ordinal));
     }
 

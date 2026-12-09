@@ -151,7 +151,7 @@ public sealed class SourceBacklogSiblingCreationTests : CliCommandTestBase
                   "decisions": [],
                   "forks": [
                     {
-                      "kind": "external-contract",
+                      "kind": "security",
                       "topicKey": "goal-create-api-contract",
                       "refinerConfidence": "low",
                       "blastRadius": "high",

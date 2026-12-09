@@ -205,7 +205,7 @@ public sealed class GoalCreateBacklogPrerequisiteWithoutGoalTests : CliCommandTe
                   "verificationClass": "TestVerifiable",
                   "decisions": [],
                   "forks": [{
-                    "kind": "external-contract",
+                    "kind": "security",
                     "topicKey": "goal-create-api-contract",
                     "refinerConfidence": "low",
                     "blastRadius": "high",
