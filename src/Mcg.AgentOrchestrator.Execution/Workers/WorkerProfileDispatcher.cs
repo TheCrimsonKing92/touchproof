@@ -514,7 +514,7 @@ public static partial class WorkerProfileDispatcher
         var profile = modelOverride?.ProfileName is { Length: > 0 } overrideProfile
             ? profiles.GetRequired(overrideProfile)
             : ResolveSubscriptionProfile(agent, roleSelection, profiles);
-        var dispatchProviderName = ResolveDispatchProviderName(roleSelection.Model.ProviderName, profile.Name, modelOverride);
+        var dispatchProviderName = DefaultProviders.ResolveDispatchProviderName(roleSelection.Model.ProviderName, profile.Name);
         var resolvedModelName = modelOverride?.ModelName is { Length: > 0 } overrideModel
             ? EffectiveModelAssignment.Normalize(dispatchProviderName, overrideModel)
             : ResolveEffectiveSubscriptionModelName(agent, roleSelection, dispatchProviderName);
@@ -620,7 +620,7 @@ public static partial class WorkerProfileDispatcher
             findings.Add($"model-selection: {roleSelection.Reason}");
             claudeCredentialSelection = WorkerSubscriptionPreflightFindings.AddClaudeLowIntegrityAuthFinding(
                 findings, task.RequiredRole, DefaultProviders.ResolveProfile(profile.Name), sandbox, claudeAuthProbe);
-            var dispatchProviderName = ResolveDispatchProviderName(roleSelection.Model.ProviderName, profile.Name, modelOverride);
+            var dispatchProviderName = DefaultProviders.ResolveDispatchProviderName(roleSelection.Model.ProviderName, profile.Name);
             var effectiveModelName = modelOverride?.ModelName is { Length: > 0 } overrideModel
                 ? EffectiveModelAssignment.Normalize(dispatchProviderName, overrideModel)
                 : ResolveEffectiveSubscriptionModelName(agent, roleSelection, dispatchProviderName);
@@ -1117,7 +1117,7 @@ public static partial class WorkerProfileDispatcher
                 continue;
             }
 
-            var dispatchProviderName = ResolveDispatchProviderName(roleSelection.Model.ProviderName, profile.Name, null);
+            var dispatchProviderName = DefaultProviders.ResolveDispatchProviderName(roleSelection.Model.ProviderName, profile.Name);
 
             results.Add(PrepareTask(
                 kernel,
@@ -1372,14 +1372,6 @@ public static partial class WorkerProfileDispatcher
         return profiles.GetRequired(ResolveSubscriptionProfileName(agent, selection));
     }
 
-    private static string ResolveDispatchProviderName(string selectedProviderName, string profileName, DispatchModelOverride? modelOverride)
-    {
-        var provider = DefaultProviders.ResolveProfile(profileName);
-        return provider.Identity.Kind == ProviderKind.Unknown
-            ? selectedProviderName
-            : provider.ProviderName;
-    }
-
     public static string ResolveSubscriptionProfileName(AgentDefinition agent)
     {
         return ResolveSubscriptionProfileName(agent, agent.Model);
@@ -1500,8 +1492,8 @@ public static partial class WorkerProfileDispatcher
     internal static string ResolveEffectiveSubscriptionModelName(
         AgentDefinition agent, SubscriptionModelSelection selection, string? dispatchProviderName = null) =>
         WorkerSubscriptionModelResolver.ResolveEffectiveSubscriptionModelName(
-            agent, selection, dispatchProviderName ?? ResolveDispatchProviderName(
-                selection.Model.ProviderName, ResolveSubscriptionProfileName(agent, selection), null));
+            agent, selection, dispatchProviderName ?? DefaultProviders.ResolveDispatchProviderName(
+                selection.Model.ProviderName, ResolveSubscriptionProfileName(agent, selection)));
 
     private static string? ResolveEffectiveSubscriptionReasoningEffort(AgentDefinition agent, SubscriptionModelSelection selection)
     {

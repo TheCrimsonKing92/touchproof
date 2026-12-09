@@ -74,36 +74,8 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 var profileTask = OrchestratorEntityResolver.GetTaskByDisplayNumber(context.CurrentGoal, profileTaskNumber);
                 var profile = context.WorkerProfiles.GetRequired(parts[profileIndex]);
                 EnsureGoalWorkspaceForDispatch(context, context.CurrentGoal);
-                try
-                {
-                    var confirmStart = HasCliConfirmation(parts, "--confirm-dispatch-start");
-                    var availability = confirmStart
-                        ? ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles)
-                        : null;
-                    var profileDispatch = new GoalDispatchOperations().ProfileDispatchTask(context.Kernel, context.Workspace,
-                        context.CurrentGoal, profileTask, profile, context.Agents, context.Providers,
-                        providerAvailability: availability);
-                    Console.WriteLine($"Prompt: {profileDispatch.PromptPath}");
-                    TaskTextView.PrintTask(context.CurrentGoal, profileTask);
-                    if (confirmStart)
-                        LaunchLatestDispatch(context, context.CurrentGoal, profileTask, parts, "profile-dispatch", refreshBeforeStart: false);
-                    return true;
-                }
-                catch (ProviderUnavailableDispatchException hold)
-                {
-                    ReadyBlockedDiagnosticsEmitter.Emit([hold.Diagnostic]);
-                    return true;
-                }
-                catch (InvalidOperationException profileEx)
-                    when (profileEx.Message.StartsWith("SPEC_REFINEMENT_PENDING", StringComparison.Ordinal))
-                {
-                    throw;
-                }
-                catch (InvalidOperationException profileEx)
-                {
-                    throw new InvalidOperationException(
-                        $"Goal '{context.CurrentGoal.Id.Value[..8]}' task {TaskDisplayNumber.Resolve(context.CurrentGoal, profileTask.Id)}: {profileEx.Message}", profileEx);
-                }
+                return CliProfileDispatchCommand.Execute(parts, context, profileTask, profile,
+                    (goal, task) => LaunchLatestDispatch(context, goal, task, parts, "profile-dispatch", refreshBeforeStart: false));
             }
 
         case "profile-dispatch-ready":
