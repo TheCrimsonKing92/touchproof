@@ -392,7 +392,8 @@ public sealed class GoalAdvancementOperations
         GoalAdvanceDispatchPrepared PrepareSubscription() => new(PrepareSubscriptionDispatch(
             kernel, workspace, goal, task, agents, WorkerProfileStore.Load(workspace.WorkerProfilePath), providers));
 
-        if (InventoryModelAssignment.IsInventoryId(task.AssignedAgentId))
+        if (InventoryModelAssignment.IsInventoryId(task.AssignedAgentId) ||
+            AssignedAgentResolver.FindOmittedDefaultSeat(task, agents) is not null)
             return PrepareSubscription();
         var agent = AssignedAgentResolver.Resolve(task, agents);
         if (agent.ExecutionPolicy is AgentExecutionPolicy.SubscriptionOnly or AgentExecutionPolicy.PreferSubscription)

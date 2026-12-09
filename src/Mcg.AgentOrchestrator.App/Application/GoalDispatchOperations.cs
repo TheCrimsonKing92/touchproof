@@ -294,6 +294,9 @@ internal sealed partial class GoalDispatchOperations
                     assignedAgent.Id.Value,
                     lastDispatch.WorkerName);
             }
+
+            if (checkAvailability && providerAvailability?.GetUnavailableForProfile(profile.Name) is { } unavailable)
+                throw new ProviderUnavailableDispatchException(RecordProviderUnavailableBlock(kernel, goal, task, unavailable));
         }
 
         return ProfileDispatchTask(
@@ -579,7 +582,8 @@ internal sealed partial class GoalDispatchOperations
 
         if (providerAvailability is not null && checkAvailability &&
             agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is { } assigned &&
-            (omittedHold ?? providerAvailability.GetUnavailableForProfile(ResolveProfile(assigned))) is { } unavailable)
+            ((modelOverride?.ProfileName is { Length: > 0 } ? null : omittedHold) ??
+                providerAvailability.GetUnavailableForProfile(ResolveProfile(assigned))) is { } unavailable)
         {
             // Explicit profiles and models pin the binding. Reasoning effort can follow the replacement.
             if (modelOverride is null or { ProfileName: null or "", ModelName: null or "" })

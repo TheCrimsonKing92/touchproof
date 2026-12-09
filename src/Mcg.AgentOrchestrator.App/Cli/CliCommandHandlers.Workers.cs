@@ -185,7 +185,8 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
                     context.Kernel, context.Workspace, goal,
                     context.Agents, context.WorkerProfiles, context.Providers,
-                    providerAvailability: crossGoalProviderAvailability);
+                    providerAvailability: crossGoalProviderAvailability,
+                    paidPromptCostConfirmed: HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
                 ReadyBlockedDiagnosticsEmitter.Emit(result.BlockedDiagnostics);
                 DispatchResultTextView.PrintSubscriptionStartResult(goal, result);
                 crossGoalChanged |= HasSubscriptionStartChanges(result);
@@ -259,7 +260,8 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
             var subscriptionStart = new GoalDispatchOperations().StartSubscriptionReadyTasks(
                 context.Kernel, context.Workspace, context.CurrentGoal, context.Agents, context.WorkerProfiles, context.Providers,
-                providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+                providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles),
+                paidPromptCostConfirmed: HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
             ReadyBlockedDiagnosticsEmitter.Emit(subscriptionStart.BlockedDiagnostics);
             DispatchResultTextView.PrintSubscriptionStartResult(context.CurrentGoal, subscriptionStart);
             if (subscriptionStart.Processes.StartFailures?.FirstOrDefault() is { } subscriptionStartFailure)

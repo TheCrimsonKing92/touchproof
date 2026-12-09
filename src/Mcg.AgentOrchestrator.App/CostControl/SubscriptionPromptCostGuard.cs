@@ -80,8 +80,13 @@ public static class SubscriptionPromptCostGuard
             .Select(item => item.TaskId)
             .ToHashSet();
 
-        var candidates = goal.Tasks
-            .Where(task => readyTaskIds.Contains(task.Id) && (onlyTask is null || task.Id == onlyTask.Id))
+        return EvaluatePreparedBatchStart(goal, goal.Tasks.Where(task =>
+            readyTaskIds.Contains(task.Id) && (onlyTask is null || task.Id == onlyTask.Id)));
+    }
+
+    internal static PaidSubscriptionPromptRisk? EvaluatePreparedBatchStart(Goal goal, IEnumerable<TaskSpec> preparedTasks)
+    {
+        var candidates = preparedTasks
             .Where(task => task.LastDispatch is not null &&
                 task.LastDispatch.PromptCharacterCount is not null &&
                 !string.IsNullOrWhiteSpace(task.LastDispatch.ProviderName) &&

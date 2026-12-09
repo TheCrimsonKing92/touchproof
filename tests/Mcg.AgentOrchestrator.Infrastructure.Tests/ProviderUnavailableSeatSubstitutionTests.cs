@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.CostControl;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.Providers;
 using Mcg.AgentOrchestrator.Core;
@@ -257,6 +258,86 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         await fixture.AssertPersistedOmittedSeatHoldAsync();
     }
 
+    [Fact]
+    public async Task Advance_OmittedCodexSeatPersistsTypedHold()
+    {
+        using var fixture = new Fixture();
+        var roster = await fixture.SaveWithUnavailableOmittedCodexAsync();
+
+        Assert.True(fixture.ExecuteCliWithRoster(roster, "advance", fixture.Goal.Id.Value[..8]));
+
+        await fixture.AssertPersistedOmittedSeatHoldAsync();
+    }
+
+    [Fact]
+    public async Task ConfirmedOverride_OmittedCodexSeatDispatchesOnSignedInClaude()
+    {
+        using var fixture = new Fixture();
+        var roster = await fixture.SaveWithUnavailableOmittedCodexAsync(claudeSignedIn: true);
+
+        var launched = fixture.CaptureConfirmedSubscriptionDispatchWithRoster(roster,
+            "subscription-dispatch", "1", "--confirm-dispatch-start", "--subscription", "claude-cli");
+
+        Assert.NotNull(launched);
+        Assert.Equal(CodexDeveloper.Id, launched.AssignedAgentId);
+        Assert.Equal("claude-cli", launched.LastDispatch?.WorkerName);
+        Assert.DoesNotContain(fixture.Goal.Timeline, entry => entry.ProviderUnavailableHold is not null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DrainPolicy_OmittedCodexSeatRequiresEffectiveProviderAllowed(bool allowClaude)
+    {
+        using var fixture = new Fixture { DispatchNow = DateTimeOffset.UtcNow };
+        var roster = await fixture.SaveWithUnavailableOmittedCodexAsync(claudeSignedIn: true);
+        var policy = GoalDrainPolicy.Default with { AllowedProviders = allowClaude ? ["OpenAI", "Anthropic"] : ["OpenAI"] };
+
+        var result = fixture.Start(roster: roster, drainPolicy: policy);
+
+        if (allowClaude)
+        {
+            var launched = Assert.Single(result.Processes.Tasks);
+            Assert.Equal(ClaudeDeveloper.Id, launched.AssignedAgentId);
+            Assert.Equal("claude-cli", launched.LastDispatch?.WorkerName);
+            return;
+        }
+
+        Assert.Empty(result.Dispatches);
+        Assert.Empty(result.Processes.Tasks);
+        Assert.Equal(CodexDeveloper.Id, fixture.Task.AssignedAgentId);
+        Assert.Contains(fixture.Goal.Timeline, entry =>
+            entry.Message.Contains("provider Anthropic is not allowed by drain policy", StringComparison.Ordinal));
+        Assert.Contains(result.BlockedDiagnostics, item => item.Reason == ProviderUnavailableHold.ReasonCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadyBatch_AnomalousPaidReplacementRequiresConfirmation(bool confirmed)
+    {
+        using var fixture = new Fixture { DispatchNow = DateTimeOffset.UtcNow };
+        fixture.SetBehavioralContract(new string('x', 45_000));
+        var roster = await fixture.SaveWithUnavailableOmittedCodexAsync(claudeSignedIn: true);
+
+        if (!confirmed)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                fixture.Start(roster: roster, paidPromptCostConfirmed: false));
+            Assert.Contains(SubscriptionPromptCostGuard.CliConfirmationFlag, error.Message);
+            Assert.Equal(ClaudeDeveloper.Id, fixture.Task.AssignedAgentId);
+            Assert.Null(fixture.Task.LastProcess);
+            return;
+        }
+
+        var result = fixture.Start(roster: roster, paidPromptCostConfirmed: true);
+
+        var launched = Assert.Single(result.Processes.Tasks);
+        Assert.Equal(ClaudeDeveloper.Id, launched.AssignedAgentId);
+        Assert.Equal("claude-cli", launched.LastDispatch?.WorkerName);
+        Assert.True(SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(fixture.Goal, launched)?.IsAnomalous);
+    }
+
     [Theory]
     [InlineData("start-subscription-ready", "--confirm-readiness-risk")]
     [InlineData("start-subscription-ready-goals", "--confirm-readiness-risk")]
@@ -285,6 +366,23 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.True(fixture.ExecuteCliWithRoster(roster, "start-dispatch", "1", "--confirm-dispatch-start"));
 
         await fixture.AssertPersistedOmittedSeatHoldAsync(prepared);
+    }
+
+    [Fact]
+    public async Task PreparedApiOnlySeat_SignedOutCodexHarnessHoldsBeforeRefresh()
+    {
+        using var fixture = new Fixture(CodexDeveloper with { ExecutionPolicy = AgentExecutionPolicy.ApiOnly, Subscription = null }, true);
+        var prepared = fixture.PrepareSingleDispatch();
+        Assert.Equal("codex-cli", prepared.WorkerName);
+        Assert.Equal(CodexDeveloper.Id.Value, prepared.AssignedAgentId);
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, Now);
+
+        var error = Assert.Throws<ProviderUnavailableDispatchException>(() => fixture.RefreshPreparedDispatch());
+
+        Assert.Equal(ProviderUnavailableHold.ReasonCode, error.Diagnostic.Reason);
+        Assert.Contains("state=SignedOut", error.Diagnostic.ToLine());
+        Assert.Equal(prepared, fixture.Task.LastDispatch);
+        Assert.Null(fixture.Task.LastProcess);
     }
 
     [Fact]
@@ -628,6 +726,9 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         internal Task SaveKernelAsync() => Evidence.SaveAsync(_kernel);
 
+        internal void SetBehavioralContract(string contract) =>
+            _kernel.SetGoalRefinedSpec(_goalId, Goal.RefinedSpec! with { BehavioralContract = contract });
+
         internal async Task<IReadOnlyList<AgentDefinition>> ComposeClaudeOnlyRosterAsync()
         {
             Assert.False(File.Exists(_workspace.AgentCatalogPath));
@@ -642,7 +743,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             return AgentCatalogStore.Load(_workspace.AgentCatalogPath).Agents;
         }
 
-        internal async Task<IReadOnlyList<AgentDefinition>> SaveWithUnavailableOmittedCodexAsync()
+        internal async Task<IReadOnlyList<AgentDefinition>> SaveWithUnavailableOmittedCodexAsync(bool claudeSignedIn = false)
         {
             Assert.Equal(CodexDeveloper.Id, Task.AssignedAgentId);
             await SaveKernelAsync();
@@ -653,7 +754,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             await SaveCodexAsync(ProviderConnectionResult.SignedOut, observedAt);
             await Evidence.SaveProviderConnectionObservationAsync("claude-cli",
                 new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
-                    ProviderConnectionResult.SignedOut, ObservedAt: observedAt));
+                    claudeSignedIn ? ProviderConnectionResult.SignedIn : ProviderConnectionResult.SignedOut, ObservedAt: observedAt));
             return roster;
         }
 
@@ -704,6 +805,10 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             _kernel, _workspace, Goal, Task, _profiles.GetRequired("codex-cli"), _agents,
             subscriptionProfiles: _profiles).Task.LastDispatch!;
 
+        internal WorkerProfileDispatchResult RefreshPreparedDispatch() => new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
+            _kernel, _workspace, Goal, Task, _agents, _profiles,
+            providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow));
+
         internal void SubstitutePrepared(Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight)
         {
             var availability = new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => Now);
@@ -723,17 +828,21 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 Evidence, _workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref goal);
         }
 
-        internal TaskSpec? CaptureConfirmedSubscriptionDispatch(params string[] parts)
+        internal TaskSpec? CaptureConfirmedSubscriptionDispatch(params string[] parts) =>
+            CaptureConfirmedSubscriptionDispatchWithRoster(_agents, parts);
+
+        internal TaskSpec? CaptureConfirmedSubscriptionDispatchWithRoster(IReadOnlyList<AgentDefinition> roster, params string[] parts)
         {
             var context = new CliExecutionContext(_kernel, _workspace, new InMemoryModelProviderRegistry([]),
-                _agents, _profiles, Goal);
+                roster, _profiles, Goal);
             TaskSpec? launched = null;
             Assert.True(CliSubscriptionDispatchCommand.Execute(parts, context, Task, (_, task) => launched = task));
             return launched;
         }
 
         internal SubscriptionStartResult Start(AgentOrchestratorKernel? state = null,
-            IReadOnlyList<AgentDefinition>? roster = null, bool admitProviderBudgetProbe = false)
+            IReadOnlyList<AgentDefinition>? roster = null, bool admitProviderBudgetProbe = false,
+            GoalDrainPolicy? drainPolicy = null, bool? paidPromptCostConfirmed = null)
         {
             state ??= _kernel;
             return new GoalDispatchOperations().StartSubscriptionReadyTasks(
@@ -744,7 +853,8 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
                 claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => DispatchNow,
                 admitProviderBudgetProbe: admitProviderBudgetProbe,
-                providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow));
+                providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow),
+                drainPolicy: drainPolicy, paidPromptCostConfirmed: paidPromptCostConfirmed);
         }
 
         public void Dispose()

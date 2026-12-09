@@ -263,7 +263,9 @@ private static bool HandleGoalDrain(CliExecutionContext context, IReadOnlyList<s
         var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
             context.Kernel, context.Workspace, goal,
             context.Agents, context.WorkerProfiles, context.Providers,
-            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles),
+            drainPolicy: drainPolicy,
+            paidPromptCostConfirmed: costConfirmed);
         var failures = result.Processes.StartFailures ?? [];
         applied.Add($"{goal.Id.Value[..8]} start-subscription-ready dispatches={result.Dispatches.Count} processes={result.Processes.Tasks.Count} startFailures={failures.Count} readyBlocked={result.BlockedDiagnostics.Count}");
         startFailures.AddRange(failures.Select(failure =>
