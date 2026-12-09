@@ -88,7 +88,7 @@ internal sealed class SourceRevertedProbeFixture : IDisposable
 
     internal string Git(params string[] arguments)
     {
-        var result = GitCli.Run(Root, arguments);
+        var result = InfrastructureTestSupport.RunFixtureGit(Root, arguments);
         Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
         return result.Output;
     }

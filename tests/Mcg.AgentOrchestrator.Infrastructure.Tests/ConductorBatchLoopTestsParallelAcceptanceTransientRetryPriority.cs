@@ -22,7 +22,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
         var tick = fixture.RunTick();
 
         Assert.Empty(fixture.Trains);
-        Assert.Empty(fixture.Cohorts);
         var soloGoals = fixture.SoloGoals.ToArray();
         Assert.Equal(1 + members.Length, soloGoals.Length);
         Assert.Equal(retry.Id, soloGoals[0]);
@@ -104,6 +103,24 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
             line.Contains($"reason=parallel-acceptance-candidate goal={retry.Id.Value[..8]}", StringComparison.Ordinal));
     }
 
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void TransientRetryPriority_FollowsMergeTrainsEnabledWithoutCohortOverride(bool mergeTrainsEnabled)
+    {
+        using var fixture = new AdmissionFixture(mergeTrainsEnabled: mergeTrainsEnabled);
+        var retry = fixture.SeedTransientRetry();
+        fixture.AddTrainGoals();
+
+        var priority = PriorityLines(fixture.RunTick()).ToArray();
+
+        if (mergeTrainsEnabled)
+            Assert.Contains($"goal={retry.Id.Value[..8]}", Assert.Single(priority), StringComparison.Ordinal);
+        else
+            Assert.Empty(priority);
+    }
+
     private static IEnumerable<string> PriorityLines(BatchTickSummary tick) =>
         tick.ProgressLines!.Where(line => line.Contains("reason=transient-retry-priority", StringComparison.Ordinal));
 
@@ -111,7 +128,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
     {
         Assert.Equal(members.Select(goal => goal.Id).OrderBy(id => id.Value),
             Assert.Single(fixture.Trains).OrderBy(id => id.Value));
-        Assert.Empty(fixture.Cohorts);
         Assert.Empty(PriorityLines(tick));
     }
 
@@ -128,13 +144,12 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
         internal AgentOrchestratorKernel Kernel { get; } = new();
         internal ConcurrentQueue<GoalId> SoloGoals { get; } = new();
         internal List<GoalId[]> Trains { get; } = new();
-        internal List<GoalId[]> Cohorts { get; } = new();
         internal GoalId? UnavailableGoal { get; set; }
         internal ConductorParallelAcceptanceAttempt? SeededAttempt { get; private set; }
         internal ManualResetEventSlim Entered { get; } = new(false);
         private ManualResetEventSlim Release { get; } = new(false);
 
-        internal AdmissionFixture(bool live = false)
+        internal AdmissionFixture(bool live = false, bool mergeTrainsEnabled = true)
         {
             _live = live;
             ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
@@ -155,6 +170,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
                 id => new GateReadyLandingScopeObservation(true, _paths[id]),
                 (_, _, _) => new GateReadyMergeTreeObservation(true));
             _driver = MakeDriver(
+                mergeTrainsEnabled: mergeTrainsEnabled,
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 runAcceptanceWithSlot: (goal, _) =>
                 {
@@ -181,12 +197,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
                     var ids = selection.Members.Select(member => member.GoalId).ToArray();
                     Trains.Add(ids);
                     return new ConductorMergeTrainRunResult(null, MemberResults(ids, policy), [], "outcome=passed");
-                },
-                runAcceptanceCohort: (selection, _, policy) =>
-                {
-                    var ids = selection.Members.Select(member => member.GoalId).ToArray();
-                    Cohorts.Add(ids);
-                    return new ConductorAcceptanceCohortRunResult(null, MemberResults(ids, policy), "outcome=passed");
                 });
         }
 

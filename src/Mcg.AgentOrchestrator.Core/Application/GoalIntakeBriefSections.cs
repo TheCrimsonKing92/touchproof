@@ -13,7 +13,7 @@ internal static class GoalIntakeBriefSections
             yield return segment;
         if (declarationContext.RemovalLines.Count > 0)
             yield return TaskBriefSegment.Fixed(declarationContext.RemovalLines);
-        var plannerEvidenceLines = PlannerEvidenceBriefSection.Build(goal, requests);
+        var plannerEvidenceLines = PlannerEvidenceBriefSection.Build(goal, role, requests);
         if (plannerEvidenceLines.Count > 0)
             yield return TaskBriefSegment.Fixed(plannerEvidenceLines);
     }

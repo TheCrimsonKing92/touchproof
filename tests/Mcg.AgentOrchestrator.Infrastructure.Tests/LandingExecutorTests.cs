@@ -1802,13 +1802,15 @@ public sealed class LandingExecutorTests : Xunit.IClassFixture<IsolatedDotnetRoo
         var path = Path.Combine(repo, fileName);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content + Environment.NewLine);
-        RunGit(repo, "add", fileName);
+        // Stage the fixture's platform newline with Git's configured line-ending conversion.
+        using (InProcessGitFunnel.Observe(realOnly: OperatingSystem.IsWindows()))
+            RunGit(repo, "add", fileName);
         RunGit(repo, "commit", "-m", $"Add {fileName}");
     }
 
     internal static string ReadGit(string workingDirectory, params string[] arguments)
     {
-        var result = GitCli.Run(workingDirectory, arguments);
+        var result = InfrastructureTestSupport.RunFixtureGit(workingDirectory, arguments);
         if (result.ExitCode != 0)
         {
             throw new InvalidOperationException($"git {string.Join(' ', arguments)} failed: {result.Error}");
@@ -1840,18 +1842,18 @@ public sealed class LandingExecutorTests : Xunit.IClassFixture<IsolatedDotnetRoo
 
     private static void AssertGitRef(string repository, string reference)
     {
-        var result = GitCli.Run(repository, "show-ref", "--verify", reference);
+        var result = InfrastructureTestSupport.RunFixtureGit(repository, ["show-ref", "--verify", reference]);
         Assert.Equal(0, result.ExitCode);
     }
 
     private static void AssertGitMissingRef(string repository, string reference)
     {
-        var result = GitCli.Run(repository, "show-ref", "--verify", reference);
+        var result = InfrastructureTestSupport.RunFixtureGit(repository, ["show-ref", "--verify", reference]);
         Assert.NotEqual(0, result.ExitCode);
     }
 
     private static bool IsBranchReachableFromMain(string repository, string branch) =>
-        GitCli.Run(repository, "merge-base", "--is-ancestor", branch, "main").Succeeded;
+        InfrastructureTestSupport.RunFixtureGit(repository, ["merge-base", "--is-ancestor", branch, "main"]).Succeeded;
 
     private static IDisposable WithMirrorTestHooks()
     {
@@ -1860,7 +1862,7 @@ public sealed class LandingExecutorTests : Xunit.IClassFixture<IsolatedDotnetRoo
 
     private static void RunGit(string workingDirectory, params string[] arguments)
     {
-        var result = GitCli.Run(workingDirectory, arguments);
+        var result = InfrastructureTestSupport.RunFixtureGit(workingDirectory, arguments);
         if (result.ExitCode != 0)
         {
             throw new InvalidOperationException($"git {string.Join(' ', arguments)} failed: {result.Error}");

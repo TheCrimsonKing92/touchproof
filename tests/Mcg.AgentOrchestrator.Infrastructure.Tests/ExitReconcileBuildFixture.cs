@@ -83,6 +83,7 @@ internal sealed class ExitReconcileBuildFixture : IDisposable
             start.Environment.Clear();
             foreach (var name in allowed)
                 if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             start.Environment[DispatchProcessHost.StartGatePathVariable] = gate;
             start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = WorkerBuildRequestFixture.FindRepository();
             _host = Process.Start(start) ?? throw new InvalidOperationException("Owned dispatch host did not start.");

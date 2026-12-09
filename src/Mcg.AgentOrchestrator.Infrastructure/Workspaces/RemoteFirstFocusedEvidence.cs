@@ -4,16 +4,21 @@ using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.Accept
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-// A remote verdict owns its check. Only absent verdicts enter the existing local batch.
+// Remote evidence and spent remote budgets own their checks. Other outcomes can fall back locally.
 internal static class RemoteFirstFocusedEvidence
 {
+    internal static readonly TimeSpan PhaseCleanupMargin = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 2);
+
     internal sealed record Outcome(IReadOnlyList<AcceptanceCheckResult> Results);
 
     internal static async Task<Outcome> RunAsync(GoalAcceptanceVerifierTestOverrides overrides,
         TimeProvider fallbackClock, string worktreePath, IReadOnlyList<Check> checks, GoalId? goalId,
         IAcceptanceRunExecutionContext? owner, bool continueAfterFailure,
         Func<IReadOnlyList<Check>, Task<IReadOnlyList<AcceptanceCheckResult>>> runLocal, CancellationToken token,
-        Action? releaseLocalPermit = null, IClassDurationHistory? history = null)
+        Action? releaseLocalPermit = null, IClassDurationHistory? history = null,
+        Func<string, Action, Task>? releaseExecutorForTests = null,
+        Func<Check, CancellationToken, Func<bool>, Func<bool>, Task<AcceptanceCheckResult>>? runTakeoverLocal = null)
     {
         RemoteLaneExecutorConfiguration configuration;
         try
@@ -33,11 +38,16 @@ internal static class RemoteFirstFocusedEvidence
         foreach (var cohort in runs.OfType<Run>().GroupBy(run =>
                      (run.Check.Project, Kind: run.Check.FocusedEvidenceSelections.SelectMany(selection => selection).FirstOrDefault()?.Kind)))
         {
-            var model = new FocusedEvidenceGroupCostModel(cohort.Key.Project!,
-                cohort.SelectMany(run => run.Check.FocusedEvidenceSelections.SelectMany(selection => selection)), history);
+            var tokens = cohort.SelectMany(run => run.Check.FocusedEvidenceSelections.SelectMany(selection => selection)).ToArray();
+            var model = new FocusedEvidenceGroupCostModel(cohort.Key.Project!, tokens, history);
+            var deadlineModel = new FocusedEvidenceGroupCostModel(cohort.Key.Project!, tokens, history, RemoteLaneOfferPolicy.MinimumSamples);
             foreach (var run in cohort)
-                run.PredictedSeconds = run.Check.FocusedEvidenceSelections.Count == 0 ? null :
-                    FocusedEvidenceGroupCostModel.Sum(run.Check.FocusedEvidenceSelections.Select(model.PredictSeconds));
+            {
+                var selections = run.Check.FocusedEvidenceSelections;
+                if (selections.Count == 0) continue;
+                run.PredictedSeconds = FocusedEvidenceGroupCostModel.Sum(selections.Select(model.PredictSeconds));
+                run.ObservedSeconds = FocusedEvidenceGroupCostModel.Sum(selections.Select(deadlineModel.PredictObservedSeconds));
+            }
         }
         if (runs.Any(run => run?.PredictedSeconds is not null))
         {
@@ -49,179 +59,58 @@ internal static class RemoteFirstFocusedEvidence
         }
         foreach (var run in runs.OfType<Run>())
             Report($"REMOTE_FIRST_FOCUSED_EVIDENCE_COST lane={run.Request.Lane} predicted_seconds={FocusedEvidenceGroupCostModel.Format(run.PredictedSeconds)} heavy={FocusedEvidenceGroupCostModel.IsHeavy(run.PredictedSeconds).ToString().ToLowerInvariant()}");
-        RemoteLaneCoordinator? coordinator = null;
-        FocusedEvidenceExecutorWaitQueue? waitQueue = null;
-        var releasingLocalPermit = false;
-        try
+        var candidates = runs.OfType<Run>().ToArray();
+        var remoteHistory = candidates.Length == 0 ? null :
+            RemoteLaneAdmissionHistory.Read(RemoteExecutorHealthLedger.ResolveStorePath(worktreePath));
+        var grace = TimeSpan.FromSeconds(configuration.FocusedEvidence.GraceSeconds);
+        var interval = overrides.RemoteLanePollInterval is { } value && value > TimeSpan.Zero ? value : TimeSpan.FromSeconds(1);
+        Run? takingOver = null;
+        Task? localWork = null;
+        if (candidates.Length > 0)
         {
-            var status = GitCli.Run(worktreePath, GitCli.DefaultTimeoutMilliseconds,
-                "status", "--porcelain", "--untracked-files=all");
-            var clean = status.Succeeded && !status.DrainTimedOut && status.ProcessStarted && string.IsNullOrWhiteSpace(status.Output);
-            var head = clean ? GoalAcceptanceVerifier.ResolveGitScalar(worktreePath, "rev-parse", "HEAD") : null;
-            var tree = clean ? GoalAcceptanceVerifier.ResolveGitScalar(worktreePath, "rev-parse", "HEAD^{tree}") : null;
-            var main = clean ? GoalAcceptanceVerifier.ResolveGitScalar(worktreePath, "rev-parse", owner.IntegrationBranch) : null;
-            if (!clean || string.IsNullOrWhiteSpace(head) || string.IsNullOrWhiteSpace(tree) || string.IsNullOrWhiteSpace(main))
+            var remoteWork = RunRemotePhaseAsync();
+            using var ticks = CancellationTokenSource.CreateLinkedTokenSource(token);
+            try
             {
-                foreach (var run in runs.OfType<Run>())
-                    Finish(run, RemoteLaneOutcomeCode.NotEligibleExclusiveResource, "dirty-worktree");
+                while (!remoteWork.IsCompleted)
+                {
+                    await Task.WhenAny(remoteWork, Task.Delay(interval, ticks.Token)).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    if (remoteWork.IsCompleted) break;
+                    if (localWork is not null)
+                    {
+                        if (!localWork.IsCompleted) continue;
+                        await localWork.ConfigureAwait(false);
+                        localWork = null;
+                    }
+                    foreach (var run in candidates)
+                    {
+                        RemoteLaneTakeover takeover;
+                        lock (run.Gate)
+                        {
+                            if (run.Finished || run.Takeover is not { } eligible || !eligible.TryStartLocal()) continue;
+                            takeover = eligible;
+                        }
+                        takingOver = run;
+                        localWork = ExecuteLocalAsync(run, takeover);
+                        Observe(localWork);
+                        break;
+                    }
+                }
+                await remoteWork.ConfigureAwait(false);
             }
-            else
+            finally
             {
-                var identity = new RemoteLaneCandidateIdentity(owner.RunId, goalId.Value, head, tree, main, "");
-                var prefix = Path.Combine(Path.GetDirectoryName(owner.ResultsPrefix)!, "remote-first", GoalAcceptanceVerifier.ShortHash(owner.RunId), "lane");
-                var executor = overrides.RemoteLaneExecutorForTests ??
-                    (configuration.Executors.Any(entry => entry.Transport == "ssh")
-                        ? new SshRemoteLaneExecutor(configuration, worktreePath, prefix, clock,
-                            overrides.RemoteLaneTransportRunnerForTests ?? GoalAcceptanceVerifier.RunRemoteLaneTransportAsync,
-                            overrides.RemoteLaneGitRunnerForTests ?? GitCli.Run)
-                        : UnavailableRemoteLaneExecutor.Instance);
-                var interval = overrides.RemoteLanePollInterval is { } value && value > TimeSpan.Zero ? value : TimeSpan.FromSeconds(1);
-                coordinator = new(configuration, identity, worktreePath, prefix, executor, clock, interval, null,
-                    claimClass: RemoteExecutorClaimClass.FocusedEvidence)
-                {
-                    TestSettings = owner.Settings.DeclaredTestSettings
-                };
-                // Initiate all claims in cost order before remote work can release any capacity.
-                var claimed = new List<(Run Run, RemoteLaneExecutorEntry Entry)>();
-                var waiting = new List<(Run Run, string InitialReason, Task<(RemoteLaneExecutorEntry? Entry, FocusedEvidenceExecutorWaitRecord Record)> Wait)>();
-                var eligibility = FocusedEvidenceRemoteEligibility.Create(worktreePath, configuration.MachineLocalResourceKeys);
-                foreach (var run in runs.OfType<Run>())
-                {
-                    run.Request = coordinator.CreateRequest(run.Request.Lane, run.Check.Project!, run.Request.Filter,
-                        identity with { ManifestIdentity = run.Request.ManifestIdentity }, "");
-                    if (eligibility.Decide(run.Check) is { Eligible: false } decision)
-                        Finish(run, RemoteLaneOutcomeCode.NotEligibleExclusiveResource, decision.Reason!);
-                    else if (coordinator.TryClaimIdleExecutor(out var yieldReason) is not { } entry)
-                    {
-                        var reason = yieldReason ?? "no-idle-executor";
-                        if (FocusedEvidenceGroupCostModel.IsHeavy(run.PredictedSeconds) && reason != "no-enabled-executor")
-                        {
-                            // OS timers have a finite maximum. Capping here keeps even extreme predictions bounded.
-                            var bound = TimeSpan.FromSeconds(Math.Min(run.PredictedSeconds!.Value, (uint.MaxValue - 2) / 1000d));
-                            waitQueue ??= new(() => coordinator.TryClaimIdleExecutor(), entry => coordinator.Release(entry.Id), clock, interval);
-                            waiting.Add((run, reason, waitQueue.RegisterAsync(run.Request.Lane, run.PredictedSeconds.Value, bound, token, run.Request.Filter)));
-                        }
-                        else Finish(run, RemoteLaneOutcomeCode.ShadowSkippedNoExecutor, reason);
-                    }
-                    else
-                    {
-                        run.Request = run.Request with { ExecutorId = entry.Id };
-                        claimed.Add((run, entry));
-                    }
-                }
-                if (claimed.Count > 0 || waiting.Count > 0)
-                {
-                    releasingLocalPermit = true;
-                    releaseLocalPermit?.Invoke();
-                    releasingLocalPermit = false;
-                }
-                await Task.WhenAll(claimed.Select(pair => ExecuteAsync(pair.Run, pair.Entry))
-                    .Concat(waiting.Select(pair => WaitAndExecuteAsync(pair.Run, pair.InitialReason, pair.Wait)))).ConfigureAwait(false);
-
-                async Task WaitAndExecuteAsync(Run run, string initialReason,
-                    Task<(RemoteLaneExecutorEntry? Entry, FocusedEvidenceExecutorWaitRecord Record)> wait)
-                {
-                    var (entry, record) = await wait.ConfigureAwait(false);
-                    Report(FormattableString.Invariant($"REMOTE_FIRST_FOCUSED_EVIDENCE_WAIT lane={record.Lane} started={record.Started:O} ended={record.Ended:O} elapsed_ms={record.Elapsed.TotalMilliseconds:0.###} bound_ms={record.Bound.TotalMilliseconds:0.###} outcome={record.Outcome} executor={record.ExecutorId ?? "none"}"));
-                    if (entry is null)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        Finish(run, RemoteLaneOutcomeCode.ShadowSkippedNoExecutor,
-                            FormattableString.Invariant($"wait-{(record.Outcome == "expired-local-fallback" ? "expired" : record.Outcome)} waited_ms={record.Elapsed.TotalMilliseconds:0.###} bound_ms={record.Bound.TotalMilliseconds:0.###} initial={initialReason}"));
-                        return;
-                    }
-                    // ExecuteAsync owns the acquired claim even if the attempt was just cancelled.
-                    run.Request = run.Request with { ExecutorId = entry.Id };
-                    run.Started = clock.GetUtcNow();
-                    await ExecuteAsync(run, entry).ConfigureAwait(false);
-                }
-
-                async Task ExecuteAsync(Run run, RemoteLaneExecutorEntry entry)
-                {
-                    var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    using var timerLifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    var timeout = owner.Settings.ResolveCheckTimeout(run.Check.TimeoutMinutes);
-                    var bound = Task.Delay(timeout + TimeSpan.FromSeconds(configuration.FocusedEvidence.GraceSeconds), clock, timerLifetime.Token);
-                    var work = Task.Run(() => PollAsync(run, entry, lifetime.Token));
-                    Observe(work);
-                    try
-                    {
-                        await Task.WhenAny(work, bound).ConfigureAwait(false);
-                        token.ThrowIfCancellationRequested();
-                        if (work.IsCompleted) await work.ConfigureAwait(false);
-                        else Finish(run, RemoteLaneOutcomeCode.CancelledAfterGrace, "cancelled-after-grace");
-                    }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested)
-                    { Finish(run, RemoteLaneOutcomeCode.CancelledAfterGrace, "caller-cancelled"); throw; }
-                    catch (Exception ex) { Finish(run, RemoteLaneOutcomeCode.Unreachable, ex.GetType().Name + ": " + ex.Message); }
-                    finally
-                    {
-                        var cancellation = lifetime.CancelAsync();
-                        Observe(cancellation);
-                        Observe(Task.WhenAll(work, cancellation).ContinueWith(completed =>
-                        {
-                            _ = completed.Exception;
-                            lifetime.Dispose();
-                        }, TaskScheduler.Default));
-                        Observe(timerLifetime.CancelAsync());
-                        run.Close();
-                        try { coordinator.Release(entry.Id); } catch (Exception) { }
-                        waitQueue?.Signal();
-                    }
-                }
-
-                async Task PollAsync(Run run, RemoteLaneExecutorEntry entry, CancellationToken laneToken)
-                {
-                    laneToken.ThrowIfCancellationRequested();
-                    var submission = await executor.SubmitAsync(run.Request, laneToken).ConfigureAwait(false);
-                    if (submission.Handle is not { } handle)
-                    {
-                        Finish(run, submission.FailureReason switch
-                            {
-                                "transport-unavailable" => RemoteLaneOutcomeCode.TransportUnavailable,
-                                "executor-busy" => RemoteLaneOutcomeCode.ExecutorBusy,
-                                "executor-tools-mismatch" => RemoteLaneOutcomeCode.ExecutorToolsMismatch,
-                                "executor-tools-unverified" => RemoteLaneOutcomeCode.ExecutorToolsUnverified,
-                                _ => RemoteLaneOutcomeCode.Unreachable
-                            },
-                            submission.FailureReason ?? "submission-failed");
-                        return;
-                    }
-                    if (!run.Attach(handle)) return;
-                    var heartbeat = run.Started;
-                    while (true)
-                    {
-                        laneToken.ThrowIfCancellationRequested();
-                        if (handle.NewestHeartbeat is { } newest && newest > heartbeat) heartbeat = newest;
-                        var now = clock.GetUtcNow();
-                        if (now - run.Started > owner.Settings.ResolveCheckTimeout(run.Check.TimeoutMinutes))
-                        { Finish(run, RemoteLaneOutcomeCode.LaneTimeout, "lane-timeout"); return; }
-                        if (now - heartbeat > TimeSpan.FromSeconds(entry.LeaseSeconds))
-                        { Finish(run, RemoteLaneOutcomeCode.LeaseExpired, LeaseReason(handle)); return; }
-                        if (handle.TryGetResult() is { } result)
-                        {
-                            Inspect(run, result, prefix);
-                            return;
-                        }
-                        await Task.Delay(interval, laneToken).ConfigureAwait(false);
-                    }
-                }
+                ticks.Cancel();
+                Observe(remoteWork);
             }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception ex) when (!releasingLocalPermit)
-        {
-            foreach (var run in runs.OfType<Run>())
-                Finish(run, RemoteLaneOutcomeCode.Unreachable, ex.GetType().Name + ": " + ex.Message);
-        }
-        finally
-        {
-            foreach (var run in runs.OfType<Run>()) run.Close();
-            waitQueue?.Dispose();
-            try { coordinator?.Dispose(); } catch (Exception) { }
         }
 
         token.ThrowIfCancellationRequested();
+        // The shared local build phase is reused only after the current local execution releases it.
+        if (localWork is not null && (takingOver!.Takeover!.Winner != RemoteLaneExecution.Remote ||
+            runs.Any(run => run?.Verdict is null)))
+            await localWork.ConfigureAwait(false);
         var limit = checks.Count;
         if (!continueAfterFailure)
             for (var index = 0; index < runs.Length; index++)
@@ -237,11 +126,326 @@ internal static class RemoteFirstFocusedEvidence
             {
                 if (localIndex == local.Count) break;
                 result = local[localIndex++];
+                runs[index]?.Takeover?.TryDecide(RemoteLaneExecution.Local,
+                    TimeSpan.FromMilliseconds(result.DurationMilliseconds ?? 0));
             }
             merged.Add(result);
             if (!continueAfterFailure && !result.Passed) break;
         }
         return new(merged);
+
+        async Task ExecuteLocalAsync(Run run, RemoteLaneTakeover takeover)
+        {
+            try
+            {
+                var result = runTakeoverLocal is null
+                    ? (await runLocal([run.Check]).ConfigureAwait(false)).Single()
+                    : await runTakeoverLocal(run.Check, takeover.LocalToken, TryClaim,
+                        () => takeover.Winner == RemoteLaneExecution.Remote).ConfigureAwait(false);
+                if (runTakeoverLocal is null && !TryClaim()) return;
+                if (takeover.Winner == RemoteLaneExecution.Local)
+                    lock (run.Gate) run.Verdict = result;
+            }
+            catch (OperationCanceledException) when (takeover.Winner == RemoteLaneExecution.Remote) { }
+            finally { takeover.ReleaseLocal(); }
+
+            bool TryClaim()
+            {
+                lock (run.Gate)
+                {
+                    if (takeover.TryDecide(RemoteLaneExecution.Local)) return true;
+                    takeover.Report("remote-lane-discard", RemoteLaneExecution.Local);
+                    return false;
+                }
+            }
+        }
+
+        async Task RunRemotePhaseAsync()
+        {
+            var phaseStarted = clock.GetUtcNow();
+            foreach (var run in candidates) run.Started = phaseStarted;
+            var budget = candidates.Max(CheckTimeout) + grace + PhaseCleanupMargin;
+            var admittedBudget = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var phaseLifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var phaseToken = phaseLifetime.Token;
+            using var phaseTimer = new CancellationTokenSource();
+            var deadline = DelayUntilAsync(phaseStarted, budget, phaseTimer.Token);
+            var work = Task.Run(RemoteWorkAsync);
+            await Task.WhenAny(work, admittedBudget.Task, deadline).ConfigureAwait(false);
+            if (!work.IsCompleted && !deadline.IsCompleted && admittedBudget.Task.IsCompletedSuccessfully && admittedBudget.Task.Result < budget)
+            {
+                phaseTimer.Cancel();
+                budget = admittedBudget.Task.Result;
+                using var admittedTimer = new CancellationTokenSource();
+                await Task.WhenAny(work, DelayUntilAsync(phaseStarted, budget, admittedTimer.Token)).ConfigureAwait(false);
+                admittedTimer.Cancel();
+            }
+            else await Task.WhenAny(work, deadline).ConfigureAwait(false);
+            phaseTimer.Cancel();
+            if (work.IsCompleted)
+            {
+                try { await work.ConfigureAwait(false); }
+                finally { Observe(Task.Run(phaseLifetime.Dispose)); }
+                return;
+            }
+
+            if (token.IsCancellationRequested)
+            {
+                CancelAndDisposeAfterWork(phaseLifetime, work);
+                token.ThrowIfCancellationRequested();
+            }
+            var ended = clock.GetUtcNow();
+            var reports = new List<Action>();
+            var lanes = new List<string>();
+            foreach (var run in candidates.OrderBy(run => run.Request.Lane, StringComparer.Ordinal))
+            {
+                if (FinishTimedOut(run, RemoteLaneOutcomeCode.CancelledAfterGrace, "cancelled-after-grace", ended, reports))
+                    lanes.Add(run.Request.Lane + ":finalized");
+                else if (run.Work is { IsCompleted: false })
+                    lanes.Add(run.Request.Lane + ":cleanup-pending");
+                run.Close();
+            }
+            CancelAndDisposeAfterWork(phaseLifetime, work);
+            var affected = lanes.Count == 0 ? "none" : string.Join(",", lanes);
+            var line = FormattableString.Invariant($"REMOTE_FIRST_FOCUSED_EVIDENCE_PHASE_BOUND elapsed_ms={(ended - phaseStarted).TotalMilliseconds:0.###} bound_ms={budget.TotalMilliseconds:0.###} lanes={affected}");
+            Observe(Task.Run(() =>
+            {
+                Report(line);
+                foreach (var report in reports) report();
+            }));
+
+            async Task RemoteWorkAsync()
+            {
+                RemoteLaneCoordinator? coordinator = null;
+                FocusedEvidenceExecutorWaitQueue? waitQueue = null;
+                var releasingLocalPermit = false;
+                var prefix = Path.Combine(Path.GetDirectoryName(owner.ResultsPrefix)!, "remote-first", GoalAcceptanceVerifier.ShortHash(owner.RunId), "lane");
+                var executor = overrides.RemoteLaneExecutorForTests ??
+                    (configuration.Executors.Any(entry => entry.Transport == "ssh")
+                        ? new SshRemoteLaneExecutor(configuration, worktreePath, prefix, clock,
+                            overrides.RemoteLaneTransportRunnerForTests ?? GoalAcceptanceVerifier.RunRemoteLaneTransportAsync,
+                            overrides.RemoteLaneGitRunnerForTests ?? GitCli.Run)
+                        : UnavailableRemoteLaneExecutor.Instance);
+                try
+                {
+                    phaseToken.ThrowIfCancellationRequested();
+                    var status = GitCli.Run(worktreePath, GitCli.DefaultTimeoutMilliseconds,
+                        "status", "--porcelain", "--untracked-files=all");
+                    var clean = status.Succeeded && !status.DrainTimedOut && status.ProcessStarted && string.IsNullOrWhiteSpace(status.Output);
+                    var head = clean ? GoalAcceptanceVerifier.ResolveGitScalar(worktreePath, "rev-parse", "HEAD") : null;
+                    var tree = clean ? GoalAcceptanceVerifier.ResolveGitScalar(worktreePath, "rev-parse", "HEAD^{tree}") : null;
+                    var main = clean ? GoalAcceptanceVerifier.ResolveGitScalar(worktreePath, "rev-parse", owner.IntegrationBranch) : null;
+                    if (!clean || string.IsNullOrWhiteSpace(head) || string.IsNullOrWhiteSpace(tree) || string.IsNullOrWhiteSpace(main))
+                    {
+                        foreach (var run in candidates)
+                            Finish(run, RemoteLaneOutcomeCode.NotEligibleExclusiveResource, "dirty-worktree");
+                        return;
+                    }
+                    phaseToken.ThrowIfCancellationRequested();
+                    var identity = new RemoteLaneCandidateIdentity(owner.RunId, goalId.Value, head, tree, main, "");
+                    coordinator = new(configuration, identity, worktreePath, prefix, executor, clock, interval, null,
+                        claimClass: RemoteExecutorClaimClass.FocusedEvidence)
+                    {
+                        TestSettings = owner.Settings.DeclaredTestSettings
+                    };
+                    // Initiate all claims in cost order before remote work can release any capacity.
+                    var claimed = new List<(Run Run, RemoteLaneExecutorEntry Entry)>();
+                    var waiting = new List<(Run Run, string InitialReason, TimeSpan Bound)>();
+                    var eligibility = FocusedEvidenceRemoteEligibility.Create(worktreePath, configuration.MachineLocalResourceKeys);
+                    foreach (var run in candidates)
+                    {
+                        phaseToken.ThrowIfCancellationRequested();
+                        run.Request = coordinator.CreateRequest(run.Request.Lane, run.Check.Project!, run.Request.Filter,
+                            identity with { ManifestIdentity = run.Request.ManifestIdentity }, "");
+                        if (eligibility.Decide(run.Check) is { Eligible: false } decision)
+                            Finish(run, RemoteLaneOutcomeCode.NotEligibleExclusiveResource, decision.Reason!);
+                        else if (coordinator.TryClaimIdleExecutor(out var yieldReason) is not { } entry)
+                        {
+                            var reason = yieldReason ?? "no-idle-executor";
+                            if (FocusedEvidenceGroupCostModel.IsHeavy(run.PredictedSeconds) && reason != "no-enabled-executor")
+                            {
+                                // OS timers have a finite maximum. Capping here keeps even extreme predictions bounded.
+                                var bound = TimeSpan.FromSeconds(Math.Min(run.PredictedSeconds!.Value, MaximumTimerDelay.TotalSeconds));
+                                waiting.Add((run, reason, bound));
+                            }
+                            else Finish(run, RemoteLaneOutcomeCode.ShadowSkippedNoExecutor, reason);
+                        }
+                        else
+                        {
+                            run.Request = run.Request with { ExecutorId = entry.Id };
+                            claimed.Add((run, entry));
+                        }
+                    }
+                    var participating = claimed.Select(pair => pair.Run).Concat(waiting.Select(pair => pair.Run)).ToArray();
+                    // Executor queueing shares the remote phase deadline.
+                    admittedBudget.SetResult(participating.Select(CheckTimeout).DefaultIfEmpty().Max() + grace + PhaseCleanupMargin);
+                    if (waiting.Count > 0)
+                        waitQueue = new(() => coordinator.TryClaimIdleExecutor(), entry => coordinator.Release(entry.Id), clock, interval);
+                    var registrations = waiting.Select(pair => (pair.Run, pair.InitialReason,
+                        Wait: waitQueue!.RegisterAsync(pair.Run.Request.Lane, pair.Run.PredictedSeconds!.Value, pair.Bound,
+                            phaseToken, pair.Run.Request.Filter))).ToArray();
+                    if (participating.Length > 0)
+                    {
+                        phaseToken.ThrowIfCancellationRequested();
+                        releasingLocalPermit = true;
+                        releaseLocalPermit?.Invoke();
+                        releasingLocalPermit = false;
+                    }
+                    foreach (var (run, entry) in claimed)
+                        run.Work = Task.Run(() => ExecuteAsync(run, entry));
+                    foreach (var (run, initialReason, wait) in registrations)
+                        run.Work = Task.Run(() => WaitAndExecuteAsync(run, initialReason, wait));
+                    await Task.WhenAll(participating.Select(run => run.Work!)).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (phaseToken.IsCancellationRequested) { token.ThrowIfCancellationRequested(); }
+                catch (Exception ex) when (!releasingLocalPermit)
+                {
+                    foreach (var run in candidates)
+                        Finish(run, RemoteLaneOutcomeCode.Unreachable, ex.GetType().Name + ": " + ex.Message);
+                }
+                finally
+                {
+                    foreach (var run in candidates) run.Close();
+                    try { waitQueue?.Dispose(); }
+                    finally
+                    {
+                        try { coordinator?.Dispose(); } catch (Exception) { }
+                    }
+                }
+
+                async Task WaitAndExecuteAsync(Run run, string initialReason,
+                    Task<(RemoteLaneExecutorEntry? Entry, FocusedEvidenceExecutorWaitRecord Record)> wait)
+                {
+                    var (entry, record) = await wait.ConfigureAwait(false);
+                    Report(FormattableString.Invariant($"REMOTE_FIRST_FOCUSED_EVIDENCE_WAIT lane={record.Lane} started={record.Started:O} ended={record.Ended:O} elapsed_ms={record.Elapsed.TotalMilliseconds:0.###} bound_ms={record.Bound.TotalMilliseconds:0.###} outcome={record.Outcome} executor={record.ExecutorId ?? "none"}"));
+                    if (entry is null)
+                    {
+                        phaseToken.ThrowIfCancellationRequested();
+                        Finish(run, RemoteLaneOutcomeCode.ShadowSkippedNoExecutor,
+                            FormattableString.Invariant($"wait-{(record.Outcome == "expired-local-fallback" ? "expired" : record.Outcome)} waited_ms={record.Elapsed.TotalMilliseconds:0.###} bound_ms={record.Bound.TotalMilliseconds:0.###} initial={initialReason}"));
+                        return;
+                    }
+                    // ExecuteAsync owns the acquired claim even if the attempt was just cancelled.
+                    await ExecuteAsync(run, entry).ConfigureAwait(false);
+                }
+
+                async Task ExecuteAsync(Run run, RemoteLaneExecutorEntry entry)
+                {
+                    try
+                    {
+                        var timeout = CheckTimeout(run);
+                        lock (run.Gate)
+                        {
+                            if (run.Finished) return;
+                            run.Request = run.Request with { ExecutorId = entry.Id };
+                            run.Started = clock.GetUtcNow();
+                            run.Takeover = new(clock, timeout,
+                                (phase, now, elapsed, fields) => AcceptanceGateLaneProgress.RemoteTimeline(goalId, run.Check.Name,
+                                    phase, entry.Id, null, now, elapsed, fields, (progress, details) =>
+                                        AcceptanceGateProgressReporter.Emit(progress, details, owner,
+                                            overrides.OnRemoteLaneProgressLineForTests)), phaseToken);
+                            run.Takeover.Report("remote-lane-offer", RemoteLaneExecution.Remote);
+                            var remoteSeconds = remoteHistory!.FocusedEvidenceMedian(run.Request.Lane, run.Request.FilterHash, entry.Id);
+                            run.Takeover.SetDeadline(RemoteLaneDeadline.FromEstimate(
+                                remoteSeconds ?? run.ObservedSeconds ?? run.Check.EstimatedSerialSeconds, timeout));
+                        }
+                        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(run.Takeover.RemoteToken);
+                        using var timerLifetime = CancellationTokenSource.CreateLinkedTokenSource(phaseToken);
+                        var bound = DelayUntilAsync(run.Started, timeout + grace, timerLifetime.Token);
+                        var poll = Task.Run(() => PollAsync(run, entry, lifetime.Token));
+                        try
+                        {
+                            var cancellablePoll = poll.WaitAsync(lifetime.Token);
+                            Observe(cancellablePoll);
+                            await Task.WhenAny(cancellablePoll, bound).ConfigureAwait(false);
+                            phaseToken.ThrowIfCancellationRequested();
+                            if (cancellablePoll.IsCompleted) await cancellablePoll.ConfigureAwait(false);
+                            else FinishTimedOut(run, RemoteLaneOutcomeCode.CancelledAfterGrace, "cancelled-after-grace", clock.GetUtcNow());
+                        }
+                        finally
+                        {
+                            if (run.Takeover.Winner == RemoteLaneExecution.Local && run.PeekResult() is not null)
+                                ReportDiscard(run);
+                            CancelAndDisposeAfterWork(lifetime, poll);
+                            timerLifetime.Cancel();
+                        }
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    { Finish(run, RemoteLaneOutcomeCode.CancelledAfterGrace, "caller-cancelled"); throw; }
+                    catch (OperationCanceledException) when (phaseToken.IsCancellationRequested) { }
+                    catch (OperationCanceledException) when (run.Takeover?.Winner == RemoteLaneExecution.Local) { }
+                    catch (Exception ex) { Finish(run, RemoteLaneOutcomeCode.Unreachable, ex.GetType().Name + ": " + ex.Message); }
+                    finally
+                    {
+                        run.Close();
+                        run.Takeover?.ReleaseRemote();
+                        if (releaseExecutorForTests is not null)
+                            await releaseExecutorForTests(entry.Id, Release).ConfigureAwait(false);
+                        else Release();
+                        waitQueue?.Signal();
+                    }
+
+                    void Release()
+                    {
+                        try { coordinator!.Release(entry.Id); } catch (Exception) { }
+                    }
+                }
+
+                async Task PollAsync(Run run, RemoteLaneExecutorEntry entry, CancellationToken laneToken)
+                {
+                    laneToken.ThrowIfCancellationRequested();
+                    var submission = await executor.SubmitAsync(run.Request, laneToken).ConfigureAwait(false);
+                    if (submission.Handle is not { } handle)
+                    {
+                        laneToken.ThrowIfCancellationRequested();
+                        Finish(run, submission.FailureReason switch
+                            {
+                                "transport-unavailable" => RemoteLaneOutcomeCode.TransportUnavailable,
+                                "executor-busy" => RemoteLaneOutcomeCode.ExecutorBusy,
+                                "executor-tools-mismatch" => RemoteLaneOutcomeCode.ExecutorToolsMismatch,
+                                "executor-tools-unverified" => RemoteLaneOutcomeCode.ExecutorToolsUnverified,
+                                _ => RemoteLaneOutcomeCode.Unreachable
+                            },
+                            submission.FailureReason ?? "submission-failed");
+                        return;
+                    }
+                    if (!run.Attach(handle, () => ReportDiscard(run))) return;
+                    var heartbeat = run.Started;
+                    while (true)
+                    {
+                        laneToken.ThrowIfCancellationRequested();
+                        if (handle.HasStartedExecution) run.Takeover!.ReportRemoteStart();
+                        if (handle.NewestHeartbeat is { } newest && newest > heartbeat) heartbeat = newest;
+                        var now = clock.GetUtcNow();
+                        if (now - run.Started > CheckTimeout(run))
+                        {
+                            laneToken.ThrowIfCancellationRequested();
+                            FinishTimedOut(run, RemoteLaneOutcomeCode.LaneTimeout, "lane-timeout", now);
+                            return;
+                        }
+                        if (now - heartbeat > TimeSpan.FromSeconds(entry.LeaseSeconds))
+                        { Finish(run, RemoteLaneOutcomeCode.LeaseExpired, LeaseReason(handle)); return; }
+                        if (handle.TryGetResult() is { } result)
+                        {
+                            Inspect(run, result, prefix);
+                            return;
+                        }
+                        await Task.Delay(interval, laneToken).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        TimeSpan CheckTimeout(Run run) => owner.Settings.ResolveCheckTimeout(run.Check.TimeoutMinutes);
+
+        async Task DelayUntilAsync(DateTimeOffset started, TimeSpan bound, CancellationToken cancellation)
+        {
+            while (bound - (clock.GetUtcNow() - started) is { Ticks: > 0 } remaining)
+            {
+                var delay = Task.Delay(remaining <= MaximumTimerDelay ? remaining : MaximumTimerDelay, clock, cancellation);
+                if (clock.GetUtcNow() - started >= bound) return;
+                await delay.ConfigureAwait(false);
+            }
+        }
 
         void Report(string line)
         {
@@ -252,6 +456,11 @@ internal static class RemoteFirstFocusedEvidence
 
         void Inspect(Run run, RemoteLaneResult result, string prefix)
         {
+            lock (run.Gate)
+            {
+                if (run.Takeover?.Winner == RemoteLaneExecution.Local) { ReportDiscard(run); return; }
+                run.Takeover?.ReportRemoteCompletion();
+            }
             if (RemoteLaneCoordinator.BindingMismatch(run.Request, result) is { } mismatch)
             { Finish(run, mismatch, "binding-mismatch", result); return; }
             var trx = GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(result.TestResultPaths);
@@ -286,7 +495,7 @@ internal static class RemoteFirstFocusedEvidence
                 ResultSummary: $"remote-executor={run.Request.ExecutorId}" + (decision.Passed ? "" : " remote-red failing=" + string.Join(",", retainedFailures)),
                 TestResultPaths: paths, TestResultAttemptId: owner.RunId, ExecutedTestCount: retained.ExecutedTestCount,
                 DiscoveredTestCount: retained.DiscoveredTestCount, CompletionDecision: retainedDecision,
-                TestProjectPath: run.Check.Project, FailingTestIdentities: retainedFailures);
+                TestProjectPath: run.Check.Project, FailingTestIdentities: retainedFailures) { LaneToolResolution = new() };
             // Normalize only retained evidence; conversion cannot change the source verdict.
             var normalizedPaths = new List<string>();
             var trxFailureProjectionValidated = false;
@@ -312,34 +521,90 @@ internal static class RemoteFirstFocusedEvidence
             Finish(run, code, reason, result, verdict);
         }
 
-        void Finish(Run run, RemoteLaneOutcomeCode code, string reason, RemoteLaneResult? result = null, AcceptanceCheckResult? verdict = null)
+        bool FinishTimedOut(Run run, RemoteLaneOutcomeCode code, string reason, DateTimeOffset ended,
+            List<Action>? deferredReports = null) =>
+            Finish(run, code, reason, timeoutAt: ended, deferredReports: deferredReports);
+
+        bool Finish(Run run, RemoteLaneOutcomeCode code, string reason, RemoteLaneResult? result = null,
+            AcceptanceCheckResult? verdict = null, DateTimeOffset? timeoutAt = null, List<Action>? deferredReports = null)
         {
-            // Closing a timed-out lane also fences off a non-cooperative late completion.
+            RemoteLaneRequest request;
+            IRemoteLaneAttemptDiagnosticsSource? diagnostics;
+            var ended = timeoutAt ?? clock.GetUtcNow();
+            TimeSpan elapsed;
             lock (run.Gate)
             {
-                if (run.Finished) return;
+                if (run.Takeover?.Winner == RemoteLaneExecution.Local)
+                {
+                    if (result is not null) ReportDiscard(run);
+                    return false;
+                }
+                if (run.Finished) return false;
+                if (timeoutAt is not null && (token.IsCancellationRequested || run.Takeover?.LocalStarted == true))
+                {
+                    // The local execution is now responsible for producing a verdict.
+                    run.Finished = run.Takeover?.LocalStarted == true;
+                    return false;
+                }
+                request = run.Request;
+                diagnostics = run.Diagnostics;
+                elapsed = ended >= run.Started ? ended - run.Started : TimeSpan.Zero;
+                if (timeoutAt is not null)
+                {
+                    var command = new GoalAcceptanceVerifier.CommandResult(-1, "", TimedOut: true,
+                        Timeout: CheckTimeout(run), Elapsed: elapsed);
+                    var summary = AcceptanceCommandResultSummary.BuildTimeoutSummary(command);
+                    verdict = new(AcceptanceCommandResultSummary.BuildTimeoutFailureName(run.Check, command),
+                        false, command.ExitCode, $"{reason} lane={request.Lane} {summary}",
+                        DurationMilliseconds: (long)elapsed.TotalMilliseconds, ResultSummary: summary,
+                        FailureClassification: AcceptanceShardCompletionPredicates.TimedOut, TestResultAttemptId: owner.RunId,
+                        CompletionDecision: GoalAcceptanceVerifierTestTelemetry.DecideTestShardCompletion(command,
+                            GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(null)),
+                        TestProjectPath: run.Check.Project);
+                }
+                if (verdict is not null) run.Takeover?.TryDecide(RemoteLaneExecution.Remote);
                 run.Finished = true;
                 run.Verdict = verdict;
-                reason = verdict is null ? "remote-first-fallback: " + reason : reason;
-                var request = run.Request;
-                var lastStatus = run.LastStatus();
+            }
+            reason = verdict is null ? "remote-first-fallback: " + reason : reason;
+            if (deferredReports is null) RecordOutcome();
+            else deferredReports.Add(RecordOutcome);
+            return true;
+
+            void RecordOutcome()
+            {
+                JsonElement? lastStatus = null;
+                try { lastStatus = diagnostics?.Snapshot().LastStatus?.Clone(); }
+                catch (Exception) { }
                 var usage = RemoteLaneResourceUsage.TryRead(lastStatus);
                 var faultOwner = code is RemoteLaneOutcomeCode.Accepted or RemoteLaneOutcomeCode.NotEligibleExclusiveResource or
                     RemoteLaneOutcomeCode.ExecutorToolsMismatch or RemoteLaneOutcomeCode.ExecutorBusy or
                     RemoteLaneOutcomeCode.ShadowSkippedNoExecutor or RemoteLaneOutcomeCode.CancelledAfterGrace ? null : "executor";
-                RemoteExecutorHealthLedger.Append(RemoteExecutorHealthLedger.ResolveStorePath(worktreePath), new(clock.GetUtcNow(),
+                RemoteExecutorHealthLedger.Append(RemoteExecutorHealthLedger.ResolveStorePath(worktreePath), new(ended,
                     request.ExecutorId, request.AttemptId, request.Lane, code,
                     RemoteLaneFaultOwner.Resolve(faultOwner, lastStatus, request.AttemptId),
                     new(request.ExecutorId, request.Lane, request.VerifyingCommitSha, request.CandidateTreeSha, request.MainSha, request.FilterHash, request.ManifestIdentity),
                     result is null ? null : new(result.ExecutorId, result.Lane, result.VerifyingCommitSha, result.ObservedTreeSha, result.MainSha, result.FilterHash, result.ManifestIdentity),
                     reason, GoalId: request.GoalId, RemoteExecutedCount: verdict?.ExecutedTestCount,
-                    RemoteFailingTests: verdict?.FailingTestIdentities, RemoteDurationSeconds: Math.Max(0, (clock.GetUtcNow() - run.Started).TotalSeconds),
+                    RemoteFailingTests: verdict?.FailingTestIdentities, RemoteDurationSeconds: elapsed.TotalSeconds,
                     RemoteTestHostCpuSeconds: usage?.TestHostCpuSeconds, RemoteTestHostPeakWorkingSetBytes: usage?.TestHostPeakWorkingSetBytes,
                     RemoteAvailableMemoryMbMin: usage?.AvailableMemoryMbMin, RemoteResourceSamples: usage?.ResourceSamples));
                 var line = $"REMOTE_FIRST_FOCUSED_EVIDENCE lane={request.Lane} outcome={JsonNamingPolicy.KebabCaseLower.ConvertName(code.ToString())} reason={reason}";
                 Report(line);
             }
         }
+
+        void ReportDiscard(Run run)
+        {
+            lock (run.Gate)
+            {
+                if (run.Discarded) return;
+                run.Takeover?.ReportRemoteCompletion();
+                run.Discarded = true;
+                run.Takeover?.Report("remote-lane-discard", RemoteLaneExecution.Remote);
+            }
+        }
+
     }
 
     private static Run? Candidate(Check check, string attempt, string goal, TimeProvider clock)
@@ -372,6 +637,18 @@ internal static class RemoteFirstFocusedEvidence
     private static void Observe(Task task) => _ = task.ContinueWith(completed => { _ = completed.Exception; },
         CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
+    private static void CancelAndDisposeAfterWork(CancellationTokenSource lifetime, Task work)
+    {
+        var stopping = lifetime.CancelAsync();
+        Observe(work);
+        Observe(stopping);
+        Observe(Task.WhenAll(work, stopping).ContinueWith(completed =>
+        {
+            _ = completed.Exception;
+            lifetime.Dispose();
+        }, TaskScheduler.Default));
+    }
+
     private sealed class Run(Check check, RemoteLaneRequest request, DateTimeOffset started)
     {
         internal object Gate { get; } = new();
@@ -379,24 +656,32 @@ internal static class RemoteFirstFocusedEvidence
         internal RemoteLaneRequest Request { get; set; } = request;
         internal DateTimeOffset Started { get; set; } = started;
         internal double? PredictedSeconds { get; set; }
+        internal double? ObservedSeconds { get; set; }
         internal AcceptanceCheckResult? Verdict { get; set; }
         internal bool Finished { get; set; }
+        internal bool Discarded { get; set; }
+        internal RemoteLaneTakeover? Takeover { get; set; }
         private bool _closed;
         private IRemoteLaneHandle? _handle;
-        internal JsonElement? LastStatus()
+        internal volatile Task? Work;
+        internal IRemoteLaneAttemptDiagnosticsSource? Diagnostics => _handle as IRemoteLaneAttemptDiagnosticsSource;
+        internal bool Attach(IRemoteLaneHandle handle, Action discard)
         {
             lock (Gate)
-            {
-                try { return (_handle as IRemoteLaneAttemptDiagnosticsSource)?.Snapshot().LastStatus?.Clone(); }
-                catch (Exception) { return null; }
-            }
-        }
-        internal bool Attach(IRemoteLaneHandle handle)
-        {
-            lock (Gate)
-                if (!_closed) { _handle = handle; return true; }
+                if (!_closed && !Finished) { _handle = handle; return true; }
+            if (Takeover?.Winner == RemoteLaneExecution.Local && Peek(handle) is not null) discard();
             Cleanup(handle);
             return false;
+        }
+        internal RemoteLaneResult? PeekResult()
+        {
+            IRemoteLaneHandle? handle;
+            lock (Gate) handle = _handle;
+            return handle is null ? null : Peek(handle);
+        }
+        private static RemoteLaneResult? Peek(IRemoteLaneHandle handle)
+        {
+            try { return handle.TryGetResult(); } catch (Exception) { return null; }
         }
         internal void Close()
         {

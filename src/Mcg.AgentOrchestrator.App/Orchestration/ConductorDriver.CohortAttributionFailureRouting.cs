@@ -10,30 +10,6 @@ internal sealed partial class ConductorDriver
         line => ConductorBatchLoop.EmitProgress(line);
     internal Func<Goal, GateReadyCandidateRevisionPair?>? CohortAttributionRevisionReader { get; set; }
 
-    private ConductorAcceptanceCohortRunResult ApplyCohortAttributionFailureVerdicts(
-        ConductorAcceptanceCohortRunResult held,
-        IReadOnlyList<Goal> goals,
-        AcceptanceCohortReceipt receipt,
-        ConductorAutonomyPolicy policy)
-    {
-        if (receipt.Outcome != AcceptanceCohortGateOutcome.Failed ||
-            receipt.Attribution == AcceptanceCohortAttributionOutcome.NotApplicable)
-        {
-            return held;
-        }
-
-        var partitions = _cohortAcceptanceStore!.ReadPartitionReceipts(receipt.Identity.Value)
-            .ToDictionary(partition => partition.GoalId);
-        var memberResults = held.MemberResults.ToDictionary(pair => pair.Key, pair => pair.Value,
-            StringComparer.Ordinal);
-        foreach (var suppliedGoal in goals)
-        {
-            partitions.TryGetValue(suppliedGoal.Id, out var partition);
-            ApplyCohortAttributionVerdict(receipt, suppliedGoal, partition);
-        }
-        return held with { MemberResults = memberResults };
-    }
-
     private ConductorAcceptanceCohortAttributionVerdict ApplyCohortAttributionVerdict(
         AcceptanceCohortReceipt receipt,
         Goal suppliedGoal,
@@ -109,5 +85,5 @@ internal sealed partial class ConductorDriver
     private GateReadyCandidateRevisionPair? ReadCurrentCohortAttributionRevisions(Goal goal) =>
         CohortAttributionRevisionReader is { } readPair
             ? readPair(goal)
-            : ConductorGitRevisionReader.TryReadGoalPair(_executionDirectory, _integrationBranch, goal.Id);
+            : SoloRepairInProcessRevisionReader.TryReadGoalPair(_executionDirectory, _integrationBranch, goal.Id);
 }

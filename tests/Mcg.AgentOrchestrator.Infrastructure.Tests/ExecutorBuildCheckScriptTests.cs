@@ -149,6 +149,7 @@ public sealed class ExecutorBuildCheckScriptTests : IDisposable
         start.Environment.Clear();
         foreach (var item in required) start.Environment[item.Key] = item.Value;
         start.Environment["USERPROFILE"] = _root;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_DOTNET_ISOLATED_ROOT"] = Path.Combine(_root, "isolated-build");
         foreach (var arg in new[] { "-NoProfile", "-File", Path.Combine(_root, "tools", "Invoke-ExecutorJob.ps1"), "-JobPath", path, "-RunRoot", _root })
             start.ArgumentList.Add(arg);

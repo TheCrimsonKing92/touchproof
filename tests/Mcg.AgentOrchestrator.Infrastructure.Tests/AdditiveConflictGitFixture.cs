@@ -101,7 +101,8 @@ internal sealed class AdditiveConflictGitFixture : GoalWorktreeTestBase, IDispos
                 ["rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"], false, out var mergeHead))
             Assert.False(File.Exists(mergeHead.StandardOutput.Trim()));
         else
-            Assert.Equal(1, GitCli.Run(Worktree, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").ExitCode);
+            Assert.Equal(1, InfrastructureTestSupport.RunFixtureGit(
+                Worktree, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).ExitCode);
         var branch = GitProbeRefFileFastPath.TryAnswerMetadata(Worktree, ["branch", "--show-current"], false, out var currentBranch)
             ? currentBranch.StandardOutput.Trim()
             : Git(Worktree, "symbolic-ref", "--short", "HEAD").Trim();
@@ -110,7 +111,7 @@ internal sealed class AdditiveConflictGitFixture : GoalWorktreeTestBase, IDispos
 
     internal static string Git(string path, params string[] args)
     {
-        var result = GitCli.Run(path, args);
+        var result = InfrastructureTestSupport.RunFixtureGit(path, args);
         Assert.True(result.Succeeded && !result.DrainTimedOut, $"git {string.Join(' ', args)}: {result.ExitCode}: {result.Error}");
         return result.Output;
     }

@@ -52,7 +52,7 @@ public sealed class MergeTrainUnattributedFailureSuppressionTests
         var expected = from first in members
                        from second in members
                        where first.GoalId != second.GoalId
-                       select ConductorAcceptanceCohortSelector.PairFingerprint(first, second);
+                       select GroupedPairFingerprint.Compute(first, second);
         Assert.Equal(members.Count * (members.Count - 1), actual.Count);
         Assert.Equal(expected.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
     }

@@ -4,6 +4,8 @@ This command and setup reference preserves the earlier README operator material.
 
 Use `driver-usage register`, `driver-usage collect`, and `driver-usage report` to associate a driving session, record usage, and compare intervals. See [Driver token accounting](driver-token-accounting.md) for examples and coverage.
 
+`driver-usage report` adds a `Context per call` line for each Claude Code session. Only individual allocated segments count, and a segment needs known fresh input, cache reads and cache writes to contribute. The line shows the included call count, median and maximum context, the target, the count strictly above target and the excluded unknown-segment count. The target defaults to 400000 tokens. Pass `--context-target <positive-integer>` to override it. Other surfaces display a message that per-call context is not reported.
+
 ## Git launch measurements
 
 `gate-stats git [--last <n>] [--top <k>]` reads the last measured gates (default 10)
@@ -114,6 +116,8 @@ dotnet run --no-build --project src\Mcg.AgentOrchestrator.App\Mcg.AgentOrchestra
 ## Windows Setup
 
 On a new host, run `.\mcg-orchestrator.cmd host-exclusions --apply` once from an elevated PowerShell using the same account that runs the orchestrator. `host-exclusions` without a switch reports each required root as `present` or `missing` and changes nothing. Without elevation it prints the required roots and one command to run in an elevated PowerShell. `--apply` requires elevation, adds only missing exclusions, re-reads the list, and returns nonzero if any required root remains missing or a cmdlet fails. The verb never removes exclusions and is never run automatically. NuGet packages follow `NUGET_PACKAGES` when set, otherwise the user profile's `.nuget\packages`; a `globalPackagesFolder` set only in NuGet.Config is not detected.
+
+`user-path-sweep` reports stale sandbox entries in the current Windows user's PATH. With `--apply`, it saves the full prior value to a timestamped file in `user-path-backups` under the orchestrator state directory, removes the stale entries from the user registry PATH, and verifies the stored value. The printed backup path identifies the file for manual recovery.
 
 From a checkout, use the launcher when you do not want to repeat the project path:
 
@@ -299,6 +303,7 @@ dotnet run --project src\Mcg.AgentOrchestrator.App\Mcg.AgentOrchestrator.App.csp
 ```text
 doctor
 host-exclusions [--apply]
+user-path-sweep [--apply]
 provider-smoke [openai|anthropic|ollama] [--confirm-paid-smoke] [task-number]
 author-draft <backlog-id-prefix>
 goal <objective>

@@ -43,11 +43,11 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
         Assert.Equal(expected, DeveloperReducedPackagePolicy.Applies(role, identity, enabled));
 
     [Xunit.Theory]
-    [Xunit.InlineData(AgentRole.Developer, false, ContextDeliveryMode.MandatoryFile, AgentCatalog.OpenAiSolSubscriptionModelAlias)]
-    [Xunit.InlineData(AgentRole.Developer, true, ContextDeliveryMode.OnDemandFile, "another-codex-model")]
-    [Xunit.InlineData(AgentRole.Planner, true, ContextDeliveryMode.MandatoryFile, AgentCatalog.OpenAiSolSubscriptionModelAlias)]
+    [Xunit.InlineData(AgentRole.Developer, false, false, ContextDeliveryMode.MandatoryFile, AgentCatalog.OpenAiSolSubscriptionModelAlias)]
+    [Xunit.InlineData(AgentRole.Developer, true, true, ContextDeliveryMode.OnDemandFile, "another-codex-model")]
+    [Xunit.InlineData(AgentRole.Planner, true, false, ContextDeliveryMode.MandatoryFile, AgentCatalog.OpenAiSolSubscriptionModelAlias)]
     public void PrepareTaskForwardsOptInToTheRecordedPackage(
-        AgentRole role, bool enabled, ContextDeliveryMode expectedMode, string modelName)
+        AgentRole role, bool enabled, bool expectedReduced, ContextDeliveryMode expectedMode, string modelName)
     {
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
@@ -71,7 +71,7 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
                 integrationBranch: "main", reducedDeveloperPackage: enabled);
 
             var receipt = Assert.IsType<WorkerContextPackageReceipt>(prepared.Task.LastDispatch?.ContextPackageReceipt);
-            Assert.Equal(enabled, receipt.ReducedDeveloperPackage);
+            Assert.Equal(expectedReduced, receipt.ReducedDeveloperPackage);
             Assert.Equal(expectedMode, Section(receipt, Timeline).DeliveryMode);
             var policy = Section(receipt, "policy/worker-policy.md");
             Assert.Equal(ContextDeliveryMode.InlineFull, policy.DeliveryMode);
@@ -82,7 +82,7 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
 
             Assert.True(File.Exists(prepared.PromptPath));
             var restored = Assert.IsType<WorkerContextPackageReceipt>(prepared.Task.LastDispatch?.ContextPackageReceipt);
-            Assert.Equal(enabled, restored.ReducedDeveloperPackage);
+            Assert.Equal(expectedReduced, restored.ReducedDeveloperPackage);
             Assert.Equal(expectedMode, Section(restored, Timeline).DeliveryMode);
             var restoredPolicy = Section(restored, "policy/worker-policy.md");
             Assert.Equal(policy.ContentHash, restoredPolicy.ContentHash);

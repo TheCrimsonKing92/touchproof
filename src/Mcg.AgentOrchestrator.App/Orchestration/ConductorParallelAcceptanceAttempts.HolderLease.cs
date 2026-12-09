@@ -20,25 +20,64 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         if (attempt.ExecutionProtocol == "in-process")
             return attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && !IsReconciled(attempt);
         var binding = AcceptanceHolderBinding.For(attempt);
+        if (MissingHolderLeaseReservation(attempt, binding) is { } missing) return missing;
         if (attempt.HolderContractVersion == 1 || File.Exists(binding.LeasePath))
-            return HolderLease.Read(binding).Phase is not ("Released" or "Cancelled");
+            return ReservesHolderLeaseReadOnly(attempt, binding);
         return LegacyHolderSettlementReason(attempt) is null ||
             attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && File.Exists(attempt.ResultPath);
     }
+
+    // A holder-contract attempt whose lease file is gone cannot be read. A reconciled one is
+    // settled; an unreconciled one keeps its reservation rather than being counted as free.
+    private static bool? MissingHolderLeaseReservation(ConductorParallelAcceptanceAttempt attempt,
+        AcceptanceHolderBinding binding) =>
+        attempt.HolderContractVersion == 1 && AcceptanceHolderLease.IsMissing(binding)
+            ? !IsReconciled(attempt)
+            : null;
 
     internal bool OwnsWorkspaceReadOnly(ConductorParallelAcceptanceAttempt attempt)
     {
         if (attempt.ExecutionProtocol == "in-process")
             return attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running && !IsReconciled(attempt);
         var binding = AcceptanceHolderBinding.For(attempt);
+        if (MissingHolderLeaseReservation(attempt, binding) is { } missing) return missing;
         if (attempt.HolderContractVersion == 1 || File.Exists(binding.LeasePath))
-            return HolderLease.Read(binding).Phase is not ("Released" or "Cancelled");
+            return ReservesHolderLeaseReadOnly(attempt, binding);
         return LegacyHolderSettlementReason(attempt) is null;
+    }
+
+    private bool ReservesHolderLeaseReadOnly(
+        ConductorParallelAcceptanceAttempt attempt, AcceptanceHolderBinding binding)
+    {
+        try
+        {
+            return HolderLease.Read(binding).Phase is not ("Released" or "Cancelled");
+        }
+        catch (Exception ex) when (attempt.HolderContractVersion == 1 && IsMissingHolderRead(ex, binding))
+        {
+            return !IsReconciled(attempt);
+        }
+    }
+
+    private static bool IsMissingHolderRead(Exception ex, AcceptanceHolderBinding binding) =>
+        (ex is FileNotFoundException or DirectoryNotFoundException) && AcceptanceHolderLease.IsMissing(binding);
+
+    private static bool IsReconciledMissingHolder(ConductorParallelAcceptanceAttempt attempt) =>
+        attempt.HolderContractVersion == 1 && IsReconciled(attempt) &&
+        AcceptanceHolderLease.IsMissing(AcceptanceHolderBinding.For(attempt));
+
+    private bool MissingHolderReservesCapacity(ConductorParallelAcceptanceAttempt attempt)
+    {
+        if (IsReconciled(attempt)) return false;
+        RecordHolderHold(attempt, "holder-lease-absent");
+        return true;
     }
 
     private bool ReservesHolderLease(ConductorParallelAcceptanceAttempt attempt)
     {
         var binding = AcceptanceHolderBinding.For(attempt);
+        if (AcceptanceHolderLease.IsMissing(binding)) return MissingHolderReservesCapacity(attempt);
+
         AcceptanceHolderObservation observation;
         try
         {
@@ -48,7 +87,13 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 _ = HolderLease.ReconcileUnclaimed(binding, new(attempt.OwnerProcessId, started, image));
             }
             observation = HolderLease.Observe(binding);
+            if (observation.LeaseAbsent && AcceptanceHolderLease.IsMissing(binding))
+                return MissingHolderReservesCapacity(attempt);
             if (observation.CanAdopt) _ = HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind));
+        }
+        catch (Exception ex) when (IsMissingHolderRead(ex, binding))
+        {
+            return MissingHolderReservesCapacity(attempt);
         }
         catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is { } fault)
         {

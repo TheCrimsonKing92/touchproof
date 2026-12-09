@@ -11,7 +11,9 @@ internal static class CliReadOnlyStartupHydration
         IReadOnlyList<string> args,
         IOrchestratorStateRepository stateRepository)
     {
-        if (CliKeyedGoalCreationSubmission.IsCommand(args) || CliReadOnlyCommandRunner.IsReadOnlyCommand(args))
+        if (CliKeyedGoalCreationSubmission.IsCommand(args) ||
+            CliPersistentStateRunner.IsIntentOnlyAttentionCommand(args) ||
+            CliReadOnlyCommandRunner.IsReadOnlyCommand(args))
             return (null, false);
 
         var kernel = await stateRepository.LoadAsync();
@@ -31,7 +33,8 @@ internal static class CliReadOnlyStartupHydration
         Action? onReadOnlyDeclined = null,
         ConductorLoopLeaseController? startupLoopLease = null)
     {
-        if (!hydrated && !CliKeyedGoalCreationSubmission.IsCommand(args))
+        if (!hydrated && !CliKeyedGoalCreationSubmission.IsCommand(args) &&
+            !CliPersistentStateRunner.IsIntentOnlyAttentionCommand(args))
         {
             if (CliReadOnlyCommandRunner.TryExecute(args, stateRepository, workspace, providers, ref agents, ref workerProfiles, ref currentGoal, out var changed))
                 return changed;

@@ -828,6 +828,7 @@ public sealed class DispatchHostLifetimeHandoffTests : CliCommandTestBase
             {
                 startInfo.Environment[item.Name] = item.Value!;
             }
+            DotnetChildProfileEnvironment.Apply(startInfo.Environment);
 
             startInfo.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = workingDirectory;
             startInfo.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] =

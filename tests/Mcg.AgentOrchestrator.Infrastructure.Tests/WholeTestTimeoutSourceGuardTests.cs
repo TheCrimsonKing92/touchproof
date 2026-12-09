@@ -30,6 +30,75 @@ public sealed class WholeTestTimeoutSourceGuardTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    [Fact]
+    public void FindingRoundBatchCompletionTestsUseSharedWholeTestFailsafe()
+    {
+        var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",
+            "Mcg.AgentOrchestrator.Infrastructure.Tests", nameof(FindingRoundBatchCompletionTests) + ".cs");
+        Assert.True(File.Exists(path), $"Test source file missing: {path}");
+
+        var (timeoutCount, rejectedLines) = FindNonSharedTimeoutArguments(File.ReadAllText(path));
+        Assert.True(timeoutCount > 0, $"No Timeout arguments found in {path}");
+        Assert.True(rejectedLines.Count == 0, string.Join(Environment.NewLine, rejectedLines
+            .Select(line => $"{path}:{line}: Timeout must use TestHangGuard.WholeTestMilliseconds.")));
+    }
+
+    [Theory]
+    [InlineData(nameof(FindingRoundRedFanOutScenarioTests))]
+    [InlineData(nameof(ConductorDriverTestsGreenTesterFindingDelivery))]
+    [InlineData(nameof(ConductorDriverTestsFindingEvidenceApparatusFailure))]
+    [InlineData(nameof(ConductorDriverTestsUnchangedCandidateFindingRoute))]
+    [InlineData(nameof(ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied))]
+    [InlineData(nameof(ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected))]
+    [InlineData(nameof(ConductorBatchLoopTestsDrainStop))]
+    [InlineData(nameof(ConductorBatchLoopTestsExplicitParkReconciliation))]
+    [InlineData(nameof(ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests))]
+    [InlineData(nameof(ConductorBatchLoopTestsOperatorIntentBoundary))]
+    [InlineData(nameof(ConductorModelBindingSnapshotTests))]
+    [InlineData(nameof(ConductorPanelProviderAvailabilityTests))]
+    [InlineData(nameof(GateObligationSelectorDeveloperRoutingTests))]
+    [InlineData(nameof(KeyedRepositoryEvidenceExecutionTests))]
+    public void FindingRoundSiblingClassesUseSharedWholeTestFailsafe(string className)
+    {
+        var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",
+            "Mcg.AgentOrchestrator.Infrastructure.Tests", className + ".cs");
+        Assert.True(File.Exists(path), $"Test source file missing: {path}");
+
+        var (timeoutCount, rejectedLines) = FindNonSharedTimeoutArguments(File.ReadAllText(path));
+        Assert.True(timeoutCount > 0, $"No Timeout arguments found in {path}");
+        Assert.True(rejectedLines.Count == 0, string.Join(Environment.NewLine, rejectedLines
+            .Select(line => $"{path}:{line}: Timeout must use TestHangGuard.WholeTestMilliseconds.")));
+    }
+
+    [Theory]
+    [InlineData("CrossTickHangFailsafeMilliseconds")]
+    [InlineData("30_000")]
+    [InlineData("global::TestHangGuard.WholeTestMilliseconds")]
+    [InlineData("(TestHangGuard.WholeTestMilliseconds)")]
+    [InlineData("TestHangGuard.WholeTestMilliseconds / 10")]
+    [InlineData("Other.TestHangGuard.WholeTestMilliseconds")]
+    [InlineData("TestHangGuard.Bound")]
+    [InlineData("Guard.WholeTestMilliseconds")]
+    [InlineData("TestHangGuard->WholeTestMilliseconds")]
+    public void SharedTimeoutDetectorRejectsOtherExpressions(string expression)
+    {
+        var source = $"[Xunit.Theory(\n    Timeout = {expression})]\nclass C {{}}";
+        var (timeoutCount, rejectedLines) = FindNonSharedTimeoutArguments(source);
+        Assert.Equal(1, timeoutCount);
+        Assert.Equal(new[] { 2 }, rejectedLines);
+    }
+
+    [Theory]
+    [InlineData("[Fact(Timeout = TestHangGuard.WholeTestMilliseconds)] class C {}", 1)]
+    [InlineData("[Fact(Timeout = TestHangGuard /* comment */ .\n WholeTestMilliseconds)] class C {}", 1)]
+    [InlineData("[Fact(DisplayName = \"Timeout = 30_000\")] class C {}", 0)]
+    public void SharedTimeoutDetectorAllowsSharedBoundAndUnrelatedText(string source, int expectedCount)
+    {
+        var (timeoutCount, rejectedLines) = FindNonSharedTimeoutArguments(source);
+        Assert.Equal(expectedCount, timeoutCount);
+        Assert.Empty(rejectedLines);
+    }
+
     [Theory]
     [InlineData("[Fact(Timeout = 30_000)]", 1)]
     [InlineData("[Xunit.Theory(Timeout = 30000)]", 1)]
@@ -255,6 +324,31 @@ public sealed class WholeTestTimeoutSourceGuardTests
             }
         }
         return lines;
+    }
+
+    internal static (int TimeoutCount, IReadOnlyList<int> RejectedLines) FindNonSharedTimeoutArguments(string source)
+    {
+        var tree = CSharpSyntaxTree.ParseText(source);
+        var timeoutCount = 0;
+        var rejectedLines = new List<int>();
+        foreach (var argument in tree.GetRoot().DescendantNodes().OfType<AttributeArgumentSyntax>())
+        {
+            if (argument.NameEquals?.Name.Identifier.ValueText != "Timeout")
+                continue;
+
+            timeoutCount++;
+            if (argument.Expression is not MemberAccessExpressionSyntax
+                {
+                    Expression: IdentifierNameSyntax { Identifier.Text: nameof(TestHangGuard) },
+                    OperatorToken.Text: ".",
+                    Name: IdentifierNameSyntax { Identifier.Text: nameof(TestHangGuard.WholeTestMilliseconds) },
+                })
+            {
+                rejectedLines.Add(tree.GetLineSpan(argument.Span).StartLinePosition.Line + 1);
+            }
+        }
+
+        return (timeoutCount, rejectedLines);
     }
 
     internal static IReadOnlyList<string> FindFixedDurationTaskWaits(string source)

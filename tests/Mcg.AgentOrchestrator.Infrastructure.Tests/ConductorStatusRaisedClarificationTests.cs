@@ -156,6 +156,7 @@ public sealed class ConductorStatusRaisedClarificationTests
             "Loop build: unavailable",
             "Generation: unavailable (no supervisor build recorded)",
             "Latest tick: unavailable",
+            "User PATH: unavailable (fixture)",
             "Non-terminal goals: 1",
             $"  {Goal} | Draft | role=Researcher",
             "Pending clarifications: 0; human waits: 0",
@@ -205,7 +206,8 @@ public sealed class ConductorStatusRaisedClarificationTests
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
             workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(null),
-            bootTime: () => DateTimeOffset.UnixEpoch, mainCommit: () => "def456", output: output, error: error));
+            bootTime: () => DateTimeOffset.UnixEpoch, mainCommit: () => "def456", output: output, error: error,
+            userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
         Assert.Equal("", error.ToString());
         return output.ToString();
     }

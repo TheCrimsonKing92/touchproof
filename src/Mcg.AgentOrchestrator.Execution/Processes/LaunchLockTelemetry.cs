@@ -133,6 +133,7 @@ internal sealed class LaunchLockAttribution
 {
     private Func<string?>? provider;
     private readonly ConcurrentDictionary<string, ClassCounters> counters = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Site, string Reason), long> scannerDeclines = new();
     private readonly Func<LaunchLockEntryPoint, LaunchLockSite> captureSite;
 
     internal LaunchLockAttribution(Func<LaunchLockEntryPoint, LaunchLockSite>? captureSite = null) =>
@@ -141,6 +142,21 @@ internal sealed class LaunchLockAttribution
     internal bool IsActive => Volatile.Read(ref provider) is not null;
 
     internal void SetProvider(Func<string?>? value) => Volatile.Write(ref provider, value);
+
+    internal void RecordScannerDecline(string site, string reason)
+    {
+        if (IsActive)
+            scannerDeclines.AddOrUpdate((site, reason), 1, static (_, count) => count + 1);
+    }
+
+    internal IEnumerable<string> FormatScannerDeclines(int processId)
+    {
+        foreach (var row in scannerDeclines.OrderByDescending(pair => pair.Value)
+                     .ThenBy(pair => pair.Key.Site, StringComparer.Ordinal)
+                     .ThenBy(pair => pair.Key.Reason, StringComparer.Ordinal))
+            yield return FormattableString.Invariant(
+                $"{LaunchLockTelemetry.ScannerDeclineMarker} pid={processId} site={LaunchLockTelemetry.FormatKey(row.Key.Site)} reason={LaunchLockTelemetry.FormatKey(row.Key.Reason)} declines={row.Value}");
+    }
 
     internal string? CaptureCpuClass()
     {
@@ -182,6 +198,9 @@ internal sealed class LaunchLockAttribution
     internal IReadOnlyList<LaunchLockSiteSnapshot> SiteSnapshot() =>
         counters.SelectMany(pair => pair.Value.SiteSnapshot(pair.Key)).ToArray();
 
+    internal IReadOnlyList<LaunchLockSiteSnapshot> ShapeSnapshot() =>
+        counters.SelectMany(pair => pair.Value.ShapeSnapshot(pair.Key)).ToArray();
+
     internal IReadOnlyDictionary<string, long[]> ImageSnapshot() =>
         counters.ToDictionary(pair => pair.Key, pair => pair.Value.Images.Snapshot(), StringComparer.Ordinal);
 
@@ -196,6 +215,10 @@ internal sealed class LaunchLockAttribution
         internal void RecordSite(LaunchLockSite site) => sites.AddOrUpdate(site, 1, static (_, count) => count + 1);
 
         internal IEnumerable<LaunchLockSiteSnapshot> SiteSnapshot(string key) =>
+            sites.GroupBy(pair => new LaunchLockSite(pair.Key.Site, pair.Key.Git))
+                .Select(group => new LaunchLockSiteSnapshot(key, group.Key, group.Sum(pair => pair.Value)));
+
+        internal IEnumerable<LaunchLockSiteSnapshot> ShapeSnapshot(string key) =>
             sites.Select(pair => new LaunchLockSiteSnapshot(key, pair.Key, pair.Value));
 
         internal void Record(LaunchLockEntryPoint entry, long createTicks)
@@ -216,6 +239,7 @@ internal sealed class LaunchLockAttribution
 
 internal static class LaunchLockTelemetry
 {
+    internal const string ScannerDeclineMarker = "LAUNCH_LOCK_SCANNER_DECLINE";
     private static readonly AsyncLocal<Capture?> ActiveCapture = new();
     internal static LaunchLockCounters Process { get; } = new();
     internal static LaunchLockAttribution Attribution { get; } = new();
@@ -277,6 +301,8 @@ internal static class LaunchLockTelemetry
             }
             foreach (var line in LaunchLockSiteFormatter.FormatBySite(classes, attribution.SiteSnapshot(), processId))
                 yield return line;
+            foreach (var line in LaunchLockSiteFormatter.FormatByShape(classes, attribution.ShapeSnapshot(), processId))
+                yield return line;
             if (ReferenceEquals(attribution, Attribution) && attribution.IsActive)
             {
                 LaunchLockChildCpuTracker.Live.FlushExited();
@@ -284,6 +310,8 @@ internal static class LaunchLockTelemetry
                 foreach (var line in LaunchLockClassMemoryLedger.Live.FormatMemoryByClass(processId)) yield return line;
                 yield return GitAncestryMemo.FormatSummary(processId);
             }
+            foreach (var line in attribution.FormatScannerDeclines(processId))
+                yield return line;
         }
     }
 

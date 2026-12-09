@@ -232,6 +232,61 @@ public sealed class OwnerGoalChangeSummaryRangeReuseTests
         Assert.Equal(2, reads);
     }
 
+    [Fact]
+    public async Task CancelledQueuedInitiator_ImmediateRetryGetsFreshRead()
+    {
+        for (var iteration = 0; iteration < 500; iteration++)
+        {
+            var entered = Signal();
+            var release = Signal();
+            var cache = new OwnerGoalRangeReadCache(async (_, candidate, token) =>
+            {
+                if (candidate == Candidate)
+                {
+                    entered.SetResult();
+                    await release.Task.WaitAsync(token);
+                }
+                return Files($"M {candidate}.cs");
+            });
+
+            using var holderRequest = cache.BeginRangeRequest();
+            var holder = cache.SharedChangesAsync(holderRequest, new(Basis, Candidate), Token);
+            await TestHangGuard.WaitAsync(entered.Task, $"holder entered in iteration {iteration}");
+
+            using var queuedToken = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            using var queuedRequest = cache.BeginRangeRequest();
+            var range = new OwnerGoalRangeReadCache.CommittedRange(Moved, Next);
+            var queuedRead = cache.SharedChangesAsync(queuedRequest, range, queuedToken.Token);
+            using var resumeCancellation = new ManualResetEventSlim();
+            // Callbacks run newest first. Let the caller's wait cancel before the semaphore wait can cancel.
+            using var cancellationGate = queuedToken.Token.Register(() => resumeCancellation.Wait(Token));
+            var queuedCaller = queuedRead.WaitAsync(queuedToken.Token);
+            var cancellation = queuedToken.CancelAsync();
+
+            using var retryRequest = cache.BeginRangeRequest();
+            Task<CommittedGoalChanges> retry;
+            try
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TestHangGuard.WaitAsync(
+                    queuedCaller, $"queued caller cancelled in iteration {iteration}"));
+                Assert.False(queuedRead.IsCompleted);
+                retry = cache.SharedChangesAsync(retryRequest, range, Token);
+                Assert.NotSame(queuedRead, retry);
+                Assert.False(retry.IsCompleted);
+            }
+            finally
+            {
+                resumeCancellation.Set();
+                release.SetResult();
+                await cancellation;
+            }
+
+            await TestHangGuard.WaitAsync(holder, $"holder completed in iteration {iteration}");
+            var retried = await TestHangGuard.WaitAsync(retry, $"retry completed in iteration {iteration}");
+            Assert.Equal([$"M {Next}.cs"], retried.Files);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

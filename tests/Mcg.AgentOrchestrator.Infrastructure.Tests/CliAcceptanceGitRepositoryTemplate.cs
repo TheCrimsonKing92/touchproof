@@ -23,7 +23,7 @@ internal static class CliAcceptanceGitRepositoryTemplate
         try
         {
             Directory.CreateDirectory(root);
-            RunGit(root, "init", "-b", "main");
+            RunGit(root, "init", "-b", "main", "--template=");
             RunGit(root, "config", "user.email", "tests@example.com");
             RunGit(root, "config", "user.name", "CLI Tests");
             File.WriteAllText(Path.Combine(root, "DOGFOOD_LOG.md"), "# Dogfood Log" + Environment.NewLine);

@@ -7,21 +7,14 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class ConductorBatchLoopTestsPrelandedRelaunchCheckpoint : AcceptanceCohortWorkflowTests
 {
     [Fact]
-    public void PassedCohortReceipt_EvictedCompletedMembersAreSavedOnceBeforeRelaunch() =>
-        AssertPrelandedRelaunch(mergeTrain: false);
-
-    [Fact]
-    public void PassedMergeTrainReceipt_EvictedCompletedMembersAreSavedOnceBeforeRelaunch() =>
-        AssertPrelandedRelaunch(mergeTrain: true);
-
-    private static void AssertPrelandedRelaunch(bool mergeTrain)
+    public void PassedMergeTrainReceipt_EvictedCompletedMembersAreSavedOnceBeforeRelaunch()
     {
         var repo = CreateReducedAcceptanceCohortRepository();
         try
         {
             AddAcceptanceManifest(repo);
             var kernel = new AgentOrchestratorKernel();
-            var goals = Enumerable.Range(0, mergeTrain ? 3 : 2)
+            var goals = Enumerable.Range(0, 3)
                 .Select(index => CreateCompletedGoal(kernel, $"Prelanded member {index}", repo)).ToArray();
             var paths = new[]
             {
@@ -41,34 +34,24 @@ public sealed class ConductorBatchLoopTestsPrelandedRelaunchCheckpoint : Accepta
                     CriterionEvidenceOwner.Acceptance, "test",
                     CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: candidate);
             }
+            var trx = WritePassingTrx(repo, "preland-relaunch-green.trx");
             var verifier = new BackgroundGateStartHarness.ScriptedAcceptanceVerifier(
                 new AcceptanceVerificationResult(true, false, 0, null,
                     Checks: [new AcceptanceCheckResult("preland", true, 0, null)],
-                    TestResultPaths: [WritePassingTrx(repo, "preland-relaunch-green.trx")]));
+                    TestResultPaths: [trx]));
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var cleanup = CreateIsolatedCleanupContext(repo).Hooks;
             var driver = new ConductorDriver(kernel, workspace, verifier,
                 AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
                 runAcceptanceAttemptsInCurrentProcess: true,
-                cleanupHooks: CreateIsolatedCleanupContext(repo).Hooks);
+                cleanupHooks: cleanup);
             new BackgroundGateStartHarness().Inline(driver);
-            if (mergeTrain)
-            {
-                var started = driver.RunMergeTrain(ProjectTrainSelection(driver, goals), goals,
-                    ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-                Assert.Contains("outcome=inflight", started.Detail, StringComparison.Ordinal);
-                var store = new MergeTrainAcceptanceStore(
-                    Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
-                Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
-            }
-            else
-            {
-                var started = driver.RunAcceptanceCohort(ProjectSelection(driver, goals[0], goals[1]), goals,
-                    ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-                Assert.Contains("outcome=inflight", started.Detail, StringComparison.Ordinal);
-                var store = new CohortAcceptanceStore(
-                    Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-                Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
-            }
+            var started = driver.RunMergeTrain(ProjectTrainSelection(driver, goals), goals,
+                ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
+            Assert.Contains("outcome=inflight", started.Detail, StringComparison.Ordinal);
+            var store = new MergeTrainAcceptanceStore(
+                Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
+            Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
 
             var saved = new List<(GoalId GoalId, GoalStatus Status)>();
             var relaunchCalls = 0;

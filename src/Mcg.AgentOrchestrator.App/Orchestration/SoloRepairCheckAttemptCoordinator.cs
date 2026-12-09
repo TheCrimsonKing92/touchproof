@@ -157,6 +157,19 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
 
     internal int CountLiveAttempts() => InspectAttempts().Count(item => item.Live);
 
+    internal bool HasLiveAttemptFor(GoalId goal, Func<SoloRepairCheckRequest, bool> isCurrentRequest)
+    {
+        if (!Directory.Exists(_root)) return false;
+        foreach (var directory in Directory.EnumerateDirectories(_root))
+        {
+            if (Read(Path.Combine(directory, MetadataFile)) is not { Outcome: "running" } attempt ||
+                (attempt.Batch is { } batch && batch.GoalId != goal.Value) ||
+                !HasLiveOwner(attempt)) continue;
+            if (Members(attempt).Any(isCurrentRequest)) return true;
+        }
+        return false;
+    }
+
     private IEnumerable<(SoloRepairCheckAttempt? Attempt, bool Live)> InspectAttempts()
     {
         if (!Directory.Exists(_root)) yield break;

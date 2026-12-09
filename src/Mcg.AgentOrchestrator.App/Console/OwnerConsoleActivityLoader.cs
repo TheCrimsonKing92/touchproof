@@ -5,7 +5,8 @@ internal interface IOwnerConsoleActivityLoader
     Task<OwnerConsoleActivityLoad> LoadAsync(IReadOnlyCollection<string> boardGoalIds, CancellationToken token);
 }
 
-internal sealed record OwnerConsoleActivityLoad(IReadOnlyList<OwnerConductEvent> Recent, DateTimeOffset? LastActivity, int LandedToday = 0);
+internal sealed record OwnerConsoleActivityLoad(IReadOnlyList<OwnerConductEvent> Recent, DateTimeOffset? LastActivity,
+    int LandedToday = 0, IReadOnlyList<OwnerConductEvent>? RestartContext = null);
 
 internal sealed class OwnerConsoleActivityLoader(string conductPath, string lifecycleDirectory, TimeProvider clock)
     : IOwnerConsoleActivityLoader, IAsyncDisposable
@@ -27,11 +28,12 @@ internal sealed class OwnerConsoleActivityLoader(string conductPath, string life
                 var history = OwnerConsoleStartupActivity.ReadHistory(conductPath,
                     lifecycle.Count == 0 ? null : lifecycle.Min(item => item.Timestamp), clock, token);
                 var recent = history.Recent.ToList();
+                var restart = new OwnerRestartHistory(history.RestartContext);
                 token.ThrowIfCancellationRequested();
-                foreach (var item in lifecycle) OwnerConsoleStartupActivity.Append(recent, item, OwnerConsoleStartupActivity.MaxRawEvents);
+                foreach (var item in lifecycle) restart.Append(recent, item);
                 token.ThrowIfCancellationRequested();
                 return Task.FromResult(new OwnerConsoleActivityLoad(recent, history.LastActivity ?? Events.LastActivity,
-                    Math.Max(OwnerConsoleLandedToday.Count(lifecycleDirectory, clock), history.LandedToday)));
+                    Math.Max(OwnerConsoleLandedToday.Count(lifecycleDirectory, clock), history.LandedToday), restart.Context));
             }
             catch (OperationCanceledException)
             {

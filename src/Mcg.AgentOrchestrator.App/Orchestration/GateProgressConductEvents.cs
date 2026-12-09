@@ -9,16 +9,10 @@ internal static class GateProgressConductEvents
     internal static void Append(
         ConductEventLogWriter writer,
         GoalId goalId,
-        AcceptanceGateProgress progress)
+        AcceptanceGateProgress progress,
+        ConductEventRecordingLossReporter? lossReporter = null)
     {
-        if (!writer.AppendRequired(
-                "gate-progress",
-                goalId.Value[..8],
-                Format(progress)))
-        {
-            throw new IOException(
-                $"Required gate progress event could not be appended for goal {goalId.Value[..8]}.");
-        }
+        RecordProgress(writer, goalId.Value[..8], Format(progress), lossReporter);
     }
 
     internal static void AppendCohort(
@@ -26,7 +20,8 @@ internal static class GateProgressConductEvents
         AcceptanceCohortIdentity identity,
         IReadOnlyList<AcceptanceCohortMemberBinding> bindings,
         AcceptanceGateProgress progress,
-        string? outerAttemptId = null)
+        string? outerAttemptId = null,
+        ConductEventRecordingLossReporter? lossReporter = null)
     {
         var members = string.Join(',', bindings.Select(member => member.GoalId.Value[..8]));
         foreach (var member in bindings)
@@ -40,26 +35,15 @@ internal static class GateProgressConductEvents
                 $"output_bytes={progress.OutputBytes} heartbeat={FormatConductToken(progress.HeartbeatPath)}" + progress.ShardOutcomeTokens +
                 (progress.ExecutionId is null ? "" : $" execution={FormatConductToken(progress.ExecutionId)}") +
                 (outerAttemptId is null ? "" : $" outer_attempt={FormatConductToken(outerAttemptId)}");
-            if (!writer.AppendRequired("gate-progress", goalId, detail))
-            {
-                throw new IOException(
-                    $"Required cohort gate progress event could not be appended for goal {goalId}.");
-            }
+            RecordProgress(writer, goalId, detail, lossReporter);
         }
     }
 
-    internal static void AppendCohortAttributionStart(
-        ConductEventLogWriter writer,
-        AcceptanceCohortIdentity identity,
-        IReadOnlyList<AcceptanceCohortMemberBinding> bindings)
+    private static void RecordProgress(
+        ConductEventLogWriter writer, string goalId, string detail, ConductEventRecordingLossReporter? lossReporter)
     {
-        var members = string.Join(',', bindings.Select(member => member.GoalId.Value[..8]));
-        ConductorGateProgressLog.TryAppend(
-            writer,
-            goalId: null,
-            $"ATTRIBUTION_START cohort={identity.Value[..Math.Min(18, identity.Value.Length)]} " +
-            $"members={members} scope=attribution",
-            eventKind: "cohort-attribution");
+        if (writer.AppendGateProgress(goalId, detail) is { } failure)
+            (lossReporter ?? ConductEventRecordingLossReporter.Shared).ReportOnce(writer, failure);
     }
 
     internal static string Format(AcceptanceGateProgress progress) =>

@@ -123,6 +123,92 @@ public sealed class DriverUsageCommandTests
     }
 
     [Theory]
+    [InlineData(null, "target=400000 above-target=1")]
+    [InlineData("500001", "target=500001 above-target=0")]
+    public void Report_SummarizesAllocatedClaudeCallsAgainstTheTarget(string? target, string expectedTargetAndCount)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
+        var store = new SqliteDriverUsageStore(workspace.DriverUsageStorePath);
+        Directory.CreateDirectory(workspace.GoalLifecycleEventsDirectory);
+        var start = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);
+        var precision = TimeSpan.FromSeconds(1);
+        var association = new DriverSessionAssociation("ctx", "driver", DriverSurface.ClaudeCode, "source",
+            Path.Combine(workspace.RootDirectory, "source.jsonl"), null, new(start, start.AddSeconds(4)), null);
+        Assert.True(store.Register("claude", association));
+        Assert.True(store.RecordCollection("claude", "collect-claude", new(
+        [
+            new("first", 1, start, precision, "alias", new(10000, 350000, 40000, 1000000, null)),
+            new("second", 2, start.AddSeconds(1), precision, "alias", new(10000, 450001, 40000, null, null)),
+            new("partial", 3, start.AddSeconds(2), precision, "alias", new(10000, null, 40000, 1, null)),
+            new("outside", 4, start.AddSeconds(3), precision, "alias", new(900000, 0, 0, 1, null))
+        ], [])));
+
+        string[] args = ["driver-usage", "report", "--context", "ctx", "--from", start.ToString("O"),
+            "--to", start.AddSeconds(3).ToString("O")];
+        if (target is not null)
+            args = [.. args, "--context-target", target];
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CliDriverUsageCommand.Run(args, workspace, output, error));
+        Assert.Empty(error.ToString());
+        var summary = Assert.Single(output.ToString().Split(Environment.NewLine),
+            line => line.StartsWith("  Context per call", StringComparison.Ordinal));
+        Assert.Equal("  Context per call (fresh input + cache reads + cache writes, allocated segments only): " +
+            $"calls=2 median=450000.5 max=500001 {expectedTargetAndCount} unknown-segments=1", summary);
+    }
+
+    [Fact]
+    public void Report_StatesContextPerCallIsNotReportedForCodex()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        SqliteDriverUsageStore.Setup(workspace.DriverUsageStorePath);
+        var store = new SqliteDriverUsageStore(workspace.DriverUsageStorePath);
+        Directory.CreateDirectory(workspace.GoalLifecycleEventsDirectory);
+        var start = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);
+        var association = new DriverSessionAssociation("ctx", "driver", DriverSurface.CodexCli, "source",
+            Path.Combine(workspace.RootDirectory, "source.jsonl"), null, new(start, start.AddSeconds(1)), null);
+        Assert.True(store.Register("codex", association));
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CliDriverUsageCommand.Run(["driver-usage", "report", "--context", "ctx", "--from", start.ToString("O"),
+            "--to", association.Interval.To.ToString("O")], workspace, output, error));
+        Assert.Empty(error.ToString());
+        Assert.Contains("  Context per call: not reported for CodexCli.", output.ToString().Split(Environment.NewLine));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("1.5")]
+    [InlineData("+5")]
+    [InlineData("9223372036854775808")]
+    public void Report_RejectsInvalidContextTarget(string target)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(1, CliDriverUsageCommand.Run(["driver-usage", "report", "--context-target", target], fixture.Workspace, output, error));
+        Assert.Equal("Error: --context-target requires a positive integer.", error.ToString().TrimEnd());
+    }
+
+    [Fact]
+    public void Report_RejectsRepeatedContextTarget()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(1, CliDriverUsageCommand.Run(["driver-usage", "report", "--context-target", "1", "--CONTEXT-TARGET", "2"],
+            fixture.Workspace, output, error));
+        Assert.Equal("Error: Unexpected or repeated option '--CONTEXT-TARGET'.", error.ToString().TrimEnd());
+    }
+
+    [Theory]
     [InlineData("live-last-dispatch")]
     [InlineData("live-inline-history")]
     [InlineData("live-table-history")]

@@ -210,6 +210,7 @@ public sealed class ConsoleOwnershipCliCommandTests : IDisposable
         start.Environment.Clear();
         foreach (var key in new[] { "PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "ProgramFiles", "PSModulePath" })
             if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[VerifiedRepositoryRoot.VariableName] = repo;
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
             Path.Combine(repo, "scripts", "Get-ConsoleOwnership.ps1"), "-SnapshotPath", paths.Snapshot,

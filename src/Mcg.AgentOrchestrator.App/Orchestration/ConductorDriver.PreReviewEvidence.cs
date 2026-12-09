@@ -6,6 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
+    internal PreReviewPlanningAttemptCoordinator? PreReviewPlanningAttempts { get; set; }
+
     private readonly object _testImpactDegradedEventLock = new();
     private readonly HashSet<(string GoalId, string CandidateSha)> _testImpactDegradedCandidates = [];
     private ConductEventLogWriter? _testImpactDegradedEventWriter;
@@ -57,18 +59,15 @@ internal sealed partial class ConductorDriver
         GoalLifecycleState fromState,
         out ConductorAdvanceResult result)
     {
-        result = default!;
-        var reviewerTask = goal.Tasks.FirstOrDefault(task => task.RequiredRole == AgentRole.Reviewer);
-        if (reviewerTask is null ||
-            reviewerTask.Status != WorkTaskStatus.Assigned ||
-            !TasksBefore(goal, reviewerTask).All(task => task.Status == WorkTaskStatus.Completed))
-        {
-            return false;
-        }
+        var (reviewerTask, planningHold) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-prereview-planning",
+            () => PreReviewPlanningAttemptCoordinator.PrepareReviewer(goal, PreReviewPlanningAttempts, _testImpactPlanMemo, fromState));
+        result = planningHold is null ? default! : MakeResult(goal.Id.Value, goalPrefix, policy, planningHold);
+        if (reviewerTask is null)
+            return planningHold is not null;
 
         var context = _getPreReviewEvidenceContext(goal);
-        var (failingIdentities, laneClasses) = FailedGateFocusedClasses.ReadSets(
-            goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory);
+        var (failingIdentities, laneClasses) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-failed-gate-classes",
+            () => FailedGateFocusedClasses.ReadSets(goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory));
         context = PreReviewEvidenceContextBuilder.WithFailedGateClasses(
             context, failingIdentities, laneClasses,
             laneAdditions => _failedGateLaneCostOverride?.Invoke(laneAdditions) ??
@@ -184,7 +183,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        var (candidate, requestContext) = RetainedFailedFocusedEvidenceReader.CreatePreReviewRequest(
+        var (candidate, requestContext) = FocusedEvidenceAttemptDeadline.CreatePreReviewRequest(
             goal, context, policy, _getFindingEvidenceEngineSettings);
         ConductorParallelAcceptanceAttemptDecision attemptDecision;
         try
@@ -218,8 +217,8 @@ internal sealed partial class ConductorDriver
                     $"pre-review-evidence:{attemptDecision.Attempt.AttemptId}", ConductorHoldOwner.BackgroundAttempt));
             return true;
         }
-
-        if (attemptDecision.Kind == ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun ||
+        var overdue = FocusedEvidenceAttemptDeadline.CreatePreReviewTimeout(attemptDecision, context.FocusedRequest);
+        if ((attemptDecision.Kind == ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun && overdue is null) ||
             attemptDecision.Run?.Exception is
                 DotnetBuildSlotsBusyException or
                 BuildLockBlockedException or
@@ -252,7 +251,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        var evidence = attemptDecision.Run?.FocusedEvidence ?? new FocusedEvidenceRunResult(
+        var evidence = overdue ?? attemptDecision.Run?.FocusedEvidence ?? new FocusedEvidenceRunResult(
             context.FocusedRequest,
             Accepted: false,
             Passed: false,

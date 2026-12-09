@@ -39,7 +39,112 @@ internal static class AcceptanceLaneDurationStore
             FileName);
 
     internal static double ResolveSortSeconds(AcceptanceManifestCheck check) =>
-        CurrentScope.Value?.ResolveSortSeconds(check) ?? check.EstimatedSerialSeconds;
+        check.SelectedCosts?.Seconds ?? CurrentScope.Value?.ResolveSortSeconds(check) ?? check.EstimatedSerialSeconds;
+
+    internal static BatchReport CreateBatchReport(IReadOnlyList<AcceptanceManifestCheck> dispatchedChecks,
+        IReadOnlyList<AcceptanceManifestCheck> deferredChecks, Func<string, ExecutionTiming?> remoteTiming,
+        Action<string>? progress, AcceptanceSelectedExecutionSession selectedExecution) =>
+        new(dispatchedChecks.Concat(deferredChecks)
+                .Where(check => GoalAcceptanceVerifier.TryGetInfrastructurePartitionId(check, out _, out _)).ToArray(),
+            dispatchedChecks.Count(check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase)),
+            remoteTiming, progress, selectedExecution.ReadSelectedProjectClassCosts(dispatchedChecks.Concat(deferredChecks)));
+
+    internal sealed record ExecutionTiming(TimeSpan Elapsed, string Status, string Location);
+
+    internal static string FormatLaneDuration(AcceptanceManifestCheck check, double predicted, ExecutionTiming? execution)
+    {
+        var actual = execution?.Elapsed.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ??
+            "unavailable";
+        var lane = GoalAcceptanceVerifier.QuoteProgressToken(check.Name);
+        var indivisible = check.SelectedCosts?.Indivisible == true ? "true" : "false";
+        var fallbackOversized = check.SelectedCosts?.FallbackOversized == true ? " fallback_oversized=true" : "";
+        return FormattableString.Invariant(
+            $"LANE_DURATION lane={lane} predicted_seconds={predicted:0.###} actual_seconds={actual} status={execution?.Status ?? "not-started"} location={execution?.Location ?? "unassigned"} indivisible={indivisible}{fallbackOversized}");
+    }
+
+    internal sealed class BatchReport : IDisposable
+    {
+        private readonly IReadOnlyDictionary<AcceptanceManifestCheck, double> _predictions;
+        private readonly ConcurrentDictionary<AcceptanceManifestCheck, ExecutionTiming> _local = new();
+        private readonly Func<string, ExecutionTiming?> _remoteTiming;
+        private readonly Action<string>? _progress;
+
+        internal BatchReport(IReadOnlyList<AcceptanceManifestCheck> checks, int executableLaneCount,
+            Func<string, ExecutionTiming?> remoteTiming, Action<string>? progress,
+            IEnumerable<(string Name, bool IsFallback)>? projectClassCosts = null)
+        {
+            _predictions = checks.Distinct().ToDictionary(check => check, ResolveSortSeconds);
+            _remoteTiming = remoteTiming;
+            _progress = progress;
+            try
+            {
+                var selected = new HashSet<string>(StringComparer.Ordinal);
+                var fallback = new HashSet<string>(StringComparer.Ordinal);
+                var oversized = 0;
+                foreach (var check in _predictions.Keys)
+                {
+                    if (check.SelectedCosts is not { } costs) continue;
+                    selected.UnionWith(costs.ClassSeconds.Keys);
+                    if (costs.FallbackClasses is { } fallbackClasses) fallback.UnionWith(fallbackClasses);
+                    if (costs.FallbackOversized) oversized++;
+                }
+                foreach (var (name, isFallback) in projectClassCosts ?? [])
+                {
+                    selected.Add(name);
+                    if (isFallback) fallback.Add(name);
+                }
+
+                WriteProgress(FormattableString.Invariant(
+                    $"SELECTED_COST selected={selected.Count} measured={selected.Count - fallback.Count} fallback={fallback.Count} lanes={executableLaneCount} fallback_oversized={oversized}"));
+            }
+            catch (Exception) { /* Timing observations cannot change the gate verdict. */ }
+        }
+
+        internal async Task<(AcceptanceCheckResult Result, bool Retried)> MeasureLocalAsync(
+            AcceptanceManifestCheck check, TimeProvider timeProvider,
+            Func<Task<(AcceptanceCheckResult Result, bool Retried)>> execute, Func<bool>? superseded = null)
+        {
+            if (!_predictions.ContainsKey(check)) return await execute().ConfigureAwait(false);
+            var started = timeProvider.GetTimestamp();
+            try
+            {
+                var run = await execute().ConfigureAwait(false);
+                if (!run.Result.TestResultIsExplicitCrossAttemptReuse)
+                    Record(run.Result.Passed ? "passed" : "failed");
+                return run;
+            }
+            catch (Exception exception)
+            {
+                Record(exception is OperationCanceledException ? "canceled" : "failed");
+                throw;
+            }
+
+            // A local takeover that lost the lane leaves the deciding remote execution's timing in place.
+            void Record(string status)
+            {
+                if (superseded?.Invoke() != true)
+                    _local[check] = new(timeProvider.GetElapsedTime(started), status, "local");
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (var (check, predicted) in _predictions)
+            {
+                try
+                {
+                    WriteProgress(FormatLaneDuration(check, predicted, _local.GetValueOrDefault(check) ?? _remoteTiming(check.Name)));
+                }
+                catch (Exception) { /* Timing observations cannot change the gate verdict. */ }
+            }
+        }
+
+        private void WriteProgress(string line)
+        {
+            Console.WriteLine(line);
+            _progress?.Invoke(line);
+        }
+    }
 
     internal static (double? MedianSeconds, int Samples) ResolveObservedSeconds(AcceptanceManifestCheck check) =>
         CurrentScope.Value?.ResolveObservedSeconds(check) ?? (null, 0);

@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 
 // Parallel-safe: each test owns its cursor directory and uses an injected clock.
 public sealed class StorageRetentionResumeCursorTests
@@ -124,4 +125,74 @@ public sealed class StorageRetentionResumeCursorTests
 
     private static StorageRetentionResumeCursor Open(RetentionReclaimFixture fixture, DateTimeOffset? now = null) =>
         StorageRetentionResumeCursor.Open(fixture.OrchestratorDirectory, now ?? Now, Window);
+
+    [Xunit.Theory]
+    [Xunit.InlineData(PreReview)]
+    [Xunit.InlineData(Acceptance)]
+    public void Run_PreReviewGoalDirectoryThrows_RecordsUndecidableAndCompletesFamily(string failingFamily)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        const string failingGoal = RetentionReclaimFixture.CompletedId;
+        const string laterGoal = RetentionReclaimFixture.FailedId;
+        var (failingGateLog, failingPreReviewLog) = WriteCandidates(failingGoal);
+        var (laterGateLog, laterPreReviewLog) = WriteCandidates(laterGoal);
+        var (failingLog, expectedFamily) = failingFamily == PreReview
+            ? (failingPreReviewLog, EvidenceArtifactFamily.PreReviewEvidenceAttempts)
+            : (failingGateLog, EvidenceArtifactFamily.AcceptanceGateAttempts);
+        var failingDirectory = Path.GetDirectoryName(failingLog)!;
+        bool? acceptanceComplete = null;
+        bool? preReviewComplete = null;
+
+        var result = StorageRetentionMaintenance.Run(fixture.LogDirectory, fixture.OrchestratorDirectory,
+            fixture.ExecutionDirectory,
+            [fixture.Goal(failingGoal, GoalStatus.Completed), fixture.Goal(laterGoal, GoalStatus.Completed)], Now,
+            mtpResultsRoot: Path.Combine(fixture.ExecutionDirectory, "empty-mtp"),
+            beforeGoalJournalArchiveForTests: () =>
+            {
+                // Observe the persisted family state before a successful pass clears its cursor.
+                var cursor = Open(fixture);
+                acceptanceComplete = cursor.ShouldSkip(Acceptance, "zzzz");
+                preReviewComplete = cursor.ShouldSkip(PreReview, "zzzz");
+            },
+            attemptDirectoryEnumeratorForTests: directory =>
+                string.Equals(directory, failingDirectory, StringComparison.OrdinalIgnoreCase)
+                    ? throw new InvalidOperationException("fixture goal directory enumeration failure")
+                    : Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories),
+            storageHealthSnapshotWriter: new FixtureRootedStorageHealthWriter(fixture.ExecutionDirectory).Writer);
+
+        Assert.False(result.Failed);
+        var failure = Assert.Single(result.Decisions,
+            decision => decision.Reason == "goal-directory-sweep-failed");
+        Assert.Equal(expectedFamily, failure.Family);
+        Assert.Equal(EvidenceRetentionAction.RetainedUndecidable, failure.Action);
+        Assert.Equal(failingGoal, failure.GoalId);
+        Assert.Equal(failingDirectory, failure.Path);
+        Assert.Equal(nameof(InvalidOperationException), failure.FailureExceptionType);
+        Assert.True(File.Exists(failingLog));
+        foreach (var laterLog in new[] { laterGateLog, laterPreReviewLog })
+        {
+            Assert.False(File.Exists(laterLog), laterLog);
+            Assert.Contains(result.Decisions, decision => decision.GoalId == laterGoal &&
+                decision.Path == laterLog && decision.Action == EvidenceRetentionAction.Deleted);
+        }
+        Assert.Equal(2, result.PreReviewDirectoriesVisited);
+        Assert.Equal(failingFamily == PreReview ? 1 : 0, result.PreReviewDirectoryFailures);
+        Assert.True(acceptanceComplete);
+        Assert.True(preReviewComplete);
+
+        (string GateLog, string PreReviewLog) WriteCandidates(string goalId)
+        {
+            var gateLog = fixture.WriteFlatAttempt(goalId, "previous", 1, 20);
+            fixture.WriteFlatAttempt(goalId, "final", 2, 2);
+            var preReviewDirectory = Path.Combine(fixture.AttemptRoot(PreReview), goalId);
+            Directory.CreateDirectory(preReviewDirectory);
+            foreach (var source in Directory.EnumerateFiles(Path.GetDirectoryName(gateLog)!))
+            {
+                var copy = Path.Combine(preReviewDirectory, Path.GetFileName(source));
+                File.Copy(source, copy);
+                File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(source));
+            }
+            return (gateLog, Path.Combine(preReviewDirectory, Path.GetFileName(gateLog)));
+        }
+    }
 }

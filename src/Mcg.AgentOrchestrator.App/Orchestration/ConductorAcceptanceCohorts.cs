@@ -345,9 +345,6 @@ internal static class ConductorAcceptanceCohortSelector
         return null;
     }
 
-    internal static string PairFingerprint(GateReadyCandidateProjection first, GateReadyCandidateProjection second) =>
-        $"{first.GoalId.Value}:{first.OwnChangeIdentity ?? first.CandidateRevision}:{second.GoalId.Value}:{second.OwnChangeIdentity ?? second.CandidateRevision}:{first.MainRevision}";
-
     private static ConductorAcceptanceCohortPairExclusion? FindExclusion(
         GateReadyCandidateProjection first,
         GateReadyCandidateProjection second,
@@ -411,7 +408,7 @@ internal static class ConductorAcceptanceCohortSelector
                 ConductorAcceptanceCohortPairExclusionReason.SerializedResourceOverlap,
                 sharedResource);
         }
-        if (suppressedPairFingerprints is { Count: > 0 } && suppressedPairFingerprints.Contains(PairFingerprint(first, second)))
+        if (suppressedPairFingerprints is { Count: > 0 } && suppressedPairFingerprints.Contains(GroupedPairFingerprint.Compute(first, second)))
         {
             return Excluded(first, second, ConductorAcceptanceCohortPairExclusionReason.SuppressedInteraction);
         }
@@ -457,32 +454,8 @@ internal static class ConductorAcceptanceCohortAttribution
 }
 internal sealed partial class ConductorDriver
 {
-    internal IReadOnlyList<ConductorAcceptanceCohortSelection> FindLandablePassedCohortSelections(
-        IReadOnlyList<ConductorSpeculativeAcceptanceCandidate> candidates) =>
-        PassedCohortReceiptReplay.FindLandableSelections(
-            _cohortAcceptanceStore, candidates, ReadSuppressedCohortPairs, HasCurrentPassedCohortIdentity);
-
-    internal AcceptanceCohortReceipt? ReadCurrentPassedCohortReceipt(ConductorAcceptanceCohortSelection selection) =>
-        _cohortAcceptanceStore?.ReadPassedReceiptsForGoal(selection.Members[0].GoalId)
-            .FirstOrDefault(receipt => HasCurrentPassedCohortIdentity(selection, receipt));
-
-    internal bool HasFinalizedCohortLanding(GoalId goalId) =>
-        _cohortAcceptanceStore?.ReadFinalizedLandingsForGoal(goalId).Count > 0;
-
-    private bool HasCurrentPassedCohortIdentity(
-        ConductorAcceptanceCohortSelection selection,
-        AcceptanceCohortReceipt receipt) =>
-        GroupedGateIdentityInspector.HasCurrentPassedCohortIdentity(selection, receipt,
-            _cohortKernel, _cohortWorkspace, _cohortAcceptanceVerifier, _integrationBranch, _cohortCleanupHooks);
-
-    // A background cohort gate that faulted is parked here as a typed fault instead of being rethrown
-    // into the conduct tick, and drained by the next RunAcceptanceCohort call for the same member pair.
     private readonly ConcurrentDictionary<string, ConductorAcceptanceCohortGateFault> _cohortGateFaults =
         new(StringComparer.Ordinal);
-    // Transient cohort-gate faults counted per member pair. The pair fingerprint moves with the main
-    // revision, so counting by fingerprint would reset before the cap and loop forever; the member pair
-    // is the stable identity of "this cohort keeps faulting".
-    private readonly ConcurrentDictionary<string, int> _cohortGateFaultCounts = new(StringComparer.Ordinal);
     private readonly object _cohortGateRegistrationSync = new();
 
     private int _cohortGateSweepCount;
@@ -578,7 +551,7 @@ internal sealed partial class ConductorDriver
         var run = new CohortGateRun(
             _utcNow(),
             selection.Members.Select(member => member.GoalId.Value).ToHashSet(StringComparer.Ordinal),
-            ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+            GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
             completion);
         return TryRegisterCohortGateRun(CohortGateMemberPairKey(selection), run, out _, afterSweep);
     }
@@ -587,26 +560,7 @@ internal sealed partial class ConductorDriver
         $"outcome=inflight owner={string.Join('+', run.MemberGoalIds.OrderBy(id => id, StringComparer.Ordinal))} " +
         $"fingerprint={run.PairFingerprint} elapsed_ms={Math.Max(0L, (long)(now - run.StartedAt).TotalMilliseconds)}";
 
-    // Observes this member pair's completed background gate, if any, and takes the fault it parked. Called
-    // before the ordinary cohort path so a faulted pair is reported as data instead of being restarted as a
-    // fresh gate, and so the exception is never observed by a GetAwaiter().GetResult() on the tick thread.
-    private ConductorAcceptanceCohortGateFault? TakeCohortGateFault(
-        ConductorAcceptanceCohortSelection selection)
-    {
-        var memberPairKey = CohortGateMemberPairKey(selection);
-        if (_cohortGateRuns.TryGetValue(memberPairKey, out var run) &&
-            run.Completion.Task.IsCompleted &&
-            _cohortGateRuns.TryRemove(memberPairKey, out var completed))
-        {
-            ObserveCohortGateCompletion(memberPairKey, completed);
-        }
-
-        SweepCompletedCohortGateRuns();
-        return _cohortGateFaults.TryRemove(memberPairKey, out var fault) ? fault : null;
-    }
-
-    // Observes a completed background cohort gate without rethrowing: a fault is parked as typed data
-    // for its member pair, and a clean completion clears that pair's transient-fault count.
+    // Observe background gate faults without rethrowing into the conduct tick.
     private void ObserveCohortGateCompletion(string memberPairKey, CohortGateRun run)
     {
         if (run.Completion.Task.Exception is { } aggregate)
@@ -619,14 +573,10 @@ internal sealed partial class ConductorDriver
                 run.MemberGoalIds,
                 run.PairFingerprint,
                 aggregate.InnerExceptions.Count == 1 ? aggregate.InnerExceptions[0] : aggregate);
-            return;
         }
-
-        _cohortGateFaultCounts.TryRemove(memberPairKey, out _);
     }
 
-    // Publishes an already-completed background cohort gate run for the selection's member pair so the
-    // drain path can be exercised without standing up a live gate.
+    // Publishes an already-completed gate run for grouped admission tests.
     internal void PublishCompletedCohortGateRunForTests(
         ConductorAcceptanceCohortSelection selection,
         Exception? fault)
@@ -645,31 +595,7 @@ internal sealed partial class ConductorDriver
         _cohortGateRuns[CohortGateMemberPairKey(selection)] = new CohortGateRun(
             _utcNow(),
             selection.Members.Select(member => member.GoalId.Value).ToHashSet(StringComparer.Ordinal),
-            ConductorAcceptanceCohortSelector.PairFingerprint(selection.Members[0], selection.Members[1]),
+            GroupedPairFingerprint.Compute(selection.Members[0], selection.Members[1]),
             completion);
-    }
-
-    private ConductorAcceptanceCohortRunResult CohortGateFaulted(
-        IReadOnlyList<Goal> orderedGoals,
-        ConductorAutonomyPolicy policy,
-        ConductorAcceptanceCohortGateFault fault)
-    {
-        var goals = orderedGoals.Where(goal => fault.MemberGoalIds.Contains(goal.Id.Value)).ToArray();
-        var detail =
-            $"outcome=gate-fault fingerprint={fault.PairFingerprint} fault={fault.FaultType} " +
-            $"detail={BoundCohortDetail(fault.Message)}";
-        return new ConductorAcceptanceCohortRunResult(
-            Receipt: null,
-            goals.ToDictionary(
-                goal => goal.Id.Value,
-                goal => MakeResult(
-                    goal.Id.Value,
-                    goal.Id.Value[..8],
-                    policy,
-                    new ConductorAdvanceOutcome.Held(
-                        GoalLifecycleState.Verified,
-                        $"Acceptance cohort gate faulted: {detail}")),
-                StringComparer.Ordinal),
-            detail);
     }
 }

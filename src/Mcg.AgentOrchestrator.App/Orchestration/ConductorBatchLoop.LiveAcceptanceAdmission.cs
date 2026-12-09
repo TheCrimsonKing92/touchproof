@@ -23,14 +23,14 @@ internal sealed partial class ConductorBatchLoop
         string Reason,
         ConductorHoldOwner Owner = ConductorHoldOwner.None);
 
-    private sealed record ActiveParallelAcceptanceReservations(
+    internal sealed record ActiveParallelAcceptanceReservations(
         IReadOnlyList<ConductorParallelAcceptanceAttempt> Attempts,
         List<ConductorParallelAcceptanceCandidate> Candidates,
         HashSet<string> AttemptIds,
         HashSet<int> StableSlotIndexes,
         Exception? Failure = null);
 
-    private static ActiveParallelAcceptanceReservations BuildActiveParallelAcceptanceReservations(
+    internal static ActiveParallelAcceptanceReservations BuildActiveParallelAcceptanceReservations(
         ConductorParallelAcceptanceAttemptCoordinator coordinator,
         IReadOnlyCollection<Goal> goals)
     {
@@ -56,8 +56,25 @@ internal sealed partial class ConductorBatchLoop
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             RecordActivationAdmissionFailure();
+            (coordinator.ReportAdmissionCensusFailure ?? EmitAdmissionCensusFailure)(ex);
             return new ActiveParallelAcceptanceReservations([], [], [], [], ex);
         }
+    }
+
+    private static void EmitAdmissionCensusFailure(Exception ex) => EmitProgress(FormatAdmissionCensusFailure(ex));
+    private static string FormatAdmissionCensusFailure(Exception ex) =>
+        $"LIVE_ACCEPTANCE_CENSUS_FAILED type={ex.GetType().FullName} message={SanitizeReason(ex.Message)}";
+
+    internal static Action<Exception> CreateAdmissionCensusFailureReporter(
+        Func<ConductorTickStepLedger?> currentTick, Action<string> emit)
+    {
+        ConductorTickStepLedger? lastFailedTick = null;
+        return ex =>
+        {
+            var tick = currentTick();
+            if (tick is null || !ReferenceEquals(Interlocked.Exchange(ref lastFailedTick, tick), tick))
+                emit(FormatAdmissionCensusFailure(ex));
+        };
     }
 
     internal static LiveAcceptanceCensus BuildLiveAcceptanceCensus(
@@ -142,6 +159,8 @@ internal sealed partial class ConductorBatchLoop
     private void ConfigureAcceptanceOccupantSources(ConductorDriver driver, Func<int> acceptanceWidth)
     {
         var coordinator = driver.ParallelAcceptanceAttemptCoordinator;
+        coordinator.ReportAdmissionCensusFailure =
+            CreateAdmissionCensusFailureReporter(() => _stepLedger, line => EmitProgress(line));
         if (_mainFullVerification is { } scheduledVerification)
             coordinator.GetMainFullVerificationRunId = () => scheduledVerification.ActiveRunId;
         _steward?.UseAcceptanceOccupants(() =>
@@ -239,28 +258,8 @@ internal sealed partial class ConductorBatchLoop
         ConductorAutonomyPolicy policy,
         int slotIndex,
         out Exception? exception,
-        out string? declineReason)
-    {
-        exception = null;
-        declineReason = null;
-        try
-        {
-            return driver.TryBuildParallelAcceptanceCandidate(goal, policy, slotIndex, out declineReason);
-        }
-        catch (Exception ex)
-        {
-            exception = ex;
-            return null;
-        }
-    }
-
-    private static string FormatParallelAcceptanceCandidateUnavailable(Exception exception) =>
-        exception is ConductorDriver.EvidenceMutationLeaseUnavailableException
-            ? exception.Message
-            : $"parallel acceptance candidate unavailable; retry on next conduct tick: {SanitizeReason(exception.Message)}";
-
-    private static string FormatParallelAcceptanceCandidateUnavailableDetail(Exception exception) =>
-        SanitizeReason(exception.Message);
+        out string? declineReason) =>
+        SoloAcceptanceCandidatePreparation.TryBuild(driver, goal, policy, slotIndex, out exception, out declineReason);
 
     internal static IReadOnlyList<Goal> OrderParallelAcceptanceEligibleGoals(IReadOnlyList<Goal> eligible) => GoalSchedulingOrder.ForAcceptance(eligible);
 }

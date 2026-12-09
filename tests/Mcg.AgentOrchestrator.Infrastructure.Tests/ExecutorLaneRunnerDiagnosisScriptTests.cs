@@ -260,6 +260,7 @@ public sealed class ExecutorLaneRunnerDiagnosisScriptTests : IDisposable
         start.Environment.Clear();
         foreach (var item in required) start.Environment[item.Key] = item.Value;
         start.Environment["USERPROFILE"] = _root;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["LOCALAPPDATA"] = Path.Combine(_root, "local-app-data");
         start.Environment["PROGRAMFILES"] = programFiles;
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-File",

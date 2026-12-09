@@ -295,7 +295,7 @@ public sealed class NonHomeManifestDerivedSelectionAuditTests
 
         private static void Git(string root, params string[] args)
         {
-            var result = GitCli.Run(root, args);
+            var result = InfrastructureTestSupport.RunFixtureGit(root, args);
             Assert.True(result.Succeeded, $"git {string.Join(' ', args)}: {result.Error}");
         }
 

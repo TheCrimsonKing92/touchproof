@@ -52,7 +52,6 @@ public sealed class FastForwardEqualCommitSkipTests : GoalWorktreeTestBase
             Assert.Equal(path, actualPath);
             Assert.Equal(baseHead, Head(path));
             Assert.Equal("fix on base", File.ReadAllText(Path.Combine(path, "landed-fix.txt")));
-            Assert.True(Count(launches, "status") > 0);
             Assert.True(Count(launches, "merge") > 0);
         }
         finally
@@ -80,7 +79,6 @@ public sealed class FastForwardEqualCommitSkipTests : GoalWorktreeTestBase
             Assert.Equal(ownHead, Head(path));
             Assert.Equal("developer work", File.ReadAllText(Path.Combine(path, "goal-work.txt")));
             Assert.False(File.Exists(Path.Combine(path, "landed-fix.txt")));
-            Assert.True(Count(launches, "status") > 0);
             Assert.True(Count(launches, "merge") > 0);
         }
         finally
@@ -110,7 +108,6 @@ public sealed class FastForwardEqualCommitSkipTests : GoalWorktreeTestBase
             Assert.Equal(oldHead, Head(path));
             Assert.Equal(dirtyBytes, File.ReadAllBytes(Path.Combine(path, "seed.txt")));
             Assert.False(File.Exists(Path.Combine(path, "landed-fix.txt")));
-            Assert.True(Count(launches, "status") > 0);
             Assert.Equal(0, Count(launches, "merge"));
         }
         finally
@@ -119,8 +116,10 @@ public sealed class FastForwardEqualCommitSkipTests : GoalWorktreeTestBase
         }
     }
 
-    [Fact]
-    public void UnresolvableBase_StillChecksStatusAndAttemptsMerge()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnresolvableBase_StillChecksStatusAndAttemptsMerge(bool forceScannerDecline)
     {
         var repo = CreateSeededRepository();
         try
@@ -134,13 +133,16 @@ public sealed class FastForwardEqualCommitSkipTests : GoalWorktreeTestBase
             Assert.NotEqual(0, RunGitExitCode(repo, "rev-parse", "--verify", "refs/heads/missing-base"));
             Assert.Empty(RunGitOutput(path, "status", "--porcelain"));
 
+            using var decline = forceScannerDecline
+                ? WorktreeChangeSetScanner.ForceDecline(nameof(UnresolvableBase_StillChecksStatusAndAttemptsMerge))
+                : null;
             var (actualPath, launches) = EnsureWithLaunches(repo, goalId, "missing-base");
 
             Assert.Equal(path, actualPath);
             Assert.Equal(oldHead, Head(path));
             Assert.Equal(seed, File.ReadAllBytes(Path.Combine(path, "seed.txt")));
-            // Positive control: the same observer used for absence assertions sees both launches.
-            Assert.True(Count(launches, "status") > 0);
+            if (forceScannerDecline)
+                Assert.Equal(1, Count(launches, "status"));
             Assert.True(Count(launches, "merge") > 0);
         }
         finally
@@ -168,6 +170,7 @@ public sealed class FastForwardEqualCommitSkipTests : GoalWorktreeTestBase
         Assert.NotEqual("<unknown>", identity);
         HostCapacitySlotGitCensus.EnsureInstalled(nameof(FastForwardEqualCommitSkipTests));
         var window = Assert.IsType<HostCapacitySlotGitCensus.Window>(HostCapacitySlotGitCensus.Shared.Open(identity));
+        var declinesBefore = WorktreeChangeSetScanner.ThreadFallbackCount;
         string path;
         HostCapacitySlotGitCensus.GitLaunchDelta? launches;
         try
@@ -178,6 +181,9 @@ public sealed class FastForwardEqualCommitSkipTests : GoalWorktreeTestBase
         {
             launches = window.Close();
         }
-        return (path, Assert.IsType<HostCapacitySlotGitCensus.GitLaunchDelta>(launches));
+        var launchDelta = Assert.IsType<HostCapacitySlotGitCensus.GitLaunchDelta>(launches);
+        // Ensure falls back to one status launch for each scanner decline.
+        Assert.Equal(WorktreeChangeSetScanner.ThreadFallbackCount - declinesBefore, (long)Count(launchDelta, "status"));
+        return (path, launchDelta);
     }
 }

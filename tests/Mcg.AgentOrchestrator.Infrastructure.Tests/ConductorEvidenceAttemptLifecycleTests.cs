@@ -1323,7 +1323,7 @@ public sealed class ConductorEvidenceAttemptLifecycleTests
         Assert.Equal(5, fixture.Events("EVIDENCE_START").Count);
         fixture.Clock.Advance(TimeSpan.FromMinutes(9) + TimeSpan.FromSeconds(41));
 
-        Assert.Equal($"PRE_REVIEW_FOCUSED_EVIDENCE_RUNNING: attempt 5, 9m41s elapsed (attempt={attempt.AttemptId})",
+        Assert.Equal($"PRE_REVIEW_FOCUSED_EVIDENCE_RUNNING: attempt 5, 9m41s elapsed of 55m5s bound (attempt={attempt.AttemptId})",
             fixture.Coordinator.DescribeFocusedEvidenceHold(attempt));
     }
 

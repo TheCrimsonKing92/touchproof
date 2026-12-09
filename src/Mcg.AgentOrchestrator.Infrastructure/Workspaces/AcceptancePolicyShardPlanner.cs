@@ -138,9 +138,111 @@ internal static partial class AcceptancePolicyShardPlanner
             _ => "run-dotnet-shards"
         };
 
+    internal static (IReadOnlyList<(AcceptanceManifestCheck Check, AcceptanceObligationRetainedCheck Receipt)> Retained,
+        IReadOnlyList<AcceptanceObligationUnresolvedSelector> Unresolved) ResolveObligationRetainedChecks(
+        string worktreePath, DotnetShardDisposition disposition, IReadOnlyList<string>? changedFiles,
+        IReadOnlyList<string>? obligationSelectors, IReadOnlyList<AcceptanceManifestCheck> manifestChecks,
+        Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>>? projectClasses)
+    {
+        if (disposition == DotnetShardDisposition.RunDotnetShards || obligationSelectors is not { Count: > 0 })
+            return ([], []);
+
+        // Use the project path as the resolver's coverage key. The manifest check keeps its name.
+        var projects = manifestChecks.Where(check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
+                check.Project?.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) == true && !IsFocusedProjectDotnetCheck(check))
+            .Select(check => (Path: Path.GetFullPath(check.Project!, worktreePath), Check: check))
+            .DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(item => item.Path, item => item.Check, StringComparer.OrdinalIgnoreCase);
+        if (projects.Count == 0)
+            return ([], obligationSelectors.Distinct(StringComparer.Ordinal)
+                .Select(selector => new AcceptanceObligationUnresolvedSelector(selector, "no-whole-project-dotnet-check")).ToArray());
+
+        var inventoryFailures = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        T? ReadProjectInventory<T>(string path, Func<T?> read) where T : class
+        {
+            try
+            {
+                return read();
+            }
+            catch (Exception error) when (error is InvalidDataException or System.Xml.XmlException ||
+                AcceptanceTestSourceResolver.IsResolutionFailure(error))
+            {
+                var relativePath = Path.GetRelativePath(worktreePath, path).Replace('\\', '/');
+                inventoryFailures.Add(relativePath, $"{error.GetType().Name}: {error.Message}");
+                return null;
+            }
+        }
+
+        Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>?>? readClasses = projectClasses;
+        readClasses ??= CreateObligationProjectInventoryReader(worktreePath, projects.Keys,
+            path => ReadProjectInventory(path, () => ImpactReplayChangedSourceRouting.ReadTestProject(path)));
+        var inventories = new Dictionary<string, AcceptanceWholeProjectCheckInventory>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, check) in projects)
+        {
+            var classesForProject = ReadProjectInventory(path, () => readClasses(check.Project!));
+            if (classesForProject is not null)
+                inventories.Add(path, new(path, check.Project!, classesForProject));
+        }
+
+        var failureDetail = inventoryFailures.Count == 0 ? null :
+            string.Join("; ", inventoryFailures.Select(item => $"{item.Key}: {item.Value}"));
+        AcceptanceObligationUnresolvedSelector ExplainMissing(string selector, string reason,
+            IReadOnlyList<string>? closestCandidates = null)
+        {
+            // Any failed project could hold a well-formed selector that had no match.
+            var detail = failureDetail is not null && AcceptanceUnresolvedObligationSelector.IsWellFormed(selector)
+                ? failureDetail : null;
+            return new(selector, detail is null ? reason : "project-inventory-unavailable")
+            {
+                Detail = detail,
+                ClosestCandidateClassNames = closestCandidates
+            };
+        }
+
+        var classes = inventories.Values.SelectMany(item => item.Classes).ToArray();
+        if (classes.Length == 0)
+            return ([], obligationSelectors.Distinct(StringComparer.Ordinal)
+                .Select(selector => ExplainMissing(selector, "project-inventory-empty")).ToArray());
+
+        // The resolver only checks this input for a nonempty change set. The disposition already proves the empty set is known.
+        var resolverChanges = changedFiles is { Count: > 0 } ? changedFiles : [DotnetShardDispositionReason(disposition)];
+        var selection = AcceptanceSelectedExecutionPlan.Create(resolverChanges, ReverseDependencyTestSelection.Resolved([]),
+            [], classes, [], [], obligationSelectors,
+            wholeProjectChecks: () => inventories.Values.ToArray(), selectableProjectChecks: () => []);
+        var retained = selection.WholeProjectCoverage.GroupBy(item => item.CheckName, StringComparer.OrdinalIgnoreCase).Select(group =>
+        {
+            var check = projects[group.Key];
+            var names = group.Select(item => item.ClassFullName).ToHashSet(StringComparer.Ordinal);
+            var narrowed = AcceptanceSelectedExecutionProjectCheckEntry.Create(inventories[group.Key], names, []);
+            var selectors = group.Select(item => item.Selector).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            return (narrowed.Apply(check), new AcceptanceObligationRetainedCheck(check.Name, check.Project!, selectors, narrowed.Lane.SelectedClasses));
+        }).ToArray();
+        var unresolved = selection.UnresolvedObligationSelectors.Select(item =>
+            ExplainMissing(item.Selector, "no-inventoried-class-matches", item.ClosestCandidateClassNames)).ToArray();
+        return (retained, unresolved);
+    }
+
+    private static Func<string, IReadOnlyList<AcceptanceTestClassDescriptor>?> CreateObligationProjectInventoryReader(
+        string worktreePath, IEnumerable<string> projectPaths,
+        Func<string, ImpactReplayChangedSourceRouting.Project?> readProject)
+    {
+        var projectDirectories = projectPaths.Select(path => Path.GetDirectoryName(path)!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var projects = projectPaths.Where(path => AcceptanceTestSourceResolver.IsWithinDirectory(path, worktreePath))
+            .Select(readProject).OfType<ImpactReplayChangedSourceRouting.Project>()
+            .ToDictionary(project => project.Path, StringComparer.OrdinalIgnoreCase);
+        // Linked lane files can supply constants, but their read failures belong to the projects that compile them.
+        var projectSources = projects.Values.SelectMany(project => project.Sources).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return project => projects.GetValueOrDefault(Path.GetFullPath(project, worktreePath)) is { Sources.Count: > 0 } match
+            ? AcceptanceTestClassSourceScanner.ScanWithLaneConstants(worktreePath, match.Sources.ToArray(),
+                sourceTexts: null, excludedProjectDirectories: projectDirectories, testProjectSources: projectSources)
+            : null;
+    }
+
     internal static IReadOnlyList<AcceptanceManifestCheck> ApplyDotnetShardDisposition(
         IReadOnlyList<AcceptanceManifestCheck> checks,
-        DotnetShardDisposition disposition)
+        DotnetShardDisposition disposition,
+        IReadOnlyList<(AcceptanceManifestCheck Check, AcceptanceObligationRetainedCheck Receipt)> retained)
     {
         if (disposition == DotnetShardDisposition.RunDotnetShards)
             return checks;
@@ -151,6 +253,7 @@ internal static partial class AcceptancePolicyShardPlanner
             .. checks.Where(check =>
                 !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
                 !check.Name.Equals(reason, StringComparison.Ordinal)),
+            .. retained.Select(item => item.Check),
             new AcceptanceManifestCheck
             {
                 Name = reason,

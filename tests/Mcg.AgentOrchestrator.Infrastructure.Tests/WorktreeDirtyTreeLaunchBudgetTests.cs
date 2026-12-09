@@ -53,13 +53,11 @@ public sealed class WorktreeDirtyTreeLaunchBudgetTests
             File.WriteAllText(Path.Combine(fixture.Repo, $"file-{i}.txt"), "modified\n");
             var expected = fixture.OriginalDigest();
             Assert.Equal(expected, fixture.Compute());
-            if (gateHermetic) Assert.Equal("status", fixture.Launches[0].Arguments[0]);
-            var listings = fixture.Launches.Skip(gateHermetic ? 1 : 0).ToArray();
-            Assert.InRange(listings.Length, 0, 1);
-            Assert.All(listings, launch => Assert.Equal("ls-tree", launch.Arguments[0]));
+            Assert.InRange(fixture.Launches.Count, 0, 1);
+            Assert.All(fixture.Launches, launch => Assert.Equal("ls-tree", launch.Arguments[0]));
             total += fixture.Launches.Count;
         }
-        Assert.InRange(total, gateHermetic ? 10 : 1, gateHermetic ? 15 : 10);
+        Assert.InRange(total, 1, 10);
     }
 
     private static void MakeUniqueHead(WorktreeTreeDigestFixture fixture)

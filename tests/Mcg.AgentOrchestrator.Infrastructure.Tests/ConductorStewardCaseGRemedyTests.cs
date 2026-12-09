@@ -17,8 +17,8 @@ public sealed class ConductorStewardCaseGRemedyTests
         h.Host.ServiceTick(h.Kernel);
         var intent = Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
         Assert.Equal(OperatorIntentVerbs.Adjudicate, intent.Verb);
-        Assert.Equal("steward", intent.Actor);
-        Assert.Equal("conductor-steward", intent.Channel);
+        Assert.Equal("conductor", intent.Actor);
+        Assert.Equal("conductor-case-g", intent.Channel);
         Assert.Equal(OperatorActorKind.Agent, intent.ActorKind);
         Assert.Equal(OperatorIntentAdjudication.StewardAssurance, intent.AuthenticationAssurance);
         Assert.Equal(h.Target.Id.Value, intent.TaskId);
@@ -27,22 +27,22 @@ public sealed class ConductorStewardCaseGRemedyTests
         Assert.Contains($"quiet-since={h.QuietSince:O}", payload.Text);
         Assert.Contains("no live acceptance attempt", payload.Text);
         Assert.EndsWith(StewardCaseGHarness.WorkerResult, payload.Text);
-        Assert.StartsWith("steward-case=G trigger=", payload.Precedent);
+        Assert.Equal($"steward-case=G conductor head={trigger.CandidateSha}", payload.Precedent);
         Assert.Equal("reversible-with-cost", payload.Reversibility);
         Assert.NotNull(payload.Precondition);
         Assert.Equal(7, payload.ExpectedGoalStateVersion);
-        Assert.Contains($"steward-trigger={ConductorStewardTriggerStore.KeyFor(trigger)}", payload.EvidenceReferences);
+        Assert.Equal(trigger.EvidenceReferences, payload.EvidenceReferences);
         Assert.Single(payload.EvidenceReferences.Where(reference => reference.StartsWith("steward-case=")));
-        Assert.Equal(1, h.Triggers.CountRemedies(Kind));
+        Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
         Assert.Equal(0, h.Triggers.CountRemedies(ConductorStewardTriggerKind.DeveloperGateReopenNoCommit));
 
         h.Host.ServiceTick(h.Kernel);
 
         Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        Assert.Equal(1, h.Triggers.CountRemedies(Kind));
+        Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
         var conduct = File.ReadAllLines(h.ConductPath)
             .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, Json)!)
-            .Where(record => record.EventKind == "steward").ToArray();
+            .Where(record => record.EventKind == "conductor-case-g").ToArray();
         var entry = Assert.Single(conduct);
         Assert.Contains("kind=reopen-regate case=G reason=reopen-regate-submitted", entry.Detail);
         Assert.Contains($"intent={intent.Id}", entry.Detail);
@@ -52,23 +52,19 @@ public sealed class ConductorStewardCaseGRemedyTests
     }
 
     [Xunit.Fact]
-    public async Task Conduct_log_failure_preserves_submitted_remedy_and_repeat_escalation()
+    public async Task Conduct_log_failure_preserves_the_pending_conductor_intent()
     {
         var appendAttempts = 0;
         using var h = new StewardCaseGHarness(beforeConductAppendCommit: () =>
         {
             if (++appendAttempts == 1) throw new IOException("conduct append unavailable");
         });
-        var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
-
         var error = Assert.Throws<IOException>(() => h.Host.ServiceTick(h.Kernel));
 
         Assert.Equal("conduct append unavailable", error.Message);
         var intent = Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        var stored = h.Triggers.Observe(trigger);
-        Assert.Equal("route-submitted", stored.Outcome);
-        Assert.Equal(intent.Id, stored.IntentId);
-        Assert.Equal(1, h.Triggers.CountRemedies(Kind));
+        Assert.Equal(OperatorIntentStatus.Pending, intent.Status);
+        Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
         h.Host.ServiceTick(h.Kernel);
         Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
 
@@ -76,15 +72,6 @@ public sealed class ConductorStewardCaseGRemedyTests
         Assert.True(coordinator.ExecutePending(h.Kernel, h.Goal).MutatedGoalState);
         coordinator.CompletePersisted([h.Goal.Id]);
         Assert.Equal(OperatorIntentStatus.Applied, (await h.Intents.GetAsync(intent.Id))!.Status);
-        Assert.True(h.Kernel.BeginGoalAcceptanceVerification(h.Goal.Id, "gate started again"));
-        h.Clock.Advance(TimeSpan.FromMinutes(31));
-
-        h.Host.ServiceTick(h.Kernel);
-
-        Assert.Equal("route-applied", h.Triggers.Observe(trigger).Outcome);
-        Assert.Equal("steward-owner-question", h.Goal.CurrentHold?.State);
-        Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        Assert.Equal(1, h.Triggers.CountRemedies(Kind));
         Assert.Equal(0, h.Model.Calls);
         Assert.Null(h.Host.CurrentRound);
     }
@@ -100,7 +87,7 @@ public sealed class ConductorStewardCaseGRemedyTests
     }
 
     [Xunit.Fact]
-    public async Task Applied_remedy_regates_then_repeat_on_same_head_asks_owner_once()
+    public async Task Applied_remedy_regates_then_allows_one_more_recovery_on_the_same_head()
     {
         using var h = new StewardCaseGHarness();
         h.Host.ServiceTick(h.Kernel);
@@ -130,15 +117,10 @@ public sealed class ConductorStewardCaseGRemedyTests
         h.Host.ServiceTick(h.Kernel);
         h.Host.ServiceTick(h.Kernel);
 
-        Assert.Equal("steward-owner-question", h.Goal.CurrentHold?.State);
-        Assert.Contains("case=G", h.Goal.CurrentHold!.Blocker);
-        Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        Assert.Equal(1, h.Triggers.CountRemedies(Kind));
-        Assert.True(h.Triggers.Observe(recurrence).RepeatQuestionRaised);
-        var escalations = File.ReadAllLines(h.ConductPath)
-            .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(line, Json)!)
-            .Where(record => record.EventKind == "goal-escalation");
-        Assert.Single(escalations);
+        Assert.Null(h.Goal.CurrentHold);
+        var second = Assert.Single((await h.Intents.ListForGoalAsync(h.Goal.Id.Value)).Where(row => row.Id != intent.Id));
+        Assert.Equal(OperatorIntentStatus.Pending, second.Status);
+        Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
         Assert.Equal(0, h.Model.Calls);
     }
 
@@ -200,17 +182,15 @@ public sealed class ConductorStewardCaseGRemedyTests
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Unavailable_version_services_trigger_without_model_dispatch(bool throws)
+    public async Task Unavailable_version_records_a_skip_without_model_dispatch(bool throws)
     {
         using var h = new StewardCaseGHarness(version: _ => throws ?
             throw new IOException("version unavailable") : null);
-        var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
         h.Host.ServiceTick(h.Kernel);
         h.Host.ServiceTick(h.Kernel);
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
         Assert.Equal(0, h.Triggers.CountRemedies(Kind));
-        Assert.Equal("serviced", h.Triggers.Observe(trigger).Status);
-        Assert.Equal("no-action", h.Triggers.Observe(trigger).Outcome);
+        Assert.Equal(0, ConductorStewardCaseGTriggerTests.CountStoredTriggers(h));
         Assert.Contains(throws ? "case-G-failure:IOException" : "goal-version-unavailable",
             File.ReadAllText(h.ConductPath));
         Assert.Equal(0, h.Model.Calls);
@@ -226,5 +206,6 @@ public sealed class ConductorStewardCaseGRemedyTests
     private static OperatorIntentCoordinator Coordinator(StewardCaseGHarness h, SqliteOperatorIntentStore store,
         CollaborationItemStore decisions, Func<GoalId, bool> live) =>
         new(store, utcNow: () => h.Clock.UtcNow, decisions: decisions, goalStateVersionResolver: _ => 7,
-            evidenceResolver: new AdjudicationEvidenceResolver(h.Root), hasLiveAcceptanceAttempt: live);
+            evidenceResolver: new AdjudicationEvidenceResolver(h.Root), hasLiveAcceptanceAttempt: live,
+            goalHeadResolver: _ => h.Head);
 }

@@ -51,6 +51,7 @@ public sealed class DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuth
             startInfo.Environment.Clear();
             foreach (var key in allowed)
                 if (Environment.GetEnvironmentVariable(key) is { } value) startInfo.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(startInfo.Environment);
             foreach (var arg in new[] { assembly, "parent", root, token }) startInfo.ArgumentList.Add(arg);
 
             // Assignment completes while suspended, before any tested launch can occur.

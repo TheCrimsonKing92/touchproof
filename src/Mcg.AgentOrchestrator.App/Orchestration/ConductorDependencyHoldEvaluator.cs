@@ -1,8 +1,9 @@
 using Mcg.AgentOrchestrator.Core;
+using static Mcg.AgentOrchestrator.App.Orchestration.DependencyWaitTransitions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Owns dependency hold classification; the batch loop consumes the resulting scheduling decision.
+// Observes the facts for M5. Apply determines the lifetime and scheduling disposition.
 internal static class ConductorDependencyHoldEvaluator
 {
     internal static string? Evaluate(
@@ -11,87 +12,111 @@ internal static class ConductorDependencyHoldEvaluator
         HashSet<string> escalatedGoals,
         AgentOrchestratorKernel kernel,
         out bool requiresPerson,
-        IReadOnlySet<string>? dependencyEscalatedGoals = null)
-        => Evaluate(goal, completedGoals, escalatedGoals, kernel, out requiresPerson,
-            out _, out _, dependencyEscalatedGoals);
-
-    internal static string? Evaluate(
-        Goal goal,
-        HashSet<string> completedGoals,
-        HashSet<string> escalatedGoals,
-        AgentOrchestratorKernel kernel,
-        out bool requiresPerson,
-        out GoalId? terminalDependencyId,
-        out string? terminalDependencyStatus,
-        IReadOnlySet<string>? dependencyEscalatedGoals = null)
-        => Evaluate(goal, completedGoals, escalatedGoals, kernel, out requiresPerson,
-            out terminalDependencyId, out terminalDependencyStatus, out _, dependencyEscalatedGoals);
-
-    internal static string? Evaluate(
-        Goal goal,
-        HashSet<string> completedGoals,
-        HashSet<string> escalatedGoals,
-        AgentOrchestratorKernel kernel,
-        out bool requiresPerson,
-        out GoalId? terminalDependencyId,
-        out string? terminalDependencyStatus,
-        out IReadOnlyList<GoalId> waitingOn,
-        IReadOnlySet<string>? dependencyEscalatedGoals = null)
+        IReadOnlySet<string>? dependencyEscalatedGoals = null,
+        DateTimeOffset? observedAt = null)
     {
-        requiresPerson = true;
-        terminalDependencyId = null;
-        terminalDependencyStatus = null;
-        waitingOn = [];
+        var state = State.FromPersisted(goal.Id, goal.LandingBlocker);
+        var decision = Decide(goal, completedGoals, escalatedGoals, kernel, state, dependencyEscalatedGoals,
+            observedAt ?? DateTimeOffset.UtcNow);
+        requiresPerson = decision.RequiresPerson;
+        return decision.HoldReason;
+    }
+
+    internal static Decision Decide(
+        Goal goal,
+        HashSet<string> completedGoals,
+        HashSet<string> escalatedGoals,
+        AgentOrchestratorKernel kernel,
+        State state,
+        IReadOnlySet<string>? dependencyEscalatedGoals,
+        DateTimeOffset now)
+    {
+        var change = Classify(goal, completedGoals, escalatedGoals, kernel, state.Current, dependencyEscalatedGoals);
+        var decision = Apply(state, change, now);
+        if (change is Event.DependencyObserved observed && decision is { Result: Result.Replay, Stage: Stage.Waiting } &&
+            state.Current is { } wait && now - wait.Since >= AgeBudget)
+        {
+            return Apply(decision.State, new Event.OwningTick(observed.Binding,
+                DescribeBlocker(kernel, observed.Binding.DependencyIds)), now);
+        }
+
+        return decision;
+    }
+
+    private static Event Classify(
+        Goal goal,
+        HashSet<string> completedGoals,
+        HashSet<string> escalatedGoals,
+        AgentOrchestratorKernel kernel,
+        Wait? current,
+        IReadOnlySet<string>? dependencyEscalatedGoals)
+    {
+        Event? firstBlocker = null;
+        (GoalId Id, Event Event)? terminal = null;
         foreach (var depId in goal.DependsOn)
         {
             var producer = kernel.Goals.FirstOrDefault(candidate => candidate.Id == depId);
             if (producer is not null && SliceBatchSiblingDependencyCoordinator.IsSatisfiedSibling(goal, producer))
-            {
                 continue;
-            }
 
-            if (completedGoals.Contains(depId.Value) ||
-                kernel.IsKnownCompletedDependencyGoal(depId) ||
-                (kernel.TryGetKnownDependencyGoalStatus(depId, out var dependencyStatus) &&
-                 IsMetadataSatisfiedDependencyStatus(dependencyStatus)))
-            {
+            if (completedGoals.Contains(depId.Value) || kernel.IsKnownCompletedDependencyGoal(depId))
                 continue;
-            }
 
-            if (kernel.TryGetKnownDependencyGoalStatus(depId, out var terminalStatus) &&
-                IsTerminalWithoutLandingDependencyStatus(terminalStatus))
-            {
-                terminalDependencyId = depId;
-                terminalDependencyStatus = terminalStatus;
-                return $"dependency-terminal-without-landing: {depId.Value[..8]} state={terminalStatus}";
-            }
+            var status = kernel.TryGetKnownDependencyGoalStatus(depId, out var knownStatus) ? knownStatus : null;
+            if (string.Equals(status, "CleanedUp", StringComparison.OrdinalIgnoreCase))
+                continue;
 
-            if (escalatedGoals.Contains(depId.Value) && dependencyEscalatedGoals?.Contains(depId.Value) != true)
-                return $"dependency escalated: {depId.Value[..8]}";
+            var binding = new Binding(goal.Id, depId.Value);
+            var blocker = ClassifyBlocker(depId, binding, status);
+            if (current is null)
+                return blocker;
 
-            if (kernel.TryGetKnownDependencyGoalStatus(depId, out var knownStatus))
-            {
-                requiresPerson = knownStatus.Equals(GoalStatus.Parked.ToString(), StringComparison.OrdinalIgnoreCase) ||
-                    knownStatus.Equals(GoalStatus.WaitingForHuman.ToString(), StringComparison.OrdinalIgnoreCase);
-            }
+            // Retain an ended wait's set-aside while its binding still blocks.
+            if (current.Stage is Stage.Escalated or Stage.AgedOut && current.Binding == binding)
+                return blocker;
 
-            waitingOn = [depId];
-            return $"waiting on dependency {depId.Value[..8]}";
+            firstBlocker ??= blocker;
+            if (blocker is Event.DependencyFailedOrRetired or Event.DependencyCancelledOrSuperseded &&
+                (terminal is null || StringComparer.Ordinal.Compare(depId.Value, terminal.Value.Id.Value) < 0))
+                terminal = (depId, blocker);
         }
 
-        return null;
+        return terminal?.Event ?? firstBlocker ?? new Event.DependencyLanded();
+
+        Event ClassifyBlocker(GoalId id, Binding binding, string? status)
+        {
+            if (status is not null)
+            {
+                if (status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase) ||
+                    status.Equals("Superseded", StringComparison.OrdinalIgnoreCase))
+                    return new Event.DependencyCancelledOrSuperseded(binding, status);
+
+                if (status.Equals("Failed", StringComparison.OrdinalIgnoreCase) ||
+                    status.Equals("Retired", StringComparison.OrdinalIgnoreCase))
+                    return new Event.DependencyFailedOrRetired(binding, status);
+            }
+
+            if (escalatedGoals.Contains(id.Value) && dependencyEscalatedGoals?.Contains(id.Value) != true)
+                return new Event.DependencyObserved(binding, $"dependency escalated: {id.Value[..8]}",
+                    RequiresPerson: true, TrackWait: false);
+
+            var requiresPerson = status is null ||
+                status.Equals("Parked", StringComparison.OrdinalIgnoreCase) ||
+                status.Equals("WaitingForHuman", StringComparison.OrdinalIgnoreCase);
+            return new Event.DependencyObserved(binding, $"waiting on dependency {id.Value[..8]}", requiresPerson,
+                TrackWait: goal.Status is GoalStatus.Verified or GoalStatus.Verifying);
+        }
     }
 
-    internal static bool IsRemovableTerminalDependencyStatus(string status) =>
-        status.Equals(GoalStatus.Cancelled.ToString(), StringComparison.OrdinalIgnoreCase) ||
-        status.Equals(GoalStatus.Superseded.ToString(), StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsMetadataSatisfiedDependencyStatus(string status) =>
-        status.Equals("CleanedUp", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsTerminalWithoutLandingDependencyStatus(string status) =>
-        status.Equals(GoalStatus.Failed.ToString(), StringComparison.OrdinalIgnoreCase) ||
-        status.Equals(GoalStatus.Cancelled.ToString(), StringComparison.OrdinalIgnoreCase) ||
-        status.Equals(GoalStatus.Superseded.ToString(), StringComparison.OrdinalIgnoreCase) ||
-        status.Equals("Retired", StringComparison.OrdinalIgnoreCase);
+    private static string DescribeBlocker(AgentOrchestratorKernel kernel, string dependencyId)
+    {
+        var dependency = kernel.Goals.FirstOrDefault(candidate => candidate.Id.Value == dependencyId);
+        var context = dependency switch
+        {
+            { LandingBlocker: { } blocker } => $"blocker={blocker.Kind}: {blocker.Detail}",
+            { CurrentHold: { } hold } => $"hold={hold.Blocker}",
+            _ => "blocker unavailable"
+        };
+        return context.Replace('\r', ' ').Replace('\n', ' ');
+    }
 }

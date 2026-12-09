@@ -92,7 +92,11 @@ internal sealed record EvidenceRetentionDecision(
     string? FailureExceptionType = null,
     EvidenceOwnershipSource OwnershipSource = EvidenceOwnershipSource.Unresolved,
     string? FactRevision = null,
-    EvidenceEligibility? Eligibility = null);
+    EvidenceEligibility? Eligibility = null)
+{
+    public long? TotalBytesBefore { get; init; }
+    public long? TotalBytesAfter { get; init; }
+}
 
 internal static class EvidenceRetentionPolicy
 {

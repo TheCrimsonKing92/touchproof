@@ -22,6 +22,8 @@ internal sealed class ConductorHostHealthMonitor(
     internal const string WorkerSandboxOnEvent = "HOST_HEALTH_WORKER_SANDBOX_ON";
     internal const string RepositoryLowWritableEvent = "HOST_HEALTH_REPOSITORY_LOW_WRITABLE";
     internal const string RepositoryLowWritableClearedEvent = "HOST_HEALTH_REPOSITORY_LOW_WRITABLE_CLEARED";
+    internal const string UserPathUnhealthyEvent = "HOST_HEALTH_USER_PATH_UNHEALTHY";
+    internal const string UserPathHealthyEvent = "HOST_HEALTH_USER_PATH_HEALTHY";
     private const string ForegroundLockRemedy =
         ".orchestrator/operator-tools/Set-ForegroundLockTimeout.ps1 (run from a focused console)";
     private const int RequiredBuild = 26200;
@@ -76,7 +78,8 @@ internal sealed class ConductorHostHealthMonitor(
         if (!EvaluatePagedPool(ref state, records)) return;
         if (!EvaluateForegroundLock(ref state)) return;
         if (!EvaluateWorkerSandbox(ref state)) return;
-        EvaluateRepositoryIntegrity(ref state);
+        if (!EvaluateRepositoryIntegrity(ref state)) return;
+        EvaluateUserPath(ref state);
     }
 
     private bool EvaluateForegroundLock(ref MonitorState state)
@@ -117,6 +120,21 @@ internal sealed class ConductorHostHealthMonitor(
                 "remedy=report-only; relabeling needs owner approval"
             : RepositoryLowWritableClearedEvent;
         return Transition(ref state, "repository-integrity", lowWritable, detail);
+    }
+
+    private void EvaluateUserPath(ref MonitorState state)
+    {
+        if (signals!.UserPath is not { } reader) return;
+        var reading = reader.Read();
+        if (!reading.IsAvailable) return;
+        var classifier = signals.UserPathClassifier ?? UserPathSandboxClassifier.ForCurrentUser();
+        var assessment = classifier.Classify(reading.Value!);
+        var unhealthy = assessment.IsUnhealthy;
+        if (unhealthy == state.UserPathUnhealthy) return;
+        var eventName = unhealthy ? UserPathUnhealthyEvent : UserPathHealthyEvent;
+        var detail = FormattableString.Invariant(
+            $"{eventName} length_chars={assessment.LengthChars} entries={assessment.EntryCount} stale_sandbox_entries={assessment.StaleSandboxEntryCount} threshold_chars={UserPathAssessment.ThresholdChars} remedy=report-only; PATH cleanup requires a separate operator action");
+        Transition(ref state, "user-path", unhealthy, detail);
     }
 
     private bool EvaluatePagedPool(ref MonitorState state, IReadOnlyList<HostHealthLedgerRecord> records)
@@ -164,6 +182,7 @@ internal sealed class ConductorHostHealthMonitor(
         "paged-pool" => state with { PagedPoolHigh = transition.IsDegraded, Pending = null },
         "worker-sandbox" => state with { WorkerSandboxOff = transition.IsDegraded, Pending = null },
         "repository-integrity" => state with { RepositoryLowWritable = transition.IsDegraded, Pending = null },
+        "user-path" => state with { UserPathUnhealthy = transition.IsDegraded, Pending = null },
         _ => throw new InvalidDataException($"Unknown host-health condition: {transition.Condition}")
     };
 
@@ -203,11 +222,12 @@ internal sealed class ConductorHostHealthMonitor(
 
     private sealed record MonitorState(bool IsDegraded, PendingTransition? Pending = null,
         bool ForegroundLockArmed = false, bool PagedPoolHigh = false,
-        bool WorkerSandboxOff = false, bool RepositoryLowWritable = false);
+        bool WorkerSandboxOff = false, bool RepositoryLowWritable = false, bool UserPathUnhealthy = false);
     // IsDegraded retains the legacy JSON field name and holds the target state of the named condition.
     private sealed record PendingTransition(string Id, bool IsDegraded, string Detail, DateTimeOffset ObservedAt,
         string Condition = "latency");
 }
 
 internal sealed record ConductorHostHealthSignals(IForegroundLockReader ForegroundLock, TimeProvider Clock,
-    IWorkerSandboxReader? WorkerSandbox = null, IRepositoryIntegrityProbe? RepositoryIntegrity = null);
+    IWorkerSandboxReader? WorkerSandbox = null, IRepositoryIntegrityProbe? RepositoryIntegrity = null,
+    IUserPathReader? UserPath = null, UserPathSandboxClassifier? UserPathClassifier = null);

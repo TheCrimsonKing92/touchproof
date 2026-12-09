@@ -31,7 +31,8 @@ internal static class ConductorStatusSnapshotReader
     internal static ConductorStatusSnapshot Read(OrchestratorWorkspace workspace, int? owner,
         DateTimeOffset bootTime, Func<string?>? mainCommit = null, ConductorLockOwnership? ownership = null,
         DateTimeOffset? now = null, bool? fleetSummaryExpected = null,
-        Action<GoalSnapshotReadObservation>? readObserver = null)
+        Action<GoalSnapshotReadObservation>? readObserver = null,
+        IUserPathReader? userPathReader = null, UserPathSandboxClassifier? userPathClassifier = null)
     {
         var events = ReadEvents(workspace.ConductEventsLogPath);
         var lastEvent = events.MaxBy(item => item.At);
@@ -106,7 +107,35 @@ internal static class ConductorStatusSnapshotReader
             landing,
             ReadAdoption(workspace.RunEventStorePath), ReadIntents(workspace), providerHolds,
             ReadSupervisorJob(buildDetail), loopBuild, lateFleetAdoption,
-            ConductorStatusMainFullVerificationReader.Read(workspace.RunEventStorePath));
+            ConductorStatusMainFullVerificationReader.Read(workspace.RunEventStorePath),
+            ReadUserPath(userPathReader, userPathClassifier));
+    }
+
+    private static ConductorStatusSnapshot.UserPathObservation? ReadUserPath(IUserPathReader? reader,
+        UserPathSandboxClassifier? classifier)
+    {
+        if (reader is null) return null;
+
+        UserPathReading reading;
+        try
+        {
+            reading = reader.Read();
+        }
+        catch (Exception exception)
+        {
+            return new(null, $"user-path-error:{exception.GetType().Name}");
+        }
+        if (!reading.IsAvailable) return new(null, reading.UnavailableReason);
+
+        try
+        {
+            var assessment = (classifier ?? UserPathSandboxClassifier.ForCurrentUser()).Classify(reading.Value!);
+            return new(assessment, null);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            return new(null, $"user-path-classifier-error:{exception.GetType().Name}");
+        }
     }
 
     private static ConductorStatusSnapshot.LandingObservation? ReadLatestLanding(string path,

@@ -16,6 +16,7 @@ public sealed class WorktreeRootIgnoredInProcessTests : IDisposable
         var environment = new Dictionary<string, string>();
         foreach (var name in new[] { "PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE" })
             if (Environment.GetEnvironmentVariable(name) is { } value) environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(environment!);
         environment["GIT_AUTHOR_NAME"] = environment["GIT_COMMITTER_NAME"] = "Root resolver";
         environment["GIT_AUTHOR_EMAIL"] = environment["GIT_COMMITTER_EMAIL"] = "resolver@example.test";
         environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";

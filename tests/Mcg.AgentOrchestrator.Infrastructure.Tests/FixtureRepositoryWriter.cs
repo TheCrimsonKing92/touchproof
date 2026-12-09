@@ -191,6 +191,27 @@ internal sealed class FixtureRepositoryWriter
         AtomicWrite(Path.Combine(GitDirectory, "HEAD"), Encoding.ASCII.GetBytes($"ref: refs/heads/{branch}\n"));
     }
 
+    internal void ApplyCheckoutFiles(Dictionary<string, string> target, string[] deleted,
+        Dictionary<string, byte[]> written)
+    {
+        foreach (var path in deleted)
+        {
+            var absolute = Path.Combine(Root, path);
+            File.Delete(absolute);
+            for (var directory = Path.GetDirectoryName(absolute)!;
+                directory != Root && !Directory.EnumerateFileSystemEntries(directory).Any();
+                directory = Path.GetDirectoryName(directory)!)
+                Directory.Delete(directory);
+        }
+        foreach (var (path, bytes) in written)
+        {
+            var absolute = Path.Combine(Root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);
+            File.WriteAllBytes(absolute, bytes);
+        }
+        WriteIndex(target);
+    }
+
     internal string? ReadHeadId()
     {
         if (HeadReference() is { } reference) return ReadRef(reference);
@@ -390,11 +411,11 @@ internal sealed class FixtureRepositoryWriter
         AtomicWrite(Path.Combine(GitDirectory, "index"), bytes.Concat(SHA1.HashData(bytes)).ToArray());
     }
 
-    internal bool TryReadIndex(out Dictionary<string, string> files)
+    internal bool TryReadIndex(out Dictionary<string, string> files, bool requireCurrentStat = false)
     {
         files = new(StringComparer.Ordinal);
         var path = Path.Combine(GitDirectory, "index");
-        if (!File.Exists(path)) return true;
+        if (!File.Exists(path)) return !requireCurrentStat;
         var bytes = File.ReadAllBytes(path);
         if (bytes.Length < 32 || !bytes.AsSpan(0, 4).SequenceEqual("DIRC"u8) ||
             ReadUInt(bytes, 4) != 2 || !SHA1.HashData(bytes.AsSpan(0, bytes.Length - 20)).AsSpan().SequenceEqual(bytes.AsSpan(bytes.Length - 20)))
@@ -410,6 +431,7 @@ internal sealed class FixtureRepositoryWriter
             if (end < 0 || end >= bytes.Length - 20) return false;
             var name = Encoding.UTF8.GetString(bytes, offset + 62, end - offset - 62);
             ValidatePath(name);
+            if (requireCurrentStat && !IndexStatMatches(bytes, offset, name)) return false;
             if (!files.TryAdd(name, Convert.ToHexStringLower(bytes.AsSpan(offset + 40, 20)))) return false;
             offset += ((end - offset + 1 + 7) / 8) * 8;
         }
@@ -422,6 +444,14 @@ internal sealed class FixtureRepositoryWriter
             offset += 8 + (int)size;
         }
         return offset == bytes.Length - 20;
+    }
+
+    private bool IndexStatMatches(byte[] bytes, int offset, string name)
+    {
+        var info = new FileInfo(Path.Combine(Root, name));
+        return info.Exists && info.Length == ReadUInt(bytes, offset + 36) &&
+            IndexTimeMatches(bytes, offset, info.CreationTimeUtc) &&
+            IndexTimeMatches(bytes, offset + 8, info.LastWriteTimeUtc);
     }
 
     internal bool TryScanWorktree(Dictionary<string, string> staged, bool ignoreCase,
@@ -643,9 +673,21 @@ internal sealed class FixtureRepositoryWriter
     }
     private static void WriteTime(Stream stream, DateTime time)
     {
+        var (seconds, nanoseconds) = IndexTime(time);
+        WriteUInt(stream, seconds);
+        WriteUInt(stream, nanoseconds);
+    }
+
+    private static bool IndexTimeMatches(byte[] bytes, int offset, DateTime time)
+    {
+        var (seconds, nanoseconds) = IndexTime(time);
+        return ReadUInt(bytes, offset) == seconds && ReadUInt(bytes, offset + 4) == nanoseconds;
+    }
+
+    private static (uint Seconds, uint Nanoseconds) IndexTime(DateTime time)
+    {
         var ticks = Math.Max(0, time.Ticks - DateTime.UnixEpoch.Ticks);
-        WriteUInt(stream, unchecked((uint)(ticks / TimeSpan.TicksPerSecond)));
-        WriteUInt(stream, (uint)(ticks % TimeSpan.TicksPerSecond * 100));
+        return (unchecked((uint)(ticks / TimeSpan.TicksPerSecond)), (uint)(ticks % TimeSpan.TicksPerSecond * 100));
     }
     private static void CopyDirectory(string source, string destination)
     {

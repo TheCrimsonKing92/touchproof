@@ -21,7 +21,9 @@ internal static class ProtectedAttemptEvidenceKeepSet
             // CliGateStatsCpuCommand.cs reads the per-lane launch-lock summary.
             HasAttemptSuffix(attemptId, fileName, ".launch-lock-summary.txt", minimumQualifierLength: 2) ||
             // StorageRetentionMaintenance.cs reads the receipt alongside the original TRX.
-            fileName.EndsWith(".trx.test-identities.json", comparison);
+            fileName.EndsWith(".trx.test-identities.json", comparison) ||
+            // The summary preserves TRX evidence and lane selection after the originals age out.
+            fileName.Equals(attemptId + FinishedAttemptEvidenceSummary.ArtifactSuffix, comparison);
     }
 
     private static bool HasAttemptSuffix(

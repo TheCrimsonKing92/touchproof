@@ -12,6 +12,8 @@ internal sealed partial class ConductorAuthorHost
     private readonly IConductorAuthorModelRound _model;
     private readonly IOperatorIntentStore _intents;
     private readonly SpecRefinerPrecedentStore _precedents;
+    private readonly StandingRulingStore? _standingRulings;
+    private readonly StandingRulingActivityLog? _standingRulingActivity;
     private readonly Func<Goal, string> _workingDirectory;
     private readonly IGoalLifecycleEventWriter _lifecycle;
     private readonly ConductEventLogWriter _conduct;
@@ -28,13 +30,16 @@ internal sealed partial class ConductorAuthorHost
         SpecRefinerPrecedentStore precedents, Func<Goal, string> workingDirectory,
         IGoalLifecycleEventWriter lifecycle, ConductEventLogWriter conduct,
         Func<DateTimeOffset>? utcNow = null, bool enabled = true,
-        ConductorLessonSelector? lessons = null, Func<TimeSpan?>? recommendationWait = null)
+        ConductorLessonSelector? lessons = null, Func<TimeSpan?>? recommendationWait = null,
+        StandingRulingStore? standingRulings = null, StandingRulingActivityLog? standingRulingActivity = null)
     {
         _claims = claims;
         _collaboration = collaboration;
         _model = model;
         _intents = intents;
         _precedents = precedents;
+        _standingRulings = standingRulings;
+        _standingRulingActivity = standingRulingActivity;
         _workingDirectory = workingDirectory;
         _lifecycle = lifecycle;
         _conduct = conduct;
@@ -63,7 +68,35 @@ internal sealed partial class ConductorAuthorHost
         lessons: new ConductorLessonSelector(workspace.OperatorLessonsStorePath,
             message => new ConductEventLogWriter(workspace.ConductEventsLogPath)
                 .Append("author-lessons", null, message)),
-        recommendationWait: () => AuthorRecommendationApplication.LoadWait(workspace.OrchestratorDirectory));
+        recommendationWait: () => AuthorRecommendationApplication.LoadWait(workspace.OrchestratorDirectory),
+        standingRulings: new StandingRulingStore(workspace.StandingRulingsPath),
+        standingRulingActivity: new StandingRulingActivityLog(workspace.StandingRulingActivityPath));
+
+    private IReadOnlyList<StandingRuling> FindCoveringRulings(
+        Goal goal, ConductorAuthorItem item, IReadOnlyList<CollaborationItem> collaborationItems,
+        out string? correlationKey)
+    {
+        correlationKey = null;
+        if (_standingRulings is null || item.TargetKind != OperatorAnswerTargetKind.Clarification)
+            return [];
+
+        correlationKey = collaborationItems.FirstOrDefault(candidate => candidate.Id == item.TargetId)?.CorrelationKey;
+        if (correlationKey is null)
+            return [];
+
+        // Model forks that retain the original topic also retain their blast radius.
+        // Older questions only stored the routing topic. Criterion questions also use routing topics.
+        var forkId = correlationKey;
+        var fork = goal.RefinedSpec?.OpenQuestions.FirstOrDefault(question =>
+            question.Id == forkId &&
+            string.Equals(question.Status, "Open", StringComparison.OrdinalIgnoreCase) &&
+            question is { Criterion: null, BlastRadius: not null });
+        if (fork is null)
+            return [];
+
+        return _standingRulings.FindCoveringAsync(fork.ForkKind, fork.TopicKey, fork.Question)
+            .GetAwaiter().GetResult();
+    }
 
     internal IReadOnlySet<GoalId> ServiceTick(AgentOrchestratorKernel kernel, string? onlyGoalId = null)
     {
@@ -80,21 +113,35 @@ internal sealed partial class ConductorAuthorHost
             var items = _collaboration.ListAsync(goal.Id.Value).GetAwaiter().GetResult();
             if (!ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, []).Any()) continue;
             var intents = _intents.ListForGoalAsync(goal.Id.Value, int.MaxValue).GetAwaiter().GetResult();
-            foreach (var item in ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, intents))
+            var pending = ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, intents);
+            if (RestoreRejectedGrantHold(kernel, goal, pending, intents, changed))
+                continue;
+            foreach (var item in pending)
             {
                 if (!_claims.TryClaim(item, _utcNow())) continue;
                 try
                 {
                     var precedent = string.IsNullOrWhiteSpace(item.ForkKind) ? null :
                         _precedents.TryGetPrecedentAsync(item.ForkKind).GetAwaiter().GetResult();
+                    var coveringRulings = FindCoveringRulings(goal, item, items, out var correlationKey);
                     var attempt = _claims.Attempt(item.Identity);
-                    var input = new ConductorAuthorRoundInput(item, goal.Objective,
+                    var directory = _workingDirectory(goal);
+                    var candidate = ScopeGrantCandidate(kernel, goal, item, _ => directory, includeWorkerRequests: true);
+                    var promptItem = candidate is null ? item : item with
+                    {
+                        ForkKind = candidate.ForkKind,
+                        Question = $"{item.Question}\n\nScope eligibility:\n{candidate.Describe()}\nRequest purpose: {candidate.Purpose}"
+                    };
+                    var input = new ConductorAuthorRoundInput(promptItem, goal.Objective,
                         JsonSerializer.Serialize(goal.RefinedSpec, Json), precedent,
                         _lessons?.Select(ConductorLessonSelector.AuthorTags(item.ForkKind)), attempt,
-                        () => _claims.TryConsumeFallbackAttempt(item.Identity, attempt));
-                    var directory = _workingDirectory(goal);
+                        () => _claims.TryConsumeFallbackAttempt(item.Identity, attempt), coveringRulings);
                     var round = Task.Run(() => _model.DispatchAsync(input, directory, _shutdown.Token), _shutdown.Token);
-                    _rounds.Add(item.Identity, (item, round));
+                    var runningItem = correlationKey is not null && coveringRulings.Count > 0
+                        ? item with { StandingRulingCoverage = new(correlationKey,
+                            coveringRulings.Select(ruling => ruling.Id).ToArray()) }
+                        : item;
+                    _rounds.Add(item.Identity, (runningItem, round));
                 }
                 catch (Exception ex)
                 {
@@ -179,10 +226,17 @@ internal sealed partial class ConductorAuthorHost
         }
     }
 
-    private static bool RequiresOwner(AgentOrchestratorKernel kernel, ConductorAuthorItem item, string output)
+    private bool RequiresOwner(AgentOrchestratorKernel kernel, ConductorAuthorItem item, string output)
     {
         var result = ConductorAuthorResultParser.Parse(output);
-        var brief = kernel.Goals.FirstOrDefault(goal => goal.Id.Value == item.GoalId)?.Objective;
+        var goal = kernel.Goals.FirstOrDefault(goal => goal.Id.Value == item.GoalId);
+        var brief = goal?.Objective;
+        var grantRequested = HasGrantDisposition(result?.Text);
+        if (goal is not null &&
+            ScopeGrantCandidate(kernel, goal, item, _workingDirectory, includeWorkerRequests: ChecksWorkerGrant(result)) is { } candidate)
+            return !candidate.Eligible || result is not null && GrantEscalationReason(item, result, candidate) is not null;
+        if (grantRequested)
+            return true;
         return result?.Kind == "ask-owner" && ConductorAuthorAnswerRouting.SettleOwnedBrief(item, brief) is null ||
             result?.Kind == "answer" &&
             ConductorAuthorAnswerRouting.Decide(item, result.Text!, result.EvidenceReferences,
@@ -203,6 +257,13 @@ internal sealed partial class ConductorAuthorHost
             if (ConductorOwnerQuestionHolds.ExcludesFromWalk(goal.CurrentHold?.State) && (ConductorAuthorResultParser.Parse(output)?.Kind != "answer" || RequiresOwner(kernel, item, output)))
                 throw new InvalidOperationException($"Cannot process Author item {identity} while an owner question holds its goal.");
             var result = ConductorAuthorResultParser.Parse(output);
+            var candidate = ScopeGrantCandidate(kernel, goal, item, _workingDirectory,
+                includeWorkerRequests: ChecksWorkerGrant(result));
+            if (candidate is not null && (result is not null || !candidate.Eligible))
+            {
+                SubmitScopeGrant(kernel, goal, item, result, candidate, changed);
+                return;
+            }
             if (result is null)
             {
                 _claims.Complete(identity, "unparseable");
@@ -231,6 +292,80 @@ internal sealed partial class ConductorAuthorHost
             SubmitCheckedAnswer(kernel, goal, item, result, changed);
     }
 
+    private static AuthorScopeGrantEligibility.Candidate? ScopeGrantCandidate(AgentOrchestratorKernel kernel,
+        Goal goal, ConductorAuthorItem item, Func<Goal, string> checkout, bool includeWorkerRequests)
+    {
+        if (item.TargetKind != OperatorAnswerTargetKind.HumanInput)
+            return null;
+
+        var request = kernel.HumanInputRequests.FirstOrDefault(request => request.Id.Value == item.TargetId);
+        return includeWorkerRequests || request?.Kind == HumanWaitKind.PlannerBriefAmendment
+            ? AuthorScopeGrantEligibility.ForRequest(request, goal, checkout)
+            : null;
+    }
+
+    private static bool ChecksWorkerGrant(ConductorAuthorResult? result) =>
+        result?.Kind == "ask-owner" || HasGrantDisposition(result?.Text);
+
+    private static bool HasGrantDisposition(string? text) =>
+        text?.StartsWith(AuthorScopeGrantEligibility.Disposition, StringComparison.Ordinal) == true;
+
+    private static string? GrantEscalationReason(ConductorAuthorItem item, ConductorAuthorResult? result,
+        AuthorScopeGrantEligibility.Candidate candidate)
+    {
+        if (!candidate.Eligible)
+            return AuthorScopeGrantEligibility.Rejection;
+        if (result?.Kind == "ask-owner")
+            return "author-grant-owner-requested";
+        if (result?.Kind != "answer" || !HasGrantDisposition(result.Text))
+            return "author-grant-disposition-required";
+        return ConductorAuthorAnswerRouting.Decide(item, result.Text!, candidate.Paths.Select(path => path.Citation!).ToArray(),
+            exemptQuestionAuthorityWidening: true).EscalationReason;
+    }
+
+    private void SubmitScopeGrant(AgentOrchestratorKernel kernel, Goal goal, ConductorAuthorItem item,
+        ConductorAuthorResult? result, AuthorScopeGrantEligibility.Candidate candidate, HashSet<GoalId> changed)
+    {
+        if (GrantEscalationReason(item, result, candidate) is { } reason)
+        {
+            var question = candidate.ForkKind == AuthorScopeGrantEligibility.WorkerFork
+                ? result?.Question ?? item.Question : item.Question;
+            Escalate(kernel, goal, item, question,
+                $"{result?.Recommendation ?? result?.Text}\n{candidate.Describe()}", reason, changed);
+            _claims.Complete(item.Identity, "owner-question");
+            return;
+        }
+        var paths = candidate.Paths.DistinctBy(path => path.CanonicalPath, AuthorScopeGrantEligibility.PathComparer).ToArray();
+        var grants = paths.Select(path => new OperatorScopeGrant(path.CanonicalPath, candidate.Purpose, IsNew: false)).ToArray();
+        SubmitAnswer(item, result!.Text!, paths.Select(path => path.Citation!).ToArray(), result.Precedent,
+            AuthorScopeGrantEligibility.DecisionAction, grants[0],
+            candidate.ForkKind == AuthorScopeGrantEligibility.AmendmentFork ? PlannerBriefAmendmentDisposition.Accept : null,
+            grants.Length > 1 ? grants[1..] : null);
+    }
+
+    private bool RestoreRejectedGrantHold(AgentOrchestratorKernel kernel, Goal goal, IReadOnlyList<ConductorAuthorItem> pending,
+        IReadOnlyList<OperatorIntentRecord> intents, HashSet<GoalId> changed)
+    {
+        // The rejection can be durable even if the conductor has yet to checkpoint its owner hold.
+        foreach (var intent in intents.Where(intent => intent is
+            { Verb: OperatorIntentVerbs.Answer, ActorKind: OperatorActorKind.Agent, Actor: "author",
+              Channel: "conductor-author", Status: OperatorIntentStatus.Rejected } &&
+            intent.Outcome?.Contains(AuthorScopeGrantEligibility.Rejection + ":", StringComparison.Ordinal) == true))
+        {
+            AnswerOperatorIntentPayload? payload;
+            try { payload = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, Json); }
+            catch (JsonException) { continue; }
+            if (payload is null)
+                continue;
+            var item = pending.FirstOrDefault(item => item.TargetKind == payload.TargetKind && item.TargetId == payload.TargetId);
+            if (item is null)
+                continue;
+            Escalate(kernel, goal, item, item.Question, intent.Outcome!, AuthorScopeGrantEligibility.Rejection, changed);
+            return true;
+        }
+        return false;
+    }
+
     private bool IsStillEligible(AgentOrchestratorKernel kernel, Goal goal, ConductorAuthorItem item)
     {
         var items = _collaboration.ListAsync(goal.Id.Value).GetAwaiter().GetResult();
@@ -242,6 +377,12 @@ internal sealed partial class ConductorAuthorHost
     private void SubmitCheckedAnswer(AgentOrchestratorKernel kernel, Goal goal,
         ConductorAuthorItem item, ConductorAuthorResult result, HashSet<GoalId> changed)
     {
+        if (HasGrantDisposition(result.Text))
+        {
+            Escalate(kernel, goal, item, item.Question, result.Text!, "grant-category-unsupported", changed);
+            _claims.Complete(item.Identity, "owner-question");
+            return;
+        }
         var route = ConductorAuthorAnswerRouting.Decide(item, result.Text!, result.EvidenceReferences,
             goal.Objective, result.BriefCitations);
         if (route.EscalationReason is { } reason)
@@ -262,11 +403,14 @@ internal sealed partial class ConductorAuthorHost
     }
 
     private void SubmitAnswer(ConductorAuthorItem item, string text, IReadOnlyList<string> evidenceReferences,
-        string? precedent, string kind)
+        string? precedent, string kind, OperatorScopeGrant? grant = null,
+        PlannerBriefAmendmentDisposition? amendmentDisposition = null,
+        IReadOnlyList<OperatorScopeGrant>? additionalGrants = null)
     {
         var references = evidenceReferences.Append($"author-item={item.Identity}").ToArray();
         var payload = new AnswerOperatorIntentPayload(item.TargetKind, item.TargetId, item.GoalId,
-            text, OperatorActorKind.Agent, references, precedent);
+            text, OperatorActorKind.Agent, references, precedent, AmendmentDisposition: amendmentDisposition,
+            ScopeGrant: grant, AdditionalScopeGrants: additionalGrants);
         try
         {
             var intent = _intents.EnqueueAsync(new OperatorIntentRecord(Guid.NewGuid().ToString("N"),
@@ -280,6 +424,16 @@ internal sealed partial class ConductorAuthorHost
         {
             _claims.Complete(item.Identity, "submit-failed");
             throw;
+        }
+
+        if (_standingRulingActivity is not null && item.StandingRulingCoverage is { } coverage)
+        {
+            var entries = coverage.RulingIds.Where(id => StandingRulingActivityLog.CitesRulingId(text, id))
+                .Select(id => StandingRulingActivity.Applied(item.GoalId, id, coverage.CorrelationKey,
+                    "Author submitted an answer citing the ruling.")).ToArray();
+            var recorded = _standingRulingActivity.AppendAsync(entries).GetAwaiter().GetResult();
+            if (!recorded.Succeeded)
+                Console.Error.WriteLine(recorded.Failure);
         }
     }
 

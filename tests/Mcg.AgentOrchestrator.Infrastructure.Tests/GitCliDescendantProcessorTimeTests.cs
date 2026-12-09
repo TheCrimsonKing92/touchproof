@@ -93,6 +93,7 @@ public sealed class GitCliDescendantProcessorTimeTests
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
         start.Environment["HOME"] = root;
         start.Environment["USERPROFILE"] = root;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         start.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";

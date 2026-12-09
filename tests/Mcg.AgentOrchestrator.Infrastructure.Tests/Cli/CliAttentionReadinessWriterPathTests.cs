@@ -10,9 +10,6 @@ using System.Text.Json;
 public sealed class CliAttentionReadinessWriterPathTests : CliTaskQueryTestSupport
 {
     [Xunit.Theory]
-    [Xunit.InlineData("attention", "answer", "abc10000", "id", "answer")]
-    [Xunit.InlineData("attention", "dismiss", "abc10000")]
-    [Xunit.InlineData("attention", "dismiss", "--item", "item-id")]
     [Xunit.InlineData("readiness-repair")]
     [Xunit.InlineData("readiness-repair", "abc10000")]
     public async Task MutatingFormsStayOnWriterPath(params string[] args)
@@ -24,6 +21,56 @@ public sealed class CliAttentionReadinessWriterPathTests : CliTaskQueryTestSuppo
             CliReadOnlyStartupHydration.PrepareStartupAsync(args, repository));
         Xunit.Assert.Contains("Full-kernel hydration", error.Message, StringComparison.Ordinal);
         Xunit.Assert.Equal(1, repository.FullLoadAttempts);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("answer", "abc10000", 0)]
+    [Xunit.InlineData("dismiss", "abc10000", 1)]
+    [Xunit.InlineData("dismiss", "--item", 1)]
+    public async Task IntentOnlyAttention_SkipsStartupHydrationAndCountsExecutionLoads(
+        string verb, string selector, int expectedExecutionLoads)
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+            var kernel = new AgentOrchestratorKernel();
+            var goal = kernel.CreateGoal(new GoalId("abc10000aaaaaaaaaaaaaaaaaaaaaaaa"), "Writer path probe");
+            var sqlite = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+            await sqlite.SaveAsync(kernel);
+            var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+            var item = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+                "Writer path clarification", "Which scope?", SpecClarificationKey.Build(goal.Id, "writer-path"));
+            string[] args = (verb, selector) switch
+            {
+                ("answer", _) => ["attention", verb, selector, item.Id, "Use the selected scope"],
+                ("dismiss", "--item") => ["attention", verb, selector, item.Id],
+                _ => ["attention", verb, selector]
+            };
+
+            Xunit.Assert.False(CliReadOnlyCommandRunner.IsReadOnlyCommand(args));
+            Xunit.Assert.Equal(CliCommandCapability.Execution, CliCommandCapabilities.Classify(args));
+            var repository = new CliAttentionAnswerBoundedLoadTests.CountingRepository(sqlite);
+            var (currentGoal, hydrated) = await CliReadOnlyStartupHydration.PrepareStartupAsync(args, repository);
+            Xunit.Assert.False(hydrated);
+            Xunit.Assert.Null(currentGoal);
+            Xunit.Assert.Equal(0, repository.WholeLoads);
+
+            IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+            var profiles = WorkerProfileCatalog.Default();
+            var providers = new InMemoryModelProviderRegistry([]);
+            CaptureConsole(() => Xunit.Assert.False(CliReadOnlyStartupHydration.ExecuteStartupCommand(
+                args, repository, workspace, ref agents, providers, ref profiles, ref currentGoal, hydrated)));
+
+            Xunit.Assert.Equal(expectedExecutionLoads, repository.WholeLoads);
+            if (verb == "answer")
+                Xunit.Assert.Equal(goal.Id, Xunit.Assert.Single(Xunit.Assert.Single(repository.GoalLoads)));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Xunit.Theory]

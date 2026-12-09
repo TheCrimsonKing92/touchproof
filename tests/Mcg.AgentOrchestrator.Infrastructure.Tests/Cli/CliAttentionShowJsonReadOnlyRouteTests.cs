@@ -215,6 +215,7 @@ public sealed class CliAttentionShowJsonReadOnlyRouteTests : CliTaskQueryTestSup
         foreach (var name in new[] { "PATH", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "DOTNET_ROOT",
             "USERPROFILE", "LOCALAPPDATA", "APPDATA" })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = root;
         return CliChildProcessRunner.RunAsync(start);
     }

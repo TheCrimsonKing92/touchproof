@@ -110,6 +110,7 @@ public sealed class WorkerBuildInvocationPlanTests
             info.Environment.Clear();
             foreach (var key in new[] { "PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "HOME", "DOTNET_ROOT", "ProgramFiles", "PSModulePath" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) info.Environment[key] = value;
+            DotnetChildProfileEnvironment.Apply(info.Environment);
             if (maxCpuCount is not null) info.Environment["MCG_BUILD_MAXCPUCOUNT"] = maxCpuCount;
             foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-File", driver, Path.Combine(RepositoryRoot(), "scripts", "WorkerBuildReceipt.psm1"), root, single.ToString() })

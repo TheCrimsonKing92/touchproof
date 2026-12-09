@@ -36,7 +36,7 @@ internal static class SeededGitRepositoryTemplate
         try
         {
             Directory.CreateDirectory(root);
-            RunGit(root, "init");
+            RunGit(root, "init", "--template=");
             RunGit(root, "config", "user.email", "tests@example.com");
             RunGit(root, "config", "user.name", "GitCli Tests");
             File.WriteAllText(Path.Combine(root, "seed.txt"), "seed");

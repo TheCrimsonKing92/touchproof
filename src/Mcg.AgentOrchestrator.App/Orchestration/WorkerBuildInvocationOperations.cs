@@ -299,9 +299,12 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
     internal WorkerBuildInvocation Reconcile(WorkerBuildInvocation invocation, bool cancelled = false)
     {
         if (IsExactProcessAlive(invocation.Host)) return invocation;
-        foreach (var child in invocation.Children ?? [])
-            if (IsExactProcessAlive(child))
-                throw new InvalidOperationException("Worker build host exited but owned child termination is unconfirmed; custody retained.");
+        if (invocation.TryGetRestoredEntry() is not null)
+            invocation.RequireValid();
+        else
+            foreach (var child in invocation.Children ?? [])
+                if (IsExactProcessAlive(child))
+                    throw new InvalidOperationException("Worker build host exited but owned child termination is unconfirmed; custody retained.");
         if (!invocation.IsTerminal)
             invocation = Store(invocation with { Version = invocation.Version + 1,
                 Observations = invocation.Observations.Append(new(WorkerBuildPhase.Completed, DateTimeOffset.UtcNow)).ToArray(),

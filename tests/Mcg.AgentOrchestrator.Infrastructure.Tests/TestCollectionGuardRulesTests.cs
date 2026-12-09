@@ -2,6 +2,10 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class TestCollectionGuardRulesTests
 {
+    private const string ExpectedExplicitPlacementHint =
+        "For explicit placement, edit config/acceptance-manifest.json and pin the class in " +
+        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs together.";
+
     private static readonly AcceptanceTestLane[] Lanes =
     [
         new("Dotnet build slots", "FullyQualifiedName~ConductorBatchLoopTests")
@@ -23,6 +27,27 @@ public sealed class TestCollectionGuardRulesTests
         Assert.Empty(violation.BaselineLanes);
         Assert.Equal(["Dotnet build slots"], violation.ResolvedLanes);
         Assert.False(violation.BaselineLanes.SequenceEqual(violation.ResolvedLanes));
+    }
+
+    [Fact]
+    public void Membership_hint_and_diagnostic_pair_manifest_and_coverage_pin()
+    {
+        var descriptor = new AcceptanceTestClassDescriptor("ConductorLegacyHolderAdmissionTests", "DotnetBuildSlots");
+        var violation = Assert.Single(TestCollectionGuardRules.FindLaneMembershipViolations(Lanes, [descriptor]));
+
+        Assert.Contains("Rename the class so its name contains one of its owning lane's FullyQualifiedName~",
+            violation.RepairHint, StringComparison.Ordinal);
+        Assert.Contains("state its owned collection or place it beside a named existing sibling in that collection",
+            violation.RepairHint, StringComparison.Ordinal);
+        Assert.Contains(ExpectedExplicitPlacementHint, violation.RepairHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("do not edit the manifest", violation.RepairHint, StringComparison.OrdinalIgnoreCase);
+
+        var mismatch = new AcceptanceLaneMembershipMismatch(
+            violation.ClassFullName, violation.Collection, violation.BaselineLanes, violation.ResolvedLanes);
+        var diagnostic = AcceptanceLaneMembershipDiagnostics.Describe([mismatch]);
+
+        Assert.Contains(ExpectedExplicitPlacementHint, diagnostic, StringComparison.Ordinal);
+        Assert.DoesNotContain("do not edit the manifest", diagnostic, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -98,7 +123,7 @@ public sealed class TestCollectionGuardRulesTests
         Assert.Contains("is not assigned to any acceptance lane", violation.RepairHint, StringComparison.Ordinal);
         Assert.Equal("Runnable test class 'RunGoalServiceGraphAdmissionTests' is not assigned to any acceptance lane. " +
             "Rename the class so exactly one lane's FullyQualifiedName~ substring selects it and no " +
-            "FullyQualifiedName!~ substring excludes it; do not edit the manifest.", violation.RepairHint);
+            "FullyQualifiedName!~ substring excludes it. " + ExpectedExplicitPlacementHint, violation.RepairHint);
         Assert.Empty(TestCollectionGuardRules.FindLaneViolations(lanes,
             [new AcceptanceTestClassDescriptor("RunGoalServiceTestsGraphAdmission", null)]));
     }
@@ -122,7 +147,7 @@ public sealed class TestCollectionGuardRulesTests
             StringComparison.Ordinal);
         Assert.Equal("Runnable test class 'AlphaProbeTests' is assigned to multiple acceptance lanes: [first, second]. " +
             "Rename the class so exactly one lane's FullyQualifiedName~ substring selects it and no " +
-            "FullyQualifiedName!~ substring excludes it; do not edit the manifest.", violation.RepairHint);
+            "FullyQualifiedName!~ substring excludes it. " + ExpectedExplicitPlacementHint, violation.RepairHint);
 
         var legacyDescriptor = new AcceptanceTestClassDescriptor("ConductorLegacyHolderAdmissionTests", "DotnetBuildSlots");
         var legacy = Assert.Single(TestCollectionGuardRules.FindLaneMembershipViolations(Lanes, [legacyDescriptor]));

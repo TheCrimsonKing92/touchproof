@@ -198,6 +198,7 @@ public sealed class CliCommandTestsStartDispatchesPaidRetryCheckpoint : CliComma
         start.Environment.Clear();
         foreach (var name in new[] { "PATH", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT" })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = scenario.Root;
         start.Environment[DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable] = Path.Combine(scenario.Root, ".orchestrator", "test-dotnet");
         start.Environment["OLLAMA_BASE_URL"] = "http://127.0.0.1:1";

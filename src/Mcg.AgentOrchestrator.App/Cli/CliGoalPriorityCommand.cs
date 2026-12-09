@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static class CliGoalPriorityCommand
 {
-    internal const string Usage = "Usage: goal-priority <goal-prefix> <low|normal|high|critical> [--reason <text>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]";
+    internal const string Usage = "Usage: goal-priority <goal-prefix> <low|normal|high|critical> [--reason <text>] [--idempotency-key <key>] [--wait[=<seconds>]] [--json]" +
+        " [--operator-actor <actor>] [--actor-kind <human|agent>]";
 
     internal static bool IsCommand(IReadOnlyList<string> args) =>
         args.Count > 0 && args[0].Equals(OperatorIntentVerbs.GoalPriority, StringComparison.OrdinalIgnoreCase);

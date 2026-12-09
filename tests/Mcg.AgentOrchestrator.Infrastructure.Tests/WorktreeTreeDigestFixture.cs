@@ -8,6 +8,7 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
     internal string Repo { get; set; }
     internal List<(string[] Arguments, string? OptionalLocks)> Launches { get; } = [];
     private readonly Dictionary<string, string> childEnvironment = new(StringComparer.OrdinalIgnoreCase);
+    private readonly IReadOnlyDictionary<string, string>? funnelIdentity;
     private readonly Action<ProcessStartInfo>? previousObserver = GitCli.StartInfoObserver;
     private IReadOnlyDictionary<string, string>? commandEnvironment;
     private bool computingDigest;
@@ -20,6 +21,7 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
             if (Environment.GetEnvironmentVariable(name) is { } value) childEnvironment[name] = value;
         childEnvironment["HOME"] = Root;
         childEnvironment["USERPROFILE"] = Root;
+        DotnetChildProfileEnvironment.Apply(childEnvironment!);
         childEnvironment["XDG_CONFIG_HOME"] = Root;
         childEnvironment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         if (globalConfig is not null)
@@ -42,11 +44,14 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
         childEnvironment["GIT_ATTR_NOSYSTEM"] = "1";
         childEnvironment["GIT_AUTHOR_NAME"] = childEnvironment["GIT_COMMITTER_NAME"] = "Digest Fixture";
         childEnvironment["GIT_AUTHOR_EMAIL"] = childEnvironment["GIT_COMMITTER_EMAIL"] = "digest@example.test";
+        if (globalConfig is null && systemConfig is null && repositoryConfig is null && worktreeConfig is null)
+            funnelIdentity = new[] { "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL" }
+                .ToDictionary(name => name, name => childEnvironment[name]);
         GitCli.StartInfoObserver = Observe;
         try
         {
             Git("init", "--initial-branch=fixture-main", "--object-format=" + objectFormat, "--template=");
-            File.AppendAllText(Path.Combine(Repo, ".git", "config"), "\n[core]\nfilemode = false\n");
+            Git("config", "core.filemode", "false");
             File.WriteAllText(Path.Combine(Repo, "tracked.txt"), "one\ntwo\n");
             File.WriteAllText(Path.Combine(Repo, ".gitignore"), "ignored/\n");
             File.WriteAllText(Path.Combine(Repo, ".gitattributes"), "*.txt text eol=lf\n");
@@ -65,7 +70,7 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
 
     internal string? ReadEnvironment(string name) => childEnvironment.GetValueOrDefault(name);
 
-    internal string Git(params string[] arguments) => GitWithEnvironment(null, arguments);
+    internal string Git(params string[] arguments) => GitWithEnvironment(null, arguments, allowFunnel: true);
 
     internal void GitFails(params string[] arguments)
     {
@@ -76,13 +81,16 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
         Assert.False(result.Succeeded);
     }
 
-    private string GitWithEnvironment(IReadOnlyDictionary<string, string>? environment, params string[] arguments)
+    private string GitWithEnvironment(IReadOnlyDictionary<string, string>? environment, string[] arguments, bool allowFunnel = false)
     {
         commandEnvironment = environment;
         try
         {
-            var result = GitCli.RunWithEnvironment(Repo, environment ?? childEnvironment,
+            GitCli.GitResult RunRealGit() => GitCli.RunWithEnvironment(Repo, environment ?? childEnvironment,
                 ["-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + Path.Combine(Root, "no-hooks"), .. arguments]);
+            var result = allowFunnel && !computingDigest && funnelIdentity is not null
+                ? InfrastructureTestSupport.RunFixtureGit(Repo, arguments, RunRealGit, funnelIdentity)
+                : RunRealGit();
             Assert.True(result.ProcessStarted);
             Assert.False(result.DrainTimedOut);
             Assert.True(result.Succeeded, result.Error);
@@ -117,7 +125,7 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
         var temporary = Directory.CreateDirectory(Path.Combine(Root, "oracle-" + Guid.NewGuid().ToString("N"))).FullName;
         try
         {
-            var objects = Git("rev-parse", "--path-format=absolute", "--git-path", "objects").Trim();
+            var objects = GitWithEnvironment(null, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]).Trim();
             var environment = new Dictionary<string, string>
             {
                 ["GIT_INDEX_FILE"] = Path.Combine(temporary, "index"),
@@ -125,9 +133,9 @@ internal sealed class WorktreeTreeDigestFixture : IDisposable
                 ["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects,
                 ["GIT_OPTIONAL_LOCKS"] = "0"
             };
-            GitWithEnvironment(environment, "read-tree", "HEAD");
-            GitWithEnvironment(environment, "add", "-A");
-            var tree = GitWithEnvironment(environment, "write-tree").Trim();
+            GitWithEnvironment(environment, ["read-tree", "HEAD"]);
+            GitWithEnvironment(environment, ["add", "-A"]);
+            var tree = GitWithEnvironment(environment, ["write-tree"]).Trim();
             Assert.True(tree.Length is 40 or 64);
             Assert.All(tree, character => Assert.True(Uri.IsHexDigit(character)));
             return "wbc1:git-tree:" + tree.ToLowerInvariant();

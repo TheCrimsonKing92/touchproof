@@ -18,9 +18,7 @@ public sealed class ConductorBatchLoopTestsTrainReceiptPreAdmissionLanding : Acc
             var occupantSelection = ProjectSelection(driver, occupantGoals[0], occupantGoals[1]);
             var pending = new BackgroundGateStartHarness();
             pending.Capture(driver);
-            var occupant = driver.RunAcceptanceCohort(occupantSelection, occupantGoals,
-                ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-            Assert.Contains("outcome=inflight", occupant.Detail, StringComparison.Ordinal);
+            Assert.True(driver.TryRegisterCohortGateRunForTests(occupantSelection, new TaskCompletionSource()));
             Assert.Equal(1, driver.GetActiveAcceptanceCohortCapacity().ActiveRootCount);
 
             var landings = new List<ConductorLandingReceipt>();
@@ -34,8 +32,8 @@ public sealed class ConductorBatchLoopTestsTrainReceiptPreAdmissionLanding : Acc
                 $"Expected {goal.Id.Value} to land; status={goal.Status}; progress={progress}"));
             Assert.Equal(3, landings.Count);
             Assert.Equal(1, verifier.RunCount);
-            Assert.Equal(1, pending.StartCount);
-            Assert.Equal(1, pending.PendingCount);
+            Assert.Equal(0, pending.StartCount);
+            Assert.Equal(0, pending.PendingCount);
             Assert.Equal(1, driver.GetActiveAcceptanceCohortCapacity().ActiveRootCount);
             Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
         }

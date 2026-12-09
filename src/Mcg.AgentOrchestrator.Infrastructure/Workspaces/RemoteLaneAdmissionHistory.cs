@@ -29,6 +29,17 @@ internal sealed class RemoteLaneAdmissionHistory(IReadOnlyList<RemoteExecutorHea
         return durations.Length == 0 ? (null, 0) : (RemoteLaneCostModel.Median(durations), durations.Length);
     }
 
+    internal double? FocusedEvidenceMedian(string lane, string filterHash, string executorId)
+    {
+        var durations = Records.Where(record => record.Outcome == RemoteLaneOutcomeCode.Accepted &&
+                record.Lane == lane && record.Expected?.Filter == filterHash && record.ExecutorId == executorId &&
+                record.EvidenceShadow != true &&
+                record.RemoteDurationSeconds is { } seconds && double.IsFinite(seconds) && seconds > 0)
+            .DistinctBy(record => record.GateAttemptId)
+            .Select(record => record.RemoteDurationSeconds!.Value).Order().ToArray();
+        return durations.Length >= RemoteLaneOfferPolicy.MinimumSamples ? RemoteLaneCostModel.Median(durations) : null;
+    }
+
     // Match the overall offer history's submission-to-fetch boundaries and status fallback.
     private static double? Duration(RemoteExecutorHealthRecord record)
     {

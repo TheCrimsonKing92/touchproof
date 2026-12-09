@@ -4,6 +4,11 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // unknown class cannot rearrange the measured layout. A shared collection is indivisible.
 internal static class AcceptanceBalancedLanePacker
 {
+    internal const double SelectedTargetSeconds = 360;
+
+    internal static string CollectionGroup(AcceptanceTestClassDescriptor item) =>
+        item.Collection is null ? "class:" + item.FullName : "collection:" + item.Collection;
+
     internal static AcceptanceBalancedLaneLayout Pack(IReadOnlyList<AcceptanceTestClassDescriptor> classes,
         IReadOnlyDictionary<string, double> medians, AcceptanceBalancedLanePoolSettings settings,
         IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>? modelInputs = null)
@@ -18,8 +23,7 @@ internal static class AcceptanceBalancedLanePacker
         var model = new AcceptanceLaneWallModel(slots);
         var units = classes.DistinctBy(item => item.FullName)
             .OrderBy(item => item.FullName, StringComparer.Ordinal)
-            .GroupBy(item => item.Collection is null ? "class:" + item.FullName : "collection:" + item.Collection,
-                StringComparer.Ordinal)
+            .GroupBy(CollectionGroup, StringComparer.Ordinal)
             .Select(group => new
             {
                 Members = group.Select(item => item.FullName).Order(StringComparer.Ordinal).ToArray(),
@@ -54,6 +58,40 @@ internal static class AcceptanceBalancedLanePacker
             new AcceptanceBalancedLanePrediction($"{settings.LaneNamePrefix} {index + 1}", totals[index], list.ToArray())
                 { PredictedWallSeconds = model.Predict(walls[index]) }).ToArray(),
             settings.ResidualLaneName, []);
+    }
+
+    internal static IReadOnlyList<AcceptanceSelectedLaneCosts> PackSelected(
+        IReadOnlyDictionary<string, double> costs, IReadOnlyDictionary<string, AcceptanceTestClassDescriptor> classes,
+        int minimumLanes, IReadOnlySet<string> fallbackClasses)
+    {
+        var groups = costs.OrderBy(item => item.Key, StringComparer.Ordinal)
+            .GroupBy(item => CollectionGroup(classes[item.Key]), StringComparer.Ordinal)
+            .Select(group => (Members: group.ToArray(), Seconds: group.Sum(item => item.Value)))
+            .OrderByDescending(group => group.Seconds).ThenBy(group => group.Members[0].Key, StringComparer.Ordinal);
+        var bins = Enumerable.Range(0, minimumLanes)
+            .Select(_ => (Members: new List<KeyValuePair<string, double>>(), Seconds: 0d, SingleGroup: false)).ToList();
+        foreach (var group in groups)
+        {
+            var best = -1;
+            for (var index = 0; index < bins.Count; index++)
+            {
+                if (bins[index].Seconds + group.Seconds <= SelectedTargetSeconds &&
+                    (best < 0 || bins[index].Seconds < bins[best].Seconds))
+                    best = index;
+            }
+            if (best < 0)
+                bins.Add((group.Members.ToList(), group.Seconds, true));
+            else
+            {
+                var bin = bins[best];
+                var singleGroup = bin.Members.Count == 0;
+                bin.Members.AddRange(group.Members);
+                bins[best] = (bin.Members, bin.Seconds + group.Seconds, singleGroup);
+            }
+        }
+        return bins.Where(bin => bin.Members.Count > 0).Select(bin => new AcceptanceSelectedLaneCosts(
+            bin.Members.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal), bin.SingleGroup,
+            bin.Members.Select(item => item.Key).Where(fallbackClasses.Contains).ToHashSet(StringComparer.Ordinal))).ToArray();
     }
 
     internal static double Median(IEnumerable<double> values)

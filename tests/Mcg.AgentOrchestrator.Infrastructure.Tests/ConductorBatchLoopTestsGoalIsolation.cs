@@ -25,7 +25,6 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
         fixture.Tick();
         Assert.Equal(fixture.Goals.Skip(1).Select(goal => goal.Id), Assert.Single(fixture.Trains));
         Assert.Contains(fixture.Goals[0].Id, fixture.Solos);
-        Assert.Empty(fixture.Pairs);
         Assert.DoesNotContain(fixture.Lines, line => line.Contains("outcome=gathering", StringComparison.Ordinal) &&
             line.Contains("goal=" + fixture.Goals[0].Id.Value[..8], StringComparison.Ordinal));
     }
@@ -48,13 +47,11 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
         }
         else if (solo)
         {
-            Assert.Empty(fixture.Pairs);
             Assert.Contains(fixture.Goals[0].Id, fixture.Solos);
         }
         else Assert.Equal(fixture.Goals.Select(goal => goal.Id), Assert.Single(fixture.Trains));
-        Assert.Empty(fixture.Pairs);
         if (solo)
-            Assert.All(fixture.Trains.Concat(fixture.Pairs), members => Assert.DoesNotContain(fixture.Goals[0].Id, members));
+            Assert.All(fixture.Trains, members => Assert.DoesNotContain(fixture.Goals[0].Id, members));
     }
 
     [Fact]
@@ -67,7 +64,7 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
         fixture.Tick(fixture.Goals[0].Id.Value);
         fixture.Tick();
         Assert.Equal(fixture.Goals[0].Id, fixture.Solos[0]);
-        Assert.All(fixture.Trains.Concat(fixture.Pairs), members => Assert.DoesNotContain(fixture.Goals[0].Id, members));
+        Assert.All(fixture.Trains, members => Assert.DoesNotContain(fixture.Goals[0].Id, members));
     }
 
     [Fact]
@@ -83,7 +80,6 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
         Assert.Equal(GoalIsolation.None, fixture.Goals[0].Isolation);
         fixture.Tick();
         Assert.Equal(fixture.Goals.Select(goal => goal.Id), Assert.Single(fixture.Trains));
-        Assert.Empty(fixture.Pairs);
         Assert.All(await fixture.Store.ListForGoalAsync(fixture.Goals[0].Id.Value), intent => Assert.Equal(OperatorIntentStatus.Applied, intent.Status));
     }
 
@@ -176,7 +172,7 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
     {
         internal readonly AgentOrchestratorKernel Kernel = new();
         internal readonly Goal[] Goals;
-        internal readonly List<GoalId[]> Trains = [], Pairs = [];
+        internal readonly List<GoalId[]> Trains = [];
         internal readonly List<GoalId> Solos = [];
         internal readonly List<string> Lines = [];
         internal readonly SqliteOperatorIntentStore Store;
@@ -209,17 +205,12 @@ public sealed class ConductorBatchLoopTestsGoalIsolation(ITestOutputHelper outpu
                 {
                     Trains.Add(selection.Members.Select(member => member.GoalId).ToArray());
                     return new(null, Results(selection.Members.Select(member => member.GoalId), policy), [], "outcome=passed");
-                },
-                runAcceptanceCohort: (selection, _, policy) =>
-                {
-                    Pairs.Add(selection.Members.Select(member => member.GoalId).ToArray());
-                    return new(null, Results(selection.Members.Select(member => member.GoalId), policy), "outcome=passed");
                 });
             _workspace = OrchestratorWorkspace.ForDirectory(_root);
             _repository = OpenStateRepository(_workspace.SqliteStatePath);
             Store = SqliteOperatorIntentStore.ForDirectories(_workspace.OrchestratorDirectory, _workspace.LogDirectory);
             _loop = new(operatorIntents: new OperatorIntentCoordinator(Store));
-            Assert.True(_driver.AcceptanceCohortsEnabled);
+            Assert.True(_driver.MergeTrainsEnabled);
             Assert.All(Goals, goal => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
                 _driver.ProjectGateReadyCandidate(goal, ConductorAutonomyPolicy.Permissive)));
         }

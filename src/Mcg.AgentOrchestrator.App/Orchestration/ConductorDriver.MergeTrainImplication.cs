@@ -48,8 +48,8 @@ internal sealed partial class ConductorDriver
         // The existing fingerprint is ordered. Persist both orientations so a reordered
         // Ready batch cannot re-admit the same revisions at the same main revision.
         _mergeTrainAcceptanceStore!.SuppressPair(
-            ConductorAcceptanceCohortSelector.PairFingerprint(first, second), receipt.Identity.Value);
+            GroupedPairFingerprint.Compute(first, second), receipt.Identity.Value);
         _mergeTrainAcceptanceStore.SuppressPair(
-            ConductorAcceptanceCohortSelector.PairFingerprint(second, first), receipt.Identity.Value);
+            GroupedPairFingerprint.Compute(second, first), receipt.Identity.Value);
     }
 }

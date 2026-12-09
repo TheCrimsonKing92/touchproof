@@ -422,8 +422,15 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
             {
                 if (attempt.OwnerProcessStartedAt is { } started && attempt.OwnerExecutablePath is { } image)
                     HolderLease.ValidateRecordedHolder(binding, new(attempt.OwnerProcessId, started, image));
-                if (HolderLease.Read(binding).Generation != _generationIdentity &&
-                    !HolderLease.Adopt(binding, _generationIdentity)) continue;
+                if (HolderLease.Read(binding).Generation != _generationIdentity)
+                {
+                    if (attempt.Kind == "cohort")
+                    {
+                        _ = TryAbandonRetiredCohort(attempt);
+                        continue;
+                    }
+                    if (!HolderLease.Adopt(binding, _generationIdentity)) continue;
+                }
                 if (HolderLease.Detach(binding, _generationIdentity)) continue;
                 if (!StopHolder(attempt, "detach-not-provable", out var stopFault))
                 {
@@ -493,7 +500,7 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
                     if (File.Exists(current.ResultPath)) return true;
                     // LegacyHolderSettlementReason proved the holder no longer reserves capacity.
                     Save(current with { ReconciledAt = _utcNow(), Outcome = "Reconciled",
-                        Detail = "legacy-holder-settled" }, capacityReleased: true);
+                        Detail = current.Kind == "cohort" ? RetiredCohortDetail : "legacy-holder-settled" }, capacityReleased: true);
                 }
                 var binding = AcceptanceHolderBinding.For(current);
                 if (LegacyAcceptanceHolderSettlement.RecordTerminal(binding, current.OwnerProcessId,
@@ -535,7 +542,7 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
             return true;
         }
         if (attempt.ReconciledAt is null)
-            Reconcile(attempt, $"holder-tree-settled:{observation.Reason}");
+            Reconcile(attempt, attempt.Kind == "cohort" ? RetiredCohortDetail : $"holder-tree-settled:{observation.Reason}");
         return false;
     }
 
@@ -718,6 +725,29 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
 
     internal bool AbandonForReopenedMember(ConductorGroupedGateAttempt attempt, string goalId, string intentId) =>
         StopRunningAttempt(attempt, $"cohort-member-reopened:{intentId}", $"refused:cohort-member-reopened goal={goalId} intent={intentId}");
+
+    private const string RetiredCohortDetail = "refused:" + ConductorDriver.CohortGateRetiredReason;
+
+    internal bool TryAbandonRetiredCohort(ConductorGroupedGateAttempt attempt)
+    {
+        try
+        {
+            if (!ReservesCapacity(attempt))
+            {
+                if (attempt.ReconciledAt is null)
+                    TryReconcileDead(attempt, RetiredCohortDetail);
+                return true;
+            }
+
+            return attempt.AdoptedByGenerationId != GenerationId && ShouldAdopt(attempt) &&
+                StopRunningAttempt(attempt, ConductorDriver.CohortGateRetiredReason, RetiredCohortDetail);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            RecordHolderHold(attempt, $"cohort-retirement-unavailable:{ex.GetType().Name}");
+            return false;
+        }
+    }
 
     private bool StopRunningAttempt(ConductorGroupedGateAttempt attempt, string holderReason, string detail) =>
         WithMetadataLock(attempt.MetadataPath, () =>

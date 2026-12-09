@@ -1009,6 +1009,7 @@ public static class DotnetBuildEnvironmentManager
         DotnetBuildStorageRoot storageRoot,
         string? repositoryRoot)
     {
+        var ownerProcessStartedAt = TerminalBuildRootOwnerIdentity.CurrentProcessStartedAt;
         var root = GoalRoot(goalId, storageRoot);
         var leaseId = $"goal-{Prefix(goalId)}";
         var leaseDirectory = LeaseDirectory(goalId, storageRoot);
@@ -1048,7 +1049,8 @@ public static class DotnetBuildEnvironmentManager
                 staleLockCleared ? reclaimedProcessId : null,
                 Path.GetFullPath(repositoryRoot ??
                     Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT") ??
-                    Environment.CurrentDirectory)),
+                    Environment.CurrentDirectory),
+                ownerProcessStartedAt),
             JsonOptions));
 
         var environment = new DotnetBuildEnvironment(
@@ -1877,7 +1879,8 @@ public static class DotnetBuildEnvironmentManager
         string LastAttemptName,
         bool StaleLockCleared,
         int? ReclaimedProcessId = null,
-        string? RepositoryRoot = null);
+        string? RepositoryRoot = null,
+        DateTimeOffset? OwnerProcessStartedAt = null);
 
     internal sealed record ArtifactsOwnerMarker(
         int Version,
@@ -1987,6 +1990,7 @@ public sealed class DotnetBuildEnvironmentLease : IDisposable
 
     public DotnetBuildEnvironment Environment { get; }
     public TimeSpan? SlotWaitDuration { get; }
+    internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; set; }
 
     internal bool IsExecutionLockHeld => Volatile.Read(ref _state) == 0;
 

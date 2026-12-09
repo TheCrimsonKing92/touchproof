@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Security;
 using Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -20,11 +21,16 @@ public sealed class ProjectEnvironmentResolverTests
                 ["Path"] = @"%USERPROFILE%\bin", ["TEMP"] = @"%LOCALAPPDATA%\Temp",
                 ["JAVA_HOME"] = @"%USERPROFILE%\jdk"
             },
-            readSystemDefined: () => new Dictionary<string, string>
+            readSystemDefined: () =>
             {
-                ["SystemRoot"] = @"C:\Windows", ["ProgramFiles"] = @"C:\Program Files",
-                ["USERPROFILE"] = @"C:\Users\fleet", ["LOCALAPPDATA"] = @"C:\Users\fleet\AppData\Local",
-                ["USERNAME"] = "fleet"
+                var environment = new Dictionary<string, string>
+                {
+                    ["SystemRoot"] = @"C:\Windows", ["ProgramFiles"] = @"C:\Program Files",
+                    ["USERPROFILE"] = @"C:\Users\fleet", ["LOCALAPPDATA"] = @"C:\Users\fleet\AppData\Local",
+                    ["USERNAME"] = "fleet"
+                };
+                DotnetChildProfileEnvironment.Apply(environment!);
+                return environment;
             });
 
         var result = resolver.Resolve([new("JDK", "JAVA_HOME")]);
@@ -44,9 +50,14 @@ public sealed class ProjectEnvironmentResolverTests
         var resolver = new ProjectEnvironmentResolver(
             () => new Dictionary<string, string> { ["INDIRECT"] = "%JAVA_HOME%" },
             () => new Dictionary<string, string>(),
-            readSystemDefined: () => new Dictionary<string, string>
+            readSystemDefined: () =>
             {
-                ["JAVA_HOME"] = "process-only-jdk", ["USERPROFILE"] = @"C:\Users\fleet"
+                var environment = new Dictionary<string, string>
+                {
+                    ["JAVA_HOME"] = "process-only-jdk", ["USERPROFILE"] = @"C:\Users\fleet"
+                };
+                DotnetChildProfileEnvironment.Apply(environment!);
+                return environment;
             });
 
         var result = resolver.Resolve([new("JDK", "JAVA_HOME"), new("indirect", "INDIRECT"),

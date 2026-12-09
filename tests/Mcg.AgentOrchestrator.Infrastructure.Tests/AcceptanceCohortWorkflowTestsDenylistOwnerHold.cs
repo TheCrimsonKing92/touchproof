@@ -9,21 +9,19 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
 {
     internal const string Watched = "src/Mcg.AgentOrchestrator.App/Orchestration/RemoteGitMirror.cs";
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Execute_ProtectedMember_HoldsWithOrWithoutWriterUntilApproved(bool train)
+    [Fact]
+    public void Execute_ProtectedMember_HoldsWithOrWithoutWriterUntilApproved()
     {
         var repo = CreateAcceptanceCohortRepository();
         try
         {
-            using var scenario = CreateScenario(repo, train, Watched);
+            using var scenario = CreateScenario(repo, Watched);
             var writer = new GoalLifecycleEventWriter(scenario.Workspace.GoalLifecycleEventsDirectory);
             var decisions = CollaborationItemStore.ForDirectory(scenario.Workspace.OrchestratorDirectory);
             foreach (var eventWriter in new GoalLifecycleEventWriter?[] { null, writer })
             {
                 var held = scenario.Land(eventWriter);
-                Assert.Equal(AcceptanceCohortLandingOutcome.RetryableHold, held.Outcome);
+                Assert.Equal(GroupedLandingOutcome.RetryableHold, held.Outcome);
                 Assert.Contains(scenario.Goals[0].Id.Value[..8], held.Message, StringComparison.Ordinal);
                 Assert.Contains($"rule=git-mutation path={Watched}", held.Message, StringComparison.Ordinal);
                 Assert.Equal(scenario.Main, RunGitOutput(repo, "rev-parse", "main").Trim());
@@ -36,7 +34,7 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
             }
             Approve(scenario.Workspace, scenario.Goals[0], scenario.CandidateRevisions[0]);
             var landed = scenario.Land(writer);
-            Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, landed.Outcome);
+            Assert.Equal(GroupedLandingOutcome.Advanced, landed.Outcome);
             Assert.Equal(scenario.Commit, RunGitOutput(repo, "rev-parse", "main").Trim());
             for (var index = 0; index < scenario.Goals.Length; index++)
             {
@@ -50,19 +48,17 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
         finally { DeleteDirectory(repo); }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Execute_OrdinaryMembers_LandsWithoutAttention(bool train)
+    [Fact]
+    public void Execute_OrdinaryMembers_LandsWithoutAttention()
     {
         var repo = CreateAcceptanceCohortRepository();
         try
         {
-            using var scenario = CreateScenario(repo, train, "src/First.cs");
+            using var scenario = CreateScenario(repo, "src/First.cs");
             var decisions = CollaborationItemStore.ForDirectory(scenario.Workspace.OrchestratorDirectory);
             Assert.Empty(decisions.GetAttentionQueueAsync().GetAwaiter().GetResult());
             var result = scenario.Land(new GoalLifecycleEventWriter(scenario.Workspace.GoalLifecycleEventsDirectory));
-            Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+            Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
             Assert.Equal(scenario.Commit, RunGitOutput(repo, "rev-parse", "main").Trim());
             foreach (var goal in scenario.Goals)
             {
@@ -75,7 +71,7 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
         finally { DeleteDirectory(repo); }
     }
 
-    internal static Scenario CreateScenario(string repo, bool train, string firstPath, bool seedPolicy = false)
+    internal static Scenario CreateScenario(string repo, string firstPath, bool seedPolicy = false)
     {
         AddAcceptanceManifest(repo);
         if (seedPolicy)
@@ -106,54 +102,29 @@ public sealed class AcceptanceCohortWorkflowTestsDenylistOwnerHold : AcceptanceC
                 "test", CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: candidate.Revision);
         }
         var workspace = OrchestratorWorkspace.ForDirectory(repo);
-        if (train)
+        var bindings = new[]
         {
-            var bindings = new[]
-            {
-                TrainBind(candidates[0].GoalId, candidates[0].Revision, firstPath, "resource:first"),
-                TrainBind(candidates[1].GoalId, candidates[1].Revision, ordinary, "resource:second")
-            };
-            var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo, main, bindings, TrunkBranchName.Default);
-            try
-            {
-                var identity = MergeTrainIdentity.Create(integration.Members, main, integration.TreeRevision, "manifest-v1");
-                var store = new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
-                var receipt = store.SaveGateReceipt(new MergeTrainReceipt("owner-hold-train", identity,
-                    MergeTrainGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
-                    GateTestResultPaths: [WritePassingTrx(repo, "owner-hold-train.trx")], ValidForLanding: true));
-                return new Scenario(workspace, goals, candidates.Select(candidate => candidate.Revision).ToArray(),
-                    main, integration.CommitRevision, writer => LandingExecutor.ExecuteMergeTrain(kernel, goals, workspace,
-                        receipt, integration.CommitRevision, store, ConductorAutonomyPolicy.Permissive, eventWriter: writer), integration);
-            }
-            catch { integration.Dispose(); throw; }
-        }
-        else
+            TrainBind(candidates[0].GoalId, candidates[0].Revision, firstPath, "resource:first"),
+            TrainBind(candidates[1].GoalId, candidates[1].Revision, ordinary, "resource:second")
+        };
+        var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo, main, bindings, TrunkBranchName.Default);
+        try
         {
-            var bindings = new[]
-            {
-                Bind(candidates[0].GoalId, candidates[0].Revision, firstPath, "resource:first"),
-                Bind(candidates[1].GoalId, candidates[1].Revision, ordinary, "resource:second")
-            };
-            var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(repo, main, bindings, TrunkBranchName.Default);
-            try
-            {
-                var identity = AcceptanceCohortIdentity.Create(bindings, main, integration.TreeRevision,
-                    GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(integration.Path, [firstPath, ordinary]));
-                var store = new CohortAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-                var receipt = store.SaveGateReceipt(new AcceptanceCohortReceipt("owner-hold-cohort", identity,
-                    AcceptanceCohortGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
-                    GateTestResultPaths: [WritePassingTrx(repo, "owner-hold-cohort.trx")], ValidForLanding: true));
-                return new Scenario(workspace, goals, candidates.Select(candidate => candidate.Revision).ToArray(),
-                    main, integration.CommitRevision, writer => LandingExecutor.ExecuteCohort(kernel, goals, workspace,
-                        receipt, integration.CommitRevision, store, ConductorAutonomyPolicy.Permissive, eventWriter: writer), integration);
-            }
-            catch { integration.Dispose(); throw; }
+            var identity = MergeTrainIdentity.Create(integration.Members, main, integration.TreeRevision, "manifest-v1");
+            var store = new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
+            var receipt = store.SaveGateReceipt(new MergeTrainReceipt("owner-hold-train", identity,
+                MergeTrainGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
+                GateTestResultPaths: [WritePassingTrx(repo, "owner-hold-train.trx")], ValidForLanding: true));
+            return new Scenario(workspace, goals, candidates.Select(candidate => candidate.Revision).ToArray(),
+                main, integration.CommitRevision, writer => LandingExecutor.ExecuteMergeTrain(kernel, goals, workspace,
+                    receipt, integration.CommitRevision, store, ConductorAutonomyPolicy.Permissive, eventWriter: writer), integration);
         }
+        catch { integration.Dispose(); throw; }
     }
 
     internal sealed record Scenario(
         OrchestratorWorkspace Workspace, Goal[] Goals, string[] CandidateRevisions, string Main, string Commit,
-        Func<GoalLifecycleEventWriter?, AcceptanceCohortLandingResult> Land, IDisposable Integration) : IDisposable
+        Func<GoalLifecycleEventWriter?, GroupedLandingResult> Land, IDisposable Integration) : IDisposable
     {
         public void Dispose() => Integration.Dispose();
     }

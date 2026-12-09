@@ -12,9 +12,12 @@ public sealed partial class GoalAcceptanceVerifier
 
         [System.Text.Json.Serialization.JsonIgnore]
         public bool AllowsEmptySelection { get; init; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal AcceptanceSelectedLaneCosts? SelectedCosts { get; init; }
     }
 
-    private static AcceptanceManifestCheck BuildInfrastructureShardCheck(
+    internal static AcceptanceManifestCheck BuildInfrastructureShardCheck(
         AcceptanceManifestCheck check,
         AcceptanceTestLane lane) =>
         new()
@@ -33,7 +36,8 @@ public sealed partial class GoalAcceptanceVerifier
             ExclusiveResourceKeys = lane.ExclusiveResourceKeys,
             RequiresBuildSystemChange = lane.RequiresBuildSystemChange,
             IsResolvedInfrastructureLane = true,
-            AllowsEmptySelection = lane.AllowsEmptySelection
+            AllowsEmptySelection = lane.AllowsEmptySelection,
+            SelectedCosts = lane.SelectedCosts
         };
 
     private static IEnumerable<string> TranslateCheckMtpFilter(

@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -9,6 +10,7 @@ using Microsoft.Win32.SafeHandles;
 public sealed class WorkerBuildScopeToolCacheRetentionTests
 {
     private const string Pattern = "worker-build-scope-tool-cache";
+    private const string SweepTotalsReason = "worker-build-scope-tool-cache-sweep-totals";
     private const long Budget = 4L * 1024 * 1024 * 1024;
     private static readonly DateTimeOffset Now = RetentionReclaimFixture.Now;
     private static readonly OrchestratorArtifactRegistry.Entry RegisteredEntry =
@@ -61,27 +63,45 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
         Assert.Throws<InvalidOperationException>(() => WorkerBuildScopeToolCacheIdentity.Resolve(null, null, () => "", cwd));
     }
 
-    [Theory]
-    [InlineData(2)]
-    [InlineData(10)]
-    public void Sweep_OverBudget_KeepsNewestEightAndEntriesWithinTwoDays(int currentCount)
+    [Fact]
+    public void Sweep_RecentEntriesOverBudget_RetiresOldestUntilWithinBudget()
     {
         using var fixture = new RetentionReclaimFixture();
         var cache = Path.Combine(fixture.ExecutionDirectory, "cache");
-        var reproducibleOrder = Enumerable.Range(1, 14)
-            .Select(index => WriteEntry(cache, Digest(index),
-                index <= currentCount ? Now.AddDays(-2) : Now.AddDays(-3), index == 1 ? Budget : index))
+        SeedNewest(cache);
+        int[] sizes = [11, 13, 17, 19, 23];
+        var candidates = sizes.Select((size, index) =>
+            WriteEntry(cache, Digest(9 + index), Now.AddHours(-48 + index), size)).ToArray();
+        const long maxBytes = 67;
+        Assert.True(Measure(fixture, cache).Bytes > maxBytes);
+
+        var decisions = EntryDecisions(Sweep(cache, maxBytes));
+
+        Assert.Equal(candidates[..2], decisions.Select(decision => decision.Path));
+        AssertReclaimed(decisions[0], 11);
+        AssertReclaimed(decisions[1], 13);
+        Assert.All(candidates[2..], entry => Assert.True(Directory.Exists(entry), entry));
+        AssertNewestSurvive(cache);
+        Assert.Equal(maxBytes, Measure(fixture, cache).Bytes);
+    }
+
+    [Fact]
+    public void Sweep_NewestEightExceedBudget_RetiresOnlySurplusEntries()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var cache = Path.Combine(fixture.ExecutionDirectory, "cache");
+        SeedNewest(cache);
+        var candidates = Enumerable.Range(9, 3)
+            .Select(index => WriteEntry(cache, Digest(index), Now.AddHours(index - 24), 3))
             .ToArray();
-        Assert.Equal("over", Measure(fixture, cache).Status);
+        const long maxBytes = 7;
 
-        var decisions = Sweep(cache);
+        var decisions = EntryDecisions(Sweep(cache, maxBytes));
 
-        foreach (var entry in reproducibleOrder.Take(Math.Max(8, currentCount)))
-            Assert.True(File.Exists(Path.Combine(entry, "payload.bin")), entry);
-        Assert.Equal(reproducibleOrder.Skip(Math.Max(8, currentCount)),
-            decisions.Select(decision => decision.Path));
-        Assert.All(decisions, decision => Assert.Equal(EvidenceRetentionAction.Deleted, decision.Action));
-        Assert.Equal("over", Measure(fixture, cache).Status);
+        Assert.Equal(candidates, decisions.Select(decision => decision.Path));
+        Assert.All(decisions, decision => AssertReclaimed(decision, 3));
+        AssertNewestSurvive(cache);
+        Assert.Equal(8, Measure(fixture, cache).Bytes);
     }
 
     [Fact]
@@ -99,7 +119,7 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
         var blocked = Record.Exception(() => Directory.Move(entry, probe));
         Assert.True(blocked is IOException or UnauthorizedAccessException, $"Expected a blocked rename, got {blocked}.");
 
-        var held = Assert.Single(Sweep(cache));
+        var held = Assert.Single(EntryDecisions(Sweep(cache)));
 
         Assert.Equal(entry, held.Path);
         Assert.Equal(EvidenceArtifactFamily.WorkerBuildScopeToolCaches, held.Family);
@@ -110,6 +130,66 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
         Assert.Equal(new byte[7], File.ReadAllBytes(payload));
         Assert.Equal(new byte[9], File.ReadAllBytes(nested));
         Assert.Empty(Directory.EnumerateDirectories(cache, ".sweep-retired-*"));
+    }
+
+    [Fact]
+    public void Sweep_OverBudgetCandidateIsLeased_DefersItAndReclaimsNextCandidate()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory-rename sharing semantics.");
+        using var fixture = new RetentionReclaimFixture();
+        var cache = Path.Combine(fixture.ExecutionDirectory, "cache");
+        SeedNewest(cache);
+        var written = Now.AddHours(-4);
+        var entry = WriteEntry(cache, Digest(9), written, 4);
+        var manifest = Path.Combine(entry, "manifest.json");
+        File.Move(Path.Combine(entry, "payload.bin"), manifest);
+        Directory.SetLastWriteTimeUtc(entry, written.UtcDateTime);
+        var next = WriteEntry(cache, Digest(10), Now.AddHours(-3), 5);
+        using var lease = File.Open(manifest, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        var decisions = Sweep(cache, maxBytes: 13);
+
+        Assert.Collection(EntryDecisions(decisions), held =>
+        {
+            Assert.Equal(entry, held.Path);
+            Assert.Equal(EvidenceRetentionAction.DeferredLocked, held.Action);
+            Assert.Equal("worker-build-scope-tool-cache-held", held.Reason);
+            Assert.Equal(4, held.BytesAttempted);
+            Assert.Equal(0, held.BytesReclaimed);
+        }, evicted =>
+        {
+            Assert.Equal(next, evicted.Path);
+            AssertReclaimed(evicted, 5);
+        });
+        Assert.Equal(new byte[4], File.ReadAllBytes(manifest));
+        Assert.Empty(Directory.EnumerateDirectories(cache, ".sweep-retired-*"));
+        var totals = Assert.Single(decisions, decision => decision.Reason == SweepTotalsReason);
+        Assert.Equal(17, totals.TotalBytesBefore);
+        Assert.Equal(12, totals.TotalBytesAfter);
+    }
+
+    [Fact]
+    public void Sweep_AgeAndBudgetEvictions_RecordsOneSummaryWithBothTotals()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var cache = Path.Combine(fixture.ExecutionDirectory, "cache");
+        SeedNewest(cache);
+        var stale = WriteEntry(cache, Digest(9), Now.AddDays(-3), 5);
+        var recent = WriteEntry(cache, Digest(10), Now.AddHours(-8), 7);
+        WriteEntry(cache, Digest(11), Now.AddHours(-3), 11);
+        WriteEntry(cache, ".stage-ignored", Now, 100);
+
+        var decisions = Sweep(cache, maxBytes: 19);
+
+        var totals = Assert.Single(decisions, decision => decision.Reason == SweepTotalsReason);
+        Assert.Equal(cache, totals.Path);
+        Assert.Equal(EvidenceArtifactFamily.WorkerBuildScopeToolCaches, totals.Family);
+        Assert.Equal(31, totals.TotalBytesBefore);
+        Assert.Equal(19, totals.TotalBytesAfter);
+        Assert.Equal(0, totals.BytesReclaimed);
+        var evictions = EntryDecisions(decisions);
+        Assert.Equal(new[] { stale, recent }, evictions.Select(decision => decision.Path));
+        Assert.Equal(totals.TotalBytesBefore - evictions.Sum(decision => decision.BytesReclaimed), totals.TotalBytesAfter);
     }
 
     [Fact]
@@ -135,9 +215,9 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
             CreateDirectoryLink(nestedLink, outside, fixture.ExecutionDirectory);
             Directory.SetLastWriteTimeUtc(stale, old.UtcDateTime);
 
-            var decisions = Sweep(cache);
+            var decisions = EntryDecisions(Sweep(cache));
 
-            Assert.Equal(2, decisions.Count);
+            Assert.Equal(2, decisions.Length);
             AssertReclaimed(Assert.Single(decisions, decision => decision.Path == stale), 42);
             AssertReclaimed(Assert.Single(decisions, decision => decision.Path == second), 19);
             Assert.Equal(61, decisions.Sum(decision => decision.BytesReclaimed));
@@ -190,7 +270,7 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
             workerBuildScopeToolCacheRoot: cache);
 
         Assert.False(result.Failed);
-        var decisions = result.Decisions.Where(decision => decision.Family == EvidenceArtifactFamily.WorkerBuildScopeToolCaches).ToArray();
+        var decisions = EntryDecisions(result.Decisions.Where(decision => decision.Family == EvidenceArtifactFamily.WorkerBuildScopeToolCaches));
         Assert.Equal(2, decisions.Length);
         Assert.All(decisions, decision => Assert.Equal(EvidenceRetentionAction.Deleted, decision.Action));
         Assert.Equal(Budget + 19, decisions.Sum(decision => decision.BytesReclaimed));
@@ -216,12 +296,15 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
         Assert.Single(StorageHealthMeasurement.Build(fixture.OrchestratorDirectory,
             [RegisteredEntry with { ExternalRoot = () => cache }]).Classes);
 
-    private static List<EvidenceRetentionDecision> Sweep(string cache)
+    private static List<EvidenceRetentionDecision> Sweep(string cache, long maxBytes = WorkerBuildScopeToolCacheRetention.MaxBytes)
     {
         var decisions = new List<EvidenceRetentionDecision>();
-        WorkerBuildScopeToolCacheRetention.Sweep(cache, Now, decisions);
+        WorkerBuildScopeToolCacheRetention.Sweep(cache, Now, decisions, maxBytes);
         return decisions;
     }
+
+    private static EvidenceRetentionDecision[] EntryDecisions(IEnumerable<EvidenceRetentionDecision> decisions) =>
+        decisions.Where(decision => decision.Reason != SweepTotalsReason).ToArray();
 
     private static void AssertReclaimed(EvidenceRetentionDecision decision, long bytes)
     {
@@ -236,6 +319,10 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
         for (var index = 1; index <= 8; index++)
             WriteEntry(cache, Digest(index), writeTime ?? Now, 1);
     }
+
+    private static void AssertNewestSurvive(string cache) =>
+        Assert.All(Enumerable.Range(1, 8), index =>
+            Assert.True(File.Exists(Path.Combine(cache, Digest(index), "payload.bin")), $"Missing protected entry {index}."));
 
     private static string Digest(int index) => index.ToString("x64");
 
@@ -296,6 +383,7 @@ public sealed class WorkerBuildScopeToolCacheRetentionTests
             "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT", "DOTNET_ROOT(x86)"
         })
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = fixture.ExecutionDirectory;
         start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = Path.Combine(fixture.ExecutionDirectory, "registry");
         start.Environment[WorkerBuildScopeToolCacheIdentity.EnvironmentVariable] = cache;

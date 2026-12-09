@@ -187,6 +187,80 @@ public sealed class AuthorRecommendationApplicationTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    [Xunit.Fact]
+    public async Task PlannerBriefAmendmentTarget_PastDeadline_LeavesRequestOpenForOperator()
+    {
+        using var fixture = new Fixture();
+        var request = fixture.RaiseAmendmentQuestion("missing-evidence");
+        var hold = Assert.IsType<GoalHoldState>(fixture.Goal.CurrentHold);
+        var question = Assert.IsType<AuthorOwnerQuestionHold>(AuthorOwnerQuestionHold.TryParse(hold));
+        fixture.Now = hold.StartedAt + Wait * 10;
+        Assert.True(AuthorRecommendationApplication.IsEligible(question, hold.StartedAt, fixture.Now, Wait));
+
+        fixture.Tick();
+
+        Assert.Empty(await fixture.Answers());
+        Assert.Empty(fixture.ApplicationEvents());
+        Assert.False(request.IsCompleted);
+        Assert.Equal(hold, fixture.Goal.CurrentHold);
+    }
+
+    [Xunit.Fact]
+    public async Task AgentPlainAnswer_ToPlannerBriefAmendment_IsRejectedAndHumanPlainAnswerCompletes()
+    {
+        using var fixture = new Fixture();
+        var request = fixture.RaiseAmendmentQuestion("missing-evidence");
+        var agent = await fixture.EnqueueAmendmentAnswer(request.Id, OperatorActorKind.Agent);
+
+        Assert.False(fixture.ApplyPending().MutatedGoalState);
+
+        var rejected = await fixture.Intents.GetAsync(agent.Id);
+        Assert.NotNull(rejected);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        Assert.Contains("leave the request open for the operator", rejected.Outcome);
+        Assert.False(request.IsCompleted);
+        Assert.Empty(request.AnswerHistory);
+
+        var human = await fixture.EnqueueAmendmentAnswer(request.Id, OperatorActorKind.Human);
+        Assert.True(fixture.ApplyPending().MutatedGoalState);
+
+        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Intents.GetAsync(human.Id))!.Status);
+        Assert.True(request.IsCompleted);
+        Assert.Equal(Recommendation, request.AuthoritativeAnswer!.Text);
+        Assert.Null(request.AuthoritativeAnswer.AmendmentDisposition);
+        var pending = Assert.IsType<PlannerBriefAmendmentRevisionPendingHold>(
+            fixture.Kernel.GetPlannerBriefAmendmentRevisionPending(fixture.Goal.Id));
+        Assert.Equal(request.Id, pending.RequestId);
+    }
+
+    [Xunit.Fact]
+    public async Task FrozenFactRulingOnAmendment_RemainsHeld_WhileClarificationIsApplied()
+    {
+        using var amendment = new Fixture();
+        var request = amendment.RaiseAmendmentQuestion("frozen-fact-ruling-unsupported-target");
+        var hold = Assert.IsType<GoalHoldState>(amendment.Goal.CurrentHold);
+        var question = Assert.IsType<AuthorOwnerQuestionHold>(AuthorOwnerQuestionHold.TryParse(hold));
+        Assert.Equal(OwnerQuestionReversibility.CriterionWeakening, question.Reversibility);
+        amendment.Now = hold.StartedAt + Wait * 10;
+        amendment.Tick();
+
+        Assert.Empty(await amendment.Answers());
+        Assert.Empty(amendment.ApplicationEvents());
+        Assert.False(request.IsCompleted);
+        Assert.Equal(hold, amendment.Goal.CurrentHold);
+
+        using var clarification = new Fixture();
+        await clarification.EscalateFromAuthor();
+        clarification.Now = clarification.Goal.CurrentHold!.StartedAt + Wait * 10;
+        clarification.Tick();
+
+        Assert.Single(await clarification.Answers());
+        Assert.Single(clarification.ApplicationEvents());
+        Assert.True(clarification.ApplyPending().MutatedGoalState);
+        Assert.Null(clarification.Goal.CurrentHold);
+        Assert.Equal(CollaborationItemStatus.Resolved, (await clarification.Reload()).Status);
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), $"author-recommendation-{Guid.NewGuid():N}");
@@ -258,6 +332,20 @@ public sealed class AuthorRecommendationApplicationTests
                 new ConductEventLogWriter(_workspace.ConductEventsLogPath), Now, new HashSet<GoalId>());
         }
 
+        internal HumanInputRequest RaiseAmendmentQuestion(string reason)
+        {
+            var request = Kernel.RequestHumanInputDeduplicated(Goal.Id, Goal.Tasks.Single().Id, Question,
+                kind: HumanWaitKind.PlannerBriefAmendment, amendmentCriterionIndex: 1,
+                amendmentProposedText: "Use the supported runtime version.").Request;
+            Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+            Assert.NotNull(request.Amendment);
+            new ConductorAuthorOwnerQuestion(Goal.Id.Value, OperatorAnswerTargetKind.HumanInput,
+                request.Id.Value, Question, Recommendation, reason).Raise(Kernel, Goal,
+                new GoalLifecycleEventWriter(_workspace.GoalLifecycleEventsDirectory),
+                new ConductEventLogWriter(_workspace.ConductEventsLogPath), Now, new HashSet<GoalId>());
+            return request;
+        }
+
         internal async Task<IReadOnlyList<OperatorIntentRecord>> Answers() =>
             (await Intents.ListForGoalAsync(Goal.Id.Value, int.MaxValue)).Where(i => i.Verb == OperatorIntentVerbs.Answer).ToArray();
         internal async Task<CollaborationItem> Reload() =>
@@ -284,6 +372,17 @@ public sealed class AuthorRecommendationApplicationTests
             return Intents.EnqueueAsync(new OperatorIntentRecord(Guid.NewGuid().ToString("N"),
                 Guid.NewGuid().ToString("N"), OperatorIntentVerbs.Answer, Goal.Id.Value, null,
                 JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [], "owner", "cli", "local-process", Now));
+        }
+
+        internal Task<OperatorIntentRecord> EnqueueAmendmentAnswer(HumanInputRequestId requestId, OperatorActorKind actorKind)
+        {
+            var payload = new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.HumanInput,
+                requestId.Value, Goal.Id.Value, Recommendation, actorKind);
+            var id = Guid.NewGuid().ToString("N");
+            return Intents.EnqueueAsync(new OperatorIntentRecord(id, id, OperatorIntentVerbs.Answer, Goal.Id.Value, null,
+                JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
+                actorKind == OperatorActorKind.Agent ? "author" : "operator", "cli", "local-process", Now,
+                ActorKind: actorKind));
         }
 
         internal string[] ApplicationEvents() => !File.Exists(_workspace.ConductEventsLogPath) ? [] :

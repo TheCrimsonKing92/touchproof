@@ -103,6 +103,7 @@ internal sealed partial class ConductorDriver
     private readonly Func<WorkerSandboxPrepRecoverableAction, bool> _recoverSandboxPrep;
     private readonly Action<Goal, string> _recordMissingBranchRetirement;
     internal readonly Func<Goal, IReadOnlyList<string>> _getLandingFileScopes;
+    private readonly Func<Goal, Func<IReadOnlyList<string>>> _prepareRecoveryFailureSourceChangedPaths;
     private readonly Func<Goal, bool> _isVerificationGateSatisfied;
     private readonly GateReadyCandidateProjector? _gateReadyCandidateProjector;
     internal readonly AgentOrchestratorKernel? _cohortKernel;
@@ -112,11 +113,6 @@ internal sealed partial class ConductorDriver
     private readonly IGoalLifecycleEventWriter? _cohortEventWriter;
     private readonly CohortAcceptanceStore? _cohortAcceptanceStore;
     private readonly MergeTrainAcceptanceStore? _mergeTrainAcceptanceStore;
-    private readonly Func<
-        ConductorAcceptanceCohortSelection,
-        IReadOnlyList<Goal>,
-        ConductorAutonomyPolicy,
-        ConductorAcceptanceCohortRunResult>? _runAcceptanceCohortOverride;
     private readonly ConcurrentDictionary<string, CohortGateRun> _cohortGateRuns = new(StringComparer.Ordinal);
     private Action<Action> _startCohortGateBackground;
     private readonly Func<
@@ -144,13 +140,12 @@ internal sealed partial class ConductorDriver
     internal Func<IEnumerable<Goal>, IReadOnlyList<string>>? RefreshHeldGateReceipts { get; set; }
     internal readonly ConductorParallelAcceptanceAttemptCoordinator _focusedEvidenceAttemptCoordinator;
     private readonly bool _parallelAcceptanceEnabled;
-    private readonly List<(ConductorLandingReceipt Receipt, string CohortId, string ReceiptId)>
-        _pendingRecoveredLandingReceipts = [];
     private readonly List<(ConductorLandingReceipt Receipt, string TrainId, string ReceiptId)>
         _pendingRecoveredMergeTrainLandingReceipts = [];
     private Action<ConductorLandingReceipt>? _successfulLandingSink;
     internal bool _buildServerShutdownRanThisTick;
     private bool _isConductorTick;
+    private readonly SoloRepairTickRevisionMemo _soloRepairTickRevisions = new();
     internal AgentOrchestratorKernel? _conductorTickKernel;
     internal int _conductorTick;
 
@@ -161,31 +156,19 @@ internal sealed partial class ConductorDriver
         set
         {
             _successfulLandingSink = value;
-            if (value is null ||
-                (_pendingRecoveredLandingReceipts.Count == 0 &&
-                 _pendingRecoveredMergeTrainLandingReceipts.Count == 0))
+            if (value is null || _pendingRecoveredMergeTrainLandingReceipts.Count == 0)
             {
                 return;
-            }
-            foreach (var pending in _pendingRecoveredLandingReceipts)
-            {
-                value(pending.Receipt);
             }
             foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts)
             {
                 value(pending.Receipt);
-            }
-            foreach (var pending in _pendingRecoveredLandingReceipts
-                         .DistinctBy(item => item.CohortId))
-            {
-                _cohortAcceptanceStore?.CompleteLandingEffects(pending.CohortId, pending.ReceiptId);
             }
             foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts
                          .DistinctBy(item => item.TrainId))
             {
                 _mergeTrainAcceptanceStore?.CompleteLandingEffects(pending.TrainId, pending.ReceiptId);
             }
-            _pendingRecoveredLandingReceipts.Clear();
             _pendingRecoveredMergeTrainLandingReceipts.Clear();
         }
     }
@@ -248,10 +231,10 @@ internal sealed partial class ConductorDriver
             workspace, _cohortCleanupHooks.BuildStorageRoot);
         var eventWriter = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch, committed: GoalLifecycleChangeSink.Create(workspace));
         _cohortKernel = kernel;
-        ConfigureCandidateIdentity(kernel, workspace);
+        ConfigureCandidateIdentity(kernel, workspace, runAcceptanceAttemptsInCurrentProcess);
         _cohortWorkspace = workspace;
-        PreTesterPlanningAttempts = runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreatePreTesterTestImpactPlan(workspace);
-        _soloBaselineRepair = new(workspace, kernel, acceptanceVerifier, ReadCurrentCohortAttributionRevisions,
+        (PreTesterPlanningAttempts, PreReviewPlanningAttempts) = OwnedChildAttemptCoordinatorFactory.CreateTestImpactPlanning(workspace, runAcceptanceAttemptsInCurrentProcess);
+        _soloBaselineRepair = new(workspace, kernel, acceptanceVerifier, _soloRepairTickRevisions.WrapReader(ReadCurrentCohortAttributionRevisions),
             ReadSoloAcceptanceContext, () => SoloAcceptanceFailure, GetFacts, WriteEscalation,
             (key, token) => CohortPartitionStableSlotLeaseSource?.Invoke(key, token) ?? _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(key, token),
             PrepareSoloRepairAttribution, repairIntake, runAcceptanceAttemptsInCurrentProcess ? null : OwnedChildAttemptCoordinatorFactory.CreateSoloRepairCheck(workspace, _cohortCleanupHooks.BuildStorageRoot));
@@ -872,16 +855,8 @@ internal sealed partial class ConductorDriver
         _emptyOutputBackoffDelay = Thread.Sleep;
         _recoverSandboxPrep = action => action.Execute();
         _evaluateReadiness = goal => EvaluateConductorReadiness(kernel, goal, agents, profiles, DateTimeOffset.UtcNow, Application.InventoryAssignedDispatchAgents.LoadForGoal(workspace, goal), dir, integrationBranch: workspace.IntegrationBranch);
-        _getLandingFileScopes = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-changed-files", () =>
-        {
-            var worktreePath = GoalWorktrees.TryResolve(dir, goal.Id);
-            var changedFiles = worktreePath is null
-                ? Array.Empty<string>()
-                : GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktreePath, workspace.IntegrationBranch);
-            return changedFiles.Length == 0
-                ? InferRecordedFileScopes(goal)
-                : changedFiles;
-        });
+        (_getLandingFileScopes, _prepareRecoveryFailureSourceChangedPaths) =
+            LandingFileScopeLoaders.Create(dir, workspace.IntegrationBranch, InferRecordedFileScopes);
         EnvironmentGate = EnvironmentContractGate.ForWorkspace(kernel, workspace, agents, profiles);
         FailureDiagnosis = AttributedFailureDiagnosisCoordinator.ForWorkspace(kernel, workspace, agents);
         SliceBatchAdmissionEvaluator = new SliceBatchAdmissionEvaluator(
@@ -916,7 +891,6 @@ internal sealed partial class ConductorDriver
                 GoalWorktrees.TryResolve(dir, goal.Id) ?? dir,
                 project, requestedClass,
                 worktree => GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktree, workspace.IntegrationBranch)).KeptSiblings);
-        RecoverCohortLandingEffects(kernel, workspace, eventWriter, _cohortAcceptanceStore);
         RecoverMergeTrainLandingEffects(kernel, workspace, eventWriter, _mergeTrainAcceptanceStore);
     }
 
@@ -1020,11 +994,6 @@ internal sealed partial class ConductorDriver
         Func<Goal, string, string, IReadOnlyList<string>>? resolveFindingEvidenceSiblingClasses = null,
         Func<Goal, bool>? isVerificationGateSatisfied = null,
         GateReadyCandidateProjector? gateReadyCandidateProjector = null,
-        Func<
-            ConductorAcceptanceCohortSelection,
-            IReadOnlyList<Goal>,
-            ConductorAutonomyPolicy,
-            ConductorAcceptanceCohortRunResult>? runAcceptanceCohort = null,
         Func<
             ConductorMergeTrainSelection,
             IReadOnlyList<Goal>,
@@ -1164,9 +1133,9 @@ internal sealed partial class ConductorDriver
         _recoverSandboxPrep = recoverSandboxPrep ?? (action => action.Execute());
         _recordMissingBranchRetirement = recordMissingBranchRetirement ?? ((_, _) => { });
         _getLandingFileScopes = goal => ConductorTickStepLedger.MeasureWithinWalk("walk-changed-files", () => (getLandingFileScopes ?? InferRecordedFileScopes)(goal));
+        _prepareRecoveryFailureSourceChangedPaths = goal => () => _getLandingFileScopes(goal);
         _isVerificationGateSatisfied = isVerificationGateSatisfied ?? (_ => false);
         _gateReadyCandidateProjector = gateReadyCandidateProjector;
-        _runAcceptanceCohortOverride = runAcceptanceCohort;
         _startCohortGateBackground = action =>
         {
             _ = Task.Run(action);
@@ -1211,17 +1180,18 @@ internal sealed partial class ConductorDriver
 
     internal int GetAcceptanceSlotCount(Goal goal) => _getAcceptanceSlotCount(goal);
 
-    internal void BeginTick() => BeginTick(kernel: null, tick: 0);
-
-    internal void BeginTick(AgentOrchestratorKernel? kernel, int tick)
+    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0)
     {
         (_isConductorTick, _conductorTickKernel, _conductorTick) = (true, kernel, tick);
+        _soloRepairTickRevisions.BeginTick(tick);
+        if (kernel is not null)
+            _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);
         _buildServerShutdownRanThisTick = false;
         SliceBatchParentExecutionGuard?.BeginTick();
         SliceBatchAdmissionEvaluator?.BeginTick();
     }
 
-    internal IDisposable BeginTestImpactPlanTick() => TickTestImpactPlanMemo.ActivateForTick(TestImpactPlanMemoFactory(), memo => _testImpactPlanMemo = memo);
+    internal IDisposable BeginTestImpactPlanTick() => _soloRepairTickRevisions.ActivateForTick(TestImpactPlanMemoFactory(), memo => _testImpactPlanMemo = memo);
 
     internal static DispatchStartOutcome ClassifySubscriptionStartForConductor(SubscriptionStartResult result)
     {
@@ -1247,7 +1217,7 @@ internal sealed partial class ConductorDriver
         Goal goal,
         ConductorAutonomyPolicy policy,
         string? runningHoldReason = null)
-        => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-gates", () => AdvanceCore(goal, policy, runningHoldReason));
+        => ConductorTickStepLedger.MeasureWalkAdvance(goal.Id, () => _executionDirectory is { } root && GitRefFileResolver.TryResolve(GoalWorktrees.WorktreePath(root, goal.Id), "HEAD", out var revision) ? revision : null, () => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-gates", () => AdvanceCore(goal, policy, runningHoldReason)));
     private ConductorAdvanceResult AdvanceCore(Goal goal, ConductorAutonomyPolicy policy, string? runningHoldReason)
     {
         var goalId = goal.Id.Value;
@@ -1296,21 +1266,21 @@ internal sealed partial class ConductorDriver
                 () => SoloAcceptanceFailure.Route(goal, goalPrefix, policy));
         return state switch
         {
-            GoalLifecycleState.Verified when goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true } || goal.LatestAcceptanceFailure is { FailedChecks.Count: > 0 } policyFailure && ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () => policyFailure.FailedChecks.All(IsOwnerReviewCheckName)) => ExecuteLanding(goal, goalPrefix, policy),
+            GoalLifecycleState.Verified when goal.LatestAcceptanceFailure is { IsEnvironmentalApparatus: true } || goal.LatestAcceptanceFailure is { FailedChecks.Count: > 0 } policyFailure && ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () => policyFailure.FailedChecks.All(IsOwnerReviewCheckName)) => ConductorTickStepLedger.MeasureWalkSubstep("hold-landing", () => ExecuteLanding(goal, goalPrefix, policy)),
             _ when goal.LatestAcceptanceFailure is not null &&
                 ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () => SoloFreshGateAdmission.TryConsume(
                     _cohortKernel ?? _conductorTickKernel, goal, goalPrefix, policy, ReadCurrentCohortAttributionRevisions(goal), RecordEscalation)) is { } consumed => consumed,
-            GoalLifecycleState.Created => ExecuteCreateWorkspace(goal, goalPrefix, policy),
+            GoalLifecycleState.Created => ConductorTickStepLedger.MeasureWalkSubstep("hold-create-workspace", () => ExecuteCreateWorkspace(goal, goalPrefix, policy)),
             GoalLifecycleState.WorkspaceReady => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.WorkspaceReady),
             GoalLifecycleState.Dispatched => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.Dispatched),
             GoalLifecycleState.Running => ConductorTickStepLedger.MeasureWithinWalk("walk-running-hold-reason", () =>
                 MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, SandboxPreparationStartStatus.HoldReason(goal, runningHoldReason)))),
             GoalLifecycleState.AwaitingVerification => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-holds", () =>
                 MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, AwaitingVerificationHoldReasonBuilder.Build(goal)))),
-            GoalLifecycleState.Verifying => ExecuteVerifying(goal, goalPrefix, policy),
-            GoalLifecycleState.Verified => ExecuteLanding(goal, goalPrefix, policy),
-            GoalLifecycleState.Merged => ExecuteRecord(goal, goalPrefix, policy),
-            GoalLifecycleState.Recorded => ExecuteCleanup(goal, goalPrefix, policy),
+            GoalLifecycleState.Verifying => ConductorTickStepLedger.MeasureWalkSubstep("hold-verifying", () => ExecuteVerifying(goal, goalPrefix, policy)),
+            GoalLifecycleState.Verified => ConductorTickStepLedger.MeasureWalkSubstep("hold-landing", () => ExecuteLanding(goal, goalPrefix, policy)),
+            GoalLifecycleState.Merged => ConductorTickStepLedger.MeasureWalkSubstep("hold-record-cleanup", () => ExecuteRecord(goal, goalPrefix, policy)),
+            GoalLifecycleState.Recorded => ConductorTickStepLedger.MeasureWalkSubstep("hold-record-cleanup", () => ExecuteCleanup(goal, goalPrefix, policy)),
             GoalLifecycleState.AcceptanceFailed when ConductorTickStepLedger.MeasureWithinWalk("walk-hold-recovery-routing", () =>
                 ReadCurrentCohortAttributionRevisions(goal) is { } current ? AttributedFailureDeveloperRoute.Decide(goal,
                     AttributedFailureDeveloperRoute.ReadAcceptanceFailure(goal.LatestAcceptanceFailure),
@@ -1353,11 +1323,6 @@ internal sealed partial class ConductorDriver
             ? normalized
             : normalized[..maxLength] + "...";
     }
-
-    internal bool AcceptanceCohortsEnabled =>
-        GroupedAcceptanceAdmission.IsEnabled(_cohortWorkspace, _runAcceptanceCohortOverride is not null,
-            _cohortKernel is not null && _cohortWorkspace is not null &&
-            _cohortAcceptanceVerifier is not null && _cohortAcceptanceStore is not null);
 
     private ConductorAdvanceResult ExecuteDispatchAndStart(
         Goal goal,
@@ -1463,7 +1428,7 @@ internal sealed partial class ConductorDriver
         walkSteps?.Dispose();
 
         var currentGoal = goal;
-        var execution = DispatchStartExecutor.Execute(
+        var execution = ConductorTickStepLedger.MeasureWalkSubstep("hold-dispatch-start", () => DispatchStartExecutor.Execute(
             goal, goalPrefix, policy, fromState,
             (g, p) => _dispatchWithWorkspaceOwnership is { } dispatch ? dispatch(g, p, workspaceOwnership) : _dispatchAndStart(g, p),
             (g, p) => _startWithWorkspaceOwnership is { } start ? start(g, p, workspaceOwnership) : _startRecordedDispatches(g, p),
@@ -1474,7 +1439,7 @@ internal sealed partial class ConductorDriver
                     EmitPhaseTiming(timing.Phase, timing.Goal, timing.Outcome!, timing.Elapsed, timing.Detail);
                 else
                     EmitGoalPhaseTiming(timing.Phase, timing.Goal, timing.Elapsed, timing.Detail);
-            });
+            }));
         workspaceOwnership?.Complete("Ordinary dispatch preparation returned; its independent outcome remains authoritative.");
         goal = GetCurrentGoal(currentGoal);
         if (execution.RecoveryFailureReason is { } recoveryFailure)

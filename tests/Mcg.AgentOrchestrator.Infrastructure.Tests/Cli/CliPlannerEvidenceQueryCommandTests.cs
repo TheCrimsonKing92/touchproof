@@ -46,6 +46,73 @@ public sealed class CliPlannerEvidenceQueryCommandTests : CliTaskQueryTestSuppor
     }
 
     [Fact]
+    public async Task ResolvesCompactIdsToStoredObligationsAndRequests()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Resolve compact Planner evidence references");
+        var oldVersion = goal.AuthoritativeBrief.Version;
+        var oldPayload = Parse($$"""
+            {{Prefix}}{"criterion_index":1,"evidence_key":"old-request","availability":"retrievable","needed":"Previous receipt","reason":"Previous brief","store_ref":"attention:abc#old"}
+            """);
+        var historical = Request(oldPayload, oldVersion);
+        kernel.SubmitHumanInput(historical.Id, "Previous answer");
+        kernel.ReviseGoalBrief(goal.Id, "Resolve evidence references for the new candidate");
+        var version = goal.AuthoritativeBrief.Version;
+        var pending = Request(Parse($$"""
+            {{Prefix}}{"criterion_index":1,"evidence_key":"pending-request","availability":"retrievable","needed":"Current receipt","reason":"Current brief","store_ref":"attention:abc#current"}
+            """), version);
+        var obligation = Obligation(goal, Parse($$"""
+            {{Prefix}}{"criterion_index":2,"evidence_key":"candidate-check","availability":"post-implementation","needed":"Current run","reason":"Needs a candidate","tests":["CandidateTests"],"owner":"acceptance-gate"}
+            """), version);
+        var snapshot = kernel.ExportSnapshot();
+        var seeded = AgentOrchestratorKernel.FromSnapshot(snapshot with
+        {
+            Goals = [snapshot.Goals.Single() with { GateTestObligations = [obligation] }]
+        });
+        var workspace = OrchestratorWorkspace.ForDirectory(_root);
+        StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(seeded);
+
+        var output = ExecuteReadOnly(repository, workspace, "planner-evidence", goal.Id.Value[..8]);
+        var lines = output.TrimEnd('\r', '\n').Split(Environment.NewLine);
+        var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+        var compact = seeded.BuildTaskBrief(goal.Id, developer.Id).Content.ReplaceLineEndings("\n").Split('\n');
+        var compactIds = compact.Where(line => line.StartsWith("- request criterion=", StringComparison.Ordinal) ||
+                line.StartsWith("- obligation criterion=", StringComparison.Ordinal) ||
+                line.StartsWith("- historical criterion=", StringComparison.Ordinal))
+            .Select(line => Assert.Single(line.Split("; "), field => field.StartsWith("id=", StringComparison.Ordinal))[3..])
+            .ToArray();
+        var expected = new[]
+        {
+            (Identity: historical.PlannerIdentity!, Payload: historical.PlannerEvidence!, Kind: "request"),
+            (Identity: pending.PlannerIdentity!, Payload: pending.PlannerEvidence!, Kind: "request"),
+            (Identity: obligation.PlannerIdentity!, Payload: obligation.PlannerEvidence!, Kind: "obligation")
+        };
+
+        Assert.Equal(expected.Length, compactIds.Length);
+        Assert.Equal(expected.Length, lines.Length);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            Assert.StartsWith(Prefix, lines[i]);
+            using var json = JsonDocument.Parse(lines[i][Prefix.Length..]);
+            var stableId = json.RootElement.GetProperty("stable_id").GetString();
+            Assert.Equal(expected[i].Identity.StableId, stableId);
+            Assert.Single(compactIds, id => id == stableId);
+            Assert.Equal(expected[i].Kind, json.RootElement.GetProperty("record").GetString());
+            Assert.True(expected[i].Payload.SemanticallyEquals(Parse(lines[i])));
+        }
+
+        HumanInputRequest Request(PlannerEvidencePayload payload, int briefVersion)
+        {
+            var taskId = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Planner).Id;
+            var identity = new PlannerEvidenceIdentity(goal.Id.Value, taskId.Value, briefVersion, payload.CriterionIndex, payload.EvidenceKey);
+            return kernel.RequestHumanInputDeduplicated(goal.Id, null, payload.Needed, HumanWaitKind.PlannerPrerequisiteEvidence,
+                plannerIdentity: identity, plannerEvidence: payload).Request;
+        }
+    }
+
+    [Fact]
     public void PrintsExactlyOneNoneLineWhenNoPayloadIsStored()
     {
         var kernel = new AgentOrchestratorKernel();

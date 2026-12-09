@@ -5,9 +5,10 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static FixtureRepositoryWriter;
 using static WorkerDispatchTestsSeededRepositoryFactory;
 
-// The hand-written fixture funnel also serves bounded show-ref and show reads using
-// the existing loose repository model. Real-Git parity tests cover the read and write
-// formats we maintain. Unsupported forms fall through to Git.
+// The hand-written fixture funnel serves bounded show reads and clean merge and
+// revert forms using the loose repository writer. Real Git parity tests pin the
+// maintained forms, and the equivalence script covers every registered shape.
+// Unsupported forms fall through to Git before any write.
 // Test-host-only controls. No product component reads these variables or this mutable scope.
 internal static class InProcessGitFunnel
 {
@@ -18,10 +19,11 @@ internal static class InProcessGitFunnel
     private static readonly object RecordingLock = new();
     private static readonly AsyncLocal<Scope?> CurrentScope = new();
     internal static bool RealGitOnly => Disabled || CurrentScope.Value?.RealOnly == true;
+    internal static bool PreservesCensusLaunches => CurrentScope.Value?.PreservesCensusLaunches == true;
     internal static readonly string[] ServedShapes = ["init", "config-set", "add-all", "add-paths", "commit-message", "commit-pathspec",
         "checkout-new", "switch-new", "branch-create", "update-ref", "rev-parse", "add-detached-path",
         "worktree-list-porcelain", "worktree-add", "status-porcelain", "diff-head-clean",
-        "show-ref-verify", "show-blob", "show-commit-date"];
+        "show-ref-verify", "show-blob", "show-commit-date", "merge-fast-forward", "merge-commit", "revert"];
     private static readonly HashSet<string> EnvironmentKeys = new(StringComparer.Ordinal)
     {
         "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
@@ -33,10 +35,13 @@ internal static class InProcessGitFunnel
         "--initial-branch", "--allow-empty", "--verify", "--porcelain", "--stage", "--format", "--name-only", "-r"
     };
 
-    internal static bool Eligible(bool hasSeamOrHook, bool hasCounter,
+    internal static DeclineReason? EligibilityDecline(bool hasSeamOrHook, bool hasCounter,
         IReadOnlyDictionary<string, string>? environment) =>
-        !RealGitOnly && !hasSeamOrHook && !hasCounter &&
-        (environment is null || environment.Count > 0 && environment.Keys.All(EnvironmentKeys.Contains));
+        RealGitOnly ? DeclineReason.RealOnly :
+        hasSeamOrHook ? DeclineReason.SeamOrHook :
+        hasCounter ? DeclineReason.LaunchCounter :
+        environment is not null && (environment.Count == 0 || !environment.Keys.All(EnvironmentKeys.Contains))
+            ? DeclineReason.Environment : null;
 
     internal static Scope Observe(bool realOnly = false) => new(realOnly);
     internal static IDisposable PreserveCensusLaunches() => new Scope(realOnly: false, preserveCensusLaunches: true);
@@ -46,11 +51,13 @@ internal static class InProcessGitFunnel
         private readonly Scope? previous;
         private readonly object sync = new();
         private readonly List<string> served = [];
-        private readonly List<string> launched = [];
+        private readonly List<LaunchRecord> launched = [];
         internal bool RealOnly { get; }
         internal bool PreservesCensusLaunches { get; }
         internal string[] Served { get { lock (sync) return served.ToArray(); } }
-        internal string[] Launched { get { lock (sync) return launched.ToArray(); } }
+        internal string[] Launched { get { lock (sync) return launched.Select(item => item.Command).ToArray(); } }
+        internal LaunchRecord[] LaunchRecords { get { lock (sync) return launched.ToArray(); } }
+        internal event Action? Launching;
         internal Scope(bool realOnly, bool preserveCensusLaunches = false)
         {
             previous = CurrentScope.Value;
@@ -59,25 +66,38 @@ internal static class InProcessGitFunnel
             CurrentScope.Value = this;
         }
         internal void Record(string shape) { lock (sync) served.Add(shape); previous?.Record(shape); }
-        internal void RecordLaunch(string command) { lock (sync) launched.Add(command); previous?.RecordLaunch(command); }
+        internal void RecordLaunch(LaunchRecord launch)
+        {
+            Launching?.Invoke();
+            lock (sync) launched.Add(launch);
+            previous?.RecordLaunch(launch);
+        }
         public void Dispose()
         {
             if (ReferenceEquals(CurrentScope.Value, this)) CurrentScope.Value = previous;
         }
     }
 
-    internal static void RecordLaunch(IReadOnlyList<string> arguments, bool hasLaunchCounter) =>
-        Record("launched", arguments, hasLaunchCounter);
+    internal static void RecordLaunch(IReadOnlyList<string> arguments, DeclineReason reason, bool hasLaunchCounter) =>
+        Record(arguments, reason, shape: null, hasLaunchCounter);
 
-    private static void Record(string disposition, IReadOnlyList<string> arguments, bool hasLaunchCounter = false)
+    internal static void RecordDirectLaunch(IReadOnlyList<string> arguments, DeclineReason reason, bool hasLaunchCounter) =>
+        Record(arguments, reason, shape: null, hasLaunchCounter, observeFallback: false);
+
+    private static void Record(IReadOnlyList<string> arguments, DeclineReason? reason, string? shape,
+        bool hasLaunchCounter = false, bool observeFallback = true)
     {
-        var launchScope = disposition == "launched" ? CurrentScope.Value : null;
+        var launchScope = reason is not null && observeFallback ? CurrentScope.Value : null;
         if (RecordingPath is null && launchScope is null) return;
         var commandIndex = 0;
         while (commandIndex + 2 < arguments.Count && arguments[commandIndex] is "-c" or "-C") commandIndex += 2;
         var command = commandIndex < arguments.Count && Regex.IsMatch(arguments[commandIndex], "^[a-z][a-z-]*$")
             ? arguments[commandIndex] : "<other>";
-        launchScope?.RecordLaunch(command);
+        if (reason is { } decline)
+        {
+            shape = IdentifyShape(arguments.Skip(commandIndex).ToArray());
+            launchScope?.RecordLaunch(new(command, ReasonName(decline), shape));
+        }
         if (RecordingPath is null) return;
         // Values following options remain masked even when a message happens to look like an option.
         var valueNext = false;
@@ -96,27 +116,45 @@ internal static class InProcessGitFunnel
             else tokens.Add("<value>");
         }
         // Preserve the original columns and append the scope for the operator's census split.
-        var measured = hasLaunchCounter || CurrentScope.Value?.PreservesCensusLaunches == true;
+        var measured = hasLaunchCounter || PreservesCensusLaunches;
         var scope = measured ? "in-scope" : "outside-scope";
-        lock (RecordingLock) File.AppendAllText(RecordingPath, $"{disposition}\t{command}\t{string.Join(' ', tokens)}\t{scope}\n");
+        var disposition = reason is null ? "served" : "launched";
+        var declineName = reason is { } value ? ReasonName(value) : "-";
+        lock (RecordingLock)
+            File.AppendAllText(RecordingPath, $"{disposition}\t{command}\t{string.Join(' ', tokens)}\t{scope}\t{declineName}\t{shape ?? "-"}\n");
     }
 
     internal static bool TryServe(string root, IReadOnlyList<string> args,
-        IReadOnlyDictionary<string, string>? environment, Func<string> nativeGit, out GitProbeResult result)
+        IReadOnlyDictionary<string, string>? environment, Func<string> nativeGit, out GitProbeResult result) =>
+        TryServe(root, args, environment, nativeGit, out result, out _);
+
+    internal static bool TryServe(string root, IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string>? environment, Func<string> nativeGit, out GitProbeResult result,
+        out DeclineReason? decline)
     {
         result = null!;
+        var candidateShape = IdentifyShape(args);
+        decline = candidateShape is null ? DeclineReason.UnsupportedShape :
+            ArgumentsRefused(args, candidateShape) ? DeclineReason.ParseRefused : DeclineReason.RepositoryState;
+        if (decline != DeclineReason.RepositoryState) return false;
+
         Action? action;
         Func<string>? readOutput;
         string output, error, shape;
         int exit;
         try
         {
-            if (args.Count == 0 || !TryPlan(new(root), args, environment, nativeGit,
-                out action, out output, out error, out shape, out readOutput, out exit))
+            if (!TryPlan(new(root), args, environment, nativeGit,
+                out action, out output, out error, out shape, out readOutput, out exit, out var plannerDecline))
+            {
+                decline = plannerDecline;
                 return false;
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or FormatException or OverflowException)
         {
+            if (ex is ArgumentException or FormatException or OverflowException)
+                decline = DeclineReason.ParseRefused;
             return false; // Planning has performed no writes.
         }
         try { action!(); output = readOutput?.Invoke() ?? output; }
@@ -127,8 +165,9 @@ internal static class InProcessGitFunnel
             output = "";
             error = "fatal: in-process fixture write failed: " + ex.Message + "\n";
         }
+        decline = null;
         CurrentScope.Value?.Record(shape);
-        Record("served", args);
+        Record(args, reason: null, shape);
         result = new("git " + string.Join(' ', args) + " [fixture writer]", true, exit, output, error, false, false,
             EnvironmentContract: "served=fixture-writer; repositorySelection=unset", Arguments: args,
             RepositoryDirectory: Path.GetFullPath(root), StandardOutputByteCount: Encoding.UTF8.GetByteCount(output),
@@ -140,9 +179,11 @@ internal static class InProcessGitFunnel
 
     private static bool TryPlan(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
         IReadOnlyDictionary<string, string>? environment, Func<string> nativeGit,
-        out Action? action, out string output, out string error, out string shape, out Func<string>? readOutput, out int exit)
+        out Action? action, out string output, out string error, out string shape, out Func<string>? readOutput, out int exit,
+        out DeclineReason decline)
     {
         action = null; readOutput = null; output = error = shape = ""; exit = 0;
+        decline = DeclineReason.RepositoryState;
         if (args[0] == "init")
         {
             // The installed templates and config format are platform-specific. Other hosts use git.
@@ -150,31 +191,46 @@ internal static class InProcessGitFunnel
                 Path.Exists(writer.DotGit) ||
                 Directory.EnumerateFileSystemEntries(writer.Root).Any(path =>
                     (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)) return false;
-            var quiet = false;
-            var branch = "master";
-            for (var i = 1; i < args.Count; i++)
-            {
-                if (args[i] is "-q" or "--quiet") quiet = true;
-                else if (args[i] is "-b" or "--initial-branch" && i + 1 < args.Count) branch = args[++i];
-                else if (args[i].StartsWith("--initial-branch=", StringComparison.Ordinal)) branch = args[i][17..];
-                else return false;
-            }
+            if (!TryReadInitArguments(args, out var quiet, out var branch, out var emptyTemplate)) return false;
             FixtureRepositoryWriter.ValidateRef("refs/heads/" + branch);
             if (!ValidBranch(branch)) return false;
-            var install = Path.GetDirectoryName(Path.GetDirectoryName(nativeGit()));
-            var templates = Path.Combine(install ?? "", "mingw64", "share", "git-core", "templates");
-            if (!Directory.Exists(templates) || File.Exists(Path.Combine(templates, "config"))) return false;
-            action = () => writer.Initialize(branch, templates);
+            if (emptyTemplate)
+            {
+                action = () => writer.Initialize(branch);
+            }
+            else
+            {
+                var install = Path.GetDirectoryName(Path.GetDirectoryName(nativeGit()));
+                var templates = Path.Combine(install ?? "", "mingw64", "share", "git-core", "templates");
+                if (!Directory.Exists(templates) || File.Exists(Path.Combine(templates, "config"))) return false;
+                action = () => writer.Initialize(branch, templates);
+            }
             output = quiet ? "" : "Initialized empty Git repository in " + writer.DotGit.Replace('\\', '/') + "/\n";
             shape = "init";
             return true;
         }
 
-        var censusShapeEligible = OperatingSystem.IsWindows() && CurrentScope.Value?.PreservesCensusLaunches != true;
+        if (IsMetadataForm(args))
+        {
+            if (!TryReadMetadata(writer, args, out output)) return false;
+            action = () => { };
+            shape = "rev-parse-metadata";
+            return true;
+        }
+
+        var preserveCensusLaunches = PreservesCensusLaunches;
+        var censusShapeEligible = OperatingSystem.IsWindows() && !preserveCensusLaunches;
         var detached = writer.IsLinkedWorktree && writer.HeadReference() is null;
         var showRead = args[0] is "show-ref" or "show";
-        var censusCommand = showRead || args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
-        if (censusCommand && !censusShapeEligible) return false;
+        var mergeOrRevert = args[0] is "merge" or "revert";
+        var censusCommand = showRead || mergeOrRevert || args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
+        var censusWrite = SeparatedAddOffset(args) != 0 || args is ["update-index", "--refresh"] or
+            ["checkout", _] or ["checkout", "-b", _, _] or ["branch", "-M", _];
+        if ((censusCommand || censusWrite) && !censusShapeEligible)
+        {
+            if (preserveCensusLaunches) decline = DeclineReason.LaunchCounter;
+            return false;
+        }
         if (writer.IsLinkedWorktree && !showRead &&
             args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
         var allowAutoMergeTree = args[0] is "add" or "status" or "diff";
@@ -197,35 +253,39 @@ internal static class InProcessGitFunnel
             if (args.Count != offset + 2) return false;
             var key = args[offset];
             var value = args[offset + 1];
-            if (key is not ("user.name" or "user.email" or "commit.gpgsign") ||
-                key == "commit.gpgsign" && value != "false" || !SimpleValue(value)) return false;
-            var bytes = SetConfig(File.ReadAllText(Path.Combine(writer.GitDirectory, "config")), key, value);
+            if (!TryEncodeConfigValue(key, value, out var encoded) ||
+                key.Equals("core.hookspath", StringComparison.OrdinalIgnoreCase) && !IsInertHooksDirectory(value)) return false;
+            var bytes = SetConfig(File.ReadAllText(Path.Combine(writer.GitDirectory, "config")), key, encoded);
             action = () => FixtureRepositoryWriter.AtomicWrite(Path.Combine(writer.GitDirectory, "config"), Encoding.UTF8.GetBytes(bytes));
             shape = "config-set";
             return true;
         }
         if (args[0] == "rev-parse")
         {
-            var index = 1;
-            while (index < args.Count && args[index] is "--verify" or "-q" or "--quiet") index++;
+            var index = RevisionOffset(args);
             if (index != args.Count - 1) return false;
-            string? id;
-            if (GitRefFileResolver.TryResolve(writer.Root, args[index], out var resolved, _ => null))
-                id = resolved;
-            else if (writer.IsLinkedWorktree && args[index] == "HEAD" && writer.HeadReference() is { } headRef)
-            {
-                // The ref resolver has a narrower config allowlist (for example core.trustctime).
-                id = writer.ReadRef(headRef);
-                if (id is null) return false;
-                writer.ReadObject(id, "commit");
-            }
-            else return false;
+            var revision = args[index];
+            if (!GitRefFileResolver.TryResolve(writer.Root, revision, out var id, _ => null) &&
+                (!TryReadFixtureRevision(writer, revision, out id) || Path.Exists(Path.Combine(writer.Root, revision)))) return false;
             action = () => { }; output = id + "\n"; shape = "rev-parse";
             return true;
         }
+        if (args is ["update-index", "--refresh"])
+        {
+            if (!PlanIndexRefresh(writer, out action)) return false;
+            shape = "update-index-refresh";
+            return true;
+        }
         if (!writer.TryReadIndex(out var staged)) return false;
+        if (mergeOrRevert)
+            return InProcessGitMergeRevertForms.TryPlan(writer, args, environment, config, staged,
+                out action, out shape, out readOutput);
         if (args[0] == "add")
         {
+            var offset = SeparatedAddOffset(args);
+            if (offset != 0)
+                return PlanGeneralAdd(writer, args, staged, config, out action, out shape,
+                    pathOffset: offset, force: offset == 3);
             if (detached)
             {
                 if (HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
@@ -251,6 +311,21 @@ internal static class InProcessGitFunnel
 
         if (args[0] == "commit")
             return PlanCommit(writer, args, environment, config, reference, head, previous, staged, out action, out output, out shape, out readOutput);
+        if (args is ["checkout", _] or ["checkout", "-b", _, _])
+        {
+            if (head is null ||
+                !PlanCheckout(writer, args, environment, config, reference, head, previous, staged, out action, out error))
+                return false;
+            shape = args.Count == 2 ? "checkout-existing" : "checkout-new";
+            return true;
+        }
+        if (args is ["branch", "-M", var renamed])
+        {
+            if (!PlanBranchRename(writer, renamed, environment, config, reference, head, out action))
+                return false;
+            shape = "branch-rename";
+            return true;
+        }
         if (args.Count == 3 && (args[0] == "checkout" && args[1] == "-b" || args[0] == "switch" && args[1] == "-c"))
         {
             var branch = args[2];
@@ -540,7 +615,9 @@ internal static class InProcessGitFunnel
     {
         action = null; output = shape = "";
         var branchHeader = args is ["status", "--porcelain=v2", "--branch"];
-        var status = branchHeader || args is ["status", "--porcelain"];
+        var explicitUntrackedMode = IsExplicitStatusForm(args);
+        var status = branchHeader || explicitUntrackedMode || args is ["status", "--porcelain"];
+        var porcelainV2 = status && args[1] == "--porcelain=v2";
         if (!status && args is not ["diff", "HEAD"]) return false;
         if (!status && (Path.Exists(Path.Combine(writer.Root, "HEAD")) ||
             new[] { "refs/HEAD", "refs/heads/HEAD", "refs/tags/HEAD", "refs/remotes/HEAD" }
@@ -549,17 +626,19 @@ internal static class InProcessGitFunnel
             HasCommitInProgress(writer.CommonDirectory, allowAutoMergeTree: true) ||
             Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs"))) return false;
         var head = writer.ReadHeadId();
-        if (head is null) return false;
-        var committed = writer.ReadCommitFiles(head);
+        if (head is null && !explicitUntrackedMode) return false;
+        var committed = head is null ? new Dictionary<string, string>(StringComparer.Ordinal) : writer.ReadCommitFiles(head);
         if (staged.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != staged.Count ||
             !writer.TryReadTracked(staged.Keys, out var content)) return false;
         var indexMatchesHead = EqualFiles(staged, committed);
         if (status)
         {
             if (!writer.TryScanWorktree(staged, config.GetValueOrDefault("core.ignorecase") == "true", out var scan) ||
-                !TryFormatStatus(writer, head, writer.HeadReference()?[11..], branchHeader, committed, staged,
-                    content, UntrackedPaths(scan.Files, scan.NestedWorktrees, scan.TrackedDirectories, staged), out output)) return false;
-            shape = indexMatchesHead && content.Count == staged.Count && !scan.HasIgnoreFiles
+                !TryFormatStatus(writer, head ?? "(initial)", writer.HeadReference()?[11..], porcelainV2, branchHeader, committed, staged,
+                    content, explicitUntrackedMode && args[2] == "--untracked-files=no" ? [] :
+                        UntrackedPaths(scan.Files, scan.NestedWorktrees, scan.TrackedDirectories, staged,
+                            all: explicitUntrackedMode && args[2] == "--untracked-files=all"), out output)) return false;
+            shape = !explicitUntrackedMode && indexMatchesHead && content.Count == staged.Count && !scan.HasIgnoreFiles
                 ? "status-porcelain" : "status-porcelain-general";
         }
         else
@@ -572,10 +651,11 @@ internal static class InProcessGitFunnel
     }
 
     private static string[] UntrackedPaths(HashSet<string> files, HashSet<string> nestedWorktrees, HashSet<string> trackedDirectories,
-        Dictionary<string, string> staged) =>
+        Dictionary<string, string> staged, bool all) =>
         files.Where(path => !staged.ContainsKey(path)).Concat(nestedWorktrees.Select(path => path + "/"))
             .Select(path =>
             {
+                if (all) return path;
                 for (var slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
                     if (!trackedDirectories.Contains(path[..slash])) return path[..(slash + 1)];
                 return path;
@@ -584,7 +664,7 @@ internal static class InProcessGitFunnel
 
     private const string MissingId = "0000000000000000000000000000000000000000";
 
-    private static bool TryFormatStatus(FixtureRepositoryWriter writer, string head, string? branch, bool porcelainV2,
+    private static bool TryFormatStatus(FixtureRepositoryWriter writer, string head, string? branch, bool porcelainV2, bool branchHeader,
         Dictionary<string, string> committed, Dictionary<string, string> staged,
         Dictionary<string, byte[]> working, string[] untracked, out string output)
     {
@@ -604,7 +684,7 @@ internal static class InProcessGitFunnel
         }
 
         var result = new StringBuilder();
-        if (porcelainV2)
+        if (branchHeader)
             result.Append("# branch.oid ").Append(head).Append('\n')
                 .Append("# branch.head ").Append(branch ?? "(detached)").Append('\n');
         foreach (var path in committed.Keys.Union(staged.Keys).Order(StringComparer.Ordinal))
@@ -772,7 +852,14 @@ internal static class InProcessGitFunnel
             if (equals <= 0 || section.Length == 0) return false;
             var key = section + "." + text[..equals].Trim();
             var value = text[(equals + 1)..].Trim();
-            if (!SimpleValue(value) || !config.TryAdd(key, value)) return false;
+            if (key.Equals("core.hookspath", StringComparison.OrdinalIgnoreCase))
+            {
+                var decoded = value.Replace("\\\\", "\\");
+                if (decoded.Replace("\\", "\\\\") != value || !IsInertHooksDirectory(decoded)) return false;
+                value = decoded;
+            }
+            else if (!SimpleValue(value)) return false;
+            if (!config.TryAdd(key, value)) return false;
         }
         foreach (var (key, value) in config)
         {
@@ -782,7 +869,7 @@ internal static class InProcessGitFunnel
                     "core.repositoryformatversion" => value != "0",
                     "core.bare" or "core.filemode" or "core.symlinks" or "core.trustctime" or "commit.gpgsign" or "core.autocrlf" => value != "false",
                     "core.logallrefupdates" or "core.ignorecase" => value != "true",
-                    "user.name" or "user.email" => false,
+                    "user.name" or "user.email" or "core.hookspath" => false,
                     _ => true
                 }) return false;
         }
@@ -806,7 +893,7 @@ internal static class InProcessGitFunnel
             !HasCommitInProgress(git, allowAutoMergeTree) && !HasCommitInProgress(common, allowAutoMergeTree);
     }
 
-    private static bool HasCommitInProgress(string git, bool allowAutoMergeTree = false) =>
+    internal static bool HasCommitInProgress(string git, bool allowAutoMergeTree = false) =>
         // A successful revert can leave AUTO_MERGE. Index operations and comparisons
         // against HEAD do not use that tree, and still refuse active operation markers.
         (!allowAutoMergeTree && Path.Exists(Path.Combine(git, "AUTO_MERGE"))) ||
@@ -868,22 +955,32 @@ internal static class InProcessGitFunnel
     }
 
     private static bool PlanGeneralAdd(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
-        Dictionary<string, string> staged, Dictionary<string, string> config, out Action? action, out string shape)
+        Dictionary<string, string> staged, Dictionary<string, string> config, out Action? action, out string shape,
+        int pathOffset = 1, bool force = false)
     {
         action = null; shape = "";
-        if (args.Count < 2 || HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+        if (args.Count <= pathOffset || HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
             HasCommitInProgress(writer.CommonDirectory, allowAutoMergeTree: true))
             return false;
         var all = args is ["add", "-A" or "--all" or "."];
-        (string Path, bool RequiresDirectory)[] operands = all ? [] : args.Skip(1)
+        (string Path, bool RequiresDirectory)[] operands = all ? [] : args.Skip(pathOffset)
             .Select(path => path.EndsWith('/') ? (path[..^1], true) : (path, false)).ToArray();
-        if (operands.Any(operand => operand.Path.StartsWith('-') || !SafeFixturePath(operand.Path)) ||
+        if (operands.Any(operand => pathOffset == 1 && operand.Path.StartsWith('-') || !SafeFixturePath(operand.Path)) ||
             !writer.TryScanWorktree(staged, config.GetValueOrDefault("core.ignorecase") == "true", out var scan))
             return false;
         bool Contains(string directory, string path) => path.StartsWith(directory + "/", StringComparison.Ordinal);
+        var forcedFiles = new List<string>();
         foreach (var (path, requiresDirectory) in operands)
         {
-            if (scan.Ignored.Any(ignored => path == ignored || Contains(ignored, path))) return false;
+            if (scan.Ignored.Any(ignored => path == ignored || Contains(ignored, path)))
+            {
+                if (!force || requiresDirectory || !SafeFileLocation(writer.Root, path) ||
+                    !File.Exists(Path.Combine(writer.Root, path)) || writer.HasWorkingAttributes(path)) return false;
+                forcedFiles.Add(path);
+                continue;
+            }
+            // The scanner leaves ignored directory contents opaque.
+            if (force && scan.Ignored.Any(ignored => Contains(path, ignored))) return false;
             if (scan.Directories.Contains(path) || scan.TrackedDirectories.Contains(path)) continue;
             if (requiresDirectory || !scan.Files.Contains(path) && !staged.ContainsKey(path)) return false;
         }
@@ -895,7 +992,8 @@ internal static class InProcessGitFunnel
             operands.Any(operand => Contains(nested, operand.Path)))) return false;
         var tracked = staged.Keys.Where(Selected).ToArray();
         if (!writer.TryReadTracked(staged.Keys, out var content)) return false;
-        foreach (var path in scan.Files.Where(path => Selected(path) && !staged.ContainsKey(path)))
+        foreach (var path in scan.Files.Where(path => Selected(path) && !staged.ContainsKey(path))
+                     .Concat(forcedFiles).Distinct(StringComparer.Ordinal))
             content.Add(path, File.ReadAllBytes(Path.Combine(writer.Root, path)));
         action = () =>
         {
@@ -925,15 +1023,12 @@ internal static class InProcessGitFunnel
         return true;
     }
 
-    private static bool PlanCommit(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
-        IReadOnlyDictionary<string, string>? env, Dictionary<string, string> config, string reference, string? head,
-        Dictionary<string, string> previous, Dictionary<string, string> staged,
-        out Action? action, out string output, out string shape, out Func<string>? readOutput)
+    private static bool TryReadCommitArguments(IReadOnlyList<string> args, out List<string> messages,
+        out bool allowEmpty, out bool quiet, out int pathOffset)
     {
-        action = null; readOutput = null; output = shape = "";
-        var messages = new List<string>();
-        var allowEmpty = false; var quiet = false;
-        var pathOffset = args.Count;
+        messages = new List<string>();
+        allowEmpty = quiet = false;
+        pathOffset = args.Count;
         for (var i = 1; i < args.Count; i++)
         {
             if (args[i] == "-m" && i + 1 < args.Count) messages.Add(args[++i]);
@@ -942,7 +1037,16 @@ internal static class InProcessGitFunnel
             else if (args[i] == "--" && i + 1 < args.Count) { pathOffset = i + 1; break; }
             else return false;
         }
-        if (messages.Count == 0 || messages.Any(message => message.Any(c => c < 32 || c > 126)) ||
+        return messages.Count > 0;
+    }
+
+    private static bool PlanCommit(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string>? env, Dictionary<string, string> config, string reference, string? head,
+        Dictionary<string, string> previous, Dictionary<string, string> staged,
+        out Action? action, out string output, out string shape, out Func<string>? readOutput)
+    {
+        action = null; readOutput = null; output = shape = "";
+        if (!TryReadCommitArguments(args, out var messages, out var allowEmpty, out var quiet, out var pathOffset) ||
             HasCommitInProgress(writer.GitDirectory) ||
             previous.Keys.Concat(staged.Keys).Any(IsAttributesFile) ||
             Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs"))) return false;
@@ -1029,7 +1133,7 @@ internal static class InProcessGitFunnel
         while (length < 40 && names.Any(name => name.StartsWith(id[..length], StringComparison.Ordinal))) length++;
         return id[..length];
     }
-    private static bool TryIdentity(string kind, IReadOnlyDictionary<string, string>? env,
+    internal static bool TryIdentity(string kind, IReadOnlyDictionary<string, string>? env,
         Dictionary<string, string> config, out FixtureRepositoryWriter.Identity identity)
     {
         identity = null!;
@@ -1056,13 +1160,13 @@ internal static class InProcessGitFunnel
     }
     private static string CleanMessage(string message) => Regex.Replace(
         string.Join('\n', message.Split('\n').Select(line => line.TrimEnd(' ', '\t'))).Trim('\n'), "\n{3,}", "\n\n");
-    private static bool EqualFiles(Dictionary<string, string> a, Dictionary<string, string> b) =>
+    internal static bool EqualFiles(Dictionary<string, string> a, Dictionary<string, string> b) =>
         a.Count == b.Count && a.All(pair => b.TryGetValue(pair.Key, out var id) && id == pair.Value);
     private static bool RefExists(FixtureRepositoryWriter writer, string reference) =>
         !SafeLocation(writer.CommonDirectory, reference) || File.Exists(Path.Combine(writer.CommonDirectory, reference)) ||
         File.Exists(Path.Combine(writer.CommonDirectory, "packed-refs"));
 
-    private static bool SafeFileLocation(string directory, string relative) =>
+    internal static bool SafeFileLocation(string directory, string relative) =>
         !Directory.Exists(Path.Combine(directory, relative)) && SafeLocation(directory, relative);
 
     private static bool SafeLocation(string directory, string relative)
@@ -1099,7 +1203,7 @@ internal static class InProcessGitFunnel
         }
         return string.Join('\n', lines) + "\n";
     }
-    private static bool TryLineChange(byte[] before, byte[] after, out int plus, out int minus)
+    internal static bool TryLineChange(byte[] before, byte[] after, out int plus, out int minus)
     {
         plus = minus = 0;
         if (before.Contains((byte)0) || after.Contains((byte)0)) return false;
@@ -1125,5 +1229,367 @@ internal static class InProcessGitFunnel
         plus = b.Length - prefix - suffix; minus = a.Length - prefix - suffix;
         // A single replacement hunk has an unambiguous shortstat, too.
         return plus == 0 || minus == 0 || plus == 1 && minus == 1;
+    }
+
+    internal enum DeclineReason
+    {
+        RealOnly,
+        SeamOrHook,
+        LaunchCounter,
+        Environment,
+        UnsupportedShape,
+        ParseRefused,
+        RepositoryState
+    }
+
+    internal sealed record LaunchRecord(string Command, string Reason, string? Shape);
+
+    private static string ReasonName(DeclineReason reason) => reason switch
+    {
+        DeclineReason.RealOnly => "real-only",
+        DeclineReason.SeamOrHook => "seam-or-hook",
+        DeclineReason.LaunchCounter => "launch-counter",
+        DeclineReason.Environment => "environment",
+        DeclineReason.UnsupportedShape => "unsupported-shape",
+        DeclineReason.ParseRefused => "parse-refused",
+        DeclineReason.RepositoryState => "repository-state",
+        _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "Unknown fixture Git decline reason.")
+    };
+
+    private static string? IdentifyShape(IReadOnlyList<string> args) => args switch
+    {
+        ["init", ..] when TryReadInitArguments(args, out _, out _, out _) => "init",
+        ["config", "--local", var localKey, _] when IsConfigKey(localKey) => "config-set",
+        ["config", var key, _] when IsConfigKey(key) => "config-set",
+        _ when IsMetadataForm(args) => "rev-parse-metadata",
+        ["rev-parse", ..] when RevisionOffset(args) == args.Count - 1 &&
+            !args[^1].StartsWith('-') => "rev-parse",
+        ["add", "-A" or "--all" or "."] => "add-all",
+        ["add", ..] when SeparatedAddOffset(args) != 0 => "add-ignore-aware",
+        ["add", ..] when args.Count > 1 && args.Skip(1).All(path => !path.StartsWith('-')) => "add-paths",
+        ["commit", ..] when TryReadCommitArguments(args, out _, out _, out _, out var offset) =>
+            offset == args.Count ? "commit-message" : "commit-pathspec",
+        ["checkout", "-b", _] or ["checkout", "-b", _, _] => "checkout-new",
+        ["checkout", var branch] when !branch.StartsWith('-') => "checkout-existing",
+        ["switch", "-c", _] => "switch-new",
+        ["branch", "-M", _] => "branch-rename",
+        ["branch", _, ..] when args.Count is 2 or 3 && !args[1].StartsWith('-') => "branch-create",
+        ["update-ref", _, ..] when args.Count is 3 or 4 &&
+            args[1].StartsWith("refs/heads/", StringComparison.Ordinal) => "update-ref",
+        ["update-index", "--refresh"] => "update-index-refresh",
+        ["worktree", "list", "--porcelain"] or ["worktree", "list", "--porcelain", "-z"] => "worktree-list-porcelain",
+        ["worktree", "add", _, _] or ["worktree", "add", "--detach", _, _] or ["worktree", "add", "-b", _, _, _] => "worktree-add",
+        ["worktree", "remove", _] or ["worktree", "remove", "--force", _] => "worktree-remove",
+        ["status", "--porcelain"] or ["status", "--porcelain=v2", "--branch"] => "status-porcelain",
+        _ when IsExplicitStatusForm(args) => "status-porcelain-general",
+        ["diff", "HEAD"] => "diff-head-clean",
+        ["show-ref", "--verify", _] or ["show-ref", "--verify", "--quiet", _] => "show-ref-verify",
+        ["show", var spec] when spec.Contains(':') => "show-blob",
+        ["show", "-s", "--format=%cI", _, "--"] => "show-commit-date",
+        ["merge", "--ff-only", _] => "merge-fast-forward",
+        ["merge", "--no-ff", "-m", _, _] or ["merge", "--no-ff", "--no-edit", _] => "merge-commit",
+        ["merge", "--no-edit", _] => "merge-commit",
+        ["revert", "--no-edit", _] or ["revert", "--no-edit", "-m", "1", _] => "revert",
+        _ => null
+    };
+
+    private static bool ArgumentsRefused(IReadOnlyList<string> args, string shape) => shape switch
+    {
+        "init" => TryReadInitArguments(args, out _, out var branch, out _) && !ValidBranchArgument(branch),
+        "config-set" => !TryEncodeConfigValue(args[^2], args[^1], out _),
+        "checkout-new" or "switch-new" or "checkout-existing" or "branch-rename" or "branch-create" =>
+            !ValidBranchArgument(args[shape == "checkout-existing" || shape == "branch-create" ? 1 : 2]) ||
+            args is ["checkout", "-b", _, var start] && (start.Length == 0 || start.StartsWith('-')),
+        "add-ignore-aware" => args.Skip(SeparatedAddOffset(args)).Any(path =>
+            !SafeFixturePath(path.EndsWith('/') ? path[..^1] : path)),
+        "rev-parse" => string.IsNullOrWhiteSpace(args[^1]) || args[^1].Contains('\0'),
+        "commit-message" or "commit-pathspec" =>
+            TryReadCommitArguments(args, out var messages, out _, out _, out _) &&
+            messages.Any(message => message.Any(c => c < 32 || c > 126)),
+        _ => false
+    };
+
+    private static bool ValidBranchArgument(string branch)
+    {
+        if (!ValidBranch(branch)) return false;
+        try { ValidateRef("refs/heads/" + branch); }
+        catch (InvalidDataException) { return false; }
+        return true;
+    }
+
+    private static bool IsConfigKey(string key) => key.ToLowerInvariant() is
+        "user.name" or "user.email" or "commit.gpgsign" or "core.autocrlf" or "core.hookspath";
+
+    private static bool TryReadInitArguments(IReadOnlyList<string> args, out bool quiet, out string branch,
+        out bool emptyTemplate)
+    {
+        quiet = emptyTemplate = false;
+        branch = "master";
+        for (var i = 1; i < args.Count; i++)
+        {
+            if (args[i] is "-q" or "--quiet") quiet = true;
+            else if (args[i] is "-b" or "--initial-branch" && i + 1 < args.Count) branch = args[++i];
+            else if (args[i].StartsWith("--initial-branch=", StringComparison.Ordinal)) branch = args[i][17..];
+            else if (args[i] == "--template=") emptyTemplate = true;
+            else return false;
+        }
+        return true;
+    }
+
+    private static bool TryEncodeConfigValue(string key, string value, out string encoded)
+    {
+        encoded = value;
+        switch (key.ToLowerInvariant())
+        {
+            case "commit.gpgsign":
+            case "core.autocrlf":
+                return value == "false";
+            case "core.hookspath":
+                if (!Path.IsPathFullyQualified(value) || !SimpleValue(value.Replace('\\', '/'))) return false;
+                encoded = value.Replace("\\", "\\\\");
+                return true;
+            default:
+                return SimpleValue(value);
+        }
+    }
+
+    private static bool IsInertHooksDirectory(string value)
+    {
+        if (!TryEncodeConfigValue("core.hooksPath", value, out _)) return false;
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
+        var volume = Path.GetPathRoot(full)!;
+        if (full == volume || !SafeLocation(volume, Path.GetRelativePath(volume, full))) return false;
+        return !Path.Exists(full) || Directory.Exists(full) &&
+            Directory.EnumerateFileSystemEntries(full).All(path => path.EndsWith(".sample", StringComparison.Ordinal) &&
+                (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0);
+    }
+
+    private static bool IsExplicitStatusForm(IReadOnlyList<string> args) =>
+        args is ["status", "--porcelain=v1" or "--porcelain=v2",
+            "--untracked-files=no" or "--untracked-files=normal" or "--untracked-files=all"];
+
+    private static int SeparatedAddOffset(IReadOnlyList<string> args) => args switch
+    {
+        ["add", "--", _, ..] => 2,
+        ["add", "-f", "--", _, ..] => 3,
+        _ => 0
+    };
+
+    private static int RevisionOffset(IReadOnlyList<string> args)
+    {
+        var offset = 1;
+        while (offset < args.Count && args[offset] is "--verify" or "-q" or "--quiet") offset++;
+        return offset;
+    }
+
+    private static bool IsMetadataForm(IReadOnlyList<string> args) =>
+        args is ["rev-parse", _, ..] && args.Count <= 4 &&
+        args.Skip(1).All(flag => flag is "--is-inside-work-tree" or "--show-toplevel" or "--git-dir") &&
+        args.Skip(1).Distinct(StringComparer.Ordinal).Count() == args.Count - 1;
+
+    private static bool TryReadMetadata(FixtureRepositoryWriter writer, IReadOnlyList<string> args, out string output)
+    {
+        output = "";
+        var result = new StringBuilder();
+        foreach (var flag in args.Skip(1))
+        {
+            if (!GitMetadataLookup.TryAnswer(writer.Root, ["rev-parse", flag], GitProbeRefFileFastPath.ReadEnvironment,
+                    out var answer)) return false;
+            result.Append(answer);
+        }
+        output = result.ToString();
+        return true;
+    }
+
+    // SafeRepository has already validated the fixture's config and ref store layout.
+    // Resolve only unambiguous local branches and loose commit IDs beyond the product reader's allowlist.
+    private static bool TryReadFixtureRevision(FixtureRepositoryWriter writer, string revision, out string id)
+    {
+        id = "";
+        if (Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) ||
+            Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs.lock"))) return false;
+
+        string? resolved;
+        if (revision == "HEAD")
+        {
+            if (HasConflictingRevision(writer, revision, "HEAD"))
+                return false;
+            resolved = writer.ReadHeadId();
+        }
+        else if (Regex.IsMatch(revision, "^[0-9a-f]{40}$"))
+        {
+            if (HasConflictingRevision(writer, revision, primary: null))
+                return false;
+            resolved = revision;
+        }
+        else
+        {
+            var qualified = revision.StartsWith("refs/heads/", StringComparison.Ordinal);
+            var branch = qualified ? revision[11..] : revision;
+            if (!SafeFixturePath(branch) || !ValidBranchArgument(branch)) return false;
+            var reference = "refs/heads/" + branch;
+            if (!SafeFileLocation(writer.CommonDirectory, reference) ||
+                !GitRevisionReader.TryProbeLooseRef(writer.CommonDirectory, reference, out var exists, out _) ||
+                !exists || HasConflictingRevision(writer, revision, reference))
+                return false;
+            resolved = writer.ReadRef(reference);
+        }
+
+        if (resolved is null) return false;
+        writer.ReadObject(resolved, "commit");
+        id = resolved;
+        return true;
+    }
+
+    private static bool HasConflictingRevision(FixtureRepositoryWriter writer, string revision, string? primary)
+    {
+        string[] candidates = [revision, "refs/" + revision, "refs/tags/" + revision, "refs/heads/" + revision,
+            "refs/remotes/" + revision, "refs/remotes/" + revision + "/HEAD"];
+        return candidates.Any(candidate => candidate != primary &&
+            Path.Exists(Path.Combine(writer.CommonDirectory, candidate)));
+    }
+
+    private static bool PlanIndexRefresh(FixtureRepositoryWriter writer, out Action? action)
+    {
+        action = null;
+        // Equal blobs can still need Git to refresh their stat data. Preserve the existing
+        // index bytes when the entries already match and let Git handle stale entries.
+        if (Path.Exists(Path.Combine(writer.GitDirectory, "index.lock")) ||
+            !writer.TryReadIndex(out var staged, requireCurrentStat: true) ||
+            !TryReadCleanTracked(writer, staged, out _)) return false;
+        action = () => { };
+        return true;
+    }
+
+    private static bool TryReadCleanTracked(FixtureRepositoryWriter writer, Dictionary<string, string> staged,
+        out Dictionary<string, byte[]> working)
+    {
+        if (!writer.TryReadTracked(staged.Keys, out working) ||
+            staged.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != staged.Count) return false;
+        foreach (var (path, id) in staged)
+            if (!working.TryGetValue(path, out var bytes) || HashBlob(bytes) != id) return false;
+        return true;
+    }
+
+    private static bool PlanCheckout(FixtureRepositoryWriter writer, IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string>? environment, Dictionary<string, string> config, string reference, string head,
+        Dictionary<string, string> committed, Dictionary<string, string> staged, out Action? action, out string error)
+    {
+        action = null;
+        error = "";
+        var create = args.Count == 4;
+        var branch = args[create ? 2 : 1];
+        var start = create ? args[3] : branch;
+        var nextRef = "refs/heads/" + branch;
+        if (!SafeFixturePath(branch) || !SafeFileLocation(writer.CommonDirectory, nextRef) ||
+            !SafeFileLocation(writer.GitDirectory, "logs/HEAD") ||
+            HasCommitInProgress(writer.GitDirectory) || Path.Exists(Path.Combine(writer.GitDirectory, "MERGE_MSG")) ||
+            Path.Exists(Path.Combine(writer.GitDirectory, "MERGE_RR")) ||
+            Path.Exists(Path.Combine(writer.CommonDirectory, "worktrees")) ||
+            Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) ||
+            !EqualFiles(committed, staged) || !TryReadCleanTracked(writer, staged, out var working) ||
+            !TryIdentity("COMMITTER", environment, config, out var who)) return false;
+
+        string target;
+        if (create)
+        {
+            if (RefExists(writer, nextRef) || !SafeFileLocation(writer.CommonDirectory, "logs/" + nextRef) ||
+                !TryReadFixtureRevision(writer, start, out target)) return false;
+        }
+        else
+        {
+            if (Path.Exists(Path.Combine(writer.Root, branch)) || writer.ReadRef(nextRef) is not { } existing ||
+                !TryReadFixtureRevision(writer, branch, out target) || target != existing) return false;
+        }
+
+        var targetFiles = target == head ? committed : writer.ReadCommitFiles(target);
+        if (!TryPlanCheckoutFiles(writer, committed, targetFiles, out var deleted, out var written)) return false;
+        // CRLF checkouts without an explicit conversion policy can depend on Git's config outside the fixture.
+        if ((deleted.Length != 0 || written.Count != 0) && config.GetValueOrDefault("core.autocrlf") != "false" &&
+            working.Values.Concat(written.Values).Any(bytes => bytes.Contains((byte)'\r'))) return false;
+
+        action = () =>
+        {
+            if (deleted.Length != 0 || written.Count != 0)
+                writer.ApplyCheckoutFiles(targetFiles, deleted, written);
+            if (create)
+            {
+                writer.WriteRef(nextRef, target);
+                writer.AppendReflog(nextRef, null, target, who, $"branch: Created from {start}");
+            }
+            writer.WriteHead(branch);
+            writer.AppendReflog("HEAD", head, target, who, $"checkout: moving from {reference[11..]} to {branch}");
+        };
+        error = create ? $"Switched to a new branch '{branch}'\n" :
+            nextRef == reference ? $"Already on '{branch}'\n" : $"Switched to branch '{branch}'\n";
+        return true;
+    }
+
+    private static bool TryPlanCheckoutFiles(FixtureRepositoryWriter writer, Dictionary<string, string> current,
+        Dictionary<string, string> target, out string[] deleted, out Dictionary<string, byte[]> written)
+    {
+        deleted = current.Keys.Except(target.Keys, StringComparer.Ordinal).ToArray();
+        written = new(StringComparer.Ordinal);
+        if (current.Keys.Union(target.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+            current.Keys.Union(target.Keys).Count()) return false;
+
+        foreach (var (path, id) in target)
+        {
+            if (!SafeFixturePath(path) || IsAttributesFile(path) || writer.HasWorkingAttributes(path) ||
+                !SafeFileLocation(writer.Root, path)) return false;
+            var tracked = current.TryGetValue(path, out var previousId);
+            if (!tracked && Path.Exists(Path.Combine(writer.Root, path))) return false;
+            if (previousId == id) continue;
+            written.Add(path, writer.ReadObject(id, "blob"));
+        }
+        return true;
+    }
+
+    private static bool PlanBranchRename(FixtureRepositoryWriter writer, string branch,
+        IReadOnlyDictionary<string, string>? environment, Dictionary<string, string> config, string reference,
+        string? head, out Action? action)
+    {
+        action = null;
+        var nextRef = "refs/heads/" + branch;
+        var oldLog = "logs/" + reference;
+        var nextLog = "logs/" + nextRef;
+        if (!SafeFixturePath(branch) || !SafeFixturePath(reference) ||
+            reference.Equals(nextRef, StringComparison.OrdinalIgnoreCase) ||
+            !SafeFileLocation(writer.CommonDirectory, reference) || !SafeFileLocation(writer.CommonDirectory, nextRef) ||
+            !SafeFileLocation(writer.CommonDirectory, oldLog) || !SafeFileLocation(writer.CommonDirectory, nextLog) ||
+            !SafeFileLocation(writer.GitDirectory, "logs/HEAD") ||
+            Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) ||
+            Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs.lock")) ||
+            Path.Exists(Path.Combine(writer.CommonDirectory, "worktrees")) ||
+            HasCommitInProgress(writer.GitDirectory)) return false;
+
+        var target = writer.ReadRef(nextRef);
+        var nextLogPath = Path.Combine(writer.CommonDirectory, nextLog);
+        if (target is null && File.Exists(nextLogPath)) return false;
+        if (head is null)
+        {
+            if (target is not null) return false;
+            action = () => writer.WriteHead(branch);
+            return true;
+        }
+        if (!TryIdentity("COMMITTER", environment, config, out var who)) return false;
+
+        var oldLogPath = Path.Combine(writer.CommonDirectory, oldLog);
+        var history = File.Exists(oldLogPath) ? File.ReadAllBytes(oldLogPath) : [];
+        var subject = $"Branch: renamed {reference} to {nextRef}";
+        action = () =>
+        {
+            writer.WriteRef(nextRef, head);
+            if (history.Length > 0) AtomicWrite(nextLogPath, history);
+            else if (target is not null) File.Delete(nextLogPath);
+            writer.AppendReflog(nextRef, head, head, who, subject);
+            // Git logs the removal of HEAD's old target, then the retargeting of HEAD.
+            writer.AppendReflog("HEAD", head, MissingId, who, subject);
+            File.Delete(Path.Combine(writer.CommonDirectory, reference));
+            File.Delete(oldLogPath);
+            writer.WriteHead(branch);
+            writer.AppendReflog("HEAD", null, head, who, subject);
+        };
+        return true;
     }
 }

@@ -7,6 +7,103 @@ using Probe = SshRemoteLaneHandleTestsQueuedLiveness.Probe;
 // Parallel safe: fixture-owned clocks, occupancy locks, ledgers and event-gated transports.
 public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
 {
+    [Xunit.Theory]
+    [Xunit.InlineData("queued")]
+    [Xunit.InlineData("stale")]
+    [Xunit.InlineData("started")]
+    [Xunit.InlineData("started-between-polls")]
+    public async Task CancelReportsOnlyTimeSinceThisAttemptStarted(string scenario)
+    {
+        await using var fixture = new Fixture();
+        using var registration = fixture.AbandonOnStop();
+        var run = fixture.Start();
+        await fixture.Poll(new(null, Exit: 1), fixture.Transport.Listed());
+        await fixture.DecideHealthy();
+
+        fixture.Advance(40);
+        var status = FakeSshRemoteLaneTransport.Status();
+        status["elapsedSeconds"] = 5;
+        if (scenario == "stale") status["attemptId"] = "previous-attempt";
+        await fixture.Poll(scenario is "queued" or "started-between-polls" ? new(null, Exit: 1) : new(status), fixture.Transport.Listed());
+        await fixture.DecideHealthy();
+
+        fixture.Advance(7);
+        var expectedSeconds = scenario switch { "started" => 14, "started-between-polls" => 3, _ => (int?)null };
+        fixture.Transport.Fake.ExecutionSecondsAfterCancellation = expectedSeconds;
+        fixture.Stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Completed(run, "remote cancellation"));
+
+        if (expectedSeconds is { } seconds)
+        {
+            Assert.Equal(new AcceptanceLaneDurationStore.ExecutionTiming(TimeSpan.FromSeconds(seconds), "canceled", "remote"),
+                Assert.Single(fixture.ExecutionTimings));
+            Assert.Contains($"predicted_seconds=50 actual_seconds={seconds} status=canceled location=remote",
+                AcceptanceLaneDurationStore.FormatLaneDuration(LaneCheck(), 50, fixture.ExecutionTimings[0]));
+        }
+        else
+            Assert.Empty(fixture.ExecutionTimings);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("job.json", true)]
+    [Xunit.InlineData("schtasks", true)]
+    [Xunit.InlineData("schtasks", false)]
+    public async Task CancelDuringSubmissionRecoversExecutionTime(string commandArgument, bool transportThrows)
+    {
+        await using var fixture = new Fixture(probe: false);
+        using var registration = fixture.AbandonOnStop();
+        var published = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminalSeconds = 3;
+        fixture.Transport.Fake.ExecutionSecondsAfterCancellation = terminalSeconds;
+        fixture.Transport.Fake.InterceptSubmission = (args, token) =>
+            args.Contains(commandArgument) ? AwaitCancellation(token) : null;
+        var run = fixture.Start();
+        await Completed(published.Task, "published job can start before submission completes");
+        fixture.Advance(40);
+        fixture.Stop.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Completed(run, "submission cancellation"));
+        var cancel = Assert.Single(fixture.CancelCopies());
+        var queueFile = Assert.Single(fixture.Transport.Fake.Calls, call => call.Arguments.Contains("job.json")).Arguments[^1];
+        Assert.Equal(queueFile[..^".json".Length] + ".cancel", cancel.Arguments[^1]);
+        Assert.DoesNotContain(fixture.Transport.Fake.Calls, call =>
+            call.Arguments.Any(arg => arg.EndsWith("/status.json", StringComparison.Ordinal)));
+        var timing = Assert.Single(fixture.ExecutionTimings);
+        Assert.Equal(new AcceptanceLaneDurationStore.ExecutionTiming(TimeSpan.FromSeconds(terminalSeconds), "canceled", "remote"), timing);
+        Assert.Contains("predicted_seconds=50 actual_seconds=3 status=canceled location=remote",
+            AcceptanceLaneDurationStore.FormatLaneDuration(LaneCheck(), 50, timing));
+
+        async Task<GoalAcceptanceVerifier.CommandResult> AwaitCancellation(CancellationToken token)
+        {
+            var canceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var signal = token.Register(() => canceled.TrySetResult(true));
+            published.SetResult(true);
+            await canceled.Task;
+            if (transportThrows) token.ThrowIfCancellationRequested();
+            return new(1, "");
+        }
+    }
+
+    [Xunit.Fact]
+    public async Task FailureReportsRunnerDurationWithoutQueueOrResultObservationDelay()
+    {
+        await using var fixture = new Fixture();
+        var run = fixture.Start();
+        await fixture.Poll(new(null, Exit: 1), fixture.Transport.Listed());
+        await fixture.DecideHealthy();
+
+        fixture.Advance(40);
+        var status = FakeSshRemoteLaneTransport.Status("failed");
+        status["seconds"] = 9;
+        await fixture.Poll(new(status), fixture.Transport.Listed("running"));
+        fixture.Advance(7);
+        await fixture.AllowDecision();
+        await Completed(run, "remote failure outcome");
+
+        Assert.Equal(new AcceptanceLaneDurationStore.ExecutionTiming(TimeSpan.FromSeconds(9), "failed", "remote"),
+            Assert.Single(fixture.ExecutionTimings));
+    }
+
     [Xunit.Fact]
     public async Task MissingStatus_QueuedThenRunning_RetainsLeaseUntilOwnHeartbeatStops()
     {
@@ -221,6 +318,7 @@ public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
         private readonly TaskCompletionSource<RemoteLaneGatedDecisionHandle> _submitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private RemoteLaneGatedDecisionHandle? _handle;
         private Task<RemoteLaneOutcome>? _run;
+        internal List<AcceptanceLaneDurationStore.ExecutionTiming> ExecutionTimings { get; } = [];
         internal string Ledger => RemoteExecutorHealthLedger.ResolveStorePath(Transport.Fake.Root);
 
         internal Fixture(bool probe = true)
@@ -246,7 +344,9 @@ public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
         }
 
         internal Task<RemoteLaneOutcome> Start() => _run = Task.Run(() =>
-            _coordinator.RunRemoteAsync(LaneCheck(), Transport.Entry, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10), Stop.Token));
+            _coordinator.RunRemoteAsync(LaneCheck(), Transport.Entry, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10), Stop.Token,
+                recordTiming: ExecutionTimings.Add));
+        internal CancellationTokenRegistration AbandonOnStop() => Stop.Token.Register(_coordinator.AbandonAll);
         internal void Advance(int seconds) => Transport.Fake.Clock.Advance(TimeSpan.FromSeconds(seconds));
         internal async Task Poll(FakeSshRemoteLaneTransport.Poll poll, Probe response)
         {
@@ -255,9 +355,10 @@ public sealed class RemoteLaneCoordinatorTestsQueuedLiveness
         }
         internal async Task DecideHealthy()
         {
-            _handle!.Permit.Writer.TryWrite(true);
-            await Completed(_handle.Decisions.Reader.ReadAsync().AsTask(), "coordinator lease decision completed");
+            await AllowDecision();
+            await Completed(_handle!.Decisions.Reader.ReadAsync().AsTask(), "coordinator lease decision completed");
         }
+        internal ValueTask AllowDecision() => _handle!.Permit.Writer.WriteAsync(true);
         internal DateTimeOffset?[] Heartbeats() => _handle!.Heartbeats.ToArray();
         internal IReadOnlyList<RemoteExecutorHealthRecord> Rows() => RemoteExecutorHealthLedger.ReadAll(Ledger);
         internal FakeSshRemoteLaneTransport.Call[] CancelCopies() => Transport.Fake.Calls.Where(call =>

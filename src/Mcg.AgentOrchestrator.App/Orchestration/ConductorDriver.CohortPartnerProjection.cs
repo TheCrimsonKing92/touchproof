@@ -8,13 +8,11 @@ internal sealed partial class ConductorDriver
 {
     internal GateReadyProjectionCache ProjectionCache { get; } = new();
     internal PreLandingMergeConflictProbeCache MergeConflictCache { get; } = new();
-    internal PassedCohortApprovalHoldEvaluationCache ApprovalHoldCache { get; } = new();
     internal Func<Goal, PreLandingMergeConflictProbeCache.Key?>? PreLandingMergeConflictKeyReader { get; set; }
     internal Func<Goal, GateReadyProjectionCache.Heads?>? GateReadyProjectionHeadsReader { get; set; }
     internal AdmissionFactsDriverState AdmissionFacts { get; } = new();
     internal void BeginAdmissionFacts(IEnumerable<Goal> goals, AgentOrchestratorKernel kernel) =>
-        AdmissionFacts.Begin(goals, kernel, ExecutionDirectory, _integrationBranch, _cohortWorkspace,
-            _cohortAcceptanceStore, HasFinalizedCohortLanding);
+        AdmissionFacts.Begin(goals, kernel, ExecutionDirectory, _integrationBranch, _cohortWorkspace);
 
     internal GateReadyCandidateProjectionResult ProjectGroupedAdmissionCandidate(Goal goal, ConductorAutonomyPolicy policy, AgentOrchestratorKernel? kernelArgument) =>
         AdmissionFacts.ApplyApproval(goal, GroupedAdmissionLandingHold.Apply(ProjectCachedGateReadyCandidate(goal, policy),

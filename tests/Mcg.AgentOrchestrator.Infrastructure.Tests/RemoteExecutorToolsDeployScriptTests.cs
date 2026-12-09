@@ -205,6 +205,7 @@ public sealed class RemoteExecutorToolsDeployScriptTests
             start.Environment.Clear();
             foreach (var item in required) start.Environment[item.Key] = item.Value;
             start.Environment["USERPROFILE"] = Container;
+            DotnetChildProfileEnvironment.Apply(start.Environment);
             foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path })
                 start.ArgumentList.Add(arg);
             return Execute(start);

@@ -13,31 +13,40 @@ internal sealed class InProcessGitFixture : IDisposable
         Repository = Path.Combine(root, "repo");
         Directory.CreateDirectory(Repository);
         Worktree = Repository;
-        Git("init", "-b", "trunk");
-        Git("config", "user.email", "in-process@example.invalid");
-        Git("config", "user.name", "In Process Fixture");
+        Setup("init", "-b", "trunk", "--template=");
+        // Keep the parent directory available for consumers that write info/exclude.
+        Directory.CreateDirectory(Path.Combine(Repository, ".git", "info"));
+        Setup("config", "user.email", "in-process@example.invalid");
+        Setup("config", "user.name", "In Process Fixture");
         if (!commit) return;
         File.WriteAllText(Path.Combine(Repository, "seed.txt"), "seed\n");
-        Git("add", "seed.txt");
-        Git("commit", "-m", "seed");
-        Git("branch", "topic");
+        Setup("add", "seed.txt");
+        Setup("commit", "-m", "seed");
+        Setup("branch", "topic");
         File.WriteAllText(Path.Combine(Repository, "seed.txt"), "trunk advances\n");
-        Git("add", "seed.txt");
-        Git("commit", "-m", "advance trunk");
+        Setup("add", "seed.txt");
+        Setup("commit", "-m", "advance trunk");
         if (layout is "packed" or "linked")
         {
-            Git("pack-refs", "--all");
+            Setup("pack-refs", "--all");
             Assert.False(File.Exists(Path.Combine(Repository, ".git", "refs", "heads", "trunk")));
             Assert.False(File.Exists(Path.Combine(Repository, ".git", "refs", "heads", "topic")));
             // MetadataLookup deliberately declines a packed-only store. Keep an unrelated loose
             // ref while proving that all queried branch refs still come from packed-refs.
-            Git("tag", "loose-marker");
+            Setup("tag", "loose-marker");
         }
         if (layout == "linked")
         {
             Worktree = Path.Combine(root, "linked");
-            Run(Repository, "worktree", "add", Worktree, "topic");
+            Setup("worktree", "add", Worktree, "topic");
             Assert.True(File.Exists(Path.Combine(Worktree, ".git")));
+        }
+
+        void Setup(params string[] arguments)
+        {
+            var result = InfrastructureTestSupport.RunFixtureGit(Repository, arguments,
+                () => GitCli.RunDirect(Repository, arguments));
+            Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
         }
     }
 

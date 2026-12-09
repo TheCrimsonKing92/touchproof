@@ -137,6 +137,7 @@ public sealed class CliSingleGoalReportReadOnlyWriterHeldTests : CliTaskQueryTes
             if (Environment.GetEnvironmentVariable(name) is { } value)
                 start.Environment[name] = value;
         }
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment["MCG_ORCHESTRATOR_REPOSITORY_ROOT"] = root;
         return await CliChildProcessRunner.RunAsync(start);
     }

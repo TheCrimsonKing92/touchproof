@@ -10,11 +10,9 @@ public sealed class AcceptanceCohortWorkflowTestsLandingDenylist : AcceptanceCoh
     private const string Ordinary = "src/Ordinary.cs";
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void EachMemberRecordsOwnAdmissionOrRecoveredReceipt(bool train, bool recover)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EachMemberRecordsOwnAdmissionOrRecoveredReceipt(bool recover)
     {
         var repo = CreateAcceptanceCohortRepository();
         try
@@ -39,15 +37,14 @@ public sealed class AcceptanceCohortWorkflowTestsLandingDenylist : AcceptanceCoh
             if (!recover) Mcg.AgentOrchestrator.Infrastructure.Tests.LandingExecutorTestsDenylistOwnerHold.Approve(
                 workspace, goals[0], candidates[0].Revision);
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            string commit;
-            if (train)
+            var bindings = new[]
             {
-                var bindings = new[]
-                {
-                    TrainBind(candidates[0].GoalId, candidates[0].Revision, Watched, "resource:first"),
-                    TrainBind(candidates[1].GoalId, candidates[1].Revision, Ordinary, "resource:second")
-                };
-                using var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo, main, bindings, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
+                TrainBind(candidates[0].GoalId, candidates[0].Revision, Watched, "resource:first"),
+                TrainBind(candidates[1].GoalId, candidates[1].Revision, Ordinary, "resource:second")
+            };
+            string commit;
+            using (var integration = GoalWorktrees.CreateMergeTrainWorkspace(repo, main, bindings, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default))
+            {
                 commit = integration.CommitRevision;
                 var identity = MergeTrainIdentity.Create(integration.Members, main, integration.TreeRevision, "manifest-v1");
                 var store = new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
@@ -63,34 +60,7 @@ public sealed class AcceptanceCohortWorkflowTestsLandingDenylist : AcceptanceCoh
                 {
                     var result = LandingExecutor.ExecuteMergeTrain(kernel, goals, workspace, receipt, commit,
                         store, ConductorAutonomyPolicy.Permissive, eventWriter: writer);
-                    Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
-                }
-            }
-            else
-            {
-                var bindings = new[]
-                {
-                    Bind(candidates[0].GoalId, candidates[0].Revision, Watched, "resource:first"),
-                    Bind(candidates[1].GoalId, candidates[1].Revision, Ordinary, "resource:second")
-                };
-                using var integration = GoalWorktrees.CreateAcceptanceCohortWorkspace(repo, main, bindings, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default);
-                commit = integration.CommitRevision;
-                var identity = AcceptanceCohortIdentity.Create(bindings, main, integration.TreeRevision,
-                    GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(integration.Path, [Watched, Ordinary]));
-                var store = new CohortAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-                var receipt = store.SaveGateReceipt(new AcceptanceCohortReceipt("denylist-cohort", identity,
-                    AcceptanceCohortGateOutcome.Passed, DateTimeOffset.UtcNow, 100, [], GateExitCode: 0,
-                    GateTestResultPaths: [WritePassingTrx(repo, "denylist-cohort.trx")], ValidForLanding: true));
-                if (recover)
-                {
-                    store.PrepareLanding(receipt, commit, main);
-                    AdvanceForRecovery(repo, main, commit);
-                }
-                else
-                {
-                    var result = LandingExecutor.ExecuteCohort(kernel, goals, workspace, receipt, commit,
-                        store, ConductorAutonomyPolicy.Permissive, eventWriter: writer);
-                    Assert.Equal(AcceptanceCohortLandingOutcome.Advanced, result.Outcome);
+                    Assert.Equal(GroupedLandingOutcome.Advanced, result.Outcome);
                 }
             }
             if (recover)

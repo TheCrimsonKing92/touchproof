@@ -19,4 +19,7 @@ internal sealed record AcceptanceBalancedLanePrediction(string Name, double Pred
 }
 
 internal sealed record AcceptanceBalancedLaneExpansion(IReadOnlyList<AcceptanceTestLane> Lanes,
-    AcceptanceBalancedLaneLayout? Layout);
+    AcceptanceBalancedLaneLayout? Layout)
+{
+    internal IReadOnlyDictionary<string, double>? ClassMedians { get; init; }
+}

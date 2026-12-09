@@ -60,15 +60,14 @@ public sealed class OwnerConsoleOwnerAttentionTests
         try
         {
             using var scene = new OwnerConsoleActivityOutcomeTests.Scene(questions: harness =>
-                new OwnerQuestionReadModel(harness.State, root));
+                new OwnerQuestionReadModel(harness.State, root, authorEnabled: () => false));
             scene.AddGoals();
             var request = scene.Harness.Kernel.RequestHumanInput(new("11111111"), null, "Which implementation?");
             var clarification = await CollaborationItemStore.ForDirectory(root).RaiseAsync(
                 CollaborationItemType.Clarification, "22222222", "Choose scope", "Question: Which scope?",
                 "spec-clarification:owner-attention");
 
-            // Live membership is the operator's routing fact, including both clarification sources.
-            // No Author event, operator-turn marker or elapsed-time condition is necessary.
+            // With the Author disabled, both clarification sources route directly to the owner.
             await scene.Render([]);
             var model = scene.Controller.Model!;
             Assert.Equal(2, model.Decisions.Length);

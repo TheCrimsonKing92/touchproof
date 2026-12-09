@@ -229,10 +229,11 @@ internal static class IsolatedRootSetterCollectionScanner
     internal static CSharpCompilation CreateFixtureCompilation(SyntaxTree tree) =>
         FixtureBase.Value.AddSyntaxTrees(tree);
 
-    internal static Result Scan(CSharpCompilation compilation, bool requireFixtureExemption = false)
+    internal static Result Scan(CSharpCompilation compilation, bool requireFixtureExemption = false,
+        Func<SemanticModel, SyntaxNode, bool>? isAdditionalMutator = null)
     {
         var violations = new List<string>();
-        var setters = new List<(ISymbol Member, SyntaxNode Site)>();
+        var setters = new List<(ISymbol Member, SyntaxNode Site, bool Additional)>();
         var types = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var models = compilation.SyntaxTrees.ToDictionary(tree => tree, tree => compilation.GetSemanticModel(tree));
         var boundReferences = new Dictionary<SyntaxNode, ISymbol?>();
@@ -275,6 +276,9 @@ internal static class IsolatedRootSetterCollectionScanner
                     if (!references.TryGetValue(key, out var sites)) references[key] = sites = [];
                     sites.Add(node);
                 }
+                if (isAdditionalMutator?.Invoke(model, node) == true && Owner(model, node) is { } additionalOwner)
+                    setters.Add((additionalOwner, node, true));
+
                 if (node is not InvocationExpressionSyntax call || CallName(call) != "SetEnvironmentVariable") continue;
                 if (model.GetSymbolInfo(call).Symbol is not IMethodSymbol method)
                 {
@@ -291,7 +295,7 @@ internal static class IsolatedRootSetterCollectionScanner
                         fixture.ContainingNamespace.IsGlobalNamespace)
                         exempted++;
                     else if (member is not null)
-                        setters.Add((member, call));
+                        setters.Add((member, call, false));
                     else
                         violations.Add($"Cannot attribute isolated-root setter at {Location(call)}.");
                 }
@@ -311,10 +315,12 @@ internal static class IsolatedRootSetterCollectionScanner
         var definitions = types.SelectMany(type => type.GetAttributes().Where(attribute => IsAttribute(attribute, "CollectionDefinitionAttribute"))
             .Select(attribute => (Type: type, Attribute: attribute, Name: AttributeName(attribute, type)))).ToArray();
 
-        foreach (var (member, site) in setters)
+        foreach (var (member, site, additional) in setters)
         {
             var reaching = Reach(member);
-            var affected = testTypes.Where(type => reaching.Any(symbol => DeclaredWithin(symbol.ContainingType, type)) ||
+            // A wrapper call in an unused helper does not replace the baseline for the enclosing test class.
+            var affected = testTypes.Where(type => reaching.Any(symbol => DeclaredWithin(symbol.ContainingType, type) &&
+                    (!additional || RunsImplicitly(symbol))) ||
                 Hierarchy(type).Skip(1).Any(parent => reaching.Any(symbol =>
                     SymbolEqualityComparer.Default.Equals(symbol.ContainingType, parent.OriginalDefinition) && RunsImplicitly(symbol))) ||
                 Fixtures(type).Any(fixture => Hierarchy(fixture).Any(parent => reaching.Any(symbol =>

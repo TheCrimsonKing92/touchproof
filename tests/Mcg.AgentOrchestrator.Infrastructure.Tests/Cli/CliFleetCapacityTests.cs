@@ -400,6 +400,7 @@ public sealed class CliFleetCapacityTests
         start.Environment.Clear();
         foreach (var key in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "DOTNET_ROOT", "ProgramFiles", "USERPROFILE", "LOCALAPPDATA" })
             if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+        DotnetChildProfileEnvironment.Apply(start.Environment);
         start.Environment[OrchestratorWorkspace.RepoRootEnvironmentVariable] = fixture.Repository;
         start.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = fixture.Registry.RegistryDirectory;
         start.Environment["MCG_ORCHESTRATOR_DATA"] = fixture.Data;

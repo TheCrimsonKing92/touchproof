@@ -79,7 +79,7 @@ public sealed class ConductorStatusOwnerDirectivesTests
         Assert.Equal(before, after);
         using var document = JsonDocument.Parse(after);
         Assert.Equal(["conductor", "since", "supervisorBuild", "loopBuild", "generation", "latestTick", "goals",
-            "mostRecentLanding", "workerAdoption", "pendingIntents", "providerHolds", "mainFullVerification"],
+            "mostRecentLanding", "workerAdoption", "pendingIntents", "providerHolds", "mainFullVerification", "userPath"],
             document.RootElement.GetProperty("payload").EnumerateObject().Select(p => p.Name).ToArray());
         Assert.Equal(hashes, Hashes(fixture.Workspace.RootDirectory));
     }
@@ -98,7 +98,8 @@ public sealed class ConductorStatusOwnerDirectivesTests
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(json ? ["conductor", "status", "--json"] : ["conductor", "status"],
             workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At.AddDays(-1),
-            mainCommit: () => "main-commit", output: output, error: error, time: new FixedTime()));
+            mainCommit: () => "main-commit", output: output, error: error, time: new FixedTime(),
+            userPathReader: ConductorStatusSeededFixture.UnavailableUserPath));
         Assert.Equal("", error.ToString());
         return output.ToString();
     }

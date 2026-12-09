@@ -55,7 +55,7 @@ public sealed class ConductorStewardCaseGTriggerTests
         h.Host.ServiceTick(h.Kernel);
 
         Assert.Equal(hasOpenTrigger ? 1 : 0, CountStoredTriggers(h));
-        if (hasOpenTrigger) AssertNoAction(h, trigger);
+        if (hasOpenTrigger) AssertSuperseded(h, trigger);
         Assert.Empty(h.Triggers.SubmittedRoutes());
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
         var conduct = File.ReadAllText(h.ConductPath);
@@ -66,7 +66,7 @@ public sealed class ConductorStewardCaseGTriggerTests
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Unavailable_census_leaves_trigger_pending_until_capture_recovers(bool attemptReadFails)
+    public async Task Unavailable_census_defers_conductor_recovery_until_capture_recovers(bool attemptReadFails)
     {
         using var h = new StewardCaseGHarness();
         var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
@@ -77,19 +77,18 @@ public sealed class ConductorStewardCaseGTriggerTests
 
         h.Host.ServiceTick(h.Kernel);
 
-        Assert.Equal("pending", h.Triggers.Observe(trigger).Status);
+        AssertSuperseded(h, trigger);
         Assert.Empty(h.Triggers.SubmittedRoutes());
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        var diagnostic = Assert.Single(File.ReadAllLines(h.ConductPath));
+        var diagnostic = Assert.Single(File.ReadAllLines(h.ConductPath), line => line.Contains("live-census-unavailable"));
         var error = attemptReadFails ? "test-attempt-read-failed" : "test-probe-read-failed";
         Assert.Contains($"case=G reason=live-census-unavailable error={error}", diagnostic);
 
         h.Host.UseAcceptanceOccupants(() => (BuildCensus("empty", "other-goal"), 1));
         h.Host.ServiceTick(h.Kernel);
 
-        var route = Assert.Single(h.Triggers.SubmittedRoutes());
-        Assert.Equal("route-submitted", route.Outcome);
-        Assert.Equal(Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value)).Id, route.IntentId);
+        Assert.Empty(h.Triggers.SubmittedRoutes());
+        Assert.Equal("conductor", Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value)).Actor);
         Assert.Equal(1, CountStoredTriggers(h));
     }
 
@@ -100,7 +99,7 @@ public sealed class ConductorStewardCaseGTriggerTests
     [Xunit.InlineData("cohort-root", true, 1)]
     [Xunit.InlineData("live-gate-process", true, 1)]
     [Xunit.InlineData("main-full-verification", false, 2)]
-    public async Task Verifying_goal_without_live_or_admissible_gate_emits_one_trigger(string scenario, bool own, int width)
+    public async Task Verifying_goal_without_live_or_admissible_gate_enqueues_one_conductor_intent(string scenario, bool own, int width)
     {
         using var h = new StewardCaseGHarness();
         var census = BuildCensus(scenario, own ? h.Goal.Id.Value.ToUpperInvariant() : "other-goal");
@@ -112,20 +111,18 @@ public sealed class ConductorStewardCaseGTriggerTests
         h.Host.ServiceTick(h.Kernel);
 
         var intent = Assert.Single(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        var stored = Assert.Single(h.Triggers.SubmittedRoutes());
-        Assert.Equal(1, CountStoredTriggers(h));
-        Assert.Equal(h.Target.Id.Value, stored.Trigger.TaskId);
-        Assert.Equal("serviced", stored.Status);
-        Assert.Equal("route-submitted", stored.Outcome);
-        Assert.Equal(intent.Id, stored.IntentId);
+        Assert.Empty(h.Triggers.SubmittedRoutes());
+        Assert.Equal(scenario == "pending" ? 1 : 0, CountStoredTriggers(h));
+        Assert.Equal(h.Target.Id.Value, intent.TaskId);
+        Assert.Equal("conductor", intent.Actor);
         Assert.DoesNotContain("steward-owner-question", File.ReadAllText(h.ConductPath));
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("live-solo-gate", "live-gate-started")]
-    [Xunit.InlineData("grouped-gate", "live-gate-started")]
-    [Xunit.InlineData("capacity-hold", "queued-behind-occupants")]
-    public async Task Stored_trigger_closes_as_no_action_when_gate_starts_or_capacity_holds(string scenario, string reason)
+    [Xunit.InlineData("live-solo-gate")]
+    [Xunit.InlineData("grouped-gate")]
+    [Xunit.InlineData("capacity-hold")]
+    public async Task Startup_supersedes_all_open_triggers_even_when_a_gate_prevents_recovery(string scenario)
     {
         using var h = new StewardCaseGHarness();
         var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
@@ -140,20 +137,20 @@ public sealed class ConductorStewardCaseGTriggerTests
             h.Kernel.RecordGoalPolicyDecision(h.Goal.Id, "Acceptance gate started");
 
         h.Host.ServiceTick(h.Kernel);
-        AssertNoAction(h, trigger);
-        AssertNoAction(h, earlier);
+        AssertSuperseded(h, trigger);
+        AssertSuperseded(h, earlier);
         Assert.Empty(h.Triggers.SubmittedRoutes());
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
 
         var firstTick = File.ReadAllLines(h.ConductPath);
         Assert.Equal(2, firstTick.Length);
-        Assert.All(firstTick, line => Assert.Contains($"kind=no-action case=G reason={reason}", line));
+        Assert.All(firstTick, line => Assert.Contains("kind=superseded case=G reason=superseded-by-conductor-regate", line));
         Assert.DoesNotContain(firstTick, line => line.Contains("steward-owner-question", StringComparison.Ordinal));
 
         h.Host.ServiceTick(h.Kernel);
 
-        AssertNoAction(h, trigger);
-        AssertNoAction(h, earlier);
+        AssertSuperseded(h, trigger);
+        AssertSuperseded(h, earlier);
         Assert.Empty(h.Triggers.SubmittedRoutes());
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
         Assert.Equal(0, h.Model.Calls);
@@ -178,13 +175,13 @@ public sealed class ConductorStewardCaseGTriggerTests
         Assert.Equal("serviced", stored.Status);
         Assert.Equal("route-applied", stored.Outcome);
         Assert.False(stored.RepeatQuestionRaised);
-        AssertNoAction(h, open);
+        AssertSuperseded(h, open);
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
         Assert.DoesNotContain("steward-owner-question", File.ReadAllText(h.ConductPath));
     }
 
     [Xunit.Fact]
-    public async Task Recent_progress_alone_leaves_an_open_trigger_pending()
+    public async Task Recent_progress_prevents_recovery_but_startup_still_supersedes_an_open_trigger()
     {
         using var h = new StewardCaseGHarness();
         var trigger = Assert.Single(h.CaseG.Detect(h.Goal, h.Clock.UtcNow));
@@ -193,9 +190,9 @@ public sealed class ConductorStewardCaseGTriggerTests
 
         h.Host.ServiceTick(h.Kernel);
 
-        Assert.Equal("pending", h.Triggers.Observe(trigger).Status);
+        AssertSuperseded(h, trigger);
         Assert.Empty(await h.Intents.ListForGoalAsync(h.Goal.Id.Value));
-        Assert.False(File.Exists(h.ConductPath));
+        Assert.Contains("reason=superseded-by-conductor-regate", Assert.Single(File.ReadAllLines(h.ConductPath)));
     }
 
     [Xunit.Fact]
@@ -245,7 +242,7 @@ public sealed class ConductorStewardCaseGTriggerTests
     private static GateLoadContextProbe.LiveGateOccupant LiveGate(int pid, string? goalId, string? runId = null) =>
         new(pid, goalId, 0, TimeSpan.Zero, RunClass: GateHeartbeatRunClass.Acceptance, RunId: runId);
 
-    private static long CountStoredTriggers(StewardCaseGHarness h)
+    internal static long CountStoredTriggers(StewardCaseGHarness h)
     {
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -260,11 +257,11 @@ public sealed class ConductorStewardCaseGTriggerTests
         return (long)command.ExecuteScalar()!;
     }
 
-    private static void AssertNoAction(StewardCaseGHarness h, ConductorStewardTrigger trigger)
+    private static void AssertSuperseded(StewardCaseGHarness h, ConductorStewardTrigger trigger)
     {
         var stored = h.Triggers.Observe(trigger);
         Assert.Equal("serviced", stored.Status);
-        Assert.Equal("no-action", stored.Outcome);
+        Assert.Equal("superseded", stored.Outcome);
         Assert.Null(stored.IntentId);
     }
 
@@ -436,7 +433,7 @@ internal sealed class StewardCaseGHarness : IDisposable
         Assert.True(Kernel.BeginGoalAcceptanceVerification(Goal.Id, "gate started"));
         QuietSince = Goal.Timeline.Max(item => item.OccurredAt);
         Clock.Advance(TimeSpan.FromMinutes(quietMinutes));
-        CaseG = new ConductorStewardCaseG(_ => HasLiveGate, _ => InGroupedGate, _ => false, _ => Sha,
+        CaseG = new ConductorStewardCaseG(_ => HasLiveGate, _ => InGroupedGate, _ => HasLanding, _ => Head,
             queuedBehindOtherOccupants);
         Intents = new SqliteOperatorIntentStore(Path.Combine(Root, "intents.db"), Path.Combine(Root, "logs"));
         Triggers = new ConductorStewardTriggerStore(TriggerPath);
@@ -453,6 +450,8 @@ internal sealed class StewardCaseGHarness : IDisposable
     internal string TriggerPath => Path.Combine(Root, "triggers.db");
     internal bool HasLiveGate { get; set; }
     internal bool InGroupedGate { get; set; }
+    internal bool HasLanding { get; set; }
+    internal string Head { get; set; } = Sha;
     internal StewardCaseGClock Clock { get; } = new();
     internal AgentOrchestratorKernel Kernel { get; }
     internal Goal Goal { get; }

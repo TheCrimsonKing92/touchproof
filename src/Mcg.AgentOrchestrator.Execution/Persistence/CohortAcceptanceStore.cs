@@ -13,22 +13,11 @@ public sealed record CohortAdmissionFairnessTransition(
     bool OldestAdmitted,
     IReadOnlyList<GoalId> AdmittedGoalIds);
 
-public sealed record AcceptanceCohortCoverage(
-    GoalId GoalId,
-    string CohortId,
-    string ReceiptId,
-    bool Landed);
-
 public sealed record AcceptanceCohortMaterializationFailure(
     string AttemptId,
     AcceptanceCohortMaterializationFailureKind Outcome,
     DateTimeOffset RecordedAt,
     string Detail);
-
-public sealed record AcceptanceCohortLandingRecovery(
-    AcceptanceCohortReceipt Receipt,
-    string CombinedCommitRevision,
-    IReadOnlyList<AcceptanceCohortCoverage> Coverage);
 
 public sealed partial class CohortAcceptanceStore
 {
@@ -46,7 +35,6 @@ public sealed partial class CohortAcceptanceStore
         _databasePath = Path.GetFullPath(databasePath);
         Directory.CreateDirectory(Path.GetDirectoryName(_databasePath)!);
         CohortAcceptanceStoreSetup.Setup(_databasePath);
-        EnsureSchema();
     }
 
     public AcceptanceCohortReceipt SaveGateReceipt(AcceptanceCohortReceipt receipt)
@@ -404,184 +392,6 @@ public sealed partial class CohortAcceptanceStore
         return result.Receipt ?? throw new InvalidOperationException("Cohort receipt was missing during invalidation.");
     }
 
-    public void PrepareLanding(
-        AcceptanceCohortReceipt receipt,
-        string combinedCommitRevision,
-        string? priorIntegrationRevision = null) =>
-        RequireLandingPreparation(TryPrepareLanding(receipt, combinedCommitRevision, priorIntegrationRevision));
-
-    internal CohortReceiptTransition TryPrepareLanding(
-        AcceptanceCohortReceipt receipt, string combinedCommitRevision, string? priorIntegrationRevision)
-    {
-        ArgumentNullException.ThrowIfNull(receipt);
-        var commit = AcceptanceCohortMemberBinding.NormalizeRevision(
-            combinedCommitRevision,
-            nameof(combinedCommitRevision));
-        var priorIntegration = string.IsNullOrWhiteSpace(priorIntegrationRevision)
-            ? null
-            : AcceptanceCohortMemberBinding.NormalizeRevision(
-                priorIntegrationRevision,
-                nameof(priorIntegrationRevision));
-        var binding = new CohortLandingBinding(receipt.Identity.Value, receipt.ReceiptId, commit, priorIntegration);
-        return CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.Prepare(binding), _clock);
-    }
-
-    internal static void RequireLandingPreparation(CohortReceiptTransition result)
-    {
-        if (result.Kind == CohortReceiptTransitionKind.Rejected)
-        {
-            var message = result.Rejection == CohortReceiptRejection.NoLandingEvidence
-                ? "Cohort landing cannot be prepared without authoritative positive gate evidence."
-                : $"Cohort landing could not be prepared: {result.Rejection}.";
-            throw new InvalidOperationException(message);
-        }
-    }
-
-    internal CohortReceiptTransition? CheckLandingDeadline(
-        AcceptanceCohortReceipt receipt, string executionDirectory, string integrationBranch,
-        out CohortLandingBinding? preparedBinding)
-    {
-        var cohortId = receipt.Identity.Value;
-        var receiptId = receipt.ReceiptId;
-        var prepared = CohortReceiptTransitions.ReadPreparedLanding(this, cohortId, receiptId);
-        preparedBinding = prepared?.Binding;
-        var anchor = prepared is { } intent ? intent.PreparedAt : receipt.CompletedAt;
-        if (!CohortReceiptTransitions.IsDue(anchor, _clock.GetUtcNow()))
-            return null;
-
-        var restoration = preparedBinding is null
-            ? CohortRefRestoration.NotApplicable
-            : ObservePreparedLanding(executionDirectory, integrationBranch, preparedBinding);
-        return CohortReceiptTransitions.Apply(this,
-            new CohortReceiptEvent.Deadline(cohortId, receiptId, preparedBinding, restoration), _clock);
-    }
-
-    public IReadOnlyList<AcceptanceCohortLandingRecovery> RecoverPreparedLandings(string executionDirectory, string integrationBranch)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(executionDirectory);
-        ExpireUnpreparedPassedReceipts();
-        var prepared = new List<CohortLandingBinding>();
-        using (var connection = Open())
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = """
-                SELECT li.cohort_id, li.receipt_id, li.combined_commit_revision, li.prior_integration_revision
-                FROM cohort_landing_intents li WHERE li.state='prepared'
-                  AND NOT EXISTS (SELECT 1 FROM cohort_invalidations i WHERE i.cohort_id=li.cohort_id)
-                ORDER BY li.cohort_id;
-                """;
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-            {
-                prepared.Add(new CohortLandingBinding(
-                    reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                    reader.IsDBNull(3) ? null : reader.GetString(3)));
-            }
-        }
-
-        var recovered = new List<AcceptanceCohortLandingRecovery>();
-        foreach (var intent in prepared)
-        {
-            var receipt = TryReadReceipt(intent.CohortId);
-            if (receipt is null || receipt.Invalidation is not null)
-            {
-                continue;
-            }
-            if (receipt.ReceiptId != intent.ReceiptId || !receipt.HasAuthoritativeLandingEvidence)
-            {
-                _ = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.RecoveryInvalidate(
-                    intent.CohortId, receipt.ReceiptId, intent, CohortRefRestoration.EvidenceUnavailable), _clock);
-                continue;
-            }
-            var restoration = ObservePreparedLanding(executionDirectory, integrationBranch, intent);
-            if (restoration != CohortRefRestoration.CommitReachable)
-            {
-                _ = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.RecoveryInvalidate(
-                    intent.CohortId, receipt.ReceiptId, intent, restoration), _clock);
-                continue;
-            }
-            var coverage = FinalizeLanding(intent.CohortId, intent.ReceiptId);
-            recovered.Add(new AcceptanceCohortLandingRecovery(receipt, intent.Commit, coverage));
-        }
-        return recovered;
-    }
-
-    private void ExpireUnpreparedPassedReceipts()
-    {
-        var candidates = new List<CohortReceiptEvent.Deadline>();
-        using (var connection = Open())
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = """
-                SELECT r.cohort_id, r.receipt_id, r.completed_at FROM cohort_receipts r
-                WHERE r.outcome='Passed' AND r.valid_for_landing=1 AND r.gate_exit_code=0
-                  AND NOT EXISTS (SELECT 1 FROM cohort_landing_intents li WHERE li.cohort_id=r.cohort_id)
-                  AND NOT EXISTS (SELECT 1 FROM cohort_invalidations i WHERE i.cohort_id=r.cohort_id);
-                """;
-            using var reader = command.ExecuteReader();
-            var now = _clock.GetUtcNow();
-            while (reader.Read())
-            {
-                var completed = DateTimeOffset.Parse(reader.GetString(2), System.Globalization.CultureInfo.InvariantCulture);
-                if (now - completed >= CohortReceiptTransitions.LandingDispositionBudget)
-                    candidates.Add(new CohortReceiptEvent.Deadline(reader.GetString(0), reader.GetString(1)));
-            }
-        }
-
-        foreach (var deadline in candidates)
-            _ = CohortReceiptTransitions.Apply(this, deadline, _clock);
-    }
-
-    public IReadOnlyList<AcceptanceCohortCoverage> FinalizeLanding(string cohortId, string receiptId)
-    {
-        using var connection = Open();
-        using var transaction = connection.BeginTransaction();
-        var authoritativeReceipt = ReadReceipt(connection, cohortId, transaction);
-        if (authoritativeReceipt is null ||
-            !authoritativeReceipt.ReceiptId.Equals(receiptId, StringComparison.Ordinal) ||
-            !authoritativeReceipt.HasAuthoritativeLandingEvidence)
-        {
-            throw new InvalidOperationException(
-                "Cohort landing cannot finalize without its exact authoritative passing receipt.");
-        }
-
-        using (var update = connection.CreateCommand())
-        {
-            update.Transaction = transaction;
-            update.CommandText = "UPDATE cohort_members SET landed=1 WHERE cohort_id=$cohort;";
-            update.Parameters.AddWithValue("$cohort", cohortId);
-            if (update.ExecuteNonQuery() != 2)
-            {
-                throw new InvalidOperationException("Cohort landing must finalize exactly two member coverage rows.");
-            }
-        }
-        using (var verifyIntent = connection.CreateCommand())
-        {
-            verifyIntent.Transaction = transaction;
-            verifyIntent.CommandText = """
-                SELECT COUNT(*) FROM cohort_landing_intents
-                WHERE cohort_id=$cohort AND receipt_id=$receipt AND state='prepared';
-                """;
-            verifyIntent.Parameters.AddWithValue("$cohort", cohortId);
-            verifyIntent.Parameters.AddWithValue("$receipt", receiptId);
-            if (Convert.ToInt32(verifyIntent.ExecuteScalar()) != 1)
-            {
-                throw new InvalidOperationException("Prepared cohort landing intent was missing during finalization.");
-            }
-        }
-
-        var coverage = ReadCoverage(connection, cohortId, receiptId, transaction);
-        transaction.Commit();
-        return coverage;
-    }
-
-    public void CompleteLandingEffects(string cohortId, string receiptId)
-    {
-        var result = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.CompleteEffects(cohortId, receiptId), _clock);
-        if (result.Kind == CohortReceiptTransitionKind.Rejected)
-            throw new InvalidOperationException("Cohort landing intent could not transition to 'finalized'.");
-    }
-
     public CohortAdmissionFairnessTransition ApplyAdmissionFairness(
         IReadOnlyCollection<GoalId> admittedGoalIds,
         GoalId oldestEligibleGoalId)
@@ -760,40 +570,6 @@ public sealed partial class CohortAcceptanceStore
         command.ExecuteNonQuery();
     }
 
-    private static CohortRefRestoration ObservePreparedLanding(
-        string executionDirectory, string integrationBranch, CohortLandingBinding intent)
-    {
-        if (GitCli.Run(executionDirectory, "merge-base", "--is-ancestor",
-                intent.Commit, $"refs/heads/{integrationBranch}").ExitCode == 0)
-            return CohortRefRestoration.CommitReachable;
-
-        return RestoreIntegrationAfterInterruptedLanding(executionDirectory, intent)
-            ? CohortRefRestoration.Proved
-            : CohortRefRestoration.Unproved;
-    }
-
-    private static bool RestoreIntegrationAfterInterruptedLanding(
-        string executionDirectory,
-        CohortLandingBinding intent)
-    {
-        const string integrationRef = "refs/heads/integration";
-        var current = GitCli.Run(executionDirectory, "rev-parse", "--verify", "--quiet", integrationRef);
-        if (current.ExitCode != 0 ||
-            !current.Output.Trim().Equals(intent.Commit, StringComparison.Ordinal))
-        {
-            return true;
-        }
-        var rollback = intent.PriorIntegration is null
-            ? GitCli.Run(executionDirectory, "update-ref", "-d", integrationRef, intent.Commit)
-            : GitCli.Run(
-                executionDirectory,
-                "update-ref",
-                integrationRef,
-                intent.PriorIntegration,
-                intent.Commit);
-        return rollback.ExitCode == 0;
-    }
-
     internal SqliteConnection Open()
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -963,9 +739,6 @@ public sealed partial class CohortAcceptanceStore
             expectedHash,
             content.LongLength);
     }
-
-    private void EnsureSchema() =>
-        _ = CohortReceiptTransitions.Apply(this, new CohortReceiptEvent.LegacySchemaUpgrade(), _clock);
 
     private static void EnsureReusablePartitionReceiptSchema(SqliteConnection connection)
     {
@@ -1193,25 +966,5 @@ public sealed partial class CohortAcceptanceStore
                 "Only infrastructure-failure cohort receipts may carry infrastructure reason evidence.",
                 nameof(receipt));
         }
-    }
-
-    private static IReadOnlyList<AcceptanceCohortCoverage> ReadCoverage(
-        SqliteConnection connection,
-        string cohortId,
-        string receiptId,
-        SqliteTransaction transaction)
-    {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT goal_id, landed FROM cohort_members WHERE cohort_id=$cohort ORDER BY member_ordinal;";
-        command.Parameters.AddWithValue("$cohort", cohortId);
-        using var reader = command.ExecuteReader();
-        var values = new List<AcceptanceCohortCoverage>(2);
-        while (reader.Read())
-        {
-            values.Add(new AcceptanceCohortCoverage(
-                new GoalId(reader.GetString(0)), cohortId, receiptId, reader.GetInt32(1) == 1));
-        }
-        return values;
     }
 }

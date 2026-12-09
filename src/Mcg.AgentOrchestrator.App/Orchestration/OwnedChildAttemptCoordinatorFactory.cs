@@ -46,6 +46,18 @@ internal static class OwnedChildAttemptCoordinatorFactory
         OrchestratorWorkspace workspace, DotnetBuildStorageRoot? buildStorageRoot) =>
         new(workspace, buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot());
 
-    internal static PreTesterTestImpactPlanAttemptCoordinator CreatePreTesterTestImpactPlan(OrchestratorWorkspace workspace) =>
+    internal static (PreTesterTestImpactPlanAttemptCoordinator? PreTester, PreReviewPlanningAttemptCoordinator? PreReview)
+        CreateTestImpactPlanning(OrchestratorWorkspace workspace, bool runInCurrentProcess) =>
+        runInCurrentProcess ? (null, null) : (CreatePreTesterTestImpactPlan(workspace), CreatePreReviewPlanning(workspace));
+
+    private static PreTesterTestImpactPlanAttemptCoordinator CreatePreTesterTestImpactPlan(OrchestratorWorkspace workspace) =>
         new(Path.Combine(workspace.OrchestratorDirectory, "pre-tester-test-impact-plan-attempts"), workspace.ExecutionDirectory);
+
+    internal static UnchangedCandidatePlanningAttemptCoordinator CreateUnchangedCandidatePlanning(OrchestratorWorkspace workspace) =>
+        new(Path.Combine(workspace.OrchestratorDirectory, "unchanged-candidate-planning-attempts"),
+            workspace.ExecutionDirectory, workspace.IntegrationBranch);
+
+    private static PreReviewPlanningAttemptCoordinator CreatePreReviewPlanning(OrchestratorWorkspace workspace) =>
+        new(Path.Combine(workspace.OrchestratorDirectory, "pre-review-planning-attempts"),
+            workspace.ExecutionDirectory, workspace.IntegrationBranch);
 }

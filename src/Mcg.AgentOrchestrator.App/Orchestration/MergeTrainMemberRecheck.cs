@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Only a complete comparison with both passing and failing members authorizes effects.
+// Attribution requires both passing and failing members, even if other runs were unavailable.
 internal static class MergeTrainMemberRecheck
 {
     internal const string AttributionSource = "member-recheck";
@@ -20,9 +20,15 @@ internal static class MergeTrainMemberRecheck
 
     internal sealed record Outcome(IReadOnlyList<MemberResult> Members, string? FallbackReason)
     {
-        internal IReadOnlyList<MergeTrainMemberBinding> Implicated(MergeTrainReceipt receipt) =>
-            FallbackReason is not null ? [] : receipt.Identity.Members.Where(member =>
+        internal IReadOnlyList<MergeTrainMemberBinding> Implicated(MergeTrainReceipt receipt)
+        {
+            if (FallbackReason is not null &&
+                (FallbackReason != "execution-failure" || !Members.Any(member => member.Result == "pass")))
+                return [];
+
+            return receipt.Identity.Members.Where(member =>
                 Members.Any(result => result.GoalId == member.GoalId.Value && result.Result == "fail")).ToArray();
+        }
 
         internal IReadOnlyList<MergeTrainMemberBinding> Remaining(MergeTrainReceipt receipt) =>
             receipt.Identity.Members.Except(Implicated(receipt)).ToArray();
@@ -118,8 +124,8 @@ internal static class MergeTrainMemberRecheck
                 Unavailable = verdict != "unavailable" ? null : unavailable ?? (run is null ? new("no-run") :
                     !bound ? new("run-not-bound-to-observed-main", detail: run.MainRevision != receipt.Identity.ObservedMainRevision
                         ? "main-revision-mismatch" : "missing-tree-revision") : new("execution-refusal", detail: refusal)) };
-            if (verdict == "unavailable") return new(entries, "execution-failure");
         }
+        if (entries.Any(entry => entry.Result == "unavailable")) return new(entries, "execution-failure");
         var failed = entries.Count(entry => entry.Result == "fail");
         return new(entries, failed == 0 ? "interaction" : failed == entries.Length ? "all-members-failed" : null);
     }
