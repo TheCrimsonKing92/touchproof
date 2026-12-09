@@ -9,7 +9,7 @@ public sealed class ForeignStackRoleRequirementDispatchTests : WorkerDispatchTes
 
     private static readonly string[] DotnetDeveloper =
     [
-        "- Name the failing test in `tests: deferred`; never run tests.",
+        "- Do not run tests. The conductor runs focused tests.",
         "- Build changed projects with the worker build check."
     ];
     private static readonly string[] DotnetTester =

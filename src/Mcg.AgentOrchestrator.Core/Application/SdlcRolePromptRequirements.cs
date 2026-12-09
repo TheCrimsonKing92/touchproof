@@ -49,6 +49,8 @@ internal static class SdlcRolePromptRequirements
         "- `REVIEW DEFECT` is a later-round blocker demonstrably present in an earlier reviewed complete candidate diff. Self-check for it; absent historical comparison evidence prevents this label, not current-diff review.";
     private const string OptionalDeveloperTestClasses =
         "- Extra classes (optional): `tests: deferred - ClassA, ClassB`.";
+    internal const string DeveloperTestExecution =
+        "- Do not run tests. The conductor runs focused tests.";
 
     public static IReadOnlyList<string> Build(AgentRole role)
     {
@@ -107,7 +109,7 @@ internal static class SdlcRolePromptRequirements
                 DeveloperChangeReachProcedure,
                 DeveloperReachOverflowProcedure,
                 "- Implement only the requested behavior and keep edits scoped.",
-                "- Name the failing test in `tests: deferred`; never run tests.",
+                DeveloperTestExecution,
                 "- Report changed files and the behavior each change enables.",
                 "- Build changed projects with the worker build check.",
                 "- Leave follow-up work explicit when the orchestrator blocks the ideal path."
@@ -292,7 +294,7 @@ internal static class SdlcRolePromptRequirements
                 DeveloperReachOverflowProcedure,
                 "- First honor an eligible typed early-convergence decision for the exact candidate by returning its passed focused receipts without replaying history or manufacturing edits.",
                 "- Keep edits scoped and report changed files plus behavior enabled.",
-                "- Name the failing test in `tests: deferred`; never run tests.",
+                DeveloperTestExecution,
                 "- Build changed projects with the worker build check.",
                 "- Call out blockers or follow-up work explicitly."
             ],

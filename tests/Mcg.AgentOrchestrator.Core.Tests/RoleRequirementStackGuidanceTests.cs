@@ -21,7 +21,7 @@ public sealed class RoleRequirementStackGuidanceTests
 
     private static readonly (string Source, string Go, string? Neutral)[] DeveloperTable =
     [
-        ("- Name the failing test in `tests: deferred`; never run tests.",
+        ("- Do not run tests. The conductor runs focused tests.",
             "- Report each go command and its result in `tests`.",
             "- Report each command and its result in `tests`."),
         ("- Build changed projects with the worker build check.",

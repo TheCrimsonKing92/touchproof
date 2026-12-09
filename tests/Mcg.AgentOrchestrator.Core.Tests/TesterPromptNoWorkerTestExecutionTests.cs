@@ -105,7 +105,7 @@ public sealed class TesterPromptNoWorkerTestExecutionTests
             DeveloperReachProcedure,
             DeveloperReachOverflow,
             "- Implement only the requested behavior and keep edits scoped.",
-            "- Name the failing test in `tests: deferred`; never run tests.",
+            "- Do not run tests. The conductor runs focused tests.",
             "- Report changed files and the behavior each change enables.",
             "- Build changed projects with the worker build check.",
             "- Leave follow-up work explicit when the orchestrator blocks the ideal path."
@@ -121,7 +121,7 @@ public sealed class TesterPromptNoWorkerTestExecutionTests
             DeveloperReachOverflow,
             "- First honor an eligible typed early-convergence decision for the exact candidate by returning its passed focused receipts without replaying history or manufacturing edits.",
             "- Keep edits scoped and report changed files plus behavior enabled.",
-            "- Name the failing test in `tests: deferred`; never run tests.",
+            "- Do not run tests. The conductor runs focused tests.",
             "- Build changed projects with the worker build check.",
             "- Call out blockers or follow-up work explicitly."
         ],
