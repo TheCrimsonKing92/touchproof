@@ -98,7 +98,8 @@ public sealed record AnswerOperatorIntentPayload(
     string? RouteCause = null,
     PlannerBriefAmendmentDisposition? AmendmentDisposition = null,
     OperatorScopeGrant? ScopeGrant = null,
-    OperatorCriterionOwnerMapping? CriterionOwnerMapping = null);
+    OperatorCriterionOwnerMapping? CriterionOwnerMapping = null,
+    IReadOnlyList<OperatorScopeGrant>? AdditionalScopeGrants = null);
 
 public sealed record AdjudicateOperatorIntentPayload(
     string Shape,
