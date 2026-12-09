@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 internal sealed class OwnerQuestionReadModel(
     IOrchestratorStateQueries state, string orchestratorDirectory,
     OwnerConsoleRefreshGoalSnapshots? snapshots = null, Func<string?>? changeMarker = null,
-    Func<string?>? stateMarker = null, Action<int>? goalSnapshotsLoaded = null) : IOwnerQuestionSource
+    Func<string?>? stateMarker = null, Action<int>? goalSnapshotsLoaded = null,
+    Func<bool>? authorEnabled = null) : IOwnerQuestionSource
 {
     private readonly OwnerQuestionReadModelState _stateReader = new(state, snapshots, goalSnapshotsLoaded);
     private OwnerQuestionSnapshot? _snapshot;
@@ -31,7 +32,7 @@ internal sealed class OwnerQuestionReadModel(
         var revision = Interlocked.Read(ref _revision);
         var version = changeMarker?.Invoke();
         if (version is not null && version == _version && revision == _acceptedRevision && _snapshot is not null)
-            return _snapshot;
+            return ApplyAuthorPolicy(_snapshot);
         _version = null;
         _snapshot = null;
         var stateVersion = stateMarker?.Invoke();
@@ -61,12 +62,25 @@ internal sealed class OwnerQuestionReadModel(
             _version = version;
             _acceptedRevision = revision;
         }
-        return snapshot;
+        return ApplyAuthorPolicy(snapshot);
     }
 
     internal async Task<OwnerQuestionSnapshot> ReadAsync(
         IReadOnlyList<GoalSummary> metadata, CancellationToken cancellationToken) =>
-        await ReadCollaborationAsync(await _stateReader.ReadAsync(metadata, cancellationToken), cancellationToken);
+        ApplyAuthorPolicy(await ReadCollaborationAsync(await _stateReader.ReadAsync(metadata, cancellationToken), cancellationToken));
+
+    private OwnerQuestionSnapshot ApplyAuthorPolicy(OwnerQuestionSnapshot snapshot)
+    {
+        if (authorEnabled?.Invoke() != false) return snapshot;
+        return snapshot with
+        {
+            Live = snapshot.Live.Select(OwnerOwned).ToArray(),
+            Hidden = snapshot.Hidden.Select(item => item with { Question = OwnerOwned(item.Question) }).ToArray()
+        };
+
+        static OwnerQuestion OwnerOwned(OwnerQuestion question) =>
+            question.AuthorPending ? question with { AuthorPending = false } : question;
+    }
 
     private async Task<OwnerQuestionSnapshot> ReadCollaborationAsync(OwnerQuestionStateSnapshot stateQuestions,
         CancellationToken cancellationToken)
@@ -112,12 +126,16 @@ internal sealed class OwnerQuestionReadModel(
                 }
                 if (item.GoalId is null ||
                     !SpecClarificationKey.IsSpecClarification(item.CorrelationKey)) continue;
-                candidates.Add(new OwnerQuestionCandidate(new OwnerQuestion(item.Id, item.GoalId!,
+                var hold = stateQuestions.AuthorHolds.GetValueOrDefault(item.GoalId);
+                var matches = hold?.Names(OperatorAnswerTargetKind.Clarification, item.Id) == true;
+                candidates.Add(new OwnerQuestionCandidate(new OwnerQuestion(item.Id, item.GoalId,
                     OwnerQuestionKind.Clarification,
                     Field(item.Body, "Question:") ?? item.Subject,
-                    Field(item.Body, "Blast radius:"),
+                    matches ? hold!.BlastRadius : Field(item.Body, "Blast radius:"),
                     Field(item.Body, "Refiner confidence:"),
-                    Field(item.Body, "Proposed default:") ?? Field(item.Body, "Default:")), item.RaisedAt));
+                    Field(item.Body, "Proposed default:") ?? Field(item.Body, "Default:"),
+                    AuthorPending: !matches && ConductorAuthorItems.IsAuthorOfferedClarification(item),
+                    AuthorReason: matches ? hold!.Reason : null), item.RaisedAt));
             }
         }
 
