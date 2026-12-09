@@ -22,7 +22,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     public void InvokeRepoScriptRunsFindOrchestratorLocksWithoutSyntheticArgument()
     {
         var repoRoot = FindCurrentSourceRoot();
-        using var appOutput = StageRepoProcessAppOutput(repoRoot);
+        using var appOutput = PrepareRepoProcessAppOutput(repoRoot);
         var startInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -48,7 +48,8 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
 
         Assert.True(
             result.ExitCode is 0 or 2,
-            $"Expected Find-OrchestratorLocks.ps1 to exit 0 or 2, got {result.ExitCode}. stderr: {stderr}");
+            $"Expected Find-OrchestratorLocks.ps1 to exit 0 or 2, got {result.ExitCode}.{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+        Assert.Contains("MCG_PHASE=run-cli-direct", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("A positional parameter cannot be found that accepts argument", stderr, StringComparison.Ordinal);
         Assert.False(
             ContainsUnexpectedLockQueryEcho(stdout),
@@ -212,7 +213,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     public void GetRepoProcessInfoReportsExactPidLineageThroughRepoPrefix()
     {
         var repoRoot = FindCurrentSourceRoot();
-        using var appOutput = StageRepoProcessAppOutput(repoRoot);
+        using var appOutput = PrepareRepoProcessAppOutput(repoRoot);
         var startInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -239,8 +240,9 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         var stdout = result.Stdout;
         var stderr = result.Stderr;
 
-        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.ExitCode == 0, $"{stdout}{Environment.NewLine}{stderr}");
         Assert.True(string.IsNullOrWhiteSpace(stderr), stderr);
+        Assert.Contains("MCG_PHASE=run-cli-direct", stdout, StringComparison.Ordinal);
         Assert.True(stdout.Contains($"PROCESS id={Environment.ProcessId}", StringComparison.Ordinal), stdout);
         Assert.True(stdout.Contains("parent=", StringComparison.Ordinal), stdout);
         Assert.True(stdout.Contains("command=", StringComparison.Ordinal), stdout);
@@ -250,7 +252,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     public void StopRepoProcessRefusesExactPidWhenCommandGuardMismatches()
     {
         var repoRoot = FindCurrentSourceRoot();
-        using var appOutput = StageRepoProcessAppOutput(repoRoot);
+        using var appOutput = PrepareRepoProcessAppOutput(repoRoot);
         var targetStartInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -327,7 +329,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         {
             Assert.False(File.Exists(Path.Combine(repo, "mcg-orchestrator.cmd")));
             Assert.False(Directory.Exists(Path.Combine(repo, "src")));
-            using var appOutput = StageRepoProcessAppOutput(repo);
+            using var appOutput = PrepareRepoProcessAppOutput(repo);
             string[] helperScripts =
             [
                 "Get-RepoProcessInfo.ps1",
@@ -343,7 +345,6 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
 
                 AssertRepoProcessHelperResult(helperScript, first);
                 Assert.False(first.TimedOut);
-                Assert.True(Directory.Exists(Path.Combine(appOutput.TempDirectory, "mcg-run")));
 
                 var second = RunRedirectedProcess(
                     CreateRepoProcessHelperStartInfo(repo, helperScript, appOutput.Path, appOutput.TempDirectory),
@@ -1102,11 +1103,12 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         }
     }
 
-    private static PreparedAppOutput StageRepoProcessAppOutput(string repositoryRoot)
+    private static PreparedAppOutput PrepareRepoProcessAppOutput(string repositoryRoot)
     {
-        // The staged closure adds a digest and nested runtime paths. Keep it under a short
-        // private temp directory so Windows PowerShell can copy it from a nested worktree.
-        var tempDirectory = Directory.CreateTempSubdirectory().FullName;
+        // The runtime cache adds a digest and nested paths. The test host's TEMP can
+        // already be deep enough to exceed Windows PowerShell's path limit.
+        var tempDirectory = Directory.CreateDirectory(
+            Path.Combine(FindCurrentSourceRoot(), ".scratch", "rp-" + Path.GetRandomFileName())).FullName;
         var appOutput = Path.Combine(tempDirectory, "app");
         try
         {
@@ -1117,7 +1119,20 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
             var repositoryHead = RunGitOutput(repositoryRoot, "rev-parse", "--verify", "HEAD");
             File.WriteAllText(appDll + ".git-head", repositoryHead, Encoding.ASCII);
 
-            // The wrapper resolves and seals the runtime when it runs.
+            // Seal the private cache during setup. Each helper still resolves the App
+            // through the real freshness check and cache lookup before launching it.
+            var sealStartInfo = CreateRepoScriptStartInfo(repositoryRoot, "scripts\\resolve-run-dir.ps1");
+            sealStartInfo.ArgumentList.Add(appDll);
+            sealStartInfo.Environment["TEMP"] = tempDirectory;
+            var seal = RunRedirectedProcess(sealStartInfo, "resolve-run-dir.ps1 preparation",
+                timeoutMs: RepoScriptHangFailsafeMilliseconds);
+            Assert.True(seal.ExitCode == 0,
+                $"App cache preparation exited {seal.ExitCode}.{Environment.NewLine}{seal.Stdout}{Environment.NewLine}{seal.Stderr}");
+            var runDirectory = seal.Stdout.Trim();
+            Assert.StartsWith(Path.Combine(tempDirectory, "mcg-run") + Path.DirectorySeparatorChar,
+                runDirectory, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(Path.Combine(runDirectory, Path.GetFileName(appDll))),
+                $"App cache preparation did not publish the assembly: {runDirectory}");
             return new PreparedAppOutput(appOutput, tempDirectory);
         }
         catch
