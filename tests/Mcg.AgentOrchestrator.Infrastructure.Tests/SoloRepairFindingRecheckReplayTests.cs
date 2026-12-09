@@ -160,9 +160,11 @@ public sealed class SoloRepairFindingRecheckReplayTests
         SoloRepairWorkflowTests.AssertHold(result, SoloHoldReasons.RepairEvidenceRequired, "operator");
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
         Assert.Equal(ConductorHoldOwner.Operator, hold.Owner);
-        Assert.Equal($"{SoloHoldReasons.RepairEvidenceRequired}. {detail} " +
-            "Run resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <reference>.",
+        var findingKey = SoloBaselineRepairStore.AttributionFindingKey(scenario.Finding(scenario.Candidate, "current"));
+        Assert.Contains($"[{findingKey}] {detail}", hold.Reason);
+        Assert.Contains("Run resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <reference>.",
             hold.Reason);
+        Assert.Contains("Each listed finding needs its own resolution.", hold.Reason);
     }
 
     [Fact]

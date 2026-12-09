@@ -9,8 +9,8 @@ public sealed class GroupedAdmissionPrepFactReuseTests(ITestOutputHelper output)
     [Fact]
     public void ApprovalHeldPair_SecondPrepHasZeroProjectionAndApprovalMisses()
     {
-        using var scenario = new PassedCohortReceiptApprovalHoldTests.Scenario();
-        using var capacity = PassedCohortReceiptApprovalHoldTests.Scenario.PauseNewGates();
+        using var scenario = new PassedCohortReceiptScenarioFixture();
+        using var capacity = PassedCohortReceiptScenarioFixture.PauseNewGates();
         var before = scenario.Goals.Select(goal => goal.Timeline.Count).ToArray();
         var first = Admission(scenario.Tick(waitForAdmissionFacts: false));
         Assert.Contains("prep_approval_hold_cache=hits:0,misses:2", first);
@@ -36,7 +36,7 @@ public sealed class GroupedAdmissionPrepFactReuseTests(ITestOutputHelper output)
         var kernel = new AgentOrchestratorKernel();
         var goal = CreateVerifiedSimpleGoal(kernel, "Unchanged conflict");
         using var fixture = new AdditiveConflictGitFixture(goalId: goal.Id);
-        using var capacity = PassedCohortReceiptApprovalHoldTests.Scenario.PauseNewGates();
+        using var capacity = PassedCohortReceiptScenarioFixture.PauseNewGates();
         var branch = fixture.OriginalHead;
         var main = fixture.MainHead;
         var driver = MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),

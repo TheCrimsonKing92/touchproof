@@ -39,6 +39,11 @@ public sealed class ConductorBatchLoopTestsStepLedgerFormatParity(ITestOutputHel
         Assert.Single(lines, line => line.Contains(" prewalk_steps="));
         Assert.Single(lines, line => line.Contains(" sweep_steps="));
         Assert.Single(lines, line => line.Contains(" load_counters="));
+        var admission = Assert.Single(lines, line => line.Contains(" phase=acceptance-admission ", StringComparison.Ordinal));
+        Assert.DoesNotContain("prep-approval-hold:", admission, StringComparison.Ordinal);
+        Assert.DoesNotContain("approval-inputs:", admission, StringComparison.Ordinal);
+        Assert.DoesNotContain("approval-projections:", admission, StringComparison.Ordinal);
+        Assert.DoesNotContain("approval-receipts:", admission, StringComparison.Ordinal);
         // Frozen from HEAD 47a535fc formatters with deterministic diagnostic inputs.
         // Strip the added ledger tokens: timestamps and every existing timing
         // field remain part of the byte-for-byte comparison.

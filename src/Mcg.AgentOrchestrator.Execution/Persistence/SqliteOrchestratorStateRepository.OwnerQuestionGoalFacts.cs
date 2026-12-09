@@ -34,7 +34,9 @@ public sealed partial class SqliteOrchestratorStateRepository
                     SELECT 1 FROM json_each(snapshot_json, '$.Tasks') AS task
                     WHERE COALESCE(json_extract(task.value, '$.Status') COLLATE NOCASE
                         IN ('{WorkTaskStatus.Completed}', {(int)WorkTaskStatus.Completed}), 0) = 0
-                )
+                ),
+                CASE WHEN json_extract(snapshot_json, '$.CurrentHold.State') = 'author-owner-question'
+                    THEN json_extract(snapshot_json, '$.CurrentHold.Blocker') END
             FROM goals
             WHERE id IN (SELECT value FROM json_each($ids)) AND json_valid(snapshot_json)
             """;
@@ -50,7 +52,8 @@ public sealed partial class SqliteOrchestratorStateRepository
                 var hasStewardQuestion = reader.GetBoolean(1);
                 if (!hasStewardQuestion && reader.GetBoolean(2))
                     unresolvedWaits.Add(facts.Count);
-                facts.Add(new(reader.GetString(0), hasStewardQuestion, false, reader.GetBoolean(3)));
+                facts.Add(new(reader.GetString(0), hasStewardQuestion, false, reader.GetBoolean(3),
+                    AuthorOwnerQuestionBlocker: reader.IsDBNull(4) ? null : reader.GetString(4)));
             }
         }
 

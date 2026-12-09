@@ -276,6 +276,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsLaneReceipt : Goal
             """);
         var attemptDirectory = Path.Combine(root, "attempt");
         var previousAttribution = LockAttribution.AttributeForTests;
+        var expectFailureRerun = failed && sourceMode == "obstructed";
         var calls = 0;
         string? sourcePath = null;
         string? sourceContents = null;
@@ -313,7 +314,12 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsLaneReceipt : Goal
                     File.WriteAllBytes(streamPath, [1]);
                 }
                 if (sourceMode == "unreadable") File.WriteAllText(sourcePath, "not XML");
-                else if (failed) File.WriteAllText(sourcePath, NormalizedGateResultStepTests.Trx);
+                else if (failed)
+                {
+                    File.WriteAllText(sourcePath, NormalizedGateResultStepTests.Trx);
+                    if (expectFailureRerun && calls == 2)
+                        File.AppendAllText(sourcePath, "\n<!-- rerun -->");
+                }
                 if (sourceMode == "obstructed")
                 {
                     var target = NormalizedTestResultWriter.PathFor(Path.Combine(attemptDirectory, Path.GetFileName(sourcePath)));
@@ -335,9 +341,15 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsLaneReceipt : Goal
 
             var result = await verifier.RunOwnedAsync(root, null, null, 0, null, owner);
 
-            Assert.Equal(retry ? 2 : 1, calls);
+            Assert.Equal(retry || expectFailureRerun ? 2 : 1, calls);
             var receipt = Assert.Single(result.Checks!);
             var durableTrx = Assert.Single(receipt.TestResultPaths!);
+            if (expectFailureRerun)
+            {
+                var rerun = Assert.IsType<AcceptanceLaneRerunEvidence>(receipt.LaneRerun);
+                Assert.Equal(AcceptanceLaneRerunEvidence.ConfirmedFailure, rerun.Outcome);
+                Assert.Equal(durableTrx, Assert.Single(rerun.RerunTestResultPaths));
+            }
             Assert.Equal(attemptDirectory, Path.GetDirectoryName(durableTrx));
             Assert.NotEqual(sourcePath, durableTrx);
             Assert.True(File.Exists(durableTrx));

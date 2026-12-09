@@ -31,6 +31,8 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(CohortCandidateTemplateTests), "Pins update-index refreshes when copying a warm candidate template."),
         new(typeof(ConductorConflictIntegrationInProcessRefTests), "Pins rev-parse launches for individual conflict-integration ref lookups and fallbacks."),
         new(typeof(CurrentBranchInProcessReadTests), "Checks current-branch lookups for zero launches on modeled layouts and targeted fallback otherwise."),
+        new(typeof(SoloCheckoutContextObjectReaderTests), "Checks zero Git launches for solo checkout context reads and the two-read fallback on decline."),
+        new(typeof(SoloRepairInProcessRevisionReaderTests), "Checks zero Git launches for individual solo repair revision-pair reads when refs resolve or the lookup declines."),
         new(typeof(DispatchWorktreeCommitterInProcessHeadTests), "Pins rev-parse launches for an individual worktree HEAD lookup and its fallback."),
         new(typeof(DogfoodFixtureTemplateTests), "Measures the Git probe savings of the dogfood fixture template."),
         new(typeof(FailedRoundCheckpointRepositoryTemplateTests), "Pins the probe savings from copying the failed-round checkpoint fixture repository."),

@@ -52,15 +52,15 @@ public sealed class ConductorBatchLoopTestsWalkPhaseIsolation(ITestOutputHelper 
             Assert.Equal(GoalLifecycleState.Recorded, cleanup.FromState);
         }
 
-        ConductorTickStepLedger.Measure("prep-approval-hold", RecordAndCleanup);
+        ConductorTickStepLedger.Measure("prep-projection", RecordAndCleanup);
 
         Assert.Equal(1, records);
         Assert.Equal(1, cleanups);
         Assert.True(factsRead >= 2, "Both admission advances must read lifecycle facts.");
         Assert.Equal(TimeSpan.FromMilliseconds(factsRead * 18 + 30), cpu);
         Assert.Equal(before, ledger.FormatWalk(TimeSpan.Zero, TimeSpan.Zero));
-        Assert.Equal($"prep-approval-hold:{(long)cpu.TotalMilliseconds}:1",
-            ledger.FormatSteps(["prep-approval-hold"]));
+        Assert.Equal($"prep-projection:{(long)cpu.TotalMilliseconds}:1",
+            ledger.FormatSteps(["prep-projection"]));
 
         // The same driver retains detailed attribution under a real walk frame.
         var admissionFactsRead = factsRead;
@@ -77,7 +77,7 @@ public sealed class ConductorBatchLoopTestsWalkPhaseIsolation(ITestOutputHelper 
 
         var walkWindowCpu = cpu;
         var afterWalk = ledger.FormatWalk(TimeSpan.Zero, walkWindowCpu);
-        ConductorTickStepLedger.Measure("prep-approval-hold", RecordAndCleanup);
+        ConductorTickStepLedger.Measure("prep-projection", RecordAndCleanup);
         Assert.Equal(3, records);
         Assert.Equal(3, cleanups);
         Assert.Equal(afterWalk, ledger.FormatWalk(TimeSpan.Zero, walkWindowCpu));
@@ -99,7 +99,7 @@ public sealed class ConductorBatchLoopTestsWalkPhaseIsolation(ITestOutputHelper 
         using var active = ledger.Activate();
         var before = ledger.FormatWalk(TimeSpan.Zero, TimeSpan.Zero);
 
-        ConductorTickStepLedger.Measure("prep-approval-hold", () =>
+        ConductorTickStepLedger.Measure("prep-projection", () =>
         {
             var held = Assert.IsType<ConductorAdvanceOutcome.Held>(
                 driver.AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Permissive).Outcome);
@@ -108,7 +108,7 @@ public sealed class ConductorBatchLoopTestsWalkPhaseIsolation(ITestOutputHelper 
 
         Assert.True(reads > 0);
         Assert.Equal(before, ledger.FormatWalk(TimeSpan.Zero, TimeSpan.Zero));
-        Assert.Equal($"prep-approval-hold:{reads * 7}:1", ledger.FormatSteps(["prep-approval-hold"]));
+        Assert.Equal($"prep-projection:{reads * 7}:1", ledger.FormatSteps(["prep-projection"]));
     }
 
     [Fact]
@@ -128,12 +128,12 @@ public sealed class ConductorBatchLoopTestsWalkPhaseIsolation(ITestOutputHelper 
         using var active = ledger.Activate();
         var before = ledger.FormatWalk(TimeSpan.Zero, TimeSpan.Zero);
 
-        ConductorTickStepLedger.Measure("prep-approval-hold", () =>
+        ConductorTickStepLedger.Measure("prep-projection", () =>
             Assert.IsType<ConductorAdvanceOutcome.Held>(fixture.Tick().Outcome));
 
         Assert.True(reads > 0, "Recovery must inspect the running baseline candidate.");
         Assert.Equal(before, ledger.FormatWalk(TimeSpan.Zero, TimeSpan.Zero));
-        Assert.Equal($"prep-approval-hold:{reads * 5}:1", ledger.FormatSteps(["prep-approval-hold"]));
+        Assert.Equal($"prep-projection:{reads * 5}:1", ledger.FormatSteps(["prep-projection"]));
     }
 
     [Theory]

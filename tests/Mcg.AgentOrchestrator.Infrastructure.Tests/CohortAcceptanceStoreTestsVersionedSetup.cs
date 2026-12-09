@@ -87,24 +87,25 @@ public sealed class CohortAcceptanceStoreTestsVersionedSetup : IDisposable
     }
 
     [Fact]
-    public void Constructor_CurrentSchema_StillInvalidatesLegacyIntentsEveryTime()
+    public void Constructor_CurrentSchema_PreservesLegacyPreparedIntentOnEveryOpen()
     {
         CreateLegacy();
         using (var connection = Open(SqliteOpenMode.ReadWrite))
             SeedRows(connection, "legacy-cohort");
+        CohortAcceptanceStoreSetup.Setup(Db);
 
         _ = new CohortAcceptanceStore(Db);
-        using (var connection = Open(SqliteOpenMode.ReadWrite))
+        using (var connection = Open())
         {
             AssertVersions(connection, 1);
-            Assert.Equal("invalidated", Scalar(connection, "SELECT state FROM cohort_landing_intents"));
-            Execute(connection, "UPDATE cohort_landing_intents SET state='prepared', updated_at='original'");
+            Assert.Equal("prepared", Scalar(connection, "SELECT state FROM cohort_landing_intents"));
+            Assert.Equal("original", Scalar(connection, "SELECT updated_at FROM cohort_landing_intents"));
         }
 
         _ = new CohortAcceptanceStore(Db);
         using var readBack = Open();
-        Assert.Equal("invalidated", Scalar(readBack, "SELECT state FROM cohort_landing_intents"));
-        Assert.NotEqual("original", Scalar(readBack, "SELECT updated_at FROM cohort_landing_intents"));
+        Assert.Equal("prepared", Scalar(readBack, "SELECT state FROM cohort_landing_intents"));
+        Assert.Equal("original", Scalar(readBack, "SELECT updated_at FROM cohort_landing_intents"));
     }
 
     [Fact]

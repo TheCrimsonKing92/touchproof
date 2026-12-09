@@ -21,6 +21,9 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/VstestOutputCompletenessProbe",
             // Selection coverage is reached through the verifier's telemetry collaborator.
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceSelectionCoverageInspector",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceManifestChecks",
+            // The SSH handle observes runner starts for the remote lane coordinator.
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneHandle",
             // Observed skipped-selection coverage is reached through the verifier and its inspector.
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceAllSkipped",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceTraitExcludedSelection",
@@ -118,6 +121,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGatePhaseAccounting",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGateProgressReporter",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGateShardCancellation",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/InfrastructureShardResources",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGitTextResolver",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceHermeticEnvironment",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceHostTestSettings",
@@ -130,6 +134,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceLaneRerunAttribution",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceLaneRerunEvidence",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceLaneResultsDirectory",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceLaneSortEstimate",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceLaneTestFailureRerun",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceLaneWaitObservation",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceLaunchLockSummary",
@@ -153,6 +158,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceRetryEvidenceRetentionFailure",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceRetryReceiptFailure",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceRunExecutionContext",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceSelectedExecutionPlan",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceSelectedExecutionSession",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceSourceMutation",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceStartupContractValidator",
@@ -220,6 +226,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneOfferPlan",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneOfferPolicy",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneOccupancyHeartbeat",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneTakeover",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SoloAcceptanceFailureEvidence",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SourceSizeRatchetPreflight",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneExecutor",

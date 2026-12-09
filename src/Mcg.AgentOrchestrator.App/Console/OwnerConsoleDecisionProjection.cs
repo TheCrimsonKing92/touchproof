@@ -32,7 +32,7 @@ internal sealed class OwnerConsoleDecisionProjection
             return new OwnerConsoleDecision(question.ItemId, number, question.GoalId, label,
                 question.Kind, Summary(question.Text), question.Text, question.BlastRadius,
                 question.Confidence, question.ProposedDefault,
-                question.RaisedAt, source.CanAnswer);
+                question.RaisedAt, source.CanAnswer, source.AuthorPending, source.AuthorReason);
         }).ToImmutableArray();
         _projectedRead = read;
         _projectedDecisions = decisions;
@@ -45,7 +45,7 @@ internal sealed class OwnerConsoleDecisionProjection
     internal static OwnerConsoleViewModel Apply(OwnerConsoleViewModel model,
         ImmutableArray<OwnerConsoleDecision> decisions, int hidden)
     {
-        var questionGoals = decisions.Where(item => item.Kind != OwnerQuestionKind.PassedGateHold)
+        var questionGoals = decisions.Where(item => !item.AuthorPending && item.Kind != OwnerQuestionKind.PassedGateHold)
             .Select(item => item.GoalId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var rows = model.Board.Select(row => row.IsForeign || row.IsDiagnostic ? row : row with
         {
@@ -56,7 +56,7 @@ internal sealed class OwnerConsoleDecisionProjection
             .ThenBy(row => row.SortKey.WithOwnerQuestion(!row.IsForeign && questionGoals.Contains(row.GoalId)))
             .ThenBy(row => row.Project, StringComparer.OrdinalIgnoreCase).ThenBy(row => row.GoalId, StringComparer.Ordinal).ToImmutableArray();
         return model with { Board = rows, Decisions = decisions,
-            Status = model.Status with { LiveDecisions = decisions.Length, HiddenQuestions = hidden } };
+            Status = model.Status with { LiveDecisions = decisions.Count(item => !item.AuthorPending), HiddenQuestions = hidden } };
     }
 
     private static string Summary(string text)

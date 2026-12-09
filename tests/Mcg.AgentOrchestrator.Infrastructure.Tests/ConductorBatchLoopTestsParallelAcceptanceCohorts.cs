@@ -49,7 +49,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             goalId => new GateReadyLandingScopeObservation(true, paths[goalId]),
             (_, _, _) => new GateReadyMergeTreeObservation(true));
         IReadOnlyList<GoalId>? trainMembers = null;
-        var cohortCalls = 0;
         var trainCalls = 0;
         var ordinaryGoals = new List<GoalId>();
         var driver = MakeDriver(
@@ -64,11 +63,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             isVerificationGateSatisfied: _ => true,
             gateReadyCandidateProjector: projector,
             resolveAcceptanceHeads: goal => (branchRevisions[goal.Id], mainRevision),
-            runAcceptanceCohort: (_, _, _) =>
-            {
-                cohortCalls++;
-                throw new InvalidOperationException("New pair must use a merge train.");
-            },
             runMergeTrain: (selection, _, policy) =>
             {
                 trainCalls++;
@@ -95,7 +89,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
 
         Assert.Equal(1, trainCalls);
         Assert.Equal(goals[1..].Select(goal => goal.Id), trainMembers);
-        Assert.Equal(0, cohortCalls);
         Assert.Equal([goals[0].Id], ordinaryGoals);
         Assert.Equal(2, summary.Advanced);
         Assert.Equal(1, summary.Held);
@@ -185,7 +178,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
                 mainRevision),
             goalId => new GateReadyLandingScopeObservation(true, paths[goalId]),
             (_, _, _) => new GateReadyMergeTreeObservation(true));
-        var cohortCalls = 0;
         var ordinaryCalls = 0;
         var trainCalls = 0;
         var probeCalls = 0;
@@ -209,11 +201,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             getLandingFileScopes: goal => paths[goal.Id],
             isVerificationGateSatisfied: _ => true,
             gateReadyCandidateProjector: projector,
-            runAcceptanceCohort: (_, _, _) =>
-            {
-                cohortCalls++;
-                throw new InvalidOperationException("New pair must use a merge train.");
-            },
             runMergeTrain: (selection, _, policy) =>
             {
                 trainCalls++;
@@ -242,7 +229,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             onTick: current => tick = current);
 
         Assert.Equal(1, trainCalls);
-        Assert.Equal(0, cohortCalls);
         Assert.Equal(0, ordinaryCalls);
         Assert.Contains(tick!.ProgressLines!, line =>
             line.Contains("detail=live-census-unavailable", StringComparison.Ordinal) &&
@@ -337,7 +323,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
                 mainRevision),
             candidateGoalId => new GateReadyLandingScopeObservation(true, paths[candidateGoalId]),
             (_, _, _) => new GateReadyMergeTreeObservation(true));
-        var cohortCalls = 0;
         var ordinaryCalls = 0;
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
@@ -350,23 +335,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             getLandingFileScopes: goal => paths[goal.Id],
             isVerificationGateSatisfied: _ => true,
             gateReadyCandidateProjector: projector,
-            runAcceptanceCohort: (selection, _, policy) =>
-            {
-                cohortCalls++;
-                return new ConductorAcceptanceCohortRunResult(
-                    null,
-                    selection.Members.ToDictionary(
-                        member => member.GoalId.Value,
-                        member => new ConductorAdvanceResult(
-                            member.GoalId.Value,
-                            member.GoalId.Value[..8],
-                            policy.Name,
-                            new ConductorAdvanceOutcome.Executed(
-                                GoalLifecycleState.Verified,
-                                "unexpected cohort admission")),
-                        StringComparer.Ordinal),
-                    "outcome=passed");
-            });
+            runMergeTrain: (_, _, _) => throw new InvalidOperationException("The occupied slot must block train admission."));
         using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
             [new GateLoadContextProbe.LiveGateOccupant(4102, goalId, 1, TimeSpan.Zero)]);
         BatchTickSummary? tick = null;
@@ -379,7 +348,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             maxIterations: 1,
             onTick: current => tick = current);
 
-        Assert.Equal(0, cohortCalls);
         Assert.Equal(0, ordinaryCalls);
         Assert.Equal(2, summary.Held);
         Assert.Contains(tick!.ProgressLines!, line =>
@@ -447,7 +415,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
         };
         var acceptanceCalls = new List<string>();
         var landed = new List<string>();
-        var cohortCalls = 0;
         var trainCalls = 0;
         string? sharedReceiptId = null;
         var mainRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -482,11 +449,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
                 getLandingFileScopes: goal => paths[goal.Id],
                 isVerificationGateSatisfied: _ => true,
                 gateReadyCandidateProjector: projector,
-                runAcceptanceCohort: (_, _, _) =>
-                {
-                    cohortCalls++;
-                    throw new InvalidOperationException("New pair must use a merge train.");
-                },
                 runMergeTrain: (selection, goals, policy) =>
                 {
                     trainCalls++;
@@ -537,7 +499,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
 
             Assert.Equal(2, summary.Advanced);
             Assert.Equal(1, trainCalls);
-            Assert.Equal(0, cohortCalls);
             Assert.Empty(acceptanceCalls);
             Assert.Empty(landed);
             Assert.NotNull(sharedReceiptId);
@@ -564,7 +525,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
         var second = CreateVerifiedSimpleGoal(kernel, "Second infrastructure failure member");
         MergeTrainAdmissionTestContext.Refine(kernel, first, second);
         var trainCalls = 0;
-        var cohortCalls = 0;
         var statusesBefore = new[] { first.Status, second.Status };
         var paths = new Dictionary<GoalId, IReadOnlyList<string>>
         {
@@ -603,40 +563,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
                         member => new ConductorAdvanceResult(member.GoalId.Value, member.GoalId.Value[..8], policy.Name,
                             new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, "shared infrastructure failure receipt")),
                         StringComparer.Ordinal), [], "outcome=InfrastructureFailure reason=trx-evidence-incoherent");
-                },
-                runAcceptanceCohort: (selection, goals, policy) =>
-                {
-                    cohortCalls++;
-                    var identity = AcceptanceCohortIdentity.Create(
-                        selection.BindMembers(),
-                        mainRevision,
-                        "dddddddddddddddddddddddddddddddddddddddd",
-                        "manifest-v1");
-                    var receipt = new AcceptanceCohortReceipt(
-                        $"receipt-{identity.Value}",
-                        identity,
-                        AcceptanceCohortGateOutcome.InfrastructureFailure,
-                        DateTimeOffset.UtcNow,
-                        10,
-                        ["infrastructure tests"],
-                        GateExitCode: 2,
-                        GateTestResultPaths: [],
-                        ValidForLanding: false,
-                        InfrastructureReasonCode: AcceptanceCohortInfrastructureReasonCodes.TrxEvidenceIncoherent,
-                        InfrastructureDetail: "Acceptance verification did not produce coherent TRX evidence.");
-                    return new ConductorAcceptanceCohortRunResult(
-                        receipt,
-                        goals.Where(goal => selection.Members.Any(member => member.GoalId == goal.Id)).ToDictionary(
-                            goal => goal.Id.Value,
-                            goal => new ConductorAdvanceResult(
-                                goal.Id.Value,
-                                goal.Id.Value[..8],
-                                policy.Name,
-                                new ConductorAdvanceOutcome.Held(
-                                    GoalLifecycleState.Verified,
-                                    "shared infrastructure failure receipt")),
-                            StringComparer.Ordinal),
-                        $"outcome={receipt.Outcome} receipt={receipt.ReceiptId}");
                 });
 
             BatchTickSummary? tick = null;
@@ -657,7 +583,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             Assert.Contains("reason=trx-evidence-incoherent", exitTokens);
             Assert.DoesNotContain("reason=trx-evidence-incoherent-extra", exitTokens);
             Assert.Equal(1, trainCalls);
-            Assert.Equal(0, cohortCalls);
             Assert.Equal(statusesBefore, new[] { first.Status, second.Status });
         }
         finally
@@ -701,8 +626,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
     {
         var faulted = RunCohortFaultTicks(
             CaptureGateEngineFault,
-            runs: 1,
-            arrival: CohortFaultArrival.BackgroundCompletion);
+            runs: 1);
         var control = RunCohortFaultTicks(fault: null, runs: 1);
 
         AssertPairUsesTrain(faulted, runs: 1);
@@ -714,8 +638,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
     {
         var faulted = RunCohortFaultTicks(
             CaptureGateEngineFault,
-            runs: ConductorBatchLoop.ParallelAcceptanceTransientFailureCap,
-            arrival: CohortFaultArrival.BackgroundCompletion);
+            runs: ConductorBatchLoop.ParallelAcceptanceTransientFailureCap);
 
         AssertPairUsesTrain(faulted, runs: ConductorBatchLoop.ParallelAcceptanceTransientFailureCap);
     }
@@ -740,18 +663,9 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
         AssertPairUsesTrain(faulted, runs: 1);
     }
 
-    // How the cohort gate fault reaches the tick: thrown by the cohort run itself, or parked by a background
-    // cohort gate thread whose completion the driver observes on a later tick.
-    private enum CohortFaultArrival
-    {
-        SynchronousThrow,
-        BackgroundCompletion
-    }
-
     private static void AssertPairUsesTrain(CohortFaultTickObservation observation, int runs)
     {
         Assert.Null(observation.LoopException);
-        Assert.Equal(0, observation.CohortCalls);
         Assert.Equal(0, observation.SoloCalls);
         Assert.Equal(runs, observation.Trains.Count);
         Assert.All(observation.Trains, members => Assert.Equal(observation.MemberGoalIds, members));
@@ -769,15 +683,12 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
         IReadOnlyList<GoalStatus> StatusesBefore,
         IReadOnlyList<GoalStatus> StatusesAfter,
         IReadOnlyList<IReadOnlyList<string>> Trains,
-        int CohortCalls,
         int SoloCalls);
 
-    // A new ready pair uses the train even when a cohort runner would fault. Background completions
-    // remain seeded on the driver; the direct-driver tests above retain their drain/fault coverage.
+    // Seed completed legacy faults and check that the same pair can still use a train.
     private static CohortFaultTickObservation RunCohortFaultTicks(
         Func<Exception>? fault,
-        int runs,
-        CohortFaultArrival arrival = CohortFaultArrival.SynchronousThrow)
+        int runs)
     {
         var root = CreateTempDirectory("mcg-cohort-gate-fault");
         var logPath = Path.Combine(root, ConductEventLogWriter.CurrentFileName);
@@ -787,7 +698,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
         MergeTrainAdmissionTestContext.Refine(kernel, first, second);
         var trains = new List<IReadOnlyList<string>>();
         var progressLines = new List<string>();
-        var cohortCalls = 0;
         var soloCalls = 0;
         var paths = new Dictionary<GoalId, IReadOnlyList<string>>
         {
@@ -835,27 +745,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
                         member => new ConductorAdvanceResult(member.GoalId.Value, member.GoalId.Value[..8], policy.Name,
                             new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, "train control hold")),
                         StringComparer.Ordinal), [], "outcome=control-hold");
-                },
-                runAcceptanceCohort: (selection, goals, policy) =>
-                {
-                    cohortCalls++;
-                    return fault is null || arrival == CohortFaultArrival.BackgroundCompletion
-                    ? new ConductorAcceptanceCohortRunResult(
-                        Receipt: null,
-                        goals
-                            .Where(goal => selection.Members.Any(member => member.GoalId == goal.Id))
-                            .ToDictionary(
-                                goal => goal.Id.Value,
-                                goal => new ConductorAdvanceResult(
-                                    goal.Id.Value,
-                                    goal.Id.Value[..8],
-                                    policy.Name,
-                                    new ConductorAdvanceOutcome.Held(
-                                        GoalLifecycleState.Verified,
-                                        "control hold")),
-                                StringComparer.Ordinal),
-                        "outcome=control-hold")
-                    : throw fault();
                 });
 
             var backgroundSelection = new ConductorAcceptanceCohortSelection(
@@ -877,7 +766,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             Exception? loopException = null;
             for (var run = 0; run < runs && loopException is null; run++)
             {
-                if (fault is not null && arrival == CohortFaultArrival.BackgroundCompletion)
+                if (fault is not null)
                 {
                     driver.PublishCompletedCohortGateRunForTests(backgroundSelection, fault());
                 }
@@ -904,7 +793,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
                 progressLines,
                 [first.Id.Value, second.Id.Value],
                 statusesBefore,
-                [kernel.GetGoal(first.Id).Status, kernel.GetGoal(second.Id).Status], trains, cohortCalls, soloCalls);
+                [kernel.GetGoal(first.Id).Status, kernel.GetGoal(second.Id).Status], trains, soloCalls);
         }
         finally
         {

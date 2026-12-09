@@ -85,9 +85,7 @@ public sealed class FinalizedLandingBranchRetirementTests : CliCommandTestBase
                     "receipt", identity, AcceptanceCohortGateOutcome.Passed, DateTimeOffset.UtcNow,
                     10, [], 0, [sourceTrx], ValidForLanding: true));
                 Assert.True(receipt.HasAuthoritativeLandingEvidence);
-                cohortStore.PrepareLanding(receipt, landing);
-                Assert.Equal(2, cohortStore.FinalizeLanding(identity.Value, receipt.ReceiptId).Count);
-                cohortStore.CompleteLandingEffects(identity.Value, receipt.ReceiptId);
+                Assert.Equal(2, FinalizedCohortLandingFixture.SeedFinalized(cohortStore, receipt, landing));
                 Assert.Single(cohortStore.ReadFinalizedLandingsForGoal(goal.Id));
                 if (invalidated)
                     cohortStore.InvalidateLanding(identity.Value, AcceptanceCohortInvalidationReason.EvidenceUnavailable, "test invalidation");

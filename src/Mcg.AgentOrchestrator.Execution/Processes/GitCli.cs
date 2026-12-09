@@ -208,7 +208,10 @@ internal static class GitCli
             configureStart: start => start.StandardOutputEncoding = Encoding.UTF8);
 
     internal static GitResult RunWithRawUtf8Output(string workingDirectory, params string[] args) =>
-        RunExecutableCore("git", workingDirectory, null, null, args,
+        RunWithRawUtf8Output(workingDirectory, null, args);
+
+    internal static GitResult RunWithRawUtf8Output(string workingDirectory, int? timeoutMilliseconds, params string[] args) =>
+        RunExecutableCore("git", workingDirectory, timeoutMilliseconds, null, args,
             Volatile.Read(ref CompletionObserver), TimeProvider.System,
             isolateRepository: true, allowMetadataLookup: false,
             rawOutputEncoding: new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));
@@ -585,6 +588,18 @@ internal static class GitCli
 
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory) =>
         InspectWorktreeStatus(workingDirectory, DefaultTimeoutMilliseconds);
+
+    internal static bool IsWorktreeDirty(string workingDirectory, string scanSite)
+    {
+        var inspection = InspectWorktreeStatus(workingDirectory, scanSite);
+        return !inspection.Succeeded || inspection.IsDirty;
+    }
+
+    internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite) =>
+        WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, scanSite,
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status)
+            ? new(true, ParseCommitWorthyStatusPaths(status.Output), null)
+            : InspectWorktreeStatus(workingDirectory);
 
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, int timeoutMilliseconds)
     {

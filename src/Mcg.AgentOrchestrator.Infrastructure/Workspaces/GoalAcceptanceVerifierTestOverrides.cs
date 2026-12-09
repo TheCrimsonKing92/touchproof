@@ -51,6 +51,7 @@ internal sealed record GoalAcceptanceVerifierTestOverrides
     internal string? RemoteLaneExecutorConfigurationPathForTests { get; set; }
     internal string? RemoteLaneOfferHistoryPathForTests { get; set; }
     internal Action<string>? OnRemoteLaneProgressLineForTests { get; set; }
+    internal Action<string>? OnLaneDurationLineForTests { get; set; }
     internal Action<string, RemoteLaneOutcomeCode>? OnRemoteLaneOutcomeForTests { get; set; }
     internal Action<string>? OnRemoteLaneEventForTests { get; set; }
     internal Action<string>? OnRemoteLaneFallbackWaitingForLocalSlotForTests { get; set; }
@@ -109,6 +110,7 @@ internal sealed record GoalAcceptanceVerifierTestOverrides
         RemoteLaneExecutorConfigurationPathForTests = RemoteLaneExecutorConfigurationPathForTests,
         RemoteLaneOfferHistoryPathForTests = RemoteLaneOfferHistoryPathForTests,
         OnRemoteLaneProgressLineForTests = OnRemoteLaneProgressLineForTests,
+        OnLaneDurationLineForTests = OnLaneDurationLineForTests,
         OnRemoteLaneOutcomeForTests = OnRemoteLaneOutcomeForTests,
         OnRemoteLaneEventForTests = OnRemoteLaneEventForTests,
         OnRemoteLaneFallbackWaitingForLocalSlotForTests = OnRemoteLaneFallbackWaitingForLocalSlotForTests,

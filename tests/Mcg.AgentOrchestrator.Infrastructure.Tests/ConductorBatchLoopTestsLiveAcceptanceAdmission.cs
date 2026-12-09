@@ -168,7 +168,6 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
         using var firstWaveEntered = new CountdownEvent(2);
         var attemptRoot = CreateTempDirectory("mcg-conductor-shared-acceptance-capacity");
         var trainCalls = 0;
-        var cohortCalls = 0;
         Action waitForAttempts = () => { };
 
         try
@@ -199,14 +198,6 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
                         [],
                         "outcome=passed");
                 },
-                runAcceptanceCohort: (selection, _, policy) =>
-                {
-                    cohortCalls++;
-                    return new ConductorAcceptanceCohortRunResult(
-                        null,
-                        BuildSelectionResults(selection.Members, policy, "unexpected cohort admission"),
-                        "outcome=passed");
-                },
                 parallelAcceptanceAttemptCoordinator: coordinator);
 
             new ConductorBatchLoop().Run(
@@ -230,7 +221,6 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
                 onTick: current => capacityTick = current);
 
             Assert.Equal(0, trainCalls);
-            Assert.Equal(0, cohortCalls);
             Assert.All(goals[2..], goal =>
                 Assert.False(Directory.Exists(Path.Combine(attemptRoot, goal.Id.Value))));
             Assert.Contains(capacityTick!.ProgressLines!, line =>
@@ -708,11 +698,14 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
         private readonly string _name;
         private readonly string? _previousValue;
         private readonly string _value;
+        private readonly PrivateOwnedRunRootBinding? _binding;
 
         public EnvVarScope(string name, string value)
         {
             _name = name;
             _value = value;
+            if (name == DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable)
+                _binding = PrivateOwnedRunRootBinding.Bind(new DotnetBuildStorageRoot(value), Path.Combine(value, ".orchestrator"));
             _previousValue = Environment.GetEnvironmentVariable(name);
             Environment.SetEnvironmentVariable(name, value);
         }
@@ -720,6 +713,7 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceAdmission : ConductorBa
         public void Dispose()
         {
             Environment.SetEnvironmentVariable(_name, _previousValue);
+            _binding?.Dispose();
             if (!string.IsNullOrWhiteSpace(_value) && Directory.Exists(_value))
             {
                 try { Directory.Delete(_value, recursive: true); }

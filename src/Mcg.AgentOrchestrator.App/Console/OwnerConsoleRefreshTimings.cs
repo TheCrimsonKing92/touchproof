@@ -5,7 +5,7 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 internal sealed class OwnerConsoleRefreshTimings(TimeProvider clock, OwnerConsoleProcessIoSampler? io = null)
 {
     private static readonly string[] Loaders = ["board", "gate-progress", "gate-motion", "latest-tick",
-        "decisions", "lifecycle-tail", "landed-today", "activity", "render"];
+        "decisions", "lifecycle-tail", "landed-today", "activity", "board-fill-mode", "render"];
     private readonly object _sync = new();
     private readonly long[] _calls = new long[Loaders.Length];
     private readonly long[] _ticks = new long[Loaders.Length];

@@ -7,21 +7,14 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class ConductorBatchLoopTestsPrelandedRelaunchCheckpoint : AcceptanceCohortWorkflowTests
 {
     [Fact]
-    public void PassedCohortReceipt_EvictedCompletedMembersAreSavedOnceBeforeRelaunch() =>
-        AssertPrelandedRelaunch(mergeTrain: false);
-
-    [Fact]
-    public void PassedMergeTrainReceipt_EvictedCompletedMembersAreSavedOnceBeforeRelaunch() =>
-        AssertPrelandedRelaunch(mergeTrain: true);
-
-    private static void AssertPrelandedRelaunch(bool mergeTrain)
+    public void PassedMergeTrainReceipt_EvictedCompletedMembersAreSavedOnceBeforeRelaunch()
     {
         var repo = CreateReducedAcceptanceCohortRepository();
         try
         {
             AddAcceptanceManifest(repo);
             var kernel = new AgentOrchestratorKernel();
-            var goals = Enumerable.Range(0, mergeTrain ? 3 : 2)
+            var goals = Enumerable.Range(0, 3)
                 .Select(index => CreateCompletedGoal(kernel, $"Prelanded member {index}", repo)).ToArray();
             var paths = new[]
             {
@@ -53,23 +46,12 @@ public sealed class ConductorBatchLoopTestsPrelandedRelaunchCheckpoint : Accepta
                 runAcceptanceAttemptsInCurrentProcess: true,
                 cleanupHooks: cleanup);
             new BackgroundGateStartHarness().Inline(driver);
-            if (mergeTrain)
-            {
-                var started = driver.RunMergeTrain(ProjectTrainSelection(driver, goals), goals,
-                    ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
-                Assert.Contains("outcome=inflight", started.Detail, StringComparison.Ordinal);
-                var store = new MergeTrainAcceptanceStore(
-                    Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
-                Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
-            }
-            else
-            {
-                var store = new CohortAcceptanceStore(
-                    Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-                PassedCohortReceiptApprovalHoldTests.SeedPassedCohortReceipt(
-                    store, workspace, kernel, ProjectSelection(driver, goals[0], goals[1]), cleanup, trx);
-                Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
-            }
+            var started = driver.RunMergeTrain(ProjectTrainSelection(driver, goals), goals,
+                ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
+            Assert.Contains("outcome=inflight", started.Detail, StringComparison.Ordinal);
+            var store = new MergeTrainAcceptanceStore(
+                Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
+            Assert.Single(store.ReadPassedReceiptsForGoal(goals[0].Id));
 
             var saved = new List<(GoalId GoalId, GoalStatus Status)>();
             var relaunchCalls = 0;

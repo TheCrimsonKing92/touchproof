@@ -239,10 +239,18 @@ internal sealed class OperatorIntentAdjudication(
             AdmitsStewardClose(goal, task, payload);
         stewardRegate = intent.AuthenticationAssurance == StewardAssurance && shape == "reopen-regate" &&
             ConductorStewardCaseG.Admits(goal, task, payload, now);
+        var conductorRegate = stewardRegate && ConductorStewardCaseG.IsConductorRegate(intent) &&
+            ResolveHead(goal.Id) is { Length: > 0 } head &&
+            string.Equals(payload.Precedent, $"{ConductorStewardCaseG.ConductorPrecedentPrefix}{head}",
+                StringComparison.OrdinalIgnoreCase) &&
+            payload.EvidenceReferences.Contains($"branch-head={head}", StringComparer.OrdinalIgnoreCase);
+        var legacyRegate = stewardRegate &&
+            payload.Precedent?.StartsWith(ConductorStewardCaseG.StewardPrecedentPrefix, StringComparison.Ordinal) == true;
         if (intent.AuthenticationAssurance == StewardAssurance &&
+            !conductorRegate &&
             (intent.ActorKind != OperatorActorKind.Agent || intent.Actor != "steward" ||
              intent.Channel != "conductor-steward" ||
-             !(stewardClose || stewardRegate || shape == "route" &&
+             !(stewardClose || legacyRegate || shape == "route" &&
                retryCause is (RetryCause.NewTestFinding or RetryCause.ContractClarification) &&
                (!caseE || ConductorStewardCaseEAdmission.AdmitsReviewerRetry(goal, task, payload, ResolveHead(goal.Id))))))
             reason = "steward-capability-boundary";
@@ -456,6 +464,10 @@ internal sealed class OperatorIntentAdjudication(
     };
 
     private static string NormalizeShape(string? shape) => shape?.Trim().ToLowerInvariant() ?? string.Empty;
+
+    internal static bool ReleasesCaseGHold(OperatorIntentRecord intent) =>
+        intent is { Verb: OperatorIntentVerbs.Adjudicate, ActorKind: OperatorActorKind.Human } &&
+        NormalizeShape(DeserializeShape(intent)) is "reopen-regate" or "route" or "close";
 
     private static string DeserializeShape(OperatorIntentRecord intent)
     {

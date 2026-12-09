@@ -60,7 +60,7 @@ public static partial class GoalWorktrees
     // fast-forwards: a branch that has diverged (its own commits ahead of base) or a dirty worktree is
     // left untouched, because that is real in-progress work reconciled by TryRebaseOntoMain/acceptance,
     // not here. Best-effort: never blocks dispatch.
-    private static void FastForwardToBaseIfStale(string executionDirectory, string worktreePath, string? trunkBranch)
+    internal static void FastForwardToBaseIfStale(string executionDirectory, string worktreePath, string? trunkBranch)
     {
         try
         {
@@ -80,7 +80,7 @@ public static partial class GoalWorktrees
                 // An optional equality lookup failure must still take the existing freshness path.
             }
 
-            if (GitCli.IsWorktreeDirty(worktreePath))
+            if (GitCli.IsWorktreeDirty(worktreePath, "GoalWorktrees.FastForwardToBaseIfStale"))
             {
                 return;
             }

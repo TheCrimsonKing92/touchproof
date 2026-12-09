@@ -42,12 +42,10 @@ internal sealed class ConductorStewardTriggerStore
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT outcome, repeat_question_raised, status FROM steward_triggers WHERE key = $key";
+        command.CommandText = "SELECT outcome, repeat_question_raised FROM steward_triggers WHERE key = $key";
         command.Parameters.AddWithValue("$key", key);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return true;
-        if (kind == ConductorStewardTriggerKind.VerifyingWithoutLiveGate && reader.GetString(2) == "pending")
-            return true;
         return !reader.IsDBNull(0) && reader.GetString(0) == "route-applied" && reader.GetInt64(1) == 0;
     }
 
@@ -223,19 +221,7 @@ internal sealed class ConductorStewardTriggerStore
         transaction.Commit();
     }
 
-    internal IReadOnlySet<string> OpenCaseGGoalIds()
-    {
-        using var connection = Open();
-        using var select = connection.CreateCommand();
-        select.CommandText = "SELECT DISTINCT goal_id FROM steward_triggers WHERE kind = $kind AND status <> 'serviced'";
-        select.Parameters.AddWithValue("$kind", nameof(ConductorStewardTriggerKind.VerifyingWithoutLiveGate));
-        var goalIds = new HashSet<string>(StringComparer.Ordinal);
-        using var reader = select.ExecuteReader();
-        while (reader.Read()) goalIds.Add(reader.GetString(0));
-        return goalIds;
-    }
-
-    internal IReadOnlyList<ConductorStewardStoredTrigger> CloseOpenCaseG(string goalId)
+    internal IReadOnlyList<ConductorStewardStoredTrigger> SupersedePendingCaseG()
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
@@ -243,11 +229,10 @@ internal sealed class ConductorStewardTriggerStore
         select.Transaction = transaction;
         select.CommandText = """
             SELECT key FROM steward_triggers
-            WHERE kind = $kind AND goal_id = $goal AND status <> 'serviced'
+            WHERE kind = $kind AND status <> 'serviced'
             ORDER BY rowid
             """;
         select.Parameters.AddWithValue("$kind", nameof(ConductorStewardTriggerKind.VerifyingWithoutLiveGate));
-        select.Parameters.AddWithValue("$goal", goalId);
         var keys = new List<string>();
         using (var reader = select.ExecuteReader())
             while (reader.Read()) keys.Add(reader.GetString(0));
@@ -255,7 +240,7 @@ internal sealed class ConductorStewardTriggerStore
         var closed = new List<ConductorStewardStoredTrigger>(keys.Count);
         foreach (var key in keys)
         {
-            MarkServiced(connection, transaction, key, "no-action", null);
+            MarkServiced(connection, transaction, key, "superseded", null);
             closed.Add(Get(connection, key, transaction)!);
         }
         transaction.Commit();

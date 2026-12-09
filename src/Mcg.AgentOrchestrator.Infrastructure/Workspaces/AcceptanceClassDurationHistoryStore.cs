@@ -12,6 +12,7 @@ internal static class AcceptanceClassDurationHistoryStore
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     internal sealed record Sample(string AttemptId, string Lane, string ClassName, double Seconds,
         double? SlotHeldSeconds = null, int? SlotCount = null);
+    internal sealed record MedianObservation(double Seconds, int SampleCount);
     private sealed record Store(int Version, Dictionary<string, List<Sample>> Classes);
 
     internal static string ResolveStorePath(string worktreePath) => Path.Combine(HostLedgerStateDirectory.Resolve(worktreePath), FileName);
@@ -50,19 +51,26 @@ internal static class AcceptanceClassDurationHistoryStore
         ReadMedians(worktreePath, window, out _);
 
     internal static IReadOnlyDictionary<string, double> ReadMedians(string worktreePath, int window,
+        out string? failureReason) => ReadMedianObservations(worktreePath, window, out failureReason)
+        .ToDictionary(pair => pair.Key, pair => pair.Value.Seconds, StringComparer.Ordinal);
+
+    internal static IReadOnlyDictionary<string, MedianObservation> ReadMedianObservations(string worktreePath, int window,
         out string? failureReason)
     {
         failureReason = null;
         try
         {
             return Read(ResolveStorePath(worktreePath)).Classes.Where(pair => pair.Value.Count > 0)
-                .ToDictionary(pair => pair.Key, pair => AcceptanceBalancedLanePacker.Median(
-                    pair.Value.TakeLast(window).Select(sample => sample.Seconds)), StringComparer.Ordinal);
+                .ToDictionary(pair => pair.Key, pair =>
+                {
+                    var samples = pair.Value.TakeLast(window).Select(sample => sample.Seconds).ToArray();
+                    return new MedianObservation(AcceptanceBalancedLanePacker.Median(samples), samples.Length);
+                }, StringComparer.Ordinal);
         }
         catch (Exception error)
         {
             failureReason = "class-history-read:" + error.GetType().Name;
-            return new Dictionary<string, double>(StringComparer.Ordinal);
+            return new Dictionary<string, MedianObservation>(StringComparer.Ordinal);
         }
     }
 

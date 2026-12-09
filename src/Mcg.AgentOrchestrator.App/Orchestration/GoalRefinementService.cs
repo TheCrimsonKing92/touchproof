@@ -76,6 +76,7 @@ internal sealed partial class GoalRefinementService
     private readonly TimeSpan _subscriptionTimeout;
     private readonly string _rawOutputDirectory;
     private readonly string? _rawOutputStamp;
+    private readonly IBriefGapRepository? _briefGapRepository;
     private static readonly HashSet<string> QuestionStopWords = new(StringComparer.Ordinal)
     {
         "a", "an", "and", "are", "as", "be", "by", "for", "from", "how", "in", "is", "it", "of", "on",
@@ -94,7 +95,8 @@ internal sealed partial class GoalRefinementService
         string? rawOutputDirectory = null,
         string? rawOutputStamp = null,
         StandingRulingStore? standingRulings = null,
-        StandingRulingActivityLog? standingRulingActivity = null)
+        StandingRulingActivityLog? standingRulingActivity = null,
+        IBriefGapRepository? briefGapRepository = null)
     {
         _providers = providers;
         _catalog = catalog;
@@ -103,6 +105,7 @@ internal sealed partial class GoalRefinementService
         _precedents = precedents;
         _standingRulings = standingRulings;
         _standingRulingActivity = standingRulingActivity;
+        _briefGapRepository = briefGapRepository;
         _workerProfiles = workerProfiles;
         _subscriptionCompleterFactory = subscriptionCompleterFactory;
         _subscriptionTimeout = subscriptionTimeout ?? SubscriptionCliCompleter.DefaultTimeout;
@@ -174,6 +177,22 @@ internal sealed partial class GoalRefinementService
                 attempt.Failure ?? new RefinementFailure(
                     "invalid-output",
                     output.ValidationErrors.FirstOrDefault() ?? "Spec refiner output was invalid."));
+        }
+
+        IReadOnlyList<BriefGap> gaps = [];
+        if (_briefGapRepository is { } repository)
+        {
+            string? revision = null;
+            try
+            {
+                revision = repository.ResolveBaseRevision();
+            }
+            catch (InvalidOperationException error)
+            {
+                kernel.RecordGoalPolicyDecision(goalId, $"Brief-gap check: base revision unavailable: {error.Message}");
+            }
+
+            gaps = BriefGapCheck.Run(goal.Objective, revision, repository);
         }
 
         var decisions = new List<RefinedSpecDecision>(output.Decisions);
@@ -305,50 +324,27 @@ internal sealed partial class GoalRefinementService
 
         raisedClarificationRound |= await AddDeclaredOwnershipQuestionsAsync(
             goal, ownershipIssues, existingOpenQuestions, openQuestions, cancellationToken);
+        raisedClarificationRound |= await AddBriefGapQuestionsAsync(
+            goal, gaps, resolvedClarifications, existingOpenQuestions, decisions, openQuestions, cancellationToken);
 
-        foreach (var fork in output.Forks)
+        foreach (var modelFork in output.Forks)
         {
-            var withheldFor = AcceptanceCriterionFeasibility.FindMeasurementOrAssertionForkCriterion(
-                fork,
-                feasibilityFindings);
-            if (withheldFor is not null)
+            var fork = modelFork with { Kind = modelFork.Kind.Trim() };
+            var topicKey = NormalizeTopicKey(fork.TopicKey, fork.Kind, fork.Question);
+            decisions.RemoveAll(decision =>
+                string.Equals(decision.Question, fork.Question, StringComparison.OrdinalIgnoreCase));
+            if (SpecRefinerPlanner.ClassifyFork(fork, policy ?? ConductorAutonomyPolicy.Conservative) == SpecForkDisposition.Decide)
             {
-                var withheldTopicKey = NormalizeTopicKey(fork.TopicKey, fork.Kind, fork.Question);
-                var withheldNormalizedQuestionKey = BuildNormalizedQuestionKey(fork.Kind, fork.Question);
-                var withheldResolution = resolvedClarifications.FirstOrDefault(item =>
-                    string.Equals(item.TopicKey, withheldTopicKey, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(item.NormalizedQuestionKey, withheldNormalizedQuestionKey, StringComparison.Ordinal));
-                if (withheldResolution is not null)
-                {
-                    AddDecisionIfMissing(
-                        decisions,
-                        fork.Question,
-                        withheldResolution.WasDismissed ? "dismissed by operator" : withheldResolution.Resolution,
-                        $"Answered by operator; feasibility-dependent clarification already resolved (topic: {withheldResolution.TopicKey}).");
-                    continue;
-                }
-
-                if (SpecRefinerPlanner.ClassifyFork(fork, policy ?? ConductorAutonomyPolicy.Conservative) == SpecForkDisposition.Ask)
-                {
-                    openQuestions.Add(new RefinedSpecOpenQuestion(
-                        BuildCorrelationKey(goalId, withheldTopicKey),
-                        fork.Question,
-                        fork.Kind,
-                        "Withheld",
-                        TopicKey: withheldTopicKey,
-                        NormalizedQuestionKey: withheldNormalizedQuestionKey,
-                        Criterion: withheldFor.Criterion,
-                        BlastRadius: fork.BlastRadius));
-                }
-
+                decisions.Add(new RefinedSpecDecision(fork.Question, fork.Choice,
+                    $"Decided by the spec ask rule (kind={fork.Kind}; confidence={fork.RefinerConfidence}; blastRadius={fork.BlastRadius}; topic={topicKey}). {fork.Rationale}"));
                 continue;
             }
 
-            var topicKey = NormalizeTopicKey(fork.TopicKey, fork.Kind, fork.Question);
             var normalizedQuestionKey = BuildNormalizedQuestionKey(fork.Kind, fork.Question);
             var resolved = resolvedClarifications.FirstOrDefault(item =>
-                string.Equals(item.TopicKey, topicKey, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(item.NormalizedQuestionKey, normalizedQuestionKey, StringComparison.Ordinal));
+                !item.TopicKey.StartsWith(BriefGap.TopicPrefix, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(item.TopicKey, topicKey, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(item.NormalizedQuestionKey, normalizedQuestionKey, StringComparison.Ordinal)));
             if (resolved is not null)
             {
                 AddDecisionIfMissing(
@@ -361,6 +357,23 @@ internal sealed partial class GoalRefinementService
                 continue;
             }
 
+            var withheldFor = AcceptanceCriterionFeasibility.FindMeasurementOrAssertionForkCriterion(
+                fork,
+                feasibilityFindings);
+            if (withheldFor is not null)
+            {
+                AddOpenQuestionIfMissing(openQuestions, new RefinedSpecOpenQuestion(
+                    BuildCorrelationKey(goalId, topicKey),
+                    fork.Question,
+                    fork.Kind,
+                    "Withheld",
+                    TopicKey: topicKey,
+                    NormalizedQuestionKey: normalizedQuestionKey,
+                    Criterion: withheldFor.Criterion,
+                    BlastRadius: fork.BlastRadius));
+                continue;
+            }
+
             var existingOpen = existingOpenQuestions.FirstOrDefault(question =>
                 string.Equals(ResolveQuestionTopicKey(question), topicKey, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(ResolveQuestionNormalizedKey(question), normalizedQuestionKey, StringComparison.Ordinal));
@@ -370,105 +383,97 @@ internal sealed partial class GoalRefinementService
                 continue;
             }
 
-            var disposition = SpecRefinerPlanner.ClassifyFork(fork, policy ?? ConductorAutonomyPolicy.Conservative);
-            if (disposition == SpecForkDisposition.Ask)
+            if (VerificationOwnershipBriefSettlement.TrySettle(fork.Kind, fork.TopicKey, fork.Question, goal.Objective, out var paragraph))
             {
-                if (VerificationOwnershipBriefSettlement.TrySettle(fork.Kind, fork.TopicKey, fork.Question, goal.Objective, out var paragraph))
+                AddDecisionIfMissing(decisions, fork.Question, paragraph, $"Settled by the brief's Verification ownership paragraph (topic: {topicKey}).");
+                kernel.RecordGoalPolicyDecision(goalId, $"Spec refiner fork settled by the brief's Verification ownership paragraph: topic={topicKey}");
+                continue;
+            }
+
+            if (OwnedBriefOwnershipSettlement.TrySettle(fork.Kind, fork.Question, goal.Objective, out var settlement))
+            {
+                AddDecisionIfMissing(decisions, fork.Question, settlement.AnswerText, $"Settled by the brief's declared criterion owners (topic: {topicKey}).");
+                kernel.RecordGoalPolicyDecision(goalId, $"Spec refiner fork settled by the brief's declared criterion owners: topic={topicKey}");
+                continue;
+            }
+
+            if (_standingRulings is not null)
+            {
+                var covering = await _standingRulings.FindCoveringAsync(
+                    fork.Kind, fork.TopicKey, fork.Question, cancellationToken);
+                var ruling = StandingRulingStore.SelectEffective(covering, out var conflictIds);
+                if (ruling is not null)
                 {
-                    AddDecisionIfMissing(decisions, fork.Question, paragraph, $"Settled by the brief's Verification ownership paragraph (topic: {topicKey}).");
-                    kernel.RecordGoalPolicyDecision(goalId, $"Spec refiner fork settled by the brief's Verification ownership paragraph: topic={topicKey}");
+                    decisions.RemoveAll(decision =>
+                        string.Equals(decision.Question, fork.Question, StringComparison.OrdinalIgnoreCase));
+                    decisions.Add(new RefinedSpecDecision(fork.Question, ruling.Decision,
+                        $"Answered by standing ruling {ruling.Id} for scope '{ruling.Scope.Description}' from goal {ruling.SourceGoalId}."));
+                    kernel.RecordGoalPolicyDecision(goalId,
+                        $"Spec refiner fork settled by standing ruling {ruling.Id} for topic {topicKey}.");
+                    if (_standingRulingActivity is not null)
+                    {
+                        var recorded = await _standingRulingActivity.AppendAsync(
+                            [StandingRulingActivity.Applied(goalId.Value, ruling.Id, null, "Refiner settled a fork.")],
+                            cancellationToken);
+                        if (!recorded.Succeeded)
+                            Console.Error.WriteLine(recorded.Failure);
+                    }
                     continue;
                 }
-
-                if (OwnedBriefOwnershipSettlement.TrySettle(fork.Kind, fork.Question, goal.Objective, out var settlement))
+                if (conflictIds.Count > 0)
                 {
-                    AddDecisionIfMissing(decisions, fork.Question, settlement.AnswerText, $"Settled by the brief's declared criterion owners (topic: {topicKey}).");
-                    kernel.RecordGoalPolicyDecision(goalId, $"Spec refiner fork settled by the brief's declared criterion owners: topic={topicKey}");
-                    continue;
+                    kernel.RecordGoalPolicyDecision(goalId,
+                        $"Spec refiner found conflicting standing rulings for topic {topicKey}: {string.Join(", ", conflictIds)}.");
                 }
+            }
 
-                if (_standingRulings is not null)
-                {
-                    var covering = await _standingRulings.FindCoveringAsync(
-                        fork.Kind, fork.TopicKey, fork.Question, cancellationToken);
-                    var ruling = StandingRulingStore.SelectEffective(covering, out var conflictIds);
-                    if (ruling is not null)
-                    {
-                        decisions.RemoveAll(decision =>
-                            string.Equals(decision.Question, fork.Question, StringComparison.OrdinalIgnoreCase));
-                        decisions.Add(new RefinedSpecDecision(fork.Question, ruling.Decision,
-                            $"Answered by standing ruling {ruling.Id} for scope '{ruling.Scope.Description}' from goal {ruling.SourceGoalId}."));
-                        kernel.RecordGoalPolicyDecision(goalId,
-                            $"Spec refiner fork settled by standing ruling {ruling.Id} for topic {topicKey}.");
-                        if (_standingRulingActivity is not null)
-                        {
-                            var recorded = await _standingRulingActivity.AppendAsync(
-                                [StandingRulingActivity.Applied(goalId.Value, ruling.Id, null, "Refiner settled a fork.")],
-                                cancellationToken);
-                            if (!recorded.Succeeded)
-                                Console.Error.WriteLine(recorded.Failure);
-                        }
-                        continue;
-                    }
-                    if (conflictIds.Count > 0)
-                    {
-                        kernel.RecordGoalPolicyDecision(goalId,
-                            $"Spec refiner found conflicting standing rulings for topic {topicKey}: {string.Join(", ", conflictIds)}.");
-                    }
-                }
-
-                var precedent = await _precedents.TryGetPrecedentAsync(topicKey, cancellationToken)
-                    ?? await _precedents.TryGetPrecedentAsync(fork.Kind, cancellationToken);
-                if (precedent is not null)
-                {
-                    var authoritativePrecedent = await ResolveAuthoritativePrecedentAsync(
-                        precedent,
-                        topicKey,
-                        goalId,
-                        normalizedQuestionKey,
-                        cancellationToken);
-                    if (authoritativePrecedent is not null)
-                    {
-                        AddDecisionIfMissing(
-                            decisions,
-                            fork.Question,
-                            authoritativePrecedent.Value.Choice,
-                            authoritativePrecedent.Value.Rationale);
-                        continue;
-                    }
-                }
-
-                if (!surfacedTopicKeys.Add(topicKey) ||
-                    !surfacedNormalizedQuestionKeys.Add(normalizedQuestionKey))
-                {
-                    continue;
-                }
-
-                var correlationKey = BuildCorrelationKey(goalId, topicKey);
-                await _raiseCollaborationItem(
-                    CollaborationItemType.Clarification,
-                    goalId.Value,
-                    BuildClarificationSubject(topicKey),
-                    BuildClarificationBody(
-                        fork,
-                        includeObjectiveInNextClarification ? goal.Objective : null),
-                    correlationKey,
+            var precedent = await _precedents.TryGetPrecedentAsync(topicKey, cancellationToken)
+                ?? await _precedents.TryGetPrecedentAsync(fork.Kind, cancellationToken);
+            if (precedent is not null)
+            {
+                var authoritativePrecedent = await ResolveAuthoritativePrecedentAsync(
+                    precedent,
+                    topicKey,
+                    goalId,
+                    normalizedQuestionKey,
                     cancellationToken);
-                raisedClarificationRound = true;
-                includeObjectiveInNextClarification = false;
-                openQuestions.Add(new RefinedSpecOpenQuestion(
-                    correlationKey,
-                    fork.Question,
-                    fork.Kind,
-                    "Open",
-                    TopicKey: fork.TopicKey,
-                    NormalizedQuestionKey: normalizedQuestionKey,
-                    BlastRadius: fork.BlastRadius));
+                if (authoritativePrecedent is not null)
+                {
+                    AddDecisionIfMissing(
+                        decisions,
+                        fork.Question,
+                        authoritativePrecedent.Value.Choice,
+                        authoritativePrecedent.Value.Rationale);
+                    continue;
+                }
             }
-            else
+
+            if (!surfacedTopicKeys.Add(topicKey) ||
+                !surfacedNormalizedQuestionKeys.Add(normalizedQuestionKey))
             {
-                AddDecisionIfMissing(decisions, fork.Question, fork.Choice, fork.Rationale);
+                continue;
             }
+
+            var correlationKey = BuildCorrelationKey(goalId, topicKey);
+            await _raiseCollaborationItem(
+                CollaborationItemType.Clarification,
+                goalId.Value,
+                BuildClarificationSubject(topicKey),
+                BuildClarificationBody(
+                    fork,
+                    includeObjectiveInNextClarification ? goal.Objective : null),
+                correlationKey,
+                cancellationToken);
+            raisedClarificationRound = true;
+            includeObjectiveInNextClarification = false;
+            openQuestions.Add(new RefinedSpecOpenQuestion(
+                correlationKey,
+                fork.Question,
+                fork.Kind,
+                "Open",
+                TopicKey: fork.TopicKey,
+                NormalizedQuestionKey: normalizedQuestionKey,
+                BlastRadius: fork.BlastRadius));
         }
 
         var spec = new RefinedSpec(
@@ -493,6 +498,18 @@ internal sealed partial class GoalRefinementService
             }).ToArray()
         };
 
+        var askedQuestions = openQuestions.Where(question => question.Status == "Open").ToArray();
+        var gapsAsked = askedQuestions.Count(question =>
+            ResolveQuestionTopicKey(question).StartsWith(BriefGap.TopicPrefix, StringComparison.Ordinal) ||
+            ResolveQuestionTopicKey(question).StartsWith("ownership-v", StringComparison.Ordinal));
+        var forksAsked = askedQuestions.Count(question => SpecRefinerPlanner.IsAskKind(question.ForkKind));
+        var forksDecided = output.Forks.Select(fork => fork.Question)
+            .Intersect(decisions.Select(decision => decision.Question), StringComparer.OrdinalIgnoreCase)
+            .Count();
+        var policyReceipt = $"Spec refiner ask policy: gaps_asked={gapsAsked}; feasibility_security_asked={forksAsked}; " +
+            $"forks_decided={forksDecided}; brief_version={goal.AuthoritativeBrief.Version}";
+        if (!goal.Timeline.Any(entry => entry.Kind == ProgressKind.GoalPolicyDecision && entry.Message == policyReceipt))
+            kernel.RecordGoalPolicyDecision(goalId, policyReceipt);
         kernel.RecordGoalRefinement(goalId, spec);
         if (raisedClarificationRound)
             kernel.RecordGoalClarificationRound(goalId);
@@ -1381,6 +1398,7 @@ internal sealed partial class GoalRefinementService
             }
         }
 
+        var decisions = spec.Decisions.ToList();
         var withheldQuestions = questions
             .Where(candidate =>
                 string.Equals(candidate.Status, "Withheld", StringComparison.OrdinalIgnoreCase) &&
@@ -1402,6 +1420,15 @@ internal sealed partial class GoalRefinementService
         {
             foreach (var withheld in withheldQuestions)
             {
+                // Before the ask rule changed, ordinary forks could be persisted without their default.
+                if (!SpecRefinerPlanner.IsAskKind(withheld.ForkKind))
+                {
+                    questions.Remove(withheld);
+                    AddDecisionIfMissing(decisions, withheld.Question, string.Empty,
+                        $"Decided by the spec ask rule (kind={withheld.ForkKind}; blastRadius={withheld.BlastRadius}). The prior refinement did not retain a proposed default.");
+                    continue;
+                }
+
                 var released = withheld with
                 {
                     Status = "Open",
@@ -1422,7 +1449,6 @@ internal sealed partial class GoalRefinementService
             }
         }
 
-        var decisions = spec.Decisions.ToList();
         AddDecisionIfMissing(
             decisions,
             question.Question,
@@ -1545,7 +1571,8 @@ internal sealed partial class GoalRefinementService
         var resolved = new List<ResolvedSpecClarification>();
         foreach (var question in goal.RefinedSpec?.OpenQuestions ?? [])
         {
-            if (string.Equals(question.Status, "Open", StringComparison.OrdinalIgnoreCase) &&
+            if ((string.Equals(question.Status, "Open", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(question.Status, "Withheld", StringComparison.OrdinalIgnoreCase)) &&
                 string.IsNullOrWhiteSpace(question.Answer))
             {
                 continue;

@@ -102,11 +102,12 @@ internal sealed class OwnerConsoleNotificationDetector(OwnerConsoleNotificationS
     private (bool Attention, bool Opened) ObserveDecisions(OwnerConsoleViewModel model, DateTimeOffset now,
         OwnerConsoleNotificationSettings settings, bool baseline)
     {
-        var live = model.Decisions.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        var decisions = model.Decisions.Where(item => !item.AuthorPending);
+        var live = decisions.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var id in _decisions.Keys.Where(id => !live.Contains(id)).ToArray()) _decisions.Remove(id);
         var ring = false;
         var opened = false;
-        foreach (var decision in model.Decisions)
+        foreach (var decision in decisions)
         {
             var fresh = decision.RaisedAt is { } raised && now - raised < settings.AttentionThreshold;
             if (!_decisions.TryGetValue(decision.Id, out var state))

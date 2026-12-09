@@ -68,8 +68,9 @@ public sealed class OwnerQuestionReadModelHydrationTests
             var expected = FullyHydratedMain(AgentOrchestratorKernel.FromSnapshot(snapshot));
             var actual = await new OwnerQuestionReadModel(probe, root).ReadAsync(CancellationToken.None);
 
-            Assert.Equal(expected.Live, actual.Live);
-            Assert.Equal("Should work continue?", Assert.Single(actual.Live).Text);
+            var repaired = Assert.Single(actual.Live);
+            Assert.Equal(Assert.Single(expected.Live), repaired with { AuthorPending = false });
+            Assert.Equal("Should work continue?", repaired.Text);
             Assert.Empty(actual.Hidden);
             Assert.Equal([Active], Assert.Single(probe.Loaded));
             Assert.Equal(0, probe.HoldQueries);

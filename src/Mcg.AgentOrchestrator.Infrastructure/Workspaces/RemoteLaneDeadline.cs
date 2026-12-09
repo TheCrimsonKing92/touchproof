@@ -10,13 +10,23 @@ internal static class RemoteLaneDeadline
 
     internal static TimeSpan Resolve(RemoteLaneOfferDecision? decision, TimeSpan checkTimeout)
     {
-        if (decision is null ||
-            (decision.Inputs.LocalSamples < RemoteLaneOfferPolicy.MinimumSamples &&
-             decision.Inputs.RemoteSamples < RemoteLaneOfferPolicy.MinimumSamples) ||
-            !double.IsFinite(decision.RemoteSeconds) || decision.RemoteSeconds < 0)
-            return checkTimeout;
+        if (decision is null) return checkTimeout;
 
-        var seconds = Math.Max(Floor.TotalSeconds, FallbackMultiplier * decision.RemoteSeconds);
+        var inputs = decision.Inputs;
+        var seconds = inputs.RemoteSamples >= RemoteLaneOfferPolicy.MinimumSamples &&
+                      double.IsFinite(decision.RemoteSeconds) && decision.RemoteSeconds >= 0
+            ? decision.RemoteSeconds
+            : inputs.LocalSamples >= RemoteLaneOfferPolicy.MinimumSamples
+                ? decision.LocalSeconds
+                : inputs.ManifestEstimateSeconds;
+        return FromEstimate(seconds, checkTimeout);
+    }
+
+    internal static TimeSpan FromEstimate(double estimate, TimeSpan checkTimeout)
+    {
+        if (!double.IsFinite(estimate) || estimate < 0)
+            throw new InvalidDataException("Remote lane estimatedSerialSeconds must be a finite non-negative number.");
+        var seconds = Math.Max(Floor.TotalSeconds, FallbackMultiplier * estimate);
         return seconds >= checkTimeout.TotalSeconds ? checkTimeout : TimeSpan.FromSeconds(seconds);
     }
 

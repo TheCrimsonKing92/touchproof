@@ -18,6 +18,7 @@ internal static class OwnedBriefOwnershipTestScenario
         "\n2. The diff preserves the widget contract. TEST-VERIFIABLE.";
     internal const string OperatorOwnedBrief = "Return the widget count.\n\n## Acceptance criteria\n1. " + FirstCriterion +
         "\n2. The operator counts owner questions. Operator owns; Operator executes. REAL-WORLD-DEPENDENT.";
+    internal const string RefinerDefault = "Use the brief’s stated verification roles.";
     internal static readonly TimeSpan HangBound = TimeSpan.FromSeconds(30);
 
     internal static string AuthorOutput(string kind, string answer = "The conductor executes verification.") =>
@@ -43,7 +44,7 @@ internal static class OwnedBriefOwnershipTestScenario
                 verificationClass = "TestVerifiable",
                 decisions = Array.Empty<object>(),
                 forks = new[] { new { kind, topicKey = Topic, refinerConfidence = "low", blastRadius = "high",
-                    question = Question, choice = "", rationale = "Confirm verification ownership." } }
+                    question = Question, choice = RefinerDefault, rationale = "Confirm verification ownership." } }
             });
             var registry = new InMemoryModelProviderRegistry([new FakeSmokeProvider(text: output, providerName: "fake-refiner")]);
             var catalog = new ModelFunctionCatalog([

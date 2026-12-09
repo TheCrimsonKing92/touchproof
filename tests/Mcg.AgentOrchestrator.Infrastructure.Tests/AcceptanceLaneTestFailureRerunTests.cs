@@ -5,7 +5,7 @@ using System.Xml.Linq;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 
 // Parallel-safe: fake runners, instance-owned attempt memory, and no shared process or environment state.
-public sealed class AcceptanceLaneTestFailureRerunTests
+public sealed class AcceptanceLaneTestFailureRerunTests : GoalAcceptanceVerifierTestBase
 {
     [Xunit.Theory]
     [Xunit.InlineData(true)]
@@ -57,7 +57,7 @@ public sealed class AcceptanceLaneTestFailureRerunTests
     [Xunit.InlineData("empty-identities")]
     [Xunit.InlineData("shared-apparatus")]
     [Xunit.InlineData("cancelled")]
-    [Xunit.InlineData("non-partition")]
+    [Xunit.InlineData("not-dotnet-test")]
     [Xunit.InlineData("passed")]
     [Xunit.InlineData("no-decision")]
     [Xunit.InlineData("unknown-predicate")]
@@ -77,7 +77,7 @@ public sealed class AcceptanceLaneTestFailureRerunTests
             CompletionDecision = scenario == "no-decision" ? null : Decision(predicate),
             FailureClassification = scenario == "build-error" ? "build phase failed" : predicate
         };
-        var check = Check(scenario == "non-partition" ? "dotnet-build" : "dotnet-test");
+        var check = Check(scenario == "not-dotnet-test" ? "dotnet-build" : "dotnet-test");
         var calls = 0;
         Task<AcceptanceCheckResult> Runner()
         {
@@ -92,6 +92,172 @@ public sealed class AcceptanceLaneTestFailureRerunTests
         Assert.Same(original, result);
         Assert.Null(result.LaneRerun);
         Assert.Equal(1, calls);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("dotnet-build", true, "not-dotnet-test")]
+    [Xunit.InlineData("dotnet-build", false, "not-dotnet-test")]
+    [Xunit.InlineData("dotnet-test", false, "no-failing-test-identities")]
+    public async Task RunAsync_IneligibleLane_EmitsOneSkipAndDoesNotRerun(
+        string checkType, bool hasFailingIdentity, string reason)
+    {
+        var check = new AcceptanceManifestCheck { Name = "ineligible lane", Type = checkType };
+        var first = Result(1, false) with
+        {
+            Name = check.Name, FailingTestIdentities = hasFailingIdentity ? ["First.Failed"] : []
+        };
+        var lines = new List<string>();
+        var result = await new AcceptanceLaneTestFailureRerun(emit: lines.Add).RunAsync(
+            check, first, _ => throw new InvalidOperationException("Ineligible lane started a rerun."), Invocation);
+
+        Assert.Same(first, result);
+        Assert.Null(result.LaneRerun);
+        Assert.Equal($"LANE_RERUN_SKIPPED lane=\"{check.Name}\" reason={reason}", Assert.Single(lines));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("passed")]
+    [Xunit.InlineData("cancelled")]
+    [Xunit.InlineData("shared-apparatus")]
+    public async Task RunAsync_ExcludedResult_DoesNotEvaluateSkip(string scenario)
+    {
+        var first = Result(1, scenario == "passed") with
+        {
+            CompletionDecision = Decision("failing-trx"), FailingTestIdentities = []
+        };
+        var lines = new List<string>();
+        var result = await new AcceptanceLaneTestFailureRerun(emit: lines.Add).RunAsync(
+            Check(), first, _ => throw new InvalidOperationException("Excluded lane started a rerun."), Invocation,
+            sharedApparatusInvalidated: scenario == "shared-apparatus",
+            cancellationToken: new CancellationToken(scenario == "cancelled"));
+
+        Assert.Same(first, result);
+        Assert.Empty(lines);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(true)]
+    [Xunit.InlineData(false)]
+    public async Task RunAsync_UnfilteredLane_GetsPartitionVerdictAndClaimsOnce(bool rerunPasses)
+    {
+        var partition = Check();
+        var unfiltered = new AcceptanceManifestCheck
+        {
+            Name = "unfiltered tests", Type = "dotnet-test", Runner = "mtp",
+            Project = partition.Project, Arguments = ["--verbosity", "minimal"]
+        };
+        var first = Result(1, false);
+        var second = Result(2, rerunPasses);
+        var lines = new List<string>();
+        var writes = new List<AcceptanceLaneFlakeRow>();
+        var ledger = new AcceptanceLaneFlakeLedger(Path.GetTempPath(), writes.Add);
+        var attempt = new AcceptanceLaneTestFailureRerun(ledger, emit: lines.Add);
+
+        var partitionResult = await attempt.RunAsync(partition, first, _ => Task.FromResult(second), Invocation);
+        var unfilteredFirst = first with { Name = unfiltered.Name };
+        var result = await attempt.RunAsync(unfiltered, unfilteredFirst, check =>
+        {
+            Assert.Same(unfiltered, check);
+            return Task.FromResult(second with { Name = unfiltered.Name });
+        }, Invocation);
+        var repeated = await attempt.RunAsync(unfiltered, unfilteredFirst,
+            _ => throw new InvalidOperationException("Lane already reran during this attempt."), Invocation);
+
+        Assert.Equal(rerunPasses, partitionResult.Passed);
+        Assert.Equal(partitionResult.Passed, result.Passed);
+        Assert.Equal(Assert.IsType<AcceptanceLaneRerunEvidence>(partitionResult.LaneRerun).Outcome,
+            Assert.IsType<AcceptanceLaneRerunEvidence>(result.LaneRerun).Outcome);
+        Assert.Same(unfilteredFirst, repeated);
+        Assert.Equal([partition.Name, unfiltered.Name], writes.Select(row => row.LaneName));
+        Assert.Equal(2, lines.Count);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(true, "flake")]
+    [Xunit.InlineData(false, "confirmed-failure")]
+    public async Task RunAsync_WithoutPartitionCache_UsesWholeLaneRerunVerdict(bool rerunPasses, string outcome)
+    {
+        const string laneName = "storage retention tests";
+        const string projectName = "StorageRetentionFixture.Tests";
+        const string projectPath = $"tests/{projectName}/{projectName}.csproj";
+        const string testIdentity = "StorageRetentionMaintenanceTests.RetentionFixture";
+        var root = CreateManifestWorkspace($$"""
+            {
+              "version": 1,
+              "engine": {
+                "mtpInvocations": [{
+                  "project": "{{projectPath}}",
+                  "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
+                  "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
+                  "arguments": ["{executable}", "--results-directory", "{resultsDirectory}",
+                                "--report-trx-filename", "{trxFileName}"]
+                }]
+              },
+              "checks": [{
+                "name": "{{laneName}}", "type": "dotnet-test", "runner": "mtp",
+                "project": "{{projectPath}}", "arguments": ["--verbosity", "minimal"]
+              }],
+              "forbiddenChangedPathGlobs": []
+            }
+            """);
+        var goal = GoalId.New();
+        var invocations = new List<string[]>();
+        try
+        {
+            var verifier = new GoalAcceptanceVerifier(TestOverrides, (args, _, _) =>
+            {
+                if (args.Length < 2 || args[0] != "dotnet" || Path.GetFileName(args[1]) != projectName + ".dll")
+                    return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "Build succeeded."));
+
+                invocations.Add(args);
+                var fails = invocations.Count == 1 || !rerunPasses;
+                var resultsIndex = Array.IndexOf(args, "--results-directory");
+                var trxIndex = Array.IndexOf(args, "--report-trx-filename");
+                Assert.InRange(resultsIndex, 0, args.Length - 2);
+                Assert.InRange(trxIndex, 0, args.Length - 2);
+                var resultsDirectory = args[resultsIndex + 1];
+                Directory.CreateDirectory(resultsDirectory);
+                new XDocument(new XElement("TestRun",
+                    new XElement("Results", new XElement("UnitTestResult",
+                        new XAttribute("testName", testIdentity), new XAttribute("outcome", fails ? "Failed" : "Passed"))),
+                    new XElement("ResultSummary", new XAttribute("outcome", "Completed"), new XElement("Counters",
+                        new XAttribute("total", 1), new XAttribute("executed", 1),
+                        new XAttribute("passed", fails ? 0 : 1), new XAttribute("failed", fails ? 1 : 0),
+                        new XAttribute("notExecuted", 0)))))
+                    .Save(Path.Combine(resultsDirectory, args[trxIndex + 1]));
+                return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(fails ? 1 : 0,
+                    fails ? "Failed: 1" : "Passed: 1"));
+            });
+            AcceptanceVerificationResult? result = null;
+            var console = await AsyncLocalConsoleRouter.Out.CaptureLocalAsync(async () =>
+                result = await verifier.RunAsync(root, goal));
+
+            Assert.NotNull(result);
+            Assert.Contains("PARTITION_VERDICT_CACHE status=unavailable reason=no-cacheable-checks", console);
+            Assert.Equal(2, invocations.Count);
+            Assert.All(invocations, args => Assert.DoesNotContain(args,
+                argument => argument.StartsWith("--filter", StringComparison.Ordinal)));
+            Assert.Equal(rerunPasses, result.Passed);
+            var lane = Assert.Single(result.Checks!, check => check.Name == laneName);
+            Assert.Equal(rerunPasses, lane.Passed);
+            var evidence = Assert.IsType<AcceptanceLaneRerunEvidence>(lane.LaneRerun);
+            Assert.Equal(outcome, evidence.Outcome);
+            Assert.Equal(testIdentity, Assert.Single(evidence.FirstFailingTestIdentities));
+            Assert.Equal("failing-trx", evidence.FirstPredicate);
+            Assert.NotEqual(evidence.FirstInvocationId, evidence.RerunInvocationId);
+            var line = Assert.Single(console.Split('\n'), line => line.StartsWith($"LANE_RERUN lane=\"{laneName}\" ", StringComparison.Ordinal));
+            Assert.Contains($"outcome={outcome}", line);
+            Assert.Contains("mode=whole-lane reason=missing-lane-filter", line);
+            var row = Assert.Single(new AcceptanceLaneFlakeLedger(root).Read(laneName));
+            Assert.Equal(goal.Value, row.GoalId);
+            Assert.Equal(lane.TestResultAttemptId, row.AttemptId);
+            Assert.Equal(outcome, row.Outcome);
+        }
+        finally
+        {
+            DotnetBuildEnvironmentManager.TryDeleteGoalArtifacts(goal);
+            DeleteDirectoryWithRetry(root);
+        }
     }
 
     [Xunit.Fact]

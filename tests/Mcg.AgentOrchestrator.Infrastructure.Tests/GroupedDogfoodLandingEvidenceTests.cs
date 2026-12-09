@@ -217,11 +217,9 @@ public sealed class GroupedDogfoodLandingEvidenceTests : AcceptanceCohortWorkflo
         using var fixture = new CohortNormalizedFixture();
         var receipt = fixture.Save(fixture.Verification(fixture.Normalized()));
         Assert.True(receipt.HasAuthoritativeLandingEvidence);
-        var store = new CohortAcceptanceStore(fixture.StorePath, new CohortReceiptTestDatabase.ManualClock(receipt.CompletedAt));
+        var store = new CohortAcceptanceStore(fixture.StorePath);
         var promoted = new string('e', 40);
-        store.PrepareLanding(receipt, promoted);
-        store.FinalizeLanding(receipt.Identity.Value, receipt.ReceiptId);
-        store.CompleteLandingEffects(receipt.Identity.Value, receipt.ReceiptId);
+        FinalizedCohortLandingFixture.SeedFinalized(store, receipt, promoted);
         var goal = receipt.Identity.Members[0].GoalId;
         var journal = GoalOperationJournal.Read(fixture.Root, goal);
         var calls = new List<string[]>();
@@ -290,8 +288,10 @@ public sealed class GroupedDogfoodLandingEvidenceTests : AcceptanceCohortWorkflo
                 var receipt = store.SaveGateReceipt(new("receipt-matching", identity, AcceptanceCohortGateOutcome.Passed,
                     DateTimeOffset.UtcNow, 1, [], 0, [trx], ValidForLanding: true));
                 Assert.True(receipt.HasAuthoritativeLandingEvidence);
-                store.PrepareLanding(receipt, promoted, main);
-                if (finalized) { store.FinalizeLanding(identity.Value, receipt.ReceiptId); store.CompleteLandingEffects(identity.Value, receipt.ReceiptId); }
+                if (finalized)
+                    FinalizedCohortLandingFixture.SeedFinalized(store, receipt, promoted, main);
+                else
+                    FinalizedCohortLandingFixture.SeedHistoricalPrepared(store, receipt, promoted, main);
                 group = identity.Value;
                 artifact = receipt.GateTestResultPaths.Single();
             }
@@ -443,9 +443,7 @@ public sealed class GroupedDogfoodLandingEvidenceTests : AcceptanceCohortWorkflo
                 var identity = AcceptanceCohortIdentity.Create(original.Identity.Members, Main, Tree, "other-manifest");
                 var receipt = store.SaveGateReceipt(original with { ReceiptId = "other-receipt", Identity = identity });
                 Assert.True(receipt.HasAuthoritativeLandingEvidence);
-                store.PrepareLanding(receipt, Promoted, Main);
-                store.FinalizeLanding(identity.Value, receipt.ReceiptId);
-                store.CompleteLandingEffects(identity.Value, receipt.ReceiptId);
+                FinalizedCohortLandingFixture.SeedFinalized(store, receipt, Promoted, Main);
             }
         }
 

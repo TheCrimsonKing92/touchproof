@@ -29,7 +29,8 @@ internal sealed class SoloBaselineRepairCoordinator(
     Func<Goal, string, SoloRepairTestSourceScan>? readTestSources = null,
     TimeProvider? clock = null,
     SoloRepairCandidateCleanlinessMemo? candidateCleanliness = null,
-    Func<string, string, string, bool?>? checkMainMergeBase = null)
+    Func<string, string, string, bool?>? checkMainMergeBase = null,
+    SoloRepairRecheckBaseDiffMemo? recheckBaseDiff = null)
 {
     internal const string RecheckScopeLogFileName = "solo-repair-recheck-scope.jsonl";
     private const string CurrentRevisionsRequired = "Current candidate and integration revisions are required.";
@@ -37,6 +38,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     private readonly SoloBaselineRepairStore _store = new(
         Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
     private readonly SoloRepairRecheckScopeMemo _recheckScopes = new();
+    private readonly SoloRepairRecheckBaseDiffMemo _recheckBaseDiff = recheckBaseDiff ?? new();
     private readonly SoloRepairCandidateCleanlinessMemo _candidateCleanliness = candidateCleanliness ?? new();
     private readonly SoloRepairMainMergeBaseMemo _mainMergeBase = new();
     private SoloRepairBypassSeniority? _bypassSeniority;
@@ -84,9 +86,10 @@ internal sealed class SoloBaselineRepairCoordinator(
             ? ReadRecheckScope(goal, candidate, main) : null);
         var eligibility = new Lazy<SoloRepairFindingRecheckEligibility?>(() => scope.Value is { } value ? new(value) : null);
         var affected = AffectedFocusedRetirements(focusedRetired, eligibility).ToArray();
-        if (scope.IsValueCreated && scope.Value is { Reason: SoloRepairRecheckScopeReader.CleanlinessPendingReason } pendingScope)
+        if (scope.IsValueCreated && scope.Value is { } pendingScope && SoloRepairRecheckScopeReader.IsPendingReason(pendingScope.Reason))
             return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending,
-                "Waiting for the candidate cleanliness check.", pendingScope.Reason);
+                pendingScope.Reason == SoloRepairRecheckScopeReader.BaseDiffPendingReason
+                    ? "Waiting for the candidate scope read." : "Waiting for the candidate cleanliness check.", pendingScope.Reason);
         if (affected.Length > 0 && current is { BranchRevision: not null, MainRevision: not null })
         {
             foreach (var retirement in affected)
@@ -286,9 +289,9 @@ internal sealed class SoloBaselineRepairCoordinator(
         Func<Goal, GateReadyCandidateRevisionPair?> observeRevisions, bool allowFreshGate,
         Dictionary<string, SoloRepairCheckRequest> pending, Guid? pass, out bool revisionWaitEscalated)
     {
-        ConductorAdvanceResult Hold(string reason, string detail, string? escalatedFindingKey = null) =>
-            SoloRepairHold(goal, prefix, policy, reason, detail, scope.IsValueCreated ? scope.Value?.Reason : null,
-                escalatedAttribution: escalatedFindingKey is not null, findingKey: escalatedFindingKey);
+        string? ScopeReason() => scope.IsValueCreated ? scope.Value?.Reason : null;
+        ConductorAdvanceResult Hold(string reason, string detail) =>
+            SoloRepairHold(goal, prefix, policy, reason, detail, ScopeReason());
 
         revisionWaitEscalated = false;
         if (pass is { } tick)
@@ -318,13 +321,15 @@ internal sealed class SoloBaselineRepairCoordinator(
         string? missing = null;
         string? repairOwnerAction = null;
         string? bindingDisposition = null;
-        var attributionEscalation = SoloBaselineRepairTransitions.ReadEscalatedAttributionFinding(_store, goal.Id.Value, candidate, main);
         string? unrecordedAttributionDisposition = null;
         var needsPreparation = false;
         var mainIsMergeBase = new Lazy<bool>(() => _mainMergeBase.Read(goal.Id, candidate, main,
             () => (checkMainMergeBase ?? SoloRepairMainMergeBaseMemo.CheckWithGit)(workspace.ExecutionDirectory, candidate, main)));
         var testAbsence = new SoloRepairTestIdentityAbsence(candidate, main,
             revision => readTestSources?.Invoke(goal, revision) ?? SoloRepairTestIdentityAbsence.ReadScan(workspace, revision));
+        static bool Escalated(SoloRepairAttributionTransitionOutcome outcome) =>
+            outcome.State == SoloRepairAttributionState.AttributionEscalated;
+
         foreach (var original in findings)
         {
             var finding = original;
@@ -332,19 +337,11 @@ internal sealed class SoloBaselineRepairCoordinator(
             {
                 var pair = AttributionPair(goal, finding, candidate, main);
                 var attributionTick = pass.GetValueOrDefault();
-                bool Escalated(SoloRepairAttributionTransitionOutcome outcome)
-                {
-                    if (outcome.State != SoloRepairAttributionState.AttributionEscalated) return false;
-                    if (outcome.Detail is { } detail)
-                        attributionEscalation ??= (pair.FindingKey, detail);
-                    return true;
-                }
-
                 // A later proof for the same row supersedes an earlier check-only placeholder.
                 if (SoloBaselineRepairStore.HasExactReplacement(finding, findings, candidate, main))
                 {
-                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
-                        SoloRepairAttributionAcceptance.ExactReplacement)));
+                    ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
+                        SoloRepairAttributionAcceptance.ExactReplacement));
                     continue;
                 }
                 if (pass is { } owningTick && owningTick != Guid.Empty &&
@@ -386,7 +383,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                     $"Waiting for focused attribution of check {finding.Check}, test {finding.Identity}, request {requestKey}.", request));
                 if (Escalated(observation) && observation.Reconciled is null) continue;
 
-                var result = observation.Reconciled ?? RunSoloRepairCheck(requestKey, finding, candidate, main,
+                var result = observation.Reconciled ?? RunSoloRepairCheck(goal.Id.Value, requestKey, finding, candidate, main,
                     pending, runBaseline: true, allowCandidatePass: allowCandidatePass);
                 if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
                 if (result.Outcome == "passed")
@@ -400,8 +397,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                         continue;
                     }
 
-                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
-                        SoloRepairAttributionAcceptance.MovedPairPass, request, result)));
+                    ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
+                        SoloRepairAttributionAcceptance.MovedPairPass, request, result));
                     if (eligibility.Value?.IsAffected(finding) == false && observeRevisions(goal) == current)
                         _store.Retire(goal.Id.Value, original, requestKey, active =>
                             !SoloRepairFindingRetirementPolicy.IsExactReplacement(original, active, current), focusedCheck: true);
@@ -418,8 +415,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                 {
                     const string detail = "The revision pair moved during attribution.";
                     waiting ??= detail;
-                    Escalated(ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
-                        $"{detail} Check {finding.Check}, test {finding.Identity}.")));
+                    ObserveAttribution(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
+                        $"{detail} Check {finding.Check}, test {finding.Identity}."));
                     continue;
                 }
                 finding = finding with
@@ -443,8 +440,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                         missing ??= detail;
                     continue;
                 }
-                Escalated(ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
-                    SoloRepairAttributionAcceptance.Classified, request, result)));
+                ObserveAttribution(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
+                    SoloRepairAttributionAcceptance.Classified, request, result));
                 if (!finding.Inherited) continue;
             }
             else if (finding.MatchesAttributionPair(candidate, main))
@@ -466,9 +463,9 @@ internal sealed class SoloBaselineRepairCoordinator(
                     ResolveSoloRepairLanding(workspace, new GoalId(id), main) is not null)
                     landings.Add(candidateGroup.Key, id);
 
-            var validation = _store.ReadRepairValidation(finding, main);
+            var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
             List<SoloRepairGroup> unvalidatedBindings = [];
-            string? findingDisposition = null;
+            string? escalatedLink = null;
             string? selectedGroupDisposition = null;
             var observations = candidates.Select(candidateGroup => (candidateGroup.Key, Group: (SoloRepairGroup?)candidateGroup))
                 .Concat(links.Keys.Where(key => groupKeys.Contains(key) && candidates.All(candidateGroup => candidateGroup.Key != key))
@@ -506,16 +503,27 @@ internal sealed class SoloBaselineRepairCoordinator(
                         unvalidatedBindings.Add(observedGroup);
                 }
                 if (linkState == SoloRepairLinkState.Escalated)
-                    findingDisposition ??= LinkEscalationHold(key);
+                    escalatedLink ??= key;
                 else if (!pass.HasValue && link.BlocksStoredValidation(now))
                     waiting ??= $"Waiting for owning reconciliation of the repair link for group {key}.";
                 if (repair.Group is { } selectedGroup && key == selectedGroup.Key)
                     selectedGroupDisposition = BindingHold(groupState, key, selectedGroup.RepairGoal);
             }
-            findingDisposition ??= landings.Count == 0 ? selectedGroupDisposition : null;
-            if (findingDisposition is not null)
+            if (escalatedLink is not null)
             {
-                bindingDisposition ??= findingDisposition;
+                if (pass.HasValue && main != finding.Baseline)
+                {
+                    validation ??= RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
+                    if (validation.Outcome == "passed" && observeRevisions(goal) == current &&
+                        _store.RetireEscalatedLinkFixedOnMain(goal.Id.Value, finding, main, validationKey))
+                        continue;
+                }
+                bindingDisposition ??= LinkEscalationHold(escalatedLink);
+                continue;
+            }
+            if (landings.Count == 0 && selectedGroupDisposition is not null)
+            {
+                bindingDisposition ??= selectedGroupDisposition;
                 continue;
             }
             if (repair.Goal?.Id == goal.Id)
@@ -527,8 +535,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             // The original attribution already established failure at the finding's baseline.
             if (validation is null && (landed is not null || main != finding.Baseline))
             {
-                validation = RunSoloRepairCheck(SoloBaselineRepairStore.ValidationKey(finding, main), finding, main, main,
-                    pending, runBaseline: false);
+                validation = RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                 if (validation.Outcome == "passed" && pass is { } validationTick)
                 {
                     foreach (var validated in unvalidatedBindings.Where(binding => landed is null || landings.ContainsKey(binding.Key)))
@@ -578,10 +585,16 @@ internal sealed class SoloBaselineRepairCoordinator(
             return Hold(SoloHoldReasons.RepairOwnerActionRequired, repairOwnerAction);
         if (bindingDisposition is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, bindingDisposition);
-        if (attributionEscalation is { } recordedEscalation)
-            return Hold(SoloHoldReasons.RepairEvidenceRequired, recordedEscalation.Detail, recordedEscalation.FindingKey);
+        if (HoldForEscalatedAttribution(goal, prefix, policy, candidate, main, ScopeReason()) is { } attributionHold)
+            return attributionHold;
         if (unrecordedAttributionDisposition is not null)
-            return Hold(SoloHoldReasons.RepairEvidenceRequired, unrecordedAttributionDisposition);
+        {
+            // Only the owning tick can record the disposition and publish its operator escalation.
+            var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)),
+                SoloHoldReasons.RepairEvidenceRequired, unrecordedAttributionDisposition, ScopeReason(),
+                identity: AttributionEscalationIdentity(goal.Id.Value));
+            return new(goal.Id.Value, prefix, policy.Name, hold);
+        }
         if (missing is not null)
             return Hold(SoloHoldReasons.RepairEvidenceRequired, missing);
         if (needsPreparation)
@@ -624,11 +637,23 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private ConductorAdvanceResult? HoldForEscalatedAttribution(Goal goal, string prefix, ConductorAutonomyPolicy policy,
-        string? candidate, string? main) =>
-        SoloBaselineRepairTransitions.ReadEscalatedAttributionFinding(_store, goal.Id.Value, candidate, main) is { } escalation
-            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairEvidenceRequired, escalation.Detail,
-                escalatedAttribution: true, findingKey: escalation.FindingKey)
-            : null;
+        string? candidate, string? main, string? scopeReason = null)
+    {
+        var findings = SoloBaselineRepairTransitions.ReadEscalatedAttributionFindings(_store, goal.Id.Value, candidate, main);
+        if (findings.Count == 0) return null;
+
+        var identity = AttributionEscalationIdentity(goal.Id.Value);
+        var list = string.Join(Environment.NewLine, findings.Select(finding => $"- [{finding.FindingKey}] {finding.Detail}"));
+        var detail = $"Open escalated attribution findings:{Environment.NewLine}{list}{Environment.NewLine}";
+        var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)),
+            SoloHoldReasons.RepairEvidenceRequired, detail, scopeReason, escalatedAttribution: true, identity: identity);
+        PublishSoloRepairEscalation(goal, hold.State, hold.Reason, identity,
+            attributionFindingKeys: findings.Select(finding => finding.FindingKey).ToArray());
+        return new(goal.Id.Value, prefix, policy.Name, hold);
+    }
+
+    private static string AttributionEscalationIdentity(string goalId) =>
+        SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, "attribution", goalId);
 
     private static string FindingEscalationIdentity(string findingKey) =>
         SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, "finding", findingKey);
@@ -760,7 +785,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         return resolver.TryResolve(repair, out var evidence) ? evidence!.IntegrateSha : null;
     }
 
-    private SoloRepairCheckReceipt RunSoloRepairCheck(string key, SoloRepairFinding finding, string checkoutSha,
+    private SoloRepairCheckReceipt RunSoloRepairCheck(string goalId, string key, SoloRepairFinding finding, string checkoutSha,
         string baselineSha, Dictionary<string, SoloRepairCheckRequest> pending, bool runBaseline, bool allowCandidatePass = false)
     {
         var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, checkoutSha, baselineSha,
@@ -769,7 +794,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (finding.Request is null)
             return new("unresolved", "An exact focused verifier execution is required.", []);
         var request = new SoloRepairCheckRequest(key, finding, checkoutSha, baselineSha, runBaseline,
-            allowCandidatePass, proofIdentity);
+            allowCandidatePass, proofIdentity, GoalId: goalId);
         if (checkAttempts is null)
             return SoloRepairCheckRunner.Run(workspace, _store, verifier, acquireStableSlot, request);
 
@@ -789,8 +814,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (checkAttempts is null || readCurrentRevisions(goal) is not
             { BranchRevision: { } candidate, MainRevision: { } main }) return false;
 
-        var findings = SoloRepairFindings(_store, goal, candidate, main,
-            readRecheckScope ?? ((owner, branch, integration) => SoloRepairRecheckScopeReader.Read(workspace, owner, branch, integration)),
+        var findings = SoloRepairFindings(_store, goal, candidate, main, readRecheckScope ?? ReadRecheckScope,
             reuseEvaluation: false);
         var requests = new HashSet<(string Key, string ProofIdentity)>();
         foreach (var finding in findings)
@@ -814,19 +838,44 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     internal SoloRepairRecheckScope ReadRecheckScope(Goal goal, string candidate, string main)
     {
-        var cleanliness = readRecheckScope is null ? _candidateCleanliness.ForRevisionPair(goal.Id, candidate, main) : null;
         return _recheckScopes.Read(goal.Id, candidate, main, () =>
         {
-            var scope = cleanliness is not null
-                ? SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main, readCleanliness: cleanliness.Read)
-                : readRecheckScope!(goal, candidate, main);
-            if (scope.Reason != SoloRepairRecheckScopeReader.CleanlinessPendingReason)
-                RecordRecheckScope(goal.Id, candidate, main, scope);
+            SoloRepairRecheckScope scope;
+            SoloRepairRecheckBaseDiffMemo.SelectionResult? selection = null;
+            if (readRecheckScope is null)
+            {
+                var cleanliness = _candidateCleanliness.ForRevisionPair(goal.Id, candidate, main);
+                var baseDiff = _recheckBaseDiff.ForRevisionPair(goal.Id, candidate, main);
+                scope = SoloRepairRecheckScopeReader.Read(workspace, goal, candidate, main,
+                    readCleanliness: cleanliness.Read, readCandidateHead: cleanliness.ReadHead, readBaseDiff: baseDiff.Read,
+                    readSelection: read =>
+                    {
+                        selection = baseDiff.ReadSelection(() =>
+                        {
+                            var selectedScope = read();
+                            return new(selectedScope, PrepareRecheckScopeRecord(goal.Id, candidate, main, selectedScope,
+                                narrowClosureHits: true));
+                        });
+                        return selection?.Scope;
+                    });
+            }
+            else
+            {
+                scope = readRecheckScope(goal, candidate, main);
+            }
+            if (!SoloRepairRecheckScopeReader.IsPendingReason(scope.Reason))
+            {
+                var batch = selection is null
+                    ? PrepareRecheckScopeRecord(goal.Id, candidate, main, scope, narrowClosureHits: readRecheckScope is not null)
+                    : selection.RecordBatch;
+                AppendRecheckScopeRecord(goal.Id, candidate, main, batch);
+            }
             return scope;
         });
     }
 
-    private void RecordRecheckScope(GoalId goal, string candidate, string main, SoloRepairRecheckScope scope)
+    private string? PrepareRecheckScopeRecord(GoalId goal, string candidate, string main, SoloRepairRecheckScope scope,
+        bool narrowClosureHits)
     {
         try
         {
@@ -835,7 +884,8 @@ internal sealed class SoloBaselineRepairCoordinator(
             var selections = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
             var checkout = new Lazy<string?>(() => GoalWorktreeLayout.TryResolve(workspace.ExecutionDirectory, goal));
             var decisions = active.Concat(focusedRetired.Select(item => item.Finding))
-                .Select(finding => (Finding: finding, Decision: eligibility.Decide(finding, SelectClasses))).ToArray();
+                .Select(finding => (Finding: finding, Decision: eligibility.Decide(finding,
+                    narrowClosureHits ? SelectClasses : null))).ToArray();
             var pairLine = JsonSerializer.Serialize(new
             {
                 record = "pair",
@@ -861,9 +911,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 changedPaths = item.Decision.ChangedPaths,
                 detail = item.Decision.Detail
             }));
-            var batch = string.Join(Environment.NewLine, findingLines.Prepend(pairLine)) + Environment.NewLine;
-            lock (RecheckScopeLogLock)
-                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), batch);
+            return string.Join(Environment.NewLine, findingLines.Prepend(pairLine)) + Environment.NewLine;
 
             IReadOnlySet<string> SelectClasses(IReadOnlyList<string> paths)
             {
@@ -874,6 +922,21 @@ internal sealed class SoloBaselineRepairCoordinator(
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException or JsonException)
+        {
+            Console.Error.WriteLine($"Could not record solo repair re-check scope for {goal.Value} ({candidate} / {main}): {ex.Message}");
+            return null;
+        }
+    }
+
+    private void AppendRecheckScopeRecord(GoalId goal, string candidate, string main, string? batch)
+    {
+        if (batch is null) return;
+        try
+        {
+            lock (RecheckScopeLogLock)
+                File.AppendAllText(Path.Combine(workspace.OrchestratorDirectory, RecheckScopeLogFileName), batch);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"Could not record solo repair re-check scope for {goal.Value} ({candidate} / {main}): {ex.Message}");
         }
@@ -1088,10 +1151,10 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private ConductorAdvanceResult SoloRepairHold(Goal goal, string prefix, ConductorAutonomyPolicy policy, string reason,
-        string detail, string? scopeReason = null, bool escalatedAttribution = false, string? findingKey = null)
+        string detail, string? scopeReason = null, string? findingKey = null)
     {
         var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)), reason, detail, scopeReason,
-            escalatedAttribution, findingKey is null ? null : FindingEscalationIdentity(findingKey));
+            identity: findingKey is null ? null : FindingEscalationIdentity(findingKey));
         if (hold.Owner == ConductorHoldOwner.Operator)
             PublishSoloRepairEscalation(goal, hold.State, hold.Reason, hold.StableIdentity!, findingKey);
         return new(goal.Id.Value, prefix, policy.Name, hold);
@@ -1117,10 +1180,10 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private void PublishSoloRepairEscalation(Goal goal, GoalLifecycleState state, string message, string identity,
-        string? findingKey = null)
+        string? findingKey = null, string[]? attributionFindingKeys = null)
     {
         var key = SoloBaselineRepairStore.Key("escalation", goal.Id.Value, identity);
-        if (_store.ReadCheck(key) is not null) return;
+        if (attributionFindingKeys is null && _store.ReadCheck(key) is not null) return;
         using var ownership = new Mutex(false, "mcg-solo-repair-" + SoloBaselineRepairStore.Key(workspace.SqliteStatePath, key));
         try
         {
@@ -1129,8 +1192,13 @@ internal sealed class SoloBaselineRepairCoordinator(
         catch (AbandonedMutexException) { }
         try
         {
+            if (attributionFindingKeys is not null)
+            {
+                PublishAttributionEscalation(goal, state, message, key, attributionFindingKeys);
+                return;
+            }
             if (_store.ReadCheck(key) is not null) return;
-            var legacyAcknowledgment = findingKey is null ? null : ReadLegacyEscalationAcknowledgment(goal.Id.Value, findingKey);
+            var legacyAcknowledgment = findingKey is null ? null : ReadLegacyEscalationAcknowledgment(goal.Id.Value, findingKey)?.Receipt;
             if (legacyAcknowledgment is null && !writeEscalation(goal, state, message, key).Delivered) return;
 
             var acknowledgment = SoloBaselineRepairTransitions.Apply(_store,
@@ -1141,29 +1209,56 @@ internal sealed class SoloBaselineRepairCoordinator(
         finally { ownership.ReleaseMutex(); }
     }
 
-    private SoloRepairCheckReceipt? ReadLegacyEscalationAcknowledgment(string goalId, string findingKey)
+    private void PublishAttributionEscalation(Goal goal, GoalLifecycleState state, string message, string deliveryKey,
+        string[] findingKeys)
+    {
+        var findingSet = SoloBaselineRepairStore.Key(findingKeys);
+        var checkpoint = SoloBaselineRepairTransitions.ReadAttributionEscalationCheckpoint(_store, deliveryKey);
+        if (checkpoint?.FindingSet == findingSet) return;
+
+        var legacyAcknowledgment = checkpoint is null && _store.ReadCheck(deliveryKey) is null
+            ? ReadPreviousAttributionDeliveries(goal.Id.Value, findingKeys) : null;
+        // Use the historical delivery ID when refreshing a record that was already escalated before aggregation.
+        var previousDeliveryKey = legacyAcknowledgment?.Key ?? checkpoint?.PreviousDeliveryKey;
+        if (legacyAcknowledgment is null &&
+            !writeEscalation(goal, state, message, previousDeliveryKey ?? deliveryKey).Delivered) return;
+
+        SoloBaselineRepairTransitions.RecordAttributionEscalationDelivery(_store, deliveryKey,
+            legacyAcknowledgment?.Receipt.Detail ?? message, new(findingSet, previousDeliveryKey));
+    }
+
+    private (string Key, SoloRepairCheckReceipt Receipt)? ReadPreviousAttributionDeliveries(string goalId, string[] findingKeys)
+    {
+        (string Key, SoloRepairCheckReceipt Receipt)? first = null;
+        foreach (var findingKey in findingKeys)
+        {
+            var previousKey = SoloBaselineRepairStore.Key("escalation", goalId, FindingEscalationIdentity(findingKey));
+            var acknowledgment = _store.ReadCheck(previousKey) is { Outcome: "passed", Proof: null } previous
+                ? (previousKey, previous) : ReadLegacyEscalationAcknowledgment(goalId, findingKey);
+            if (acknowledgment is null) return null;
+            first ??= acknowledgment;
+        }
+        return first;
+    }
+
+    private (string Key, SoloRepairCheckReceipt Receipt)? ReadLegacyEscalationAcknowledgment(string goalId, string findingKey)
     {
         // Earlier versions keyed delivery by disposition text. Reuse the receipt when that text identifies this finding.
         foreach (var detail in SoloBaselineRepairTransitions.ReadUnsharedAttributionEscalationDetails(_store, goalId, findingKey))
         {
             var identity = SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, detail);
             var key = SoloBaselineRepairStore.Key("escalation", goalId, identity);
-            if (_store.ReadCheck(key) is { Outcome: "passed", Proof: null } acknowledgment) return acknowledgment;
+            if (_store.ReadCheck(key) is { Outcome: "passed", Proof: null } acknowledgment) return (key, acknowledgment);
         }
         return null;
     }
 
     private GateReadyCandidateRevisionPair? ReadCurrentRevisionObservation(Goal goal)
     {
-        if (GoalWorktrees.TryResolve(workspace.ExecutionDirectory, goal.Id) is not { } path) return null;
-
-        return new(ReadCommit("HEAD"), ReadCommit($"{workspace.IntegrationBranch}^{{commit}}"));
-
-        string? ReadCommit(string reference)
-        {
-            try { return ConductorGitRevisionReader.ReadRequiredCommit(path, reference); }
-            catch (InvalidOperationException) { return null; }
-        }
+        // The revision wait records which refs could be read, even when it cannot proceed.
+        var (branch, main) = SoloRepairInProcessRevisionReader.ReadGoalRevisions(
+            workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id);
+        return branch is null && main is null ? null : new(branch, main);
     }
 
     internal SoloRepairOwningPass OwningPass { get; } = new();

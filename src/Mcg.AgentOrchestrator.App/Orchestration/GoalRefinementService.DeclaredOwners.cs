@@ -53,6 +53,50 @@ internal sealed partial class GoalRefinementService
 
     private sealed record DeclaredOwnershipIssue(string Diagnostic, string? Criterion);
 
+    private async Task<bool> AddBriefGapQuestionsAsync(
+        Goal goal,
+        IReadOnlyList<BriefGap> gaps,
+        IReadOnlyList<ResolvedSpecClarification> resolvedClarifications,
+        IReadOnlyList<RefinedSpecOpenQuestion> existingOpenQuestions,
+        List<RefinedSpecDecision> decisions,
+        List<RefinedSpecOpenQuestion> openQuestions,
+        CancellationToken cancellationToken)
+    {
+        var raised = false;
+        foreach (var gap in gaps)
+        {
+            var topic = gap.TopicKey(goal.AuthoritativeBrief.Version);
+            var resolved = resolvedClarifications.FirstOrDefault(item =>
+                string.Equals(item.TopicKey, topic, StringComparison.OrdinalIgnoreCase));
+            if (resolved is not null)
+            {
+                AddDecisionIfMissing(decisions, gap.Question,
+                    resolved.WasDismissed ? "dismissed by operator" : resolved.Resolution,
+                    $"Brief gap clarification resolved (topic: {topic}).");
+                continue;
+            }
+
+            var existing = existingOpenQuestions.FirstOrDefault(question => ResolveQuestionTopicKey(question) == topic);
+            if (existing is not null)
+            {
+                openQuestions.Add(existing);
+                continue;
+            }
+
+            var kind = gap.Kind.ToString();
+            var key = BuildCorrelationKey(goal.Id, topic);
+            await _raiseCollaborationItem(
+                CollaborationItemType.Clarification, goal.Id.Value, BuildClarificationSubject(topic),
+                $"Question: {gap.Question}\nFork kind: {kind}\nTopic key: {topic}\nCriterion: {gap.Criterion}",
+                key, cancellationToken);
+            raised = true;
+            openQuestions.Add(new RefinedSpecOpenQuestion(key, gap.Question, kind, "Open",
+                TopicKey: topic, NormalizedQuestionKey: BuildNormalizedQuestionKey(kind, topic),
+                Criterion: gap.Criterion, BlastRadius: "high"));
+        }
+        return raised;
+    }
+
     private async Task<bool> AddDeclaredOwnershipQuestionsAsync(
         Goal goal,
         IReadOnlyList<DeclaredOwnershipIssue> issues,

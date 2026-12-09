@@ -23,6 +23,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
     private readonly SelectionSourceTexts _sourceTexts = new();
     private AcceptanceSelectedExecutionInput? _input;
     private AcceptanceSelectedExecutionPlan? _plan;
+    private IReadOnlyDictionary<string, double>? _selectedClassMedians;
     private IReadOnlyList<AcceptanceTestClassDescriptor> _classes = [];
     private IReadOnlyList<AcceptanceTestLane> _actual = [];
     private readonly List<AcceptanceClassOverlapRemoval> _overlapRemovals = [];
@@ -45,7 +46,10 @@ internal sealed class AcceptanceSelectedExecutionSession(
     internal bool Applied => _effectiveMode == AcceptanceSelectedExecutionMode.Enforce && _plan?.HasPlan == true;
     internal Func<IReadOnlyList<AcceptanceTestLane>, IReadOnlyList<AcceptanceTestLane>>? LaneTransform =>
         mode == AcceptanceSelectedExecutionMode.Off ? null : Transform;
-    internal Func<IReadOnlyList<AcceptanceTestLane>, IReadOnlyList<AcceptanceWholeProjectCheck>, IReadOnlyList<AcceptanceTestLane>>? GateTransform =>
+    internal delegate IReadOnlyList<AcceptanceTestLane> GateLaneTransform(IReadOnlyList<AcceptanceTestLane> lanes,
+        IReadOnlyList<AcceptanceWholeProjectCheck> checks, Func<AcceptanceSelectedLaneCostInputs?>? readCosts = null);
+
+    internal GateLaneTransform? GateTransform =>
         mode == AcceptanceSelectedExecutionMode.Off ? null : Transform;
     internal Func<IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck>, IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck>>? ProjectCheckTransform =>
         mode == AcceptanceSelectedExecutionMode.Off ? null : TransformProjectChecks;
@@ -116,10 +120,31 @@ internal sealed class AcceptanceSelectedExecutionSession(
         }).ToArray();
     }
 
+    internal IEnumerable<(string Name, bool IsFallback)> ReadSelectedProjectClassCosts(IEnumerable<Check> checks)
+    {
+        if (!Applied || ProjectChecks.Count == 0) yield break;
+
+        foreach (var check in checks)
+        {
+            if (!check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) ||
+                check.Project is not { } project) continue;
+            var entry = ProjectChecks.FirstOrDefault(item => item.Name == check.Name &&
+                ProjectMatches(project, item.Project));
+            if (entry is null || entry.Lane.SelectedClasses.Count == 0 ||
+                ClassSelection.TryCreate(check) is not { } selection) continue;
+
+            var medians = _selectedClassMedians ??= AcceptanceClassDurationHistoryStore.ReadMedians(
+                worktreePath, (engineSettings?.BalancedLanePool ?? new AcceptanceBalancedLanePoolSettings()).HistoryWindow);
+            foreach (var name in entry.Lane.SelectedClasses.Where(selection.Includes))
+                yield return (name, !AcceptanceLaneSortEstimate.TryGetClassMedian(name, medians, out _));
+        }
+    }
+
     internal IReadOnlyList<AcceptanceTestLane> Transform(IReadOnlyList<AcceptanceTestLane> lanes) => Transform(lanes, []);
 
     internal IReadOnlyList<AcceptanceTestLane> Transform(IReadOnlyList<AcceptanceTestLane> lanes,
-        IReadOnlyList<AcceptanceWholeProjectCheck> wholeProjectChecks)
+        IReadOnlyList<AcceptanceWholeProjectCheck> wholeProjectChecks,
+        Func<AcceptanceSelectedLaneCostInputs?>? readCosts = null)
     {
         if (mode == AcceptanceSelectedExecutionMode.Off) return lanes;
         _actual = lanes;
@@ -203,11 +228,16 @@ internal sealed class AcceptanceSelectedExecutionSession(
                     }
                     wholeChangedTestProjects = seeds.WholeProjects;
                 }
+                var costInputs = _effectiveMode == AcceptanceSelectedExecutionMode.Enforce &&
+                    input.Selection.Outcome == ReverseDependencySelectionOutcome.Resolved && lanes.Count > 0
+                        ? readCosts?.Invoke() : null;
+                _selectedClassMedians = costInputs?.ClassMedians;
                 _plan = AcceptanceSelectedExecutionPlan.Create(changedFiles, input.Selection, lanes, input.Classes,
                     lanes.Where(lane => AcceptanceSelectedExecutionPlan.IsDefaultFloor(lane.Name))
                         .Select(lane => lane.Name).ToArray(), input.GuardClasses,
                     obligationSelectors ?? input.ObligationSelectors, Inventories, projectReachAvailable, SelectableInventories,
-                    wholeChangedTestProjects, input.AssemblyScanReasons, input.SupportSelections, input.SupportProjectClasses);
+                    wholeChangedTestProjects, input.AssemblyScanReasons, input.SupportSelections, input.SupportProjectClasses,
+                    costInputs);
                 IReadOnlyList<AcceptanceTestClassDescriptor> ReadProject(string project)
                 {
                     try { return input.ProjectClasses?.Invoke(project) ?? []; }
@@ -227,6 +257,8 @@ internal sealed class AcceptanceSelectedExecutionSession(
 
     internal bool ExcludesLane(string name) => Applied &&
         _plan!.Lanes.Any(lane => lane.Name == name && lane.Disposition == "skipped");
+
+    internal bool RepackedLane(string name) => Applied && _plan!.RepackedSourceLanes.Contains(name, StringComparer.Ordinal);
 
     internal (IReadOnlyList<Check> Checks, IReadOnlyList<AcceptanceTestLane> Lanes) RemoveClassOverlap(
         IReadOnlyList<Check> dispatched, IReadOnlyList<AcceptanceTestLane> lanes, IReadOnlyList<Check> required,
@@ -308,7 +340,8 @@ internal sealed class AcceptanceSelectedExecutionSession(
                     {
                         Filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(kept.Arguments, [])!,
                         ExclusiveResourceKeys = kept.ExclusiveResourceKeys,
-                        RequiresBuildSystemChange = kept.RequiresBuildSystemChange
+                        RequiresBuildSystemChange = kept.RequiresBuildSystemChange,
+                        SelectedCosts = kept.SelectedCosts
                     });
             }
         }
@@ -371,7 +404,8 @@ internal sealed class AcceptanceSelectedExecutionSession(
                 foreach (var lane in lanes.Where(lane => IsExecutionLane(selection.Check, selection.Filter, lane)))
                     updatedLanes[lane.Name] = lane with
                     {
-                        Filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(rewritten.Arguments, [])!
+                        Filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(rewritten.Arguments, [])!,
+                        SelectedCosts = rewritten.SelectedCosts
                     };
             }
         }
@@ -406,7 +440,8 @@ internal sealed class AcceptanceSelectedExecutionSession(
     };
 
     private static Check RewriteOverlapCheck(Check check, IReadOnlyList<string>? narrowedArguments = null,
-        IReadOnlyList<string>? resourceKeys = null, bool? requiresBuildSystemChange = null)
+        IReadOnlyList<string>? resourceKeys = null, bool? requiresBuildSystemChange = null,
+        IReadOnlyList<string>? removedClasses = null)
     {
         // Dotnet checks cannot declare an environment. An absent environment must stay unset.
         check.ValidateEnvironment();
@@ -420,6 +455,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
             RequiresBuildSystemChange = requiresBuildSystemChange ?? check.RequiresBuildSystemChange,
             IsResolvedInfrastructureLane = narrowedArguments is not null || check.IsResolvedInfrastructureLane,
             AllowsEmptySelection = narrowedArguments is not null || check.AllowsEmptySelection,
+            SelectedCosts = check.SelectedCosts?.Without(removedClasses ?? []),
             IsFocusedEvidenceSelection = check.IsFocusedEvidenceSelection, FocusedEvidenceTokens = check.FocusedEvidenceTokens,
             FocusedEvidenceSelections = check.FocusedEvidenceSelections, FocusedEvidenceMatchedClasses = check.FocusedEvidenceMatchedClasses
         };
@@ -480,7 +516,7 @@ internal sealed class AcceptanceSelectedExecutionSession(
             var filterIndex = arguments.FindLastIndex(argument => argument.Equals("--filter", StringComparison.OrdinalIgnoreCase));
             if (filterIndex < 0) arguments.AddRange(["--filter", filter]);
             else arguments[filterIndex + 1] = filter;
-            return RewriteOverlapCheck(Check, narrowedArguments: arguments.ToArray());
+            return RewriteOverlapCheck(Check, narrowedArguments: arguments.ToArray(), removedClasses: removed);
         }
     }
 

@@ -80,7 +80,7 @@ internal static class GateAttemptFileKinds
         new("lane.json", Lifetime.RetainedEvidence,
             new Consumer("SshRemoteLaneExecutor.PrepareStaging.MatchesLane", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneExecutor.cs:77")),
         new("job.json", Lifetime.RetainedEvidence,
-            new Consumer("OpenSSH scp upload in SshRemoteLaneExecutor.SubmitAsync", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneExecutor.cs:165")),
+            new Consumer("OpenSSH scp upload in SshRemoteLaneExecutor.SubmitAsync", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneExecutor.cs:168")),
         new(ExecutorToolsDigest.ManifestFileName, Lifetime.RetainedEvidence,
             new Consumer("SshRemoteLaneExecutor.CheckToolsDigestAsync", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneExecutor.cs:205")),
         new("runner-state.json", Lifetime.RetainedEvidence,

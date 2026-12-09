@@ -83,11 +83,6 @@ public abstract class ConductorBatchLoopTests
         Func<Goal, bool>? isVerificationGateSatisfied = null,
         GateReadyCandidateProjector? gateReadyCandidateProjector = null,
         Func<
-            ConductorAcceptanceCohortSelection,
-            IReadOnlyList<Goal>,
-            ConductorAutonomyPolicy,
-            ConductorAcceptanceCohortRunResult>? runAcceptanceCohort = null,
-        Func<
             ConductorMergeTrainSelection,
             IReadOnlyList<Goal>,
             ConductorAutonomyPolicy,
@@ -136,7 +131,6 @@ public abstract class ConductorBatchLoopTests
             recheckPreLandingRebaseConflict: recheckPreLandingRebaseConflict,
             isVerificationGateSatisfied: isVerificationGateSatisfied,
             gateReadyCandidateProjector: gateReadyCandidateProjector,
-            runAcceptanceCohort: runAcceptanceCohort,
             runMergeTrain: runMergeTrain,
             tryAcquireEvidenceMutationLease: tryAcquireEvidenceMutationLease,
             getEvidenceMutationLease: getEvidenceMutationLease,

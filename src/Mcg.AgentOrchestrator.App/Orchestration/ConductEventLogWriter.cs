@@ -29,6 +29,7 @@ internal sealed class ConductEventLogWriter
     private readonly string _requiredEventMutexName;
     private readonly ChangeStreamWriter _changes;
     private readonly object _lock = new();
+    private int _recordingLossReported;
 
     public ConductEventLogWriter(
         string path,
@@ -125,10 +126,22 @@ internal sealed class ConductEventLogWriter
         return AppendRequired(record.EventId, () => JsonSerializer.Serialize(record, JsonOptions) + Environment.NewLine);
     }
 
-    private bool AppendRequired(string? eventId, Func<string> serialize)
+    internal Exception? AppendGateProgress(string goalId, string detail)
+    {
+        Exception? recordingLoss = null;
+        AppendRequired(null, () => Serialize("gate-progress", goalId, detail, timestamp: null),
+            failure => recordingLoss = failure);
+        return recordingLoss;
+    }
+
+    internal bool TryClaimRecordingLossReport() =>
+        Interlocked.Exchange(ref _recordingLossReported, 1) == 0;
+
+    private bool AppendRequired(string? eventId, Func<string> serialize, Action<Exception>? captureRecordingLoss = null)
     {
         lock (_lock)
         {
+            var staged = false;
             try
             {
                 _beforeRequiredEventDrain?.Invoke();
@@ -153,18 +166,19 @@ internal sealed class ConductEventLogWriter
                         var stagingPath = Path.Combine(pendingDirectory, $"{logName}.pending-stage.tmp");
                         File.WriteAllText(stagingPath, serialize());
                         File.Move(stagingPath, pendingPath, overwrite: true);
+                        staged = true;
                     }
 
                     DrainRequiredEventsUnderGate();
                     return !File.Exists(pendingPath);
                 });
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || captureRecordingLoss is not null)
             {
-                return false;
-            }
-            catch (UnauthorizedAccessException)
-            {
+                // After staging, the drain either leaves the pending file or has already
+                // appended the event. Another writer may drain it before this catch runs.
+                if (!staged)
+                    captureRecordingLoss?.Invoke(ex);
                 return false;
             }
         }
@@ -450,7 +464,14 @@ internal sealed class ConductEventLogWriter
                 $"{Path.GetFileNameWithoutExtension(_path)}-{stamp}-{index}{info.Extension}");
         }
 
-        File.Move(_path, candidate);
+        try
+        {
+            File.Move(_path, candidate);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Keep appending to the active file. Its size makes the next append retry rotation.
+        }
     }
 }
 

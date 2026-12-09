@@ -3,6 +3,9 @@ using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
+internal sealed record AcceptanceSelectedLaneCostInputs(IReadOnlyDictionary<string, double> ClassMedians,
+    Func<AcceptanceTestLane, double> LaneLevelSeconds, AcceptanceBalancedLanePoolSettings? Pool = null);
+
 // A complete, translated candidate plan, or a full-gate decision. Never a partial selection.
 internal sealed record AcceptanceSelectedExecutionPlan(
     ReverseDependencySelectionOutcome Outcome, string? FullGateReason,
@@ -16,6 +19,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
     public IReadOnlyList<AcceptanceSelectedExecutionProjectCheckEntry> ProjectChecks { get; init; } = [];
     public IReadOnlyList<AssemblyScanningGuardTestClasses.SelectionReason>? AssemblyScanReasons { get; init; }
     public IReadOnlyList<ImpactReplayChangedSupportFileSummary>? SupportSelections { get; init; }
+    internal IReadOnlyList<string> RepackedSourceLanes { get; init; } = [];
 
     internal bool HasPlan => Outcome == ReverseDependencySelectionOutcome.Resolved;
 
@@ -29,7 +33,8 @@ internal sealed record AcceptanceSelectedExecutionPlan(
         IReadOnlySet<string>? changedTestProjects = null,
         IReadOnlyList<AssemblyScanningGuardTestClasses.SelectionReason>? assemblyScanReasons = null,
         IReadOnlyList<ImpactReplayChangedSupportFileSummary>? supportSelections = null,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? supportProjectClasses = null)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? supportProjectClasses = null,
+        AcceptanceSelectedLaneCostInputs? costInputs = null)
     {
         var obligations = new HashSet<string>(StringComparer.Ordinal);
         var methodFormResolutions = new List<AcceptanceSelectedExecutionMethodFormResolution>();
@@ -144,6 +149,8 @@ internal sealed record AcceptanceSelectedExecutionPlan(
 
         var execution = new List<AcceptanceTestLane>();
         var records = new List<AcceptanceSelectedExecutionLane>();
+        var descriptors = costInputs is null ? null : classes.DistinctBy(item => item.FullName)
+            .ToDictionary(item => item.FullName, StringComparer.Ordinal);
         foreach (var lane in lanes)
         {
             var translated = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(lane.Filter).ToArray();
@@ -154,25 +161,46 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             var skipped = eligible.Except(retained, StringComparer.Ordinal).ToArray();
             var disposition = whole ? "retained" : retained.Length == 0 ? "skipped" : "narrowed";
             string? filter = null;
-            if (whole) execution.Add(lane);
-            else if (retained.Length > 0)
+            if (whole || retained.Length > 0)
             {
-                // Membership has already intersected the original inclusion and class exclusions.
-                // Preserve every exclusion, including traits, in the executable filter as well.
-                var exclusions = Regex.Split(lane.Filter, @"[&|]").Select(token => token.Trim().Trim('(', ')').Trim())
-                    .Where(token => token.Contains("!=", StringComparison.Ordinal) || token.Contains("!~", StringComparison.Ordinal));
-                filter = "(" + string.Join('|', retained.Select(name => "FullyQualifiedName=" + name)) + ")";
-                foreach (var exclusion in exclusions) filter += "&" + exclusion;
-                _ = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(filter).ToArray();
-                execution.Add(lane with { Filter = filter, AllowsEmptySelection = true });
+                AcceptanceSelectedLaneCosts? selectedCosts = null;
+                if (costInputs is not null && retained.Length > 0)
+                {
+                    var classSeconds = new Dictionary<string, double>(retained.Length, StringComparer.Ordinal);
+                    var fallbackClasses = new HashSet<string>(StringComparer.Ordinal);
+                    double? laneSeconds = null;
+                    double LaneLevelSeconds() => laneSeconds ??= costInputs.LaneLevelSeconds(lane);
+                    foreach (var name in retained)
+                    {
+                        classSeconds.Add(name, AcceptanceLaneSortEstimate.ResolveClassSeconds(
+                            name, costInputs.ClassMedians, LaneLevelSeconds, eligible.Length, out var isFallback));
+                        if (isFallback) fallbackClasses.Add(name);
+                    }
+
+                    var singleGroup = retained.Select(name => AcceptanceBalancedLanePacker.CollectionGroup(descriptors![name]))
+                        .Distinct(StringComparer.Ordinal).Take(2).Count() == 1;
+                    selectedCosts = new(classSeconds, singleGroup, fallbackClasses);
+                }
+                if (whole)
+                    execution.Add(selectedCosts is null ? lane : lane with { SelectedCosts = selectedCosts });
+                else
+                {
+                    // Membership has already intersected the original inclusion and class exclusions.
+                    // Preserve every exclusion, including traits, in the executable filter as well.
+                    filter = SelectionFilter(retained, Exclusions(lane.Filter));
+                    execution.Add(lane with { Filter = filter, AllowsEmptySelection = true, SelectedCosts = selectedCosts });
+                }
             }
             records.Add(new(lane.Name, disposition, retained, skipped, filter ?? (whole ? lane.Filter : null)));
         }
+        var repackedSourceLanes = costInputs?.Pool is { } pool
+            ? RepackSelectedPools(execution, lanes, records, descriptors!, pool) : [];
         return new(ReverseDependencySelectionOutcome.Resolved, supportReason, execution, records, floorLanes,
             guards.Order(StringComparer.Ordinal).ToArray(), obligations.Order(StringComparer.Ordinal).ToArray())
         {
             MethodFormResolutions = methodFormResolutions.ToArray(), WholeProjectCoverage = coverage.ToArray(),
             AssemblyScanReasons = assemblyScanReasons, SupportSelections = supportSelections,
+            RepackedSourceLanes = repackedSourceLanes,
             UnresolvedObligationSelectors = unresolved.Select(item =>
                 AcceptanceUnresolvedObligationSelector.Create(item.Selector, classes, item.WellFormed)).ToArray(),
             ProjectChecks = selectableProjects.Select(CreateProjectEntry).ToArray()
@@ -187,6 +215,73 @@ internal sealed record AcceptanceSelectedExecutionPlan(
                 forcedProjects.Any(project => AcceptancePolicyShardPlanner.ProjectMatches(check.Project, project)) ||
                 projectMatches.Except(check.Classes.Select(item => item.FullName), StringComparer.Ordinal).Any();
             return AcceptanceSelectedExecutionProjectCheckEntry.Create(check, requiredNames, floorLanes, projectReachAvailable, whole);
+        }
+    }
+
+    private static IEnumerable<string> Exclusions(string filter) =>
+        Regex.Split(filter, @"[&|]").Select(token => token.Trim().Trim('(', ')').Trim())
+            .Where(token => token.Contains("!=", StringComparison.Ordinal) || token.Contains("!~", StringComparison.Ordinal));
+
+    private static string SelectionFilter(IEnumerable<string> names, IEnumerable<string> exclusions)
+    {
+        var filter = "(" + string.Join('|', names.Select(name => "FullyQualifiedName=" + name)) + ")" +
+            string.Concat(exclusions.Select(exclusion => "&" + exclusion));
+        _ = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(filter).ToArray();
+        return filter;
+    }
+
+    private static IReadOnlyList<string> RepackSelectedPools(List<AcceptanceTestLane> execution, IReadOnlyList<AcceptanceTestLane> source,
+        IReadOnlyList<AcceptanceSelectedExecutionLane> records, IReadOnlyDictionary<string, AcceptanceTestClassDescriptor> descriptors,
+        AcceptanceBalancedLanePoolSettings pool)
+    {
+        var names = source.Select(lane => lane.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var repacked = new List<string>();
+        Repack(pool.LaneNamePrefix, pool.LaneCount);
+        foreach (var constraint in pool.IsolationConstraints ?? [])
+            Repack(constraint.Name, constraint.LaneCount);
+        return repacked;
+
+        void Repack(string prefix, int count)
+        {
+            var poolNames = Enumerable.Range(1, count).Select(index => $"{prefix} {index}").ToHashSet(StringComparer.Ordinal);
+            var lanes = execution.Where(lane => poolNames.Contains(lane.Name)).ToArray();
+            if (!lanes.Any(lane => lane.SelectedCosts?.Seconds > AcceptanceBalancedLanePacker.SelectedTargetSeconds) ||
+                records.Any(record => record.Disposition == "retained" && poolNames.Contains(record.Name)))
+                return;
+            var exclusions = Exclusions(lanes[0].Filter).ToHashSet(StringComparer.Ordinal);
+            if (lanes.Skip(1).Any(lane => !exclusions.SetEquals(Exclusions(lane.Filter))))
+                return;
+            var costs = lanes.SelectMany(lane => lane.SelectedCosts!.ClassSeconds).ToArray();
+            if (costs.Any(item => descriptors[item.Key].CollectionUnknown) ||
+                costs.Select(item => item.Key).Distinct(StringComparer.Ordinal).Count() != costs.Length)
+                return;
+
+            var resourcesByClass = lanes.SelectMany(lane => lane.SelectedCosts!.ClassSeconds.Keys
+                    .Select(name => (Name: name, Lane: lane)))
+                .ToDictionary(item => item.Name, item => item.Lane, StringComparer.Ordinal);
+            var fallbackClasses = lanes.SelectMany(lane => lane.SelectedCosts!.ClassSeconds.Keys.Where(lane.SelectedCosts.IsFallback))
+                .ToHashSet(StringComparer.Ordinal);
+            var packed = AcceptanceBalancedLanePacker.PackSelected(
+                costs.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal), descriptors, lanes.Length, fallbackClasses);
+            var insertAt = execution.IndexOf(lanes[0]);
+            repacked.AddRange(lanes.Select(lane => lane.Name));
+            execution.RemoveAll(lane => poolNames.Contains(lane.Name));
+            var next = 1;
+            foreach (var bin in packed)
+            {
+                string name;
+                do { name = $"{prefix} selected {next++}"; } while (!names.Add(name));
+                var sources = bin.ClassSeconds.Keys.Select(key => resourcesByClass[key]).Distinct().ToArray();
+                execution.Insert(insertAt++, new(name,
+                    SelectionFilter(bin.ClassSeconds.Keys.Order(StringComparer.Ordinal), exclusions), bin.Seconds)
+                {
+                    AllowsEmptySelection = true,
+                    SelectedCosts = bin,
+                    ExclusiveResourceKeys = sources.SelectMany(lane => lane.ExclusiveResourceKeys)
+                        .Distinct(StringComparer.Ordinal).ToArray(),
+                    RequiresBuildSystemChange = sources.Any(lane => lane.RequiresBuildSystemChange)
+                });
+            }
         }
     }
 

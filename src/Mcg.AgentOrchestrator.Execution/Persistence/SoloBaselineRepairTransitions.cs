@@ -24,6 +24,8 @@ internal readonly record struct SoloRepairCheckTransitionOutcome(
     internal bool IsTerminal => State is SoloRepairCheckState.CheckCompleted or SoloRepairCheckState.CheckUnresolved;
 }
 
+internal sealed record SoloRepairAttributionEscalationCheckpoint(string FindingSet, string? PreviousDeliveryKey);
+
 internal static class SoloBaselineRepairTransitions
 {
     internal const int RevisionWaitTickLimit = 10;
@@ -237,23 +239,35 @@ internal static class SoloBaselineRepairTransitions
             row?.Disposition, row?.FirstWaitAt);
     }
 
-    internal static string? ReadEscalatedAttribution(SoloBaselineRepairStore store, string goal, string? candidate, string? main) =>
-        ReadEscalatedAttributionFinding(store, goal, candidate, main)?.Detail;
-
-    internal static (string FindingKey, string Detail)? ReadEscalatedAttributionFinding(
-        SoloBaselineRepairStore store, string goal, string? candidate, string? main)
+    internal static string? ReadEscalatedAttribution(SoloBaselineRepairStore store, string goal, string? candidate, string? main)
     {
         if (candidate is null || main is null) return null;
         using var db = store.Open();
-        using var command = SoloBaselineRepairStore.Command(db, """
+        using var command = EscalatedAttributionQuery(db, goal, candidate, main);
+        using var rows = command.ExecuteReader();
+        return rows.Read() ? rows.GetString(1) : null;
+    }
+
+    internal static IReadOnlyList<(string FindingKey, string Detail)> ReadEscalatedAttributionFindings(
+        SoloBaselineRepairStore store, string goal, string? candidate, string? main)
+    {
+        if (candidate is null || main is null) return [];
+        using var db = store.Open();
+        using var command = EscalatedAttributionQuery(db, goal, candidate, main);
+        using var rows = command.ExecuteReader();
+        var findings = new List<(string FindingKey, string Detail)>();
+        while (rows.Read()) findings.Add((rows.GetString(0), rows.GetString(1)));
+        return findings;
+    }
+
+    private static SqliteCommand EscalatedAttributionQuery(SqliteConnection db, string goal, string candidate, string main) =>
+        SoloBaselineRepairStore.Command(db, """
             SELECT finding_key, disposition_detail FROM solo_repair_attribution_wait
             WHERE goal = $goal AND candidate = $candidate AND main = $main AND state = $state
-            ORDER BY finding_key LIMIT 1
+                AND disposition_detail IS NOT NULL
+            ORDER BY finding_key
             """, ("$goal", goal), ("$candidate", candidate), ("$main", main),
             ("$state", nameof(SoloRepairAttributionState.AttributionEscalated)));
-        using var row = command.ExecuteReader();
-        return row.Read() && !row.IsDBNull(1) ? (row.GetString(0), row.GetString(1)) : null;
-    }
 
     internal static IReadOnlyList<string> ReadUnsharedAttributionEscalationDetails(
         SoloBaselineRepairStore store, string goal, string findingKey)
@@ -488,6 +502,8 @@ internal static class SoloBaselineRepairTransitions
                 return LinkDependent(transaction, link, group, now);
             case SoloRepairBindingEvent.Withdraw withdrawal:
                 return WithdrawDependent(transaction, withdrawal, group, now);
+            case SoloRepairBindingEvent.ReleaseEscalated release:
+                return ReleaseEscalatedDependent(transaction, release, state, now);
             case SoloRepairBindingEvent.DeadlineObserved observation:
                 if (observation.IntakeIdentity != group?.IntakeIdentity)
                     return BindingRejected(state, SoloRepairBindingRejection.StaleIntakeIdentity);
@@ -601,6 +617,32 @@ internal static class SoloBaselineRepairTransitions
             """, withdrawal.GroupKey, ("$goal", withdrawal.Dependent), ("$generation", row.Generation + 1),
             ("$detail", withdrawal.Reason.ToString()), ("$now", now));
         return BindingApplied(state, SoloRepairLinkState.Withdrawn);
+    }
+
+    private static SoloRepairBindingTransitionOutcome ReleaseEscalatedDependent(SqliteTransaction transaction,
+        SoloRepairBindingEvent.ReleaseEscalated release, SoloRepairGroupState group, long now)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(release.RetirementAttempt);
+        var row = ReadBindingLink(transaction, release.GroupKey, release.Dependent);
+        var current = row?.State ?? SoloRepairLinkState.Absent;
+        var prefix = $"{release.Reason} after Escalated (";
+        var suffix = $"): {release.RetirementAttempt}";
+        if (row is { State: SoloRepairLinkState.Withdrawn, DispositionDetail: { } detail } &&
+            row.Generation == release.Generation + 1 && detail.StartsWith(prefix, StringComparison.Ordinal) &&
+            detail.EndsWith(suffix, StringComparison.Ordinal))
+            return BindingReplay(group, current);
+        if (row is not { State: SoloRepairLinkState.Escalated })
+            return BindingRejected(group, SoloRepairBindingRejection.NotEscalated, current);
+        if (row.Generation != release.Generation)
+            return BindingRejected(group, SoloRepairBindingRejection.StaleLinkGeneration, current);
+
+        Write(transaction, """
+            UPDATE solo_repair_dependency SET state = 'Withdrawn', generation = $generation,
+                disposition_detail = $detail, disposition_at_utc_ticks = $now
+            WHERE group_key = $key AND goal = $goal
+            """, release.GroupKey, ("$goal", release.Dependent), ("$generation", row.Generation + 1),
+            ("$detail", prefix + row.DispositionDetail + suffix), ("$now", now));
+        return BindingApplied(group, SoloRepairLinkState.Withdrawn);
     }
 
     private static SoloRepairBindingTransitionOutcome ObserveBinding(SqliteTransaction transaction,
@@ -724,14 +766,15 @@ internal static class SoloBaselineRepairTransitions
     private static RepairBindingLinkRow? ReadBindingLink(SqliteTransaction transaction, string key, string dependent)
     {
         using var command = SoloBaselineRepairStore.Command(transaction.Connection!, """
-            SELECT COALESCE(state, 'Linked'), linked_at_utc_ticks, satisfied_at_utc_ticks, group_fault_tick, COALESCE(generation, 0)
+            SELECT COALESCE(state, 'Linked'), linked_at_utc_ticks, satisfied_at_utc_ticks, group_fault_tick,
+                COALESCE(generation, 0), disposition_detail
             FROM solo_repair_dependency WHERE group_key = $key AND goal = $goal
             """, ("$key", key), ("$goal", dependent));
         command.Transaction = transaction;
         using var row = command.ExecuteReader();
         return row.Read() ? new(Enum.Parse<SoloRepairLinkState>(row.GetString(0)), row.IsDBNull(1) ? null : row.GetInt64(1),
             row.IsDBNull(2) ? null : row.GetInt64(2), row.IsDBNull(3) ? null : Guid.ParseExact(row.GetString(3), "N"),
-            row.GetInt64(4)) : null;
+            row.GetInt64(4), row.IsDBNull(5) ? null : row.GetString(5)) : null;
     }
 
     internal static long ReadLinkGeneration(SqliteTransaction transaction, string key, string dependent) =>
@@ -758,7 +801,7 @@ internal static class SoloBaselineRepairTransitions
         long? DispositionAt);
 
     private sealed record RepairBindingLinkRow(
-        SoloRepairLinkState State, long? LinkedAt, long? SatisfiedAt, Guid? FaultTick, long Generation);
+        SoloRepairLinkState State, long? LinkedAt, long? SatisfiedAt, Guid? FaultTick, long Generation, string? DispositionDetail);
 
     internal static bool AdmitsLaunch(SoloBaselineRepairStore store, string key, TimeProvider clock)
     {
@@ -777,6 +820,39 @@ internal static class SoloBaselineRepairTransitions
         var outcome = ApplyInTransaction(store, checkEvent, clock.GetUtcNow().UtcTicks, transaction);
         transaction.Commit();
         return outcome;
+    }
+
+    internal static SoloRepairAttributionEscalationCheckpoint? ReadAttributionEscalationCheckpoint(
+        SoloBaselineRepairStore store, string deliveryKey)
+    {
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT json_extract(result, '$.AttributionEscalation')
+            FROM solo_repair_check WHERE request_key = $key
+            """, ("$key", deliveryKey));
+        return command.ExecuteScalar() is string checkpoint
+            ? JsonSerializer.Deserialize<SoloRepairAttributionEscalationCheckpoint>(checkpoint)
+                ?? throw new InvalidOperationException($"Invalid attribution escalation checkpoint {deliveryKey}.")
+            : null;
+    }
+
+    internal static void RecordAttributionEscalationDelivery(SoloBaselineRepairStore store, string deliveryKey,
+        string detail, SoloRepairAttributionEscalationCheckpoint checkpoint)
+    {
+        using var db = store.Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var acknowledgment = ApplyInTransaction(store, new SoloRepairCheckEvent.AcknowledgeEffect(deliveryKey, detail),
+            0, transaction);
+        if (acknowledgment.Kind == SoloRepairCheckTransitionKind.Rejected)
+            throw new InvalidOperationException($"Solo repair escalation {deliveryKey} acknowledgment rejected: {acknowledgment.Rejection}.");
+
+        // The receipt retains first-delivery evidence. Its checkpoint follows the latest inbox contents.
+        if (Write(transaction, """
+            UPDATE solo_repair_check SET result = json_set(result, '$.AttributionEscalation', json($checkpoint))
+            WHERE request_key = $key
+            """, deliveryKey, ("$checkpoint", JsonSerializer.Serialize(checkpoint))) != 1)
+            throw new InvalidOperationException($"Attribution escalation checkpoint {deliveryKey} was not recorded.");
+        transaction.Commit();
     }
 
     private static SoloRepairCheckTransitionOutcome ApplyInTransaction(SoloBaselineRepairStore store,

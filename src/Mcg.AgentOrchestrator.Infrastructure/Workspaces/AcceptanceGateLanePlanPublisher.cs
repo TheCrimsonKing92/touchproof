@@ -19,8 +19,13 @@ internal static class AcceptanceGateLanePlanPublisher
         var skipped = new List<AcceptanceGateLaneSkip>();
         var broad = manifestChecks.Where(IsBroadInfrastructureTestCheck).ToArray();
         var focused = requiredChecks.Where(IsFocusedProjectDotnetCheck).ToArray();
-        foreach (var lane in candidates)
+        foreach (var lane in candidates.Concat(selected).DistinctBy(lane => lane.Name, StringComparer.Ordinal))
         {
+            if (selectedExecution?.RepackedLane(lane.Name) == true)
+            {
+                skipped.Add(new(lane.Name, "repacked"));
+                continue;
+            }
             var executionLane = selected.FirstOrDefault(item => item.Name == lane.Name) ?? lane;
             bool Contains(IReadOnlyList<AcceptanceManifestCheck> checks) => checks.Any(check => Matches(check, executionLane));
             // Actual dispatch wins: attribution can restore a lane excluded by an earlier stage.
