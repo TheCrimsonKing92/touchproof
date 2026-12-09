@@ -428,8 +428,10 @@ public sealed class InProcessGitFunnelEquivalenceTests
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, ".git"), "*", SearchOption.AllDirectories))
             initFiles.Add(Path.GetRelativePath(Path.Combine(root, ".git"), file), File.ReadAllBytes(file));
         File.WriteAllText(Path.Combine(root, "seed.txt"), "seed\n", new UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(Path.Combine(root, "seed.txt"), new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc));
         Call("add", "seed.txt");
         Call("commit", "-m", "Seed");
+        Call("update-index", "--refresh");
         var first = Call("rev-parse", "HEAD");
         Call("branch", "spare");
         Directory.CreateDirectory(Path.Combine(root, "nested"));
@@ -441,6 +443,18 @@ public sealed class InProcessGitFunnelEquivalenceTests
         File.WriteAllText(Path.Combine(root, "seed.txt"), "pathspec update\n");
         Call("commit", "-m", "Select tracked path", "--", "seed.txt");
         var child = Call("rev-parse", "--verify", "HEAD");
+        Call("merge-base", "--is-ancestor", first, "HEAD");
+        Call("merge-base", first, "HEAD");
+        Call("rev-list", "--count", "HEAD");
+        Call("rev-list", "--parents", "-1", "HEAD");
+        Call("symbolic-ref", "HEAD");
+        Call("config", "core.logallrefupdates", "false");
+        var headLog = Path.Combine(root, ".git", "logs", "HEAD");
+        File.Move(headLog, headLog + ".saved");
+        Call("symbolic-ref", "HEAD", "refs/heads/spare");
+        Call("symbolic-ref", "HEAD", "refs/heads/main");
+        File.Move(headLog + ".saved", headLog);
+        Call("config", "core.logallrefupdates", "true");
         Call("checkout", "-b", "feature");
         Call("switch", "-c", "another");
         Call("branch", "explicit", "main");
