@@ -81,10 +81,9 @@ internal sealed partial class GoalDispatchOperations
                 var profileName = WorkerProfileDispatcher.ResolveSubscriptionProfileName(seat);
                 var (hold, signedIn) = providerAvailability.GetAvailabilityForProfile(profileName, seat.Model.ProviderName);
                 if (hold is null && (!signedIn || !goal.Timeline.Any(evt =>
-                        evt.TaskId == task.Id && evt.Kind == ProgressKind.TaskNote &&
-                        evt.Message.StartsWith(
-                            $"{ProviderUnavailableHold.ReasonCode}: provider={seat.Model.ProviderName}; profile={profileName};",
-                            StringComparison.Ordinal))))
+                        evt.TaskId == task.Id && evt.ProviderUnavailableHold is { } priorHold &&
+                        priorHold.AssignedAgentId == seat.Id && priorHold.Provider == seat.Model.ProviderName &&
+                        string.Equals(priorHold.ProfileName, profileName, StringComparison.OrdinalIgnoreCase))))
                     continue;
 
                 omittedTaskIds.Add(task.Id);
@@ -289,9 +288,14 @@ internal sealed partial class GoalDispatchOperations
     internal static ReadyBlockedDiagnostic RecordProviderUnavailableBlock(AgentOrchestratorKernel kernel, Goal goal,
         TaskSpec task, ProviderUnavailableHold hold)
     {
-        var note = $"{ProviderUnavailableHold.ReasonCode}: {hold.Details}; receipt={hold.EvidenceReceipt}";
-        if (!goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.Kind == ProgressKind.TaskNote && evt.Message == note))
-            kernel.RecordTaskNote(goal.Id, task.Id, note, correctionSource: CriteriaCorrectionSource.AgentIntent);
+        var receipt = new ProviderUnavailableHoldReceipt(task.AssignedAgentId, hold.Provider, hold.ProfileName, hold.State,
+            hold.ObservedAt, hold.Fix);
+        if (!goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.ProviderUnavailableHold == receipt))
+        {
+            var note = $"{ProviderUnavailableHold.ReasonCode}: {hold.Details}; receipt={hold.EvidenceReceipt}";
+            kernel.RecordTaskNote(goal.Id, task.Id, note, correctionSource: CriteriaCorrectionSource.AgentIntent,
+                providerUnavailableHold: receipt);
+        }
         return new ReadyBlockedDiagnostic(goal.Id.Value[..8], TaskDisplayNumber.Resolve(goal, task.Id),
             task.Id.Value, hold.ProfileName, ProviderUnavailableHold.ReasonCode, [hold.Details]);
     }

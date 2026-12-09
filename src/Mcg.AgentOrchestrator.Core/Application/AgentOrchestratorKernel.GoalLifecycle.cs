@@ -282,8 +282,8 @@ public sealed partial class AgentOrchestratorKernel
     }
 
     public TaskSpec RecordTaskNote(
-        GoalId goalId, TaskId taskId, string message,
-        CriteriaCorrectionSource correctionSource = CriteriaCorrectionSource.Operator, DateTimeOffset? operatorIntentCreatedAt = null)
+        GoalId goalId, TaskId taskId, string message, CriteriaCorrectionSource correctionSource = CriteriaCorrectionSource.Operator,
+        DateTimeOffset? operatorIntentCreatedAt = null, ProviderUnavailableHoldReceipt? providerUnavailableHold = null)
     {
         var goal = GetGoal(goalId);
         var task = goal.FindTask(taskId);
@@ -292,9 +292,9 @@ public sealed partial class AgentOrchestratorKernel
         {
             throw new ArgumentException("Task note message cannot be empty.", nameof(message));
         }
-
         RecordEffectiveAcceptanceCriteriaCorrections(goal, taskId, ProgressKind.TaskNote, noteMessage, correctionSource);
-        Append(goal, taskId, ProgressKind.TaskNote, noteMessage, operatorIntentCreatedAt: operatorIntentCreatedAt);
+        Append(goal, taskId, ProgressKind.TaskNote, noteMessage,
+            operatorIntentCreatedAt: operatorIntentCreatedAt, providerUnavailableHold: providerUnavailableHold);
         return task;
     }
 

@@ -106,6 +106,14 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         await fixture.Evidence.SaveAsync(restored);
         restored = await fixture.Evidence.LoadAsync();
+        var holdEvent = Assert.Single(restored.GetGoal(goalId).Timeline,
+            item => item.TaskId == taskId && item.ProviderUnavailableHold is not null);
+        var receipt = Assert.IsType<ProviderUnavailableHoldReceipt>(holdEvent.ProviderUnavailableHold);
+        Assert.Equal(CodexDeveloper.Id, receipt.AssignedAgentId);
+        Assert.Equal("OpenAI", receipt.Provider);
+        Assert.Equal("codex-cli", receipt.ProfileName);
+        Assert.Equal(ProviderConnectionResult.SignedOut, receipt.State);
+        Assert.Contains("codex login", receipt.Fix);
         fixture.DispatchNow = Now.AddSeconds(2);
         await fixture.SaveCodexAsync(ProviderConnectionResult.SignedIn, fixture.DispatchNow);
 
