@@ -7,7 +7,7 @@ using static OwnedBriefOwnershipTestScenario;
 public sealed class OwnedBriefOwnershipSettlementTests
 {
     [Fact]
-    public async Task RefineAsync_FullyOwnedBrief_RecordsDecisionWithoutClarification()
+    public async Task RefineAsync_FullyOwnedBrief_RecordsDefaultWithoutSettlement()
     {
         using var scenario = new RefinerScenario(Brief);
 
@@ -18,11 +18,9 @@ public sealed class OwnedBriefOwnershipSettlementTests
         Assert.Empty(result.Spec.OpenQuestions);
         var decision = Assert.Single(result.Spec.Decisions);
         Assert.Equal(Question, decision.Question);
-        Assert.True(OwnedBriefOwnershipSettlement.TrySettle("ownership-lifecycle", Question, Brief, out var settlement));
-        Assert.Equal(settlement.AnswerText, decision.Choice);
-        Assert.Equal($"Settled by the brief's declared criterion owners (topic: {Topic}).", decision.Rationale);
-        Assert.Single(scenario.Goal.Timeline, entry => entry.Kind == ProgressKind.GoalPolicyDecision &&
-            entry.Message == $"{PolicyPrefix}: topic={Topic}");
+        Assert.Equal(RefinerDefault, decision.Choice);
+        Assert.Contains("kind=ownership-lifecycle", decision.Rationale);
+        Assert.DoesNotContain(scenario.Goal.Timeline, entry => entry.Message.StartsWith(PolicyPrefix, StringComparison.Ordinal));
     }
 
     [Theory]
