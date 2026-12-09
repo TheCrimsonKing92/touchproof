@@ -15,8 +15,11 @@ public sealed class NonHomeCompletionBuildEvidenceTests
         {
             var worker = fixture.Task.LastProcess!;
             var root = worker.WorkingDirectory;
-            Assert.True(WorktreeTreeDigest.TryCompute(root, out var digest, out var reason), reason);
             string[] projects = [WorkerBuildRequestFixture.Project];
+            // Give target discovery a tracked project so only the candidate check needs a digest.
+            var git = GitCli.RunForRepository(root, "add", "--", projects[0]);
+            Assert.True(git.Succeeded, git.Error);
+            Assert.True(WorktreeTreeDigest.TryCompute(root, out var digest, out var reason), reason);
             var operation = new CompletionBuildEvidenceOperation(
                 Guid.NewGuid().ToString("N"), fixture.GoalId.Value, fixture.TaskId.Value,
                 fixture.Task.LastDispatch!.DispatchedAt, "fixture-dispatch", root,
