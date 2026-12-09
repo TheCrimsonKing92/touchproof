@@ -369,7 +369,9 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Equal("claude-cli", earlier.LastDispatch?.WorkerName);
         var process = Assert.IsType<TaskProcessRecord>(earlier.LastProcess);
         await TestOwnedDispatchProcesses.AwaitCompletionAsync(process);
-        Assert.Equal("0", File.ReadAllText(process.ExitCodePath).Trim());
+        Assert.True(DispatchExitArtifacts.TryRead(process.ExitCodePath, out var exitArtifact));
+        Assert.Equal(0, exitArtifact.ExitCode);
+        Assert.Equal(DispatchExitArtifactOrigin.Native, exitArtifact.Origin);
 
         var later = Assert.Single(persisted.GetGoal(laterGoalId).Tasks);
         Assert.Equal(WorkTaskStatus.Assigned, later.Status);
