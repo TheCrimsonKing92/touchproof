@@ -16,16 +16,16 @@ public sealed class GateStatsCpuTests : CliTaskQueryTestSupport
         fixture.Write("two", 2, "legacy");
         Assert.Equal(new[]
         {
-            "class=C\tgates=1\tchild_cpu_ms=25.000\tinproc_active_share_ms=25.000",
-            "class=A\tgates=2\tchild_cpu_ms=12.500\tinproc_active_share_ms=1.500",
-            "class=D\tgates=1\tchild_cpu_ms=0.200\tinproc_active_share_ms=0.000",
-            "class=B\tgates=1\tchild_cpu_ms=0.000\tinproc_active_share_ms=95000.000",
-            "class=Z\tgates=1\tchild_cpu_ms=0.000\tinproc_active_share_ms=99999.000",
+            "class=C\tgates=1\tchild_cpu_ms=25.000\tinproc_active_share_ms=25.000\tchild_kernel_ms=unknown",
+            "class=A\tgates=2\tchild_cpu_ms=12.500\tinproc_active_share_ms=1.500\tchild_kernel_ms=unknown",
+            "class=D\tgates=1\tchild_cpu_ms=0.200\tinproc_active_share_ms=0.000\tchild_kernel_ms=unknown",
+            "class=B\tgates=1\tchild_cpu_ms=0.000\tinproc_active_share_ms=95000.000\tchild_kernel_ms=unknown",
+            "class=Z\tgates=1\tchild_cpu_ms=0.000\tinproc_active_share_ms=99999.000\tchild_kernel_ms=unknown",
             "attempts=2\tskipped=1"
         }, fixture.Report());
         Assert.Equal(new[]
         {
-            "class=C\tgates=1\tchild_cpu_ms=25.000\tinproc_active_share_ms=25.000",
+            "class=C\tgates=1\tchild_cpu_ms=25.000\tinproc_active_share_ms=25.000\tchild_kernel_ms=unknown",
             "attempts=1\tskipped=1"
         }, fixture.Report("--last", "1", "--top", "1"));
     }
@@ -41,7 +41,7 @@ public sealed class GateStatsCpuTests : CliTaskQueryTestSupport
         using var holder = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         Assert.Equal(new[]
         {
-            "class=A\tgates=1\tchild_cpu_ms=1.250\tinproc_active_share_ms=2.500",
+            "class=A\tgates=1\tchild_cpu_ms=1.250\tinproc_active_share_ms=2.500\tchild_kernel_ms=unknown",
             "attempts=1\tskipped=6"
         }, fixture.Report());
     }
@@ -55,7 +55,7 @@ public sealed class GateStatsCpuTests : CliTaskQueryTestSupport
         fixture.Write("two", 1, "alpha", Line("A", "3", "0"));
         Assert.Equal(new[]
         {
-            "class=A\tgates=2\tchild_cpu_ms=6.000\tinproc_active_share_ms=0.000",
+            "class=A\tgates=2\tchild_cpu_ms=6.000\tinproc_active_share_ms=0.000\tchild_kernel_ms=unknown",
             "attempts=2\tskipped=0"
         }, fixture.Report());
     }
