@@ -29,7 +29,7 @@ internal static class CliProfileDispatchCommand
             ReadyBlockedDiagnosticsEmitter.Emit([hold.Diagnostic]);
             return true;
         }
-        catch (InvalidOperationException error) when (!error.Message.StartsWith("SPEC_REFINEMENT_PENDING", StringComparison.Ordinal))
+        catch (InvalidOperationException error) when (!DispatchStartOutcome.IsSpecRefinementPending(error))
         {
             throw new InvalidOperationException(
                 $"Goal '{goal.Id.Value[..8]}' task {TaskDisplayNumber.Resolve(goal, task.Id)}: {error.Message}", error);
