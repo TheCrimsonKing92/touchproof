@@ -104,6 +104,82 @@ public sealed class InProcessGitFunnelRankedRemainderParityTests
         });
     }
 
+    [Theory]
+    [InlineData("count-branch", "rev-list-count", "malformed-head", 128)]
+    [InlineData("refresh-empty-stat", "update-index-refresh", "malformed-head", 128)]
+    [InlineData("count-branch", "rev-list-count", "missing-refs", 128)]
+    [InlineData("refresh-empty-stat", "update-index-refresh", "missing-objects", 128)]
+    [InlineData("refresh-empty-stat", "update-index-refresh", "read-only-index", 0)]
+    [InlineData("head-set", "symbolic-ref-head-set", "read-only-head", 0)]
+    public void UnsafeRepositoryState_LaunchesGitBeforeWriting(string form, string shape, string condition, int exit)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithRepositories((servedRoot, realRoot) =>
+        {
+            var controlRoot = Path.Combine(Path.GetDirectoryName(servedRoot)!, "control");
+            var args = Prepare(controlRoot, applyCondition: false);
+            Assert.True(AssertServed(controlRoot, args, shape).Succeeded);
+            Assert.Equal(args, Prepare(servedRoot, applyCondition: true));
+            Assert.Equal(args, Prepare(realRoot, applyCondition: true));
+            var before = Capture(servedRoot);
+            Assert.Equal(before, Capture(realRoot));
+
+            GitProbeResult launched;
+            using (var observation = InProcessGitFunnel.Observe())
+            {
+                string[]? atLaunch = null;
+                observation.Launching += () => atLaunch = Capture(servedRoot);
+                launched = RunGit(servedRoot, args);
+                AssertLaunched(launched, observation, args[0]);
+                Assert.Equal(before, atLaunch);
+            }
+
+            var real = RunReal(realRoot, args);
+            Assert.Equal(exit, real.ExitCode);
+            AssertSameResult(real, launched);
+            var after = Capture(realRoot);
+            Assert.Equal(after, Capture(servedRoot));
+            if (exit == 0) Assert.False(before.SequenceEqual(after));
+            else Assert.Equal(before, after);
+        });
+
+        string[] Prepare(string root, bool applyCondition)
+        {
+            var args = Seed(root, form);
+            var git = Path.Combine(root, ".git");
+            var head = Path.Combine(git, "HEAD");
+            if (args[0] == "rev-list")
+            {
+                var tip = File.ReadAllText(Path.Combine(git, "refs", "heads", "left")).TrimEnd('\n');
+                File.WriteAllText(head, tip + "\n");
+                args = ["rev-list", "--count", tip];
+            }
+
+            if (!applyCondition) return args;
+            switch (condition)
+            {
+                case "malformed-head": File.WriteAllText(head, "not-a-head\n"); break;
+                case "missing-refs": Directory.Move(Path.Combine(git, "refs"), Path.Combine(git, "refs-backup")); break;
+                case "missing-objects": Directory.Move(Path.Combine(git, "objects"), Path.Combine(git, "objects-backup")); break;
+                case "read-only-index": MarkReadOnly(IndexPath(root)); break;
+                case "read-only-head": MarkReadOnly(head); break;
+                default: throw new ArgumentOutOfRangeException(nameof(condition));
+            }
+            return args;
+        }
+
+        static void MarkReadOnly(string path) => File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+
+        static string[] Capture(string root) =>
+        [
+            .. Snapshot(root),
+            $"HEAD attributes={File.GetAttributes(Path.Combine(root, ".git", "HEAD"))}",
+            $"index attributes={File.GetAttributes(IndexPath(root))}",
+            $"refs exists={Directory.Exists(Path.Combine(root, ".git", "refs"))}",
+            $"objects exists={Directory.Exists(Path.Combine(root, ".git", "objects"))}"
+        ];
+    }
+
     private static string[] Seed(string root, string form)
     {
         var writer = new FixtureRepositoryWriter(root);

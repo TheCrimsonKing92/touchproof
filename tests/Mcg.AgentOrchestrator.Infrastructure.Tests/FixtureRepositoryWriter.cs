@@ -517,6 +517,8 @@ internal sealed class FixtureRepositoryWriter
         if (replacement is null) action = () => { };
         else
         {
+            // Git for Windows can replace a read-only destination; File.Move cannot.
+            if ((File.GetAttributes(index) & FileAttributes.ReadOnly) != 0) return false;
             SHA1.HashData(replacement.AsSpan(0, replacement.Length - 20), replacement.AsSpan(replacement.Length - 20));
             action = () => AtomicWrite(index, replacement, original);
         }

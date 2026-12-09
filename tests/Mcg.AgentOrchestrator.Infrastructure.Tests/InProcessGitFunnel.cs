@@ -832,6 +832,7 @@ internal static class InProcessGitFunnel
         var git = writer.GitDirectory;
         var common = writer.CommonDirectory;
         if (!Directory.Exists(git) || !Directory.Exists(common) || !SafeLocation(writer.Root, ".git") ||
+            !Directory.Exists(Path.Combine(common, "objects")) || !Directory.Exists(Path.Combine(common, "refs")) ||
             new[] { "objects/info/alternates", "objects/info/http-alternates", "info/attributes", "info/grafts",
                 "info/sparse-checkout", "shallow", "refs/replace" }.Any(name => Path.Exists(Path.Combine(common, name)))) return false;
         if (writer.IsLinkedWorktree && !SafeLinkedWorktree(writer, allowAutoMergeTree)) return false;
@@ -842,8 +843,18 @@ internal static class InProcessGitFunnel
             if (!SafeLocation(common, name)) return false;
         var packs = Path.Combine(common, "objects", "pack");
         if (Directory.Exists(packs) && Directory.EnumerateFiles(packs, "*.pack").Any()) return false;
-        var currentRef = writer.HeadReference();
-        if (currentRef is not null && !SafeLocation(common, currentRef)) return false;
+        var head = GitRevisionReader.ReadBranchMetadataLine(Path.Combine(git, "HEAD"));
+        if (head is null) return false;
+        var currentRef = head.StartsWith("ref: refs/heads/", StringComparison.Ordinal) ? head[5..] : null;
+        if (currentRef is null)
+        {
+            if (head.Length != 40 || !GitRevisionReader.IsBranchObjectId(head)) return false;
+        }
+        else
+        {
+            ValidateRef(currentRef);
+            if (!SafeLocation(common, currentRef)) return false;
+        }
         if (writer.IsLinkedWorktree && (currentRef is null ? !allowDetached : !File.Exists(Path.Combine(common, currentRef)))) return false;
         var hooks = Path.Combine(common, "hooks");
         if (Directory.Exists(hooks) && Directory.EnumerateFiles(hooks).Any(path => !path.EndsWith(".sample", StringComparison.Ordinal))) return false;

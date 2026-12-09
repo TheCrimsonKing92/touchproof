@@ -128,8 +128,9 @@ internal static class InProcessGitRankedRemainderForms
         IReadOnlyDictionary<string, string> config, ref Action? action, out string output)
     {
         output = "";
+        var headPath = Path.Combine(writer.GitDirectory, "HEAD");
         var current = writer.HeadReference();
-        if (current is null || File.ReadAllText(Path.Combine(writer.GitDirectory, "HEAD"), Encoding.ASCII) != $"ref: {current}\n" ||
+        if (current is null || File.ReadAllText(headPath, Encoding.ASCII) != $"ref: {current}\n" ||
             Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) ||
             Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs.lock")) ||
             !TryReadBranch(writer, current, out _)) return false;
@@ -141,7 +142,8 @@ internal static class InProcessGitRankedRemainderForms
 
         var target = args[2];
         // Git can append to an existing HEAD reflog even when automatic creation is disabled.
-        if (config.GetValueOrDefault("core.logallrefupdates") != "false" || HasCommitInProgress(writer.GitDirectory) ||
+        if ((File.GetAttributes(headPath) & FileAttributes.ReadOnly) != 0 ||
+            config.GetValueOrDefault("core.logallrefupdates") != "false" || HasCommitInProgress(writer.GitDirectory) ||
             !SafeFileLocation(writer.GitDirectory, "logs/HEAD") ||
             GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(writer.GitDirectory, "logs", "HEAD")) ||
             !TryReadBranch(writer, target, out var tip) || tip is null) return false;
