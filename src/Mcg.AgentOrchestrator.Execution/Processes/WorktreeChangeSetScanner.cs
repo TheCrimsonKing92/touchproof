@@ -51,10 +51,7 @@ internal static class WorktreeChangeSetScanner
         public void Dispose() => ForcedDecline.Value = previous;
     }
 
-    internal static bool TryReadStatus(string root, string site, [NotNullWhen(true)] out StatusSnapshot? status) =>
-        TryReadStatus(root, site, out status, out _);
-
-    private static bool TryReadStatus(string root, string site, [NotNullWhen(true)] out StatusSnapshot? status,
+    internal static bool TryReadStatus(string root, string site, [NotNullWhen(true)] out StatusSnapshot? status,
         out WorktreeScanDeadlineFailure? deadlineFailure)
     {
         status = null;
@@ -70,10 +67,6 @@ internal static class WorktreeChangeSetScanner
 
     // The short and porcelain v1 formats coincide for these options at the worktree root
     // when no path requires quoting and no staged pair can be detected as a rename.
-    internal static bool TryReadStatusOutput(string root, string site, StatusUntracked untracked,
-        bool nulDelimited, out GitCli.GitResult result) =>
-        TryReadStatusOutput(root, site, untracked, nulDelimited, out result, out _);
-
     internal static bool TryReadStatusOutput(string root, string site, StatusUntracked untracked,
         bool nulDelimited, out GitCli.GitResult result, out WorktreeScanDeadlineFailure? deadlineFailure)
     {
@@ -122,14 +115,6 @@ internal static class WorktreeChangeSetScanner
             ? Path.Combine(systemDrive, folder[driveVariable.Length..])
             : folder;
     }
-
-    internal static bool TryScan(string root, Func<string, string?> environment,
-        Func<string, Func<string, string?>, string?> resolveHeadTree,
-        Func<string, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry>?> readHead,
-        [NotNullWhen(true)] out Result? result, Func<string, bool>? ignoredFilePredicate = null,
-        string site = "unattributed", LaunchLockAttribution? attribution = null, bool reportStatus = false)
-        => TryScan(root, environment, resolveHeadTree, readHead, out result, out _, ignoredFilePredicate,
-            site, attribution, reportStatus);
 
     internal static bool TryScan(string root, Func<string, string?> environment,
         Func<string, Func<string, string?>, string?> resolveHeadTree,

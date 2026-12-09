@@ -797,10 +797,19 @@ internal sealed class WorkerGitContext
     internal static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
         bool requireComplete = false, bool scanStatus = false)
     {
-        var result = scanStatus && arguments is ["status", "--short"] &&
-            WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "WorkerGitContext.TryRunGit",
-                WorktreeChangeSetScanner.StatusUntracked.Normal, nulDelimited: false, out var status)
-            ? status : GitCli.Run(workingDirectory, arguments);
+        GitCli.GitResult result;
+        WorktreeScanDeadlineFailure? deadline = null;
+        if (!scanStatus || arguments is not ["status", "--short"] ||
+            !WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "WorkerGitContext.TryRunGit",
+                WorktreeChangeSetScanner.StatusUntracked.Normal, nulDelimited: false, out result, out deadline))
+        {
+            if (deadline is not null)
+            {
+                output = string.Empty;
+                return false;
+            }
+            result = GitCli.Run(workingDirectory, arguments);
+        }
         output = result.Output;
         return result.Succeeded && (!requireComplete || (result.ProcessStarted && !result.DrainTimedOut));
     }

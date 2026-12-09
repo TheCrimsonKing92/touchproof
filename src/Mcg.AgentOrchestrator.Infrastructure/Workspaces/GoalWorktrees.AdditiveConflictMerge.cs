@@ -173,9 +173,13 @@ public static partial class GoalWorktrees
 
     internal static bool IsAdditiveCheckoutClean(string path, string branch, string head)
     {
-        var status = WorktreeChangeSetScanner.TryReadStatusOutput(path, "GoalWorktrees.RunAdditiveGit",
-            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: true, out var scanned)
-            ? scanned : RunAdditiveGit(path, "status", "--porcelain=v1", "-z", "--untracked-files=all");
+        if (!WorktreeChangeSetScanner.TryReadStatusOutput(path, "GoalWorktrees.RunAdditiveGit",
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: true, out var status, out var deadline))
+        {
+            if (deadline is not null)
+                return false;
+            status = RunAdditiveGit(path, "status", "--porcelain=v1", "-z", "--untracked-files=all");
+        }
         var currentHead = RunAdditiveGit(path, "rev-parse", "HEAD");
         var currentBranch = RunAdditiveGit(path, "symbolic-ref", "--short", "HEAD");
         return CompleteGit(status) && FilterInternalArtifactStatusEntries(status.Output).Length == 0 && CompleteGit(currentHead) &&

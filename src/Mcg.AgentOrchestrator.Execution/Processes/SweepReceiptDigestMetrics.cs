@@ -32,7 +32,7 @@ internal sealed class SweepReceiptDigestMetrics
     internal void RecordDeadline(DeadlineEvent deadline) => deadlines.Add(deadline);
 }
 
-// Track scan failures through one completion decision. A sweep also shares its candidate digest.
+// Track scan failures through one completion decision and share its candidate digest where authorized.
 internal sealed class SweepReceiptDigestEvaluation : IDisposable
 {
     private static readonly AsyncLocal<SweepReceiptDigestEvaluation?> Active = new();
@@ -48,6 +48,7 @@ internal sealed class SweepReceiptDigestEvaluation : IDisposable
     {
         this.root = root;
         this.metrics = metrics;
+        ReuseCandidateDigest = metrics is not null;
         previous = Active.Value;
         Active.Value = this;
     }
@@ -61,15 +62,15 @@ internal sealed class SweepReceiptDigestEvaluation : IDisposable
     internal WorktreeScanDeadlineFailure? Deadline { get; private set; }
     internal bool Attempted { get; private set; }
     internal bool PollingPendingOperation { get; set; }
+    internal bool ReuseCandidateDigest { get; set; }
 
     internal void Record(Result result, long started, bool useCachedDigest, bool isReceiptCandidate)
     {
         Deadline ??= result.Failure?.ScanDeadline;
         if (!isReceiptCandidate) return;
         Attempted = true;
-        if (metrics is null) return;
-        if (useCachedDigest) CachedDigest = result;
-        metrics.RecordAttempt(started);
+        if (useCachedDigest && ReuseCandidateDigest) CachedDigest = result;
+        metrics?.RecordAttempt(started);
     }
 
     public void Dispose() => Active.Value = previous;

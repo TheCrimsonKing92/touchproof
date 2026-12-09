@@ -14,7 +14,6 @@ public sealed class TerminalGoalSweepReceiptDigestTests
         var first = new CompletionBuildEvidenceFixture();
         var second = new CompletionBuildEvidenceFixture();
         var previousObserver = SweepReceiptDigestEvaluation.ComputationObserved.Value;
-        var previousGitObserver = GitCli.StartedInfoObserver;
         try
         {
             first.WriteReceipt(["src/Feature/Feature.csproj"]);
@@ -32,30 +31,34 @@ public sealed class TerminalGoalSweepReceiptDigestTests
             SweepReceiptDigestEvaluation.ComputationObserved.Value = digests.Add;
             var deadlineScanStarted = false;
             var launchedScanFallback = false;
-            GitCli.StartedInfoObserver = start =>
+            TerminalGoalSweepResult sweep;
+            using (FixtureGitLaunchBudget.ObserveThreadStarts(start =>
             {
-                previousGitObserver?.Invoke(start);
                 if (deadlineScanStarted && start.WorkingDirectory == firstRoot &&
                     start.ArgumentList.Skip(GitCli.HardeningArguments.Count).FirstOrDefault() is "status" or "read-tree")
                     launchedScanFallback = true;
-            };
-            TerminalGoalSweepResult sweep;
-            using (WorktreeScanDeadline.UseFactory((root, site) =>
-            {
-                if (root != firstRoot || site != scanSite)
-                    return null;
-
-                deadlineScanStarted = true;
-                return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2);
             }))
             {
-                sweep = TerminalGoalSweep.Run(kernel, first.Root, TrunkBranchName.Default, dispatchRunner: runner);
+                using (WorktreeScanDeadline.UseFactory((root, site) =>
+                {
+                    if (root != firstRoot || site != scanSite)
+                        return null;
+
+                    deadlineScanStarted = true;
+                    return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2);
+                }))
+                {
+                    sweep = TerminalGoalSweep.Run(kernel, first.Root, TrunkBranchName.Default, dispatchRunner: runner);
+                }
+
+                Assert.True(deadlineScanStarted);
+                Assert.False(launchedScanFallback);
+                Assert.True(GitCli.Run(firstRoot, "status", "--short").Succeeded);
+                Assert.True(launchedScanFallback);
             }
 
             string[] expectedRoots = expectedDigests == 2 ? [firstRoot, secondRoot] : [secondRoot];
             Assert.Equal(expectedRoots, digests);
-            Assert.True(deadlineScanStarted);
-            Assert.False(launchedScanFallback);
             Assert.Null(kernel.GetTask(first.GoalId, first.TaskId).LastVerification);
             Assert.True(kernel.GetTask(second.GoalId, second.TaskId).LastVerification!.Succeeded);
             var line = Assert.Single(sweep.Events);
@@ -83,7 +86,6 @@ public sealed class TerminalGoalSweepReceiptDigestTests
         }
         finally
         {
-            GitCli.StartedInfoObserver = previousGitObserver;
             SweepReceiptDigestEvaluation.ComputationObserved.Value = previousObserver;
             SharedTestSupport.RemoveTempDirectory(first.Root);
             SharedTestSupport.RemoveTempDirectory(second.Root);

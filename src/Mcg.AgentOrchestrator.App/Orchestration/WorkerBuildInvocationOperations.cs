@@ -160,6 +160,10 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
         WorkerBuildConsumption Explain(WorkerBuildConsumption result) => result with { Applicability = explanation };
         WorkerBuildProjectScope.Result scope;
         try { scope = WorkerBuildProjectScope.ResolveForDispatch(dispatch.WorkingDirectory, required, goalId, taskId, dispatch); }
+        catch (CompletionBuildScanDeadlineException) when (SweepReceiptDigestEvaluation.ForRoot(dispatch.WorkingDirectory) is not null)
+        {
+            throw;
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             explanation = WorkerBuildApplicabilityExplanation.Capture(reference.DispatchId, null, null, task.WorkerBuildInvocations);

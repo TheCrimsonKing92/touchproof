@@ -1,11 +1,14 @@
+using Mcg.AgentOrchestrator.App.Application;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: this fixture owns its repository, child probe, state store and digest observer.
 public sealed class ExitSweepPendingBuildDigestTests
 {
-    [Fact]
-    public void PendingSweepsReuseTheOperationAndCompletionUsesOneFreshDigest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PendingSweepsReuseTheOperationAndCompletionUsesOneFreshDigest(bool refreshBeforeSweep)
     {
         var fixture = new CompletionBuildEvidenceFixture();
         var previousObserver = SweepReceiptDigestEvaluation.ComputationObserved.Value;
@@ -41,6 +44,13 @@ public sealed class ExitSweepPendingBuildDigestTests
             SweepReceiptDigestEvaluation.ComputationObserved.Value = previousObserver;
             fixture.Release();
             SweepReceiptDigestEvaluation.ComputationObserved.Value = Observe;
+            if (refreshBeforeSweep)
+            {
+                var refresh = new GoalDispatchOperations().RefreshDispatches(fixture.Kernel, fixture.Goal, runner);
+                Assert.Single(refresh.RefreshOutcomes!);
+                Assert.Equal(pendingAttempts + 1, digests.Count);
+                Assert.True(fixture.Task.LastVerification!.Succeeded);
+            }
             runner.SweepExitedProcesses(fixture.Kernel);
 
             Assert.Equal(pendingAttempts + 1, digests.Count);

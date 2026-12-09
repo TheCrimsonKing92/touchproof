@@ -160,6 +160,24 @@ public sealed class CandidateManifestIdentityMemoTests
     }
 
     [Fact]
+    public void DeadlineStopsBeforeDirectPlanFallback()
+    {
+        using var policy = AcceptanceShardPolicySwitches.Use(new(FullShards: false, ChangeScoped: true));
+        using var fixture = new CandidateFixture();
+        var mergeBase = fixture.MergeBase;
+        var files = fixture.ChangedFiles;
+        var memo = new CandidateManifestIdentityMemo((_, _, _) => "calculated plan", fixture.ReadEnvironment);
+        Assert.Equal("calculated plan", Read());
+
+        using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+            root == fixture.Worktree && site == nameof(CandidateManifestIdentityMemo)
+                ? new(TimeProvider.System, TimeSpan.Zero) : null);
+        Assert.Equal(string.Empty, Read());
+
+        string Read() => memo.GetOrCompute(fixture.Worktree, "main", mergeBase, files, fixture.ProjectHome);
+    }
+
+    [Fact]
     public void AdvanceCoreSubSteps_AreRegisteredAndRendered()
     {
         string[] names =

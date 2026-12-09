@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Site = WorktreeStatusScannerParityTests.Site;
 using Scenario = WorktreeStatusScannerParityTests.Scenario;
@@ -16,6 +17,76 @@ public sealed class WorktreeStatusScannerDeclineFallbackTests
     [MemberData(nameof(Cases))]
     public void ForcedDecline_UsesOriginalStatusResult(Site site) =>
         WorktreeStatusScannerParityTests.Verify(site, Scenario.Modified, force: true);
+
+    [Theory]
+    [InlineData(Site.BuildFacts, "WorkerBuildRepositoryFacts.Git")]
+    [InlineData(Site.GitContext, "WorkerGitContext.TryRunGit")]
+    [InlineData(Site.Dispatcher, "WorkerProfileDispatcher.AddWorktreeCleanlinessFinding")]
+    [InlineData(Site.GateUntracked, "GoalAcceptanceVerifier.ReadGateUntrackedPaths")]
+    [InlineData(Site.DispatchSurface, "DispatchStateSurface.InspectWorktree")]
+    [InlineData(Site.RootGuard, "RootCheckoutLandingGuard.ReadTrackedChanges")]
+    [InlineData(Site.Additive, "GoalWorktrees.RunAdditiveGit")]
+    public void ExpiredScanReportsUnavailableWithoutStatusFallback(Site site, string scanSite)
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = fixture.Repo;
+        var head = fixture.Git("rev-parse", "HEAD").Trim();
+        var observedDeadline = false;
+        using var deadline = WorktreeScanDeadline.UseFactory((worktree, scanner) =>
+        {
+            if (worktree != root || scanner != scanSite)
+                return null;
+            observedDeadline = true;
+            return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0);
+        });
+        var statusStarted = false;
+        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+        {
+            if (start.WorkingDirectory == root &&
+                start.ArgumentList.Skip(GitCli.HardeningArguments.Count).FirstOrDefault() == "status")
+                statusStarted = true;
+        });
+
+        const string detail = "scan-deadline; entries=0; elapsed_ms=60000";
+        switch (site)
+        {
+            case Site.BuildFacts:
+                var failure = Assert.Throws<CompletionBuildScanDeadlineException>(() =>
+                    WorkerBuildRepositoryFacts.ReadChangedPaths(root, head));
+                Assert.Equal(new WorktreeScanDeadlineFailure(0, 60_000), failure.Failure);
+                break;
+            case Site.GitContext:
+                Assert.False(WorkerGitContext.TryRunGit(root, ["status", "--short"], out var output, scanStatus: true));
+                Assert.Empty(output);
+                break;
+            case Site.Dispatcher:
+                var inspection = GitCli.InspectWorktreeStatus(root, scanSite);
+                Assert.False(inspection.Succeeded);
+                Assert.Equal(detail, inspection.Error);
+                break;
+            case Site.GateUntracked:
+                Assert.Null(GoalAcceptanceVerifier.ReadGateUntrackedPaths(root));
+                break;
+            case Site.DispatchSurface:
+                var state = DispatchStateSurface.InspectWorktree(root, null, inspectGit: true);
+                Assert.Null(state.IsDirty);
+                Assert.Equal(detail, state.Error);
+                break;
+            case Site.RootGuard:
+                var changes = RootCheckoutLandingGuard.ReadTrackedChanges(GitCli.Run, root);
+                Assert.False(changes.Succeeded);
+                Assert.Equal(detail, changes.Failure);
+                break;
+            case Site.Additive:
+                Assert.False(GoalWorktrees.IsAdditiveCheckoutClean(root, "fixture-main", head));
+                break;
+        }
+
+        Assert.True(observedDeadline);
+        Assert.False(statusStarted);
+        Assert.True(GitCli.Run(root, "status", "--short").Succeeded);
+        Assert.True(statusStarted);
+    }
 
     [Theory]
     [InlineData('\u007f', true, @"\177")]

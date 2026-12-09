@@ -72,7 +72,7 @@ public sealed class GateStatsScannerDeclineTests : CliTaskQueryTestSupport
 
     private static void DeclineScan(LaunchLockAttribution attribution, string root, string site) =>
         Assert.False(WorktreeChangeSetScanner.TryScan(root, key => key == "GIT_CONFIG" ? "unsupported" : null,
-            static (_, _) => null, static _ => null, out _, site: site, attribution: attribution));
+            static (_, _) => null, static _ => null, out _, out _, site: site, attribution: attribution));
 
     private static IEnumerable<string> Teardown(LaunchLockAttribution attribution, int processId) =>
         LaunchLockTelemetry.FormatTeardownLines(new LaunchLockCounters().Snapshot(), attribution, processId);

@@ -23,4 +23,6 @@ internal sealed record WorktreeScanDeadline(TimeProvider Clock, TimeSpan Budget)
 internal sealed record WorktreeScanDeadlineFailure(int EntriesObserved, long ElapsedMs)
 {
     internal const string Kind = "scan-deadline";
+
+    internal string Describe() => FormattableString.Invariant($"{Kind}; entries={EntriesObserved}; elapsed_ms={ElapsedMs}");
 }

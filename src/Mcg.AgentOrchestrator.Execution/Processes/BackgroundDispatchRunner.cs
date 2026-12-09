@@ -1165,9 +1165,10 @@ public sealed partial class BackgroundDispatchRunner
 
     internal static IReadOnlyList<string> CommitRepositoryWorktreeEdits(
         Goal goal, TaskSpec task, bool shouldCommitDirtyWorktree,
-        string standardOutput, string standardError, DispatchWorktreeCommitter committer)
+        string standardOutput, string standardError, DispatchWorktreeCommitter committer,
+        out (string Worktree, WorktreeScanDeadlineFailure Failure)? deadline)
         => GoalRepositoryWorkerPreparation.Commit(goal, task, shouldCommitDirtyWorktree,
-            standardOutput, standardError, committer);
+            standardOutput, standardError, committer, out deadline);
 
     internal static bool RequiresFileChangeEvidence(TaskSpec task)
     {
