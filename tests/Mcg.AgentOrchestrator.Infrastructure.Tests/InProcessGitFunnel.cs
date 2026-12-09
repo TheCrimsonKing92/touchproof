@@ -23,7 +23,9 @@ internal static class InProcessGitFunnel
     internal static readonly string[] ServedShapes = ["init", "config-set", "add-all", "add-paths", "commit-message", "commit-pathspec",
         "checkout-new", "switch-new", "branch-create", "update-ref", "rev-parse", "add-detached-path",
         "worktree-list-porcelain", "worktree-add", "status-porcelain", "diff-head-clean",
-        "show-ref-verify", "show-blob", "show-commit-date", "merge-fast-forward", "merge-commit", "revert"];
+        "show-ref-verify", "show-blob", "show-commit-date", "merge-fast-forward", "merge-commit", "revert",
+        "merge-base-is-ancestor", "merge-base", "rev-list-count", "rev-list-parents", "update-index-refresh",
+        "symbolic-ref-head-read", "symbolic-ref-head-set"];
     private static readonly HashSet<string> EnvironmentKeys = new(StringComparer.Ordinal)
     {
         "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
@@ -95,7 +97,7 @@ internal static class InProcessGitFunnel
             ? arguments[commandIndex] : "<other>";
         if (reason is { } decline)
         {
-            shape = IdentifyShape(arguments.Skip(commandIndex).ToArray());
+            shape = decline == DeclineReason.UnsupportedShape ? null : IdentifyShape(arguments.Skip(commandIndex).ToArray());
             launchScope?.RecordLaunch(new(command, ReasonName(decline), shape));
         }
         if (RecordingPath is null) return;
@@ -134,6 +136,10 @@ internal static class InProcessGitFunnel
     {
         result = null!;
         var candidateShape = IdentifyShape(args);
+        // History and symbolic HEAD shapes are fixture operations. A caller outside a
+        // Git repository keeps the generic unsupported-shape fallback.
+        if (candidateShape is not null && args[0] is ("merge-base" or "rev-list" or "symbolic-ref") &&
+            !Path.Exists(Path.Combine(root, ".git"))) candidateShape = null;
         decline = candidateShape is null ? DeclineReason.UnsupportedShape :
             ArgumentsRefused(args, candidateShape) ? DeclineReason.ParseRefused : DeclineReason.RepositoryState;
         if (decline != DeclineReason.RepositoryState) return false;
@@ -223,8 +229,10 @@ internal static class InProcessGitFunnel
         var detached = writer.IsLinkedWorktree && writer.HeadReference() is null;
         var showRead = args[0] is "show-ref" or "show";
         var mergeOrRevert = args[0] is "merge" or "revert";
-        var censusCommand = showRead || mergeOrRevert || args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
-        var censusWrite = SeparatedAddOffset(args) != 0 || args is ["update-index", "--refresh"] or
+        var rankedRemainder = args[0] is "merge-base" or "rev-list" or "update-index" or "symbolic-ref";
+        var censusCommand = showRead || mergeOrRevert || rankedRemainder ||
+            args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
+        var censusWrite = SeparatedAddOffset(args) != 0 || args is
             ["checkout", _] or ["checkout", "-b", _, _] or ["branch", "-M", _];
         if ((censusCommand || censusWrite) && !censusShapeEligible)
         {
@@ -234,8 +242,11 @@ internal static class InProcessGitFunnel
         if (writer.IsLinkedWorktree && !showRead &&
             args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
         var allowAutoMergeTree = args[0] is "add" or "status" or "diff";
-        if (!SafeRepository(writer, out var config, allowDetached: censusCommand, allowAutoMergeTree: allowAutoMergeTree))
+        if (!SafeRepository(writer, out var config, allowDetached: censusCommand, allowAutoMergeTree: allowAutoMergeTree,
+                allowDisabledReflogs: args[0] == "symbolic-ref"))
             return false;
+        if (rankedRemainder)
+            return InProcessGitRankedRemainderForms.TryPlan(writer, args, config, out action, out output, out shape, out exit);
         if (showRead)
         {
             var packedRefs = Path.Combine(writer.CommonDirectory, "packed-refs");
@@ -268,12 +279,6 @@ internal static class InProcessGitFunnel
             if (!GitRefFileResolver.TryResolve(writer.Root, revision, out var id, _ => null) &&
                 (!TryReadFixtureRevision(writer, revision, out id) || Path.Exists(Path.Combine(writer.Root, revision)))) return false;
             action = () => { }; output = id + "\n"; shape = "rev-parse";
-            return true;
-        }
-        if (args is ["update-index", "--refresh"])
-        {
-            if (!PlanIndexRefresh(writer, out action)) return false;
-            shape = "update-index-refresh";
             return true;
         }
         if (!writer.TryReadIndex(out var staged)) return false;
@@ -821,7 +826,7 @@ internal static class InProcessGitFunnel
     }
 
     private static bool SafeRepository(FixtureRepositoryWriter writer, out Dictionary<string, string> config,
-        bool allowDetached, bool allowAutoMergeTree)
+        bool allowDetached, bool allowAutoMergeTree, bool allowDisabledReflogs)
     {
         config = new(StringComparer.OrdinalIgnoreCase);
         var git = writer.GitDirectory;
@@ -868,7 +873,8 @@ internal static class InProcessGitFunnel
                 {
                     "core.repositoryformatversion" => value != "0",
                     "core.bare" or "core.filemode" or "core.symlinks" or "core.trustctime" or "commit.gpgsign" or "core.autocrlf" => value != "false",
-                    "core.logallrefupdates" or "core.ignorecase" => value != "true",
+                    "core.logallrefupdates" => value != "true" && !(allowDisabledReflogs && value == "false"),
+                    "core.ignorecase" => value != "true",
                     "user.name" or "user.email" or "core.hookspath" => false,
                     _ => true
                 }) return false;
@@ -1276,7 +1282,6 @@ internal static class InProcessGitFunnel
         ["branch", _, ..] when args.Count is 2 or 3 && !args[1].StartsWith('-') => "branch-create",
         ["update-ref", _, ..] when args.Count is 3 or 4 &&
             args[1].StartsWith("refs/heads/", StringComparison.Ordinal) => "update-ref",
-        ["update-index", "--refresh"] => "update-index-refresh",
         ["worktree", "list", "--porcelain"] or ["worktree", "list", "--porcelain", "-z"] => "worktree-list-porcelain",
         ["worktree", "add", _, _] or ["worktree", "add", "--detach", _, _] or ["worktree", "add", "-b", _, _, _] => "worktree-add",
         ["worktree", "remove", _] or ["worktree", "remove", "--force", _] => "worktree-remove",
@@ -1290,7 +1295,7 @@ internal static class InProcessGitFunnel
         ["merge", "--no-ff", "-m", _, _] or ["merge", "--no-ff", "--no-edit", _] => "merge-commit",
         ["merge", "--no-edit", _] => "merge-commit",
         ["revert", "--no-edit", _] or ["revert", "--no-edit", "-m", "1", _] => "revert",
-        _ => null
+        _ => InProcessGitRankedRemainderForms.IdentifyShape(args)
     };
 
     private static bool ArgumentsRefused(IReadOnlyList<string> args, string shape) => shape switch
@@ -1403,7 +1408,7 @@ internal static class InProcessGitFunnel
 
     // SafeRepository has already validated the fixture's config and ref store layout.
     // Resolve only unambiguous local branches and loose commit IDs beyond the product reader's allowlist.
-    private static bool TryReadFixtureRevision(FixtureRepositoryWriter writer, string revision, out string id)
+    internal static bool TryReadFixtureRevision(FixtureRepositoryWriter writer, string revision, out string id)
     {
         id = "";
         if (Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) ||
@@ -1447,18 +1452,6 @@ internal static class InProcessGitFunnel
             "refs/remotes/" + revision, "refs/remotes/" + revision + "/HEAD"];
         return candidates.Any(candidate => candidate != primary &&
             Path.Exists(Path.Combine(writer.CommonDirectory, candidate)));
-    }
-
-    private static bool PlanIndexRefresh(FixtureRepositoryWriter writer, out Action? action)
-    {
-        action = null;
-        // Equal blobs can still need Git to refresh their stat data. Preserve the existing
-        // index bytes when the entries already match and let Git handle stale entries.
-        if (Path.Exists(Path.Combine(writer.GitDirectory, "index.lock")) ||
-            !writer.TryReadIndex(out var staged, requireCurrentStat: true) ||
-            !TryReadCleanTracked(writer, staged, out _)) return false;
-        action = () => { };
-        return true;
     }
 
     private static bool TryReadCleanTracked(FixtureRepositoryWriter writer, Dictionary<string, string> staged,

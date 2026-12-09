@@ -411,17 +411,24 @@ internal sealed class FixtureRepositoryWriter
         AtomicWrite(Path.Combine(GitDirectory, "index"), bytes.Concat(SHA1.HashData(bytes)).ToArray());
     }
 
-    internal bool TryReadIndex(out Dictionary<string, string> files, bool requireCurrentStat = false)
+    internal bool TryReadIndex(out Dictionary<string, string> files)
+    {
+        var path = Path.Combine(GitDirectory, "index");
+        if (File.Exists(path)) return TryReadIndex(File.ReadAllBytes(path), out files);
+        files = new(StringComparer.Ordinal);
+        return true;
+    }
+
+    private static bool TryReadIndex(byte[] bytes, out Dictionary<string, string> files,
+        List<(string Path, string Id, int Offset)>? refreshEntries = null)
     {
         files = new(StringComparer.Ordinal);
-        var path = Path.Combine(GitDirectory, "index");
-        if (!File.Exists(path)) return !requireCurrentStat;
-        var bytes = File.ReadAllBytes(path);
         if (bytes.Length < 32 || !bytes.AsSpan(0, 4).SequenceEqual("DIRC"u8) ||
             ReadUInt(bytes, 4) != 2 || !SHA1.HashData(bytes.AsSpan(0, bytes.Length - 20)).AsSpan().SequenceEqual(bytes.AsSpan(bytes.Length - 20)))
             return false;
         var count = ReadUInt(bytes, 8);
         var offset = 12;
+        string? previous = null;
         for (var i = 0u; i < count; i++)
         {
             if (offset + 62 >= bytes.Length - 20 || ReadUInt(bytes, offset + 24) != 0x81a4) return false;
@@ -431,9 +438,18 @@ internal sealed class FixtureRepositoryWriter
             if (end < 0 || end >= bytes.Length - 20) return false;
             var name = Encoding.UTF8.GetString(bytes, offset + 62, end - offset - 62);
             ValidatePath(name);
-            if (requireCurrentStat && !IndexStatMatches(bytes, offset, name)) return false;
-            if (!files.TryAdd(name, Convert.ToHexStringLower(bytes.AsSpan(offset + 40, 20)))) return false;
-            offset += ((end - offset + 1 + 7) / 8) * 8;
+            var next = offset + ((end - offset + 1 + 7) / 8) * 8;
+            var id = Convert.ToHexStringLower(bytes.AsSpan(offset + 40, 20));
+            if (refreshEntries is not null)
+            {
+                if (next > bytes.Length - 20 || flags != Math.Min(end - offset - 62, 0xfff) ||
+                    bytes.AsSpan(end, next - end).ContainsAnyExcept((byte)0) ||
+                    string.CompareOrdinal(previous, name) >= 0) return false;
+                refreshEntries.Add((name, id, offset));
+                previous = name;
+            }
+            if (!files.TryAdd(name, id)) return false;
+            offset = next;
         }
         while (offset < bytes.Length - 20)
         {
@@ -441,17 +457,70 @@ internal sealed class FixtureRepositoryWriter
             if (offset + 8 > bytes.Length - 20 || Encoding.ASCII.GetString(bytes, offset, 4) != "TREE") return false;
             var size = ReadUInt(bytes, offset + 4);
             if (size > bytes.Length - 20 - offset - 8) return false;
+            if (refreshEntries is not null)
+            {
+                // Only a canonical single-node TREE is proven to survive Git's rewrite verbatim.
+                var tree = bytes.AsSpan(offset + 8, (int)size);
+                var valid = Encoding.ASCII.GetBytes($"\0{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} 0\n");
+                if (offset + 8 + size != bytes.Length - 20 ||
+                    !(tree.SequenceEqual("\0-1 0\n"u8) || tree.Length == valid.Length + 20 && tree.StartsWith(valid)))
+                    return false;
+            }
             offset += 8 + (int)size;
         }
         return offset == bytes.Length - 20;
     }
 
-    private bool IndexStatMatches(byte[] bytes, int offset, string name)
+    internal bool TryPlanIndexRefresh(bool trustCreationTime, out Action? action)
     {
-        var info = new FileInfo(Path.Combine(Root, name));
-        return info.Exists && info.Length == ReadUInt(bytes, offset + 36) &&
-            IndexTimeMatches(bytes, offset, info.CreationTimeUtc) &&
-            IndexTimeMatches(bytes, offset + 8, info.LastWriteTimeUtc);
+        action = null;
+        var index = Path.Combine(GitDirectory, "index");
+        if (!File.Exists(index) || Path.Exists(index + ".lock")) return false;
+        var indexTime = IndexTime(File.GetLastWriteTimeUtc(index)).Seconds;
+        var original = File.ReadAllBytes(index);
+        var entries = new List<(string Path, string Id, int Offset)>();
+        if (!TryReadIndex(original, out var staged, entries) ||
+            staged.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != staged.Count ||
+            !TryReadTracked(staged.Keys, out var tracked)) return false;
+
+        byte[]? replacement = null;
+        foreach (var (name, id, offset) in entries)
+        {
+            if (!tracked.TryGetValue(name, out var content) || HashBlob(content) != id) return false;
+            var info = new FileInfo(Path.Combine(Root, name));
+            if (!info.Exists || info.Length != content.LongLength || content.LongLength > uint.MaxValue) return false;
+            var (mtime, mtimeNanos) = IndexTime(info.LastWriteTimeUtc);
+            var (ctime, ctimeNanos) = IndexTime(info.CreationTimeUtc);
+            var oldMtime = ReadUInt(original, offset + 8);
+            var oldSize = ReadUInt(original, offset + 36);
+            if ((mtime, mtimeNanos).CompareTo((oldMtime, ReadUInt(original, offset + 12))) < 0 ||
+                oldSize != 0 && oldSize != info.Length) return false;
+
+            // Git for Windows records nanoseconds but compares stat times at second resolution.
+            // Device is ignored for matching; Windows supplies zero for the remaining identity fields.
+            if (mtime == oldMtime && (!trustCreationTime || ctime == ReadUInt(original, offset)) &&
+                oldSize == info.Length && ReadUInt(original, offset + 20) == 0 &&
+                ReadUInt(original, offset + 28) == 0 && ReadUInt(original, offset + 32) == 0) continue;
+            if (mtime == 0 || ctime == 0 || mtime >= indexTime) return false;
+
+            replacement ??= (byte[])original.Clone();
+            var stat = replacement.AsSpan(offset, 40);
+            BinaryPrimitives.WriteUInt32BigEndian(stat, ctime);
+            BinaryPrimitives.WriteUInt32BigEndian(stat[4..], ctimeNanos);
+            BinaryPrimitives.WriteUInt32BigEndian(stat[8..], mtime);
+            BinaryPrimitives.WriteUInt32BigEndian(stat[12..], mtimeNanos);
+            stat[16..24].Clear(); // dev, ino
+            stat[28..36].Clear(); // uid, gid
+            BinaryPrimitives.WriteUInt32BigEndian(stat[36..], (uint)info.Length);
+        }
+
+        if (replacement is null) action = () => { };
+        else
+        {
+            SHA1.HashData(replacement.AsSpan(0, replacement.Length - 20), replacement.AsSpan(replacement.Length - 20));
+            action = () => AtomicWrite(index, replacement, original);
+        }
+        return true;
     }
 
     internal bool TryScanWorktree(Dictionary<string, string> staged, bool ignoreCase,
@@ -627,14 +696,21 @@ internal sealed class FixtureRepositoryWriter
         return false;
     }
 
-    internal static void AtomicWrite(string path, byte[] bytes)
+    internal static void AtomicWrite(string path, byte[] bytes) => AtomicWrite(path, bytes, expected: null);
+
+    private static void AtomicWrite(string path, byte[] bytes, byte[]? expected)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var lockPath = path + ".lock";
         // CreateNew respects a real git writer's lock. Never remove a lock we did not own.
         using (var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            try { stream.Write(bytes); }
+            try
+            {
+                if (expected is not null && !File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
+                    throw new IOException("Fixture index changed before refresh.");
+                stream.Write(bytes);
+            }
             catch { stream.Dispose(); File.Delete(lockPath); throw; }
         }
         try { File.Move(lockPath, path, overwrite: true); }
@@ -676,12 +752,6 @@ internal sealed class FixtureRepositoryWriter
         var (seconds, nanoseconds) = IndexTime(time);
         WriteUInt(stream, seconds);
         WriteUInt(stream, nanoseconds);
-    }
-
-    private static bool IndexTimeMatches(byte[] bytes, int offset, DateTime time)
-    {
-        var (seconds, nanoseconds) = IndexTime(time);
-        return ReadUInt(bytes, offset) == seconds && ReadUInt(bytes, offset + 4) == nanoseconds;
     }
 
     private static (uint Seconds, uint Nanoseconds) IndexTime(DateTime time)
