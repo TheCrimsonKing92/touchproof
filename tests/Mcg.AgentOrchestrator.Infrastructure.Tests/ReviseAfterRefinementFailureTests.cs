@@ -9,11 +9,13 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
 {
     private protected override bool UsesGit => false;
 
-    private const string OriginalBrief = "Original failure-only sentence.\n\n## Acceptance criteria\n\n1. Original criterion.";
-    private const string RevisedBrief = "Revised recovery-only sentence.\n\n## Acceptance criteria\n\n1. Revised criterion.";
+    private const string OriginalCriterion = "Original criterion. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+    private const string RevisedCriterion = "Revised criterion. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+    private const string OriginalBrief = "Original failure-only sentence.\n\n## Acceptance criteria\n\n1. " + OriginalCriterion;
+    private const string RevisedBrief = "Revised recovery-only sentence.\n\n## Acceptance criteria\n\n1. " + RevisedCriterion;
     private const string ProviderName = "revision-regression-refiner";
-    private const string GoodResponse = """
-        {"behavioralContract":"New contract","acceptanceCriteria":[{"text":"Revised criterion.","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
+    private const string GoodResponse = $$"""
+        {"behavioralContract":"New contract","acceptanceCriteria":[{"text":"{{RevisedCriterion}}","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
         """;
 
     [Theory]
@@ -69,7 +71,7 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
         Assert.DoesNotContain(goodProvider.Request.Messages,
             message => message.Content.Contains("Original failure-only sentence.", StringComparison.Ordinal));
         var refined = (await scenario.Repository.LoadAsync()).GetGoal(scenario.GoalId);
-        Assert.Equal(["Revised criterion."], refined.RefinedSpec!.AcceptanceCriteria);
+        Assert.Equal([RevisedCriterion], refined.RefinedSpec!.AcceptanceCriteria);
         Assert.Equal(GoalRefinementReadiness.Ready,
             GoalRefinementGate.Evaluate(refined, await scenario.Repository.GetOutboxStateAsync(scenario.MessageId), new([])).Readiness);
     }
@@ -135,10 +137,10 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
     public async Task NonfailedGoalKeepsExistingRowOrAbsenceAndStoredSpec(bool hasRow, bool joined)
     {
         var scenario = await CreateScenarioAsync(hasRow);
-        var spec = new RefinedSpec("Stable contract", ["Original criterion."], VerificationClass.TestVerifiable, [], [])
+        var spec = new RefinedSpec("Stable contract", [OriginalCriterion], VerificationClass.TestVerifiable, [], [])
         {
-            AcceptanceGateOwnedAcceptanceCriteria = ["Original criterion."],
-            CriterionEvidenceDeclarations = [new("Original criterion.")]
+            AcceptanceGateOwnedAcceptanceCriteria = [OriginalCriterion],
+            CriterionEvidenceDeclarations = [new(OriginalCriterion)]
         };
         scenario.Kernel.SetGoalRefinedSpec(scenario.GoalId, spec);
         await scenario.Repository.SaveAsync(scenario.Kernel);
@@ -146,7 +148,7 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
         var before = ReadRow(scenario);
         if (hasRow) Assert.NotNull(before);
         else Assert.Null(before);
-        const string revisedProse = "Revised prose only.\n\n## Acceptance criteria\n\n1. Original criterion.";
+        const string revisedProse = "Revised prose only.\n\n## Acceptance criteria\n\n1. " + OriginalCriterion;
 
         var output = await ReviseAsync(scenario, revisedProse, joined);
 
@@ -186,14 +188,16 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
     [InlineData(true)]
     public async Task ChangedCriterionBarDiscardsRefinedSpecAndRequeuesRefiner(bool joined)
     {
-        const string originalBrief = "Original coverage brief.\n\n## Acceptance criteria\n\n1. Coverage reaches 40 percent.";
-        const string revisedBrief = "Require at least 60 percent coverage.\n\n## Acceptance criteria\n\n1. Coverage reaches 60 percent.";
+        const string originalCriterion = "Coverage reaches 40 percent. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+        const string revisedCriterion = "Coverage reaches 60 percent. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+        const string originalBrief = "Original coverage brief.\n\n## Acceptance criteria\n\n1. " + originalCriterion;
+        const string revisedBrief = "Require at least 60 percent coverage.\n\n## Acceptance criteria\n\n1. " + revisedCriterion;
         var task = new TaskSpec(TaskId.New(), "Consume the revised specification", AgentRole.Developer);
         var scenario = await CreateScenarioAsync(brief: originalBrief, task: task);
-        var initialProvider = new RecordingProvider("""
+        var initialProvider = new RecordingProvider($$"""
             {
               "behavioralContract": "Require at least 40 percent coverage.",
-              "acceptanceCriteria": [{"text":"Coverage reaches 40 percent.","phase":"PreLanding","declared_index":1}],
+              "acceptanceCriteria": [{"text":"{{originalCriterion}}","phase":"PreLanding","declared_index":1}],
               "verificationClass": "TestVerifiable",
               "decisions": [
                 {"question":"What coverage is needed?","choice":"40 percent","rationale":"Use the initial bar."},
@@ -224,10 +228,10 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
         Assert.DoesNotContain("40 percent", workerText, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("40%", workerText, StringComparison.Ordinal);
 
-        var revisedProvider = new RecordingProvider("""
+        var revisedProvider = new RecordingProvider($$"""
             {
               "behavioralContract": "Enforce the 60 percent coverage bar.",
-              "acceptanceCriteria": [{"text":"Coverage reaches 60 percent.","phase":"PreLanding","declared_index":1}],
+              "acceptanceCriteria": [{"text":"{{revisedCriterion}}","phase":"PreLanding","declared_index":1}],
               "verificationClass": "TestVerifiable",
               "decisions": [{"question":"What coverage is needed?","choice":"60 percent","rationale":"Use the revised bar."}],
               "forks": []
@@ -244,7 +248,7 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
         var revisedSpec = scenario.Goal.RefinedSpec;
         Assert.NotNull(revisedSpec);
         Assert.Equal("Enforce the 60 percent coverage bar.", revisedSpec.BehavioralContract);
-        Assert.Equal(["Coverage reaches 60 percent."], revisedSpec.AcceptanceCriteria);
+        Assert.Equal([revisedCriterion], revisedSpec.AcceptanceCriteria);
         Assert.Equal(new RefinedSpecDecision("What coverage is needed?", "60 percent", "Use the revised bar."),
             Assert.Single(revisedSpec.Decisions));
     }
@@ -304,7 +308,7 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
         var spec = scenario.Goal.RefinedSpec;
         Assert.NotNull(spec);
         Assert.Equal("Revised recovery-only sentence.", spec.BehavioralContract);
-        Assert.Equal(["Revised criterion."], spec.AcceptanceCriteria);
+        Assert.Equal([RevisedCriterion], spec.AcceptanceCriteria);
         Assert.Empty(spec.Decisions);
         Assert.Contains(scenario.Goal.CriterionEvidenceObligations,
             item => item.Id == obligation.Id && item.ReceiptId is not null);
@@ -320,12 +324,12 @@ public sealed class ReviseAfterRefinementFailureTests : CliCommandTestBase
     public async Task UnchangedCriteriaKeepsSpecContractDecisionsAndDoesNotRequeue(bool hasRow, bool joined)
     {
         var scenario = await CreateScenarioAsync(hasRow);
-        var originalSpec = new RefinedSpec("Stable contract", ["Original criterion."], VerificationClass.TestVerifiable,
-            [new("Which criterion applies?", "Original criterion.", "Keep the existing requirement.")], []);
+        var originalSpec = new RefinedSpec("Stable contract", [OriginalCriterion], VerificationClass.TestVerifiable,
+            [new("Which criterion applies?", OriginalCriterion, "Keep the existing requirement.")], []);
         scenario.Kernel.SetGoalRefinedSpec(scenario.GoalId, originalSpec);
         await scenario.Repository.SaveAsync(scenario.Kernel);
         var before = ReadRow(scenario);
-        const string revisedProse = "Revised prose only.\n\n## Acceptance criteria\n\n1. Original criterion.";
+        const string revisedProse = "Revised prose only.\n\n## Acceptance criteria\n\n1. " + OriginalCriterion;
 
         var output = await ReviseAsync(scenario, revisedProse, joined);
 
