@@ -115,6 +115,46 @@ public sealed class GoalWorktreeTestsRebaseMergeNoHistoryRewrite : GoalWorktreeT
     }
 
     [Fact]
+    public void LandingRetriesPendingAdditiveValidationBeforeRebindingObligations()
+    {
+        var (kernel, goal) = ConductorDriverTests.SimpleGoal();
+        using var fixture = new AdditiveConflictGitFixture(goalId: goal.Id);
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
+            ["acceptance evidence"], VerificationClass.TestVerifiable, [], []));
+        kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance, "seed",
+            CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: fixture.OriginalHead);
+        var scans = 0;
+        using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+            root == fixture.Worktree && site == "GoalWorktrees.RunAdditiveGit" && ++scans is 2 or 3
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0)
+                : null);
+        var events = new List<string>();
+
+        var initial = TryLand();
+        Assert.Equal(GoalWorktreeRebaseStatus.Failed, initial.Status);
+        Assert.StartsWith("scan-deadline", initial.Detail);
+        var candidate = Git(fixture.Worktree, "rev-parse", "HEAD").Trim();
+        Assert.NotEqual(fixture.OriginalHead, candidate);
+        Assert.Equal(fixture.OriginalHead, Assert.Single(goal.OutstandingCriterionEvidenceObligations).ExpectedCandidateSha);
+
+        var stillPending = TryLand();
+        Assert.Equal(GoalWorktreeRebaseStatus.Failed, stillPending.Status);
+        Assert.StartsWith("scan-deadline", stillPending.Detail);
+        Assert.Equal(fixture.OriginalHead, Assert.Single(goal.OutstandingCriterionEvidenceObligations).ExpectedCandidateSha);
+
+        var resumed = TryLand();
+        Assert.Equal(GoalWorktreeRebaseStatus.Rebased, resumed.Status);
+        Assert.Equal("additive-conflict-auto-merge", resumed.Detail);
+        Assert.Equal(candidate, Git(fixture.Worktree, "rev-parse", "HEAD").Trim());
+        Assert.Equal(candidate, Assert.Single(goal.OutstandingCriterionEvidenceObligations).ExpectedCandidateSha);
+        Assert.Equal(GoalWorktreeRebaseStatus.AlreadyFastForwardable, TryLand().Status);
+        Assert.Equal(4, scans);
+
+        GoalWorktreeRebaseResult TryLand() => RatchetConflictDispatchIntegration.MergeMainBeforeLanding(
+            kernel, fixture.Repository, goal, new([], events.Add), TrunkBranchName.Default);
+    }
+
+    [Fact]
     public void MissingBranch_ReturnsRecoveryWithoutCreatingBranch()
     {
         var repo = CreateSeededRepository();

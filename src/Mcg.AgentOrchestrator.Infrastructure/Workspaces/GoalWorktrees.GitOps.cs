@@ -382,6 +382,9 @@ public static partial class GoalWorktrees
                 $"workspace create {Prefix(goalId)}");
         }
 
+        if (TryResumeAdditiveMergeValidation(worktreePath, branch, baseBranch, goalId, out _) is { } resumed)
+            return resumed;
+
         if (GitCli.IsWorktreeDirty(worktreePath))
         {
             return new GoalWorktreeRebaseResult(

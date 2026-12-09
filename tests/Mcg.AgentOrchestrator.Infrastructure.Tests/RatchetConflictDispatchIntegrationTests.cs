@@ -36,6 +36,38 @@ public sealed class RatchetConflictDispatchIntegrationTests
     }
 
     [Fact]
+    public void RatchetRetryBuildsTheCandidateAfterPendingCheckoutValidation()
+    {
+        var (kernel, goal) = SimpleGoal();
+        using var fixture = new AdditiveConflictGitFixture(RatchetFiles(), goal.Id);
+        var scans = 0;
+        using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+            root == fixture.Worktree && site == "GoalWorktrees.RunAdditiveGit" && ++scans == 2
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0)
+                : null);
+        var builtHeads = new List<string>();
+        var integration = new RatchetConflictDispatchIntegration(kernel, fixture.Repository, TrunkBranchName.Default,
+            Path.Combine(fixture.Repository, ".orchestrator/logs/conduct-events.log"), path =>
+            {
+                builtHeads.Add(Git(path, "rev-parse", "HEAD").Trim());
+                return new(true, 0, "build passes");
+            });
+
+        var pending = integration.IntegrateMainBeforeDeveloperDispatch(goal);
+        Assert.False(pending.CanDispatch);
+        Assert.Contains("scan-deadline", pending.Message);
+        Assert.Empty(builtHeads);
+        var candidate = Git(fixture.Worktree, "rev-parse", "HEAD").Trim();
+
+        var resumed = integration.IntegrateMainBeforeDeveloperDispatch(goal);
+        Assert.Equal(DeveloperBranchIntegrationStatus.Integrated, resumed.Status);
+        Assert.Equal(fixture.OriginalHead, resumed.OriginalCandidateSha);
+        Assert.Equal(candidate, resumed.ResultingCandidateSha);
+        Assert.Equal(candidate, Assert.Single(builtHeads));
+        Assert.Equal(3, scans);
+    }
+
+    [Fact]
     public void FailedBuild_RestoresOriginalHeadAndIncludesBuildOutput()
     {
         var (kernel, goal) = SimpleGoal();

@@ -43,6 +43,53 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
         Assert.Equal(new WorktreeScanDeadlineFailure(rootEntries, 60_000), failure);
     }
 
+    [Fact]
+    public void ScanStopsDuringAttributeTraversalBeforeRecheckingHead()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        File.WriteAllText(Path.Combine(fixture.Repo, "tracked.txt"), "changed\n");
+        var expectedEntries = Directory.GetFileSystemEntries(fixture.Repo).Length + 3;
+        var clock = new DiscoveryClock();
+        var headReads = 0;
+        var resolveHead = Assert.IsType<Func<string, Func<string, string?>, string?>>(
+            WorktreeCleanTreeFastPath.HeadTreeResolver);
+
+        Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, name =>
+        {
+            if (name == "GIT_ATTR_NOSYSTEM")
+                clock.Timestamp = TimeSpan.FromSeconds(60).Ticks;
+            return fixture.ReadEnvironment(name);
+        }, (root, environment) =>
+        {
+            headReads++;
+            return resolveHead(root, environment);
+        }, id => WorktreeDirtyTreeHasher.ReadHead(fixture.Repo, id, WorktreeTreeDigest.Run),
+            out var changeSet, out var failure, deadline: new(clock, TimeSpan.FromSeconds(60))));
+
+        Assert.Null(changeSet);
+        Assert.Equal(new WorktreeScanDeadlineFailure(expectedEntries, 60_000), failure);
+        Assert.Equal(1, headReads);
+    }
+
+    [Fact]
+    public void AttributeValidationStopsAfterAnAttributeReadUsesTheRemainingBudget()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var sourcesRead = 0;
+
+        Assert.False(WorktreeDirtyTreeHasher.AttributeSourcesAreSafe(
+            fixture.Repo, Path.Combine(fixture.Repo, ".git"), fixture.ReadEnvironment,
+            new Dictionary<string, WorktreeDirtyTreeHasher.Entry>(), [],
+            (string _, out string contents) =>
+            {
+                sourcesRead++;
+                contents = "# supported attributes\n";
+                return true;
+            }, () => sourcesRead == 0));
+
+        Assert.Equal(1, sourcesRead);
+    }
+
     [Theory]
     [InlineData(59)]
     [InlineData(61)]

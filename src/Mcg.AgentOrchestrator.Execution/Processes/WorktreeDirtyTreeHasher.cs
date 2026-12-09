@@ -424,8 +424,10 @@ internal static class WorktreeDirtyTreeHasher
     internal delegate bool ReadOptionalText(string path, out string text);
 
     internal static bool AttributeSourcesAreSafe(string root, string common, Func<string, string?> environment,
-        IReadOnlyDictionary<string, Entry> entries, IEnumerable<string> touched, ReadOptionalText? readText = null)
+        IReadOnlyDictionary<string, Entry> entries, IEnumerable<string> touched, ReadOptionalText? readText = null,
+        Func<bool>? withinDeadline = null)
     {
+        if (withinDeadline?.Invoke() == false) return false;
         var sources = new HashSet<string>(StringComparer.Ordinal);
         var home = EffectiveHome(environment);
         if (string.IsNullOrEmpty(home)) return false;
@@ -436,31 +438,40 @@ internal static class WorktreeDirtyTreeHasher
             if (Installation.Value is not { } installation) return false;
             sources.Add(Path.Combine(installation.Root, "etc", "gitattributes"));
         }
-        var changed = touched.ToArray();
-        if (changed.Any(path => Path.GetFileName(path).Equals(".gitattributes", StringComparison.OrdinalIgnoreCase)))
-            return false;
+        var changed = new List<string>();
+        foreach (var path in touched)
+        {
+            if (withinDeadline?.Invoke() == false ||
+                Path.GetFileName(path).Equals(".gitattributes", StringComparison.OrdinalIgnoreCase)) return false;
+            changed.Add(path);
+        }
         var relativeSources = new HashSet<string>(StringComparer.Ordinal);
         // The oracle starts from a fresh index: attributes can transform otherwise unchanged files.
         // Include ignored/untracked attribute files above HEAD paths, as well as those above changes.
         foreach (var path in entries.Keys.Concat(changed))
         {
+            if (withinDeadline?.Invoke() == false) return false;
             var parts = path.Split('/');
             for (var i = 0; i < parts.Length; i++)
             {
+                if (withinDeadline?.Invoke() == false) return false;
                 var relative = string.Join('/', parts.Take(i).Append(".gitattributes"));
                 if (!relativeSources.Add(relative)) continue;
-                if (!OrdinaryParents(root, relative)) return false;
+                if (!OrdinaryParents(root, relative, withinDeadline)) return false;
                 var source = Path.Combine(root, relative);
                 // Git may read the index copy when the worktree attribute file is missing.
+                if (withinDeadline?.Invoke() == false) return false;
                 if (entries.ContainsKey(relative) && !File.Exists(source)) return false;
                 sources.Add(source);
             }
         }
         foreach (var source in sources)
         {
+            if (withinDeadline?.Invoke() == false) return false;
             if (!(readText ?? OptionalText)(source, out var text)) return false;
             foreach (var raw in text.Split('\n'))
             {
+                if (withinDeadline?.Invoke() == false) return false;
                 var line = raw.Trim().TrimStart('\uFEFF');
                 if (line.Length == 0 || line[0] == '#') continue;
                 if (line.Contains("filter", StringComparison.OrdinalIgnoreCase) ||
@@ -469,7 +480,7 @@ internal static class WorktreeDirtyTreeHasher
                     line.StartsWith("[attr]", StringComparison.Ordinal)) return false;
             }
         }
-        return true;
+        return withinDeadline?.Invoke() != false;
     }
 
     private static bool OptionalText(string path, out string text)
@@ -488,11 +499,12 @@ internal static class WorktreeDirtyTreeHasher
         catch (DirectoryNotFoundException) { return true; }
     }
 
-    private static bool OrdinaryParents(string root, string path)
+    private static bool OrdinaryParents(string root, string path, Func<bool>? withinDeadline = null)
     {
         var current = root;
         foreach (var part in path.Split('/')[..^1])
         {
+            if (withinDeadline?.Invoke() == false) return false;
             current = Path.Combine(current, part);
             try
             {

@@ -323,7 +323,8 @@ internal static class WorktreeChangeSetScanner
                 if (id != entry.Id) touched[path] = mode;
             }
             var changedPaths = reportStatus ? statusTracked!.Select(entry => entry.Path) : touched.Keys;
-            if (!WorktreeDirtyTreeHasher.AttributeSourcesAreSafe(root, common, environment, headEntries, changedPaths, ReadText))
+            if (!WorktreeDirtyTreeHasher.AttributeSourcesAreSafe(
+                    root, common, environment, headEntries, changedPaths, ReadText, WithinDeadline))
                 return Decline("attribute sources or conversions");
             if (!string.Equals(head, resolveHeadTree(root, environment), StringComparison.OrdinalIgnoreCase))
                 return Decline("HEAD, index or filesystem changed during scan");

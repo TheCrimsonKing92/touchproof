@@ -12,11 +12,27 @@ internal sealed class RatchetConflictDispatchIntegration(
 
     internal DeveloperBranchIntegrationResult IntegrateMainBeforeDeveloperDispatch(Goal goal)
     {
+        var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
+        if (worktree is not null && GoalWorktrees.TryResumeAdditiveMergeValidation(worktree,
+                GoalWorktrees.BranchName(goal.Id), integrationBranch, goal.Id, out var pending) is { } resumed)
+        {
+            if (resumed.Status != GoalWorktreeRebaseStatus.Rebased)
+                return new(DeveloperBranchIntegrationStatus.Failed, resumed.Message, []);
+            if (pending!.RatchetOnly)
+            {
+                var conflict = new DeveloperBranchIntegrationResult(DeveloperBranchIntegrationStatus.Conflict,
+                    resumed.Message, [SourceSizeRatchet.SourcePath]);
+                return BuildAndBindResolvedCandidate(goal, worktree, pending.OriginalHead, pending.CandidateHead,
+                    conflict, pending);
+            }
+            ResolvedCandidateObligationRebinder.Rebind(kernel, goal, pending.CandidateHead);
+            pending.Complete();
+        }
+
         var original = _inner.IntegrateMainBeforeDeveloperDispatch(goal);
         if (original.Status != DeveloperBranchIntegrationStatus.Conflict || original.ConflictPaths.Count != 1 ||
             !string.Equals(original.ConflictPaths[0], SourceSizeRatchet.SourcePath, StringComparison.Ordinal))
             return original;
-        var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
         if (worktree is null) return original;
         var oldHead = GoalWorktrees.ResolveRequiredRef(worktree, "HEAD");
         var merged = GoalBranchMainMerge.TryMergeMainIntoGoalBranch(executionDirectory, goal.Id,
@@ -26,7 +42,13 @@ internal sealed class RatchetConflictDispatchIntegration(
                 ? original with { Message = original.Message + Environment.NewLine + merged.Message } : original;
         var newHead = GoalWorktrees.ResolveRequiredRef(worktree, "HEAD");
         if (newHead == oldHead) return original;
+        return BuildAndBindResolvedCandidate(goal, worktree, oldHead, newHead, original);
+    }
 
+    private DeveloperBranchIntegrationResult BuildAndBindResolvedCandidate(Goal goal, string worktree,
+        string oldHead, string newHead, DeveloperBranchIntegrationResult original,
+        GoalWorktrees.PendingAdditiveMergeValidation? pending = null)
+    {
         // Retightening can add one commit after the merge. Bind receipts to the final head,
         // but derive the integrated main identity from the actual merge's second parent.
         var mergeRevision = newHead;
@@ -51,11 +73,13 @@ internal sealed class RatchetConflictDispatchIntegration(
         if ((!check.Ran || check.ExitCode != 0) && !ManifestCommandBuildCheck.IsNoBuildDeclared(check))
         {
             var restored = TryRestore(worktree, goal.Id, oldHead, newHead);
+            if (restored) pending?.Complete();
             var output = VerificationTextBounds.BoundText(check.Output, path: null);
             return original with { Message = original.Message + Environment.NewLine + output +
                 (restored ? "" : Environment.NewLine + "Compare-and-swap reset did not restore the original head; operator recovery required.") };
         }
         ResolvedCandidateObligationRebinder.Rebind(kernel, goal, newHead);
+        pending?.Complete();
         return new(DeveloperBranchIntegrationStatus.Integrated,
             $"Conductor integrated main by ratchet ceiling conflict resolution at {newHead}." +
                 (ManifestCommandBuildCheck.IsNoBuildDeclared(check) ? Environment.NewLine + check.Output : ""), [],
@@ -66,12 +90,18 @@ internal sealed class RatchetConflictDispatchIntegration(
         AgentOrchestratorKernel kernel, string executionDirectory, Goal goal,
         AdditiveConflictMergeOptions options, string integrationBranch)
     {
-        var result = GoalBranchMainMerge.TryMergeMainIntoGoalBranch(executionDirectory, goal.Id, options, integrationBranch);
-        if (result.Status == GoalWorktreeRebaseStatus.Rebased && result.Detail == "additive-conflict-auto-merge")
+        var result = GoalBranchMainMerge.TryMergeMainIntoGoalBranch(executionDirectory, goal.Id, options,
+            integrationBranch, out var pending);
+        if (result.Status == GoalWorktreeRebaseStatus.Rebased && result.Detail == GoalWorktrees.AdditiveMergeCompletedDetail)
         {
             var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id)
                 ?? throw new InvalidOperationException("Resolved goal worktree disappeared before obligation rebind.");
-            ResolvedCandidateObligationRebinder.Rebind(kernel, goal, GoalWorktrees.ResolveRequiredRef(worktree, "HEAD"));
+            var head = GoalWorktrees.ResolveRequiredRef(worktree, "HEAD");
+            if (pending is not null && pending.CandidateHead != head)
+                return new(GoalWorktreeRebaseStatus.Failed, result.BranchName,
+                    "The additive merge candidate changed before obligation rebinding.", [], null);
+            ResolvedCandidateObligationRebinder.Rebind(kernel, goal, head);
+            pending?.Complete();
         }
         return result;
     }

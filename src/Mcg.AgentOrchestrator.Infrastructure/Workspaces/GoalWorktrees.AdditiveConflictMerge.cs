@@ -79,6 +79,7 @@ public static partial class GoalWorktrees
         var oldHead = original.Output.Trim();
         GoalWorktreeRebaseResult? result = null;
         string? mergeSha = null;
+        PendingAdditiveMergeValidation? pending = null;
         WorktreeScanDeadlineFailure? scanDeadline = null;
         if (!CompleteGit(original) || oldHead.Length == 0 ||
             !TryEnsureNoGitOperation(worktreePath, (dir, args) => RunAdditiveGit(dir, args), out _) ||
@@ -124,9 +125,14 @@ public static partial class GoalWorktrees
                                         if (materialized.Status == GoalWorktreeRebaseStatus.Rebased)
                                         {
                                             SourceSizeRatchetRetightener.RetightenAndCommit(worktreePath, integratedMain, Prefix(goalId));
-                                            if (IsAdditiveCheckoutClean(worktreePath, branch,
-                                                    ResolveRequiredRef(worktreePath, "HEAD"), out scanDeadline))
-                                                result = materialized with { Detail = "additive-conflict-auto-merge" };
+                                            var candidate = ResolveRequiredRef(worktreePath, "HEAD");
+                                            pending = PendingAdditiveMergeValidation.Record(worktreePath, oldHead, candidate,
+                                                ratchetOnly: files is [SourceSizeRatchet.SourcePath]);
+                                            if (IsAdditiveCheckoutClean(worktreePath, branch, candidate, out scanDeadline))
+                                            {
+                                                pending.Complete();
+                                                result = materialized with { Detail = AdditiveMergeCompletedDetail };
+                                            }
                                         }
                                     }
                                 }
@@ -150,16 +156,15 @@ public static partial class GoalWorktrees
                 if (!CompleteGit(reset) || !IsAdditiveCheckoutClean(worktreePath, branch, oldHead, out scanDeadline) ||
                     !TryEnsureNoGitOperation(worktreePath, (dir, args) => RunAdditiveGit(dir, args), out _))
                     result = AdditiveMergeRecoveryFailure(branch, goalId, reason);
+                else
+                    pending?.Complete();
             }
         }
 
         if (scanDeadline is not null)
         {
             reason = WorktreeScanDeadlineFailure.Kind;
-            var detail = scanDeadline.Describe();
-            result = new(GoalWorktreeRebaseStatus.Failed, branch,
-                $"Additive conflict auto-merge could not verify the checkout for {branch} ({detail}).",
-                [], $"goal-recovery {Prefix(goalId)}", Detail: detail);
+            result = AdditiveMergeValidationFailure(branch, goalId, scanDeadline.Describe());
         }
 
         var merged = result?.Status == GoalWorktreeRebaseStatus.Rebased;
