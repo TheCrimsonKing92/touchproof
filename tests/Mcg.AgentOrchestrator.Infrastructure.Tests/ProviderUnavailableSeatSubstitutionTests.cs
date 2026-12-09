@@ -322,7 +322,7 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         if (!confirmed)
         {
-            var error = Assert.Throws<InvalidOperationException>(() =>
+            var error = Assert.Throws<PreparedSubscriptionConfirmationRequiredException>(() =>
                 fixture.Start(roster: roster, paidPromptCostConfirmed: false));
             Assert.Contains(SubscriptionPromptCostGuard.CliConfirmationFlag, error.Message);
             Assert.Equal(ClaudeDeveloper.Id, fixture.Task.AssignedAgentId);
@@ -336,6 +336,46 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Equal(ClaudeDeveloper.Id, launched.AssignedAgentId);
         Assert.Equal("claude-cli", launched.LastDispatch?.WorkerName);
         Assert.True(SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(fixture.Goal, launched)?.IsAnomalous);
+    }
+
+    [Theory]
+    [InlineData("start-subscription-ready-goals")]
+    [InlineData("drain-goals", "--apply", "--confirm-goal-drain")]
+    public async Task CrossGoalPaidReplacementRefusalPreservesEarlierStart(string command, params string[] flags)
+    {
+        using var fixture = new Fixture(includeEarlierCheapGoal: true);
+        using var processes = fixture.TrackProcesses();
+        var earlierGoal = Assert.IsType<Goal>(fixture.EarlierGoal);
+        var laterGoalId = fixture.Goal.Id;
+        fixture.SetBehavioralContract(new string('x', 45_000));
+        var roster = await fixture.SaveWithUnavailableOmittedCodexAsync(claudeSignedIn: true);
+
+        var planned = CrossGoalSubscriptionStartPlanner.Build(await fixture.Evidence.LoadAsync(), roster,
+            WorkerProfileCatalog.Default()).FirstBatchCandidates;
+        Assert.Collection(planned,
+            firstCandidate => Assert.Equal(earlierGoal.Id.Value, firstCandidate.GoalId),
+            secondCandidate =>
+            {
+                Assert.Equal(laterGoalId.Value, secondCandidate.GoalId);
+                Assert.False(secondCandidate.RequiresCostConfirmation);
+            });
+
+        var error = Assert.Throws<InvalidOperationException>(() => fixture.ExecuteCliWithRoster(roster,
+            [command, "--confirm-batch-start", "--confirm-readiness-risk", "--autonomy", "safe-auto", .. flags]));
+        Assert.Contains(SubscriptionPromptCostGuard.CliConfirmationFlag, error.Message);
+
+        var persisted = await fixture.Evidence.LoadAsync();
+        var earlier = Assert.Single(persisted.GetGoal(earlierGoal.Id).Tasks);
+        Assert.Equal("claude-cli", earlier.LastDispatch?.WorkerName);
+        var process = Assert.IsType<TaskProcessRecord>(earlier.LastProcess);
+        await TestOwnedDispatchProcesses.AwaitCompletionAsync(process);
+        Assert.Equal("0", File.ReadAllText(process.ExitCodePath).Trim());
+
+        var later = Assert.Single(persisted.GetGoal(laterGoalId).Tasks);
+        Assert.Equal(WorkTaskStatus.Assigned, later.Status);
+        Assert.Equal(CodexDeveloper.Id, later.AssignedAgentId);
+        Assert.Null(later.LastDispatch);
+        Assert.Null(later.LastProcess);
     }
 
     [Theory]
@@ -690,19 +730,31 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         internal int CheckCalls { get; private set; }
         internal Goal Goal => _kernel.GetGoal(_goalId);
         internal TaskSpec Task => Goal.Tasks.Single();
+        internal Goal? EarlierGoal { get; }
 
         internal Fixture(params AgentDefinition[] alternates) : this(CodexDeveloper, true, alternates) { }
 
+        internal Fixture(bool includeEarlierCheapGoal) : this(CodexDeveloper, true, [], includeEarlierCheapGoal) { }
+
         internal Fixture(AgentDefinition assigned, bool sandboxEnabled, params AgentDefinition[] alternates)
+            : this(assigned, sandboxEnabled, alternates, includeEarlierCheapGoal: false) { }
+
+        private Fixture(AgentDefinition assigned, bool sandboxEnabled, AgentDefinition[] alternates, bool includeEarlierCheapGoal)
         {
             _agents = [assigned, .. alternates];
             _sandbox = new(sandboxEnabled, WorkerSandboxOptions.DefaultAccount, WorkerSandboxOptions.DefaultCredentialTarget);
             _workspace = OrchestratorWorkspace.ForDirectory(_root);
-            var goal = InfrastructureTestSupport.MarkGoalRefined(_kernel, _kernel.CreateGoal("Update the fixture.",
-                [new TaskSpec(TaskId.New(), "Implement the fixture change.", assigned.Role)]));
-            _kernel.ActivateGoal(goal.Id, [assigned]);
-            _goalId = goal.Id;
-            GoalWorktrees.Ensure(_root, goal.Id);
+            if (includeEarlierCheapGoal)
+            {
+                EarlierGoal = CreateAssignedGoal(new GoalId("11111111111111111111111111111111"), ClaudeDeveloper,
+                    "Update src/Cheap.cs.", "Fix a typo in src/Cheap.cs.");
+                Directory.CreateDirectory(_workspace.OrchestratorDirectory);
+                File.WriteAllText(GoalDrainPolicyStore.PolicyPath(_workspace), """{"maxSubscriptionStartsPerDrain":2}""");
+            }
+            _goalId = (includeEarlierCheapGoal
+                ? CreateAssignedGoal(new GoalId("22222222222222222222222222222222"), assigned,
+                    "Update src/Expensive.cs.", "Implement the change in src/Expensive.cs.")
+                : CreateAssignedGoal(GoalId.New(), assigned, "Update the fixture.", "Implement the fixture change.")).Id;
             Evidence = InfrastructureTestSupport.CreateMigratedStateRepository(_workspace.SqliteStatePath);
             _adapter = new(_root, (request, _) =>
             {
@@ -719,6 +771,15 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                 LocateCalls++;
                 return executable;
             }, new FixedTimeProvider());
+        }
+
+        private Goal CreateAssignedGoal(GoalId id, AgentDefinition assigned, string objective, string description)
+        {
+            var goal = InfrastructureTestSupport.MarkGoalRefined(_kernel, _kernel.CreateGoal(id, objective,
+                [new TaskSpec(TaskId.New(), description, assigned.Role)]));
+            _kernel.ActivateGoal(goal.Id, [assigned]);
+            GoalWorktrees.Ensure(_root, goal.Id);
+            return goal;
         }
 
         internal Task SaveCodexAsync(ProviderConnectionResult state, DateTimeOffset at) =>

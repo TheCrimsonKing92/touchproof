@@ -6,6 +6,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Application;
 
+internal sealed class PreparedSubscriptionConfirmationRequiredException(string message)
+    : InvalidOperationException(message);
+
 /// <summary>
 /// Worker-process start and retry admission for prepared dispatches. Same owner as preparation, so
 /// the injected process probes govern both readiness reconciliation and start recovery.
@@ -184,10 +187,13 @@ internal sealed partial class GoalDispatchOperations
             deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
             reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy));
         // The ready plan can omit cost estimates for a binding recovered or replaced during preparation.
-        if (paidPromptCostConfirmed is false)
-            SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
+        if (paidPromptCostConfirmed is false &&
+            SubscriptionPromptCostGuard.GetConfirmationFailure(
                 SubscriptionPromptCostGuard.EvaluatePreparedBatchStart(kernel.GetGoal(goal.Id), batch.Dispatches.Select(dispatch => dispatch.Task)),
-                confirmed: false);
+                confirmed: false) is { } confirmationFailure)
+        {
+            throw new PreparedSubscriptionConfirmationRequiredException(confirmationFailure);
+        }
         foreach (var prepared in batch.Dispatches)
             intentStore.BindPreparedAdmission(intentAdmissions[prepared.Task.Id], prepared.Task.LastDispatch!.DispatchedAt);
         // Validate recovery authority before admission can hydrate a whole durable snapshot.

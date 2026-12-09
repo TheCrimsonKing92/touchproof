@@ -161,11 +161,12 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 parts,
                 "--confirm-batch-start",
                 "start-subscription-ready-goals requires --confirm-batch-start because it can start multiple worker processes across goals.");
+            var crossGoalCostConfirmed = HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag);
             var crossGoalPlan = CrossGoalSubscriptionStartPlanner.Build(
                 context.Kernel,
                 context.Agents,
                 context.WorkerProfiles,
-                HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
+                crossGoalCostConfirmed);
             CrossGoalStartPlanTextView.PrintCrossGoalSubscriptionStartPlan(crossGoalPlan);
             var crossGoalChanged = false;
             var crossGoalStartFailures = new List<string>();
@@ -175,18 +176,11 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 var goal = OrchestratorEntityResolver.ResolveGoal(context.Kernel, null, candidate.GoalId);
                 EnsureGoalReadinessAllowsStart(context, goal, HasCliConfirmation(parts, "--confirm-readiness-risk"));
                 RecordPolicyAllowed(context, goal, startGoalsPolicy, AutonomyAction.DispatchStart, "start-subscription-ready-goals");
-                SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
-                    SubscriptionPromptCostGuard.EvaluateReadySubscriptionStart(
-                        goal,
-                        context.Agents,
-                        context.WorkerProfiles,
-                        task => WorkerProfileDispatcher.EstimateSubscriptionPromptCharacters(context.Kernel, goal, task, context.Agents)),
-                    HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-                var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-                    context.Kernel, context.Workspace, goal,
-                    context.Agents, context.WorkerProfiles, context.Providers,
-                    providerAvailability: crossGoalProviderAvailability,
-                    paidPromptCostConfirmed: HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
+                var result = CliCrossGoalSubscriptionStart.StartBatch(context, goal, crossGoalProviderAvailability,
+                    crossGoalCostConfirmed, crossGoalStartFailures);
+                if (result is null)
+                    break;
+
                 ReadyBlockedDiagnosticsEmitter.Emit(result.BlockedDiagnostics);
                 DispatchResultTextView.PrintSubscriptionStartResult(goal, result);
                 crossGoalChanged |= HasSubscriptionStartChanges(result);

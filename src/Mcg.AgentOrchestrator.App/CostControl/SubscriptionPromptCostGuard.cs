@@ -149,13 +149,14 @@ public static class SubscriptionPromptCostGuard
     // flag; the non-anomalous risk is still surfaced in the plan as an advisory, not a gate.
     public static void ThrowIfConfirmationRequired(PaidSubscriptionPromptRisk? risk, bool confirmed)
     {
-        if (risk is null || !risk.IsAnomalous || confirmed)
+        if (GetConfirmationFailure(risk, confirmed) is { } failure)
         {
-            return;
+            throw new InvalidOperationException(failure);
         }
-
-        throw new InvalidOperationException(BuildCliMessage(risk));
     }
+
+    internal static string? GetConfirmationFailure(PaidSubscriptionPromptRisk? risk, bool confirmed) =>
+        !confirmed && risk is { IsAnomalous: true } ? BuildCliMessage(risk) : null;
 
     public static string BuildInlineLabel(PaidSubscriptionPromptRisk risk)
     {
