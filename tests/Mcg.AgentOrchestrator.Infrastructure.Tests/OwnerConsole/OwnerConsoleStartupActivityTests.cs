@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Terminal.Gui.App;
+using AgentRole = Mcg.AgentOrchestrator.Core.AgentRole;
+using static OwnerStatusPresenterRestartTests;
 
 public sealed class OwnerConsoleStartupActivityTests
 {
@@ -39,6 +41,48 @@ public sealed class OwnerConsoleStartupActivityTests
             Assert.DoesNotContain(view.ActivityLines, line => line.Contains("unclassified", StringComparison.Ordinal));
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task StartupShowsDrainOpenedBeforeTheLifecycleHorizon()
+    {
+        var directory = Directory.CreateTempSubdirectory("owner-startup-drain-");
+        try
+        {
+            var opened = new DateTimeOffset(2026, 12, 8, 23, 59, 30, TimeSpan.Zero);
+            var scheduled = Scheduled with { Timestamp = opened };
+            var sample = Sample with { Timestamp = opened.AddMinutes(1) };
+            var clock = new OwnerConsoleTestClock { Now = opened.AddMinutes(19) };
+            using var scene = new OwnerConsoleActivityOutcomeTests.Scene(clock: clock);
+            scene.Harness.AddGoal(Goal, "Restart source", AgentRole.Developer);
+            var path = Path.Combine(directory.FullName, "conduct-events.log");
+            File.WriteAllLines(Path.Combine(directory.FullName, "conduct-events-20261209000020.log"),
+                [Conduct(scheduled)]);
+            File.WriteAllLines(path, [Conduct(sample)]);
+            File.WriteAllText(Path.Combine(directory.FullName, Goal + ".jsonl"), JsonSerializer.Serialize(new
+            {
+                timestamp = opened.AddSeconds(45), eventType = "TaskDispatched", role = "Developer"
+            }) + "\n");
+
+            await using var activity = new OwnerConsoleActivityLoader(path, directory.FullName, clock);
+            var startup = new OwnerConsoleStartupLoader(scene.Builder, activity, action => action(), clock);
+            var board = OwnerConsoleStartupLoader.LoadingBoard(await scene.Builder.BuildBoardAsync());
+            OwnerConsoleViewModel model = board;
+            OwnerConsoleActivityLoad? snapshot = null;
+            await startup.FillAsync(board, value => { model = value; scene.View.Render(value); },
+                new(opened, null, [], 0), value => snapshot = value, TestContext.Current.CancellationToken);
+
+            Assert.NotNull(snapshot);
+            Assert.DoesNotContain(scheduled, snapshot.Recent);
+            Assert.Equal(sample, Assert.Single(snapshot.Recent, item => item.EventKind == "loop-relaunch"));
+            Assert.Equal(new OwnerRestartState(opened, Goal, 1, 0), model.Status.Restart);
+            var row = Assert.Single(model.Activity, item => item.Phrase.StartsWith("Restart waiting for"));
+            Assert.Contains("1 running worker and 0 live gates", row.Phrase);
+            Assert.Equal("b9e566f5", row.GoalPrefix);
+            Assert.Single(scene.View.NoticeStrip.Visible, item => item.Source == OwnerConsoleNoticeSource.RestartDrain);
+            Assert.Equal(0, snapshot.LandedToday);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]
@@ -94,6 +138,9 @@ public sealed class OwnerConsoleStartupActivityTests
 
     private static string Line(int seconds, string kind, string detail) => JsonSerializer.Serialize(new
     { timestamp = Epoch.AddSeconds(seconds), eventKind = kind, goalId = "11111111", detail });
+
+    private static string Conduct(OwnerConductEvent item) => JsonSerializer.Serialize(new
+    { timestamp = item.Timestamp, eventKind = item.EventKind, goalId = item.GoalId, detail = item.Detail });
 
     private sealed class Epics : IOwnerGoalEpicLookup
     {

@@ -62,18 +62,13 @@ public sealed class OwnerRelaunchDrainNarrationTests
 
     [Theory]
     [MemberData(nameof(TerminalCases))]
-    public void Narrate_TerminalRetainsEarlierDrainAndIgnoresLaterDrain(string kind, string detail, string? goal)
+    public void Narrate_TerminalRemovesEarlierDrainAndIgnoresLaterDrain(string kind, string detail, string? goal)
     {
         var scheduled = Scheduled(0);
         var before = Drain(6);
         var after = Drain(20, "active=9 liveGates=9");
 
-        var item = Assert.Single(DrainItems(Narrate([scheduled, before, Event(12, kind, detail, goal), after])));
-
-        Assert.Equal(before.Timestamp, item.Timestamp);
-        Assert.Equal(new[] { scheduled, before }, item.Evidence);
-        Assert.DoesNotContain(after, item.Evidence!);
-        Assert.Contains("2 running workers", item.Phrase);
+        Assert.Empty(DrainItems(Narrate([scheduled, before, Event(12, kind, detail, goal), after])));
     }
 
     [Theory]
@@ -165,12 +160,9 @@ public sealed class OwnerRelaunchDrainNarrationTests
         if (closeFirst) events.Add(Event(12, "loop-handoff", "ACTIVATION_ADOPTED", null));
         events.AddRange([second, Drain(72)]);
 
-        var items = DrainItems(Narrate(events));
-
-        Assert.Equal(2, items.Length);
-        Assert.Equal(second, items[0].Evidence![0]);
-        Assert.Contains("elapsed " + ConsoleDurationFormat.Format(TimeSpan.FromSeconds(12)), items[0].Phrase);
-        Assert.Equal(first, items[1].Evidence![0]);
+        var item = Assert.Single(DrainItems(Narrate(events)));
+        Assert.Equal(second, item.Evidence![0]);
+        Assert.Contains("elapsed " + ConsoleDurationFormat.Format(TimeSpan.FromSeconds(12)), item.Phrase);
     }
 
     [Fact]
