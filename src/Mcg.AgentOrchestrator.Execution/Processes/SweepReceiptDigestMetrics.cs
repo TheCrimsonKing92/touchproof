@@ -79,10 +79,22 @@ internal sealed class SweepReceiptDigestEvaluation : IDisposable
             ? evaluation : null;
 
     internal Result? CachedDigest { get; private set; }
+    internal WorkerBuildReceiptVerdict? CachedReceipt { get; set; }
     internal WorktreeScanDeadlineFailure? Deadline { get; private set; }
     internal bool Attempted { get; private set; }
+    internal bool ObservedTerminalOperation { get; private set; }
     internal bool PollingPendingOperation { get; set; }
     internal bool ReuseCandidateDigest { get; set; }
+
+    internal void ObserveTerminalOperation()
+    {
+        // Receipt and digest evidence must both postdate the terminal observation.
+        CachedReceipt = null;
+        CachedDigest = null;
+        Attempted = false;
+        ObservedTerminalOperation = true;
+        ReuseCandidateDigest = true;
+    }
 
     internal long GetTimestamp() => metrics?.GetTimestamp() ?? 0;
 

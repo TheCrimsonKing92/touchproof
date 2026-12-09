@@ -43,6 +43,46 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
         Assert.Equal(new WorktreeScanDeadlineFailure(rootEntries, 60_000), failure);
     }
 
+    [Theory]
+    [InlineData(59)]
+    [InlineData(61)]
+    public void DecliningRepositoryDiscovery_UsesFallbackOnlyWithinDeadline(int elapsedSeconds)
+    {
+        var root = Path.GetFullPath(Path.GetTempPath());
+        var head = new string('a', 40);
+        var clock = new DiscoveryClock();
+        var fallbackCalls = 0;
+        using var deadline = WorktreeScanDeadline.UseFactory((_, _) => new(clock, TimeSpan.FromSeconds(60)));
+
+        var matched = WorktreeCleanTreeFastPath.TryMatchClean(root, name =>
+        {
+            Assert.Equal("GIT_CONFIG", name);
+            clock.Timestamp = TimeSpan.FromSeconds(elapsedSeconds).Ticks;
+            return "unsupported-config-override";
+        }, (_, _, args) =>
+        {
+            Assert.Equal("status", args[0]);
+            fallbackCalls++;
+            return new(0, "", null, false);
+        }, (_, _) => head, out var treeId, out _, out _, out var failure);
+
+        if (elapsedSeconds < 60)
+        {
+            Assert.True(matched);
+            Assert.Equal(head, treeId);
+            Assert.Equal(1, fallbackCalls);
+            Assert.Null(failure);
+            Assert.Contains(": repository discovery", WorktreeChangeSetScanner.LastDeclineReason);
+        }
+        else
+        {
+            Assert.False(matched);
+            Assert.Equal(0, fallbackCalls);
+            Assert.Equal(new WorktreeScanDeadlineFailure(0, 61_000), failure);
+            Assert.Contains(": scan-deadline", WorktreeChangeSetScanner.LastDeclineReason);
+        }
+    }
+
     [Fact]
     public void ReceiptEvaluateMapsScanDeadlineToDigestUnavailable()
     {
@@ -80,6 +120,13 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
 
     internal static WorktreeScanDeadline DeadlineAfter(int successfulChecks) =>
         new(new ScanClock(successfulChecks), TimeSpan.FromSeconds(60));
+
+    private sealed class DiscoveryClock : TimeProvider
+    {
+        internal long Timestamp { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Timestamp;
+    }
 
     private sealed class ScanClock(int successfulChecks) : TimeProvider
     {

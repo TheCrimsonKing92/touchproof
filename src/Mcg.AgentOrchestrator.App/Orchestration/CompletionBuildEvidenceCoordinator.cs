@@ -319,7 +319,7 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         if (!target.Matches(saved) || !operation.HasSameOrigin(saved))
             throw new InvalidOperationException("Completion build operation authority changed.");
         ValidateOrigin(kernel.GetTask(goalId, taskId), goalId, saved);
-        kernel.RecordCompletionBuildEvidence(goalId, taskId, saved);
+        RecordObservedOperation(kernel, saved);
         return saved;
     }
 

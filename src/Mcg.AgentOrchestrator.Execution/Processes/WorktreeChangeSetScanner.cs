@@ -136,6 +136,7 @@ internal static class WorktreeChangeSetScanner
             scan.Decline(exception.GetType().Name);
         }
         result = null;
+        if (scan.DeadlineFailure is null) scan.WithinDeadline();
         deadlineFailure = scan.DeadlineFailure;
         return RecordDecline(site, scan.Problem ?? "unknown", scan.Reason, attribution);
     }
@@ -179,7 +180,7 @@ internal static class WorktreeChangeSetScanner
         internal string? Problem { get; private set; }
         internal WorktreeScanDeadlineFailure? DeadlineFailure { get; private set; }
 
-        private bool WithinDeadline()
+        internal bool WithinDeadline()
         {
             var elapsed = deadline.Clock.GetElapsedTime(scanStarted);
             if (elapsed < deadline.Budget) return true;
@@ -196,7 +197,7 @@ internal static class WorktreeChangeSetScanner
 
         internal bool Decline(string problem, [CallerFilePath] string source = "", [CallerLineNumber] int line = 0)
         {
-            if (Problem is null)
+            if (Problem is null || problem == WorktreeScanDeadlineFailure.Kind)
             {
                 Problem = problem;
                 Reason = $"{Path.GetFileName(source)}:{line}: {problem}";

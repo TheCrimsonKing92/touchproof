@@ -353,9 +353,8 @@ internal sealed class CompletedProcessOutcomeBuilder
             currentBuild = observed;
         }
 
-        WorkerBuildReceiptVerdict? evaluatedReceipt = null;
         WorkerBuildReceiptVerdict EvaluateReceipt() => digestEvaluation.ReuseCandidateDigest
-            ? evaluatedReceipt ??= _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task)
+            ? digestEvaluation.CachedReceipt ??= _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task)
             : _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task);
 
         var completedWorktreeInspection = RequiresFileChangeEvidence(task)
@@ -485,8 +484,8 @@ internal sealed class CompletedProcessOutcomeBuilder
             {
                 return DeferForScanDeadline(ex.Failure);
             }
-            if (sweepReceiptDigests is not null && buildEvidence.Operation?.Phase == CompletionBuildEvidencePhase.Success &&
-                !digestEvaluation.Attempted)
+            if (!digestEvaluation.Attempted && (digestEvaluation.ObservedTerminalOperation ||
+                sweepReceiptDigests is not null && buildEvidence.Operation?.Phase == CompletionBuildEvidencePhase.Success))
                 WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out _, out _);
             if (digestEvaluation.Deadline is { } scanDeadline)
                 return DeferForScanDeadline(scanDeadline);
