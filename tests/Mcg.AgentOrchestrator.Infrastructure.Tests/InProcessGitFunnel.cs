@@ -1414,30 +1414,38 @@ internal static class InProcessGitFunnel
         if (Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) ||
             Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs.lock"))) return false;
 
-        string? resolved;
+        string? resolved = revision;
+        string? reference = null;
         if (revision == "HEAD")
         {
             if (HasConflictingRevision(writer, revision, "HEAD"))
                 return false;
-            resolved = writer.ReadHeadId();
+            resolved = GitRevisionReader.ReadBranchMetadataLine(Path.Combine(writer.GitDirectory, "HEAD"));
+            if (resolved is not null && resolved.StartsWith("ref: refs/heads/", StringComparison.Ordinal))
+                reference = resolved[5..];
         }
         else if (Regex.IsMatch(revision, "^[0-9a-f]{40}$"))
         {
             if (HasConflictingRevision(writer, revision, primary: null))
                 return false;
-            resolved = revision;
         }
         else
         {
             var qualified = revision.StartsWith("refs/heads/", StringComparison.Ordinal);
             var branch = qualified ? revision[11..] : revision;
             if (!SafeFixturePath(branch) || !ValidBranchArgument(branch)) return false;
-            var reference = "refs/heads/" + branch;
+            reference = "refs/heads/" + branch;
+            if (HasConflictingRevision(writer, revision, reference)) return false;
+        }
+
+        if (reference is not null)
+        {
+            ValidateRef(reference);
             if (!SafeFileLocation(writer.CommonDirectory, reference) ||
-                !GitRevisionReader.TryProbeLooseRef(writer.CommonDirectory, reference, out var exists, out _) ||
-                !exists || HasConflictingRevision(writer, revision, reference))
+                !GitRevisionReader.TryProbeLooseRef(writer.CommonDirectory, reference, out var exists, out var path) ||
+                !exists)
                 return false;
-            resolved = writer.ReadRef(reference);
+            resolved = GitRevisionReader.ReadBranchMetadataLine(path);
         }
 
         if (resolved is null) return false;

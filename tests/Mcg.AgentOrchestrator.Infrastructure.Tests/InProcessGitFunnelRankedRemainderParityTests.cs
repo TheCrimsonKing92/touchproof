@@ -23,6 +23,7 @@ public sealed class InProcessGitFunnelRankedRemainderParityTests
     [InlineData("split-base", "merge-base", 0)]
     [InlineData("no-base", "merge-base", 1)]
     [InlineData("count-diamond", "rev-list-count", 0)]
+    [InlineData("count-branch", "rev-list-count", 0)]
     [InlineData("merge-parents", "rev-list-parents", 0)]
     [InlineData("root-parents", "rev-list-parents", 0)]
     [InlineData("refresh-current", "update-index-refresh", 0)]
@@ -72,6 +73,8 @@ public sealed class InProcessGitFunnelRankedRemainderParityTests
     [InlineData("really-refresh", "refresh-empty-stat", "update-index-refresh")]
     [InlineData("head-short", "head-read", "symbolic-ref-head-read")]
     [InlineData("ambiguous-base", "best-base", "merge-base")]
+    [InlineData("broken-loose-branch", "count-branch", "rev-list-count")]
+    [InlineData("broken-head-target", "count-diamond", "rev-list-count")]
     [InlineData("refresh-dirty", "refresh-empty-stat", "update-index-refresh")]
     [InlineData("head-set-with-reflog", "head-set", "symbolic-ref-head-set")]
     public void RefusedForm_LaunchesRealGitWithoutPriorWrite(string form, string control, string shape)
@@ -149,6 +152,10 @@ public sealed class InProcessGitFunnelRankedRemainderParityTests
             File.WriteAllText(config, File.ReadAllText(config).Replace("logallrefupdates = true", "logallrefupdates = false"));
         }
         if (form == "head-set-with-reflog") writer.AppendReflog("HEAD", first, merge, identity, "seed log");
+        if (form == "broken-loose-branch")
+            File.WriteAllText(Path.Combine(writer.CommonDirectory, "refs/heads/left"), " " + left + "\n");
+        if (form == "broken-head-target")
+            File.WriteAllText(Path.Combine(writer.CommonDirectory, "refs/heads/main"), " " + merge + "\n");
 
         return form switch
         {
@@ -159,6 +166,8 @@ public sealed class InProcessGitFunnelRankedRemainderParityTests
             "split-base" => ["merge-base", "left", "refs/heads/right"],
             "no-base" => ["merge-base", left, unrelated],
             "count-diamond" => ["rev-list", "--count", "HEAD"],
+            "count-branch" or "broken-loose-branch" => ["rev-list", "--count", "left"],
+            "broken-head-target" => ["rev-list", "--count", "HEAD"],
             "merge-parents" => ["rev-list", "--parents", "-1", "HEAD"],
             "root-parents" => ["rev-list", "--parents", "-1", first],
             "refresh-current" or "refresh-empty-stat" or "refresh-cache-tree" or "refresh-dirty" => ["update-index", "--refresh"],

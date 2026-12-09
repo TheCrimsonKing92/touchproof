@@ -702,19 +702,23 @@ internal sealed class FixtureRepositoryWriter
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var lockPath = path + ".lock";
-        // CreateNew respects a real git writer's lock. Never remove a lock we did not own.
-        using (var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        // Only clean up after acquiring the lock and before a successful rename releases it.
+        var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
         {
-            try
+            using (stream)
             {
                 if (expected is not null && !File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
                     throw new IOException("Fixture index changed before refresh.");
                 stream.Write(bytes);
             }
-            catch { stream.Dispose(); File.Delete(lockPath); throw; }
+            File.Move(lockPath, path, overwrite: true);
         }
-        try { File.Move(lockPath, path, overwrite: true); }
-        finally { if (File.Exists(lockPath)) File.Delete(lockPath); }
+        catch
+        {
+            File.Delete(lockPath);
+            throw;
+        }
     }
 
     internal static void ValidatePath(string path)
