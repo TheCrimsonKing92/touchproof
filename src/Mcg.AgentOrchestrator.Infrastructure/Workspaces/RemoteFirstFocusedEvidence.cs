@@ -495,7 +495,7 @@ internal static class RemoteFirstFocusedEvidence
                 ResultSummary: $"remote-executor={run.Request.ExecutorId}" + (decision.Passed ? "" : " remote-red failing=" + string.Join(",", retainedFailures)),
                 TestResultPaths: paths, TestResultAttemptId: owner.RunId, ExecutedTestCount: retained.ExecutedTestCount,
                 DiscoveredTestCount: retained.DiscoveredTestCount, CompletionDecision: retainedDecision,
-                TestProjectPath: run.Check.Project, FailingTestIdentities: retainedFailures);
+                TestProjectPath: run.Check.Project, FailingTestIdentities: retainedFailures) { LaneToolResolution = new() };
             // Normalize only retained evidence; conversion cannot change the source verdict.
             var normalizedPaths = new List<string>();
             var trxFailureProjectionValidated = false;
