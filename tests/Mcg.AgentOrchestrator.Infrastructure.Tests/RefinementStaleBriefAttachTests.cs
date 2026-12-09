@@ -8,14 +8,15 @@ public sealed class RefinementStaleBriefAttachTests : CliCommandTestBase
 {
     private protected override bool UsesGit => false;
 
-    private const string OriginalBrief = "Original held-refinement sentence.\n\n## Acceptance criteria\n\n1. Original criterion.";
-    private const string RevisedBrief = "Revised held-refinement sentence.\n\n## Acceptance criteria\n\n1. Revised criterion.";
+    // Each provider response supplies the acceptance criteria for its brief version.
+    private const string OriginalBrief = "Original held-refinement sentence.\n\nOriginal criterion.";
+    private const string RevisedBrief = "Revised held-refinement sentence.\n\nRevised criterion.";
     private const string ProviderName = "stale-brief-regression-refiner";
     private const string OriginalResponse = """
-        {"behavioralContract":"Original contract","acceptanceCriteria":[{"text":"Original criterion.","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
+        {"behavioralContract":"Original contract","acceptanceCriteria":[{"text":"Original criterion.","phase":"PreLanding"}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
         """;
     private const string RevisedResponse = """
-        {"behavioralContract":"Revised contract","acceptanceCriteria":[{"text":"Revised criterion.","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
+        {"behavioralContract":"Revised contract","acceptanceCriteria":[{"text":"Revised criterion.","phase":"PreLanding"}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
         """;
 
     [Theory]

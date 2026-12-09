@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class StandingRulingAuthorPromptTests
 {
     private const string Topic = "File Cache/v2";
-    private const string ForkKind = "runtime";
+    private const string ForkKind = "security";
     private const string Question = "What should key the cache?";
     private static readonly StandingRuling Ruling = new(
         "ruling-cache-identity", Question, "Use file identity.\nKeep the normalized path for display.",

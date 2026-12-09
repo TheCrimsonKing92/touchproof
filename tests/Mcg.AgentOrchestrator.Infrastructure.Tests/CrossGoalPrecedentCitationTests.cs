@@ -7,7 +7,7 @@ using Xunit;
 
 public sealed class CrossGoalPrecedentCitationTests
 {
-    private const string ForkKind = "ownership-lifecycle";
+    private const string ForkKind = "security";
     private const string OperatorQuestion = "How are operator access credentials issued and rotated?";
     private const string WorkerQuestion = "How should worker failures be classified for retries?";
 

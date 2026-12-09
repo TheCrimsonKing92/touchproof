@@ -10,6 +10,8 @@ public sealed class GoalRefinementTests
     [Xunit.Fact]
     public async Task FailedRefinementReviseResetsAndNextRunReadsRevisedBrief()
     {
+        const string originalCriterion = "Original criterion. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+        const string revisedCriterion = "Revised criterion. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
         var workspace = OrchestratorWorkspace.ForDirectory(CreateTempDirectory());
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         ModelFunctionCatalogStore.Save(workspace.ModelFunctionCatalogPath, new ModelFunctionCatalog([
@@ -17,7 +19,7 @@ public sealed class GoalRefinementTests
                 new ModelProfile("revision-refiner", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey))
         ]));
         var kernel = new AgentOrchestratorKernel();
-        var goal = kernel.CreateGoal("Original brief\n\n## Acceptance criteria\n\n1. Original criterion.");
+        var goal = kernel.CreateGoal("Original brief\n\n## Acceptance criteria\n\n1. " + originalCriterion);
         GoalRefinementWorkCoordinator.RecordPending(kernel, goal.Id);
         await repository.SaveAsync(kernel);
         GoalRefinementWorkCoordinator.TryEnsurePendingOutbox(workspace, goal.Id);
@@ -43,21 +45,21 @@ public sealed class GoalRefinementTests
         Xunit.Assert.True(SpecRefinementFailureResetEvaluation.Evaluate(workspace, goal));
 
         // A failed rerun can also leave a previously attached spec available for reuse.
-        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Old contract", ["Original criterion."],
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Old contract", [originalCriterion],
             VerificationClass.TestVerifiable, [], [])
         {
-            AcceptanceGateOwnedAcceptanceCriteria = ["Original criterion."],
-            CriterionEvidenceDeclarations = [new("Original criterion.")]
+            AcceptanceGateOwnedAcceptanceCriteria = [originalCriterion],
+            CriterionEvidenceDeclarations = [new(originalCriterion)]
         });
         await repository.SaveAsync(kernel);
         kernel = await repository.LoadAsync();
         goal = kernel.GetGoal(goal.Id);
-        Xunit.Assert.Equal("Original criterion.", Xunit.Assert.Single(goal.RefinedSpec!.CriterionEvidenceDeclarations).Criterion);
+        Xunit.Assert.Equal(originalCriterion, Xunit.Assert.Single(goal.RefinedSpec!.CriterionEvidenceDeclarations).Criterion);
         Xunit.Assert.Single(goal.CriterionEvidenceObligations);
         var store = SpecRefinementLaunchAttemptStore.ForWorkspace(workspace);
         store.Save(goal.Id, new SpecRefinementLaunchAttempt(DateTimeOffset.UtcNow, 3, DateTimeOffset.UtcNow,
             GoalRefinementWorkCoordinator.MessageId(goal.Id), workspace.SqliteStatePath));
-        const string revisedBrief = "Revised brief\n\n## Acceptance criteria\n\n1. Revised criterion.";
+        const string revisedBrief = "Revised brief\n\n## Acceptance criteria\n\n1. " + revisedCriterion;
         kernel.ReviseGoalBrief(goal.Id, revisedBrief,
             discardFailedRefinement: SpecRefinementFailureResetEvaluation.Evaluate(workspace, goal));
         GoalRefinementWorkCoordinator.ResetAfterBriefRevision(kernel, workspace, goal.Id);
@@ -69,8 +71,8 @@ public sealed class GoalRefinementTests
         Xunit.Assert.Empty(resetGoal.CriterionEvidenceObligations);
         Xunit.Assert.Null(store.Get(goal.Id));
         Xunit.Assert.True(GoalRefinementWorkCoordinator.HasPendingWork(resetGoal));
-        var goodProvider = new CountingResponseModelProvider("revision-refiner", """
-            {"behavioralContract":"New contract","acceptanceCriteria":[{"text":"Revised criterion.","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
+        var goodProvider = new CountingResponseModelProvider("revision-refiner", $$"""
+            {"behavioralContract":"New contract","acceptanceCriteria":[{"text":"{{revisedCriterion}}","phase":"PreLanding","declared_index":1}],"verificationClass":"TestVerifiable","decisions":[],"forks":[]}
             """);
         var processed = await GoalRefinementWorkCoordinator.ProcessAsync(repository, workspace,
             new InMemoryModelProviderRegistry([goodProvider]), WorkerProfileCatalog.Default(), goal.Id);
@@ -81,8 +83,8 @@ public sealed class GoalRefinementTests
         Xunit.Assert.Contains(goodProvider.LastRequest!.Messages,
             message => message.Content.Contains(revisedBrief, StringComparison.Ordinal));
         var refined = (await repository.LoadAsync()).GetGoal(goal.Id);
-        Xunit.Assert.Equal(["Revised criterion."], refined.RefinedSpec!.AcceptanceCriteria);
-        Xunit.Assert.Equal("Revised criterion.", Xunit.Assert.Single(refined.RefinedSpec.CriterionEvidenceDeclarations).Criterion);
+        Xunit.Assert.Equal([revisedCriterion], refined.RefinedSpec!.AcceptanceCriteria);
+        Xunit.Assert.Equal(revisedCriterion, Xunit.Assert.Single(refined.RefinedSpec.CriterionEvidenceDeclarations).Criterion);
         Xunit.Assert.False(SpecRefinementFailureResetEvaluation.Evaluate(workspace, refined));
         Xunit.Assert.Contains(refined.Timeline, entry => entry.Message == GoalRefinementWorkCoordinator.PendingPolicyReceipt);
     }
@@ -1715,10 +1717,10 @@ public sealed class GoalRefinementTests
         Xunit.Assert.Empty(collab.Items); // no clarification items raised
     }
 
-    // --- Ambiguous fork: low confidence + high blast radius ---
+    // --- Security fork clarification ---
 
-    [Xunit.Fact(DisplayName = "GoalRefinementService_raises_clarification_for_low_confidence_high_blast_fork")]
-    public async Task RaisesClarificationForLowConfidenceHighBlastFork()
+    [Xunit.Fact(DisplayName = "GoalRefinementService_raises_clarification_for_security_fork")]
+    public async Task RaisesClarificationForSecurityFork()
     {
         var json = """
             ```json
@@ -1727,7 +1729,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Endpoint responds correctly"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "refinerConfidence": "low", "blastRadius": "high", "question": "Which API version to target?", "choice": "", "rationale": "Unclear from objective."}]
+              "forks": [{"kind": "security", "refinerConfidence": "low", "blastRadius": "high", "question": "Which API version to target?", "choice": "", "rationale": "Unclear from objective."}]
             }
             ```
             """;
@@ -1745,7 +1747,7 @@ public sealed class GoalRefinementTests
         Xunit.Assert.Equal(CollaborationItemStatus.Raised, collab.Items[0].Status);
         Xunit.Assert.NotNull(collab.Items[0].CorrelationKey);
         Xunit.Assert.StartsWith(GoalRefinementService.CorrelationKeyPrefix, collab.Items[0].CorrelationKey);
-        Xunit.Assert.Equal("external-contract", collab.Items[0].Subject);
+        Xunit.Assert.Equal("security", collab.Items[0].Subject);
         Xunit.Assert.DoesNotContain("Which API version to target?", collab.Items[0].Subject, StringComparison.Ordinal);
         Xunit.Assert.InRange(collab.Items[0].Subject.Length, 1, 80);
         Xunit.Assert.Contains("Question: Which API version to target?", collab.Items[0].Body, StringComparison.Ordinal);
@@ -1761,7 +1763,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Disposition is explicit"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "scope", "topicKey": "stranded-edits-preservation-mechanism", "refinerConfidence": "low", "blastRadius": "high", "question": "How are stranded edits preserved?", "choice": "", "rationale": "Operator decision required."}]
+              "forks": [{"kind": "security", "topicKey": "stranded-edits-preservation-mechanism", "refinerConfidence": "low", "blastRadius": "high", "question": "How are stranded edits preserved?", "choice": "", "rationale": "Operator decision required."}]
             }
             """;
         var (service, kernel, goalId, collab) = BuildScenario(responseJson: json);
@@ -1845,7 +1847,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Charge applied"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -1862,7 +1864,7 @@ public sealed class GoalRefinementTests
         var resolved = await service.TryResolveOpenClarificationAsync(correlationKey, "Stripe");
 
         Xunit.Assert.True(resolved);
-        var precedent = await precedentStore.TryGetPrecedentAsync("external-contract");
+        var precedent = await precedentStore.TryGetPrecedentAsync("security");
         Xunit.Assert.NotNull(precedent);
         Xunit.Assert.Equal("Stripe", precedent!.Choice);
         var resolvedItem = Xunit.Assert.Single(collab.Items);
@@ -1883,7 +1885,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Charge applied"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -1910,7 +1912,7 @@ public sealed class GoalRefinementTests
         var resolvedItem = Xunit.Assert.Single(collab.Items);
         Xunit.Assert.Equal(CollaborationItemStatus.Resolved, resolvedItem.Status);
         Xunit.Assert.Equal("Stripe", resolvedItem.Resolution);
-        var precedent = await precedentStore.TryGetPrecedentAsync("external-contract");
+        var precedent = await precedentStore.TryGetPrecedentAsync("security");
         Xunit.Assert.NotNull(precedent);
         Xunit.Assert.Equal("Stripe", precedent!.Choice);
         Xunit.Assert.Equal(resolvedItem.Id, precedent.OriginItemId);
@@ -1931,7 +1933,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Charge applied"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -1940,7 +1942,7 @@ public sealed class GoalRefinementTests
         var precedentStore = new SpecRefinerPrecedentStore(Path.Combine(tempDir, "precedents.json"));
 
         // Pre-seed precedent for the same forkKind
-        await precedentStore.RecordPrecedentAsync("external-contract", "Stripe", "Resolved previously.", default);
+        await precedentStore.RecordPrecedentAsync("security", "Stripe", "Resolved previously.", default);
 
         var (service, kernel, goalId, collab) = BuildScenario(
             responseJson: json,
@@ -1966,7 +1968,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Charge applied"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -1998,7 +2000,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Charge applied"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -2009,7 +2011,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Shipment created"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "topicKey": "shipping-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "UPS or FedEx?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "topicKey": "shipping-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "UPS or FedEx?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -2088,7 +2090,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Charge applied"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
+              "forks": [{"kind": "security", "topicKey": "billing-provider", "refinerConfidence": "low", "blastRadius": "high", "question": "Stripe or Paddle?", "choice": "", "rationale": "No prior art."}]
             }
             ```
             """;
@@ -2621,12 +2623,12 @@ public sealed class GoalRefinementTests
 
     // --- SpecRefinerPlanner.ClassifyFork ---
 
-    [Xunit.Fact(DisplayName = "ClassifyFork_low_confidence_high_blast_radius_returns_Ask")]
-    public void ClassifyForkLowConfidenceHighBlastReturnsAsk()
+    [Xunit.Fact(DisplayName = "ClassifyFork_ordinary_low_confidence_high_blast_radius_returns_Decide")]
+    public void ClassifyForkOrdinaryLowConfidenceHighBlastReturnsDecide()
     {
         var fork = new SpecRefinementFork("external-contract", "low", "high", "Which API?", "", "Unclear.");
 
-        Xunit.Assert.Equal(SpecForkDisposition.Ask, SpecRefinerPlanner.ClassifyFork(fork));
+        Xunit.Assert.Equal(SpecForkDisposition.Decide, SpecRefinerPlanner.ClassifyFork(fork));
     }
 
     [Xunit.Fact(DisplayName = "ClassifyFork_med_confidence_high_blast_radius_non_high_stakes_returns_Decide")]
@@ -2637,18 +2639,18 @@ public sealed class GoalRefinementTests
         Xunit.Assert.Equal(SpecForkDisposition.Decide, SpecRefinerPlanner.ClassifyFork(fork));
     }
 
-    [Xunit.Fact(DisplayName = "ClassifyFork_same_ambiguity_Conservative_asks_full_auto_decides")]
-    public void ClassifyForkSameAmbiguityConservativeAsksFullAutoDecides()
+    [Xunit.Fact(DisplayName = "ClassifyFork_ordinary_fork_decides_under_Conservative_and_full_auto")]
+    public void ClassifyForkOrdinaryForkDecidesUnderConservativeAndFullAuto()
     {
         var fork = new SpecRefinementFork("external-contract", "med", "high", "Which API?", "REST", "Standard.");
         var fullAuto = ConductorAutonomyPolicy.Permissive with { Name = "full-auto" };
 
-        Xunit.Assert.Equal(SpecForkDisposition.Ask, SpecRefinerPlanner.ClassifyFork(fork, ConductorAutonomyPolicy.Conservative));
+        Xunit.Assert.Equal(SpecForkDisposition.Decide, SpecRefinerPlanner.ClassifyFork(fork, ConductorAutonomyPolicy.Conservative));
         Xunit.Assert.Equal(SpecForkDisposition.Decide, SpecRefinerPlanner.ClassifyFork(fork, fullAuto));
     }
 
-    [Xunit.Fact(DisplayName = "GoalRefinementService_same_fork_asks_under_Conservative_but_auto_decides_under_full_auto")]
-    public async Task GoalRefinementServiceSameForkAsksUnderConservativeButAutoDecidesUnderFullAuto()
+    [Xunit.Fact(DisplayName = "GoalRefinementService_ordinary_fork_decides_under_Conservative_and_full_auto")]
+    public async Task GoalRefinementServiceOrdinaryForkDecidesUnderConservativeAndFullAuto()
     {
         var json = """
             ```json
@@ -2673,8 +2675,9 @@ public sealed class GoalRefinementTests
             fullAuto.GoalId,
             ConductorAutonomyPolicy.Permissive with { Name = "full-auto" });
 
-        Xunit.Assert.Equal(RefinementOutcome.AwaitingClarification, conservativeResult.Outcome);
-        Xunit.Assert.Single(conservative.Collaboration.Items);
+        Xunit.Assert.Equal(RefinementOutcome.AutoRefined, conservativeResult.Outcome);
+        Xunit.Assert.Empty(conservative.Collaboration.Items);
+        Xunit.Assert.Equal("REST v2", Xunit.Assert.Single(conservativeResult.Spec.Decisions).Choice);
         Xunit.Assert.Equal(RefinementOutcome.AutoRefined, fullAutoResult.Outcome);
         Xunit.Assert.Empty(fullAuto.Collaboration.Items);
         Xunit.Assert.Equal("REST v2", fullAuto.Kernel.GetGoal(fullAuto.GoalId).RefinedSpec!.Decisions.Single().Choice);
@@ -2700,7 +2703,7 @@ public sealed class GoalRefinementTests
               "acceptanceCriteria": ["Endpoint responds correctly"],
               "verificationClass": "TestVerifiable",
               "decisions": [],
-              "forks": [{"kind": "external-contract", "refinerConfidence": "low", "blastRadius": "high", "question": "Which API version to target?", "choice": "", "rationale": "Unclear from objective."}]
+              "forks": [{"kind": "security", "refinerConfidence": "low", "blastRadius": "high", "question": "Which API version to target?", "choice": "", "rationale": "Unclear from objective."}]
             }
             ```
             """;
@@ -2866,7 +2869,7 @@ public sealed class GoalRefinementTests
             "fake-refiner",
             """
                 ```json
-                {"behavioralContract":"Integrate billing.","acceptanceCriteria":["works"],"verificationClass":"TestVerifiable","decisions":[],"forks":[{"kind":"external-contract","refinerConfidence":"low","blastRadius":"high","question":"Which API version?","choice":"","rationale":"unspecified"}]}
+                {"behavioralContract":"Integrate billing.","acceptanceCriteria":["works"],"verificationClass":"TestVerifiable","decisions":[],"forks":[{"kind":"security","refinerConfidence":"low","blastRadius":"high","question":"Which API version?","choice":"","rationale":"unspecified"}]}
                 ```
                 """);
         var providers = new InMemoryModelProviderRegistry([provider]);
@@ -2975,7 +2978,7 @@ public sealed class GoalRefinementTests
     }
 
     [Xunit.Fact]
-    public async Task Refine_MeasurementForkForInfeasibleCriterion_IsWithheld()
+    public async Task Refine_OrdinaryMeasurementForkForInfeasibleCriterion_IsDecided()
     {
         const string criterion =
             "Measure before/after gate makespan on this host while the machine is idle.";
@@ -2987,11 +2990,9 @@ public sealed class GoalRefinementTests
 
         var result = await service.RefineAsync(kernel, goalId);
 
-        var feasibility = Xunit.Assert.Single(result.Spec.OpenQuestions.Where(question => question.Status == "Open"));
+        var feasibility = Xunit.Assert.Single(result.Spec.OpenQuestions);
         Xunit.Assert.Equal(AcceptanceCriterionFeasibility.ForkKind, feasibility.ForkKind);
-        var withheld = Xunit.Assert.Single(result.Spec.OpenQuestions.Where(question => question.Status == "Withheld"));
-        Xunit.Assert.Equal("makespan-measurement-method", withheld.TopicKey);
-        Xunit.Assert.Equal(criterion, withheld.Criterion);
+        Xunit.Assert.Equal("How should makespan measurement be asserted?", Xunit.Assert.Single(result.Spec.Decisions).Question);
         Xunit.Assert.Single(collab.Items);
     }
 
@@ -3001,7 +3002,7 @@ public sealed class GoalRefinementTests
         const string criterion =
             "Measure before/after gate makespan on this host while the machine is idle.";
         const string forks = """
-            [{"kind":"observable-behavior","topicKey":"makespan-measurement-method","refinerConfidence":"low","blastRadius":"high","question":"How should makespan measurement be asserted?","choice":"","rationale":"Method is unspecified."}]
+            [{"kind":"security","topicKey":"makespan-measurement-method","refinerConfidence":"low","blastRadius":"high","question":"How should makespan measurement be asserted?","choice":"","rationale":"Method is unspecified."}]
             """;
         var (service, kernel, goalId, collab) = BuildScenario(
             responseJson: BuildFeasibilityJson(criterion, forks));
@@ -3035,7 +3036,7 @@ public sealed class GoalRefinementTests
         const string criterion =
             "Drive two concurrent goals through dispatch and compare their results.";
         const string forks = """
-            [{"kind":"observable-behavior","topicKey":"goals-list-ordering","refinerConfidence":"low","blastRadius":"high","question":"How should the goals list assert ordering?","choice":"","rationale":"Ordering method is unspecified."}]
+            [{"kind":"security","topicKey":"goals-list-ordering","refinerConfidence":"low","blastRadius":"high","question":"How should the goals list assert ordering?","choice":"","rationale":"Ordering method is unspecified."}]
             """;
         var (service, kernel, goalId, collab) = BuildScenario(
             responseJson: BuildFeasibilityJson(criterion, forks));
@@ -3054,7 +3055,7 @@ public sealed class GoalRefinementTests
         const string criterion =
             "Measure before/after gate makespan on this host while the machine is idle.";
         const string forks = """
-            [{"kind":"observable-behavior","topicKey":"makespan-measurement-method","refinerConfidence":"low","blastRadius":"high","question":"How should makespan measurement be asserted?","choice":"","rationale":"Method is unspecified."}]
+            [{"kind":"security","topicKey":"makespan-measurement-method","refinerConfidence":"low","blastRadius":"high","question":"How should makespan measurement be asserted?","choice":"","rationale":"Method is unspecified."}]
             """;
         var (service, kernel, goalId, collab) = BuildScenario(
             responseJson: BuildFeasibilityJson(criterion, forks));
@@ -3066,7 +3067,7 @@ public sealed class GoalRefinementTests
             [new RefinedSpecOpenQuestion(
                 "spec-clarification:goal:makespan-measurement-method",
                 "How should makespan measurement be asserted?",
-                "observable-behavior",
+                "security",
                 "Answered",
                 "Use conductor event timestamps.",
                 "makespan-measurement-method")]));
