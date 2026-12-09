@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTestsPreTesterDeferredEvidenceExitNotes;
 using static PreTesterDiffTestClassesTests;
 
@@ -8,6 +9,9 @@ using static PreTesterDiffTestClassesTests;
 public sealed class ConductorDriverTestsPreTesterDiffSelection
 {
     private const string Project = "Mcg.AgentOrchestrator.Infrastructure.Tests";
+    private const string Umbrella = AcceptancePolicyShardPlanner.InfrastructureTestsProject;
+    private const string Cli = $"tests/{Project}/Cli/Mcg.AgentOrchestrator.Infrastructure.Cli.Tests.csproj";
+    private const string Acceptance = $"tests/{Project}/Acceptance/Mcg.AgentOrchestrator.Infrastructure.Acceptance.Tests.csproj";
     private const string Added = "Infrastructure.Tests:AddedAlphaTests";
     private const string Changed = "Infrastructure.Tests:ChangedBetaTests";
     private const string Declared = "Infrastructure.Tests:DeferredGammaTests";
@@ -37,8 +41,9 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
 
         scenario.AssertSkipped($"exit=no-test-class-changed prior=<none> parsed={parsed} not_run={parsed}" +
             Scenario.EmptySelectionReason, (worktree, _, _) => PreTesterDiffTestClasses.Select(
-                worktree, ["src/Foo.cs", $"tests/{Project}/FixtureHelper.cs"],
-                [$"tests/{Project}/{Project}.csproj", $"tests/{Project}/FixtureHelper.cs"], new DeferredTestSourceFacts()));
+                ["src/Foo.cs", $"tests/{Project}/FixtureHelper.cs"],
+                [$"tests/{Project}/{Project}.csproj", $"tests/{Project}/FixtureHelper.cs"],
+                path => File.ReadAllText(Path.Combine(worktree, path))));
     }
 
     [Theory]
@@ -65,7 +70,7 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
                 scenario.Root, request, scenario.Candidate);
         }, roles.Add);
         driver.PreTesterDiffSelection = (worktree, baseline, candidate) =>
-            PreTesterDiffTestClasses.Read(worktree, baseline, candidate, new DeferredTestSourceFacts());
+            PreTesterDiffTestClasses.Read(worktree, baseline, candidate);
 
         driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
 
@@ -84,6 +89,66 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
         Assert.Equal($"{SelectedPrefix}diff={diff} declared={declared} receipt={receipt.ReceiptId}", note.Message);
     }
 
+    [Fact]
+    public void AmbiguousDeclarationDoesNotRejectDiffOrResolvableDeclaration()
+    {
+        using var scenario = new Scenario("deferred - AmbiguousTests, DeferredGammaTests",
+            prepareCandidate: worktree => PrepareCandidate(worktree, () =>
+            {
+                WriteExtractedTest(worktree, Cli, "AmbiguousTests");
+                WriteExtractedTest(worktree, Acceptance, "AmbiguousTests");
+            }));
+        var settings = new AcceptanceGateEngineSettings
+        {
+            MtpInvocations = [new() { Project = Cli }, new() { Project = Acceptance }]
+        };
+
+        var entry = RunThroughFocusedPlanner(scenario, settings);
+
+        Assert.Equal([$"{Umbrella}:AddedAlphaTests", $"{Umbrella}:ChangedBetaTests"], entry.DiffSelections);
+        Assert.Equal([$"{Umbrella}:DeferredGammaTests"], entry.DeclaredSelections);
+        Assert.Equal(["AmbiguousTests"], entry.NotRun);
+    }
+
+    [Fact]
+    public void DiffOwnedUmbrellaClassRunsInRootProjectDespiteExtractedNamesake()
+    {
+        using var scenario = new Scenario(null, prepareCandidate: worktree => PrepareCandidate(worktree,
+            () => WriteExtractedTest(worktree, Cli, "ChangedBetaTests")));
+        var settings = new AcceptanceGateEngineSettings { MtpInvocations = [new() { Project = Cli }] };
+
+        var entry = RunThroughFocusedPlanner(scenario, settings);
+
+        Assert.Equal([$"{Umbrella}:AddedAlphaTests", $"{Umbrella}:ChangedBetaTests"], entry.DiffSelections);
+        Assert.Empty(entry.DeclaredSelections!);
+    }
+
+    private static PreTesterEvidenceEntry RunThroughFocusedPlanner(Scenario scenario, AcceptanceGateEngineSettings settings)
+    {
+        var order = new List<string>();
+        var driver = scenario.Driver(request =>
+        {
+            Assert.True(GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(request, settings, scenario.Worktree,
+                out var checks, out var coverage, out var rejection), rejection.Detail);
+            Assert.NotEmpty(checks);
+            Assert.All(checks, check => Assert.Equal(Umbrella, check.Project));
+            Assert.Empty(coverage.DroppedSelections ?? []);
+            order.Add("focused");
+            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                scenario.Root, request, scenario.Candidate);
+        }, role => order.Add(role.ToString()), settings);
+        driver.PreTesterDiffSelection = (worktree, baseline, candidate) =>
+            PreTesterDiffTestClasses.Read(worktree, baseline, candidate, settings);
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.Equal(["focused", "Tester"], order);
+        var entry = Assert.IsType<PreTesterEvidenceEntry>(
+            PreTesterEvidenceIndexLines.Latest(scenario.Goal, scenario.Tester.Id, scenario.Candidate));
+        Assert.Equal("green", entry.Outcome);
+        return entry;
+    }
+
     private static void AssertSelection(string? testsField, string[] expected, string declaredProvenance)
     {
         using var scenario = new Scenario(testsField, prepareCandidate: PrepareCandidate);
@@ -100,7 +165,7 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
         {
             Assert.Equal(scenario.Baseline, baseline);
             Assert.Equal(scenario.Candidate, candidate);
-            return PreTesterDiffTestClasses.Read(worktree, baseline, candidate, new DeferredTestSourceFacts());
+            return PreTesterDiffTestClasses.Read(worktree, baseline, candidate);
         };
 
         driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
@@ -116,7 +181,9 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
         Assert.Empty(scenario.ExitNotes());
     }
 
-    private static (string Baseline, string Candidate) PrepareCandidate(string worktree)
+    private static (string Baseline, string Candidate) PrepareCandidate(string worktree) => PrepareCandidate(worktree, null);
+
+    private static (string Baseline, string Candidate) PrepareCandidate(string worktree, Action? writeBaseline)
     {
         Git(worktree, "init", "--template=");
         var project = $"tests/{Project}";
@@ -124,6 +191,7 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
         Write(worktree, $"{project}/{Project}.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         WriteTest(worktree, "ChangedBetaTests", "Runs");
         WriteTest(worktree, "DeferredGammaTests", "Runs");
+        writeBaseline?.Invoke();
         var baseline = Commit(worktree, "base");
         WriteTest(worktree, "AddedAlphaTests", "Runs");
         WriteTest(worktree, "ChangedBetaTests", "RunsAgain");
@@ -133,4 +201,12 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
     private static void WriteTest(string worktree, string name, string method) =>
         Write(worktree, $"tests/{Project}/{name}.cs",
             $"public class {name} {{ [Xunit.Fact] public void {method}() {{}} }}");
+
+    private static void WriteExtractedTest(string worktree, string project, string name)
+    {
+        var directory = project[..project.LastIndexOf('/')];
+        Directory.CreateDirectory(Path.Combine(worktree, directory));
+        Write(worktree, project, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        Write(worktree, $"{directory}/{name}.cs", $"public class {name} {{ [Xunit.Fact] public void Runs() {{}} }}");
+    }
 }

@@ -6,7 +6,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class PreTesterDiffTestClasses
 {
     internal static IReadOnlyList<FindingEvidenceSelection> Read(string worktree, string baseCommit,
-        string candidate, DeferredTestSourceFacts facts, AcceptanceGateEngineSettings? settings = null)
+        string candidate, AcceptanceGateEngineSettings? settings = null)
     {
         // Treat renames as a deletion and an addition. Only candidate-side files can contribute.
         var diff = GitCli.RunForRepository(worktree, "diff", "--no-ext-diff", "--no-renames",
@@ -27,9 +27,9 @@ internal static class PreTesterDiffTestClasses
         var candidateFiles = tree.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
             .Where(entry => entry.StartsWith("100644 blob ", StringComparison.Ordinal) ||
                 entry.StartsWith("100755 blob ", StringComparison.Ordinal))
-            .Select(entry => entry[(entry.IndexOf('\t') + 1)..]).ToArray();
-        var selection = Select(worktree, changedSources, candidateFiles, facts, settings);
-        // The candidate tree bounds membership. Verify the checkout used to read those sources.
+            .ToDictionary(entry => entry[(entry.IndexOf('\t') + 1)..],
+                entry => entry["100644 blob ".Length..entry.IndexOf('\t')], StringComparer.Ordinal);
+        // Keep the checkout check for execution. Discovery reads the committed blobs independently.
         var status = GitCli.RunForRepository(worktree, "status", "--porcelain=v2", "--branch",
             "--untracked-files=all", "--", "tests/");
         const string headPrefix = "# branch.oid ";
@@ -39,11 +39,19 @@ internal static class PreTesterDiffTestClasses
                 line[headPrefix.Length..].StartsWith(candidate, StringComparison.OrdinalIgnoreCase)) ||
             lines.Any(line => !line.StartsWith("# ", StringComparison.Ordinal)))
             throw new IOException("Candidate test sources could not be verified against the worktree.");
+        using var blobs = new GoalWorktrees.CandidateBlobBatchReader(worktree);
+        var selection = Select(changedSources, candidateFiles.Keys, ReadCandidateSource, settings);
+        if (!blobs.TryComplete())
+            throw new IOException("Cannot complete candidate test source reads.");
         return selection;
+
+        string ReadCandidateSource(string path) => blobs.TryRead(candidateFiles[path], out var source)
+            ? source
+            : throw new IOException($"Cannot read candidate test source: {path}");
     }
 
-    internal static IReadOnlyList<FindingEvidenceSelection> Select(string worktree,
-        IReadOnlyList<string> paths, IReadOnlyList<string> candidateFiles, DeferredTestSourceFacts sourceFacts,
+    internal static IReadOnlyList<FindingEvidenceSelection> Select(
+        IReadOnlyList<string> paths, IEnumerable<string> candidateFiles, Func<string, string> readSource,
         AcceptanceGateEngineSettings? settings = null)
     {
         var projectFiles = candidateFiles.Where(path => IsProjectSourcePath(path) &&
@@ -59,18 +67,16 @@ internal static class PreTesterDiffTestClasses
             .Where(source => source.Project is not null)
             .ToDictionary(source => source.Path, source => source.Project!, StringComparer.Ordinal);
         var sourcesByProject = owners.ToLookup(source => source.Value, source => source.Key, StringComparer.Ordinal);
-        var facts = sourceFacts.ForWorktree(worktree);
-        var probe = new DeferredTestClassTestMethodProbe(facts);
+        var probe = new DeferredTestClassTestMethodProbe();
         var selections = new List<FindingEvidenceSelection>();
         foreach (var path in paths)
         {
             if (!owners.TryGetValue(path, out var project)) continue;
-            var source = ReadableSourcePath(worktree, path);
             var directory = ParentPath(project);
-            var selector = configured.Contains(project) || ParentPath(directory) != "tests"
+            var selector = project == AcceptancePolicyShardPlanner.InfrastructureTestsProject ||
+                configured.Contains(project) || ParentPath(directory) != "tests"
                 ? project : Path.GetFileName(directory);
-            selections.AddRange(probe.TestClassesDeclaredIn(project, source,
-                    () => sourcesByProject[project].Select(file => ReadableSourcePath(worktree, file)))
+            selections.AddRange(probe.TestClassesDeclaredIn(project, path, sourcesByProject[project], readSource)
                 .Select(name => new FindingEvidenceSelection(selector, name)));
         }
         return selections.Distinct().OrderBy(ConductorDriver.FormatFindingEvidenceSelection, StringComparer.Ordinal).ToArray();
@@ -95,15 +101,4 @@ internal static class PreTesterDiffTestClasses
         return null;
     }
 
-    private static string ReadableSourcePath(string worktree, string relativePath)
-    {
-        var path = worktree;
-        foreach (var segment in relativePath.Split('/'))
-        {
-            path = Path.Combine(path, segment);
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"Candidate test source crosses a linked path: {relativePath}");
-        }
-        return path;
-    }
 }

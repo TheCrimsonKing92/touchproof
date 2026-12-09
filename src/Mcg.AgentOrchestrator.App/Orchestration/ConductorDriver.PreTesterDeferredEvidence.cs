@@ -15,7 +15,6 @@ internal sealed partial class ConductorDriver
     internal TickTestImpactPlanMemo? CurrentTestImpactPlanMemo => _testImpactPlanMemo;
     private readonly PreTesterChangedFileGuardClasses _preTesterChangedFileGuards = new();
     private readonly DeveloperDeclarationResolutionCache _declaredResolutions = new(DeveloperDeferredTestSelections.CreateReusableResolver());
-    private readonly DeferredTestSourceFacts _preTesterDiffSourceFacts = new();
 
     private void RecordPreTesterDeferredEvidenceDecline(Goal goal, TaskSpec developer,
         PreTesterDeferredEvidenceDeclineClause clause, string? candidateSha, string? detail = null)
@@ -97,7 +96,7 @@ internal sealed partial class ConductorDriver
             diff = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-diff-classes",
                 () => PreTesterDiffSelection is { } read ? read(worktreePath, baseCommit, candidateSha!) :
                     _cohortWorkspace is null ? [] :
-                    PreTesterDiffTestClasses.Read(worktreePath, baseCommit, candidateSha!, _preTesterDiffSourceFacts, settings));
+                    PreTesterDiffTestClasses.Read(worktreePath, baseCommit, candidateSha!, settings));
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -110,8 +109,9 @@ internal sealed partial class ConductorDriver
         var declaration = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-declared-resolve",
             () => string.IsNullOrWhiteSpace(testsField) ? new DeveloperDeferredTestSelection([], []) :
                 _declaredResolutions.Resolve(worktreePath, testsField, _cohortWorkspace?.ProjectHomeDirectoryOrNull, candidateSha));
-        var normalizedDiff = DeveloperDeferredTestSelectionNormalization.Normalize(new(diff, []), settings);
-        var normalizedDeclaration = DeveloperDeferredTestSelectionNormalization.Normalize(declaration, settings);
+        var normalizedDiff = DeveloperDeferredTestSelectionNormalization.Normalize(new(diff, []), settings, preserveDiffOwner: true);
+        var normalizedDeclaration = DeveloperDeferredTestSelectionNormalization.NormalizePreTesterDeclaration(
+            declaration, settings, worktreePath);
         var selected = normalizedDiff.Selections.Concat(normalizedDeclaration.Selections).ToList();
         var primaryNotRun = normalizedDiff.NotRun.Concat(normalizedDeclaration.NotRun).ToArray();
         if (selected.Count == 0)

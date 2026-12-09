@@ -75,10 +75,10 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidenceExitNotes
         using var scenario = new Scenario(null, "Unconfigured.Tests", "DeferredAlphaTests");
         scenario.AssertSkipped("exit=changed-classes-not-runnable prior=<none> parsed=<none> not_run=DeferredAlphaTests" +
             " reason=The changed test classes have no configured focused evidence project, and no runnable test classes were declared.",
-            (worktree, _, _) => PreTesterDiffTestClasses.Select(worktree,
+            (worktree, _, _) => PreTesterDiffTestClasses.Select(
                 ["tests/Unconfigured.Tests/DeferredAlphaTests.cs"],
                 ["tests/Unconfigured.Tests/Unconfigured.Tests.csproj", "tests/Unconfigured.Tests/DeferredAlphaTests.cs"],
-                new DeferredTestSourceFacts()));
+                path => File.ReadAllText(Path.Combine(worktree, path))));
     }
 
     internal sealed class Scenario : IDisposable
@@ -150,11 +150,13 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidenceExitNotes
         }
 
         public ConductorDriver Driver(Func<string, FocusedEvidenceRunResult> run,
-            Action<AgentRole> dispatched)
+            Action<AgentRole> dispatched,
+            Mcg.AgentOrchestrator.Infrastructure.AcceptanceGateEngineSettings? settings = null)
         {
             var driver = MakeDriver(
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 getPreReviewEvidenceContext: _ => NoPreReviewContext(Candidate),
+                getFindingEvidenceEngineSettings: _ => settings ?? new(),
                 focusedEvidenceAttemptCoordinator: new ConductorParallelAcceptanceAttemptCoordinator(
                     Path.Combine(Root, "attempts"), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, runInline: true,
                     acquireStableSlotLease: (_, _) => null),

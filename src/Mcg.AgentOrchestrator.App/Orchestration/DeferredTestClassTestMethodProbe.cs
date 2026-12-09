@@ -35,19 +35,23 @@ internal sealed class DeferredTestClassTestMethodProbe(DeferredTestSourceFacts.W
     }
 
     internal IReadOnlyList<string> TestClassesDeclaredIn(string project, string sourcePath,
-        Func<IEnumerable<string>> projectSources)
+        IEnumerable<string> projectSources, Func<string, string> readSource)
     {
-        var declarations = facts is null
-            ? CandidateIdentities(Read(sourcePath, requireReadableSource: true))
-            : facts.ReadCandidateNames(sourcePath, CandidateIdentities, requireReadableSource: true) ?? [];
+        var source = Parse(sourcePath);
+        var declarations = CandidateIdentities(source.ContainsDiagnostics ? null : source);
         if (declarations.Length == 0) return [];
         if (!_testClasses.TryGetValue(project, out var classes))
         {
-            classes = ResolveProject(projectSources(), requireReadableSources: true);
+            classes = AcceptanceTestClassSourceScannerFactAncestry.Resolve(projectSources
+                .Select(path => path == sourcePath ? source : Parse(path))
+                .Where(root => !root.ContainsDiagnostics)
+                .Select(AcceptanceTestClassSourceScannerFactAncestry.Extract));
             _testClasses.Add(project, classes);
         }
         return declarations.Where(classes.Contains).Select(ClassName)
             .Distinct(StringComparer.Ordinal).ToArray();
+
+        CompilationUnitSyntax Parse(string path) => CSharpSyntaxTree.ParseText(readSource(path)).GetCompilationUnitRoot();
     }
 
     private HashSet<string> ResolveProject(IEnumerable<string> files, bool requireReadableSources) =>

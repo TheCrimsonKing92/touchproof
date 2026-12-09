@@ -33,16 +33,15 @@ public sealed class PreTesterDiffTestClassesTests
             File.Delete(Path.Combine(root, $"{project}/Deleted.cs"));
             var candidate = Commit(root, "candidate");
 
-            var facts = new DeferredTestSourceFacts();
             Assert.Equal(new FindingEvidenceSelection[]
             {
                 new("Example.Tests", "AddedTests"), new("Example.Tests", "ChangedTests"),
                 new("Example.Tests", "MovedTests"), new("Example.Tests", "SecondTests")
-            }, PreTesterDiffTestClasses.Read(root, baseline, candidate, facts));
-            Assert.Throws<IOException>(() => PreTesterDiffTestClasses.Read(root, new string('a', 40), candidate, facts));
+            }, PreTesterDiffTestClasses.Read(root, baseline, candidate));
+            Assert.Throws<IOException>(() => PreTesterDiffTestClasses.Read(root, new string('a', 40), candidate));
 
             Write(root, $"{project}/Added.cs", "public class ReplacedTests { [Xunit.Fact] public void Runs() {} }");
-            Assert.Throws<IOException>(() => PreTesterDiffTestClasses.Read(root, baseline, candidate, facts));
+            Assert.Throws<IOException>(() => PreTesterDiffTestClasses.Read(root, baseline, candidate));
         }
         finally
         {
@@ -74,7 +73,7 @@ public sealed class PreTesterDiffTestClassesTests
                 MtpInvocations = [new() { Project = cli }, new() { Project = acceptance }]
             };
 
-            var selections = PreTesterDiffTestClasses.Read(root, baseline, candidate, new DeferredTestSourceFacts(), settings);
+            var selections = PreTesterDiffTestClasses.Read(root, baseline, candidate, settings);
             var normalized = DeveloperDeferredTestSelectionNormalization.Normalize(new(selections, []), settings);
 
             Assert.Empty(normalized.NotRun);
@@ -109,9 +108,40 @@ public sealed class PreTesterDiffTestClassesTests
             Write(root, ignoredAlias, "global using Check = Xunit.TheoryAttribute;");
             Assert.Equal(ignoredAlias, Git(root, "check-ignore", "--", ignoredAlias).Trim());
 
-            var selected = PreTesterDiffTestClasses.Read(root, baseline, candidate, new DeferredTestSourceFacts());
+            var selected = PreTesterDiffTestClasses.Read(root, baseline, candidate);
 
             Assert.Equal(new FindingEvidenceSelection("Example.Tests", "AliasedTests"), Assert.Single(selected));
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void HiddenWorktreeEditsCannotReplaceCandidateClassOrGlobalAlias()
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            Git(root, "init", "--template=");
+            const string project = "tests/Example.Tests";
+            const string alias = $"{project}/Alias.cs";
+            const string source = $"{project}/CandidateTests.cs";
+            Directory.CreateDirectory(Path.Combine(root, project));
+            Write(root, $"{project}/Example.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            Write(root, alias, "global using Check = Xunit.FactAttribute;");
+            var baseline = Commit(root, "base");
+            Write(root, source, "public class CandidateTests { [Check] public void Runs() {} }");
+            var candidate = Commit(root, "candidate");
+            Git(root, "update-index", "--assume-unchanged", "--", alias, source);
+            Write(root, source, "public class WorktreeTests { [Xunit.Fact] public void Runs() {} }");
+            Write(root, alias, "global using Check = System.ObsoleteAttribute;");
+            Assert.Empty(Git(root, "status", "--porcelain=v2"));
+
+            var selected = PreTesterDiffTestClasses.Read(root, baseline, candidate);
+
+            Assert.Equal(new FindingEvidenceSelection("Example.Tests", "CandidateTests"), Assert.Single(selected));
         }
         finally
         {
