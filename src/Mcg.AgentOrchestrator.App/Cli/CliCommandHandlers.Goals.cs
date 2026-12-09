@@ -1605,15 +1605,10 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         Console.WriteLine($"[conduct --loop] Resolved stale human wait {resolved.RequestId.Value[..8]} ({resolved.Kind}) via {resolved.Resolution}.");
                     }
 
-                    foreach (var loopGoal in loopKernel.Goals.ToArray())
-                    {
-                        try { ConductorTickStepLedger.Measure("refresh-dispatches", () => new GoalDispatchOperations().RefreshDispatches(loopKernel, loopGoal, loopReaper)); }
-                        catch { /* per-goal isolation */ }
-                    }
-
                     var (terminalSweep, remediation) = TerminalGoalSweep.RunForConductor(loopKernel, context.Workspace,
                         terminalSweepCache, context.CleanupContext.Hooks, reconcileSweepCoordinator, admitRemedies,
-                        activePolicy.BuildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds);
+                        activePolicy.BuildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds,
+                        loopReaper, new SweepReceiptDigestMetrics(TimeProvider.System));
                     terminalSweep = terminalSweep.AppendProgressEvents(remediation.Events,
                         unappliedExitWatch.Observe(loopKernel), consoleCodePageWatch.Observe()) with { ReloadBaseline = reloadBaseline };
                     TerminalGoalSweepTextView.PrintTerminalGoalSweep(terminalSweep, includeBlockers: false);

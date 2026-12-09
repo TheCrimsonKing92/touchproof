@@ -315,15 +315,19 @@ internal sealed class CompletedProcessOutcomeBuilder
             DispatchAttemptAt: contextReceiptAttemptAt, ReceiptlessUsageAttemptAt: receiptlessUsageAttemptAt,
             PendingBuildEvidence: operation) { WtCalls = wtCalls };
 
-        using var digestEvaluation = new SweepReceiptDigestEvaluation(processRecord.WorkingDirectory, sweepReceiptDigests);
+        var receiptMetrics = sweepReceiptDigests ?? SweepReceiptDigestMetrics.ActiveRefresh;
+        using var digestEvaluation = new SweepReceiptDigestEvaluation(processRecord.WorkingDirectory, receiptMetrics)
+        {
+            ReuseCandidateDigest = sweepReceiptDigests is not null
+        };
         DispatchRefreshOutcome DeferForScanDeadline(WorktreeScanDeadlineFailure deadline, string? worktree = null)
         {
             var deadlineEvent = new SweepReceiptDigestMetrics.DeadlineEvent(goalId, taskId,
                 BuildDispatchId(goalId, taskId, task.LastDispatch!), worktree ?? processRecord.WorkingDirectory, deadline);
-            if (sweepReceiptDigests is null)
+            if (receiptMetrics is null)
                 Console.Error.WriteLine(deadlineEvent.Format());
             else
-                sweepReceiptDigests.RecordDeadline(deadlineEvent);
+                receiptMetrics.RecordDeadline(deadlineEvent);
             return AwaitBuild(null);
         }
 
@@ -357,19 +361,6 @@ internal sealed class CompletedProcessOutcomeBuilder
         WorkerBuildReceiptVerdict EvaluateReceipt() => digestEvaluation.ReuseCandidateDigest
             ? evaluatedReceipt ??= _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task)
             : _completionClassifier.EvaluateWorkerBuildReceipt(processRecord.WorkingDirectory, goal.Id, task);
-
-        if (currentBuild is { IsPending: false, Applied: false })
-        {
-            // Both refresh and sweep can apply the outcome. Share the first post-build
-            // observation with the receipt and candidate checks in this decision.
-            digestEvaluation.ReuseCandidateDigest = true;
-            EvaluateReceipt();
-            // An invalid or absent receipt may be rejected before computing the candidate identity.
-            if (!digestEvaluation.Attempted)
-                WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out _, out _);
-            if (digestEvaluation.Deadline is { } deadline)
-                return DeferForScanDeadline(deadline);
-        }
 
         var completedWorktreeInspection = RequiresFileChangeEvidence(task)
             ? _worktreeCommitter.InspectGoalWorktree(
@@ -415,6 +406,19 @@ internal sealed class CompletedProcessOutcomeBuilder
             relevantChangeEvidenceAvailable,
             humanInputDirective.Directives.Count > 0 || humanInputDirective.IsMalformed,
             !string.IsNullOrWhiteSpace(orchestratorFailureReason)));
+
+        if (currentBuild is { IsPending: false, Applied: false })
+        {
+            // Inspect the worktree before taking the candidate identity used by build
+            // reconciliation and commit authorization.
+            digestEvaluation.ReuseCandidateDigest = true;
+            EvaluateReceipt();
+            // An invalid or absent receipt may be rejected before computing the candidate identity.
+            if (!digestEvaluation.Attempted)
+                WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out _, out _);
+            if (digestEvaluation.Deadline is { } deadline)
+                return DeferForScanDeadline(deadline);
+        }
 
         if (completedWorktreeInspection is { IsAvailable: true, Evidence: var worktreeEvidence })
         {

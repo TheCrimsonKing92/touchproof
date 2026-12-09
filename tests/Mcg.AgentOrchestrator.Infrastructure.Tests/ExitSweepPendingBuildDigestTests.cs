@@ -78,7 +78,7 @@ public sealed class ExitSweepPendingBuildDigestTests
             var runner = fixture.Runner();
             runner.SweepExitedProcesses(fixture.Kernel);
             fixture.Release(CompletionBuildEvidencePhase.CompilerFailure, receipt: false);
-            var timedOut = new SweepReceiptDigestMetrics();
+            var timedOut = new SweepReceiptDigestMetrics(TimeProvider.System);
 
             using (WorktreeScanDeadline.UseFactory((_, site) => site == nameof(WorktreeTreeDigest)
                 ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2) : null))
@@ -91,7 +91,7 @@ public sealed class ExitSweepPendingBuildDigestTests
             Assert.False(fixture.Task.CompletionBuildEvidence.Applied);
             Assert.Null(fixture.Task.LastVerification);
 
-            var retry = new SweepReceiptDigestMetrics();
+            var retry = new SweepReceiptDigestMetrics(TimeProvider.System);
             runner.SweepExitedProcesses(fixture.Kernel, fixture.GoalId, retry);
             Assert.Equal(1, retry.Attempts);
             Assert.Empty(retry.Deadlines);

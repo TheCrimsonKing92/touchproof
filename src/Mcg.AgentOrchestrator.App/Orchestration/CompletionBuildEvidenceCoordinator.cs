@@ -496,8 +496,9 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
             {
                 using var qos = BuildLaunchQosSweep.Begin("completion-build", args[1], operation.GoalId,
                     Environment.ProcessId, BuildLaunchQosSweep.RootAndDescendants);
-                var receiptPath = Path.Combine(DotnetBuildStorageLayout.GoalArtifactsPath(goal.Id), WorkerBuildReceipt.FileName);
-                var placement = NonHomeCompletionBuild.Run(operation, receiptPath);
+                var storageRoot = DotnetBuildStorageLayout.CaptureStorageRoot();
+                var receiptPath = Path.Combine(DotnetBuildStorageLayout.GoalArtifactsPath(goal.Id, storageRoot), WorkerBuildReceipt.FileName);
+                var placement = NonHomeCompletionBuild.Run(operation, receiptPath, storageRoot);
                 result = operation with
                 {
                     Phase = placement.Phase, BuildExitCode = placement.BuildExitCode, Diagnostic = placement.Diagnostic

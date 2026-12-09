@@ -431,14 +431,15 @@ internal static partial class TerminalGoalSweep
         BackgroundDispatchRunner? dispatchRunner = null,
         OrchestratorWorkspace? workspace = null,
         int buildRootReapIntervalSeconds = ConductorAutonomyPolicy.DefaultBuildRootReapIntervalSeconds,
-        IEnumerable<(GoalId Id, bool IsTerminal)>? buildRootGoalObservation = null)
+        IEnumerable<(GoalId Id, bool IsTerminal)>? buildRootGoalObservation = null,
+        SweepReceiptDigestMetrics? receiptDigests = null)
     {
         var runTiming = System.Diagnostics.Stopwatch.StartNew();
         var setupTiming = System.Diagnostics.Stopwatch.StartNew();
         gitRunner ??= DefaultGitRunner;
         var gitRunnerIdentity = gitRunner;
         var gitSpawnCounter = new GitSpawnCounter();
-        var receiptDigests = new SweepReceiptDigestMetrics();
+        receiptDigests ??= new SweepReceiptDigestMetrics(TimeProvider.System);
         using var gitSpawnCounterScope = new GitSpawnCounterScope(gitSpawnCounter);
         gitSpawnCounterScope.Enter();
         GitCli.GitResult CountingGitRunner(string workingDirectory, IReadOnlyList<string> arguments)

@@ -8,7 +8,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class NonHomeCompletionBuild
 {
     internal static CompletionBuildPlacementResult Run(CompletionBuildEvidenceOperation operation, string receiptPath,
-        DotnetBuildStorageRoot? storageRoot = null)
+        DotnetBuildStorageRoot storageRoot)
     {
         var root = operation.WorktreeRoot;
         var targets = operation.BuildTargets!;

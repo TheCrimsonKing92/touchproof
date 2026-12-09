@@ -5,15 +5,16 @@ using Xunit;
 // Parallel-safe: unique fixture repositories/SQLite files and fake build children; no ambient edits.
 public sealed class StaleBuildReceiptClassificationTests : WorkerDispatchTestSupport
 {
-    [Fact]
-    public void CompletedRound_EditAfterBuild_ReportsStaleReceiptWithChangedPath()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompletedRound_EditAfterBuild_ReportsStaleReceiptWithChangedPath(bool duringInspection)
     {
         var task = RefreshWithChangeBeforeCommit(fixture =>
         {
             File.AppendAllText(Path.Combine(fixture.Task.LastProcess!.WorkingDirectory, "src/Feature/Feature.cs"),
                 "\npublic sealed class LaterEdit { }");
-            Assert.False(WorkerBuildReceipt.Evaluate(fixture.ReceiptPath, fixture.Task.LastProcess.WorkingDirectory).Matches);
-        });
+        }, duringInspection);
 
         var outcome = AssertStaleCompletedRound(task);
 
@@ -78,13 +79,22 @@ public sealed class StaleBuildReceiptClassificationTests : WorkerDispatchTestSup
         Assert.Contains("evidence=Required worker build evidence was not reported.", outcome.ClassifierReceipt, StringComparison.Ordinal);
     }
 
-    private static TaskSpec RefreshWithChangeBeforeCommit(Action<CompletionBuildEvidenceFixture> change)
+    private static TaskSpec RefreshWithChangeBeforeCommit(Action<CompletionBuildEvidenceFixture> change,
+        bool duringInspection = false)
     {
         var fixture = new CompletionBuildEvidenceFixture();
         var postBuildReceiptReads = 0;
+        var changeOnInspection = false;
         var runner = new BackgroundDispatchRunner(fixture.Clock,
             isStillRunning: _ => false,
             completionBuildEvidence: fixture.Coordinator(),
+            beforeGoalWorktreeInspection: () =>
+            {
+                if (!changeOnInspection || fixture.Task.CompletionBuildEvidence?.Phase != CompletionBuildEvidencePhase.Success)
+                    return;
+                changeOnInspection = false;
+                change(fixture);
+            },
             resolveWorkerBuildReceiptPath: _ =>
             {
                 if (fixture.Task.CompletionBuildEvidence?.Phase == CompletionBuildEvidencePhase.Success)
@@ -102,10 +112,14 @@ public sealed class StaleBuildReceiptClassificationTests : WorkerDispatchTestSup
         var receipt = WorkerBuildReceipt.Evaluate(fixture.ReceiptPath, fixture.Task.LastProcess!.WorkingDirectory);
         Assert.True(receipt.Matches, receipt.Reason);
         Assert.Empty(WorkerBuildReceiptCoverage.FindMissingProjects(pending.Projects, receipt.Projects));
-        change(fixture);
+        if (duringInspection)
+            changeOnInspection = true;
+        else
+            change(fixture);
 
         runner.RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
 
+        Assert.False(changeOnInspection);
         Assert.Equal(1, postBuildReceiptReads);
         Assert.Equal(1, fixture.Launches);
         Assert.Equal(CompletionBuildEvidencePhase.StaleCandidate, fixture.Task.CompletionBuildEvidence!.Phase);

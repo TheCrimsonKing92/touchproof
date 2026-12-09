@@ -1,13 +1,18 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed class SweepReceiptDigestMetrics
+internal sealed class SweepReceiptDigestMetrics(TimeProvider clock)
 {
     internal const string ScanDeadlineEventName = "SWEEP_SCAN_DEADLINE";
+
+    // Dispatch refresh is synchronous. Keep the refresh scope on the calling thread.
+    [ThreadStatic]
+    private static SweepReceiptDigestMetrics? activeRefresh;
+
+    internal static SweepReceiptDigestMetrics? ActiveRefresh => activeRefresh;
 
     internal sealed record DeadlineEvent(
         GoalId Goal, TaskId Task, string DispatchId, string Worktree, WorktreeScanDeadlineFailure Failure)
@@ -23,10 +28,20 @@ internal sealed class SweepReceiptDigestMetrics
     internal int Attempts { get; private set; }
     internal long ElapsedMs => (long)elapsed.TotalMilliseconds;
 
+    internal void CollectRefresh(Action refresh)
+    {
+        var previous = activeRefresh;
+        activeRefresh = this;
+        try { refresh(); }
+        finally { activeRefresh = previous; }
+    }
+
+    internal long GetTimestamp() => clock.GetTimestamp();
+
     internal void RecordAttempt(long started)
     {
         Attempts++;
-        elapsed += Stopwatch.GetElapsedTime(started);
+        elapsed += clock.GetElapsedTime(started);
     }
 
     internal void RecordDeadline(DeadlineEvent deadline) => deadlines.Add(deadline);
@@ -48,7 +63,6 @@ internal sealed class SweepReceiptDigestEvaluation : IDisposable
     {
         this.root = root;
         this.metrics = metrics;
-        ReuseCandidateDigest = metrics is not null;
         previous = Active.Value;
         Active.Value = this;
     }
@@ -63,6 +77,8 @@ internal sealed class SweepReceiptDigestEvaluation : IDisposable
     internal bool Attempted { get; private set; }
     internal bool PollingPendingOperation { get; set; }
     internal bool ReuseCandidateDigest { get; set; }
+
+    internal long GetTimestamp() => metrics?.GetTimestamp() ?? 0;
 
     internal void Record(Result result, long started, bool useCachedDigest, bool isReceiptCandidate)
     {

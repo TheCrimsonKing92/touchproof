@@ -1,11 +1,87 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each goal has its own repository and receipt, and the scanner clock is flow-scoped.
 public sealed class TerminalGoalSweepReceiptDigestTests
 {
+    [Theory]
+    [InlineData(false, 1, 23)]
+    [InlineData(true, 2, 46)]
+    public void ConductorSweepCountsRefreshDigestsAndKeepsDeadlineAfterSuccessfulRetry(
+        bool expireRefresh, int expectedCount, long expectedMs)
+    {
+        var fixture = new CompletionBuildEvidenceFixture();
+        var previousObserver = SweepReceiptDigestEvaluation.ComputationObserved.Value;
+        try
+        {
+            var runner = fixture.Runner();
+            runner.SweepExitedProcesses(fixture.Kernel);
+            Assert.True(fixture.Task.CompletionBuildEvidence!.IsPending);
+            fixture.Release();
+
+            var worktree = fixture.Task.LastProcess!.WorkingDirectory;
+            var clock = new ReceiptDigestClock();
+            var metrics = new SweepReceiptDigestMetrics(clock);
+            var refreshAttempts = new List<bool>();
+            SweepReceiptDigestEvaluation.ComputationObserved.Value = root =>
+            {
+                Assert.Equal(worktree, root);
+                Assert.Null(fixture.Task.LastVerification);
+                refreshAttempts.Add(ReferenceEquals(metrics, SweepReceiptDigestMetrics.ActiveRefresh));
+                clock.Advance(TimeSpan.FromMilliseconds(23));
+            };
+            using var scanDeadline = WorktreeScanDeadline.UseFactory((root, site) =>
+                expireRefresh && root == worktree && site == nameof(WorktreeTreeDigest) && refreshAttempts.Count == 1
+                    ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2)
+                    : null);
+            var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root) with { SqliteStatePath = fixture.StatePath };
+            var coordinator = new ReconcileSweepRemediationCoordinator(
+                new ReconcileSweepRemediationStore(fixture.StatePath), ReconcileSweepOptions.Default,
+                _ => throw new InvalidOperationException("Remediation is disabled for this sweep."), _ => null);
+
+            var (sweep, _) = TerminalGoalSweep.RunForConductor(fixture.Kernel, workspace, new(), new(),
+                coordinator, false, ConductorAutonomyPolicy.DefaultBuildRootReapIntervalSeconds,
+                new Dictionary<string, ConductorGoalReloadObservation>(), new Dictionary<string, GoalStatus>(),
+                new HashSet<string>(), runner, metrics);
+
+            bool[] expectedPhases = expireRefresh ? [true, false] : [true];
+            Assert.Equal(expectedPhases, refreshAttempts);
+            Assert.True(fixture.Task.LastVerification!.Succeeded);
+            Assert.Equal(expectedCount, sweep.ReceiptDigestCount);
+            Assert.Equal(expectedMs, sweep.ReceiptDigestDurationMs);
+            Assert.Contains($" sweep_receipt_digests={expectedCount} sweep_receipt_digest_ms={expectedMs} ", TimingLine(sweep));
+            if (expireRefresh)
+            {
+                var line = Assert.Single(sweep.Events);
+                Assert.True(ConductProgressEventClassifier.TryClassify(line, out var kind, out var goalId));
+                Assert.Equal("scan-deadline", kind);
+                Assert.Equal(fixture.GoalId.Value, goalId);
+                Assert.Contains($"task={fixture.TaskId.Value}", line, StringComparison.Ordinal);
+                Assert.Contains($"worktree={JsonSerializer.Serialize(worktree)} entries=2 elapsed_ms=60000", line, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Empty(sweep.Events);
+            }
+        }
+        finally
+        {
+            SweepReceiptDigestEvaluation.ComputationObserved.Value = previousObserver;
+            SharedTestSupport.RemoveTempDirectory(fixture.Root);
+        }
+    }
+
+    private sealed class ReceiptDigestClock : TimeProvider
+    {
+        private long timestamp;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => timestamp;
+        internal void Advance(TimeSpan elapsed) => timestamp += elapsed.Ticks;
+    }
+
     [Theory]
     [InlineData(nameof(WorktreeTreeDigest), 2)]
     [InlineData("DispatchWorktreeCommitter.InspectGoalWorktreeCore", 1)]

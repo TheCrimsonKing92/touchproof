@@ -609,7 +609,7 @@ public sealed partial class BackgroundDispatchRunner
     /// </summary>
     public int SweepExitedProcesses(AgentOrchestratorKernel kernel, GoalId? onlyGoalId = null)
     {
-        var receiptDigests = new SweepReceiptDigestMetrics();
+        var receiptDigests = new SweepReceiptDigestMetrics(TimeProvider.System);
         var reconciled = SweepExitedProcesses(kernel, onlyGoalId, receiptDigests);
         foreach (var deadline in receiptDigests.Deadlines)
             Console.Error.WriteLine(deadline.Format());

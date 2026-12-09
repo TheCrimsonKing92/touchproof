@@ -47,6 +47,41 @@ public sealed class WorkerBuildCheckRecoveryTests
     }
 
     [Xunit.Fact]
+    public void CheckpointReinspectionDeadlineHoldsRecoveryWithoutDirtyVerdict()
+    {
+        using var repository = CreateSeededGitRepository();
+        var (kernel, goal) = SimpleGoal();
+        var task = goal.Tasks.Single();
+        var worktree = GoalWorktrees.Ensure(repository.WorkingDirectory, goal.Id);
+        var originalHead = ReadGit(worktree, "rev-parse", "HEAD");
+        var artifacts = Path.Combine(repository.WorkingDirectory, "build-artifacts");
+        WriteLog(artifacts, "20260924T100000000Z", FirstError);
+        File.WriteAllText(Path.Combine(worktree, "seed.txt"), "changed");
+        FailBuildCheck(kernel, goal, task, worktree);
+        var dispatches = 0;
+        var automaticRetryMessages = new List<string>();
+        var driver = RecoveryDriver(kernel, repository.WorkingDirectory, artifacts, () => dispatches++,
+            onAutomaticRetry: automaticRetryMessages.Add);
+        var inspections = 0;
+        using (WorktreeScanDeadline.UseFactory((root, site) =>
+            root == worktree && site == "DispatchWorktreeCommitter.InspectGoalWorktreeCore" && ++inspections == 2
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0)
+                : null))
+        {
+            var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+            var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+            Assert.Equal("checkpoint-inspection-scan-deadline", held.Decision!.DiscriminatingEvidence);
+            Assert.Contains("scan-deadline; entries=0; elapsed_ms=60000", held.Reason, StringComparison.Ordinal);
+        }
+        Assert.Equal(2, inspections);
+        Assert.NotEqual(originalHead, ReadGit(worktree, "rev-parse", "HEAD"));
+        Assert.Equal(string.Empty, ReadGit(worktree, "status", "--porcelain"));
+        Assert.Equal(0, dispatches);
+        Assert.Equal(0, task.WorkerBuildCheckRecoveryCount);
+        Assert.Empty(automaticRetryMessages);
+    }
+
+    [Xunit.Fact]
     public void ThirdFailureCheckpointsAndEscalatesWithErrors()
     {
         using var repository = CreateSeededGitRepository();

@@ -28,7 +28,7 @@ internal static class WorktreeTreeDigest
             (digest, reason, failure) = (cached.Digest, cached.Reason, cached.Failure);
             return cached.Succeeded;
         }
-        var started = evaluation is not null && isReceiptCandidate ? Stopwatch.GetTimestamp() : 0;
+        var started = isReceiptCandidate ? evaluation?.GetTimestamp() ?? 0 : 0;
         SweepReceiptDigestEvaluation.ComputationObserved.Value?.Invoke(worktreeRoot);
         var succeeded = Compute(worktreeRoot, out digest, out reason, out failure,
             gitRunner, temporaryRootObserver, environment);
