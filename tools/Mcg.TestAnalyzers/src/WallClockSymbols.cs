@@ -16,8 +16,8 @@ internal sealed class WallClockSymbols
     private static readonly string[] RequiredTypes =
     {
         "System.Diagnostics.Stopwatch", "System.DateTime", "System.DateTimeOffset",
-        "System.Environment", "System.Threading.Thread", "System.Threading.Tasks.Task",
-        "System.Threading.SpinWait", "Xunit.Assert", "System.TimeSpan"
+        "System.Environment", "System.Threading.Thread", "System.Threading.Tasks.Task", "System.Threading.Tasks.Task`1",
+        "System.Threading.SpinWait", "System.Threading.SemaphoreSlim", "Xunit.Assert", "System.TimeSpan"
     };
 
     internal static readonly HashSet<string> SourceNames = new(StringComparer.Ordinal)
@@ -112,19 +112,26 @@ internal sealed class WallClockSymbols
         call.TargetMethod.Name == "Delay" && IsType(call.TargetMethod.ContainingType, "System.Threading.Tasks.Task") &&
         HasConstantDuration(call);
 
-    internal bool IsTimedBooleanWait(IInvocationOperation call) =>
-        call.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean &&
-        (call.TargetMethod.Name is "Wait" or "WaitOne" or "WaitAsync" ||
-         (call.TargetMethod.Name == "SpinUntil" && IsType(call.TargetMethod.ContainingType, "System.Threading.SpinWait"))) &&
-        call.Arguments.Any(argument => argument.Parameter is { } parameter &&
-            parameter.Name.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0 && IsDuration(parameter.Type));
+    internal bool IsTimedBooleanWait(IInvocationOperation call)
+    {
+        var method = call.TargetMethod;
+        var returnsTimeoutResult = method.ReturnType.SpecialType == SpecialType.System_Boolean ||
+            // SemaphoreSlim returns false on timeout. Task<T>.WaitAsync throws on timeout.
+            (method.Name == "WaitAsync" && IsType(method.ContainingType, "System.Threading.SemaphoreSlim"));
+        return returnsTimeoutResult &&
+            (method.Name is "Wait" or "WaitOne" or "WaitAsync" ||
+             (method.Name == "SpinUntil" && IsType(method.ContainingType, "System.Threading.SpinWait"))) &&
+            call.Arguments.Any(argument => argument.Parameter is { } parameter &&
+                parameter.Name.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0 && IsDuration(parameter.Type));
+    }
 
     internal bool IsTaskWait(IMethodSymbol method) =>
         method.Name == "Wait" && IsType(method.ContainingType, "System.Threading.Tasks.Task");
 
-    internal bool CarriesTaskDelay(IMethodSymbol method) =>
+    internal bool CarriesTaskProvenance(IMethodSymbol method) =>
         method.Name is "ConfigureAwait" or "GetAwaiter" or "WaitAsync" &&
         IsType(method.ContainingType, "System.Threading.Tasks.Task") ||
+        method.Name == "ConfigureAwait" && IsType(method.ContainingType.OriginalDefinition, "System.Threading.Tasks.Task`1") ||
         method.Name == "GetAwaiter" && IsFrameworkAwaiter(method.ContainingType, "ConfiguredTaskAwaitable");
 
     internal static bool IsTaskGetResult(IMethodSymbol method) =>

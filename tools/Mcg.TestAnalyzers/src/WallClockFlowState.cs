@@ -6,15 +6,18 @@ namespace Mcg.TestAnalyzers;
 
 internal readonly struct Provenance
 {
-    internal Provenance(ClockValue clock) : this(clock, ImmutableHashSet<SyntaxNode>.Empty, ImmutableHashSet<SyntaxNode>.Empty)
+    internal Provenance(ClockValue clock) : this(clock, ImmutableHashSet<SyntaxNode>.Empty,
+        ImmutableHashSet<SyntaxNode>.Empty, ImmutableHashSet<SyntaxNode>.Empty)
     {
     }
 
-    private Provenance(ClockValue clock, ImmutableHashSet<SyntaxNode> delays, ImmutableHashSet<SyntaxNode> booleanWaits)
+    private Provenance(ClockValue clock, ImmutableHashSet<SyntaxNode> delays,
+        ImmutableHashSet<SyntaxNode> booleanWaits, ImmutableHashSet<SyntaxNode> booleanWaitTasks)
     {
         Clock = clock;
         Delays = delays;
         BooleanWaits = booleanWaits;
+        BooleanWaitTasks = booleanWaitTasks;
     }
 
     internal static readonly Provenance Empty = new(ClockValue.None);
@@ -22,12 +25,19 @@ internal readonly struct Provenance
     internal ClockValue Clock { get; }
     internal ImmutableHashSet<SyntaxNode> Delays { get; }
     internal ImmutableHashSet<SyntaxNode> BooleanWaits { get; }
+    private ImmutableHashSet<SyntaxNode> BooleanWaitTasks { get; }
 
     internal static Provenance Delay(SyntaxNode operation) => new(
-        ClockValue.None, ImmutableHashSet.Create(operation), ImmutableHashSet<SyntaxNode>.Empty);
+        ClockValue.None, ImmutableHashSet.Create(operation), ImmutableHashSet<SyntaxNode>.Empty, ImmutableHashSet<SyntaxNode>.Empty);
 
     internal static Provenance BooleanWait(SyntaxNode operation) => new(
-        ClockValue.None, ImmutableHashSet<SyntaxNode>.Empty, ImmutableHashSet.Create(operation));
+        ClockValue.None, ImmutableHashSet<SyntaxNode>.Empty, ImmutableHashSet.Create(operation), ImmutableHashSet<SyntaxNode>.Empty);
+
+    internal static Provenance BooleanWaitTask(SyntaxNode operation) => new(
+        ClockValue.None, ImmutableHashSet<SyntaxNode>.Empty, ImmutableHashSet<SyntaxNode>.Empty, ImmutableHashSet.Create(operation));
+
+    internal Provenance AwaitedResult() => new(Clock, ImmutableHashSet<SyntaxNode>.Empty,
+        BooleanWaitTasks, ImmutableHashSet<SyntaxNode>.Empty);
 
     internal Provenance Merge(Provenance other,
         ImmutableHashSet<SyntaxNode> pending, ImmutableHashSet<SyntaxNode> otherPending)
@@ -35,14 +45,15 @@ internal readonly struct Provenance
         // A value witnesses a wait only if it still holds the result on every
         // incoming path where that wait needs checking. Paths without the wait
         // impose no requirement on this value.
-        var witnesses = BooleanWaits.Intersect(other.BooleanWaits)
-            .Union(BooleanWaits.Except(otherPending))
-            .Union(other.BooleanWaits.Except(pending));
-        return new Provenance(Clock | other.Clock, Delays.Union(other.Delays), witnesses);
+        ImmutableHashSet<SyntaxNode> MergeWitnesses(ImmutableHashSet<SyntaxNode> left, ImmutableHashSet<SyntaxNode> right) =>
+            left.Intersect(right).Union(left.Except(otherPending)).Union(right.Except(pending));
+        return new Provenance(Clock | other.Clock, Delays.Union(other.Delays),
+            MergeWitnesses(BooleanWaits, other.BooleanWaits), MergeWitnesses(BooleanWaitTasks, other.BooleanWaitTasks));
     }
 
     internal bool SameAs(Provenance other) =>
-        Clock == other.Clock && Delays.SetEquals(other.Delays) && BooleanWaits.SetEquals(other.BooleanWaits);
+        Clock == other.Clock && Delays.SetEquals(other.Delays) && BooleanWaits.SetEquals(other.BooleanWaits) &&
+        BooleanWaitTasks.SetEquals(other.BooleanWaitTasks);
 }
 
 internal sealed class WallClockFlowState

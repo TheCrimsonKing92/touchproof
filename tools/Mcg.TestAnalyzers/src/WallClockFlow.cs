@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -132,6 +133,20 @@ internal sealed class WallClockFlow(WallClockSymbols symbols, CancellationToken 
             }
         }
 
+        // Roslyn lowers a bare throw to a Rethrow edge with no branch value or syntax.
+        // Recover its location from the timing conditions in this body.
+        foreach (var condition in timingConditions)
+        {
+            foreach (var statement in condition.DescendantNodes(node =>
+                         node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                     .OfType<ThrowStatementSyntax>())
+            {
+                if (statement.Expression is null &&
+                    graph.OriginalOperation.SemanticModel?.AnalyzeControlFlow(statement) is { Succeeded: true, StartPointIsReachable: true })
+                    Findings[statement] = TimingThrow;
+            }
+        }
+
         foreach (var localFunction in graph.LocalFunctions)
             Analyze(graph.GetLocalFunctionControlFlowGraph(localFunction, cancellationToken), new WallClockFlowState());
 
@@ -185,7 +200,7 @@ internal sealed class WallClockFlow(WallClockSymbols symbols, CancellationToken 
             case IAwaitOperation awaitOperation:
                 var task = Read(awaitOperation.Operation);
                 state.FixedWaits = state.FixedWaits.Union(task.Delays);
-                return new Provenance(task.Clock);
+                return task.AwaitedResult();
             case IConversionOperation conversion:
                 var converted = Read(conversion.Operand);
                 return conversion.OperatorMethod is null ? converted : new Provenance(converted.Clock);
@@ -246,12 +261,14 @@ internal sealed class WallClockFlow(WallClockSymbols symbols, CancellationToken 
             if (report && state.PendingBooleanWaits.Contains(call.Syntax))
                 Findings[call.Syntax] = BooleanWait;
             state.PendingBooleanWaits = state.PendingBooleanWaits.Add(call.Syntax);
-            return Provenance.BooleanWait(call.Syntax);
+            return call.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean
+                ? Provenance.BooleanWait(call.Syntax)
+                : Provenance.BooleanWaitTask(call.Syntax);
         }
 
         if (symbols.IsFixedDelay(call))
             return Provenance.Delay(call.Syntax);
-        if (symbols.CarriesTaskDelay(call.TargetMethod))
+        if (symbols.CarriesTaskProvenance(call.TargetMethod))
             return receiver;
         if (symbols.IsClockDifference(call.TargetMethod))
             return Arithmetic(BinaryOperatorKind.Subtract, receiver, arguments[0]);
