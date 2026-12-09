@@ -382,8 +382,22 @@ public static partial class GoalWorktrees
                 $"workspace create {Prefix(goalId)}");
         }
 
-        if (TryResumeAdditiveMergeValidation(worktreePath, branch, baseBranch, goalId, out _) is { } resumed)
+        if (TryResumeAdditiveMergeWithCurrentTrunk(worktreePath, branch, baseBranch,
+                trunkBranch ?? baseBranch, goalId, out var pending) is { } resumed)
+        {
+            if (resumed.Status != GoalWorktreeRebaseStatus.Rebased)
+                return resumed;
+
+            try
+            {
+                pending!.Complete();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return AdditiveMergeValidationFailure(branch, goalId, exception.Message);
+            }
             return resumed;
+        }
 
         if (GitCli.IsWorktreeDirty(worktreePath))
         {

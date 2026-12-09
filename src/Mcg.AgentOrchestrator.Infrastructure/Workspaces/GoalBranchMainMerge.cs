@@ -27,7 +27,8 @@ public static class GoalBranchMainMerge
             return new(GoalWorktreeRebaseStatus.MissingWorktree, branch,
                 $"Goal branch {branch} has no registered worktree.", [], $"workspace create {prefix}");
 
-        if (GoalWorktrees.TryResumeAdditiveMergeValidation(worktree, branch, baseBranch, goalId, out pending) is { } resumed)
+        if (GoalWorktrees.TryResumeAdditiveMergeWithCurrentTrunk(worktree, branch, baseBranch,
+                trunkBranch ?? baseBranch, goalId, out pending) is { } resumed)
             return resumed;
 
         if (GitCli.IsWorktreeDirty(worktree))

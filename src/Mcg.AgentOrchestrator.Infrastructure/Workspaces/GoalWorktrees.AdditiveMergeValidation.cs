@@ -41,6 +41,20 @@ public static partial class GoalWorktrees
         }
     }
 
+    internal static GoalWorktreeRebaseResult? TryResumeAdditiveMergeWithCurrentTrunk(
+        string worktree, string branch, string baseBranch, string trunkBranch, GoalId goalId,
+        out PendingAdditiveMergeValidation? pending)
+    {
+        var resumed = TryResumeAdditiveMergeValidation(worktree, branch, baseBranch, goalId, out pending);
+        if (resumed?.Status != GoalWorktreeRebaseStatus.Rebased)
+            return resumed;
+
+        var ancestry = RunAdditiveGit(worktree, "merge-base", "--is-ancestor",
+            $"refs/heads/{trunkBranch}", pending!.CandidateHead);
+        return CompleteGit(ancestry) ? resumed : AdditiveMergeValidationFailure(branch, goalId,
+            $"could not confirm that the saved additive merge contains current {trunkBranch}");
+    }
+
     private static GoalWorktreeRebaseResult AdditiveMergeValidationFailure(string branch, GoalId goalId, string detail) =>
         new(GoalWorktreeRebaseStatus.Failed, branch,
             $"Additive conflict auto-merge could not verify the checkout for {branch} ({detail}).",

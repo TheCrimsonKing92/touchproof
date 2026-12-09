@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -200,6 +201,82 @@ public sealed class GoalWorktreeTestsRebaseMergeNoHistoryRewrite : GoalWorktreeT
 
         GoalWorktreeRebaseResult TryLand() => RatchetConflictDispatchIntegration.MergeMainBeforeLanding(
             kernel, fixture.Repository, goal, new([], events.Add), TrunkBranchName.Default);
+    }
+
+    [Fact]
+    public void LandingHoldsPendingAdditiveMergeWhenTrunkAdvances()
+    {
+        var (kernel, goal) = ConductorDriverTests.SimpleGoal();
+        using var fixture = new AdditiveConflictGitFixture(goalId: goal.Id);
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
+            ["acceptance evidence"], VerificationClass.TestVerifiable, [], []));
+        kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance, "seed",
+            CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: fixture.OriginalHead);
+        var pending = LeaveAdditiveValidationPending(fixture);
+        CommitFile(fixture.Repository, "trunk-advance.txt", "trunk advance", "Advance trunk");
+
+        var result = RatchetConflictDispatchIntegration.MergeMainBeforeLanding(kernel, fixture.Repository,
+            goal, new([], _ => { }), TrunkBranchName.Default);
+
+        Assert.Equal(GoalWorktreeRebaseStatus.Failed, result.Status);
+        Assert.False(result.UpdatedBranch);
+        Assert.Contains("saved additive merge contains current main", result.Message);
+        Assert.Equal(pending.CandidateHead, Git(fixture.Worktree, "rev-parse", "HEAD").Trim());
+        Assert.Equal(pending, GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree));
+        Assert.Equal(fixture.OriginalHead, Assert.Single(goal.OutstandingCriterionEvidenceObligations).ExpectedCandidateSha);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CliWorkspaceRebaseCompletesPendingValidationOnlyForCurrentTrunk(bool advanceTrunk)
+    {
+        var (kernel, goal) = ConductorDriverTests.SimpleGoal();
+        using var fixture = new AdditiveConflictGitFixture(goalId: goal.Id);
+        var pending = LeaveAdditiveValidationPending(fixture);
+        if (advanceTrunk)
+            CommitFile(fixture.Repository, "trunk-advance.txt", "trunk advance", "Advance trunk");
+        var workspace = OrchestratorWorkspace.ForDirectory(fixture.Repository);
+        IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+        var providers = new InMemoryModelProviderRegistry([]);
+        var profiles = WorkerProfileCatalog.Default();
+        Goal? currentGoal = goal;
+
+        var output = CaptureConsole(() => CliCommandDispatcher.ExecuteCommand(
+            ["workspace", "rebase"], kernel, workspace, ref agents, providers, ref profiles, ref currentGoal,
+            cleanupContext: CreateIsolatedCleanupContext(workspace.ExecutionDirectory)));
+
+        Assert.Equal(pending.CandidateHead, Git(fixture.Worktree, "rev-parse", "HEAD").Trim());
+        if (advanceTrunk)
+        {
+            Assert.Contains("saved additive merge contains current main", output);
+            Assert.Equal(pending, GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree));
+            return;
+        }
+
+        Assert.Contains("Rebased", output);
+        Assert.Null(GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree));
+        CommitFile(fixture.Worktree, "follow-up.txt", "follow-up", "Continue goal after recovery");
+        Assert.Equal(GoalWorktreeRebaseStatus.AlreadyFastForwardable,
+            GoalBranchMainMerge.TryMergeMainIntoGoalBranch(fixture.Repository, goal.Id).Status);
+    }
+
+    private static GoalWorktrees.PendingAdditiveMergeValidation LeaveAdditiveValidationPending(AdditiveConflictGitFixture fixture)
+    {
+        var scans = 0;
+        using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+            root == fixture.Worktree && site == "GoalWorktrees.RunAdditiveGit" && ++scans == 2
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0)
+                : null);
+        var interrupted = GoalBranchMainMerge.TryMergeMainIntoGoalBranch(fixture.Repository, fixture.GoalId,
+            new([], _ => { }));
+        Assert.Equal(GoalWorktreeRebaseStatus.Failed, interrupted.Status);
+        Assert.StartsWith("scan-deadline", interrupted.Detail);
+        var pending = Assert.IsType<GoalWorktrees.PendingAdditiveMergeValidation>(
+            GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree));
+        Assert.Equal(fixture.OriginalHead, pending.OriginalHead);
+        Assert.Equal(pending.CandidateHead, Git(fixture.Worktree, "rev-parse", "HEAD").Trim());
+        return pending;
     }
 
     [Fact]
