@@ -15,6 +15,8 @@ internal static class OwnerConsoleStartupActivity
         CancellationToken token = default)
     {
         var recent = new List<OwnerConductEvent>();
+        var restartEvents = new List<OwnerConductEvent>();
+        var restartBoundary = false;
         var todayLandings = new HashSet<OwnerConductEvent>();
         var midnight = new DateTimeOffset(clock.GetLocalNow().Date, clock.GetLocalNow().Offset);
         DateTimeOffset? last = null;
@@ -34,18 +36,26 @@ internal static class OwnerConsoleStartupActivity
                         last = last is null || item!.Timestamp > last ? item!.Timestamp : last;
                         var enough = horizon is { } oldest ? item!.Timestamp < oldest : recent.Count >= MaxRawEvents;
                         // Count today's landings even when the displayed history is already full.
-                        if (enough && item!.Timestamp < midnight) return Snapshot();
+                        if (enough && item!.Timestamp < midnight && restartBoundary) return Snapshot();
                         if (OwnerLandingNarration.IsLanding(item!) &&
                             TimeZoneInfo.ConvertTime(item!.Timestamp, clock.LocalTimeZone).Date == clock.GetLocalNow().Date)
                             todayLandings.Add(item!);
-                        if (!enough && IsOperatorEvent(item!) && recent.Count < MaxRawEvents && !recent.Contains(item!)) recent.Add(item!);
+                        if (!enough && IsOperatorEvent(item!) && recent.Count < MaxRawEvents && !recent.Contains(item!))
+                            recent.Add(item!);
+                        else if (!restartBoundary && OwnerRestartWindow.IsRelevant(item!))
+                            restartEvents.Add(item!);
+                        // Restart evidence can precede the Activity horizon. The last ready or
+                        // handoff clears earlier windows, so there is no need to look past it.
+                        restartBoundary |= OwnerRestartWindow.ResetsWindows(item!);
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
         }
         return Snapshot();
-        OwnerConsoleActivityLoad Snapshot() => new(recent.OrderBy(value => value.Timestamp).ToArray(), last, todayLandings.Count);
+        OwnerConsoleActivityLoad Snapshot() => new(recent.OrderBy(value => value.Timestamp).ToArray(), last,
+            todayLandings.Count, OwnerRestartWindow.Read(restartEvents.AsEnumerable().Reverse().Distinct()
+                .OrderBy(value => value.Timestamp).ToArray()).RetainedEvents);
     }
 
     private static IEnumerable<string> HistoryFiles(string path)
@@ -92,14 +102,16 @@ internal static class OwnerConsoleStartupActivity
     }
 
     internal static void Append(List<OwnerConductEvent> recent, OwnerConductEvent item,
-        int limit = OwnerConsoleViewModelBuilder.MaxActivityItems)
+        int limit = OwnerConsoleViewModelBuilder.MaxActivityItems, Action<OwnerConductEvent>? evicted = null)
     {
         if (!IsOperatorEvent(item) || recent.Contains(item)) return;
         recent.Add(item);
         while (recent.Count > limit)
         {
             var oldest = recent.Min(value => value.Timestamp);
-            recent.RemoveAt(recent.FindIndex(value => value.Timestamp == oldest));
+            var index = recent.FindIndex(value => value.Timestamp == oldest);
+            evicted?.Invoke(recent[index]);
+            recent.RemoveAt(index);
         }
     }
 }

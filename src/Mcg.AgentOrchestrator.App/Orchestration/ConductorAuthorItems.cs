@@ -24,22 +24,15 @@ internal static class ConductorAuthorItems
         var result = new List<ConductorAuthorItem>();
         foreach (var item in collaborationItems)
         {
-            if (item.Type != CollaborationItemType.Clarification ||
-                !string.Equals(item.GoalId, goal.Id.Value, StringComparison.Ordinal) ||
-                !SpecClarificationKey.IsSpecClarification(item.CorrelationKey) ||
-                CollaborationItemLifecycle.IsTerminal(item.Status) ||
-                item.AuthoritativeAnswer is not null || HasQueuedHumanAnswer(intents, OperatorAnswerTargetKind.Clarification, item.Id))
+            if (!string.Equals(item.GoalId, goal.Id.Value, StringComparison.Ordinal) ||
+                !IsAuthorOfferedClarification(item) || HasQueuedHumanAnswer(intents, OperatorAnswerTargetKind.Clarification, item.Id))
                 continue;
             result.Add(new ConductorAuthorItem(OperatorAnswerTargetKind.Clarification, item.Id,
                 goal.Id.Value, ExtractQuestion(item.Body), ExtractForkKind(item.Body)));
         }
         foreach (var request in humanInputRequests)
         {
-            if (request.GoalId != goal.Id || request.TaskId is null ||
-                !HumanWaitPolicyDefaults.IsSpecClarificationClass(request.Kind) ||
-                request.StoreReference is not null || request.IsCompleted ||
-                !goal.Tasks.Any(task => task.Id == request.TaskId && task.Status == WorkTaskStatus.WaitingForHuman) ||
-                request.AuthoritativeAnswer is not null ||
+            if (!IsAuthorOfferedHumanInput(request, goal) ||
                 HasQueuedHumanAnswer(intents, OperatorAnswerTargetKind.HumanInput, request.Id.Value))
                 continue;
             result.Add(new ConductorAuthorItem(OperatorAnswerTargetKind.HumanInput, request.Id.Value,
@@ -48,6 +41,17 @@ internal static class ConductorAuthorItems
         }
         return result;
     }
+
+    internal static bool IsAuthorOfferedClarification(CollaborationItem item) =>
+        item.Type == CollaborationItemType.Clarification &&
+        SpecClarificationKey.IsSpecClarification(item.CorrelationKey) &&
+        !CollaborationItemLifecycle.IsTerminal(item.Status) && item.AuthoritativeAnswer is null;
+
+    internal static bool IsAuthorOfferedHumanInput(HumanInputRequest request, Goal goal) =>
+        request.GoalId == goal.Id && request.TaskId is not null &&
+        HumanWaitPolicyDefaults.IsSpecClarificationClass(request.Kind) &&
+        request.StoreReference is null && !request.IsCompleted && request.AuthoritativeAnswer is null &&
+        goal.Tasks.Any(task => task.Id == request.TaskId && task.Status == WorkTaskStatus.WaitingForHuman);
 
     private static bool HasQueuedHumanAnswer(
         IReadOnlyList<Mcg.AgentOrchestrator.Infrastructure.OperatorIntentRecord> intents,

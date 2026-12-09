@@ -12,7 +12,7 @@ internal static class OwnerConsoleFullScreenHostStartup
     {
         var history = OwnerConsoleStartupActivity.ReadHistory(conductLogPath, null, TimeProvider.System, token);
         var recent = history.Recent.ToList();
-        var model = await builder.BuildAsync(new(opened, last, recent, history.LandedToday), token);
+        var model = await builder.BuildAsync(new(opened, last, recent, history.LandedToday, history.RestartContext), token);
         return (model, recent);
     }
 
