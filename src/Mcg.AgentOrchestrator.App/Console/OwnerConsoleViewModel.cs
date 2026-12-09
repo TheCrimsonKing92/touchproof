@@ -15,13 +15,15 @@ internal sealed record OwnerConsoleViewModel(
 internal sealed record OwnerConsoleStatus(ConductorLiveness ConductorRunning, int ActiveGoals, int LiveDecisions,
     int HiddenQuestions, TimeSpan? LastEventAge, int LandedToday, int FailedToday = 0, DateTimeOffset? LatestTickAt = null,
     string? PlannedStopReason = null, DateTimeOffset? PlannedStopAt = null,
-    ConductorBoardFillMode? BoardFillMode = null);
+    ConductorBoardFillMode? BoardFillMode = null, OwnerRestartState? Restart = null);
 
 internal sealed record OwnerConsoleDecision(string Id, int Number, string GoalId, string GoalPrefix,
     OwnerQuestionKind Kind, string Summary, string FullText, string? BlastRadius,
-    string? Confidence, string? ProposedDefault, DateTimeOffset? RaisedAt = null, bool CanAnswer = true)
+    string? Confidence, string? ProposedDefault, DateTimeOffset? RaisedAt = null, bool CanAnswer = true,
+    bool AuthorPending = false, string? AuthorReason = null)
 {
-    internal OwnerQuestion ToQuestion() => new(Id, GoalId, Kind, FullText, BlastRadius, Confidence, ProposedDefault, CanAnswer);
+    internal OwnerQuestion ToQuestion() => new(Id, GoalId, Kind, FullText, BlastRadius, Confidence, ProposedDefault,
+        CanAnswer, AuthorPending, AuthorReason);
     internal OwnerConsoleFieldSnapshot Fields() => OwnerConsoleFieldSnapshot.Create(Id,
         new("id", "Decision ID", Id), new("goal", "Goal ID", GoalId), new("kind", "Kind", Kind.ToString()),
         new("number", "Row number", Number.ToString(System.Globalization.CultureInfo.InvariantCulture)),
@@ -69,4 +71,4 @@ internal sealed record OwnerConsoleActivityItem(DateTimeOffset Timestamp, string
 }
 
 internal sealed record OwnerConsoleViewInputs(DateTimeOffset OpenedAt, DateTimeOffset? LastConductEvent,
-    IReadOnlyList<OwnerConductEvent> RecentEvents, int LandedToday);
+    IReadOnlyList<OwnerConductEvent> RecentEvents, int LandedToday, IReadOnlyList<OwnerConductEvent>? RestartContext = null);

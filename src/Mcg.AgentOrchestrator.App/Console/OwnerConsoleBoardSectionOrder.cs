@@ -6,7 +6,7 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 internal sealed class OwnerConsoleBoardSectionOrder(ImmutableArray<OwnerConsoleDecision> decisions)
 {
     private readonly ILookup<string, OwnerConsoleDecision> _goalDecisions = decisions
-        .Where(decision => decision.Kind != OwnerQuestionKind.Onboarding)
+        .Where(decision => !decision.AuthorPending && decision.Kind != OwnerQuestionKind.Onboarding)
         .ToLookup(decision => decision.GoalId, StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _questionProjects = decisions
         .Where(decision => decision.Kind == OwnerQuestionKind.Onboarding)

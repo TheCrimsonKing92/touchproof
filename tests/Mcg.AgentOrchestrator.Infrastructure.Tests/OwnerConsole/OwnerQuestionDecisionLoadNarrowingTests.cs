@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.OwnerConsole;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
@@ -112,7 +113,7 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
 
         var questions = await new OwnerQuestionReadModel(state, directory.Path).ReadAsync(Token);
 
-        Assert.Equal(expected.Question, Assert.Single(questions.Live));
+        Assert.Equal(expected.Question with { AuthorPending = true }, Assert.Single(questions.Live));
         Assert.Equal("Continue?", expected.Question.Text);
         Assert.Equal(["orphan-wait"], state.Loaded);
     }
@@ -194,7 +195,8 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
                 goal.Id.Value, OwnerQuestionKind.StewardHold, "Review hold"), goal.CurrentHold.StartedAt)));
         return new(kernel.Goals.ToDictionary(goal => goal.Id.Value, goal => goal.Status),
             kernel.Goals.Where(goal => GoalLifecycle.ResolveState(goal) == GoalLifecycleState.AwaitingVerification)
-                .Select(goal => goal.Id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase), candidates);
+                .Select(goal => goal.Id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase), candidates,
+            kernel.Goals.ToDictionary(goal => goal.Id.Value, goal => AuthorOwnerQuestionHold.TryParse(goal.CurrentHold)));
     }
 
     private static OrchestratorSnapshot ManyGoals() => new(
