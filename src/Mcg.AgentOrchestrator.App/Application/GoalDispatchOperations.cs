@@ -568,12 +568,12 @@ internal sealed partial class GoalDispatchOperations
             agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is { } assigned &&
             providerAvailability.GetUnavailableForProfile(ResolveProfile(assigned)) is { } unavailable)
         {
-            // An explicit dispatch override belongs to the requested binding.
-            if (modelOverride is null)
+            // Explicit profiles and models pin the binding. Reasoning effort can follow the replacement.
+            if (modelOverride is null or { ProfileName: null or "", ModelName: null or "" })
             {
                 var substitution = new ProviderHoldAgentSubstitution(kernel, agents, (viewGoal, viewTask, holdScope) =>
                     WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, agents, profiles, workingDirectory,
-                        DateTimeOffset.UtcNow, allowGitReference: allowGitReference, providerHoldScope: holdScope,
+                        DateTimeOffset.UtcNow, modelOverride, allowGitReference: allowGitReference, providerHoldScope: holdScope,
                         cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel,
                         cascadeMechanicalReworkCheap: mechanicalReworkCheap, orchestratorSkillDirectory: skillDirectory,
                         integrationBranch: workspace.IntegrationBranch, targetHome: targetHome), availability: providerAvailability);

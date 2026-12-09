@@ -132,6 +132,31 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         AssertConfirmedDispatchHolds("subscription-dispatch", "1", "--confirm-dispatch-start");
 
     [Fact]
+    public async Task ConfirmedSubscriptionDispatch_ReasoningOnlyOverrideSubstitutesAndPreservesEffort()
+    {
+        using var fixture = new Fixture(ClaudeDeveloper);
+        var observedAt = DateTimeOffset.UtcNow;
+        await fixture.SaveCodexAsync(ProviderConnectionResult.SignedOut, observedAt);
+        await fixture.Evidence.SaveProviderConnectionObservationAsync("claude-cli",
+            new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: observedAt));
+        await fixture.SaveKernelAsync();
+        Assert.Equal(CodexDeveloper.Id, fixture.Task.AssignedAgentId);
+
+        var launched = fixture.CaptureConfirmedSubscriptionDispatch(
+            "subscription-dispatch", "1", "--confirm-dispatch-start", "--subscription-reasoning", "medium");
+
+        Assert.NotNull(launched);
+        Assert.Equal(ClaudeDeveloper.Id, launched.AssignedAgentId);
+        Assert.NotNull(launched.LastDispatch);
+        Assert.Equal("claude-cli", launched.LastDispatch.WorkerName);
+        Assert.Equal("medium", launched.LastDispatch.ReasoningEffort);
+        var substitution = Assert.Single(fixture.Goal.Timeline, item => item.Kind == ProgressKind.ProviderHoldSubstituted);
+        Assert.Equal(launched.Id, substitution.TaskId);
+        Assert.Contains("state=SignedOut", substitution.Message);
+    }
+
+    [Fact]
     public Task ConfirmedProfileDispatch_HoldsInPersistentCliWithoutPreparingOrLaunching() =>
         AssertConfirmedDispatchHolds("profile-dispatch", "1", "codex-cli", "--confirm-dispatch-start");
 
@@ -391,6 +416,15 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             Goal? goal = Goal;
             return CliPersistentStateRunner.ExecuteCommand(parts,
                 Evidence, _workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref goal);
+        }
+
+        internal TaskSpec? CaptureConfirmedSubscriptionDispatch(params string[] parts)
+        {
+            var context = new CliExecutionContext(_kernel, _workspace, new InMemoryModelProviderRegistry([]),
+                _agents, _profiles, Goal);
+            TaskSpec? launched = null;
+            Assert.True(CliSubscriptionDispatchCommand.Execute(parts, context, Task, (_, task) => launched = task));
+            return launched;
         }
 
         internal SubscriptionStartResult Start(AgentOrchestratorKernel? state = null)

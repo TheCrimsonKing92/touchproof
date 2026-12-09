@@ -242,19 +242,21 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         var refreshedGoal = kernel.GetGoal(goal.Id);
         var refreshedTask = refreshedGoal.Tasks.Single(candidate => candidate.Id == taskId);
         var admission = BuildAdmission(refreshedGoal, refreshedTask, originalDispatch, originalProcess, intent);
-        var availability = _createProviderAvailability?.Invoke();
-        var warmUnavailable = admission.AllowsResume
-            ? availability?.GetUnavailableForProfile(originalDispatch.WorkerName)
-            : null;
-        var resume = admission.AllowsResume && warmUnavailable is null;
+        var resume = admission.AllowsResume;
         var decision = resume ? "warm-resume" : "fresh-dispatch";
         var admissionChecks = admission.Checks.Select(check => $"{check.Kind}:{check.Status}:{check.Reason}").ToList();
-        if (warmUnavailable is not null)
-            admissionChecks.Add($"{ProviderUnavailableHold.ReasonCode}:{warmUnavailable.Details}");
         TaskProcessRecord started;
         TaskDispatchRecord? startedDispatch = null;
         try
         {
+            var availability = _createProviderAvailability?.Invoke();
+            if (resume && availability?.GetUnavailableForProfile(originalDispatch.WorkerName) is { } warmUnavailable)
+            {
+                resume = false;
+                decision = "fresh-dispatch";
+                admissionChecks.Add($"{ProviderUnavailableHold.ReasonCode}:{warmUnavailable.Details}");
+            }
+
             if (resume)
                 PrepareWarmResumeDispatch(
                     kernel,

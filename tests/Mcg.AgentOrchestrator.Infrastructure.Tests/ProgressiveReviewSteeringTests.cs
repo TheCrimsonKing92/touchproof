@@ -798,6 +798,64 @@ public sealed class ProgressiveReviewSteeringTests
         }
     }
 
+    [Fact]
+    public async Task WarmSteeringStatusReadFailureRecordsRestartFailureAndAttention()
+    {
+        var now = new DateTimeOffset(2026, 7, 20, 12, 0, 0, TimeSpan.Zero);
+        var root = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            const string head = "current-head";
+            var (kernel, goal, task) = RunningDeveloper(root, now, head, "session-12345678");
+            InfrastructureTestSupport.MarkGoalRefined(kernel, goal);
+            var refinedGoal = kernel.GetGoal(goal.Id);
+            var promptPath = task.LastDispatch!.PromptPath!;
+            Directory.CreateDirectory(Path.GetDirectoryName(promptPath)!);
+            await File.WriteAllTextAsync(promptPath, EffectiveAcceptanceCriteriaVersion.ComputeHash(
+                refinedGoal.RefinedSpec!, refinedGoal.EffectiveAcceptanceCriteriaCorrections));
+            var store = new InMemoryProgressiveReviewSteeringStore();
+            var attentionStore = new FakeCollaborationItemStore();
+            await store.EnqueueIntentAsync(Intent(refinedGoal, task, now, "keep the fixture guidance"));
+            var coordinator = NewCoordinator(root, store, attentionStore, currentHead: head,
+                cancelProcess: CancelWithTerminalProof(now),
+                startProcess: (_, _, _) => throw new InvalidOperationException("Failed provider status must not reach the launcher."),
+                createProviderAvailability: () => new ProviderAvailabilityResolver(new FailingProviderEvidenceStore(),
+                    new ProviderConnectionStatusAdapters(root, locate: _ => throw new InvalidOperationException("Status lookup failed before probing.")),
+                    WorkerProfileCatalog.Default(), () => now));
+
+            var result = coordinator.ExecutePending(kernel, refinedGoal);
+
+            Assert.True(result.MutatedTaskState);
+            Assert.Contains(result.ProgressLines, line => line.Contains("reason=restart-failed", StringComparison.Ordinal));
+            var receipt = Assert.Single(store.Receipts);
+            Assert.Equal("operator-attention", receipt.Decision);
+            Assert.Contains("tree-dead", receipt.CancelConfirmation);
+            Assert.Contains("RestartDecision:warm-resume", receipt.AdmissionChecks);
+            Assert.Contains("steer-restart-failed: provider observation read failed", receipt.Outcome);
+            var attention = Assert.Single(await attentionStore.ListAsync(goal.Id.Value));
+            Assert.Contains("provider observation read failed", attention.Body);
+            var recovered = kernel.GetTask(goal.Id, task.Id);
+            Assert.Equal(GoalStatus.Active, kernel.GetGoal(goal.Id).Status);
+            Assert.Equal(WorkTaskStatus.Assigned, recovered.Status);
+            Assert.Null(recovered.LastDispatch);
+            Assert.Null(recovered.LastProcess);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
+    }
+
+    private sealed class FailingProviderEvidenceStore : IProviderConnectionEvidenceStore
+    {
+        public Task<ProviderConnectionObservation?> ReadHostProviderConnectionObservationAsync(
+            string profileId, ProviderConnectionSource source, CancellationToken cancellationToken = default) =>
+            Task.FromException<ProviderConnectionObservation?>(new IOException("provider observation read failed"));
+
+        public Task SaveProviderConnectionObservationAsync(string profileId, ProviderConnectionObservation observation,
+            CancellationToken cancellationToken = default) => throw new InvalidOperationException("Failed reads cannot be saved.");
+    }
+
     [Fact(DisplayName = "ProgressiveReviewSteering_falls_back_to_fresh_dispatch_when_admission_fails")]
     public void FallsBackToFreshDispatchWhenAdmissionFails()
     {
