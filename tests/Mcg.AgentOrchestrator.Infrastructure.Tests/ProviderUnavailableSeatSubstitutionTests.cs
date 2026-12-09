@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.App.Providers;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -43,6 +44,32 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         Assert.Contains("provider=OpenAI", substituted.Message);
         Assert.Contains("state=SignedOut", substituted.Message);
         Assert.Equal(0, fixture.LocateCalls);
+        Assert.Equal(0, fixture.CheckCalls);
+    }
+
+    [Fact]
+    public async Task PersistedDefaultAssignment_UsesClaudeOnlyFirstRunRosterForSubstitution()
+    {
+        using var fixture = new Fixture();
+        await fixture.SaveKernelAsync();
+        var roster = await fixture.ComposeClaudeOnlyRosterAsync();
+        Assert.DoesNotContain(roster, agent => agent.Id == CodexDeveloper.Id);
+        var restored = await fixture.Evidence.LoadAsync();
+        Assert.Equal(CodexDeveloper.Id, restored.GetTask(fixture.Goal.Id, fixture.Task.Id).AssignedAgentId);
+
+        var result = fixture.Start(restored, roster, admitProviderBudgetProbe: true);
+
+        var dispatch = Assert.Single(result.Dispatches).Task;
+        Assert.Equal(fixture.Task.Id, dispatch.Id);
+        Assert.Equal(ClaudeDeveloper.Id, dispatch.AssignedAgentId);
+        Assert.Equal("claude-cli", dispatch.LastDispatch!.WorkerName);
+        Assert.Single(result.Processes.Tasks);
+        Assert.Empty(result.BlockedDiagnostics);
+        var substitution = Assert.Single(restored.GetGoal(fixture.Goal.Id).Timeline,
+            item => item.Kind == ProgressKind.ProviderHoldSubstituted && item.TaskId == dispatch.Id);
+        Assert.Contains("reason=provider-unavailable", substitution.Message);
+        Assert.Contains("provider=OpenAI", substitution.Message);
+        Assert.Contains("state=SignedOut", substitution.Message);
         Assert.Equal(0, fixture.CheckCalls);
     }
 
@@ -505,6 +532,20 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
 
         internal Task SaveKernelAsync() => Evidence.SaveAsync(_kernel);
 
+        internal async Task<IReadOnlyList<AgentDefinition>> ComposeClaudeOnlyRosterAsync()
+        {
+            Assert.False(File.Exists(_workspace.AgentCatalogPath));
+            var adapters = new ProviderConnectionStatusAdapters(_root, (request, _) =>
+                System.Threading.Tasks.Task.FromResult(request.FileName == "codex"
+                    ? new WorkerProcessRunResult(1, "Not logged in", "")
+                    : new WorkerProcessRunResult(0, """{"loggedIn":true,"authMethod":"claude.ai"}""", "")),
+                executable => executable, new FixedTimeProvider());
+            var discovery = await FirstRunAgentRoster.EnsureAsync(_workspace.AgentCatalogPath, true, _profiles, adapters, null);
+            await Assert.IsType<FirstRunAgentRoster.Discovery>(discovery).SaveObservationsAsync(Evidence);
+            Assert.True(File.Exists(_workspace.AgentCatalogPath));
+            return AgentCatalogStore.Load(_workspace.AgentCatalogPath).Agents;
+        }
+
         internal string ResolveInitialProfile() => WorkerProfileDispatcher.ResolveSubscriptionProfileName(_agents[0], Goal,
             Task, _profiles, _sandbox, DispatcherProviderProbeFakes.ProviderCommandsPresent);
 
@@ -558,16 +599,18 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             return launched;
         }
 
-        internal SubscriptionStartResult Start(AgentOrchestratorKernel? state = null)
+        internal SubscriptionStartResult Start(AgentOrchestratorKernel? state = null,
+            IReadOnlyList<AgentDefinition>? roster = null, bool admitProviderBudgetProbe = false)
         {
             state ??= _kernel;
             return new GoalDispatchOperations().StartSubscriptionReadyTasks(
-                state, _workspace, state.GetGoal(_goalId), _agents, _profiles,
+                state, _workspace, state.GetGoal(_goalId), roster ?? _agents, _profiles,
                 checkpointBeforeWorkerStart: (kernel, _, _, _) => Evidence.SaveAsync(kernel).GetAwaiter().GetResult(),
                 runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: _worker.Start),
                 sandboxOptions: _sandbox,
                 commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
                 claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => DispatchNow,
+                admitProviderBudgetProbe: admitProviderBudgetProbe,
                 providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow));
         }
 
