@@ -21,7 +21,7 @@ public sealed class StateSchemaMinimumReaderVersionTests
     {
         using var fixture = new GoalTaskHistoryTestFixture();
         Assert.Equal("18", Assert.Single(fixture.Rows(ReadHighest)));
-        Assert.Equal("16", Assert.Single(fixture.Rows(ReadMinimum)));
+        Assert.Equal("18", Assert.Single(fixture.Rows(ReadMinimum)));
     }
 
     [Fact]

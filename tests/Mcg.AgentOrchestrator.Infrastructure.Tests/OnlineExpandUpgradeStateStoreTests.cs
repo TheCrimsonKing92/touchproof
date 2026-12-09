@@ -17,7 +17,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     private static readonly TimeSpan SignalDeadline = TimeSpan.FromMinutes(1);
 
     [Theory]
-    [InlineData(16, true, "Expand")]
+    [InlineData(17, true, "Breaking")]
     [InlineData(15, true, "Breaking")]
     [InlineData(18, false, "Breaking")]
     public void SetupPlan_ReportsOnlyDeclaredPendingExpandStepsAsExpand(int recorded, bool wal, string classification)
@@ -84,7 +84,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         using var anchor = fixture.Open(); // Keep the WAL available for byte comparison.
         Assert.Equal((18L, 18L), ReadHistory(anchor));
         var readerFloor = Scalar(anchor, MinimumReader);
-        Assert.Equal("16", readerFloor);
+        Assert.Equal("18", readerFloor);
         ApplyExpand19(fixture.DatabasePath);
         Assert.Equal((19L, 19L), ReadHistory(anchor));
         Assert.Equal(readerFloor, Scalar(anchor, MinimumReader));

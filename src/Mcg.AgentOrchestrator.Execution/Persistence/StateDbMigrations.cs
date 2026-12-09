@@ -349,11 +349,8 @@ public static class StateDbMigrations
         new(16, "provider-connection-observations", StateSchemaCompatibility.Breaking("Adds a unique index on provider connection observations."),
             SqliteOrchestratorStateRepository.ApplyProviderConnectionsSchema),
         new(17, "goals-updated-at-index", StateSchemaCompatibility.Expand, ApplyGoalsUpdatedAtIndexSchema),
-        new(18, "retain-provider-dispatch-evidence", StateSchemaCompatibility.ExpandAddingColumns(
-            StateSchemaColumnSeed.Unknowable("provider_connection_observations", "prior_unavailable_result",
-                "The previous unavailable result was overwritten by the latest observation."),
-            StateSchemaColumnSeed.Unknowable("provider_connection_observations", "prior_unavailable_at",
-                "The previous unavailable timestamp was overwritten by the latest observation.")),
+        new(18, "retain-provider-dispatch-evidence", StateSchemaCompatibility.Breaking(
+            "Older writers can replace an unavailable observation with an inconclusive result without retaining the hold evidence."),
             ApplyProviderDispatchEvidenceSchema)
     ];
 

@@ -9,13 +9,29 @@ public sealed class StateSchemaAcceptAheadTests
     public void AcceptsExpandAheadUntilTheRecordedMinimumExceedsRuntime()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
-        Assert.Equal("18", Assert.Single(fixture.Rows("SELECT CAST(MAX(migration_number) AS TEXT) FROM schema_migrations")));
-        Assert.Equal("16", Assert.Single(fixture.Rows(ReadMinimum)));
+        RestoreVersion17MigrationMetadata(fixture);
 
         AssertCurrent(fixture.DatabasePath, 16);
 
         SetMinimum(fixture, "17");
-        AssertNewer(fixture.DatabasePath, 16, highest: 18);
+        AssertNewer(fixture.DatabasePath, 16, highest: 17);
+    }
+
+    [Fact]
+    public void ProviderDispatchEvidenceUpgrade_RequiresVersion18AndRejectsVersion17()
+    {
+        using var fixture = new GoalTaskHistoryTestFixture();
+        RestoreVersion17MigrationMetadata(fixture);
+        AssertCurrent(fixture.DatabasePath, 17);
+
+        var pending = StateDbMigrations.Plan(fixture.DatabasePath);
+        Assert.True(pending.RequiresMigration);
+        Assert.Equal(StateSchemaCompatibilityKind.Breaking, StateDbMigrations.ClassifyPendingStateSteps(pending));
+        StateDbMigrations.EnsureUpToDate(fixture.DatabasePath);
+
+        Assert.Equal("18", Assert.Single(fixture.Rows(ReadMinimum)));
+        AssertNewer(fixture.DatabasePath, 17, highest: 18);
+        AssertCurrent(fixture.DatabasePath, 18);
     }
 
     [Fact]
@@ -65,7 +81,8 @@ public sealed class StateSchemaAcceptAheadTests
     public void BehindStoreStillRequiresSetup()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
-        Assert.Equal(3, Execute(fixture, "DELETE FROM schema_migrations WHERE migration_number > 15"));
+        RestoreVersion17MigrationMetadata(fixture);
+        Assert.Equal(2, Execute(fixture, "DELETE FROM schema_migrations WHERE migration_number > 15"));
         Assert.Equal("16", Assert.Single(fixture.Rows(ReadMinimum)));
         var plan = StateDbMigrations.Plan(fixture.DatabasePath);
         Assert.Equal(15, plan.RecordedVersion);
@@ -91,6 +108,12 @@ public sealed class StateSchemaAcceptAheadTests
         Assert.True(plan.IsNewer);
         Assert.False(plan.RequiresMigration);
         Assert.False(StateDbMigrations.IsUpToDate(path, runtime));
+    }
+
+    private static void RestoreVersion17MigrationMetadata(GoalTaskHistoryTestFixture fixture)
+    {
+        Assert.Equal(1, Execute(fixture, "DELETE FROM schema_migrations WHERE migration_number = 18"));
+        SetMinimum(fixture, "16");
     }
 
     private static void SetMinimum(GoalTaskHistoryTestFixture fixture, string value)
