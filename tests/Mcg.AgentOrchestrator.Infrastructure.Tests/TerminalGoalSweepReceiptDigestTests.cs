@@ -30,25 +30,32 @@ public sealed class TerminalGoalSweepReceiptDigestTests
                 resolveWorkerBuildReceiptPath: goal => goal == first.GoalId ? first.ReceiptPath : second.ReceiptPath);
             var digests = new List<string>();
             SweepReceiptDigestEvaluation.ComputationObserved.Value = digests.Add;
-            var launchedInspectionStatus = false;
+            var deadlineScanStarted = false;
+            var launchedScanFallback = false;
             GitCli.StartedInfoObserver = start =>
             {
                 previousGitObserver?.Invoke(start);
-                if (start.WorkingDirectory == firstRoot && start.ArgumentList.Skip(GitCli.HardeningArguments.Count)
-                    .SequenceEqual(["status", "--short", "--untracked-files=all"]))
-                    launchedInspectionStatus = true;
+                if (deadlineScanStarted && start.WorkingDirectory == firstRoot &&
+                    start.ArgumentList.Skip(GitCli.HardeningArguments.Count).FirstOrDefault() is "status" or "read-tree")
+                    launchedScanFallback = true;
             };
             TerminalGoalSweepResult sweep;
             using (WorktreeScanDeadline.UseFactory((root, site) =>
-                root == firstRoot && site == scanSite
-                    ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2) : null))
+            {
+                if (root != firstRoot || site != scanSite)
+                    return null;
+
+                deadlineScanStarted = true;
+                return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(2);
+            }))
             {
                 sweep = TerminalGoalSweep.Run(kernel, first.Root, TrunkBranchName.Default, dispatchRunner: runner);
             }
 
             string[] expectedRoots = expectedDigests == 2 ? [firstRoot, secondRoot] : [secondRoot];
             Assert.Equal(expectedRoots, digests);
-            Assert.False(launchedInspectionStatus);
+            Assert.True(deadlineScanStarted);
+            Assert.False(launchedScanFallback);
             Assert.Null(kernel.GetTask(first.GoalId, first.TaskId).LastVerification);
             Assert.True(kernel.GetTask(second.GoalId, second.TaskId).LastVerification!.Succeeded);
             var line = Assert.Single(sweep.Events);
@@ -90,8 +97,19 @@ public sealed class TerminalGoalSweepReceiptDigestTests
         var previousObserver = SweepReceiptDigestEvaluation.ComputationObserved.Value;
         try
         {
-            var root = fixture.Task.LastProcess!.WorkingDirectory;
+            var process = fixture.Task.LastProcess!;
+            var root = process.WorkingDirectory;
+            Assert.True(InfrastructureTestSupport.TryReadGitHeadInProcess(root, out var head));
+            WorkerBuildProjectScope.Prepare(root, fixture.GoalId.Value, fixture.TaskId.Value, TrunkBranchName.Default);
+            WorkerBuildScopeDispatchPreparation.RecordDispatchBaseCommit(fixture.Kernel, fixture.GoalId, fixture.Task, root, head);
+            new SqliteOrchestratorStateRepository(fixture.StatePath).SaveAsync(fixture.Kernel).GetAwaiter().GetResult();
+
+            const string changedPath = "feature.md";
             File.Delete(Path.Combine(root, WorkerBuildRequestFixture.Project));
+            File.Delete(Path.Combine(root, WorkerBuildRequestFixture.Source));
+            File.WriteAllText(Path.Combine(root, changedPath), "Feature documentation.");
+            File.WriteAllText(process.StandardOutputPath, File.ReadAllText(process.StandardOutputPath)
+                .Replace(WorkerBuildRequestFixture.Source, changedPath, StringComparison.Ordinal));
             var projectHome = Path.Combine(fixture.Root, "registered-project");
             Directory.CreateDirectory(projectHome);
             File.WriteAllText(Path.Combine(projectHome, "project-model.json"), """{"stack":"dotnet"}""");
