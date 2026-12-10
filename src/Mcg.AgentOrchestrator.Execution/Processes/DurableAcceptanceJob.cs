@@ -117,7 +117,7 @@ internal sealed class DurableAcceptanceJob : IDisposable
         if (path is null) return null;
         try
         {
-            var receipt = JsonSerializer.Deserialize<AcceptanceJobSettlement>(File.ReadAllText(path));
+            var receipt = JsonSerializer.Deserialize<AcceptanceJobSettlement>(AcceptanceSettlementFile.ReadAllText(path));
             return receipt is { Settled: true, Holder: not null } && receipt.JobName == name &&
                 ProcessImageResolution.SameProcess(receipt.Holder, holder) ? receipt : null;
         }
