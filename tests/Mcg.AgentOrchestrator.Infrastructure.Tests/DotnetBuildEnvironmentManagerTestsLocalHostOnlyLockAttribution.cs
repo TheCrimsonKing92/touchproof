@@ -73,6 +73,9 @@ public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLockAttributi
 
             uint count = 0;
             var listResult = RmGetList(session, out var needed, ref count, IntPtr.Zero, out _);
+            const int errorAccessDenied = 5;
+            Assert.SkipWhen(listResult == errorAccessDenied && needed == 0,
+                "Windows Restart Manager denied access to the held test file's application list (status 5).");
             Assert.SkipWhen(listResult == 0 && needed == 0,
                 "Windows Restart Manager reported no applications for the held test file.");
             const int errorMoreData = 234;
