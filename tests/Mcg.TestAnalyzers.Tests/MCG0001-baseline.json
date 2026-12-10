@@ -1,0 +1,824 @@
+[
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Core.Tests/AssemblyTempRedirect.cs",
+    "member": "AssemblyTempRedirect.RunChildControlIfRequested(System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Core.Tests/AssemblyTempRootOwnership.cs",
+    "member": "AssemblyTempRootOwnership.DeleteTreeWithRetry(System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Acceptance/AcceptanceHolderJobTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Acceptance.Tests.AcceptanceHolderJobTests.NamedJob_SuccessorStillSeesTwoShardsAfterHolderExit_AndCancelsOnlyThatJob()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceAttemptOwnedPhaseTrailTests.cs",
+    "member": "AcceptanceAttemptOwnedPhaseTrailTests.HeldWriterLease_RecordsStartupPhasesThenFailure()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceCohortWorkflowBackgroundSupport.cs",
+    "member": "AcceptanceCohortWorkflowBackgroundSupport.RemoveAfterObservedDrain(System.Func\u003CSystem.Boolean\u003E, System.String, System.TimeSpan, System.Func\u003CSystem.String\u003E, params System.Action[])",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceCohortWorkflowTestsWorkspacePreparation.cs",
+    "member": "AcceptanceCohortWorkflowTestsWorkspacePreparation.WorkspaceRemoverOverride_DoesNotLeakIntoConcurrentExecutionContexts()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AdmissionFactsTestData.cs",
+    "member": "AdmissionFactsTestData.Wait(System.Threading.Tasks.Task, System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/BoardFillBacklogSnapshotReuseTests.cs",
+    "member": "BoardFillBacklogSnapshotReuseTests.Independent_commits_are_visible_on_the_correct_side_of_snapshot_establishment(System.String, System.Boolean)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/BoardFillBacklogSnapshotReuseTests.cs",
+    "member": "BoardFillBacklogSnapshotReuseTests.Scoped_reads_use_one_snapshot_across_cross_status_and_historical_commits()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/BoundedThreadPoolSaturationApparatus.cs",
+    "member": "BoundedThreadPoolSaturationApparatus.EstablishWarmPoolHistory(System.Int32?, System.TimeSpan?)",
+    "id": "MCG0001",
+    "count": 3
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/BoundedThreadPoolSaturationApparatus.cs",
+    "member": "BoundedThreadPoolSaturationApparatus.RunWithBoundedSaturatedThreadPool(System.Action\u003CBoundedSaturationEvidence\u003E, System.Action\u003CSystem.Int32\u003E, System.TimeSpan?)",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/BuildLaunchQosSweepTests.cs",
+    "member": "BuildLaunchQosSweepTests.RunLocalWithExecutionQos_Enabled_SweepsUntilBuildReturns()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliAppCommandTimeoutReport.cs",
+    "member": "CliAppCommandTimeoutReport.WaitForTerminal(System.Threading.Tasks.Task, System.Int32)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliChildProcessRunnerTests.cs",
+    "member": "CliChildProcessRunnerTests.OutputBeyondFormerElapsedBoundIsReturnedInFull()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliCommandTests.TerminalSweepCommands.cs",
+    "member": "CliCommandTestsTerminalSweepCommands.SweepTelemetry_CountsGitSpawnsAndTimesEachPhase()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliCommandTestsPersistentRunnerCommands.cs",
+    "member": "CliCommandTestsPersistentRunnerCommands.PersistentRunnerConcurrentDisjointGoalProgressAppendsWithoutStateWrites()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacement.cs",
+    "member": "CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacement.ConcurrentGoalReplacementsCommitExactlyOneSuccessor()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacement.cs",
+    "member": "CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacement.GoalReplaceTransferAuthorityRequiresUnchangedFacts(System.Boolean)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliCommandTestsPersistentRunnerGoalScopedCreate.cs",
+    "member": "CliCommandTestsPersistentRunnerGoalScopedCreate.ConcurrentCreates_FullCoverage_LoadsWinnerAndRejectsLoser()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsConductEvents.cs",
+    "member": "ConductorBatchLoopTestsConductEvents.ConductEventsRequiredLifecycleStagingHonorsCrossProcessGate()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLiveAcceptanceAdmission.cs",
+    "member": "ConductorBatchLoopTestsLiveAcceptanceAdmission.LiveAttemptReservesCapacityBeforeOlderNewlyEligibleGoals()",
+    "id": "MCG0001",
+    "count": 3
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLiveAcceptanceAdmission.cs",
+    "member": "ConductorBatchLoopTestsLiveAcceptanceAdmission.LiveInvalidatedAttemptsAndCohortGatesShareTheAcceptanceCapacity()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLiveAcceptanceRunClass.cs",
+    "member": "ConductorBatchLoopTestsLiveAcceptanceRunClass.VerifiedGoalStartsWithFocusedHeartbeatFromActiveGoal()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLoopSchedulingPolicy.cs",
+    "member": "ConductorBatchLoopTestsLoopSchedulingPolicy.ConductorBatchLoopContinuesTickingWhileGoalRefinementIsInFlight()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopAcceptanceWidthIsIndependentOfBuildConcurrency()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopCandidateManifestSlotCountLimitsOwnParallelAcceptance()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopLiveOldestAttemptDoesNotBlockSecondSlotAcrossTicks()",
+    "id": "MCG0001",
+    "count": 7
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopParallelAcceptanceSlotExhaustionQueuesExtraGoal()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopSerializesOverlappingGateReadyAcceptance()",
+    "id": "MCG0001",
+    "count": 3
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.BatchLoopWriterLeaseContentionDefersAcceptanceAdmissionWithoutEscalation()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.MeasureFixedGateMakespan(System.Int32, System.Int32)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.ParallelAcceptanceCollidingGoalsAcquireDistinctAvailablePermits()",
+    "id": "MCG0001",
+    "count": 3
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.ParallelAcceptanceRunningAttemptWritesPeriodicHeartbeat()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsParallelAcceptance.cs",
+    "member": "ConductorBatchLoopTestsParallelAcceptance.WaitForAttemptOutcome(Mcg.AgentOrchestrator.App.Orchestration.ConductorParallelAcceptanceAttemptCoordinator, Mcg.AgentOrchestrator.App.Orchestration.ConductorParallelAcceptanceCandidate, Mcg.AgentOrchestrator.App.Orchestration.ConductorParallelAcceptanceAttemptOutcome)",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorDriverTestsLifecycleStates.cs",
+    "member": "ConductorDriverTestsLifecycleStates.ConductorDriverDispatchRemediationTimeoutIsBoundedAndPreservesFailure()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorDriverTestsPreTesterStaleCandidate.cs",
+    "member": "ConductorDriverTestsPreTesterStaleCandidate.Scenario.Driver(System.Action)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.FailureAfterResult_RetainsPublishedVerdictAndRecordsCleanupEvidence()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.LiveAttemptObservation_DoesNotEnterWriterLeaseBoundary()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.OwnedProcess_LeaseTimeoutWritesTransientExitReceipt()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.ResultReaderOverlap_ObservesImmutablePublishedResultWithoutChangingVerdict()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.SupersedingAttempt_DefersMutationWhileWriterLeaseIsHeld()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorEvidenceAttemptLifecycleTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorEvidenceAttemptLifecycleTests.WriterLeaseBusyBeforeFirstMetadataWriteSignalsDeferredObservation()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorOrphanGateAttemptAdoptionTests.cs",
+    "member": "ConductorOrphanGateAttemptAdoptionTests.FencesASecondAttemptEvenWhenTheRecordCannotBeWritten()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitTests.cs",
+    "member": "ConductorWakeSignalAttemptExitTests.FinishedAttemptExitDoesNotWakeAgain()",
+    "id": "MCG0001",
+    "count": 3
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitTests.cs",
+    "member": "ConductorWakeSignalAttemptExitTests.GateWakeSignal.Wait(System.TimeSpan)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitTests.cs",
+    "member": "ConductorWakeSignalAttemptExitTests.RunningAttemptExitWakesWatchSleep(System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitTests.cs",
+    "member": "ConductorWakeSignalAttemptExitTests.WakeReasonIdentifiesAttemptExit()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitWindowTests.cs",
+    "member": "ConductorWakeSignalAttemptExitWindowTests.CallbackReleaseIsConsumedWithItsMark()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitWindowTests.cs",
+    "member": "ConductorWakeSignalAttemptExitWindowTests.ExistingFileWithoutCallbackIsConsumedOnce()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitWindowTests.cs",
+    "member": "ConductorWakeSignalAttemptExitWindowTests.MarkBeforeReleaseIsObservableAndConsumedOnce()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalAttemptExitWindowTests.cs",
+    "member": "ConductorWakeSignalAttemptExitWindowTests.PendingMarkSurvivesDispatchSignalDrain()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalTests.cs",
+    "member": "ConductorWakeSignalTests.ConductorWakeSignalExistingOperatorIntentWakeFileWakesWithoutExitTracking()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalTests.cs",
+    "member": "ConductorWakeSignalTests.ConductorWakeSignalExistingTrackedExitArtifactWakesWithoutWaitingForPoll()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalTests.cs",
+    "member": "ConductorWakeSignalTests.ConductorWakeSignalUnavailableWatchDirectoryDegradesToPolling()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorWakeSignalTests.cs",
+    "member": "ConductorWakeSignalTests.ConductorWakeSignalWakesForTrackedExitArtifact()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CostGoalOutcomeGateLedgerTests.cs",
+    "member": "CostGoalOutcomeGateLedgerTests.Run_RechecksRecoveryBeforeFinalizingWithAConcurrentTail()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTests.cs",
+    "member": "DispatchProcessHostTests.DispatchProcessHostRecordsSelectedChildExitSeparately()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTests.cs",
+    "member": "DispatchProcessHostTests.DispatchProcessHostWritesExitFileWhenGrandchildHoldsPipeAfterWorkerExits()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTests.cs",
+    "member": "DispatchProcessHostTests.TerminalHeartbeat_ParkedPeriodicWrite_RemainsTerminal()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTestsHeartbeatRace.cs",
+    "member": "DispatchProcessHostTestsHeartbeatRace.ExitedSelectedChild_IsReplacedByNextChildInHeartbeatAndExitRecord()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTestsHeartbeatRace.cs",
+    "member": "DispatchProcessHostTestsHeartbeatRace.HeartbeatCallbackException_IsRecordedOnceAndHeartbeatKeepsFiring()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTestsHeartbeatRace.cs",
+    "member": "DispatchProcessHostTestsHeartbeatRace.HeartbeatCallbackParkedInObserveSelectedChild_TeardownWaitsBeforeDisposingChild()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTestsHeartbeatRace.cs",
+    "member": "DispatchProcessHostTestsHeartbeatRace.HeartbeatQuiesceTimeout_KeepsNotificationHandleAliveUntilCallbackReturns()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DisposableTrialRootNegativeControlTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.DisposableTrialRootNegativeControlTests.WaitForFile(System.String, System.TimeSpan)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerFocusedChildFixture.cs",
+    "member": "DotnetBuildEnvironmentManagerFocusedChildFixture.RequireIdentity(System.Boolean)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsFocusedChildFailures.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsFocusedChildFailures.HoldReadyDescendant(DotnetBuildEnvironmentManagerFocusedChildFixture)",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsFocusedChildFailures.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsFocusedChildFailures.WaitForFile(DotnetBuildEnvironmentManagerFocusedChildFixture, System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsFocusedRunner.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsFocusedRunner.AcceptanceLease_ReservesPriorityUntilFocusedSlotIsReleased()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsFocusedRunner.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsFocusedRunner.FocusedRunner_ConcurrentInvocations_NeverExceedSharedGrid()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsLocalHostOnlyHandleProbe.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsLocalHostOnlyHandleProbe.LockAttributionHandleProbeReturnsResultsForRealHeldFile()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsLockAttributionLandingFixtures.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsLockAttributionLandingFixtures.LockAttributionIntentionalEmptyOverlapSelectsInjectedBranch()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsPermitWaitQueue.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsPermitWaitQueue.QueueLockCollisionRetriesAndPreservesOlderHeadInsteadOfBypassingAdmission()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsStableSlotArtifacts.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsStableSlotArtifacts.DotnetBuildEnvironmentManagerAllStableSlotsLeasedReturnsSlotsBusy()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsStableSlotArtifacts.cs",
+    "member": "DotnetBuildEnvironmentManagerTestsStableSlotArtifacts.DotnetBuildEnvironmentManagerKilledHolderReleasesHandleBackedExecutionLease()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Execution/DispatchProcessHostIntentAdmissionTests.cs",
+    "member": "DispatchProcessHostIntentAdmissionTests.ReleasedGate_LateEnqueue_SuppressesActualChildLaunch()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/SupervisorLaunchProbe/ConductorStartCallerProbe.cs",
+    "member": "ConductorStartCallerProbe.FakeCommandLauncher.Launch(Mcg.AgentOrchestrator.App.Cli.ConductorLaunchRequest)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FocusedEvidenceNamedEventSignalTests.cs",
+    "member": "FocusedEvidenceNamedEventSignalTests.LocalFallback_LowApphostInstalledAfterPreparation_SignalsNamedEvent()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FocusedProcessFixtureTests.cs",
+    "member": "FocusedProcessFixtureTests.WaitsOnTheConfiguredReleaseEvent()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GitCliThreadPoolSaturationTests.cs",
+    "member": "GitCliThreadPoolSaturationTests.GitCliRunDrainsOutputWhileTheThreadPoolIsSaturated()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierCancellationTests.cs",
+    "member": "GoalAcceptanceVerifierCancellationTests.AcceptanceDispositionCancellationInterruptsActiveCheck()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierCancellationTests.cs",
+    "member": "GoalAcceptanceVerifierCancellationTests.AcceptanceDispositionCancellationInterruptsSharedMtpPrebuild()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierDotnetBuildSlotTestsGateHeartbeat.cs",
+    "member": "GoalAcceptanceVerifierDotnetBuildSlotTestsGateHeartbeat.GoalAcceptanceVerifierGateHeartbeatSurfacesHungChildWithoutProcessInspection()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentationSkippedLaneReoffer.cs",
+    "member": "GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentationSkippedLaneReoffer.WaitOnFirstSkip(GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentation.Scenario, System.Threading.ManualResetEventSlim, System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierDotnetBuildSlotTestsSlotGateJobResources.cs",
+    "member": "GoalAcceptanceVerifierDotnetBuildSlotTestsSlotGateJobResources.GoalAcceptanceVerifierSlotGateBuildsOnceAndRunsLaterTestsNoBuild()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierTestsStallTreeSnapshot.cs",
+    "member": "GoalAcceptanceVerifierTestsStallTreeSnapshot.Real_tree_records_cpu_advance_and_exited_descendant()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierTestsStallTreeSnapshot.cs",
+    "member": "GoalAcceptanceVerifierTestsStallTreeSnapshot.WaitEvent(System.Threading.EventWaitHandle, System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalWorktreeTests.cs",
+    "member": "GoalWorktreeAcceptanceContentionTests.GoalWorktreeConcurrentVerifiedGoalsProduceCompleteIsolatedPartitionSets()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalWorktreeTests.cs",
+    "member": "GoalWorktreeTestsAcceptanceRetry.AcceptanceRetryOldResolutionCallbackDoesNotResolveNewerFailure()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalWorktreeTests.cs",
+    "member": "GoalWorktreeTestsAcceptanceRetry.AcceptanceRetryOutboxSimultaneousDrainersApplyAuditOnce()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LandingAppBuildStoreTests.cs",
+    "member": "LandingAppBuildStoreTests.Concurrent_instances_build_once_and_reuse_completed_output()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LaunchLockWaitTimingTests.cs",
+    "member": "LaunchLockWaitTimingTests.AssertContendedTimingAsync(System.Func\u003CSystem.Action, System.Threading.Tasks.Task\u003CSystem.Int64\u003E\u003E, Mcg.AgentOrchestrator.Infrastructure.LaunchLockEntryPoint)",
+    "id": "MCG0001",
+    "count": 3
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LauncherScriptTests.cs",
+    "member": "LauncherScriptTests.ReadOnlySqliteHelperRunsCurrentArtifactConcurrentlyWithoutBuild()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LauncherScriptTests.cs",
+    "member": "LauncherScriptTests.ResolveRunDirConcurrentPublishersExposeOnlyOneCompleteClosure()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LauncherScriptTests.cs",
+    "member": "LauncherScriptTests.ResumeOrchestratorLoopRecoversStaleLiveLockOwner()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LauncherScriptTests.cs",
+    "member": "LauncherScriptTests.StartOrchestratorCommandDefaultPathStartsFreshLauncher()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LauncherScriptTests.cs",
+    "member": "LauncherScriptTests.WaitForFile(System.String, System.TimeSpan)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/MtpTestRunnerBuildOverlapTests.cs",
+    "member": "MtpTestRunnerBuildOverlapTests.AssertWorktreeLocked(System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnedProcessExitObservationTests.cs",
+    "member": "OwnedProcessExitObservationTests.WaitAndRead_FastExitUnderPoolSaturation_ReturnsKnownCode()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsole/OwnerConsolePreviewCompletionTests.cs",
+    "member": "OwnerConsolePreviewCompletionTests.RenderControlledViewAsync(System.String, System.Boolean)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsole/OwnerConsoleSelectedPreviewRefreshTests.cs",
+    "member": "OwnerConsoleSelectedPreviewRefreshTests.Wait(System.Threading.Tasks.Task, System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PipeDrainReceivedByteCountTests.cs",
+    "member": "PipeDrainReceivedByteCountTests.GatedStream.Read(System.Byte[], System.Int32, System.Int32)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PipeDrainSaturationProbeChildTests.cs",
+    "member": "PipeDrainSaturationProbeChildTests.EstablishWarmPoolHistoryWithHeldWork()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PipeDrainSaturationProbeChildTests.cs",
+    "member": "PipeDrainSaturationProbeChildTests.RunProbe(System.String, System.String)",
+    "id": "MCG0001",
+    "count": 6
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PipeDrainThreadPoolSaturationTests.cs",
+    "member": "PipeDrainThreadPoolSaturationTests.RunWithSaturatedThreadPool(System.Action)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProcessTreeGuiSuppressionTestsBelowNormalInheritance.cs",
+    "member": "ProcessTreeGuiSuppressionTestsBelowNormalInheritance.CheckInheritance(System.Boolean, System.Diagnostics.ProcessPriorityClass)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProgressiveReviewGlanceCompletionHandoffTests.cs",
+    "member": "ProgressiveReviewGlanceCompletionHandoffTests.MeasureSaturated(System.Collections.Generic.List\u003CSystem.String\u003E)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProgressiveReviewGlanceTests.cs",
+    "member": "ProgressiveReviewGlanceTests.TimeoutRecordsInvalidReceiptAndReleasesCap()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReconcileSweepRemediationTests.cs",
+    "member": "ReconcileSweepRemediationTests.AcceptanceLeaseBusyReleaseExhaustionIsTypedAndPreservesLease()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReconcileSweepRemediationTests.cs",
+    "member": "ReconcileSweepRemediationTests.AcceptanceLeaseBusyReleaseRetriesLockAcquisitionThenDeletesOnlyItsOwner()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReconcileSweepRemediationTests.cs",
+    "member": "ReconcileSweepRemediationTests.HoldWriteLock(System.String, System.Threading.ManualResetEventSlim, System.Threading.ManualResetEventSlim)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ScriptFixtureProcessRunnerTests.cs",
+    "member": "ScriptFixtureProcessRunnerTests.OutputBeyondFormerElapsedBoundIsReturnedInFull()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SettledAttemptCapacityCensusTests.cs",
+    "member": "SettledAttemptCapacityCensusTests.BusyWriter.BusyWriter(System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SoloRepairRecheckScopeReaderTests.cs",
+    "member": "SoloRepairRecheckScopeReaderTests.EmptyDiffTickReadsShareOneHeadCheckAndKeepAFault()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SoloRepairRecheckScopeReaderTests.cs",
+    "member": "SoloRepairRecheckScopeReaderTests.TickReadsShareOneCheckUntilEitherRevisionChanges()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SourceBacklogSiblingCreationTests.cs",
+    "member": "SourceBacklogSiblingCreationTests.PersistentRunnerConcurrentGoalCreatesHaveExactlyOneBacklogWinner()",
+    "id": "MCG0001",
+    "count": 2
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SqliteOrchestratorStateRepositoryTests.cs",
+    "member": "SqliteOrchestratorStateRepositoryTests.AmbientStateWriteSessionSerializesParallelSpawnRegistryMutations()",
+    "id": "MCG0001",
+    "count": 3
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SqliteOrchestratorStateRepositoryTests.cs",
+    "member": "SqliteOrchestratorStateRepositoryTests.UpdatedAtNotBumpedForUnchangedGoal()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/StorageRetentionMaintenanceTests.cs",
+    "member": "StorageRetentionMaintenanceTests.AcceptanceRetention_WhenAttemptWriterLeaseIsHeld_DefersGoalWithoutDeleting()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/StorageRetentionMaintenanceTests.cs",
+    "member": "StorageRetentionMaintenanceTests.AcceptanceRetention_WriterLeaseRemainsHeldThroughCandidateDeletion()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/StorageRetentionMaintenanceTests.cs",
+    "member": "StorageRetentionMaintenanceTests.Sweep_WhenLeaseIsHeld_DefersWithoutDeleting()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/StorageRetentionRetainedBytesByReasonTests.cs",
+    "member": "StorageRetentionRetainedBytesByReasonTests.WriterLeaseDeferralReportsNoObservedBytesForTheDirectory()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SweepLeaseGateAdmissionScenarioTests.cs",
+    "member": "SweepLeaseGateAdmissionScenarioTests.BlockedSweep.BlockedSweep(System.String, System.Func\u003CSystem.Action\u003CSystem.String\u003E, Mcg.AgentOrchestrator.App.Orchestration.StorageRetentionResult\u003E)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TaskIntentDispatchAdmissionTests.cs",
+    "member": "TaskIntentDispatchAdmissionTests.SampleStartsBeforeEnqueue_PrimaryDenied_ReconciliationPreservesStartedAttempt(System.Boolean)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestChildProcessCapture.cs",
+    "member": "TestChildProcessCapture.Dispose()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestChildProcessCapture.cs",
+    "member": "TestChildProcessCapture.Start(System.Diagnostics.ProcessStartInfo, System.Func\u003CSystem.Diagnostics.ProcessStartInfo, System.Diagnostics.Process\u003E, System.Func\u003CSystem.Threading.Tasks.Task, System.TimeSpan, System.Boolean\u003E, System.Action\u003CSystem.Diagnostics.Process\u003E, System.Int32, TestChildProcessCapture.Controls)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestChildProcessCapture.cs",
+    "member": "TestChildProcessCapture.StopOwnedTree()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestChildProcessCaptureTests.cs",
+    "member": "TestChildProcessCaptureTests.Await(System.Threading.WaitHandle, System.String)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestChildProcessCaptureTests.cs",
+    "member": "TestChildProcessCaptureTests.ExpiredHangBoundStopsTheOwnedChildAndNamesItsCapturedBytes()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestChildProcessCaptureTests.cs",
+    "member": "TestChildProcessCaptureTests.OutputBeyondFormerElapsedBoundIsCapturedInFull()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestChildProcessCaptureTests.cs",
+    "member": "TestChildProcessCaptureTests.RetentionOverflowStopsTheOwnedChildAndReportsTheStreamAndByteCount(System.Boolean)",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestHangGuard.cs",
+    "member": "TestHangGuard.SamplingThread.Run()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerBuildFixtureHolderReportTests.cs",
+    "member": "WorkerBuildFixtureHolderReportTests.CleanupFailure_ControlledReader_NamesLiveChildPid()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerBuildRequestRecoveryTests.cs",
+    "member": "WorkerBuildRequestRecoveryTests.CleanupFailure_UnconfirmedTermination_NamesLiveWorkerDescendant()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerBuildRequestRecoveryTests.cs",
+    "member": "WorkerBuildRequestRecoveryTests.ManagedHostDeathAfterCompilerStart_ReloadRetainsTerminalObligationWithoutRelaunch()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchTestsSeededRepositoryFactoryTests.cs",
+    "member": "WorkerDispatchTestsSeededRepositoryFactoryTests.Create_ConcurrentSiblingFailureCleanup_PreservesAttemptOwnedRepository()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchTestsWorkerResultClassification.cs",
+    "member": "WorkerDispatchTestsWorkerResultClassification.BackgroundDispatchRunnerNonLocalDispatchRecordsResourceAccounting()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchTestsWorkerResultClassification.cs",
+    "member": "WorkerDispatchTestsWorkerResultClassification.BackgroundDispatchRunnerRegistrationFailureStopsBeforeProcessReceipt()",
+    "id": "MCG0001",
+    "count": 1
+  }
+]
