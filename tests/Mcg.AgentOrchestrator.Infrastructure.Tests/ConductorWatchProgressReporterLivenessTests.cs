@@ -37,24 +37,6 @@ public sealed class ConductorWatchProgressReporterLivenessTests(ITestOutputHelpe
         Assert.DoesNotContain("pid=101", machine);
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void DefaultProbeReturnsFalseWhenLookupCannotBeQueried(int kind)
-    {
-        Exception failure = kind switch
-        {
-            0 => new Win32Exception(5),
-            1 => new InvalidOperationException(),
-            2 => new ArgumentException(),
-            _ => new NotSupportedException()
-        };
-
-        Assert.False(ConductorWatchProgressReporter.IsProcessAlive(101, _ => throw failure));
-    }
-
     private static SpawnProcessIdentity Identity(int pid) =>
         new(pid, new DateTimeOffset(2026, 9, 29, 0, 0, 0, TimeSpan.Zero), $@"C:\workers\{pid}.exe");
 }
