@@ -63,7 +63,7 @@ internal static class GoalRefinementGate
                 !string.IsNullOrWhiteSpace(item.CorrelationKey))
             .ToArray();
         if (goal.RefinedSpec.OpenQuestions.Any(question =>
-                HasResolvedAnswerPendingSync(goal, question, resolvedItems)))
+                HasResolvedAnswerPendingSync(goal, question, resolvedItems, clarificationFacts.Items)))
         {
             return new GoalRefinementReadinessResult(
                 GoalRefinementReadiness.RepairRequired,
@@ -83,7 +83,8 @@ internal static class GoalRefinementGate
     private static bool HasResolvedAnswerPendingSync(
         Goal goal,
         RefinedSpecOpenQuestion question,
-        IReadOnlyList<CollaborationItem> resolvedItems)
+        IReadOnlyList<CollaborationItem> resolvedItems,
+        IReadOnlyList<CollaborationItem> items)
     {
         if (!GoalRefinementService.CanResolveDeclaredOwnershipQuestion(goal, question))
             return false;
@@ -94,13 +95,18 @@ internal static class GoalRefinementGate
         if (exactMatches.Length == 0)
             return false;
 
-        var selected = string.Equals(
+        var isFeasibility = string.Equals(
             question.ForkKind,
             AcceptanceCriterionFeasibility.ForkKind,
-            StringComparison.OrdinalIgnoreCase)
-            ? exactMatches[^1]
-            : exactMatches[0];
+            StringComparison.OrdinalIgnoreCase);
+        var selected = isFeasibility ? exactMatches[^1] : exactMatches[0];
         var resolved = ToResolvedClarification(selected);
+        if (isFeasibility && string.IsNullOrWhiteSpace(question.Criterion))
+        {
+            return string.Equals(question.Status, "Open", StringComparison.OrdinalIgnoreCase) &&
+                GoalRefinementService.ShouldSyncCriterionlessFeasibilityAnswer(question, resolved.Resolution, items);
+        }
+
         return !string.Equals(question.Answer, resolved.Resolution, StringComparison.Ordinal);
     }
 
@@ -277,10 +283,20 @@ internal static class GoalRefinementGate
                 $"Run `revise {goal.Id.Value[..8]} --brief-file <path> --reason-file <path>` before dispatching planner work.";
         }
 
-        return openClarifications.Length == 0
-            ? "Resolve the spec clarification item before dispatching planner work."
-            : $"Resolve spec clarification before dispatching planner work: {openClarifications.Length} pending for goal {goal.Id.Value[..8]}. " +
-              $"Run `attention show {goal.Id.Value[..8]}` to read and answer them.";
+        var goalPrefix = goal.Id.Value[..8];
+        if (openClarifications.Length > 0)
+        {
+            return $"Resolve spec clarification before dispatching planner work: {openClarifications.Length} pending for goal {goalPrefix}. " +
+                $"Run `attention show {goalPrefix}` to read and answer them.";
+        }
+
+        var questionIds = goal.RefinedSpec!.OpenQuestions
+            .Where(question => string.Equals(question.Status, "Open", StringComparison.OrdinalIgnoreCase))
+            .Select(question => question.Id)
+            .Order(StringComparer.Ordinal);
+        return "Resolve the spec clarification item before dispatching planner work. " +
+            $"Goal {goalPrefix} has open spec questions without an open clarification item: {string.Join(", ", questionIds)}. " +
+            $"Address these questions in the revised brief and run `revise {goalPrefix} --brief-file <path> --reason-file <path>`.";
     }
 
     private static ResolvedSpecClarification ToResolvedClarification(CollaborationItem item)

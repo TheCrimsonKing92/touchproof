@@ -96,8 +96,8 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
         Assert.Equal(guardNames.Length + SharedNames.Length, selected.Count);
         try
         {
-            // Include ProcessLivenessCopyGuardTests in the previous 62-class budget.
-            Assert.InRange(selected.Count, 1, 63);
+            // Include AttemptReceiptEnumerationGuardTests and ProcessLivenessCopyGuardTests in the previous 62-class budget.
+            Assert.InRange(selected.Count, 1, 64);
         }
         catch
         {
