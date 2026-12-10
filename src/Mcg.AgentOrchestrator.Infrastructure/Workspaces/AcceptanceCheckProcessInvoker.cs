@@ -447,7 +447,7 @@ internal static class AcceptanceCheckProcessInvoker
         {
             ResourceAccounting = accounting is null ? null : new TaskProcessResourceAccounting(
                 accounting.CpuMilliseconds, accounting.PeakMemoryBytes, accounting.IoBytes,
-                AccountingSource: accounting.AccountingSource)
+                AccountingSource: accounting.AccountingSource, KernelMilliseconds: ReferenceEquals(accounting, WorkerProcessJobAccounting.Empty) ? null : accounting.KernelMilliseconds)
         };
     }
 
