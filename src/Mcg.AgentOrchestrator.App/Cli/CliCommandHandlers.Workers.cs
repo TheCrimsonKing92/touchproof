@@ -74,25 +74,8 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 var profileTask = OrchestratorEntityResolver.GetTaskByDisplayNumber(context.CurrentGoal, profileTaskNumber);
                 var profile = context.WorkerProfiles.GetRequired(parts[profileIndex]);
                 EnsureGoalWorkspaceForDispatch(context, context.CurrentGoal);
-                try
-                {
-                    var profileDispatch = new GoalDispatchOperations().ProfileDispatchTask(context.Kernel, context.Workspace, context.CurrentGoal, profileTask, profile, context.Agents, context.Providers);
-                    Console.WriteLine($"Prompt: {profileDispatch.PromptPath}");
-                    TaskTextView.PrintTask(context.CurrentGoal, profileTask);
-                    if (HasCliConfirmation(parts, "--confirm-dispatch-start"))
-                        LaunchLatestDispatch(context, context.CurrentGoal, profileTask, parts, "profile-dispatch", refreshBeforeStart: false);
-                    return true;
-                }
-                catch (InvalidOperationException profileEx)
-                    when (profileEx.Message.StartsWith("SPEC_REFINEMENT_PENDING", StringComparison.Ordinal))
-                {
-                    throw;
-                }
-                catch (InvalidOperationException profileEx)
-                {
-                    throw new InvalidOperationException(
-                        $"Goal '{context.CurrentGoal.Id.Value[..8]}' task {TaskDisplayNumber.Resolve(context.CurrentGoal, profileTask.Id)}: {profileEx.Message}", profileEx);
-                }
+                return CliProfileDispatchCommand.Execute(parts, context, profileTask, profile,
+                    (goal, task) => LaunchLatestDispatch(context, goal, task, parts, "profile-dispatch", refreshBeforeStart: false));
             }
 
         case "profile-dispatch-ready":
@@ -125,42 +108,8 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             var subscriptionTask = ResolveDispatchCommandTask(parts, context, "subscription-dispatch <task-number>|<goal-prefix> <task-number>|--goal <goal-prefix> <task-number> [--confirm-limit-review <note>|--confirm-limit-review --text-file <path>] [--subscription-model <model>] [--subscription <profile>] [--subscription-reasoning <effort>] [--allow-git-reference]");
             AcknowledgeSubscriptionLimitReviewFromCli(context, subscriptionTask, parts);
             EnsureGoalWorkspaceForDispatch(context, context.CurrentGoal!);
-            try
-            {
-                var overrideProfileName = GetFlagValue(parts, "--subscription");
-                var overrideModelName = GetFlagValue(parts, "--subscription-model");
-                var overrideReasoning = GetFlagValue(parts, "--subscription-reasoning");
-                DispatchModelOverride? modelOverride = overrideProfileName is not null || overrideModelName is not null || overrideReasoning is not null
-                    ? new DispatchModelOverride(overrideProfileName, overrideModelName, overrideReasoning)
-                    : null;
-                var allowGitReference = HasCliConfirmation(parts, "--allow-git-reference");
-                var subscriptionDispatch = new GoalDispatchOperations().SubscriptionDispatchTask(
-                    context.Kernel,
-                    context.Workspace,
-                    context.CurrentGoal!,
-                    subscriptionTask,
-                    context.Agents,
-                    context.WorkerProfiles,
-                    modelOverride,
-                    allowGitReference,
-                    context.Providers);
-                Console.WriteLine($"Profile: {subscriptionDispatch.Task.LastDispatch?.WorkerName}");
-                Console.WriteLine($"Prompt: {subscriptionDispatch.PromptPath}");
-                TaskTextView.PrintTask(context.CurrentGoal!, subscriptionTask);
-                if (HasCliConfirmation(parts, "--confirm-dispatch-start"))
-                    LaunchLatestDispatch(context, context.CurrentGoal!, subscriptionTask, parts, "subscription-dispatch", refreshBeforeStart: false);
-                return true;
-            }
-            catch (InvalidOperationException subscriptionEx)
-                when (subscriptionEx.Message.StartsWith("SPEC_REFINEMENT_PENDING", StringComparison.Ordinal))
-            {
-                throw;
-            }
-            catch (InvalidOperationException subscriptionEx)
-            {
-                throw new InvalidOperationException(
-                    $"Goal '{context.CurrentGoal!.Id.Value[..8]}' task {TaskDisplayNumber.Resolve(context.CurrentGoal!, subscriptionTask.Id)}: {subscriptionEx.Message}", subscriptionEx);
-            }
+            return CliSubscriptionDispatchCommand.Execute(parts, context, subscriptionTask, (goal, task) =>
+                LaunchLatestDispatch(context, goal, task, parts, "subscription-dispatch", refreshBeforeStart: false));
 
         case "subscription-dispatch-ready":
             context.CurrentGoal = ResolveDispatchCommandGoal(parts, context, "subscription-dispatch-ready [goal-prefix|--goal <goal-prefix>]");
@@ -212,35 +161,30 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 parts,
                 "--confirm-batch-start",
                 "start-subscription-ready-goals requires --confirm-batch-start because it can start multiple worker processes across goals.");
+            var crossGoalCostConfirmed = HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag);
             var crossGoalPlan = CrossGoalSubscriptionStartPlanner.Build(
                 context.Kernel,
                 context.Agents,
                 context.WorkerProfiles,
-                HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
+                crossGoalCostConfirmed);
             CrossGoalStartPlanTextView.PrintCrossGoalSubscriptionStartPlan(crossGoalPlan);
-            var startedAny = false;
+            var crossGoalChanged = false;
             var crossGoalStartFailures = new List<string>();
+            var crossGoalProviderAvailability = ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles);
+            var crossGoalStartedProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var candidate in crossGoalPlan.FirstBatchCandidates)
             {
                 var goal = OrchestratorEntityResolver.ResolveGoal(context.Kernel, null, candidate.GoalId);
                 EnsureGoalReadinessAllowsStart(context, goal, HasCliConfirmation(parts, "--confirm-readiness-risk"));
                 RecordPolicyAllowed(context, goal, startGoalsPolicy, AutonomyAction.DispatchStart, "start-subscription-ready-goals");
-                SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
-                    SubscriptionPromptCostGuard.EvaluateReadySubscriptionStart(
-                        goal,
-                        context.Agents,
-                        context.WorkerProfiles,
-                        task => WorkerProfileDispatcher.EstimateSubscriptionPromptCharacters(context.Kernel, goal, task, context.Agents)),
-                    HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-                var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-                    context.Kernel,
-                    context.Workspace,
-                    goal,
-                    context.Agents,
-                    context.WorkerProfiles,
-                    context.Providers);
+                var result = CliCrossGoalSubscriptionStart.StartBatch(context, goal, crossGoalProviderAvailability,
+                    crossGoalCostConfirmed, crossGoalStartedProviders, crossGoalStartFailures);
+                if (result is null)
+                    break;
+
+                ReadyBlockedDiagnosticsEmitter.Emit(result.BlockedDiagnostics);
                 DispatchResultTextView.PrintSubscriptionStartResult(goal, result);
-                startedAny |= result.Dispatches.Count > 0 || result.Processes.Tasks.Count > 0;
+                crossGoalChanged |= HasSubscriptionStartChanges(result);
                 crossGoalStartFailures.AddRange(
                     (result.Processes.StartFailures ?? [])
                     .Select(failure => $"goal={goal.Id.Value[..8]} task={failure.TaskId.Value[..8]} {failure.Reason}"));
@@ -251,7 +195,7 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 context.FailAfterCommit(string.Join(Environment.NewLine, crossGoalStartFailures));
             }
 
-            return startedAny;
+            return crossGoalChanged;
 
         case "start-subscription-ready":
             var startReadyPolicy = ResolveCliAutonomyPolicy(parts);
@@ -309,7 +253,10 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 startReadyRisk,
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            var subscriptionStart = new GoalDispatchOperations().StartSubscriptionReadyTasks(context.Kernel, context.Workspace, context.CurrentGoal, context.Agents, context.WorkerProfiles, context.Providers);
+            var subscriptionStart = new GoalDispatchOperations().StartSubscriptionReadyTasks(
+                context.Kernel, context.Workspace, context.CurrentGoal, context.Agents, context.WorkerProfiles, context.Providers,
+                providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles),
+                paidPromptCostConfirmed: HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
             ReadyBlockedDiagnosticsEmitter.Emit(subscriptionStart.BlockedDiagnostics);
             DispatchResultTextView.PrintSubscriptionStartResult(context.CurrentGoal, subscriptionStart);
             if (subscriptionStart.Processes.StartFailures?.FirstOrDefault() is { } subscriptionStartFailure)
@@ -317,7 +264,7 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 context.FailAfterCommit(subscriptionStartFailure.Reason);
             }
 
-            return subscriptionStart.Dispatches.Count > 0 || subscriptionStart.Processes.Tasks.Count > 0;
+            return HasSubscriptionStartChanges(subscriptionStart);
 
         case "execute-dispatch":
             var executePolicy = ResolveCliAutonomyPolicy(parts);
@@ -331,14 +278,25 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal!, executeTask),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
-                context.Kernel,
-                context.Workspace,
-                context.CurrentGoal!,
-                executeTask,
-                context.Agents,
-                context.WorkerProfiles,
-                context.Providers);
+            try
+            {
+                new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
+                    context.Kernel,
+                    context.Workspace,
+                    context.CurrentGoal!,
+                    executeTask,
+                    context.Agents,
+                    context.WorkerProfiles,
+                    context.Providers,
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+            }
+            catch (ProviderUnavailableDispatchException hold)
+            {
+                ReadyBlockedDiagnosticsEmitter.Emit([hold.Diagnostic]);
+                return true;
+            }
+            context.CurrentGoal = context.Kernel.GetGoal(context.CurrentGoal!.Id);
+            executeTask = context.Kernel.GetTask(context.CurrentGoal.Id, executeTask.Id);
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal!, executeTask),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
@@ -355,7 +313,15 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
                 "--confirm-dispatch-start",
                 "start-dispatch requires --confirm-dispatch-start because it can start a worker process.");
             var startTask = ResolveDispatchCommandTask(parts, context, "start-dispatch <task-number>|<goal-prefix> <task-number>|--goal <goal-prefix> <task-number> --confirm-dispatch-start [--confirm-large-paid-subscription-start]");
-            LaunchLatestDispatch(context, context.CurrentGoal!, startTask, parts, "start-dispatch");
+            try
+            {
+                LaunchLatestDispatch(context, context.CurrentGoal!, startTask, parts, "start-dispatch");
+            }
+            catch (ProviderUnavailableDispatchException hold)
+            {
+                ReadyBlockedDiagnosticsEmitter.Emit([hold.Diagnostic]);
+                return true;
+            }
             TaskTextView.PrintTask(context.CurrentGoal!, startTask);
             return true;
 
@@ -372,17 +338,22 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            new GoalDispatchOperations().RefreshPreparedDispatchesBeforeStart(
+            var preparedBatch = new GoalDispatchOperations().RefreshPreparedDispatchesBeforeStart(
                 context.Kernel,
                 context.Workspace,
                 context.CurrentGoal,
                 context.Agents,
                 context.WorkerProfiles,
-                context.Providers);
+                context.Providers,
+                providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+            context.CurrentGoal = context.Kernel.GetGoal(context.CurrentGoal.Id);
             SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
                 SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, context.CurrentGoal),
                 HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-            return CliBatchDispatchStart.StartPrepared(context);
+            ReadyBlockedDiagnosticsEmitter.Emit(preparedBatch.BlockedDiagnostics);
+            var refreshedTaskIds = preparedBatch.Refreshed.Select(dispatch => dispatch.Task.Id).ToHashSet();
+            var batchChanged = CliBatchDispatchStart.StartPrepared(context, refreshedTaskIds);
+            return batchChanged || preparedBatch.BlockedDiagnostics.Count > 0;
 
         case "refresh-dispatch":
             var refreshUsage = CliCommandHelp.RefreshDispatchSyntax;
@@ -425,6 +396,10 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
     }
 }
 
+private static bool HasSubscriptionStartChanges(SubscriptionStartResult result) =>
+    result.Dispatches.Count > 0 || result.Processes.Tasks.Count > 0 ||
+    result.BlockedDiagnostics.Any(diagnostic => diagnostic.Reason == ProviderUnavailableHold.ReasonCode);
+
 private static void LaunchLatestDispatch(CliExecutionContext context, Goal goal, TaskSpec task, IReadOnlyList<string> parts, string commandName, bool refreshBeforeStart = true)
 {
     var policy = ResolveCliAutonomyPolicy(parts);
@@ -442,7 +417,10 @@ private static void LaunchLatestDispatch(CliExecutionContext context, Goal goal,
             task,
             context.Agents,
             context.WorkerProfiles,
-            context.Providers);
+            context.Providers,
+            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
+        goal = context.Kernel.GetGoal(goal.Id);
+        task = context.Kernel.GetTask(goal.Id, task.Id);
     }
 
     SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(

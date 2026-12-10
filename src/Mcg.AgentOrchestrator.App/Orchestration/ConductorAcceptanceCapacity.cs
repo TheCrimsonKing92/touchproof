@@ -1,7 +1,27 @@
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class ConductorAcceptanceCapacity
 {
+    internal static void HoldCohortMembers(IReadOnlyList<Goal> orderedEligible,
+        IDictionary<string, ParallelLandingOutcome> results, ConductorDriver driver,
+        ConductorAutonomyPolicy policy, int tick, Action<string> emit)
+    {
+        driver.SweepCompletedCohortGateRuns();
+        foreach (var goal in orderedEligible)
+        {
+            if (TrainEjectionReport.RefreshHold(driver, goal.Id, results) ||
+                !TrainEjectionReport.TryGetCohortMemberHold(driver, goal.Id, out var detail, sweep: false))
+                continue;
+
+            results[goal.Id.Value] = new ParallelLandingOutcome(
+                ConductorBatchLoop.CohortMemberHeld(goal, policy, detail), SlotIndex: null);
+            emit($"ACCEPTANCE_COHORT tick={tick} goal={goal.Id.Value[..8]} result=held {detail}");
+        }
+    }
+
     internal static ConductorAcceptanceCapacitySnapshot CaptureActive(
         IEnumerable<KeyValuePair<string, CohortGateRun>> cohortGateRuns)
     {

@@ -54,15 +54,16 @@ internal sealed class WorkerGitContext
         }
 
         var statusSucceeded = TryRunGit(workingDirectory, ["status", "--short"], out var statusOutput,
-            requireComplete: true, scanStatus: true);
+            out var scanDeadline, requireComplete: true, scanStatus: true);
         var diffOutput = string.Empty;
         var diffSucceeded = statusSucceeded && WorkerGitStatusChangeReader.TryDeriveDiffNameOnly(
             workingDirectory, statusOutput, out diffOutput);
         if (!diffSucceeded)
         {
-            // Preserve the original command order and independent failure handling on decline.
+            // The tracked diff remains available independently of the status scan.
             diffSucceeded = TryRunGit(workingDirectory, ["diff", "--name-only", "HEAD", "--"], out diffOutput);
-            statusSucceeded = TryRunGit(workingDirectory, ["status", "--short"], out statusOutput);
+            if (scanDeadline is null)
+                statusSucceeded = TryRunGit(workingDirectory, ["status", "--short"], out statusOutput);
         }
 
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -795,12 +796,25 @@ internal sealed class WorkerGitContext
     }
 
     internal static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
-        bool requireComplete = false, bool scanStatus = false)
+        bool scanStatus = false) =>
+        TryRunGit(workingDirectory, arguments, out output, out _, requireComplete: false, scanStatus: scanStatus);
+
+    internal static bool TryRunGit(string workingDirectory, string[] arguments, out string output,
+        out WorktreeScanDeadlineFailure? scanDeadline, bool requireComplete, bool scanStatus)
     {
-        var result = scanStatus && arguments is ["status", "--short"] &&
-            WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "WorkerGitContext.TryRunGit",
-                WorktreeChangeSetScanner.StatusUntracked.Normal, nulDelimited: false, out var status)
-            ? status : GitCli.Run(workingDirectory, arguments);
+        GitCli.GitResult result;
+        scanDeadline = null;
+        if (!scanStatus || arguments is not ["status", "--short"] ||
+            !WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "WorkerGitContext.TryRunGit",
+                WorktreeChangeSetScanner.StatusUntracked.Normal, nulDelimited: false, out result, out scanDeadline))
+        {
+            if (scanDeadline is not null)
+            {
+                output = string.Empty;
+                return false;
+            }
+            result = GitCli.Run(workingDirectory, arguments);
+        }
         output = result.Output;
         return result.Succeeded && (!requireComplete || (result.ProcessStarted && !result.DrainTimedOut));
     }

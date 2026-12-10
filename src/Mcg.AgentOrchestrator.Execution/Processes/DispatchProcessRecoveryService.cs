@@ -21,7 +21,8 @@ internal sealed record DispatchProcessRefreshVerdict(
     int? ExitCode = null,
     string Diagnostic = "",
     DispatchRecoveryAction HangRecoveryAction = DispatchRecoveryAction.Hold,
-    TaskProcessResourceAccounting? ResourceAccounting = null);
+    TaskProcessResourceAccounting? ResourceAccounting = null,
+    WorktreeScanDeadlineFailure? ScanDeadline = null);
 
 internal sealed record DispatchHeartbeat(
     int ProcessId,
@@ -112,7 +113,7 @@ internal sealed class DispatchProcessRecoveryService
         bool requiresFileChangeEvidence,
         Func<DispatchWorktreeInspectionStatus> inspectWorktree,
         Func<bool> hasCodexFinalOutput,
-        Func<bool> hasWorktreeProgress,
+        Func<GoalWorktreeInspectionResult?> inspectWorktreeProgress,
         Action<DispatchHeartbeat?> heartbeatObserved)
     {
         var observedHeartbeat = TryReadHeartbeat(GetHeartbeatPath(processRecord), out var refreshHeartbeat)
@@ -203,8 +204,9 @@ internal sealed class DispatchProcessRecoveryService
             if (TryDetectProbableProgressStall(
                     processRecord,
                     requiresFileChangeEvidence,
-                    hasWorktreeProgress,
-                    out var stallDiagnostic))
+                    inspectWorktreeProgress,
+                    out var stallDiagnostic,
+                    out var scanDeadline))
             {
                 return new DispatchProcessRefreshVerdict(
                     DispatchProcessVerdictKind.SuspectedHang,
@@ -214,7 +216,7 @@ internal sealed class DispatchProcessRecoveryService
                     HangRecoveryAction: DispatchRecoveryAction.ClassifyBlocker);
             }
 
-            return Live(recoveryDecision, worktreeInspectionStatus);
+            return Live(recoveryDecision, worktreeInspectionStatus) with { ScanDeadline = scanDeadline };
         }
 
         if (exitFileExists)
@@ -400,10 +402,12 @@ internal sealed class DispatchProcessRecoveryService
     private bool TryDetectProbableProgressStall(
         TaskProcessRecord processRecord,
         bool requiresFileChangeEvidence,
-        Func<bool> hasWorktreeProgress,
-        out string diagnostic)
+        Func<GoalWorktreeInspectionResult?> inspectWorktreeProgress,
+        out string diagnostic,
+        out WorktreeScanDeadlineFailure? scanDeadline)
     {
         diagnostic = string.Empty;
+        scanDeadline = null;
         if (_fileExists(processRecord.ExitCodePath) ||
             !TryReadHeartbeat(GetHeartbeatPath(processRecord), out var heartbeat))
         {
@@ -411,8 +415,17 @@ internal sealed class DispatchProcessRecoveryService
         }
 
         var idleFor = _clock.UtcNow - heartbeat.LastProgressAt;
-        if (idleFor < _progressStallTimeout ||
-            (requiresFileChangeEvidence && hasWorktreeProgress()))
+        if (idleFor < _progressStallTimeout)
+        {
+            return false;
+        }
+
+        var inspection = requiresFileChangeEvidence ? inspectWorktreeProgress() : null;
+        scanDeadline = inspection?.ScanDeadline;
+        // An expired scan leaves worktree progress unknown.
+        if (scanDeadline is not null ||
+            (inspection is { IsAvailable: true, Evidence: var worktree } &&
+             (worktree.HasCommitAfterDispatch || !worktree.IsClean)))
         {
             return false;
         }

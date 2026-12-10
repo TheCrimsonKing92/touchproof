@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -5,6 +6,22 @@ using Mcg.AgentOrchestrator.Infrastructure;
 internal static class FixtureGitLaunchBudget
 {
     private static readonly object ObserverLock = new();
+
+    internal static IDisposable ObserveThreadStarts(Action<ProcessStartInfo> observer)
+    {
+        var previous = GitCli.StartedInfoObserver;
+        GitCli.StartedInfoObserver = start =>
+        {
+            observer(start);
+            previous?.Invoke(start);
+        };
+        return new RestoreThreadObserver(previous);
+    }
+
+    private sealed class RestoreThreadObserver(Action<ProcessStartInfo>? previous) : IDisposable
+    {
+        public void Dispose() => GitCli.StartedInfoObserver = previous;
+    }
 
     internal sealed record Launches(string[] Probes, GitLaunchWindowCensus.Totals Git)
     {

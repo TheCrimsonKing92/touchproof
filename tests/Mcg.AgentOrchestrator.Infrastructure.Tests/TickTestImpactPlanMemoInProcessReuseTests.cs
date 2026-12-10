@@ -94,7 +94,7 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
             {
                 var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Assert.True(PlanMemoWorktreeInspector.TryInspect(candidate.WorktreePath, paths,
-                    fixture.ReadEnvironment, out _, out var reason), reason);
+                    fixture.ReadEnvironment, out _, out var reason, out _), reason);
                 return TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment);
             });
         }
@@ -133,7 +133,7 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
         using var fixture = CreateFixture();
         UseLinkedWorktreeWithConfigExtension(fixture);
         var candidate = Arrange(fixture, "clean");
-        Assert.True(PlanMemoWorktreeInspector.TryInspect(fixture.Repo, [], fixture.ReadEnvironment, out _, out var reason), reason);
+        Assert.True(PlanMemoWorktreeInspector.TryInspect(fixture.Repo, [], fixture.ReadEnvironment, out _, out var reason, out _), reason);
         fixture.Git("branch", "-m", "caf\u00e9");
         Assert.True(LegacyCanReuse(fixture, candidate, []));
 
@@ -155,7 +155,7 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
         UseLinkedWorktreeWithConfigExtension(fixture);
 
         Assert.False(PlanMemoWorktreeInspector.TryInspect(fixture.Repo, [],
-            fixture.ReadEnvironment, out _, out var reason));
+            fixture.ReadEnvironment, out _, out var reason, out _));
         Assert.Contains("repository extension", reason);
     }
 
@@ -199,6 +199,24 @@ public sealed class TickTestImpactPlanMemoInProcessReuseTests
         Assert.False(reusable);
         Assert.Equal(1, launches.Count("status"));
         Assert.Equal(1, launches.Total);
+    }
+
+    [Fact]
+    public void CanReuse_DeadlineDeclinesWithoutStatusFallback()
+    {
+        using var fixture = CreateFixture();
+        var candidate = Arrange(fixture, "clean");
+        Assert.True(TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment));
+        using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+            root == fixture.Repo && site == nameof(PlanMemoWorktreeInspector)
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0) : null);
+
+        var (reusable, launches) = FixtureGitLaunchBudget.Measure("scan deadline",
+            () => TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment));
+
+        Assert.False(reusable);
+        Assert.EndsWith(": scan-deadline", Assert.Single(launches.Git.PlanMemoDeclines).Key);
+        Assert.Equal(0, launches.Count("status"));
     }
 
     private static WorktreeTreeDigestFixture CreateFixture()

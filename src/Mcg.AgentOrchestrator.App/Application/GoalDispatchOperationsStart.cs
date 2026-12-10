@@ -1,9 +1,13 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.App.CostControl;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Application;
+
+internal sealed class PreparedSubscriptionConfirmationRequiredException(string message)
+    : InvalidOperationException(message);
 
 /// <summary>
 /// Worker-process start and retry admission for prepared dispatches. Same owner as preparation, so
@@ -11,6 +15,8 @@ namespace Mcg.AgentOrchestrator.App.Application;
 /// </summary>
 internal sealed partial class GoalDispatchOperations
 {
+    internal const string CrossGoalProviderQuotaReason = "cross-goal-provider-quota";
+
     public SubscriptionStartResult StartSubscriptionReadyTasks(
         AgentOrchestratorKernel kernel,
         OrchestratorWorkspace workspace,
@@ -33,8 +39,14 @@ internal sealed partial class GoalDispatchOperations
         Func<string, bool>? commandExists = null,
         Func<ClaudeCliAuthState>? claudeAuthProbe = null,
         bool admitProviderBudgetProbe = false,
-        Func<DateTimeOffset>? utcNow = null)
+        Func<DateTimeOffset>? utcNow = null,
+        ProviderAvailabilityResolver? providerAvailability = null,
+        GoalDrainPolicy? drainPolicy = null,
+        bool? paidPromptCostConfirmed = null,
+        IReadOnlySet<string>? providersStartedInCrossGoalBatch = null)
     {
+        var beforeCrossGoalStart = providersStartedInCrossGoalBatch is { Count: > 0 }
+            ? kernel.ExportGoalSnapshot(goal.Id) : null;
         utcNow ??= () => DateTimeOffset.UtcNow;
         ReconcileExitedAssignedProcessRecords(kernel, workspace, goal);
         goal = kernel.GetGoal(goal.Id);
@@ -54,63 +66,170 @@ internal sealed partial class GoalDispatchOperations
             .Concat(goal.Tasks.Where(HasUncertainSoloCorrectionStart).Select(task => task.Id)).ToHashSet();
         foreach (var task in goal.Tasks.Where(HasUncertainSoloCorrectionStart))
             kernel.RecordTaskNote(goal.Id, task.Id, "Solo correction start was durably claimed; reconciliation is required before another launch.");
+        var offlineRepairCandidates = goal.Tasks.Where(DispatchReadinessRules.IsSubscriptionStartCandidate)
+            // Local and provider-inherited cooldowns belong to guarded substitution below.
+            // Offline repair must not bypass preflight, provenance or the shared bound.
+            .Where(task => !WorkerProfileDispatcher.IsTaskRetryDeferred(task, utcNow(), out _))
+            .Where(task => agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is not { } assigned ||
+                !ProviderHoldAgentSubstitution.TryGetSubscriptionCooldown(goal, task, assigned, utcNow(), out _))
+            .Where(task => !excludedTaskIds.Contains(task.Id)).ToArray();
+        // Workspaces without a saved roster could already have assignments from the in-memory defaults.
+        // Keep an omitted binding for its hold and allow its assigned task to resume after sign-in.
+        var omittedSeats = new Dictionary<AgentId, AgentDefinition>();
+        var omittedTaskIds = new HashSet<TaskId>();
+        if (providerAvailability is not null)
+        {
+            foreach (var task in offlineRepairCandidates)
+            {
+                if (!DispatchReadinessRules.IsRefinementEligible(goal, task) ||
+                    DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length != 0 ||
+                    AssignedAgentResolver.ResolveOmittedDefaultSeat(goal, task, agents, providerAvailability, out var hold) is not { } seat)
+                    continue;
+
+                omittedTaskIds.Add(task.Id);
+                omittedSeats.TryAdd(seat.Id, hold is null ? seat : seat with { Status = AgentStatus.Offline });
+            }
+        }
         var offlineAssignments = OfflineAssignedAgentRedelegation.Apply(kernel, goal, agents,
-            goal.Tasks.Where(DispatchReadinessRules.IsSubscriptionStartCandidate)
-                // Local and provider-inherited cooldowns belong to guarded substitution below.
-                // Offline repair must not bypass preflight, provenance or the shared bound.
-                .Where(task => !WorkerProfileDispatcher.IsTaskRetryDeferred(task, utcNow(), out _))
-                .Where(task => agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is not { } assigned ||
-                    !ProviderHoldAgentSubstitution.TryGetSubscriptionCooldown(goal, task, assigned, utcNow(), out _))
-                .Where(task => !excludedTaskIds.Contains(task.Id)).Select(task => task.Id));
+            offlineRepairCandidates.Select(task => task.Id).Where(id => !omittedTaskIds.Contains(id)));
         goal = kernel.GetGoal(goal.Id);
         var inventory = InventoryAssignedDispatchAgents.ForBatch(workspace, goal, agents, profiles, excludedTaskIds);
         excludedTaskIds = excludedTaskIds.Concat(offlineAssignments.ExcludedTaskIds).Concat(inventory.Blocked.Keys).ToHashSet();
-        var safeBatch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, agents, approveHighRiskOwnership, excludedTaskIds, utcNow());
+        // Recovered seats can serve their existing assignments. Keep them out of the substitution pool.
+        IReadOnlyList<AgentDefinition> assignedBindings = omittedSeats.Count == 0 ? agents :
+            [.. agents, .. omittedSeats.Values.Select(seat => seat with { Status = AgentStatus.Offline })];
+        IReadOnlyList<AgentDefinition> dispatchAgents = omittedSeats.Count == 0 ? inventory.Agents :
+            [.. inventory.Agents, .. omittedSeats.Values.Where(seat => seat.Status == AgentStatus.Available)];
+        var safeBatch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, assignedBindings, approveHighRiskOwnership, excludedTaskIds, utcNow());
         EnsureRefinedForSelectedTasks(kernel, workspace, providers, goal, safeBatch.TaskIds);
         goal = kernel.GetGoal(goal.Id);
         EnsureDeveloperTestLaneReadiness(goal, workspace, safeBatch.TaskIds);
         var home = _resolveHome(workspace);
         var workerExecutionDirectory = GoalWorkerDirectory.Resolve(workspace, goal.Id);
-        Func<Goal, TaskSpec, IEnumerable<Goal>, WorkerSubscriptionPreflightResult> preflight = (viewGoal, viewTask, holdScope) =>
-            WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, inventory.Agents, profiles,
+        var sandbox = sandboxOptions ?? WorkerSandboxOptions.FromEnvironment();
+        var cheapFirst = ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy);
+        var cheapModel = ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy);
+        var mechanicalReworkCheap = ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy);
+        string ResolveProfile(Goal viewGoal, TaskSpec viewTask, AgentDefinition agent) =>
+            omittedSeats.GetValueOrDefault(agent.Id)?.Status == AgentStatus.Offline
+                ? WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent)
+                : WorkerProfileDispatcher.ResolveSubscriptionProfileName(agent, viewGoal, viewTask, profiles,
+                    sandbox, commandExists, cheapFirst, cheapModel, mechanicalReworkCheap, claudeAuthProbe);
+        WorkerSubscriptionPreflightResult Preflight(Goal viewGoal, TaskSpec viewTask, IEnumerable<Goal> holdScope)
+        {
+            var check = WorkerProfileDispatcher.PreflightSubscriptionTask(viewGoal, viewTask, dispatchAgents, profiles,
                 workerExecutionDirectory, utcNow(),
-                allowGitReference: (sandboxOptions ?? WorkerSandboxOptions.FromEnvironment()).Enabled,
-                commandExists: commandExists, claudeAuthProbe: claudeAuthProbe, sandboxOptions: sandboxOptions,
+                allowGitReference: sandbox.Enabled,
+                commandExists: commandExists, claudeAuthProbe: claudeAuthProbe, sandboxOptions: sandbox,
                 providerHoldScope: holdScope,
-                cascadeTesterCheapFirst: ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy),
-                cascadeCheapModelAlias: ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy),
-                cascadeMechanicalReworkCheap: ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy),
+                cascadeTesterCheapFirst: cheapFirst, cascadeCheapModelAlias: cheapModel, cascadeMechanicalReworkCheap: mechanicalReworkCheap,
                 orchestratorSkillDirectory: ResolveOrchestratorSkillDirectory(home), integrationBranch: workspace.IntegrationBranch,
                 targetHome: WorkerTargetHomeFactory.For(home, workspace));
+            if (drainPolicy is not null && check.Allowed && DrainBlockedProvider(drainPolicy, check.ProfileName,
+                    dispatchAgents.FirstOrDefault(agent => agent.Id == viewTask.AssignedAgentId)?.Model.ProviderName) is { } blockedProvider)
+                return check with { Allowed = false, Findings = [$"blocked: provider {blockedProvider} is not allowed by drain policy"] };
+            return check;
+        }
         if (admitProviderBudgetProbe)
-            ProviderBudgetProbeAdmission.Apply(kernel, goal, safeBatch.TaskIds.ToArray(), preflight, utcNow());
-        new ProviderHoldAgentSubstitution(kernel, agents, preflight, utcNow).ApplyBatch(goal, safeBatch.TaskIds);
-        new ProviderCapabilityAgentSubstitution(kernel, agents, preflight).ApplyBatch(kernel.GetGoal(goal.Id), safeBatch.TaskIds);
+            ProviderBudgetProbeAdmission.Apply(kernel, goal, safeBatch.TaskIds.Where(taskId =>
+                kernel.GetTask(goal.Id, taskId).AssignedAgentId is not { } id ||
+                omittedSeats.GetValueOrDefault(id)?.Status != AgentStatus.Offline).ToArray(), Preflight, utcNow());
+        new ProviderHoldAgentSubstitution(kernel, assignedBindings, Preflight, utcNow, providerAvailability, ResolveProfile)
+            .ApplyBatch(goal, safeBatch.TaskIds);
+        AgentDefinition? GetAssigned(TaskSpec task) => dispatchAgents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId)
+            ?? (task.AssignedAgentId is { } id ? omittedSeats.GetValueOrDefault(id) : null);
+        ProviderUnavailableHold? GetUnavailable(TaskId taskId)
+        {
+            var currentGoal = kernel.GetGoal(goal.Id);
+            var task = kernel.GetTask(goal.Id, taskId);
+            var assigned = GetAssigned(task);
+            return providerAvailability is not null && assigned is not null
+                ? providerAvailability.GetUnavailableForProfile(ResolveProfile(currentGoal, task, assigned)) : null;
+        }
+        var capabilityTaskIds = safeBatch.TaskIds.Where(taskId => GetUnavailable(taskId) is null);
+        new ProviderCapabilityAgentSubstitution(kernel, agents, Preflight).ApplyBatch(kernel.GetGoal(goal.Id), capabilityTaskIds);
         goal = kernel.GetGoal(goal.Id);
+        var taskIdsToPrepare = new HashSet<TaskId>();
+        var dispatchBlocks = new List<ReadyBlockedDiagnostic>();
+        var deferredProviderHolds = new List<(TaskSpec Task, ProviderUnavailableHold Hold)>();
+        foreach (var taskId in safeBatch.TaskIds)
+        {
+            var task = kernel.GetTask(goal.Id, taskId);
+            if (GetUnavailable(taskId) is { } hold)
+            {
+                if (beforeCrossGoalStart is null)
+                    dispatchBlocks.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
+                else
+                    deferredProviderHolds.Add((task, hold));
+            }
+            else if (drainPolicy is not null && GetAssigned(task) is { } assigned &&
+                DrainBlockedProvider(drainPolicy, ResolveProfile(goal, task, assigned), assigned.Model.ProviderName) is { } blockedProvider)
+            {
+                dispatchBlocks.Add(DispatchReadinessRules.BuildReadyBlockedDiagnostic(goal, task, agents,
+                    "drain-provider-not-allowed", [$"provider {blockedProvider} is not allowed by drain policy"]));
+            }
+            else
+                taskIdsToPrepare.Add(taskId);
+        }
+
         var retryReplayTasks = kernel.ExportGoalSnapshot(goal.Id).Tasks
-            .Where(task => safeBatch.TaskIds.Contains(new TaskId(task.Id)) && task.LatestRetryAt is not null)
+            .Where(task => taskIdsToPrepare.Contains(new TaskId(task.Id)) && task.LatestRetryAt is not null)
             .ToDictionary(task => new TaskId(task.Id));
         var batch = WorkerProfileDispatcher.PrepareSubscriptionReadyBatch(
             kernel,
             goal,
-            inventory.Agents,
+            dispatchAgents,
             profiles,
             workspace.PromptDirectory,
             workerExecutionDirectory,
             utcNow(),
-            safeBatch.TaskIds,
+            taskIdsToPrepare,
             commandExists: commandExists,
             claudeAuthProbe: claudeAuthProbe,
             reviewAutoRetryStopRound: ResolveReviewAutoRetryStopRound(workspace, reviewAutoRetryStopRound, conductorPolicy),
             citedPriorEvidenceResolver: CreateCitedPriorEvidenceResolver(workspace),
-            sandboxOptions: sandboxOptions,
+            sandboxOptions: sandbox,
             plannerSampleCount: ResolvePlannerSampleCount(workspace, plannerSampleCount, conductorPolicy),
-            cascadeTesterCheapFirst: ResolveCascadeTesterCheapFirst(workspace, cascadeTesterCheapFirst, conductorPolicy),
-            cascadeCheapModelAlias: ResolveCascadeCheapModelAlias(workspace, cascadeCheapModelAlias, conductorPolicy), cascadeMechanicalReworkCheap: ResolveCascadeMechanicalReworkCheap(workspace, cascadeMechanicalReworkCheap, conductorPolicy),
+            cascadeTesterCheapFirst: cheapFirst,
+            cascadeCheapModelAlias: cheapModel, cascadeMechanicalReworkCheap: mechanicalReworkCheap,
             orchestratorSkillDirectory: ResolveOrchestratorSkillDirectory(home), integrationBranch: workspace.IntegrationBranch,
             targetHome: WorkerTargetHomeFactory.For(home, workspace),
             deferredEvidenceResolver: CreateDeferredEvidenceResolver(workspace), backlogStorePath: workspace.BacklogStorePath, preparationFindingsResolver: CreateSelectorDiagnosticResolver(kernel, workspace), workerTools: CreateWorkerToolsInstaller(home),
             reducedDeveloperPackage: ResolveReducedDeveloperPackage(workspace, conductorPolicy));
+        // The ready plan can omit cost estimates for a binding recovered or replaced during preparation.
+        if (paidPromptCostConfirmed is false &&
+            SubscriptionPromptCostGuard.GetConfirmationFailure(
+                SubscriptionPromptCostGuard.EvaluatePreparedBatchStart(kernel.GetGoal(goal.Id), batch.Dispatches.Select(dispatch => dispatch.Task)),
+                confirmed: false) is { } confirmationFailure)
+        {
+            throw new PreparedSubscriptionConfirmationRequiredException(confirmationFailure);
+        }
+        if (beforeCrossGoalStart is not null)
+        {
+            foreach (var prepared in batch.Dispatches)
+            {
+                var dispatch = prepared.Task.LastDispatch!;
+                var provider = ResolveDispatchProvider(dispatch.WorkerName, dispatch.ProviderName);
+                if (provider is null || !providersStartedInCrossGoalBatch!.Contains(provider))
+                    continue;
+
+                // The cross-goal plan admits whole goals. Defer this goal before any
+                // admission or process start so its assigned tasks are ready for a later batch.
+                kernel.ReplaceGoalWithSnapshot(beforeCrossGoalStart);
+                goal = kernel.GetGoal(goal.Id);
+                // Record holds after restoring the goal, using the bindings that were checked.
+                var blocked = new List<ReadyBlockedDiagnostic>();
+                foreach (var (task, hold) in deferredProviderHolds)
+                    blocked.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
+                blocked.Add(new ReadyBlockedDiagnostic(goal.Id.Value[..8], TaskDisplayNumber.Resolve(goal, prepared.Task.Id),
+                    prepared.Task.Id.Value, dispatch.WorkerName, CrossGoalProviderQuotaReason,
+                    [$"provider {provider} already started a worker in this cross-goal batch"]));
+                return new SubscriptionStartResult([], new ProcessBatchExecutionResult(
+                    kernel.BuildProcessBatchPlan(goal.Id, ProcessBatchActionKind.StartDispatches), []), safeBatch.Plan, blocked);
+            }
+        }
+        foreach (var (task, hold) in deferredProviderHolds)
+            dispatchBlocks.Add(RecordProviderUnavailableBlock(kernel, goal, task, hold));
         foreach (var prepared in batch.Dispatches)
             intentStore.BindPreparedAdmission(intentAdmissions[prepared.Task.Id], prepared.Task.LastDispatch!.DispatchedAt);
         // Validate recovery authority before admission can hydrate a whole durable snapshot.
@@ -196,7 +315,7 @@ internal sealed partial class GoalDispatchOperations
             batch.Dispatches.Select(dispatch => dispatch.Task.Id)
                 .Except(provisioningFailures.Select(failure => failure.TaskId)).ToHashSet(),
             refreshBeforeStart: false,
-            agents,
+            dispatchAgents,
             profiles,
             providers,
             checkpointBeforeWorkerStart,
@@ -204,7 +323,9 @@ internal sealed partial class GoalDispatchOperations
             runner: runner,
             sandboxOptions: sandboxOptions,
             admittedTaskIds: admittedTaskIds,
-            recordDurableGoalBaseline: recordDurableGoalBaseline);
+            recordDurableGoalBaseline: recordDurableGoalBaseline,
+            providerAvailability: providerAvailability,
+            drainPolicy: drainPolicy);
         return new SubscriptionStartResult(
             batch.Dispatches,
             processes with { RequeueSkippedCount = processes.RequeueSkippedCount + rejectedRecoveryIds.Count,
@@ -212,7 +333,34 @@ internal sealed partial class GoalDispatchOperations
             safeBatch.Plan,
             OrderReadyBlockedDiagnostics(
                 [.. batch.Blocked.Where(item => !inventory.Blocked.ContainsKey(new TaskId(item.TaskId))),
-                 .. offlineAssignments.Blocked, .. inventory.Blocked.Values], safeBatch.Blocked));
+                 .. dispatchBlocks, .. offlineAssignments.Blocked, .. inventory.Blocked.Values], safeBatch.Blocked));
+    }
+
+    private static string? DrainBlockedProvider(GoalDrainPolicy? policy, string profileName, string? fallbackProvider)
+    {
+        if (policy is null)
+            return null;
+        var provider = ResolveDispatchProvider(profileName, fallbackProvider);
+        return policy.AllowsProvider(provider) ? null : provider ?? "unknown";
+    }
+
+    internal static string? ResolveDispatchProvider(string profileName, string? fallbackProvider) =>
+        WorkerProviderCatalog.Default().TryResolveProfile(profileName, out var workerProvider)
+            ? workerProvider.ProviderName : fallbackProvider;
+
+    internal static ReadyBlockedDiagnostic RecordProviderUnavailableBlock(AgentOrchestratorKernel kernel, Goal goal,
+        TaskSpec task, ProviderUnavailableHold hold)
+    {
+        var receipt = new ProviderUnavailableHoldReceipt(task.AssignedAgentId, hold.Provider, hold.ProfileName, hold.State,
+            hold.ObservedAt, hold.Fix);
+        if (!goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.ProviderUnavailableHold == receipt))
+        {
+            var note = $"{ProviderUnavailableHold.ReasonCode}: {hold.Details}; receipt={hold.EvidenceReceipt}";
+            kernel.RecordTaskNote(goal.Id, task.Id, note, correctionSource: CriteriaCorrectionSource.AgentIntent,
+                providerUnavailableHold: receipt);
+        }
+        return new ReadyBlockedDiagnostic(goal.Id.Value[..8], TaskDisplayNumber.Resolve(goal, task.Id),
+            task.Id.Value, hold.ProfileName, ProviderUnavailableHold.ReasonCode, [hold.Details]);
     }
 
     internal static IReadOnlyList<ReadyBlockedDiagnostic> OrderReadyBlockedDiagnostics(
@@ -238,13 +386,15 @@ internal sealed partial class GoalDispatchOperations
         ConductorAutonomyPolicy? conductorPolicy = null,
         Action<GoalSnapshot>? recordDurableGoalBaseline = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        IReadOnlySet<TaskId>? taskIdsToStart = null,
+        ProviderAvailabilityResolver? providerAvailability = null)
     {
         return StartDispatches(
             kernel,
             workspace,
             goal,
-            taskIdsToStart: null,
+            taskIdsToStart,
             refreshBeforeStart,
             agents,
             profiles,
@@ -256,14 +406,15 @@ internal sealed partial class GoalDispatchOperations
             sandboxOptions,
             conductorPolicy,
             recordDurableGoalBaseline: recordDurableGoalBaseline,
-            cascadeTesterCheapFirst: cascadeTesterCheapFirst, cascadeCheapModelAlias: cascadeCheapModelAlias, cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap);
+            cascadeTesterCheapFirst: cascadeTesterCheapFirst, cascadeCheapModelAlias: cascadeCheapModelAlias,
+            cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap, providerAvailability: providerAvailability);
     }
 
     private ProcessBatchExecutionResult StartDispatches(
         AgentOrchestratorKernel kernel,
         OrchestratorWorkspace workspace,
         Goal goal,
-        HashSet<TaskId>? taskIdsToStart,
+        IReadOnlySet<TaskId>? taskIdsToStart,
         bool refreshBeforeStart,
         IReadOnlyList<AgentDefinition>? agents = null,
         WorkerProfileCatalog? profiles = null,
@@ -277,7 +428,9 @@ internal sealed partial class GoalDispatchOperations
         IReadOnlySet<TaskId>? admittedTaskIds = null,
         Action<GoalSnapshot>? recordDurableGoalBaseline = null,
         bool? cascadeTesterCheapFirst = null,
-        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null)
+        string? cascadeCheapModelAlias = null, bool? cascadeMechanicalReworkCheap = null,
+        ProviderAvailabilityResolver? providerAvailability = null,
+        GoalDrainPolicy? drainPolicy = null)
     {
         runner ??= OperatorCancelAwareDispatchRunner.ForWorkspace(workspace, completionBuildEvidence: null, conductorPolicy: conductorPolicy);
         var logRoot = workspace.LogDirectory;
@@ -348,7 +501,8 @@ internal sealed partial class GoalDispatchOperations
                             kernel, workspace, goal, task, resolvedAgents, resolvedProfiles,
                             providers, reviewAutoRetryStopRound, sandboxOptions, conductorPolicy: conductorPolicy,
                             cascadeTesterCheapFirst: cascadeTesterCheapFirst, cascadeCheapModelAlias: cascadeCheapModelAlias,
-                            cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap);
+                            cascadeMechanicalReworkCheap: cascadeMechanicalReworkCheap,
+                            providerAvailability: providerAvailability);
                     }
                     else
                     {
@@ -359,6 +513,11 @@ internal sealed partial class GoalDispatchOperations
                 {
                     kernel.RecordTaskNote(goal.Id, task.Id, ex.Hold.Message);
                     startRefusals.Add(new DispatchProcessStartRefusal(task.Id, ex.Hold.Message, ex.Hold));
+                    continue;
+                }
+                catch (ProviderUnavailableDispatchException ex)
+                {
+                    startRefusals.Add(new DispatchProcessStartRefusal(task.Id, ex.Message) { ProviderHold = ex.Diagnostic });
                     continue;
                 }
             }
@@ -417,6 +576,19 @@ internal sealed partial class GoalDispatchOperations
             {
                 startRefusals.Add(new DispatchProcessStartRefusal(task.Id,
                     "Retired OpenAI model in an unstarted dispatch requires preparation refresh before start."));
+                continue;
+            }
+            // A retry can reuse or hydrate a reserved dispatch. Check the profile on the record
+            // without rebuilding the command owned by that reservation.
+            if (DrainBlockedProvider(drainPolicy, task.LastDispatch!.WorkerName, task.LastDispatch.ProviderName) is { } blockedProvider)
+            {
+                startRefusals.Add(new DispatchProcessStartRefusal(task.Id, $"provider {blockedProvider} is not allowed by drain policy"));
+                continue;
+            }
+            if (providerAvailability?.GetUnavailableForProfile(task.LastDispatch!.WorkerName) is { } unavailable)
+            {
+                var hold = RecordProviderUnavailableBlock(kernel, goal, task, unavailable);
+                startRefusals.Add(new DispatchProcessStartRefusal(task.Id, hold.ToLine()) { ProviderHold = hold });
                 continue;
             }
             // Durable admission may hydrate the original reservation. Restore its deleted

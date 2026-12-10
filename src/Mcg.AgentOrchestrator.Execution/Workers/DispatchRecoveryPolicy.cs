@@ -130,6 +130,8 @@ public sealed record DispatchWorktreeInspectionStatus(
     string? UnavailableReason = null,
     string? GitReceipt = null)
 {
+    internal WorktreeScanDeadlineFailure? ScanDeadline { get; init; }
+
     public static DispatchWorktreeInspectionStatus NotRequired { get; } =
         new(DispatchWorktreeInspectionAvailability.NotRequired, false, "worktree-inspection-not-required");
 

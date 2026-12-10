@@ -114,10 +114,10 @@ internal sealed partial class ConductorBatchLoop
     }
 
     private bool ResolveBeforeSoloAdmission(ParallelAcceptanceBatchState state, SoloRepairPassedPairReservation.SoloAdmissionPass reservation,
-        Goal goal, ConductorDriver driver, ConductorAutonomyPolicy policy, int tick, List<string> progress, HashSet<GoalId> changedGoalIds)
+        Goal goal, ConductorDriver driver, ConductorAutonomyPolicy policy, int tick, List<string> progress, HashSet<GoalId> changedGoalIds, bool drainAdmissionOnly)
     {
-        if (state.Results.ContainsKey(goal.Id.Value) || BypassSeniority.ResumeDeferredSoloReceiptReplay(goal, driver, policy,
-            () => _acceptanceEngineCircuit?.Read(), state.Results, changedGoalIds, tick, progress, RecordParallelAcceptanceProgress)) return true;
+        if (state.Results.ContainsKey(goal.Id.Value) || (!drainAdmissionOnly && BypassSeniority.ResumeDeferredSoloReceiptReplay(goal, driver, policy,
+            () => _acceptanceEngineCircuit?.Read(), state.Results, changedGoalIds, tick, progress, RecordParallelAcceptanceProgress))) return true;
         if (BypassSeniority.GoalId is not null || reservation.GetCompetitorHoldReason(goal) is not { } reason) return false;
         state.Results[goal.Id.Value] = new(ParallelAcceptanceHeld(goal, policy, reason, ConductorHoldOwner.AcceptanceQueue), null);
         return true;

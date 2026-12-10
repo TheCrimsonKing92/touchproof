@@ -25,6 +25,8 @@ internal static class ConductorGateAttention
         driver.MultiRepositoryLandingHoldAttention = new(store, goal => driver.RepositoryTupleLanding?.Store.ReadFailure(goal.Id));
         driver.StalledEvidenceWaitAttention = new(store,
             goal => (driver._cohortKernel ?? driver._conductorTickKernel)?.GetPendingHumanInput(goal.Id));
+        driver.PlannerBriefAmendmentHoldStalledAttention = new(store,
+            () => driver._cohortKernel ?? driver._conductorTickKernel, driver._utcNow);
     }
 
     internal static void ReconcileAll(
@@ -38,6 +40,11 @@ internal static class ConductorGateAttention
         runPhase("reconcile-awaiting-verification-waits", () =>
         {
             driver.AwaitingVerificationGateAttention?.ReconcileAll(goals);
+            return true;
+        });
+        runPhase("reconcile-planner-brief-amendment-hold-stalled", () =>
+        {
+            driver.PlannerBriefAmendmentHoldStalledAttention?.ReconcileAll(goals);
             return true;
         });
         runPhase("reconcile-stalled-evidence-waits", () =>
@@ -65,6 +72,8 @@ internal static class ConductorGateAttention
         PassedGateHoldFaultIsolation.Run(goal, "reconcile-awaiting-verification-outcome",
             () => driver.AwaitingVerificationGateAttention?.Reconcile(kernel.GetGoal(goal.Id),
                 outcome is ConductorAdvanceOutcome.Held { State: GoalLifecycleState.AwaitingVerification }));
+        PassedGateHoldFaultIsolation.Run(goal, "reconcile-planner-brief-amendment-hold-stalled-outcome",
+            () => driver.PlannerBriefAmendmentHoldStalledAttention?.Reconcile(kernel, goal.Id));
         PassedGateHoldFaultIsolation.Run(goal, "reconcile-stalled-evidence-wait-outcome",
             () => driver.StalledEvidenceWaitAttention?.Reconcile(kernel.GetGoal(goal.Id), kernel.GetPendingHumanInput(goal.Id)));
     }

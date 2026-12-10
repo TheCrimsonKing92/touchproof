@@ -56,9 +56,15 @@ internal static class RootCheckoutLandingGuard
 
     internal static TrackedChanges ReadTrackedChanges(Func<string, string[], GitCli.GitResult> runGit, string root)
     {
-        var result = runGit == GitCli.Run && WorktreeChangeSetScanner.TryReadStatusOutput(root, "RootCheckoutLandingGuard.ReadTrackedChanges",
-            WorktreeChangeSetScanner.StatusUntracked.None, nulDelimited: true, out var scanned)
-            ? scanned : runGit(root, ["status", "--porcelain=v1", "-z", "--untracked-files=no"]);
+        GitCli.GitResult result;
+        WorktreeScanDeadlineFailure? deadline = null;
+        if (runGit != GitCli.Run || !WorktreeChangeSetScanner.TryReadStatusOutput(root, "RootCheckoutLandingGuard.ReadTrackedChanges",
+            WorktreeChangeSetScanner.StatusUntracked.None, nulDelimited: true, out result, out deadline))
+        {
+            if (deadline is not null)
+                return new(false, [], deadline.Describe());
+            result = runGit(root, ["status", "--porcelain=v1", "-z", "--untracked-files=no"]);
+        }
         if (!Complete(result))
             return new(false, [], Failure("status", result));
         if (!TryReadPaths(result.Output, out var records, status: true))

@@ -64,6 +64,7 @@ internal static class ConductProgressEventClassifier
             "ACCEPTANCE_COHORT_ATTRIBUTION_VERDICT" => "acceptance-cohort",
             "SWEEP_BLOCKER" => "sweep-blocker", "SWEEP_OWNED_ROOT_DEFERRED" => "sweep-owned-root-deferred",
             "SWEEP_ESCALATION" => "sweep-escalation",
+            SweepReceiptDigestMetrics.ScanDeadlineEventName => "scan-deadline",
             "SWEEP_REMEDY_ATTEMPT" => "sweep-remedy-attempt",
             "SWEEP_REMEDY_RESULT" => "sweep-remedy-result", "SWEEP_OWNED_ROOT_OBSERVED" => "sweep-owned-root-observed",
             "SWEEP_GOAL_ROOT_RECLAIMED" => "sweep-goal-root-reclaimed", "SWEEP_BUILD_ROOT_RETENTION" => "sweep-build-root-retention",

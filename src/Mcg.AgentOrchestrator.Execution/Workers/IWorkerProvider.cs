@@ -186,6 +186,9 @@ public sealed class WorkerProviderCatalog
         return provider.Identity.Kind != ProviderKind.Unknown;
     }
 
+    internal string ResolveDispatchProviderName(string selectedProviderName, string profileName) =>
+        TryResolveProfile(profileName, out var provider) ? provider.ProviderName : selectedProviderName;
+
     public IWorkerProvider ResolveModelProvider(string providerName) =>
         TryResolveModelProvider(providerName, out var provider)
             ? provider

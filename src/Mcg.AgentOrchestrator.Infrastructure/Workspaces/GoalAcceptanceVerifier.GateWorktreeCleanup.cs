@@ -17,7 +17,7 @@ public sealed partial class GoalAcceptanceVerifier
         {
             root = Path.GetFullPath(worktreePath).TrimEnd(Path.DirectorySeparatorChar);
             var gitRoot = ReadGateWorktreeTopLevel(root);
-            if (!GitGateInspectionSucceeded(gitRoot))
+            if (!GateWorktreeStatusReader.InspectionSucceeded(gitRoot))
             {
                 EmitGateWorktreeSkippedIfTopLevel(root, goalId, gitRoot.Error);
                 return null;
@@ -26,9 +26,14 @@ public sealed partial class GoalAcceptanceVerifier
                 return null;
 
             var paths = ReadGateUntrackedPaths(root);
+            if (paths is null)
+            {
+                EmitGateWorktreeCleanupLine($"GATE_WORKTREE_UNTRACKED_SKIPPED goal={goalId?.Value ?? "unknown"} reason=baseline-inspection-failed");
+                return null;
+            }
             var tracked = GitCli.Run(root, "ls-files", "-z", "--cached");
             var ignored = GitCli.Run(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
-            if (paths is null || !GitGateInspectionSucceeded(tracked) || !GitGateInspectionSucceeded(ignored))
+            if (!GateWorktreeStatusReader.InspectionSucceeded(tracked) || !GateWorktreeStatusReader.InspectionSucceeded(ignored))
             {
                 EmitGateWorktreeCleanupLine($"GATE_WORKTREE_UNTRACKED_SKIPPED goal={goalId?.Value ?? "unknown"} reason=baseline-inspection-failed");
                 return null;
@@ -55,28 +60,8 @@ public sealed partial class GoalAcceptanceVerifier
     internal static GitCli.GitResult ReadGateWorktreeTopLevel(string root) =>
         GitMetadataLookup.Run(root, ["rev-parse", "--show-toplevel"], GitCli.Run);
 
-    internal static HashSet<string>? ReadGateUntrackedPaths(string root)
-    {
-        if (WorktreeChangeSetScanner.TryReadStatus(root, "GoalAcceptanceVerifier.ReadGateUntrackedPaths", out var scanned))
-            return new(scanned.Untracked, GatePathComparer);
-        var status = GitCli.Run(root, "status", "--porcelain=v1", "-z", "--untracked-files=all");
-        if (!GitGateInspectionSucceeded(status))
-            return null;
-        var paths = new HashSet<string>(GatePathComparer);
-        var entries = status.Output.Split('\0');
-        for (var index = 0; index < entries.Length; index++)
-        {
-            var entry = entries[index];
-            if (entry.Length < 4 || entry[2] != ' ')
-                continue;
-            if (entry[0] == '?' && entry[1] == '?')
-                paths.Add(entry[3..]);
-            // Porcelain -z puts the original path in a second NUL field for renames and copies.
-            else if (entry[0] is 'R' or 'C' || entry[1] is 'R' or 'C')
-                index++;
-        }
-        return paths;
-    }
+    internal static HashSet<string>? ReadGateUntrackedPaths(string root) =>
+        GateWorktreeStatusReader.ReadUntrackedPaths(root, GatePathComparer);
 
     private void RemoveGateCreatedUntrackedPaths(
         GateUntrackedSnapshot? snapshot,
@@ -156,9 +141,6 @@ public sealed partial class GoalAcceptanceVerifier
             // Diagnostic output must not change the gate verdict.
         }
     }
-
-    private static bool GitGateInspectionSucceeded(GitCli.GitResult result) =>
-        result.Succeeded && !result.DrainTimedOut;
 
     private void EmitGateWorktreeCleanupLine(string line)
     {

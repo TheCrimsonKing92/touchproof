@@ -248,25 +248,20 @@ private static bool HandleGoalDrain(CliExecutionContext context, IReadOnlyList<s
         .Where(item => item.Stage == "subscription-start" && item.CanApply)
         .Select(item => item.GoalPrefix)
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var crossGoalStartedProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     foreach (var candidate in crossGoalPlan.Candidates.Where(candidate => startableGoalIds.Contains(candidate.GoalPrefix)))
     {
         var goal = OrchestratorEntityResolver.ResolveGoal(context.Kernel, null, candidate.GoalId);
         EnsureGoalReadinessAllowsStart(context, goal, HasCliConfirmation(parts, "--confirm-readiness-risk"));
         RecordPolicyAllowed(context, goal, policy, AutonomyAction.DispatchStart, "drain-goals");
-        SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
-            SubscriptionPromptCostGuard.EvaluateReadySubscriptionStart(
-                goal,
-                context.Agents,
-                context.WorkerProfiles,
-                task => WorkerProfileDispatcher.EstimateSubscriptionPromptCharacters(context.Kernel, goal, task, context.Agents)),
-            costConfirmed);
-        var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-            context.Kernel,
-            context.Workspace,
-            goal,
-            context.Agents,
-            context.WorkerProfiles,
-            context.Providers);
+        var result = CliCrossGoalSubscriptionStart.StartBatch(context, goal,
+            ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles),
+            costConfirmed, crossGoalStartedProviders, startFailures, drainPolicy);
+        if (result is null)
+            break;
+
+        ReadyBlockedDiagnosticsEmitter.Emit(result.BlockedDiagnostics
+            .Where(diagnostic => diagnostic.Reason == GoalDispatchOperations.CrossGoalProviderQuotaReason).ToArray());
         var failures = result.Processes.StartFailures ?? [];
         applied.Add($"{goal.Id.Value[..8]} start-subscription-ready dispatches={result.Dispatches.Count} processes={result.Processes.Tasks.Count} startFailures={failures.Count} readyBlocked={result.BlockedDiagnostics.Count}");
         startFailures.AddRange(failures.Select(failure =>

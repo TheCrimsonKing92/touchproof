@@ -55,8 +55,10 @@ public static class GoalRepositoryWorkerPreparation
 
     internal static IReadOnlyList<string> Commit(
         Goal goal, TaskSpec task, bool shouldCommitDirtyWorktree,
-        string standardOutput, string standardError, DispatchWorktreeCommitter committer)
+        string standardOutput, string standardError, DispatchWorktreeCommitter committer,
+        out (string Worktree, WorktreeScanDeadlineFailure Failure)? deadline)
     {
+        deadline = null;
         var failures = new List<string>();
         foreach (var target in ResolveTargets(goal, task.RequiredRole))
         {
@@ -67,6 +69,11 @@ public static class GoalRepositoryWorkerPreparation
                 var branch = GoalRepositoryWorktreeLayout.BranchName(goal.Id, target.Key);
                 var inspection = committer.InspectGoalWorktree(target.WorktreePath, goal.Id,
                     dispatch.DispatchedAt, forceRefresh: true, expectedBranch: branch);
+                if (inspection.ScanDeadline is { } beforeDeadline)
+                {
+                    deadline = (target.WorktreePath, beforeDeadline);
+                    break;
+                }
                 if (!inspection.IsAvailable)
                 {
                     failures.Add($"repository={target.Key}; worktree inspection refused; " +
@@ -85,6 +92,11 @@ public static class GoalRepositoryWorkerPreparation
                     ? committer.InspectGoalWorktree(target.WorktreePath, goal.Id,
                         dispatch.DispatchedAt, forceRefresh: true, expectedBranch: branch)
                     : inspection;
+                if (afterCommit.ScanDeadline is { } afterDeadline)
+                {
+                    deadline = (target.WorktreePath, afterDeadline);
+                    break;
+                }
                 if (!attempt.Succeeded || !afterCommit.IsAvailable || !afterCommit.Evidence.IsClean ||
                     !afterCommit.Evidence.HasRelevantCommitAfterDispatch)
                     failures.Add($"repository={target.Key}; " + DispatchWorktreeCommitter.BuildCommitOnBehalfFailureDiagnostic(

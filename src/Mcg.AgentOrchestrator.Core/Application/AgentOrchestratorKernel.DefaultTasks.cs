@@ -16,18 +16,18 @@ public sealed partial class AgentOrchestratorKernel
 
     private void Append(
         Goal goal, TaskId? taskId, ProgressKind kind, string message,
-        IReadOnlyList<OperatorGateRecord>? operatorGates = null,
-        DateTimeOffset? occurredAt = null,
+        IReadOnlyList<OperatorGateRecord>? operatorGates = null, DateTimeOffset? occurredAt = null,
         ConductorTickOutcomePayload? tickOutcome = null,
         ProgressFailurePayload? failure = null, DateTimeOffset? operatorIntentCreatedAt = null,
         PreTesterEvidenceEntry? preTesterEvidence = null, FindingEvidenceRequestReceipt? findingEvidenceRequest = null,
-        PreReviewMappingSuppressionReceipt? preReviewMappingSuppression = null, TaskRetryCauseReceipt? taskRetryCause = null)
+        PreReviewMappingSuppressionReceipt? preReviewMappingSuppression = null, TaskRetryCauseReceipt? taskRetryCause = null,
+        ProviderUnavailableHoldReceipt? providerUnavailableHold = null)
     {
         var progressEvent = new ProgressEvent(goal.Id, taskId, kind, message, occurredAt ?? _clock.UtcNow,
             OperatorGates: operatorGates, TickOutcome: tickOutcome, Failure: failure,
             OperatorIntentCreatedAt: operatorIntentCreatedAt, PreTesterEvidence: preTesterEvidence,
             FindingEvidenceRequest: findingEvidenceRequest, PreReviewMappingSuppression: preReviewMappingSuppression,
-            TaskRetryCause: taskRetryCause);
+            TaskRetryCause: taskRetryCause, ProviderUnavailableHold: providerUnavailableHold);
         goal.Append(progressEvent);
         _eventWriter.AppendTimelineEvent(progressEvent);
     }

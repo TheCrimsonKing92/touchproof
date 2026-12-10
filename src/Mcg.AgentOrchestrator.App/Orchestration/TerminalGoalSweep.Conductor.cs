@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Application;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -15,17 +16,31 @@ internal static partial class TerminalGoalSweep
         int buildRootReapIntervalSeconds,
         IReadOnlyDictionary<string, ConductorGoalReloadObservation> goalReloads,
         IReadOnlyDictionary<string, GoalStatus> evictedGoals,
-        IReadOnlySet<string> checkpointHeldGoalIds)
+        IReadOnlySet<string> checkpointHeldGoalIds,
+        BackgroundDispatchRunner dispatchRunner,
+        SweepReceiptDigestMetrics receiptDigests)
     {
+        receiptDigests.CollectRefresh(() =>
+        {
+            var operations = new GoalDispatchOperations();
+            foreach (var goal in kernel.Goals.ToArray())
+            {
+                try { ConductorTickStepLedger.Measure("refresh-dispatches", () => operations.RefreshDispatches(kernel, goal, dispatchRunner)); }
+                catch { /* per-goal isolation */ }
+            }
+        });
+
         var buildRootGoals = ObserveConductorBuildRootGoals(
             kernel, goalReloads, evictedGoals, checkpointHeldGoalIds, s_ownedRootState.BuildRootGate);
 
-        TerminalGoalSweepResult Sweep() => ConductorTickStepLedger.Measure("terminal-sweep-run", () => Run(
-            kernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, cache: cache,
-            cleanupHooks: cleanupHooks, workspace: workspace,
-            buildRootReapIntervalSeconds: buildRootReapIntervalSeconds, buildRootGoalObservation: buildRootGoals));
+        TerminalGoalSweepResult Sweep(SweepReceiptDigestMetrics? earlierDigests = null) =>
+            ConductorTickStepLedger.Measure("terminal-sweep-run", () => Run(
+                kernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, cache: cache,
+                cleanupHooks: cleanupHooks, dispatchRunner: dispatchRunner, workspace: workspace,
+                buildRootReapIntervalSeconds: buildRootReapIntervalSeconds, buildRootGoalObservation: buildRootGoals,
+                receiptDigests: earlierDigests));
 
-        var terminalSweep = Sweep();
+        var terminalSweep = Sweep(receiptDigests);
         var remediation = ConductorTickStepLedger.Measure("reconcile-remediation", () => coordinator.Process(terminalSweep, admitRemedies));
         if (remediation.RemedySucceeded)
             terminalSweep = Sweep().PreserveTerminalizationsFrom(terminalSweep);

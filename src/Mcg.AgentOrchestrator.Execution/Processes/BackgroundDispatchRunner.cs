@@ -609,51 +609,10 @@ public sealed partial class BackgroundDispatchRunner
     /// </summary>
     public int SweepExitedProcesses(AgentOrchestratorKernel kernel, GoalId? onlyGoalId = null)
     {
-        var reconciled = 0;
-        var processInspection = new ProcessInspectionSnapshotScope(_processCommandLineSnapshotFactory);
-        foreach (var goal in kernel.Goals.Where(goal => onlyGoalId is null || goal.Id == onlyGoalId))
-        {
-            foreach (var task in goal.Tasks)
-            {
-                var process = task.LastProcess;
-                if (!DispatchExitSweepEligibility.IsEligibleForExitSweep(task, process))
-                {
-                    continue;
-                }
-                if (ShouldDeferProcessReconciliationForOperatorCancelIntent(goal.Id, task))
-                    continue;
-                var recoveryDecision = _recoveryPolicy.Evaluate(process, _recoveryService.AnyTrackedProcessStillRunning(process));
-                if (!_recoveryService.TryCompleteFromExitFile(
-                        process,
-                        recoveryDecision,
-                        heartbeat => RecordProviderSessionFromHeartbeat(
-                            kernel,
-                            goal.Id,
-                            task.Id,
-                            kernel.GetTask(goal.Id, task.Id),
-                            heartbeat),
-                        out var verdict))
-                {
-                    continue;
-                }
-                var outcome = verdict.Kind == DispatchProcessVerdictKind.CompletedFromExitFile
-                    ? TryBuildPlannerSampleHold(task, process) ?? _completedProcessOutcomeBuilder.Build(
-                        kernel,
-                        goal.Id,
-                        task.Id,
-                        process,
-                        verdict.ExitCode!.Value,
-                        verdict.Diagnostic,
-                        verdict.RecoveryDecision)
-                    : new DispatchRefreshOutcome(process, null, RecoveryDecision: verdict.RecoveryDecision);
-                outcome = DispatchExitSweepEligibility.FenceAutoRequeue(task, outcome);
-                ApplyRefreshOutcomeAndWriteDiagnostics(kernel, goal.Id, task.Id, outcome, processInspection.Get);
-                if (outcome.RecoveryDecision?.Action != DispatchRecoveryAction.Hold)
-                {
-                    reconciled++;
-                }
-            }
-        }
+        var receiptDigests = new SweepReceiptDigestMetrics(TimeProvider.System);
+        var reconciled = SweepExitedProcesses(kernel, onlyGoalId, receiptDigests);
+        foreach (var deadline in receiptDigests.Deadlines)
+            Console.Error.WriteLine(deadline.Format());
         return reconciled;
     }
 
@@ -737,9 +696,17 @@ public sealed partial class BackgroundDispatchRunner
                 var standardError = _processLogReader.ReadBestEffort(processRecord, processRecord.StandardErrorPath);
                 return standardOutput.FinalOutputSeen || standardError.FinalOutputSeen;
             },
-            hasWorktreeProgress: () => HasRecoveryWorktreeProgress(task, processRecord, goalId),
+            inspectWorktreeProgress: () => task.LastDispatch is { } dispatch
+                ? _worktreeCommitter.InspectGoalWorktree(processRecord.WorkingDirectory, goalId, dispatch.DispatchedAt)
+                : null,
             heartbeatObserved: heartbeat =>
                 RecordProviderSessionFromHeartbeat(kernel, goalId, taskId, task, heartbeat));
+
+        if ((verdict.ScanDeadline ?? verdict.WorktreeInspectionStatus.ScanDeadline) is { } scanDeadline)
+        {
+            SweepReceiptDigestMetrics.ReportDeadline(SweepReceiptDigestMetrics.ActiveRefresh, new(goalId, taskId,
+                BuildDispatchId(goalId, taskId, task.LastDispatch!), processRecord.WorkingDirectory, scanDeadline));
+        }
 
         if (verdict.Kind == DispatchProcessVerdictKind.CompletedFromExitFile)
         {
@@ -845,14 +812,7 @@ public sealed partial class BackgroundDispatchRunner
                 : DispatchWorktreeInspectionStatus.Unavailable(
                     processRecord.WorkingDirectory,
                     inspection.UnavailableReason ?? "unknown",
-                    inspection.GitReceipt);
-    }
-
-    private bool HasRecoveryWorktreeProgress(TaskSpec task, TaskProcessRecord processRecord, GoalId goalId)
-    {
-        return task.LastDispatch is { } dispatch &&
-            _worktreeCommitter.TryInspectGoalWorktree(processRecord.WorkingDirectory, goalId, dispatch.DispatchedAt, out var worktree) &&
-            (worktree.HasCommitAfterDispatch || !worktree.IsClean);
+                    inspection.GitReceipt) with { ScanDeadline = inspection.ScanDeadline };
     }
 
     public static void ApplyRefreshOutcome(
@@ -1206,9 +1166,10 @@ public sealed partial class BackgroundDispatchRunner
 
     internal static IReadOnlyList<string> CommitRepositoryWorktreeEdits(
         Goal goal, TaskSpec task, bool shouldCommitDirtyWorktree,
-        string standardOutput, string standardError, DispatchWorktreeCommitter committer)
+        string standardOutput, string standardError, DispatchWorktreeCommitter committer,
+        out (string Worktree, WorktreeScanDeadlineFailure Failure)? deadline)
         => GoalRepositoryWorkerPreparation.Commit(goal, task, shouldCommitDirtyWorktree,
-            standardOutput, standardError, committer);
+            standardOutput, standardError, committer, out deadline);
 
     internal static bool RequiresFileChangeEvidence(TaskSpec task)
     {

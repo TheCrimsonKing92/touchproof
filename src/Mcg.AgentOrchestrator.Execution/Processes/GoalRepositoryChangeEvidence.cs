@@ -14,8 +14,10 @@ internal sealed class GoalRepositoryChangeEvidence
     public string ChangedPathsSummary => Summarize(_repositories.Select(entry => entry.ChangedPathsSummary));
 
     public static GoalRepositoryChangeEvidence Collect(
-        Goal goal, TaskSpec task, DateTimeOffset dispatchedAt, DispatchWorktreeCommitter committer)
+        Goal goal, TaskSpec task, DateTimeOffset dispatchedAt, DispatchWorktreeCommitter committer,
+        out (string Worktree, WorktreeScanDeadlineFailure Failure)? deadline)
     {
+        deadline = null;
         var entries = new List<Entry>();
         var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var target in GoalRepositoryWorkerPreparation.ResolveTargets(goal, task.RequiredRole))
@@ -28,6 +30,11 @@ internal sealed class GoalRepositoryChangeEvidence
                 GoalRepositoryWorkerPreparation.ValidateTarget(target, goal.Id, new SystemWorkerSandboxFileSystem());
                 var inspection = committer.InspectGoalWorktree(target.WorktreePath, goal.Id, dispatchedAt,
                     forceRefresh: true, expectedBranch: GoalRepositoryWorktreeLayout.BranchName(goal.Id, target.Key));
+                if (inspection.ScanDeadline is { } scanDeadline)
+                {
+                    deadline = (target.WorktreePath, scanDeadline);
+                    break;
+                }
                 entries.Add(inspection.IsAvailable
                     ? new Entry(path, inspection.Evidence,
                         string.Join(" | ", inspection.Evidence.ChangedPaths.Select(changed => $"{target.Key}:{changed}")))

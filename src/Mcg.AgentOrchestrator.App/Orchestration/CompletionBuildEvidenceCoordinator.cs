@@ -83,7 +83,12 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         if (operation is null)
         {
             if (!WorktreeTreeDigest.TryCompute(request.WorktreeRoot, out var digest, out var reason, out var failure))
-                throw new InvalidOperationException($"Completion build candidate identity unavailable: {WorktreeTreeDigestFailure.WithDetail(reason, failure)}");
+            {
+                var diagnostic = $"Completion build candidate identity unavailable: {WorktreeTreeDigestFailure.WithDetail(reason, failure)}";
+                if (failure?.ScanDeadline is { } deadline)
+                    throw new CompletionBuildScanDeadlineException(deadline, diagnostic);
+                throw new InvalidOperationException(diagnostic);
+            }
             using var owner = Process.GetCurrentProcess();
             var id = Guid.NewGuid().ToString("N");
             operation = new CompletionBuildEvidenceOperation(id, goalId.Value, taskId.Value,
@@ -165,12 +170,29 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         var task = kernel.GetTask(goal.Id, new TaskId(operation.TaskId));
         if (operation.IsPending && (task.Status == WorkTaskStatus.Cancelled || task.LastDispatch?.DispatchedAt != operation.DispatchAt))
             return Terminal(kernel, goal, operation, CompletionBuildEvidencePhase.Cancelled, "Originating dispatch was cancelled or superseded.");
-        if (!WorktreeTreeDigest.TryCompute(request.WorktreeRoot, out var digest, out _) ||
-            digest != operation.TreeDigest || !NormalizeProjects(request.Projects).SequenceEqual(operation.Projects) ||
+        if (!NormalizeProjects(request.Projects).SequenceEqual(operation.Projects) ||
             (request.BuildTargets is null ? operation.BuildTargets is not null :
                 operation.BuildTargets is null || !request.BuildTargets.SequenceEqual(operation.BuildTargets)) ||
             !string.Equals(Path.GetFullPath(request.WorktreeRoot), operation.WorktreeRoot, StringComparison.OrdinalIgnoreCase))
             return Terminal(kernel, goal, operation, CompletionBuildEvidencePhase.StaleCandidate, "Completion build candidate or required projects changed.");
+        var sweepEvaluation = SweepReceiptDigestEvaluation.ForRoot(request.WorktreeRoot);
+        if (sweepEvaluation?.PollingPendingOperation != true && (!operation.IsPending || sweepEvaluation is null))
+        {
+            if (!WorktreeTreeDigest.TryCompute(request.WorktreeRoot, out var digest, out _, out var failure))
+            {
+                if (failure?.ScanDeadline is { } deadline)
+                {
+                    if (sweepEvaluation is not null)
+                        throw new CompletionBuildScanDeadlineException(deadline, failure.Describe());
+                    return operation;
+                }
+                return Terminal(kernel, goal, operation, CompletionBuildEvidencePhase.StaleCandidate,
+                    "Completion build candidate or required projects changed.");
+            }
+            if (digest != operation.TreeDigest)
+                return Terminal(kernel, goal, operation, CompletionBuildEvidencePhase.StaleCandidate,
+                    "Completion build candidate or required projects changed.");
+        }
         if (!operation.IsPending) return operation;
         if (operation.ChildPid is null && _utcNow() >= operation.Deadline)
             return Terminal(kernel, goal, operation, CompletionBuildEvidencePhase.TimedOut, "Completion build evidence exceeded its deadline.");
@@ -297,7 +319,7 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         if (!target.Matches(saved) || !operation.HasSameOrigin(saved))
             throw new InvalidOperationException("Completion build operation authority changed.");
         ValidateOrigin(kernel.GetTask(goalId, taskId), goalId, saved);
-        kernel.RecordCompletionBuildEvidence(goalId, taskId, saved);
+        RecordObservedOperation(kernel, saved);
         return saved;
     }
 
@@ -464,14 +486,19 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         {
             var remaining = operation.Deadline - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero) throw new OperationCanceledException();
-            if (!WorktreeTreeDigest.TryCompute(operation.WorktreeRoot, out var digest, out _) || digest != operation.TreeDigest)
+            var candidateAvailable = WorktreeTreeDigest.TryCompute(operation.WorktreeRoot, out var digest, out var reason, out var failure);
+            if (failure?.ScanDeadline is not null)
+                result = operation with { Phase = CompletionBuildEvidencePhase.ApparatusFailure,
+                    Diagnostic = WorktreeTreeDigestFailure.WithDetail(reason, failure) };
+            else if (!candidateAvailable || digest != operation.TreeDigest)
                 result = operation with { Phase = CompletionBuildEvidencePhase.StaleCandidate, Diagnostic = "Candidate changed before build authorization." };
             else if (operation.BuildTargets is not null)
             {
                 using var qos = BuildLaunchQosSweep.Begin("completion-build", args[1], operation.GoalId,
                     Environment.ProcessId, BuildLaunchQosSweep.RootAndDescendants);
-                var receiptPath = Path.Combine(DotnetBuildStorageLayout.GoalArtifactsPath(goal.Id), WorkerBuildReceipt.FileName);
-                var placement = NonHomeCompletionBuild.Run(operation, receiptPath);
+                var storageRoot = DotnetBuildStorageLayout.CaptureStorageRoot();
+                var receiptPath = Path.Combine(DotnetBuildStorageLayout.GoalArtifactsPath(goal.Id, storageRoot), WorkerBuildReceipt.FileName);
+                var placement = NonHomeCompletionBuild.Run(operation, receiptPath, storageRoot);
                 result = operation with
                 {
                     Phase = placement.Phase, BuildExitCode = placement.BuildExitCode, Diagnostic = placement.Diagnostic

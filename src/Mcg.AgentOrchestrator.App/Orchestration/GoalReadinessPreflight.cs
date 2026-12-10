@@ -313,7 +313,8 @@ public static class GoalReadinessPreflight
                 task.Status,
                 TaskComplexityEstimator.Estimate(task.Description, goal.Objective, task.RequiredRole),
                 InventoryModelAssignment.IsInventoryId(task.AssignedAgentId) ||
-                    task.AssignedAgentId is not null && agents.Any(agent => agent.Id == task.AssignedAgentId),
+                    agents.Any(agent => agent.Id == task.AssignedAgentId) ||
+                    AssignedAgentResolver.FindOmittedDefaultSeat(task, agents) is not null,
                 InferFileScopes(goal, task)))
             .ToArray();
     }

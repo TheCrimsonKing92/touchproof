@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Application;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -17,10 +18,14 @@ public sealed class WorkerBuildMissingEvidenceRecoveryTests
         Assert.Equal(WorkerBuildEvidenceGap.MissingApplicableInvocation, Consume(fixture).Gap);
         Assert.True(WorktreeTreeDigest.TryCompute(dispatch.WorkingDirectory, out var digest, out _));
 
-        Runner(fixture).RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+        var initialRefresh = new SweepReceiptDigestMetrics(TimeProvider.System);
+        var initialRunner = Runner(fixture);
+        initialRefresh.CollectRefresh(() =>
+            new GoalDispatchOperations().RefreshDispatches(fixture.Kernel, fixture.Goal, initialRunner));
 
         var operation = fixture.Task.CompletionBuildEvidence!;
         Assert.True(operation.IsPending);
+        Assert.Equal(1, initialRefresh.Attempts);
         Assert.Equal(digest, operation.TreeDigest);
         Assert.Equal(new[] { "src/Feature/Feature.csproj" }, operation.Projects);
         Assert.Equal(dispatch.DispatchedAt, operation.DispatchAt);
@@ -92,6 +97,55 @@ public sealed class WorkerBuildMissingEvidenceRecoveryTests
         Assert.Equal(1, fixture.Launches);
         Assert.Equal(1, fixture.Authorizations);
         Assert.Null(fixture.Task.LastVerification);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingOutcome_AdoptsTerminalBuildWithFreshReceiptAndDigest(bool candidateChanged)
+    {
+        var fixture = Fixture();
+        var stale = AgentOrchestratorKernel.FromSnapshot(fixture.Kernel.ExportSnapshot(), fixture.Clock);
+        Runner(fixture).RefreshLatestProcess(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+        var pending = Assert.IsType<CompletionBuildEvidenceOperation>(fixture.Task.CompletionBuildEvidence);
+        Assert.True(pending.IsPending);
+        Assert.False(File.Exists(fixture.ReceiptPath));
+        var source = Path.Combine(pending.WorktreeRoot, "src", "Feature", "Feature.cs");
+        var builtContents = File.ReadAllText(source);
+        if (candidateChanged) File.AppendAllText(source, "\n// stale snapshot\n");
+
+        var metrics = new SweepReceiptDigestMetrics(TimeProvider.System);
+        var publications = 0;
+        var coordinator = fixture.Coordinator(utcNow: () =>
+        {
+            // The stale caller has evaluated the receipt and computed its launch digest.
+            // Publish the competing result before that caller tries to store its launch intent.
+            Assert.Equal(1, ++publications);
+            Assert.Equal(1, metrics.Attempts);
+            Assert.Null(stale.GetTask(fixture.GoalId, fixture.TaskId).CompletionBuildEvidence);
+            using var competingEvidence = new SweepReceiptDigestEvaluation(pending.WorktreeRoot, null);
+            if (candidateChanged) File.WriteAllText(source, builtContents);
+            fixture.Release();
+            var terminal = fixture.Coordinator().ReconcileAttached(fixture.Kernel, fixture.GoalId,
+                fixture.TaskId, CompletionBuildEvidenceTarget.From(pending));
+            Assert.Equal(CompletionBuildEvidencePhase.Success, terminal.Phase);
+            Assert.True(terminal.CustodyReleased);
+            return fixture.Clock.UtcNow;
+        });
+        var runner = Runner(fixture, coordinator);
+        metrics.CollectRefresh(() => new GoalDispatchOperations().RefreshDispatches(stale,
+            stale.GetGoal(fixture.GoalId), runner));
+
+        var completed = stale.GetTask(fixture.GoalId, fixture.TaskId);
+        Assert.Equal(1, publications);
+        Assert.Equal(2, metrics.Attempts); // One before publication and one after terminal adoption.
+        Assert.Equal(pending.Id, completed.CompletionBuildEvidence!.Id);
+        Assert.Equal(CompletionBuildEvidencePhase.Success, completed.CompletionBuildEvidence.Phase);
+        Assert.True(completed.CompletionBuildEvidence.Applied);
+        Assert.Equal(WorkTaskStatus.Completed, completed.Status);
+        Assert.True(completed.LastVerification!.Succeeded);
+        Assert.NotNull(completed.LastDispatch!.ResultCommit);
+        Assert.Equal(1, fixture.Launches);
     }
 
     [Fact]
@@ -377,8 +431,9 @@ public sealed class WorkerBuildMissingEvidenceRecoveryTests
     private static WorkerBuildConsumption Consume(CompletionBuildEvidenceFixture fixture) =>
         Operations(fixture).Consume(fixture.Kernel, fixture.GoalId, fixture.TaskId, ["src/Feature/Feature.cs"], ["src/Feature/Feature.cs"]);
 
-    private static BackgroundDispatchRunner Runner(CompletionBuildEvidenceFixture fixture) =>
-        new(fixture.Clock, isStillRunning: _ => false, completionBuildEvidence: fixture.Coordinator(),
+    private static BackgroundDispatchRunner Runner(CompletionBuildEvidenceFixture fixture,
+        CompletionBuildEvidenceCoordinator? coordinator = null) =>
+        new(fixture.Clock, isStillRunning: _ => false, completionBuildEvidence: coordinator ?? fixture.Coordinator(),
             resolveWorkerBuildReceiptPath: _ => fixture.ReceiptPath) { WorkerBuildInvocations = Operations(fixture) };
 
     private static void AssertConductorHold(CompletionBuildEvidenceFixture fixture)

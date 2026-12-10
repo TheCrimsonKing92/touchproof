@@ -8,6 +8,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 [Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class AdvanceLoopTests
 {
+    private static readonly WorkerProfile ApiFallbackWorkerProfile =
+        new("advance-loop-test", "Write-Output {subscriptionModelName}");
+
     private static string CreateTempDirectory()
     {
         var path = InfrastructureTestSupport.CreateTempDirectory();
@@ -321,7 +324,7 @@ public sealed class AdvanceLoopTests
     var workspace = OrchestratorWorkspace.ForDirectory(root);
     WorkerProfileStore.Save(
         workspace.WorkerProfilePath,
-        WorkerProfileCatalog.Default().Upsert(new WorkerProfile("codex-cli", "Write-Output {promptPath}")));
+        new WorkerProfileCatalog([ApiFallbackWorkerProfile]));
     var kernel = new AgentOrchestratorKernel();
     var task = new TaskSpec(TaskId.New(), "Avoid surprise API spend", AgentRole.Developer, "Record explicit verification.");
     var goal = CreateRefinedGoal(kernel, "Prefer subscription should not fall back automatically", [task]);
@@ -332,7 +335,7 @@ public sealed class AdvanceLoopTests
         AgentRole.Developer,
         new ModelProfile("Fake", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey),
         ExecutionPolicy: AgentExecutionPolicy.PreferSubscription,
-        Subscription: new SubscriptionLaunchProfile("codex-cli"));
+        Subscription: new SubscriptionLaunchProfile(ApiFallbackWorkerProfile.Name));
     var provider = new FakeSmokeProvider();
 
     var result = await new GoalAdvancementOperations().AdvanceGoalUntilBlockedAsync(
@@ -343,13 +346,13 @@ public sealed class AdvanceLoopTests
         goal);
 
     Assert.True(result.Executed);
-    Assert.Equal(2, result.StepCount);
+    Assert.True(result.StepCount == 2, result.StopReason);
     Assert.Equal(NextActionAutomationKind.DelegatePendingTask, result.Steps[0].AutomationKind);
     Assert.Equal(NextActionAutomationKind.RunAssignedTask, result.Steps[1].AutomationKind);
     Assert.Equal(NextActionKind.ExecuteRecordedDispatch, result.BlockingAction!.Kind);
     Assert.Contains("stopped before starting recorded dispatch", result.StopReason, StringComparison.Ordinal);
     Assert.Equal(WorkTaskStatus.Running, task.Status);
-    Assert.True(task.LastDispatch is not null);
+    Assert.Equal(ApiFallbackWorkerProfile.Name, task.LastDispatch?.WorkerName);
     Assert.True(task.LastProcess is null);
     Assert.True(task.LastExecution is null);
     Assert.True(provider.LastRequest is null);
@@ -361,7 +364,7 @@ public sealed class AdvanceLoopTests
     var workspace = OrchestratorWorkspace.ForDirectory(root);
     WorkerProfileStore.Save(
         workspace.WorkerProfilePath,
-        WorkerProfileCatalog.Default().Upsert(new WorkerProfile("codex-cli", "Write-Output {promptPath}")));
+        new WorkerProfileCatalog([ApiFallbackWorkerProfile]));
     var kernel = new AgentOrchestratorKernel();
     var task = new TaskSpec(TaskId.New(), "Allow explicit fallback", AgentRole.Developer, "Record explicit verification.");
     var goal = CreateRefinedGoal(kernel, "Any available may fall back", [task]);
@@ -372,7 +375,7 @@ public sealed class AdvanceLoopTests
         AgentRole.Developer,
         new ModelProfile("Fake", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey),
         ExecutionPolicy: AgentExecutionPolicy.AnyAvailable,
-        Subscription: new SubscriptionLaunchProfile("codex-cli"));
+        Subscription: new SubscriptionLaunchProfile(ApiFallbackWorkerProfile.Name));
 
     var provider = new FakeSmokeProvider();
 
@@ -384,13 +387,13 @@ public sealed class AdvanceLoopTests
         goal);
 
     Assert.True(result.Executed);
-    Assert.Equal(2, result.StepCount);
+    Assert.True(result.StepCount == 2, result.StopReason);
     Assert.Equal(NextActionAutomationKind.DelegatePendingTask, result.Steps[0].AutomationKind);
     Assert.Equal(NextActionAutomationKind.RunAssignedTask, result.Steps[1].AutomationKind);
     Assert.Equal(NextActionKind.ExecuteRecordedDispatch, result.BlockingAction!.Kind);
     Assert.Contains("stopped before starting recorded dispatch", result.StopReason, StringComparison.Ordinal);
     Assert.Equal(WorkTaskStatus.Running, task.Status);
-    Assert.True(task.LastDispatch is not null);
+    Assert.Equal(ApiFallbackWorkerProfile.Name, task.LastDispatch?.WorkerName);
     Assert.True(task.LastProcess is null);
     Assert.True(task.LastExecution is null);
     Assert.True(provider.LastRequest is null);
@@ -403,7 +406,7 @@ public sealed class AdvanceLoopTests
     var workspace = OrchestratorWorkspace.ForDirectory(root);
     WorkerProfileStore.Save(
         workspace.WorkerProfilePath,
-        WorkerProfileCatalog.Default().Upsert(new WorkerProfile("codex-cli", "Write-Output {promptPath}")));
+        new WorkerProfileCatalog([ApiFallbackWorkerProfile]));
     var kernel = new AgentOrchestratorKernel();
     var task = new TaskSpec(TaskId.New(), "Allow explicit fallback", AgentRole.Developer, "Record explicit verification.");
     var goal = CreateRefinedGoal(kernel, "Any available may fall back when run explicitly", [task]);
@@ -413,7 +416,7 @@ public sealed class AdvanceLoopTests
         AgentRole.Developer,
         new ModelProfile("Fake", "fake-model", ModelCapability.Text, SubscriptionMode.ApiKey),
         ExecutionPolicy: AgentExecutionPolicy.AnyAvailable,
-        Subscription: new SubscriptionLaunchProfile("codex-cli"));
+        Subscription: new SubscriptionLaunchProfile(ApiFallbackWorkerProfile.Name));
     kernel.ActivateGoal(goal.Id, [agent]);
     EnsureGoalWorktree(root, goal.Id);
     var provider = new FakeSmokeProvider();
@@ -425,11 +428,11 @@ public sealed class AdvanceLoopTests
         workspace,
         goal);
 
-    Assert.True(result.Executed);
+    Assert.True(result.Executed, result.Message);
     Assert.Equal(NextActionAutomationKind.RunAssignedTask, result.AutomationKind);
     Assert.Contains("Run the assigned model-backed task", result.Message, StringComparison.Ordinal);
     Assert.Equal(WorkTaskStatus.Running, task.Status);
-    Assert.True(task.LastDispatch is not null);
+    Assert.Equal(ApiFallbackWorkerProfile.Name, task.LastDispatch?.WorkerName);
     Assert.True(task.LastProcess is null);
     Assert.True(task.LastExecution is null);
     Assert.True(provider.LastRequest is null);
@@ -1202,6 +1205,7 @@ private static AgentDefinition CreateSubscriptionAgent(AgentRole role)
     kernel.ActivateGoal(goal.Id, agents);
     var task = goal.Tasks.Single();
     var now = DateTimeOffset.UtcNow;
+    SaveSignedInCodexObservation(workspace, now);
     var retryTime = now.AddHours(1);
     kernel.RecordTaskDispatch(goal.Id, task.Id, new TaskDispatchRecord("codex-cli", "codex exec", workspace.ExecutionDirectory, now, WorkerProviderKind: ProviderKind.OpenAICodexCli));
     kernel.RecordDispatchExecutionResult(goal.Id, task.Id, new TaskVerificationRecord(
@@ -1230,6 +1234,7 @@ private static AgentDefinition CreateSubscriptionAgent(AgentRole role)
 {
     var root = CreateTempDirectory();
     var workspace = OrchestratorWorkspace.ForDirectory(root);
+    SaveSignedInCodexObservation(workspace, DateTimeOffset.UtcNow);
     var kernel = new AgentOrchestratorKernel();
     var objective = "Design and implement a production multi-tenant distributed architecture " + new string('o', 5000);
     var task = new TaskSpec(
@@ -1264,6 +1269,12 @@ private static AgentDefinition CreateSubscriptionAgent(AgentRole role)
     Assert.False(blocked.StopReason.Contains("--confirm-large-paid-subscription-start", StringComparison.Ordinal));
     Assert.True(task.LastDispatch is not null);
 }
+
+private static void SaveSignedInCodexObservation(OrchestratorWorkspace workspace, DateTimeOffset observedAt) =>
+    new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveProviderConnectionObservationAsync(
+        "codex-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+            ProviderConnectionResult.SignedIn, ObservedAt: observedAt)).GetAwaiter().GetResult();
+
 private static Goal CreateRefinedGoal(AgentOrchestratorKernel kernel, string objective, IReadOnlyList<TaskSpec> tasks)
 {
     var goal = kernel.CreateGoal(objective, tasks);

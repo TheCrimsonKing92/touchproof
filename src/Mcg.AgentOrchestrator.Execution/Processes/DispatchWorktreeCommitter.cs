@@ -9,6 +9,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed class DispatchWorktreeCommitter
 {
     private readonly Func<string, string[], GitCli.GitResult> _runGit;
+    private readonly bool _useInProcessStatus;
     private readonly Func<string, string, string?>? _resolveRevision;
     private readonly Func<string, bool> _directoryExists;
     private readonly Func<string, bool> _fileExists;
@@ -22,11 +23,8 @@ internal sealed class DispatchWorktreeCommitter
         Action? beforeWorktreeInspection = null,
         Func<string, string, string?>? resolveRevision = null)
     {
-        _runGit = runGit ?? ((workingDirectory, arguments) =>
-            arguments is ["status", "--short", "--untracked-files=all"] &&
-            WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchWorktreeCommitter.InspectGoalWorktreeCore",
-                WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status)
-                ? status : GitCli.Run(workingDirectory, arguments));
+        _runGit = runGit ?? GitCli.Run;
+        _useInProcessStatus = runGit is null;
         _resolveRevision = runGit is null ? resolveRevision ??
             ((directory, revision) => GitRevisionReader.Shared.TryResolve(directory, revision, out var id) ? id : null) : null;
         _directoryExists = directoryExists ?? Directory.Exists;
@@ -326,7 +324,19 @@ internal sealed class DispatchWorktreeCommitter
         var resolved = _resolveRevision?.Invoke(workingDirectory, "HEAD");
         var head = resolved is not null ? new GitCli.GitResult(0, resolved + "\n", "") :
             _runGit(workingDirectory, ["rev-parse", "HEAD"]);
-        var status = _runGit(workingDirectory, ["status", "--short", "--untracked-files=all"]);
+        GitCli.GitResult status;
+        WorktreeScanDeadlineFailure? statusDeadline = null;
+        if (!_useInProcessStatus ||
+            !WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchWorktreeCommitter.InspectGoalWorktreeCore",
+                WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out status, out statusDeadline))
+        {
+            if (statusDeadline is { } deadline)
+                return GoalWorktreeInspectionResult.Unavailable(WorktreeScanDeadlineFailure.Kind,
+                    $"operation=status; entries={deadline.EntriesObserved}; elapsed_ms={deadline.ElapsedMs}")
+                    with { ScanDeadline = deadline };
+
+            status = _runGit(workingDirectory, ["status", "--short", "--untracked-files=all"]);
+        }
         var dispatch = _runGit(workingDirectory, ["log", "--format=%H", $"--since={dispatchedAt:O}"]);
         var changedPaths = _runGit(workingDirectory, ["log", "--name-only", "--format=", $"--since={dispatchedAt:O}"]);
         var failedGitOperation = new[]
@@ -433,6 +443,8 @@ internal sealed record GoalWorktreeInspectionResult(
     string? UnavailableReason,
     string GitReceipt)
 {
+    internal WorktreeScanDeadlineFailure? ScanDeadline { get; init; }
+
     public static GoalWorktreeInspectionResult Available(GoalWorktreeDispatchEvidence evidence) =>
         new(true, false, evidence, null, "git-inspection-succeeded");
 

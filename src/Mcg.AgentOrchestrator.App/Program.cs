@@ -345,6 +345,9 @@ catch (Exception ex)
     return 1;
 }
 
+var execution = commandCapability == CliCommandCapability.Execution;
+var isConductLoop = CliPersistentStateRunner.IsConductLoop(startupArgs);
+
 if (GoalBoardCommand.IsBoardCommand(startupArgs))
 {
     return ExitCompletedStartupCommand(ProgramStartupLifecycle.RunGoalBoard(startupArgs, workspace));
@@ -577,7 +580,7 @@ try
 {
     cleanupContext = new WorktreeCleanupContext(OrphanSweepHostWiring.Create(
         workspace, WorktreeCleanupConfiguration.Load(AppContext.BaseDirectory),
-        CliPersistentStateRunner.IsConductLoop(startupArgs)));
+        isConductLoop));
 }
 catch (Exception ex)
 {
@@ -603,17 +606,27 @@ if (IsGoalEventsFollowCommand(startupArgs))
     }
 }
 
-var (providers, agentFallback) = StartupProviderComposition.Create(commandCapability == CliCommandCapability.Execution);
-var agents = AgentCatalogStore.Load(workspace.AgentCatalogPath, agentFallback).Agents;
+var (providers, agentFallback) = StartupProviderComposition.Create(execution);
 var workerProfiles = WorkerProfileStore.Load(workspace.WorkerProfilePath);
+IReadOnlyList<AgentDefinition> agents;
 if (startupArgs.Count > 0 && startupArgs[0].Equals("prototype", StringComparison.OrdinalIgnoreCase))
 {
-    var objective = startupArgs.Count > 1 ? string.Join(' ', startupArgs.Skip(1)) : "Create a Windows-based agent orchestrator";
-    var prototypeKernel = new AgentOrchestratorKernel();
-    var prototypeGoal = GoalLifecycleCommands.CreateAndActivateGoal(prototypeKernel, agents, objective);
-    GoalTextView.PrintGoal(prototypeGoal);
-    TaskTimelineTextView.PrintTimeline(prototypeGoal);
-    return 0;
+    try
+    {
+        await DiscoverFirstRunRosterAsync();
+        agents = LoadAgents();
+        var objective = startupArgs.Count > 1 ? string.Join(' ', startupArgs.Skip(1)) : "Create a Windows-based agent orchestrator";
+        var prototypeKernel = new AgentOrchestratorKernel();
+        var prototypeGoal = GoalLifecycleCommands.CreateAndActivateGoal(prototypeKernel, agents, objective);
+        GoalTextView.PrintGoal(prototypeGoal);
+        TaskTimelineTextView.PrintTimeline(prototypeGoal);
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine(ProgramStartupErrorFormatter.Format(ex));
+        return ExitCompletedStartupCommand(1);
+    }
 }
 
 if (CliPersistentStateRunner.IsGoalIntakeStatusCommand(startupArgs))
@@ -633,6 +646,7 @@ if (TrialCompareCliCommand.RequiresHistoricalState(startupArgs))
 {
     try
     {
+        agents = LoadAgents();
         var historicalStateRepository = SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath);
         CliReadOnlyCommandRunner.ExecuteHistoricalTrialCompare(
             startupArgs,
@@ -665,6 +679,7 @@ if (CliPersistentStateRunner.SkipsKernelState(startupArgs))
     Goal? commandCurrentGoal = null;
     try
     {
+        agents = LoadAgents();
         CliCommandDispatcher.ExecuteCommand(startupArgs, commandKernel, workspace, ref agents, providers, ref workerProfiles, ref commandCurrentGoal, cleanupContext: cleanupContext);
         return ExitCompletedStartupCommand(0);
     }
@@ -697,7 +712,6 @@ Goal? currentGoal;
 bool stateHydrated;
 try
 {
-    var isConductLoop = CliPersistentStateRunner.IsConductLoop(startupArgs);
     var authorityTransferRequested =
         ProgramStartupLifecycle.IsAuthorityTransferRequested(startupArgs);
     if (isConductLoop)
@@ -718,10 +732,11 @@ try
     var defersStateUpgrade = !isConductLoop && WorkspaceStoreSetup.DefersStateUpgradeToLiveOwner(workspace, startupArgs);
     if (!isConductLoop && !defersStateUpgrade) ProgramStartupLifecycle.EnsureStateDbInitialized(startupArgs, workspace);
 
-    if (!defersStateUpgrade && commandCapability == CliCommandCapability.Execution &&
+    var initializesWorkerTracking = !defersStateUpgrade && execution &&
         !CliShadowStartCommand.IsNoDispatch(startupArgs) &&
         !CliArgumentParser.IsAskGoal(startupArgs) &&
-        !CliAttentionQueryCommand.IsAttentionQueryCommand(startupArgs))
+        !CliAttentionQueryCommand.IsAttentionQueryCommand(startupArgs);
+    if (initializesWorkerTracking)
     {
         ProgramStartupLifecycle.InitializeWorkerProcessTracking(
             RunsStartupCleanup(startupArgs),
@@ -736,6 +751,15 @@ try
         : new SqliteOrchestratorStateRepository(workspace.SqliteStatePath));
     (currentGoal, stateHydrated) = await StartupSqliteRetry.RunAsync(workspace.SqliteStatePath, "state-hydration",
         () => CliReadOnlyStartupHydration.PrepareStartupAsync(startupArgs, stateRepository));
+    if (initializesWorkerTracking && !CliReadOnlyCommandRunner.IsReadOnlyCommand(startupArgs) &&
+        !CliPersistentStateRunner.IsIntentOnlyAttentionCommand(startupArgs) &&
+        !RecordControlReceiptCommand.IsCommand(startupArgs) &&
+        stateRepository is IProviderConnectionEvidenceStore providerEvidence &&
+        await DiscoverFirstRunRosterAsync() is { } rosterDiscovery)
+    {
+        await rosterDiscovery.SaveObservationsAsync(providerEvidence);
+    }
+    agents = LoadAgents();
 }
 catch (Exception ex)
 {
@@ -886,6 +910,12 @@ while (true)
         Console.WriteLine($"Error: {ex.Message}");
     }
 }
+
+Task<FirstRunAgentRoster.Discovery?> DiscoverFirstRunRosterAsync() =>
+    FirstRunAgentRoster.EnsureAsync(workspace.AgentCatalogPath, execution, workerProfiles,
+        new ProviderConnectionStatusAdapters(workspace.RootDirectory), agentFallback);
+
+IReadOnlyList<AgentDefinition> LoadAgents() => AgentCatalogStore.Load(workspace.AgentCatalogPath, agentFallback).Agents;
 
 // Worktree cleanup remains lifecycle-owning. Worker registry setup and orphan classification are safe for
 // every command because reaping requires positive dead/recycled owner-process evidence.

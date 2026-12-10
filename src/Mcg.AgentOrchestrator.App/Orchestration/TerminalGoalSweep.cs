@@ -69,6 +69,8 @@ internal sealed record TerminalGoalSweepResult(
     public long MergeEvidenceDurationMs { get; init; }
     public long GoalsDurationMs { get; init; }
     public long OwnedRootDurationMs { get; init; }
+    public int ReceiptDigestCount { get; init; }
+    public long ReceiptDigestDurationMs { get; init; }
     public TerminalGoalSweepRunTiming RunTiming { get; init; } = TerminalGoalSweepRunTiming.None;
     public bool CacheConsulted { get; init; }
     public int GitSpawnCount { get; init; }
@@ -83,12 +85,18 @@ internal sealed record TerminalGoalSweepResult(
     public IReadOnlyList<string> Events => ProgressEvents ?? [];
     public IReadOnlyList<GoalId> ExplicitlyTerminalizedGoalIds => TerminalizedGoalIds ?? [];
 
+    internal TerminalGoalSweepResult AppendProgressEvents(params IEnumerable<string>[] events) =>
+        this with { ProgressEvents = [.. Events, .. events.SelectMany(batch => batch)] };
+
     public TerminalGoalSweepResult PreserveTerminalizationsFrom(TerminalGoalSweepResult prior)
     {
         ArgumentNullException.ThrowIfNull(prior);
         return this with
         {
             TerminalizationDecisions = prior.TerminalizationDecisions.Concat(TerminalizationDecisions).Distinct().ToArray(),
+            ProgressEvents = [.. prior.Events, .. Events],
+            ReceiptDigestCount = prior.ReceiptDigestCount + ReceiptDigestCount,
+            ReceiptDigestDurationMs = prior.ReceiptDigestDurationMs + ReceiptDigestDurationMs,
             TerminalizedGoalCount = prior.TerminalizedGoalCount + TerminalizedGoalCount,
             TerminalizedGoalIds = prior.ExplicitlyTerminalizedGoalIds
                 .Concat(ExplicitlyTerminalizedGoalIds)
@@ -423,13 +431,15 @@ internal static partial class TerminalGoalSweep
         BackgroundDispatchRunner? dispatchRunner = null,
         OrchestratorWorkspace? workspace = null,
         int buildRootReapIntervalSeconds = ConductorAutonomyPolicy.DefaultBuildRootReapIntervalSeconds,
-        IEnumerable<(GoalId Id, bool IsTerminal)>? buildRootGoalObservation = null)
+        IEnumerable<(GoalId Id, bool IsTerminal)>? buildRootGoalObservation = null,
+        SweepReceiptDigestMetrics? receiptDigests = null)
     {
         var runTiming = System.Diagnostics.Stopwatch.StartNew();
         var setupTiming = System.Diagnostics.Stopwatch.StartNew();
         gitRunner ??= DefaultGitRunner;
         var gitRunnerIdentity = gitRunner;
         var gitSpawnCounter = new GitSpawnCounter();
+        receiptDigests ??= new SweepReceiptDigestMetrics(TimeProvider.System);
         using var gitSpawnCounterScope = new GitSpawnCounterScope(gitSpawnCounter);
         gitSpawnCounterScope.Enter();
         GitCli.GitResult CountingGitRunner(string workingDirectory, IReadOnlyList<string> arguments)
@@ -659,7 +669,7 @@ internal static partial class TerminalGoalSweep
                 continue;
             }
 
-            var reconciled = dispatchRunner.SweepExitedProcesses(kernel, originalGoal.Id);
+            var reconciled = dispatchRunner.SweepExitedProcesses(kernel, originalGoal.Id, receiptDigests);
             if (reconciled > 0)
             {
                 repairs.Add(new TerminalGoalSweepRepair(
@@ -1058,6 +1068,7 @@ internal static partial class TerminalGoalSweep
             sweptGoalIds,
             terminalizedGoalCount,
             resolvedAttentionItemCount,
+            ProgressEvents: receiptDigests.Deadlines.Select(deadline => deadline.Format()).ToArray(),
             TerminalizedGoalIds: terminalizedGoalIds)
         {
             TerminalizationDecisions = terminalizationDecisions,
@@ -1069,6 +1080,8 @@ internal static partial class TerminalGoalSweep
             MergeEvidenceDurationMs = mergeEvidenceTiming.ElapsedMilliseconds,
             GoalsDurationMs = goalsTiming.ElapsedMilliseconds,
             OwnedRootDurationMs = ownedRootTiming.ElapsedMilliseconds,
+            ReceiptDigestCount = receiptDigests.Attempts,
+            ReceiptDigestDurationMs = receiptDigests.ElapsedMs,
             GitSpawnCount = gitSpawnCounter.Value,
             GoalsSweptCount = sweptGoalIds.Count,
             TerminalGoalsSweptCount = terminalGoalsSweptCount,

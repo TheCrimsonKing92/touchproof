@@ -17,7 +17,7 @@ public static class DispatchReadinessRules
     internal static bool IsSubscriptionStartCandidate(TaskSpec task)
         => IsSubscriptionStartCandidate(task, DateTimeOffset.UtcNow);
 
-    private static bool IsSubscriptionStartCandidate(TaskSpec task, DateTimeOffset now)
+    internal static bool IsSubscriptionStartCandidate(TaskSpec task, DateTimeOffset now)
     {
         // Cooldown evidence admits dependency-safe preparation, never a direct start;
         // real preflight continues to block the exhausted binding.

@@ -183,7 +183,8 @@ public sealed class CrosswalkGateEntryPathResolutionTests
             watcher.EnableRaisingEvents = true;
             if (!File.Exists(binding.SettlementPath))
                 await published.Task.WaitAsync(TimeSpan.FromMinutes(1));
-            var settlement = JsonSerializer.Deserialize<AcceptanceJobSettlement>(File.ReadAllText(binding.SettlementPath));
+            var settlement = JsonSerializer.Deserialize<AcceptanceJobSettlement>(
+                AcceptanceSettlementFile.ReadAllText(binding.SettlementPath));
             Assert.Equal(new AcceptanceJobSettlement(binding.JobName, identity, true), settlement);
         }
 

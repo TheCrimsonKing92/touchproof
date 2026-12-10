@@ -387,7 +387,7 @@ internal sealed class AcceptanceHolderLease
         {
             try
             {
-                using var document = JsonDocument.Parse(File.ReadAllText(record.Binding.SettlementPath));
+                using var document = JsonDocument.Parse(AcceptanceSettlementFile.ReadAllText(record.Binding.SettlementPath));
                 if (document.RootElement.TryGetProperty("Attribution", out var attribution))
                     counters = attribution.Deserialize<ProcessOwnerJobCounters?>();
             }

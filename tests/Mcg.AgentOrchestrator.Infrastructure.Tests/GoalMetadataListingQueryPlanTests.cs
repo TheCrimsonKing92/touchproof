@@ -86,7 +86,7 @@ public sealed class GoalMetadataListingQueryPlanTests : IDisposable
 
         using var connection = StateDbConnectionFactory.Open(DatabasePath, StateDbConnectionProfile.ReadWrite);
         Execute(connection, $"DROP INDEX {UpdatedAtIndex}");
-        Execute(connection, "DELETE FROM schema_migrations WHERE migration_number = 17");
+        Execute(connection, "DELETE FROM schema_migrations WHERE migration_number > 16");
         Assert.False(HasUpdatedAtIndex(connection));
         Assert.Equal(Enumerable.Range(1, 16).Select(number => number.ToString(CultureInfo.InvariantCulture)),
             ReadRows(connection, "SELECT CAST(migration_number AS TEXT) FROM schema_migrations ORDER BY migration_number"));

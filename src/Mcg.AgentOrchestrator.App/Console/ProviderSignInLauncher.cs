@@ -142,7 +142,15 @@ internal sealed class ProviderSignInLauncher(
 
     internal static ProcessStartInfo BuildStartInfo(string path, ProviderKind kind, string directory, bool deviceCode)
     {
-        string[] nativeArgs = kind switch
+        var (file, args) = Command(path, SignInArguments(kind, deviceCode), interactive: true);
+        var info = new ProcessStartInfo(file) { WorkingDirectory = directory };
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+        WorkerProviderHomeEnvironment.ApplyDesktopCredentialSource(info.Environment, kind);
+        return info;
+    }
+
+    internal static string[] SignInArguments(ProviderKind kind, bool deviceCode = false) =>
+        kind switch
         {
             ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna => ["login"],
             ProviderKind.AnthropicClaudeCli => ["auth", "login"],
@@ -150,13 +158,6 @@ internal sealed class ProviderSignInLauncher(
             ProviderKind.XaiGrokCli => ["login"],
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
-        var (file, args) = Command(path, nativeArgs, interactive: true);
-        var info = new ProcessStartInfo(file) { WorkingDirectory = directory };
-        foreach (var arg in args) info.ArgumentList.Add(arg);
-        WorkerProviderHomeEnvironment.ApplyDesktopCredentialSource(info.Environment, kind);
-        return info;
-    }
-
     private static (string File, IReadOnlyList<string> Args) Command(string path, string[] args, bool interactive)
     {
         if (Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase)) return (path, args);

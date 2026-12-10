@@ -17,9 +17,9 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     private static readonly TimeSpan SignalDeadline = TimeSpan.FromMinutes(1);
 
     [Theory]
-    [InlineData(16, true, "Expand")]
+    [InlineData(17, true, "Breaking")]
     [InlineData(15, true, "Breaking")]
-    [InlineData(17, false, "Breaking")]
+    [InlineData(18, false, "Breaking")]
     public void SetupPlan_ReportsOnlyDeclaredPendingExpandStepsAsExpand(int recorded, bool wal, string classification)
     {
         using var fixture = new ConductorVerbStartTests.Fixture();
@@ -78,30 +78,30 @@ public sealed class OnlineExpandUpgradeStateStoreTests
     }
 
     [Fact]
-    public void Runtime17_ProbeAndPlanAcceptExpand18WithoutWriting()
+    public void Runtime18_ProbeAndPlanAcceptExpand19WithoutWriting()
     {
         using var fixture = new GoalTaskHistoryTestFixture();
         using var anchor = fixture.Open(); // Keep the WAL available for byte comparison.
-        Assert.Equal((17L, 17L), ReadHistory(anchor));
-        var readerFloor = Scalar(anchor, MinimumReader);
-        Assert.Equal("16", readerFloor);
-        ApplyExpand18(fixture.DatabasePath);
         Assert.Equal((18L, 18L), ReadHistory(anchor));
+        var readerFloor = Scalar(anchor, MinimumReader);
+        Assert.Equal("18", readerFloor);
+        ApplyExpand19(fixture.DatabasePath);
+        Assert.Equal((19L, 19L), ReadHistory(anchor));
         Assert.Equal(readerFloor, Scalar(anchor, MinimumReader));
 
         var before = ReadBytes(fixture.DatabasePath);
         var walBefore = ReadBytes(fixture.DatabasePath + "-wal");
         Assert.NotEmpty(walBefore);
 
-        Assert.True(StateDbMigrations.IsUpToDate(fixture.DatabasePath, 17));
-        var plan = StateDbMigrations.Plan(fixture.DatabasePath, 17);
+        Assert.True(StateDbMigrations.IsUpToDate(fixture.DatabasePath, 18));
+        var plan = StateDbMigrations.Plan(fixture.DatabasePath, 18);
         Assert.Equal("current", plan.Action);
-        Assert.Equal(17, plan.RecordedVersion);
-        Assert.Equal(17, plan.RequiredVersion);
+        Assert.Equal(18, plan.RecordedVersion);
+        Assert.Equal(18, plan.RequiredVersion);
 
         Assert.Equal(before, ReadBytes(fixture.DatabasePath));
         Assert.Equal(walBefore, ReadBytes(fixture.DatabasePath + "-wal"));
-        Assert.Equal((18L, 18L), ReadHistory(anchor));
+        Assert.Equal((19L, 19L), ReadHistory(anchor));
         Assert.Equal(readerFloor, Scalar(anchor, MinimumReader));
     }
 
@@ -155,7 +155,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         StateDbConnectionFactory.ConnectionOpenedForDiagnostics += ObserveWriterConnection;
         try
         {
-            var migration = Task.Run(() => ApplyExpand18(fixture.StatePath, connection =>
+            var migration = Task.Run(() => ApplyExpand19(fixture.StatePath, connection =>
             {
                 Assert.Equal(0, raw.sqlite3_get_autocommit(connection.Handle!));
                 migrationLocked.SetResult();
@@ -184,7 +184,7 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         }
 
         using var read = StateDbConnectionFactory.Open(fixture.StatePath, StateDbConnectionProfile.MigrationProbeRead);
-        Assert.Equal((18L, 18L), ReadHistory(read));
+        Assert.Equal((19L, 19L), ReadHistory(read));
         Assert.Equal(1L, Scalar(read,
             "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='test_expand_18_goal_version'"));
         var reloaded = Assert.Single(fixture.Operations.Load(reference.GoalId)
@@ -194,9 +194,9 @@ public sealed class OnlineExpandUpgradeStateStoreTests
         Assert.Equal(WorkerBuildPhase.Requested, reloaded.Phase);
     }
 
-    private static void ApplyExpand18(string path, Action<SqliteConnection>? afterApply = null) =>
+    private static void ApplyExpand19(string path, Action<SqliteConnection>? afterApply = null) =>
         StateDbMigrations.EnsureUpToDate(path, statementObserver: null, telemetryOptions: null,
-            additionalSteps: [new(18, "test-expand-18", StateSchemaCompatibility.Expand, connection =>
+            additionalSteps: [new(19, "test-expand-19", StateSchemaCompatibility.Expand, connection =>
             {
                 Execute(connection, "CREATE INDEX test_expand_18_goal_version ON goals(version)");
                 afterApply?.Invoke(connection);

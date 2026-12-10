@@ -9,8 +9,19 @@ internal sealed partial class CompletionBuildEvidenceCoordinator
         CompletionBuildEvidenceOperation operation, CompletionBuildEvidenceOperation? previous)
     {
         var saved = _persist(operation, previous);
-        kernel.RecordCompletionBuildEvidence(new GoalId(saved.GoalId), new TaskId(saved.TaskId), saved);
+        RecordObservedOperation(kernel, saved);
         return saved;
+    }
+
+    private static void RecordObservedOperation(AgentOrchestratorKernel kernel, CompletionBuildEvidenceOperation saved)
+    {
+        var goalId = new GoalId(saved.GoalId);
+        var taskId = new TaskId(saved.TaskId);
+        var evaluation = saved.IsPending ? null : SweepReceiptDigestEvaluation.ForRoot(saved.WorktreeRoot);
+        var observed = evaluation is null ? null : kernel.GetTask(goalId, taskId).CompletionBuildEvidence;
+        kernel.RecordCompletionBuildEvidence(goalId, taskId, saved);
+        if (evaluation is not null && (observed is null || observed.IsPending || observed.Id != saved.Id))
+            evaluation.ObserveTerminalOperation();
     }
 
     private CompletionBuildEvidenceOperation Persist(CompletionBuildEvidenceOperation operation,

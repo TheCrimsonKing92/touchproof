@@ -95,40 +95,31 @@ internal sealed partial class ConductorDriver
             return escalated with { Outcome = ((ConductorAdvanceOutcome.Escalated)escalated.Outcome) with {
                 Decision = FailedGoalRecoveryDecisionRecords.WorktreeUnavailable(decision.Identity, reason) } };
         }
-        var committer = new DispatchWorktreeCommitter();
-        var dispatchedAt = task.LastDispatch?.DispatchedAt ?? DateTimeOffset.MinValue;
-        if (!committer.TryInspectGoalWorktree(worktreePath, goal.Id, dispatchedAt, out var worktree, forceRefresh: true))
-        {
-            var reason = WorkerBuildCheckRecoveryText.EscalationReason(decision.Reason, "checkpoint commit failed: goal worktree inspection unavailable.", errorBlock);
-            var escalated = Escalate(goal, goalPrefix, policy, state, reason);
-            return escalated with { Outcome = ((ConductorAdvanceOutcome.Escalated)escalated.Outcome) with {
-                Decision = FailedGoalRecoveryDecisionRecords.WorktreeInspectionUnavailable(decision.Identity, reason) } };
-        }
         var exhausted = capacity ? capacityVerdict == WorkerBuildCapacityVerdict.Exhausted : task.WorkerBuildCheckRecoveryCount >= MaxWorkerBuildCheckRecoveries;
         var subject = capacity ? WorkerBuildCheckRecoveryText.CapacityCheckpointSubject(exhausted, capacityRounds, task.Id.Value) :
             WorkerBuildCheckRecoveryText.CheckpointSubject(exhausted, task.WorkerBuildCheckRecoveryCount, task.Id.Value);
-        var checkpoint = worktree.Head;
-        var committed = false;
-        if (!worktree.IsClean)
+        var checkpointResult = WorkerBuildRecoveryCheckpoint.Prepare(worktreePath, goal.Id,
+            task.LastDispatch?.DispatchedAt ?? DateTimeOffset.MinValue, subject);
+        if (checkpointResult is WorkerBuildRecoveryCheckpoint.ScanExpired(var deadline))
         {
-            var commit = committer.TryCommitWorktreeEdits(worktreePath, subject, worktree.DirtyPaths);
-            if (!commit.Succeeded)
-            {
-                var reason = WorkerBuildCheckRecoveryText.EscalationReason(decision.Reason, $"checkpoint commit failed: {commit.Diagnostic}", errorBlock);
-                var escalated = Escalate(goal, goalPrefix, policy, state, reason);
-                return escalated with { Outcome = ((ConductorAdvanceOutcome.Escalated)escalated.Outcome) with {
-                    Decision = FailedGoalRecoveryDecisionRecords.CheckpointCommitFailed(decision.Identity, reason) } };
-            }
-            if (!committer.TryInspectGoalWorktree(worktreePath, goal.Id, dispatchedAt, out var after, forceRefresh: true) || !after.IsClean)
-            {
-                var reason = WorkerBuildCheckRecoveryText.EscalationReason(decision.Reason, "checkpoint commit failed: worktree remained dirty after commit.", errorBlock);
-                var escalated = Escalate(goal, goalPrefix, policy, state, reason);
-                return escalated with { Outcome = ((ConductorAdvanceOutcome.Escalated)escalated.Outcome) with {
-                    Decision = FailedGoalRecoveryDecisionRecords.CheckpointDirtyAfterCommit(decision.Identity, reason) } };
-            }
-            checkpoint = after.Head;
-            committed = true;
+            var reason = $"Worker build recovery is waiting for checkpoint worktree inspection. {deadline.Describe()}";
+            return MakeResult(goal.Id.Value, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, reason) {
+                Decision = FailedGoalRecoveryDecisionRecords.CheckpointInspectionDeadline(decision.Identity, reason) });
         }
+        if (checkpointResult is WorkerBuildRecoveryCheckpoint.Failed(var kind, var diagnostic))
+        {
+            var reason = WorkerBuildCheckRecoveryText.EscalationReason(decision.Reason, diagnostic, errorBlock);
+            var escalated = Escalate(goal, goalPrefix, policy, state, reason);
+            var record = kind switch
+            {
+                WorkerBuildRecoveryCheckpoint.FailureKind.InspectionUnavailable => FailedGoalRecoveryDecisionRecords.WorktreeInspectionUnavailable(decision.Identity, reason),
+                WorkerBuildRecoveryCheckpoint.FailureKind.CommitFailed => FailedGoalRecoveryDecisionRecords.CheckpointCommitFailed(decision.Identity, reason),
+                WorkerBuildRecoveryCheckpoint.FailureKind.DirtyAfterCommit => FailedGoalRecoveryDecisionRecords.CheckpointDirtyAfterCommit(decision.Identity, reason),
+                _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+            };
+            return escalated with { Outcome = ((ConductorAdvanceOutcome.Escalated)escalated.Outcome) with { Decision = record } };
+        }
+        var (checkpoint, committed) = (WorkerBuildRecoveryCheckpoint.Ready)checkpointResult;
 
         if (exhausted || _workerBuildRecoveryRetry is null)
         {

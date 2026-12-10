@@ -302,7 +302,7 @@ public sealed class DispatchProcessRecoveryServiceTests
             requiresFileChangeEvidence: false,
             inspectWorktree: () => throw new InvalidOperationException("read-only recovery must not inspect a worktree"),
             hasCodexFinalOutput: () => throw new InvalidOperationException("non-codex recovery must not read worker output"),
-            hasWorktreeProgress: () => throw new InvalidOperationException("read-only recovery must not inspect worktree progress"),
+            inspectWorktreeProgress: () => throw new InvalidOperationException("read-only recovery must not inspect worktree progress"),
             heartbeatObserved: _ => { });
     }
 
