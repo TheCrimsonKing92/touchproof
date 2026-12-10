@@ -187,6 +187,7 @@ internal static class GitCli
         string? Error)
     {
         public bool IsDirty => CommitWorthyPaths.Count > 0;
+        internal WorktreeScanDeadlineFailure? ScanDeadline { get; init; }
     }
 
     internal readonly record struct AheadBehindInspection(
@@ -595,11 +596,15 @@ internal static class GitCli
         return !inspection.Succeeded || inspection.IsDirty;
     }
 
-    internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite) =>
-        WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, scanSite,
-            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status)
-            ? new(true, ParseCommitWorthyStatusPaths(status.Output), null)
-            : InspectWorktreeStatus(workingDirectory);
+    internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite)
+    {
+        if (WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, scanSite,
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status, out var deadline))
+            return new(true, ParseCommitWorthyStatusPaths(status.Output), null);
+        return deadline is null
+            ? InspectWorktreeStatus(workingDirectory)
+            : new(false, [], deadline.Describe()) { ScanDeadline = deadline };
+    }
 
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, int timeoutMilliseconds)
     {

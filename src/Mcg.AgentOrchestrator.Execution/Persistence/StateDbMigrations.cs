@@ -25,7 +25,7 @@ public static class StateDbMigrations
     }
 
     internal const string StoreName = "state-migrations";
-    private const int CurrentMigrationNumber = 17;
+    private const int CurrentMigrationNumber = 18;
     private const int FirstSupportedReaderVersion = 1;
     private const string MinimumReaderKey = "min_compatible_reader_version";
 
@@ -348,8 +348,19 @@ public static class StateDbMigrations
         new(15, "reconcile-sweep-remediation", StateSchemaCompatibility.Expand, ReconcileSweepRemediationStore.ApplyStateSchemaStep),
         new(16, "provider-connection-observations", StateSchemaCompatibility.Breaking("Adds a unique index on provider connection observations."),
             SqliteOrchestratorStateRepository.ApplyProviderConnectionsSchema),
-        new(17, "goals-updated-at-index", StateSchemaCompatibility.Expand, ApplyGoalsUpdatedAtIndexSchema)
+        new(17, "goals-updated-at-index", StateSchemaCompatibility.Expand, ApplyGoalsUpdatedAtIndexSchema),
+        new(18, "retain-provider-dispatch-evidence", StateSchemaCompatibility.Breaking(
+            "Older writers can replace an unavailable observation with an inconclusive result without retaining the hold evidence."),
+            ApplyProviderDispatchEvidenceSchema)
     ];
+
+    private static void ApplyProviderDispatchEvidenceSchema(SqliteConnection connection)
+    {
+        AddColumnIfMissing(connection, "provider_connection_observations", "prior_unavailable_result",
+            "ALTER TABLE provider_connection_observations ADD COLUMN prior_unavailable_result INTEGER NULL");
+        AddColumnIfMissing(connection, "provider_connection_observations", "prior_unavailable_at",
+            "ALTER TABLE provider_connection_observations ADD COLUMN prior_unavailable_at TEXT NULL");
+    }
 
     private static void RecordMinimumReaderVersion(
         SqliteConnection connection, int number, bool raise, Action<string>? statementObserver)

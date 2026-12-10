@@ -114,8 +114,9 @@ public sealed class GoalRepositoryChangeEvidenceTests : GoalWorktreeTestBase
             throw new InvalidOperationException("Undeclared goals must not inspect git."));
 
         var evidence = GoalRepositoryChangeEvidence.Collect(goal, task,
-            new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero), committer);
+            new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero), committer, out var deadline);
 
+        Assert.Null(deadline);
         Assert.Equal(0, evidence.CommitsAfterDispatch);
         Assert.False(evidence.HasRelevantCommitAfterDispatch);
         Assert.Equal("none", evidence.ChangedPathsSummary);
@@ -140,7 +141,8 @@ public sealed class GoalRepositoryChangeEvidenceTests : GoalWorktreeTestBase
             Commit(path, "seed.txt");
             var committer = new DispatchWorktreeCommitter();
             var evidence = GoalRepositoryChangeEvidence.Collect(scenario.Goal, scenario.Task,
-                scenario.Task.LastDispatch!.DispatchedAt, committer);
+                scenario.Task.LastDispatch!.DispatchedAt, committer, out var deadline);
+            Assert.Null(deadline);
             var home = committer.InspectGoalWorktree(path, scenario.Goal.Id, scenario.Task.LastDispatch.DispatchedAt,
                 expectedBranch: GoalRepositoryWorktreeLayout.BranchName(scenario.Goal.Id, "second"));
             Assert.True(home.IsAvailable);
@@ -166,7 +168,8 @@ public sealed class GoalRepositoryChangeEvidenceTests : GoalWorktreeTestBase
             Commit(scenario.Paths["third"], "seed.txt");
 
             var evidence = GoalRepositoryChangeEvidence.Collect(scenario.Goal, scenario.Task,
-                scenario.Task.LastDispatch!.DispatchedAt, new DispatchWorktreeCommitter());
+                scenario.Task.LastDispatch!.DispatchedAt, new DispatchWorktreeCommitter(), out var deadline);
+            Assert.Null(deadline);
 
             Assert.Equal(2, evidence.CommitsAfterDispatch);
             Assert.True(evidence.HasRelevantCommitAfterDispatch);
@@ -182,7 +185,8 @@ public sealed class GoalRepositoryChangeEvidenceTests : GoalWorktreeTestBase
         {
             RunGit(scenario.Paths["second"], "switch", "-c", "wrong-branch");
             var evidence = GoalRepositoryChangeEvidence.Collect(scenario.Goal, scenario.Task,
-                scenario.Task.LastDispatch!.DispatchedAt, new DispatchWorktreeCommitter());
+                scenario.Task.LastDispatch!.DispatchedAt, new DispatchWorktreeCommitter(), out var deadline);
+            Assert.Null(deadline);
 
             Assert.Equal(0, evidence.CommitsAfterDispatch);
             Assert.False(evidence.HasRelevantCommitAfterDispatch);

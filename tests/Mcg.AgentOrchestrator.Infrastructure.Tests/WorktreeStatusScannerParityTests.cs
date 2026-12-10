@@ -167,7 +167,7 @@ public sealed class WorktreeStatusScannerParityTests
                 break;
             case Site.GitContext:
                 Assert.True(WorkerGitContext.TryRunGit(root, ["status", "--short"], out var output,
-                    requireComplete: true, scanStatus: true));
+                    out _, requireComplete: true, scanStatus: true));
                 Assert.Equal(expected, output);
                 break;
             case Site.Committer:

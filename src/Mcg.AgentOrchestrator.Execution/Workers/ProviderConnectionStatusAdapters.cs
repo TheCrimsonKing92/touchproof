@@ -16,26 +16,36 @@ public sealed class ProviderConnectionStatusAdapters(
 
     public static string Provider(WorkerProfile profile) => WorkerProviderCatalog.Default().ResolveProfile(profile.Name).ProviderName;
 
+    internal static string? StatusCli(ProviderKind kind) => kind switch
+    {
+        ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna => "codex",
+        ProviderKind.AnthropicClaudeCli => "claude",
+        _ => null
+    };
+
+    private static ProviderConnectionSource StatusSource(string? cli) => cli switch
+    {
+        "codex" => ProviderConnectionSource.CodexLoginStatus,
+        "claude" => ProviderConnectionSource.ClaudeAuthStatus,
+        _ => ProviderConnectionSource.None
+    };
+
+    internal static bool IsUnavailable(ProviderConnectionResult result) =>
+        result is ProviderConnectionResult.ToolMissing or ProviderConnectionResult.SignedOut or ProviderConnectionResult.Expired;
+
+    internal static ProviderConnectionSource ApplicableHostStatusSource(WorkerProfile profile, string cli) =>
+        TryGetHostExecutable(profile, cli, out _) ? StatusSource(cli) : ProviderConnectionSource.None;
+
     public async Task<ProviderConnectionObservation> CheckAsync(WorkerProfile profile, CancellationToken cancellationToken = default)
     {
         var kind = WorkerProviderCatalog.Default().ResolveProfile(profile.Name).Identity.Kind;
-        var cli = kind switch
-        {
-            ProviderKind.OpenAICodexCli or ProviderKind.OpenAICodexLuna => "codex",
-            ProviderKind.AnthropicClaudeCli => "claude",
-            _ => null
-        };
-        var source = cli == "codex" ? ProviderConnectionSource.CodexLoginStatus :
-            cli == "claude" ? ProviderConnectionSource.ClaudeAuthStatus : ProviderConnectionSource.None;
+        var cli = StatusCli(kind);
+        var source = StatusSource(cli);
         ProviderConnectionObservation Observation(ProviderConnectionResult result,
             ProviderConnectionAuthMode mode = ProviderConnectionAuthMode.Unknown) =>
             new(ProviderConnectionContext.Host, source, result, mode, (time ?? TimeProvider.System).GetUtcNow());
 
-        var executable = WorkerProfileDiagnostics.ExtractExecutable(profile.CommandTemplate);
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (cli is null || !(executable.Equals(cli, comparison) || OperatingSystem.IsWindows() &&
-            (executable.Equals(cli + ".exe", comparison) || executable.Equals(cli + ".cmd", comparison))) ||
-            !MatchesHostLauncher(profile.CommandTemplate, executable, cli, comparison))
+        if (cli is null || !TryGetHostExecutable(profile, cli, out var executable))
             return Observation(ProviderConnectionResult.Unsupported);
         try
         {
@@ -64,6 +74,16 @@ public sealed class ProviderConnectionStatusAdapters(
         {
             return Observation(ProviderConnectionResult.ToolMissing);
         }
+    }
+
+    private static bool TryGetHostExecutable(WorkerProfile profile, string cli, out string executable)
+    {
+        executable = WorkerProfileDiagnostics.ExtractExecutable(profile.CommandTemplate);
+        var windows = OperatingSystem.IsWindows();
+        var comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return (executable.Equals(cli, comparison) || windows &&
+            (executable.Equals(cli + ".exe", comparison) || executable.Equals(cli + ".cmd", comparison))) &&
+            MatchesHostLauncher(profile.CommandTemplate, executable, cli, comparison);
     }
 
     internal static bool MatchesHostLauncher(string template, string executable, string cli, StringComparison comparison) =>
