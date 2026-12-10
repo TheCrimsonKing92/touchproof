@@ -2497,7 +2497,7 @@ public static partial class WorkerProcessJobs
             using var process = new HandleListLaunchedProcess();
             process.StartInfo = new ProcessStartInfo
             {
-                FileName = "taskkill.exe",
+                FileName = Path.Combine(Environment.SystemDirectory, "taskkill.exe"),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -2512,7 +2512,14 @@ public static partial class WorkerProcessJobs
                 return false;
             }
 
-            process.WaitForExit(5000);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            if (!process.WaitForExit(5000))
+            {
+                process.Kill();
+                return false;
+            }
+
             return process.ExitCode == 0 || !IsProcessRunning(processId);
         }
         catch

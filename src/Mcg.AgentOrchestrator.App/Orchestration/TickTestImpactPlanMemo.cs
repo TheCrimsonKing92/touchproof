@@ -285,14 +285,14 @@ internal sealed class TickTestImpactPlanMemo(
     internal static bool CanReuse(Candidate candidate, IEnumerable<string> paths, Func<string, string?> environment)
     {
         var changedPaths = paths.Select(path => path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (PlanMemoDeclineReporter.TryInspect(candidate.WorktreePath, changedPaths, environment, out var inspection))
+        if (PlanMemoDeclineReporter.TryInspect(candidate.WorktreePath, changedPaths, environment, out var inspection, out var deadline))
         {
             return !inspection.IsDirty &&
                 !HasIgnoredPlanningInputs(candidate.WorktreePath, string.Join('\0', inspection.IgnoredFiles), changedPaths) &&
                 string.Equals(inspection.Head, candidate.Head, StringComparison.Ordinal);
         }
 
-        return CanReuseWithGit(candidate, changedPaths);
+        return deadline is null && CanReuseWithGit(candidate, changedPaths);
     }
 
     private static bool CanReuseWithGit(Candidate candidate, HashSet<string> changedPaths)

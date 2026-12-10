@@ -113,7 +113,7 @@ public static class OrchestratorBuildEvidenceCheck
                     ? WorkerBuildProjectScope.Resolve(worktreeRoot, projects, changedPaths.Concat(dirtyPaths), expectedScopeMetadataDigest)
                     : completedDispatch.Resolve(worktreeRoot, projects, changedPaths.Concat(dirtyPaths))).Projects;
             }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
+            catch (Exception exception) when (exception is not (OutOfMemoryException or CompletionBuildScanDeadlineException))
             {
                 return new(true, false, $"worker_build_scope=invalid; {exception.Message}");
             }
