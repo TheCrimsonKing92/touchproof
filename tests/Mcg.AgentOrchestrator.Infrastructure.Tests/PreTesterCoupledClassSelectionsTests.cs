@@ -354,6 +354,6 @@ public sealed class PreTesterCoupledClassSelectionsTests
         internal (IReadOnlyList<FindingEvidenceSelection> Selections,
             IReadOnlyList<PreTesterChangedFileGuardClasses.Provenance> Provenance) Select(params string[] paths) =>
             PreTesterCoupledClassSelections.Select(Root, paths, Settings, _ => { });
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(Root);
     }
 }
