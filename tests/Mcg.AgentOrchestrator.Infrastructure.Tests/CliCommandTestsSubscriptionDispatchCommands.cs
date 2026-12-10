@@ -1331,7 +1331,7 @@ public sealed class CliCommandTestsSubscriptionDispatchCommands : CliCommandTest
 
 
     [Xunit.Fact(DisplayName = "Cli_start_subscription_ready_writes_ready_blocked_lines_to_stderr")]
-    public void CliStartSubscriptionReadyWritesReadyBlockedLinesToStderr()
+    public async Task CliStartSubscriptionReadyWritesReadyBlockedLinesToStderr()
     {
         var root = CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
@@ -1345,6 +1345,9 @@ public sealed class CliCommandTestsSubscriptionDispatchCommands : CliCommandTest
         Goal? currentGoal = goal;
         kernel.ActivateGoal(goal.Id, agents);
         DirtyGoalWorktree(root, goal);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveProviderConnectionObservationAsync(
+            "codex-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: DateTimeOffset.UtcNow));
 
         string stdout = string.Empty;
         var stderr = CaptureConsoleError(() =>
@@ -3250,11 +3253,14 @@ public sealed class CliCommandTestsSubscriptionDispatchCommands : CliCommandTest
     }
 
     [Xunit.Fact(DisplayName = "Cli_subscription_dispatch_with_confirm_dispatch_start_prepares_and_launches")]
-    public void CliSubscriptionDispatchWithConfirmDispatchStartPreparesAndLaunches()
+    public async Task CliSubscriptionDispatchWithConfirmDispatchStartPreparesAndLaunches()
     {
         using var _sandboxEnv = ClearWorkerSandboxEnv();
         var root = CreateTempDirectory();
         var workspace = CreateRefinedWorkspace(root);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveProviderConnectionObservationAsync(
+            "codex-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: DateTimeOffset.UtcNow));
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("One-step subscription dispatch", [new TaskSpec(TaskId.New(), "Do work", AgentRole.Developer)]);
         MarkGoalRefined(kernel, goal);

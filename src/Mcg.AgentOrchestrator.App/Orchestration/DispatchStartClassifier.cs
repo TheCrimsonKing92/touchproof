@@ -1,15 +1,20 @@
 using Mcg.AgentOrchestrator.App.Application;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 /// <summary>Maps process results shared by subscription and recorded-dispatch starts.</summary>
 internal static class DispatchStartClassifier
 {
-    internal static DispatchStartOutcome ClassifyRecordedStart(ProcessBatchExecutionResult result) =>
-        ClassifyProcessStart(result) ?? DispatchStartOutcome.EmptyBatch(DispatchStartRefusalReasonBuilder.Build(result));
+    internal static DispatchStartOutcome ClassifyRecordedStart(
+        ProcessBatchExecutionResult result,
+        Func<ReadyBlockedDiagnostic, string> describeProviderHold) =>
+        ClassifyProcessStart(result, describeProviderHold) ??
+        DispatchStartOutcome.EmptyBatch(DispatchStartRefusalReasonBuilder.Build(result));
 
     // A result with no process outcome needs the caller's dispatch-preparation diagnostics.
-    internal static DispatchStartOutcome? ClassifyProcessStart(ProcessBatchExecutionResult result)
+    internal static DispatchStartOutcome? ClassifyProcessStart(
+        ProcessBatchExecutionResult result, Func<ReadyBlockedDiagnostic, string> describeProviderHold)
     {
         if (result.RecoveryActions?.FirstOrDefault() is { } recoveryAction)
             return DispatchStartOutcome.RecoverableSandboxPrep(recoveryAction);
@@ -24,6 +29,8 @@ internal static class DispatchStartClassifier
                 $"Skipped {result.RequeueSkippedCount} automatic interrupted-dispatch requeue(s) after terminal-state preflight");
         }
 
-        return null;
+        return result.StartRefusals?.FirstOrDefault(refusal => refusal.ProviderHold is not null)?.ProviderHold is { } providerHold
+            ? DispatchStartOutcome.Deferred(describeProviderHold(providerHold))
+            : null;
     }
 }
