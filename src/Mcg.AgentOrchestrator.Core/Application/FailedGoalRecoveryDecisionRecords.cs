@@ -77,6 +77,9 @@ public static class FailedGoalRecoveryDecisionRecords
     public static PolicyDecisionRecord FindingBatchEscalationDeliveryPending(FailedGoalRecoveryIdentity identity, string reason) =>
         FromDriver(identity, FailedGoalRecoveryAction.Hold, DriverRungBlockStart + 20, "finding-batch-escalation-delivery-pending", reason);
 
+    public static PolicyDecisionRecord CheckpointInspectionDeadline(FailedGoalRecoveryIdentity identity, string reason) =>
+        FromDriver(identity, FailedGoalRecoveryAction.Hold, DriverRungBlockStart + 21, "checkpoint-inspection-scan-deadline", reason);
+
     private static PolicyDecisionRecord FromDriver(
         FailedGoalRecoveryIdentity identity, FailedGoalRecoveryAction action, int rung, string evidence, string reason) =>
         new(StageName, action.ToString(), rung, evidence, reason, Facts(identity));

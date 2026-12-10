@@ -99,6 +99,38 @@ public sealed class GoalWorktreeTestsRebaseAdditiveConflictMerge
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void CheckoutScanDeadlineStopsAdditiveMergeValidation(int expiredScan)
+    {
+        using var fixture = new AdditiveConflictGitFixture();
+        var scans = 0;
+        using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+            root == fixture.Worktree && site == "GoalWorktrees.RunAdditiveGit" && ++scans == expiredScan
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0)
+                : null);
+        var events = new List<string>();
+
+        var result = GoalWorktrees.TryRebaseOntoMain(fixture.Repository, fixture.GoalId, new([], events.Add));
+
+        Assert.Equal(expiredScan, scans);
+        Assert.Equal(GoalWorktreeRebaseStatus.Failed, result.Status);
+        Assert.Equal("scan-deadline; entries=0; elapsed_ms=60000", result.Detail);
+        Assert.Contains(" reason=scan-deadline ", Assert.Single(events));
+        if (expiredScan == 1)
+        {
+            fixture.AssertRestored();
+            return;
+        }
+
+        var parents = Git(fixture.Worktree, "rev-list", "--parents", "-n", "1", "HEAD").Trim().Split(' ');
+        Assert.Equal(3, parents.Length);
+        Assert.Equal(fixture.OriginalHead, parents[1]);
+        Assert.Equal(fixture.MainHead, parents[2]);
+        Assert.Equal(MergedText, fixture.Read());
+    }
+
+    [Theory]
     [InlineData(false, "\n")]
     [InlineData(true, "\r\n")]
     public void AdditiveSourceConflict_KeepsMainThenGoal(bool bom, string lineEnding)

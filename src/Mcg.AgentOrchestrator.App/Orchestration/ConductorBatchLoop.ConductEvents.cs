@@ -133,13 +133,11 @@ internal sealed partial class ConductorBatchLoop
         return $"BLOCKED_RECHECK_HEARTBEAT rechecks={totalBlockedRechecks} blocked={string.Join(',', blocked)}";
     }
 
-    private static string FormatPhaseTiming(int tick, string phase, TimeSpan elapsed, string detail, long? cpuMs = null) =>
+    internal static string FormatPhaseTiming(int tick, string phase, TimeSpan elapsed, string detail, long? cpuMs = null) =>
         $"PHASE_TIMING tick={tick} phase={phase} elapsed_ms={(long)elapsed.TotalMilliseconds} {detail}{(cpuMs is { } cpu ? $" cpu_ms={cpu}" : string.Empty)}";
 
     private string FormatSweepCacheDetail(TerminalGoalSweepResult? result) =>
-        (result is null
-            ? " sweep_git_index_ms=0 sweep_evidence_ms=0 sweep_ephemeral_ms=0 sweep_attention_ms=0 sweep_merge_evidence_ms=0 sweep_goals_ms=0 sweep_git_spawns=0 sweep_goals_swept=0"
-            : $" sweep_cache_hits={result.CacheHitCount} sweep_cache_misses={result.CacheMissCount} sweep_git_index_ms={result.GitIndexDurationMs} sweep_evidence_ms={result.EvidenceDurationMs} sweep_ephemeral_ms={result.EphemeralDurationMs} sweep_attention_ms={result.AttentionDurationMs} sweep_merge_evidence_ms={result.MergeEvidenceDurationMs} sweep_goals_ms={result.GoalsDurationMs} sweep_git_spawns={result.GitSpawnCount} sweep_goals_swept={result.GoalsSweptCount}") + TerminalGoalSweepRunTiming.FormatTickDetail(result, _tickPhaseElapsedMs);
+        TerminalGoalSweepRunTiming.FormatSweepCacheDetail(result, _tickPhaseElapsedMs);
 
     private static string FormatSweepPhaseAttribution(IReadOnlyDictionary<string, long> elapsedByPhase) =>
         $" terminal_sweep_ms={elapsedByPhase.GetValueOrDefault("sweep")}" +

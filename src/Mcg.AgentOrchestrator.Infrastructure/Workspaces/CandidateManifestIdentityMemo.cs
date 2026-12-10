@@ -31,10 +31,11 @@ internal sealed class CandidateManifestIdentityMemo(
             });
 
     internal string GetOrCompute(string worktree, string integrationBranch, string mergeBase,
-        IReadOnlyList<string> changedFiles, string? projectHome, Func<Func<string>, string>? withPlanner = null)
+        IReadOnlyList<string> changedFiles, string? projectHome, out WorktreeScanDeadlineFailure? deadline,
+        Func<Func<string>, string>? withPlanner = null)
     {
-        if (!TryCreateKey(worktree, integrationBranch, mergeBase, changedFiles, projectHome, out var key))
-            return Compute(changedFiles);
+        if (!TryCreateKey(worktree, integrationBranch, mergeBase, changedFiles, projectHome, out var key, out deadline))
+            return deadline is null ? Compute(changedFiles) : string.Empty;
 
         lock (_gate)
         {
@@ -44,10 +45,10 @@ internal sealed class CandidateManifestIdentityMemo(
             var identity = Compute(key.ChangedFiles);
             // The plan reads from disk. Do not publish under a key whose inputs moved during the read.
             if (!string.IsNullOrWhiteSpace(identity) &&
-                TryCreateKey(worktree, integrationBranch, mergeBase, key.ChangedFiles, projectHome, out var current) &&
+                TryCreateKey(worktree, integrationBranch, mergeBase, key.ChangedFiles, projectHome, out var current, out deadline) &&
                 key.Equals(current))
                 _latest = (key, identity);
-            return identity;
+            return deadline is null ? identity : string.Empty;
         }
 
         string Compute(IReadOnlyList<string> files)
@@ -59,9 +60,11 @@ internal sealed class CandidateManifestIdentityMemo(
     }
 
     private bool TryCreateKey(string worktree, string integrationBranch, string mergeBase,
-        IReadOnlyList<string> changedFiles, string? projectHome, [NotNullWhen(true)] out Key? key)
+        IReadOnlyList<string> changedFiles, string? projectHome, [NotNullWhen(true)] out Key? key,
+        out WorktreeScanDeadlineFailure? deadline)
     {
         key = null;
+        deadline = null;
         // The direct plan honors scoped and environment policy overrides. They are outside the candidate key.
         if (!AcceptanceShardPolicySwitches.ResolveChangeScoped(null) || AcceptanceShardPolicySwitches.ResolveFullShards(null))
             return false;
@@ -70,7 +73,7 @@ internal sealed class CandidateManifestIdentityMemo(
             var readEnvironment = environment ?? Environment.GetEnvironmentVariable;
             if (!GitRefFileResolver.TryResolveFullReference(worktree, $"refs/heads/{integrationBranch}",
                     out var mainRevision, readEnvironment) ||
-                !TryReadTreeWithoutIgnoredPlanningInputs(worktree, changedFiles, readEnvironment, out var tree))
+                !TryReadTreeWithoutIgnoredPlanningInputs(worktree, changedFiles, readEnvironment, out var tree, out deadline))
                 return false;
 
             var path = AcceptanceManifestLocator.Resolve(worktree, projectHome);
@@ -96,9 +99,10 @@ internal sealed class CandidateManifestIdentityMemo(
     }
 
     private static bool TryReadTreeWithoutIgnoredPlanningInputs(string worktree, IReadOnlyList<string> changedFiles,
-        Func<string, string?> environment, [NotNullWhen(true)] out string? tree)
+        Func<string, string?> environment, [NotNullWhen(true)] out string? tree, out WorktreeScanDeadlineFailure? deadline)
     {
         tree = null;
+        deadline = null;
         var paths = changedFiles.Select(path => path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // The changed-file list comes from line-oriented Git output, which can quote path names.
         if (paths.Any(path => Path.IsPathRooted(path) || path.StartsWith('"') || !WorktreeDirtyTreeHasher.ValidPath(path)))
@@ -107,7 +111,7 @@ internal sealed class CandidateManifestIdentityMemo(
         var resolveHeadTree = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
         if (resolveHeadTree is null ||
             !WorktreeChangeSetScanner.TryScan(worktree, environment, resolveHeadTree, static _ => null,
-                out var scan, IsIgnoredPlanningPath))
+                out var scan, out deadline, IsIgnoredPlanningPath, site: nameof(CandidateManifestIdentityMemo)))
             return false;
 
         var inspectedDirectories = new HashSet<string>(StringComparer.Ordinal);

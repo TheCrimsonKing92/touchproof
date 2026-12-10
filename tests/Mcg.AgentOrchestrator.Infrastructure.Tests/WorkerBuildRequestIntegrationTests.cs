@@ -297,6 +297,24 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task CandidateScanDeadlineBeforeResume_IsApparatusFailureAndReleasesCustody()
+    {
+        using var fixture = new WorkerBuildRequestFixture(compilerMode: WorkerBuildRequestFixture.CompilerMode.Fake);
+        var childRegistered = false;
+        using var deadline = WorktreeScanDeadline.UseFactory((root, _) =>
+            childRegistered && root == fixture.RepositoryRoot ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0) : null);
+
+        var invocation = await fixture.RunHelper(i => childRegistered |= i.Phase == WorkerBuildPhase.ChildRegistered);
+
+        Assert.Equal(WorkerBuildOutcome.ApparatusFailure, invocation.Outcome);
+        Assert.Contains("step=scan-deadline exit=-1 entries=0 elapsed_ms=60000", invocation.Diagnostic);
+        Assert.DoesNotContain(invocation.Observations, o => o.Phase == WorkerBuildPhase.CompilerStarted);
+        Assert.Null(invocation.CompilerExitCode);
+        Assert.True(invocation.CustodyReleased);
+        Assert.False(WorkerBuildInvocationOperations.IsExactProcessAlive(Assert.Single(invocation.Children!)));
+    }
+
+    [Fact]
     public async Task HostDeadlineAfterObservedCompilerStart_IsDistinctFromCapacityAndCompilerExit()
     {
         using var fixture = new WorkerBuildRequestFixture(compilerMode: WorkerBuildRequestFixture.CompilerMode.FakeUntilStopped);
