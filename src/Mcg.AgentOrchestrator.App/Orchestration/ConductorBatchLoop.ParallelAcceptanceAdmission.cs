@@ -263,14 +263,18 @@ internal sealed partial class ConductorBatchLoop
         int tick,
         List<string> changedGoalLines,
         HashSet<GoalId> changedGoalIds,
-        Func<bool> suppressNewAcceptanceAdmission)
+        Func<bool> suppressNewAcceptanceAdmission,
+        bool drainAdmissionOnly)
     {
         var heldGoal = PassedPairReservation.FindHeldGoal(state.OrderedEligible);
-        state.OrderedEligible = ConductorTickStepLedger.Measure("prep-cohort-receipts", () => ConductorAcceptanceCohortTerminalReceiptConsumption.PrepareAdmission(driver, state.OrderedEligible, changedGoalIds, tick, changedGoalLines, state.Results));
-        state.OrderedEligible = ConductorTickStepLedger.Measure("prep-train-reconcile", () => MergeTrainAttributedFailureReconciliation.PrepareAdmission(driver, state.OrderedEligible, policy, changedGoalIds, changedGoalLines));
+        if (!drainAdmissionOnly)
+        {
+            state.OrderedEligible = ConductorTickStepLedger.Measure("prep-cohort-receipts", () => ConductorAcceptanceCohortTerminalReceiptConsumption.PrepareAdmission(driver, state.OrderedEligible, changedGoalIds, tick, changedGoalLines, state.Results));
+            state.OrderedEligible = ConductorTickStepLedger.Measure("prep-train-reconcile", () => MergeTrainAttributedFailureReconciliation.PrepareAdmission(driver, state.OrderedEligible, policy, changedGoalIds, changedGoalLines));
+        }
         var speculativeCandidates = ConductorTickStepLedger.Measure("prep-projection", () => GroupedAdmissionCandidateProjection.ProjectAll(
             driver.ProjectionCache.Retain(eligible, state.OrderedEligible), driver, policy, kernel, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), scopedGoals.Where(goal => preWalkIntentChangedGoalIds.Contains(goal.Id))));
-        state.OrderedEligible = AdmissionFactsPendingAdmission.Apply(state.OrderedEligible, speculativeCandidates, state.Results, policy, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), driver);
+        state.OrderedEligible = AdmissionFactsPendingAdmission.Apply(state.OrderedEligible, speculativeCandidates, state.Results, policy, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
         state.ActiveCohortCapacity = driver.GetActiveAcceptanceCohortCapacity();
         state.AcceptanceCensus = ConductorTickStepLedger.Measure("prep-census", () => CaptureLiveAcceptanceCensus(
             state.LiveAttempts, state.ActiveAttemptIds, state.ActiveCohortCapacity, tick,
@@ -293,30 +297,14 @@ internal sealed partial class ConductorBatchLoop
             .ToArray();
         state.ProductionCandidates = ConductorTickStepLedger.Measure("prep-obligation-filter", () => GroupedAdmissionCandidateFilter.Filter(ExcludeGroupedAcceptanceCandidatesWithNonAcceptanceObligations(
             speculativeCandidates, state.CohortEligible, state.LiveAttemptGoalIds, activeCohortMemberGoalIds), kernel.Goals, activeCohortMemberGoalIds));
-        ConductorTickStepLedger.Measure("prep-merge-conflict", () => { foreach (var goal in state.CohortEligible.ToArray())
-        {
-            if (state.Results.ContainsKey(goal.Id.Value) ||
-                speculativeCandidates.First(candidate => candidate.GoalId == goal.Id).ProjectionResult is not
-                    GateReadyCandidateProjectionResult.Excluded { Reason: GateReadyCandidateExclusionReason.MergeConflict } exclusion)
-                continue;
-            var result = driver.TryEscalatePreLandingMergeConflict(goal, policy, exclusion,
-                fingerprint => _preLandingMergeConflictLedger.IsEscalated(goal.Id.Value, fingerprint), out var revisionFingerprint);
-            if (result is null) continue;
-            state.Results[goal.Id.Value] = new ParallelLandingOutcome(result, null);
-            _preLandingMergeConflictLedger.Record(goal.Id.Value, revisionFingerprint!);
-            state.CohortEligible = state.CohortEligible.Where(candidate => candidate.Id != goal.Id).ToArray();
-            RecordParallelAcceptanceProgress(
-                $"ADMISSION tick={tick} result=escalated reason=pre-landing-merge-conflict goal={goal.Id.Value[..8]}", changedGoalLines);
-        }});
+        if (!drainAdmissionOnly)
+            state.CohortEligible = ConductorTickStepLedger.Measure("prep-merge-conflict", () =>
+                _preLandingMergeConflictLedger.EscalateExcludedGoals(state.CohortEligible, speculativeCandidates,
+                    driver, policy, state.Results, tick, changedGoalLines.Add));
         var trainAdmission = DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth);
-        (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-approval-hold", () => PassedCohortReceiptApprovalHoldAdmission.ApplyBeforeGating(
-            driver, policy, kernel, state.CohortEligible, state.ProductionCandidates, scopedGoals, preWalkIntentChangedGoalIds,
-            goal => IsParallelAcceptanceInputEligible(goal, driver, kernel, completedGoals, escalatedGoals),
-            state.LiveAttemptGoalIds.Concat(activeCohortMemberGoalIds).ToHashSet(StringComparer.Ordinal),
-            state.Results, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), () => suppressNewAcceptanceAdmission() || BypassSeniority.BlocksGroupedAdmissionThisTick,
-            goal => IsAcceptanceEngineCircuitHoldRequired(goal.Status, _acceptanceEngineCircuit?.Read()), changedGoalIds, _utcNow()));
-        (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () => BypassSeniority.BlocksGroupedAdmissionThisTick ? (state.CohortEligible, state.ProductionCandidates) :
-            LandPassedMergeTrainReceiptsBeforeAdmission(driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));
+        if (!drainAdmissionOnly)
+            (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () => BypassSeniority.BlocksGroupedAdmissionThisTick ? (state.CohortEligible, state.ProductionCandidates) :
+                LandPassedMergeTrainReceiptsBeforeAdmission(driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));
         state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
         state.OldestWaiterObservation = ObserveOldestWaiterForAdmission(state, suppressNewAcceptanceAdmission(), tick, changedGoalLines);
         var selectorInventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(
@@ -324,7 +312,7 @@ internal sealed partial class ConductorBatchLoop
         PassedPairReservation.Observe(driver, heldGoal, state.OrderedEligible,
             suppressNewAcceptanceAdmission() ? null : EvaluateReservationCandidate, tick, changedGoalLines);
         state.TransientRetryPriorityGoal = PassedPairReservation.GoalId is null && !suppressNewAcceptanceAdmission() &&
-            (driver.MergeTrainsEnabled || driver.AcceptanceCohortsEnabled)
+            driver.MergeTrainsEnabled
             ? ConductorTickStepLedger.Measure("prep-retry-priority", () => SelectTransientRetryPriorityGoal(kernel, driver, state.CohortEligible, policy,
                 state.AcceptanceCensus, state.ConfiguredAcceptanceWidth, state.ActiveAttemptSlotIndexes,
                 state.ActiveCandidates, state.LiveAttemptGoalIds, state.OldestWaiterObservation, state.Results, tick, changedGoalLines))
@@ -370,7 +358,7 @@ internal sealed partial class ConductorBatchLoop
 
     private void AdmitMergeTrain(ParallelAcceptanceBatchState state,
         ConductorDriver driver, AgentOrchestratorKernel kernel,
-        ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines)
+        ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines, bool drainAdmissionOnly)
     {
         var bound = MergeTrainOldestWaiterPassBound.For(this);
         if (state.GroupedAdmissionOpen && state.CohortEligible.Length >= ConductorMergeTrainSelector.MinimumMembers &&
@@ -391,7 +379,7 @@ internal sealed partial class ConductorBatchLoop
         {
             var trainRun = driver.RunMergeTrain(trainSelection, state.CohortEligible, policy,
                 onGateAdmitted: () => driver.RecordMergeTrainAdmissionFairness(trainSelection),
-                runGateInBackground: true);
+                runGateInBackground: true, gateOnly: drainAdmissionOnly);
             state.GroupedAdmissionOpen = trainRun.MemberResults.Count > 0;
             PassedMergeTrainReceiptAdmission.RecordMergeTrainResult(
                 trainSelection, state.CohortEligible, policy, trainRun,
@@ -416,41 +404,19 @@ internal sealed partial class ConductorBatchLoop
         ConductorAutonomyPolicy policy,
         int tick,
         List<string> changedGoalLines,
-        HashSet<GoalId> changedGoalIds,
-        Func<bool> suppressNewAcceptanceAdmission)
+        Func<bool> suppressNewAcceptanceAdmission,
+        bool drainAdmissionOnly)
     {
         state.ForcedCohortPriority = null;
         var cohortAdmission = DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth);
         if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressNewAcceptanceAdmission(), cohortAdmission.IsAdmitted))
-            AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines);
+            AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly);
     }
-
-    private void HoldCohortMembers(ParallelAcceptanceBatchState state, ConductorDriver driver,
-        ConductorAutonomyPolicy policy,
-        int tick,
-        List<string> changedGoalLines) =>
-        HoldCohortMembers(state.OrderedEligible, state.Results, driver, policy, tick, changedGoalLines);
 
     internal static void HoldCohortMembers(IReadOnlyList<Goal> orderedEligible,
         IDictionary<string, ParallelLandingOutcome> results, ConductorDriver driver,
-        ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines)
-    {
-        driver.SweepCompletedCohortGateRuns();
-        foreach (var goal in orderedEligible)
-        {
-            if (TrainEjectionReport.RefreshHold(driver, goal.Id, results) ||
-                !TrainEjectionReport.TryGetCohortMemberHold(driver, goal.Id, out var cohortHoldDetail, sweep: false))
-            {
-                continue;
-            }
-
-            results[goal.Id.Value] = new ParallelLandingOutcome(
-                CohortMemberHeld(goal, policy, cohortHoldDetail), SlotIndex: null);
-            RecordParallelAcceptanceProgress(
-                $"ACCEPTANCE_COHORT tick={tick} goal={goal.Id.Value[..8]} result=held {cohortHoldDetail}",
-                changedGoalLines);
-        }
-    }
+        ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines) =>
+        ConductorAcceptanceCapacity.HoldCohortMembers(orderedEligible, results, driver, policy, tick, changedGoalLines.Add);
 
     private void AdmitSoloAcceptance(
         ParallelAcceptanceBatchState state,
@@ -460,7 +426,8 @@ internal sealed partial class ConductorBatchLoop
         int tick,
         List<string> changedGoalLines,
         HashSet<GoalId> changedGoalIds,
-        Func<bool> suppressNewAcceptanceAdmission)
+        Func<bool> suppressNewAcceptanceAdmission,
+        bool drainAdmissionOnly)
     {
         if (suppressNewAcceptanceAdmission())
         {
@@ -478,7 +445,7 @@ internal sealed partial class ConductorBatchLoop
             if (suppressNewAcceptanceAdmission()) break;
             try
             {
-            if (ResolveBeforeSoloAdmission(state, reservation, goal, driver, policy, tick, changedGoalLines, changedGoalIds)) continue;
+            if (ResolveBeforeSoloAdmission(state, reservation, goal, driver, policy, tick, changedGoalLines, changedGoalIds, drainAdmissionOnly)) continue;
             var soloAdmission = ActivationAdmissionProbeScope.RecordSolo(goal.Id, EvaluateSoloAcceptanceAdmissibility(
                 kernel, driver, goal, policy, state.AcceptanceCensus, state.ConfiguredAcceptanceWidth,
                 state.ActiveAttemptSlotIndexes, state.ActiveCandidates, state.LiveAttemptGoalIds,
@@ -488,6 +455,8 @@ internal sealed partial class ConductorBatchLoop
                 if (soloAdmission.OldestRepairPending) BypassSeniority.RecordRepairPendingOldest(goal.Id);
                 reservation.RevalidateUnavailableCandidate(goal, soloAdmission.Kind);
                 if (soloAdmission.Kind == SoloAcceptanceAdmissionKind.Capacity) state.DeferredByAdmission++;
+                if (drainAdmissionOnly && soloAdmission.Kind is (SoloAcceptanceAdmissionKind.VerificationGate or SoloAcceptanceAdmissionKind.SlotSettings))
+                    continue;
                 var hold = ApplySoloAcceptanceHold(soloAdmission, driver, goal, policy, changedGoalLines) ??
                     (reservation.IsReserved(goal) ? new(ParallelAcceptanceHeld(goal, policy, SoloRepairPassedPairReservation.CandidateUnavailableReason, ConductorHoldOwner.AcceptanceQueue), null) : null);
                 if (hold is not null) state.Results[goal.Id.Value] = hold;
@@ -509,6 +478,9 @@ internal sealed partial class ConductorBatchLoop
                 policy,
                 driver.RunParallelLandingAcceptance);
             reservation.ConsumeIfAdmitted(goal, decision);
+            // Terminal outcomes need the normal goal walk and its policy checkpoints.
+            if (drainAdmissionOnly && decision.Attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running)
+                continue;
             if (state.ForcedCohortPriority?.GoalId == goal.Id &&
                 decision.Kind is ConductorParallelAcceptanceAttemptDecisionKind.Started or
                     ConductorParallelAcceptanceAttemptDecisionKind.Running or
@@ -663,6 +635,13 @@ internal sealed partial class ConductorBatchLoop
             {
                 var reason = BoundSingleLine(
                     $"parallel acceptance fault isolated before goal advance: {ex.GetType().Name}: {ex.Message}");
+                if (drainAdmissionOnly)
+                {
+                    RecordParallelAcceptanceProgress(
+                        $"ADMISSION tick={tick} result=deferred reason=parallel-acceptance-fault goal={goal.Id.Value[..8]} detail={SanitizeReason(reason)}",
+                        changedGoalLines);
+                    continue;
+                }
                 var escalationDecision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
                     new(ParallelLandingAcceptanceEscalationCause.PreAdvanceIsolatedFault, null, FaultType: ex.GetType().Name),
                     reason).ToRecord();

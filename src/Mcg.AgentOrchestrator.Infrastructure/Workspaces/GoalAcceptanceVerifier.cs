@@ -694,7 +694,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
             if (nonDotnetPassed)
             {
-                var slnRun = await RunCheckWithCancellationProbeAsync(solutionCheck!, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
+                var slnRun = await RunCheckWithPartitionVerdictCacheAsync(solutionCheck!, partitionVerdictCache, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken).ConfigureAwait(false);
                 retried |= slnRun.Retried;
                 checks.Add(slnRun.Result);
 
@@ -1148,7 +1148,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         CancellationToken cancellationToken = default,
         FindingEvidenceNegativeControl? negativeControl = null, IReadOnlyList<string>? revertPaths = null, FindingEvidenceMutation? mutation = null, IReadOnlyList<string>? declaredPaths = null) =>
         FocusedEvidenceExecution.RunOwnedFocusedEvidenceAsync(
-            _executionContext, RunFocusedEvidenceArmAsync, RunBaselineFocusedEvidenceArmAsync,
+            _executionContext, FocusedEvidenceExecution.BindFocusedArmRouting(RunFocusedEvidenceArmAsync, null), RunBaselineFocusedEvidenceArmAsync,
             AddSourceRevertedEvidenceAsync, path => ResolveFocusedEvidenceMergeBase(path, IntegrationBranch),
             worktreePath, goalId, request, stableSlotIndex, stableSlotLease, runBaselineArm,
             cancellationToken, negativeControl, revertPaths, mutation, declaredPaths, SourceRevertedContinuation);
@@ -1166,10 +1166,15 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         CancellationToken cancellationToken,
         bool continueAfterFailure = false,
         IAcceptanceRunExecutionContext? executionOwner = null,
-        bool armContextApplied = false) =>
+        bool armContextApplied = false,
+        GoalId? remoteRoutingGoalId = null) =>
         FocusedEvidenceExecution.RunFocusedEvidenceArmAsync(
-            armContext => new GoalAcceptanceVerifier(this, armContext).RunFocusedEvidenceArmAsync,
-            RunFocusedEvidenceChecksAsync, CaptureLimitDetail,
+            armContext => FocusedEvidenceExecution.BindFocusedArmRouting(
+                new GoalAcceptanceVerifier(this, armContext).RunFocusedEvidenceArmAsync, remoteRoutingGoalId),
+            (path, checks, buildGoalId, slotIndex, lease, environment, token, keepGoing, owner) =>
+                RunFocusedEvidenceChecksAsync(path, checks, buildGoalId, slotIndex, lease, environment, token,
+                    keepGoing, owner, remoteRoutingGoalId),
+            CaptureLimitDetail,
             arm, sha, worktreePath, goalId, focusedChecks, coverage, stableSlotIndex, stableSlotLease,
             executionEnvironment, cancellationToken, continueAfterFailure, executionOwner, armContextApplied);
 
@@ -1188,7 +1193,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     {
         var baselineRoot = Path.Combine(Path.GetTempPath(), AcceptanceTempRootNames.FocusedEvidenceBaselinesRootDirectoryName);
         return FocusedEvidenceExecution.RunBaselineFocusedEvidenceArmAsync(
-            RunFocusedEvidenceArmAsync, () => baselineRoot, TryLabelFocusedEvidenceBaselineWorktree,
+            FocusedEvidenceExecution.BindFocusedArmRouting(RunFocusedEvidenceArmAsync, goalId),
+            () => FocusedEvidenceExecution.ResolveBaselineWorktreeRoot(candidateWorktreePath, goalId, baselineRoot),
+            TryLabelFocusedEvidenceBaselineWorktree,
             SelectBaselineFocusedChecks, CombineFindingBaselineArm, _storageRoot,
             candidateWorktreePath, baselineSha, goalId, focusedChecks, coverage, stableSlotIndex,
             stableSlotLease, cancellationToken, classifyMissingSelectionsAsAbsent, executionOwner,
@@ -1216,7 +1223,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         return trimmed.Length <= 500 ? trimmed : trimmed[..500];
     }
 
-    private async Task<IReadOnlyList<AcceptanceCheckResult>> RunFocusedEvidenceChecksAsync(
+    private Task<IReadOnlyList<AcceptanceCheckResult>> RunFocusedEvidenceChecksAsync(
         string worktreePath,
         IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
         GoalId? goalId,
@@ -1225,34 +1232,27 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         DotnetBuildEnvironment? executionEnvironment,
         CancellationToken cancellationToken,
         bool continueAfterFailure,
-        IAcceptanceRunExecutionContext? executionOwner)
+        IAcceptanceRunExecutionContext? executionOwner,
+        GoalId? remoteRoutingGoalId)
     {
         var dotnetTestBuildPhase = AcceptanceDotnetBuildPhase.WithoutAnalyzers(CreateDotnetTestBuildPhase(
-            worktreePath,
-            focusedChecks,
-            changedFiles: null,
-            PolicyShardPlan.NotApplicable("focused evidence")));
+            worktreePath, focusedChecks, changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence")));
         dotnetTestBuildPhase.BuildEnvironment = executionEnvironment ?? _executionContext?.FocusedRunBinding?.Environment;
         var shardCoreBudget =
             _testOverrides.ResolveShardCoreBudgetForTests?.Invoke() ?? Math.Max(1, Environment.ProcessorCount / 2);
         var shardConcurrencyBudget = Math.Min(EngineSettings.MaxConcurrentShards, shardCoreBudget);
-        // A reproduction owns its fresh output root; a remote or shadow run cannot
-        // establish that this partition's local build produced the loaded assembly.
-        if (_executionContext?.FocusedRunBinding is not null)
-            return (await RunCheckBatchAsync(focusedChecks, cacheContext: null, worktreePath, goalId,
-                stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, shardConcurrencyBudget,
-                cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results;
-        await using var shadow = RemoteFocusedEvidenceShadow.Start(
-            _testOverrides, _timeProvider, worktreePath, focusedChecks, goalId, executionOwner, cancellationToken);
-        var batch = await RemoteFirstFocusedEvidence.RunAsync(_testOverrides, _timeProvider, worktreePath, focusedChecks, goalId, executionOwner,
-            continueAfterFailure, async checks => (await RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
+        return FocusedEvidenceExecution.RunRoutedChecksAsync(
+            _executionContext?.FocusedRunBinding, focusedChecks, goalId, remoteRoutingGoalId, executionOwner,
+            async checks => (await RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
                 dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results,
-            cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease),
-            runTakeoverLocal: async (check, token, claim, superseded) => (await RunCheckWithPartitionVerdictCacheAsync(
-                check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
-                claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result).ConfigureAwait(false);
-        await shadow.CompleteAsync(batch.Results).ConfigureAwait(false);
-        return batch.Results;
+            (routingGoalId, owner) => RemoteFocusedEvidenceShadow.Start(
+                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, cancellationToken),
+            (routingGoalId, owner, runLocal) => RemoteFirstFocusedEvidence.RunAsync(
+                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, continueAfterFailure, runLocal,
+                cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease),
+                runTakeoverLocal: async (check, token, claim, superseded) => (await RunCheckWithPartitionVerdictCacheAsync(
+                    check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
+                    claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result));
     }
 
     private static bool ShouldStopAfterFailedCheck(
@@ -1427,8 +1427,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             cancellationToken,
             testResultsDirectoryOverride,
             executionSuperseded: executionSuperseded).ConfigureAwait(false);
-        var currentAttemptId = cacheContext?.AttemptId ??
-            (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity.AttemptId;
+        var attemptOwner = _executionContext as AcceptanceAttemptExecutionOwner;
+        var currentAttemptId = cacheContext?.AttemptId ?? attemptOwner?.Identity.AttemptId;
         var completionDecision = fresh.Result.CompletionDecision ?? InferPartitionCompletionDecision(fresh.Result);
         fresh = (fresh.Result with
         {
@@ -1496,15 +1496,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 await cacheContext.SelectPartitionVerdictAsync(check, original, rerunResult, RunNarrowedCheckAsync, cancellationToken).ConfigureAwait(false), rerunResult), true);
         }
 
-        if (cacheContext is not null && _testOverrides.PartitionVerdictWithinAttemptRerunEnabled &&
-            fresh.Result.CompletionDecision?.FailedPredicate is AcceptanceShardCompletionPredicates.FailingTrx or AcceptanceShardCompletionPredicates.IncompleteExecution)
+        if (_testOverrides.PartitionVerdictWithinAttemptRerunEnabled &&
+            AcceptanceLaneTestFailureRerun.ForGateLane(attemptOwner, cacheContext, worktreePath, check, fresh.Result) is { } laneRerun)
         {
-            var finalResult = await AcceptanceLaneTestFailureRerun.ForAttempt(cacheContext, worktreePath).RunAsync(
-                check, fresh.Result, RunNarrowedCheckAsync, result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId),
-                cacheContext.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
+            var finalResult = await laneRerun.RunAsync(check, fresh.Result, RunNarrowedCheckAsync,
+                result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(check, result.TestResultRunOrdinal, currentAttemptId), cacheContext?.SharedApparatusInvalidation is not null, cancellationToken).ConfigureAwait(false);
             fresh = (AcceptanceAssemblyCleanupEvidence.RetainFailureAfterLaneRerun(fresh.Result, finalResult), fresh.Retried || finalResult.LaneRerun is not null);
         }
-        var attemptIdentity = (_executionContext as AcceptanceAttemptExecutionOwner)?.Identity;
+        var attemptIdentity = attemptOwner?.Identity;
         fresh = (AcceptanceLaneRerunAttributionReader.Attach(fresh.Result, goalId?.Value,
             cacheContext?.VerifyingCommitSha ?? attemptIdentity?.VerifyingCommitSha,
             cacheContext?.MainSha ?? attemptIdentity?.MainSha), fresh.Retried);
@@ -1523,11 +1522,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken,
                 testResultsDirectoryOverride, invocation).ConfigureAwait(false);
             var decision = rerun.Result.CompletionDecision ?? InferPartitionCompletionDecision(rerun.Result);
-            return cacheContext!.ObserveSharedApparatusEvidence(check, rerun.Result with
+            var rerunResult = rerun.Result with
             {
                 TestResultAttemptId = currentAttemptId, CompletionDecision = decision,
                 FailureClassification = rerun.Result.FailureClassification ?? decision.FailedPredicate
-            });
+            };
+            return cacheContext?.ObserveSharedApparatusEvidence(check, rerunResult) ?? rerunResult;
         }
     }
 

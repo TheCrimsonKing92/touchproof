@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
@@ -5,6 +8,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class FocusedEvidenceExecution
 {
+    internal const string ArmTimingPhase = "focused-arm-timing";
     internal delegate Task<FocusedEvidenceArmRunResult> FocusedEvidenceArmRunner(
         FindingEvidenceArm arm,
         string sha,
@@ -19,6 +23,28 @@ internal static class FocusedEvidenceExecution
         bool continueAfterFailure = false,
         IAcceptanceRunExecutionContext? executionOwner = null,
         bool armContextApplied = false);
+
+    internal delegate Task<FocusedEvidenceArmRunResult> RoutedFocusedEvidenceArmRunner(
+        FindingEvidenceArm arm,
+        string sha,
+        string worktreePath,
+        GoalId? goalId,
+        IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
+        FocusedEvidenceCoverage coverage,
+        int? stableSlotIndex,
+        DotnetBuildEnvironmentLease? stableSlotLease,
+        DotnetBuildEnvironment? executionEnvironment,
+        CancellationToken cancellationToken,
+        bool continueAfterFailure,
+        IAcceptanceRunExecutionContext? executionOwner,
+        bool armContextApplied,
+        GoalId? remoteRoutingGoalId);
+
+    internal static FocusedEvidenceArmRunner BindFocusedArmRouting(
+        RoutedFocusedEvidenceArmRunner runArm, GoalId? remoteRoutingGoalId) =>
+        (arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease, environment, token, keepGoing, owner, applied) =>
+            runArm(arm, sha, path, buildGoalId, checks, coverage, slotIndex, lease, environment, token, keepGoing, owner,
+                applied, remoteRoutingGoalId);
 
     internal delegate Task<FocusedEvidenceArmRunResult> FocusedEvidenceBaselineArmRunner(
         string candidateWorktreePath,
@@ -155,7 +181,8 @@ internal static class FocusedEvidenceExecution
 
         try
         {
-            candidate = retained?.Arms?.Single(arm => arm.Arm == FindingEvidenceArm.Candidate) ?? await runFocusedEvidenceArm(
+            candidate = retained?.Arms?.Single(arm => arm.Arm == FindingEvidenceArm.Candidate) ??
+                await MeasureArm(FindingEvidenceArm.Candidate, () => runFocusedEvidenceArm(
                 FindingEvidenceArm.Candidate,
                 candidateSha,
                 worktreePath,
@@ -167,7 +194,7 @@ internal static class FocusedEvidenceExecution
                 executionEnvironment: null,
                 cancellationToken: executionOwner.CancellationToken,
                 continueAfterFailure: true,
-                executionOwner: executionOwner).ConfigureAwait(false);
+                executionOwner: executionOwner)).ConfigureAwait(false);
         }
         catch (Exception ex) when (runBaselineArm)
         {
@@ -227,7 +254,7 @@ internal static class FocusedEvidenceExecution
         FocusedEvidenceArmRunResult baseline;
         try
         {
-            baseline = await runBaselineFocusedEvidenceArm(
+            baseline = await MeasureArm(FindingEvidenceArm.Baseline, () => runBaselineFocusedEvidenceArm(
                 worktreePath,
                 baselineSha,
                 goalId,
@@ -237,7 +264,7 @@ internal static class FocusedEvidenceExecution
                 stableSlotLease,
                 executionOwner.CancellationToken,
                 executionOwner: executionOwner,
-                partitionCandidateOnlySelections: true).ConfigureAwait(false);
+                partitionCandidateOnlySelections: true)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -268,6 +295,74 @@ internal static class FocusedEvidenceExecution
 
         return await addSourceRevertedEvidence(evidence, negativeControl, worktreePath, goalId,
             focusedChecks, coverage, stableSlotIndex, stableSlotLease, executionOwner, baselineSha, revertPaths, mutation, declaredPaths).ConfigureAwait(false);
+
+        async Task<FocusedEvidenceArmRunResult> MeasureArm(FindingEvidenceArm arm, Func<Task<FocusedEvidenceArmRunResult>> run)
+        {
+            var startedAt = DateTimeOffset.UtcNow;
+            var started = Stopwatch.GetTimestamp();
+            FocusedEvidenceArmRunResult? result = null;
+            try
+            {
+                result = await run().ConfigureAwait(false);
+                return result;
+            }
+            finally
+            {
+                var elapsed = Stopwatch.GetElapsedTime(started);
+                var observed = DateTimeOffset.UtcNow;
+                try
+                {
+                    executionOwner.ReportProgress(new(goalId?.Value, ArmTimingPhase, arm.ToString(), stableSlotIndex,
+                        Environment.ProcessId, null, startedAt, observed, observed, elapsed, 0, string.Empty,
+                        PhaseBreakdown: ReadArmPhaseBreakdown(result?.Checks, elapsed),
+                        Outcome: result is null ? "partial" : "executed"));
+                }
+                catch
+                {
+                    // Progress reporting cannot replace the arm result or its exception.
+                }
+            }
+        }
+    }
+
+    internal static AcceptanceGatePhaseBreakdown? ReadArmPhaseBreakdown(
+        IReadOnlyList<AcceptanceCheckResult>? checks, TimeSpan elapsed)
+    {
+        if (checks is not { Count: > 0 }) return null;
+        var samples = checks.Select(ReadCheckPhases).ToArray();
+        var phases = new List<AcceptanceGatePhaseDuration>(2);
+        AddMeasuredPhase("build", samples.Select(sample => sample.Build));
+        AddMeasuredPhase("test", samples.Select(sample => sample.Test));
+        if (phases.Count == 0) return null;
+        // The splits describe measured check work. Arm wall time also includes checkout,
+        // scheduling and receipt work, and multiple checks can overlap.
+        var measured = TimeSpan.FromTicks(phases.Sum(phase => phase.Duration.Ticks));
+        return new(ArmTimingPhase, "executed", elapsed, TimeSpan.Zero, measured,
+            elapsed > measured ? elapsed - measured : TimeSpan.Zero, phases);
+
+        void AddMeasuredPhase(string name, IEnumerable<TimeSpan?> durations)
+        {
+            var observed = durations.ToArray();
+            if (observed.All(duration => duration.HasValue))
+                phases.Add(new(name, TimeSpan.FromTicks(observed.Sum(duration => duration!.Value.Ticks))));
+        }
+
+        static (TimeSpan? Build, TimeSpan? Test) ReadCheckPhases(AcceptanceCheckResult check)
+        {
+            if (check.FailureClassification == AcceptanceFailureClassifications.BuildPhaseTimeout &&
+                check.DurationMilliseconds is >= 0 and var milliseconds)
+                return (TimeSpan.FromMilliseconds(milliseconds), null);
+            if (check.CompletionDecision?.TimedOut != true) return default;
+            // The MTP timeout receipt emits whole seconds and uses zero when no sample exists.
+            var match = Regex.Match(check.ResultSummary ?? "",
+                @"^build-phase elapsed: ([0-9]+)s; test-phase elapsed: ([0-9]+)s(?:;|$)",
+                RegexOptions.CultureInvariant);
+            return match.Success ? (ReadSeconds(match.Groups[1]), ReadSeconds(match.Groups[2])) : default;
+        }
+
+        static TimeSpan? ReadSeconds(Group group) =>
+            int.TryParse(group.ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
+                ? TimeSpan.FromSeconds(seconds) : null;
     }
 
     internal static async Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmAsync(
@@ -429,8 +524,8 @@ internal static class FocusedEvidenceExecution
                     FindingEvidenceArm.Baseline,
                     baselineSha,
                     baselinePath,
-                    // Ownerless execution gets an invocation-local build environment. Passing the goal
-                    // id here would reuse candidate artifacts and invalidate the negative control.
+                    // The verifier binds the owning goal for remote routing. Keep the build goal id
+                    // null so the baseline uses its invocation-local artifacts.
                     null,
                     sourcePlan.ExecutableChecks,
                     coverage,
@@ -464,6 +559,74 @@ internal static class FocusedEvidenceExecution
                 DotnetBuildEnvironmentManager.TryDeleteGoalArtifacts(baselineEnvironmentId, storageRoot);
             }
         }
+    }
+
+    internal static string ResolveBaselineWorktreeRoot(string candidateWorktreePath, GoalId? goalId, string fallbackRoot)
+    {
+        var candidateParent = Directory.GetParent(candidateWorktreePath);
+        // The managed layout preserves the host's executor configuration and capacity state.
+        if (goalId is not null && candidateParent?.Name.Equals(GoalWorktrees.DirectoryName, StringComparison.OrdinalIgnoreCase) == true &&
+            RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(
+                RemoteLaneExecutorConfiguration.ResolveStorePath(candidateWorktreePath)).FocusedEvidence.Mode is "remote-first" or "shadow")
+            return candidateParent.FullName;
+
+        return fallbackRoot;
+    }
+
+    internal static async Task<IReadOnlyList<AcceptanceCheckResult>> RunRoutedChecksAsync(
+        AcceptanceFocusedRunBinding? focusedRunBinding,
+        IReadOnlyList<AcceptanceManifestCheck> checks,
+        GoalId? goalId,
+        GoalId? remoteRoutingGoalId,
+        IAcceptanceRunExecutionContext? executionOwner,
+        Func<IReadOnlyList<AcceptanceManifestCheck>, Task<IReadOnlyList<AcceptanceCheckResult>>> runLocal,
+        Func<GoalId?, IAcceptanceRunExecutionContext?, RemoteFocusedEvidenceShadow> startShadow,
+        Func<GoalId?, IAcceptanceRunExecutionContext?,
+            Func<IReadOnlyList<AcceptanceManifestCheck>, Task<IReadOnlyList<AcceptanceCheckResult>>>,
+            Task<RemoteFirstFocusedEvidence.Outcome>> runRemoteFirst)
+    {
+        // A reproduction owns its fresh output root. Its local build must produce the loaded assembly.
+        if (focusedRunBinding is not null)
+            return await runLocal(checks).ConfigureAwait(false);
+
+        var remoteGoalId = remoteRoutingGoalId ?? goalId;
+        var remoteOwner = remoteRoutingGoalId is not null && executionOwner is not null
+            ? new FocusedBaselineRemoteExecutionContext(executionOwner)
+            : executionOwner;
+        await using var shadow = startShadow(remoteGoalId, remoteOwner);
+        var batch = await runRemoteFirst(remoteGoalId, remoteOwner, runLocal).ConfigureAwait(false);
+        await shadow.CompleteAsync(batch.Results).ConfigureAwait(false);
+        return batch.Results;
+    }
+
+    // Both the remote job name and the retained receipt directory use the run id.
+    private sealed class FocusedBaselineRemoteExecutionContext(IAcceptanceRunExecutionContext owner)
+        : IAcceptanceRunExecutionContext
+    {
+        public string RunId => owner.RunId + "-baseline";
+        public string IntegrationBranch => owner.IntegrationBranch;
+        public string ResultsPrefix => owner.ResultsPrefix;
+        public string ApparatusReceiptPath => owner.ApparatusReceiptPath;
+        public AcceptanceGateEngineSettings Settings => owner.Settings;
+        public long TreeOutputStoreMaxBytes => owner.TreeOutputStoreMaxBytes;
+        public CancellationToken CancellationToken => owner.CancellationToken;
+        public AcceptanceAttemptArtifactCustodyContext? ArtifactCustody => owner.ArtifactCustody;
+        public AcceptanceFocusedRunBinding? FocusedRunBinding => owner.FocusedRunBinding;
+        public string? TreeRevision => owner.TreeRevision;
+        public string? EvidenceKind => owner.EvidenceKind;
+        public AcceptanceLaneWaitCollector? GetLaneWaitCollector(TimeProvider clock) => owner.GetLaneWaitCollector(clock);
+        public AcceptanceInvocationContext CreateInvocation(string name) => owner.CreateInvocation(name);
+        public T TrackStarted<T>(T task) where T : Task => owner.TrackStarted(task);
+        public void Cancel() => owner.Cancel();
+        public void TrackEnvironment(DotnetBuildEnvironment environment) => owner.TrackEnvironment(environment);
+        public void MarkSuccessful() => owner.MarkSuccessful();
+        public void ReportProgress(AcceptanceGateProgress progress) => owner.ReportProgress(progress);
+        public void ReportRemoteLaneEvent(string detail) => owner.ReportRemoteLaneEvent(detail);
+        public Func<bool>? ResolveCancellationProbe(bool boundary) => owner.ResolveCancellationProbe(boundary);
+        public void ApplyApparatusReceiptEnvironment(IDictionary<string, string?> environment) =>
+            owner.ApplyApparatusReceiptEnvironment(environment);
+        public Task DrainAsync(CancellationToken cancellationToken = default) => owner.DrainAsync(cancellationToken);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static FindingEvidenceArmDisposition ClassifyFocusedEvidenceArm(

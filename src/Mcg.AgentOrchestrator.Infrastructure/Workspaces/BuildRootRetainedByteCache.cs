@@ -1,9 +1,10 @@
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-// Only age-based retention can use cached receipt measurements. Byte-budget decisions
-// require a live measurement because a filesystem notification can still be in flight.
-internal sealed class BuildRootRetainedByteCache : IDisposable
+// Cached sizes feed budget totals and receipts in every policy. Reclaim requires a separate,
+// complete live measurement of the eligible root immediately before detaching it.
+internal sealed class BuildRootRetainedByteCache(DirectorySizeWalker? walker = null) : IDisposable
 {
+    private readonly DirectorySizeWalker sizeWalker = walker ?? DirectorySizeWalker.Default;
     private readonly object sync = new();
     private readonly Dictionary<string, Sample> samples = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -65,7 +66,7 @@ internal sealed class BuildRootRetainedByteCache : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return TerminalBuildRootRetainedBytes.Measure(root);
+            return TerminalBuildRootRetainedBytes.Measure(root, sizeWalker);
         }
         Sample sample;
         lock (sync)
@@ -76,7 +77,7 @@ internal sealed class BuildRootRetainedByteCache : IDisposable
             samples[root] = sample = new Sample(modifiedAt);
         }
 
-        var measured = TerminalBuildRootRetainedBytes.Measure(root);
+        var measured = TerminalBuildRootRetainedBytes.Measure(root, sizeWalker);
         lock (sync)
         {
             // Invalidation removes the sample, including any scan still in progress.

@@ -6,6 +6,9 @@ using Xunit;
 public sealed class GateStatsScannerDeclineTests : CliTaskQueryTestSupport
 {
     private const string Attempt = "attempt-0-20261207120000000-00000000000000000000000000000000";
+    private const string WaitHeading = "Whole-attempt launch-lock wait (p95 is max across processes)";
+    private static string AttemptWait =>
+        $"attempt={Path.Combine("goal", Attempt)}\twait_ms_total=0.000\twait_p95_ms=0.000\twait_max_ms=0.000";
 
     [Fact]
     public void Launches_ReportsScannerDeclinesAcrossLanes()
@@ -31,11 +34,13 @@ public sealed class GateStatsScannerDeclineTests : CliTaskQueryTestSupport
             "site=PlanMemo\treason=worktree_platform_or_root\tdeclines=1",
             "site=WorkerBuildRepositoryFacts.Git\treason=forced_test_decline\tdeclines=1",
             "site=WorktreeTreeDigest\treason=repository_discovery\tdeclines=1",
+            WaitHeading, AttemptWait,
             "attempts=1\tskipped=0"
         }, fixture.Report());
         Assert.Equal(new[]
         {
             "site=WorktreeTreeDigest\treason=worktree_platform_or_root\tdeclines=3",
+            WaitHeading, AttemptWait,
             "attempts=1\tskipped=0"
         }, fixture.Report("--top", "1"));
     }
@@ -46,7 +51,7 @@ public sealed class GateStatsScannerDeclineTests : CliTaskQueryTestSupport
         using var fixture = new Fixture();
         fixture.Preserve("legacy", Teardown(new LaunchLockAttribution(), 42));
 
-        Assert.Equal("attempts=1\tskipped=0", Assert.Single(fixture.Report()));
+        Assert.Equal([WaitHeading, AttemptWait, "attempts=1\tskipped=0"], fixture.Report());
     }
 
     [Theory]

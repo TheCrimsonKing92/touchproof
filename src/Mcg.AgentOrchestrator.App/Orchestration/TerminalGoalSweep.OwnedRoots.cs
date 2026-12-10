@@ -207,6 +207,9 @@ internal static partial class TerminalGoalSweep
             .Reconcile(MaxOwnedBuildRootsPerSweep);
 
         GoalBuildRootReclaimResult reclaimed = new([], []);
+        var goalOwnerInspection = inspectGoalOwner ?? (isOwnerRunning is null
+            ? TerminalBuildRootOwnerIdentity.Inspect
+            : TerminalBuildRootOwnerIdentity.FromRunningProbe(isOwnerRunning));
         string? discoveryFailure = null;
         var repoRoot = canonicalRepoRoot ?? OrchestratorWorkspace.ResolveRepoRoot();
         var hasReclaimAuthority = !requireSharedRootOwnership ||
@@ -223,7 +226,7 @@ internal static partial class TerminalGoalSweep
         }
         else if (TryReadGoalIds(sharedStores, out var storedGoalIds, out var readFailure))
         {
-            reclaimed = new GoalBuildRootReclaimer(storageRoot, registry, repoRoot, isOwnerRunning)
+            reclaimed = new GoalBuildRootReclaimer(storageRoot, registry, repoRoot, goalOwnerInspection)
                 .Reclaim(storedGoalIds, MaxOwnedBuildRootsPerSweep);
         }
         else
@@ -252,16 +255,14 @@ internal static partial class TerminalGoalSweep
                     path => GoalStoreReadFailureLabeler.Describe(path, repoRoot, projectRegistry));
                 if (read.Unavailable.Count == 0 || read.ReadableStoreCount > 0)
                     retentionSummary = new TerminalBuildRootRetention(storageRoot, registry,
-                        inspectGoalOwner ?? (isOwnerRunning is null
-                            ? TerminalBuildRootOwnerIdentity.Inspect
-                            : TerminalBuildRootOwnerIdentity.FromRunningProbe(isOwnerRunning)),
+                        goalOwnerInspection,
                         timeProvider ?? TimeProvider.System,
-                        useIncrementalRetainedBytes && maxBytes is null ? state.RetainedBytes.ForStorage(storageRoot) : null)
+                        useIncrementalRetainedBytes ? state.RetainedBytes.ForStorage(storageRoot) : null)
                         .Run(read.ReadableFacts, retentionDays, MaxTerminalBuildRootReclaimsPerSweep, maxBytes).SummaryLine;
                 if (retentionDays > 0 && SchemaBehindGoalIdReader.TryReadAll(read.Unavailable, out var fallbackIds))
                 {
                     var unstored = new UnstoredGoalBuildRootRetention(storageRoot, registry,
-                        isOwnerRunning ?? TerminalBuildRootRetention.IsOwnerProcessRunning, timeProvider ?? TimeProvider.System)
+                        goalOwnerInspection, timeProvider ?? TimeProvider.System)
                         .Run(read.ReadableFacts.Select(fact => fact.GoalId).Concat(fallbackIds).ToArray(), retentionStores,
                             retentionDays, MaxOwnedBuildRootsPerSweep, MaxUnstoredBuildRootReclaimBytesPerSweep, state.UnstoredRetentionCursor);
                     state.UnstoredRetentionCursor = unstored.NextCursor;

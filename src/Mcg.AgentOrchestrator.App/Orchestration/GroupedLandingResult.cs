@@ -1,4 +1,3 @@
-using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -18,6 +17,4 @@ internal sealed record GroupedLandingResult(
     MergeTrainLandingEvidenceGaps? EvidenceGaps = null)
 {
     public bool MainAdvanced => Outcome == GroupedLandingOutcome.Advanced;
-    internal IReadOnlySet<GoalId>? CriterionEvidenceBlockedGoalIds { get; init; }
-    internal AcceptanceCohortReceipt? DisposedReceipt { get; init; }
 }

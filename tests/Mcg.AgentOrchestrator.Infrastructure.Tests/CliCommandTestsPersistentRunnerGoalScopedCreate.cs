@@ -248,7 +248,7 @@ public sealed class CliCommandTestsPersistentRunnerGoalScopedCreate : CliCommand
                   "verificationClass": "TestVerifiable",
                   "decisions": [],
                   "forks": [{
-                    "kind": "external-contract",
+                    "kind": "security",
                     "topicKey": "goal-create-api-contract",
                     "refinerConfidence": "low",
                     "blastRadius": "high",

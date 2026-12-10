@@ -271,7 +271,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             allowFreshGate, pending, pass, out revisionWaitEscalated);
         if (checkAttempts is null || pending.Count == 0) return result;
 
-        var batches = SoloRepairCheckBatch.Plan(goal.Id.Value, pending.Values,
+        var batches = SoloRepairCheckBatch.Plan(goal.Id.Value, pending.Values.Where(request => request.LinkedBaseline is null),
             checkout => SoloRepairCheckBatch.ReadSettings(workspace, checkout)).ToArray();
         foreach (var batch in batches)
         {
@@ -383,8 +383,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                     $"Waiting for focused attribution of check {finding.Check}, test {finding.Identity}, request {requestKey}.", request));
                 if (Escalated(observation) && observation.Reconciled is null) continue;
 
-                var result = observation.Reconciled ?? RunSoloRepairCheck(requestKey, finding, candidate, main,
-                    pending, runBaseline: true, allowCandidatePass: allowCandidatePass);
+                var result = observation.Reconciled ?? RunSoloRepairCheck(goal.Id.Value, requestKey, finding, candidate, main,
+                    pending, runBaseline: true, allowCandidatePass: allowCandidatePass, gateGoal: goal);
                 if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
                 if (result.Outcome == "passed")
                 {
@@ -464,6 +464,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                     landings.Add(candidateGroup.Key, id);
 
             var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
+            SoloRepairCheckRunner.PublishTiming(workspace, _store, validationKey, goal.Id.Value, validation?.Timing);
             List<SoloRepairGroup> unvalidatedBindings = [];
             string? escalatedLink = null;
             string? selectedGroupDisposition = null;
@@ -513,7 +514,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             {
                 if (pass.HasValue && main != finding.Baseline)
                 {
-                    validation ??= RunSoloRepairCheck(validationKey, finding, main, main, pending, runBaseline: false);
+                    validation ??= RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                     if (validation.Outcome == "passed" && observeRevisions(goal) == current &&
                         _store.RetireEscalatedLinkFixedOnMain(goal.Id.Value, finding, main, validationKey))
                         continue;
@@ -535,7 +536,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             // The original attribution already established failure at the finding's baseline.
             if (validation is null && (landed is not null || main != finding.Baseline))
             {
-                validation = RunSoloRepairCheck(validationKey, finding, main, main, pending, runBaseline: false);
+                validation = RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                 if (validation.Outcome == "passed" && pass is { } validationTick)
                 {
                     foreach (var validated in unvalidatedBindings.Where(binding => landed is null || landings.ContainsKey(binding.Key)))
@@ -620,11 +621,29 @@ internal sealed class SoloBaselineRepairCoordinator(
     private static SoloRepairAttributionPair AttributionPair(Goal goal, SoloRepairFinding finding, string candidate, string main) =>
         new(goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding), candidate, main);
 
-    private SoloRepairAttributionTransitionOutcome ObserveAttribution(SoloRepairAttributionEvent observation) =>
-        observation.Tick == Guid.Empty
-            ? SoloBaselineRepairTransitions.ReadAttribution(_store, observation.Pair)
-            : SoloBaselineRepairTransitions.Apply(_store, new SoloRepairAttributionEvent.CurrentPairObserved(observation),
-                clock ?? TimeProvider.System);
+    private SoloRepairAttributionTransitionOutcome ObserveAttribution(SoloRepairAttributionEvent observation)
+    {
+        if (observation.Tick == Guid.Empty)
+            return SoloBaselineRepairTransitions.ReadAttribution(_store, observation.Pair);
+
+        var outcome = SoloBaselineRepairTransitions.Apply(_store,
+            new SoloRepairAttributionEvent.CurrentPairObserved(observation), clock ?? TimeProvider.System);
+        var request = observation switch
+        {
+            SoloRepairAttributionEvent.WaitObserved waiting => waiting.Request,
+            SoloRepairAttributionEvent.Unresolved unresolved => unresolved.Request,
+            _ => null
+        };
+        if (request is not null)
+        {
+            var receipt = outcome.Reconciled;
+            // A recovered pass can settle attribution before publishing timing. The next tick can read its terminal receipt.
+            if (receipt is null && outcome.State is SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.AttributionEscalated)
+                receipt = _store.ReadVerifiedCheck(request.Key, request.ProofIdentity);
+            SoloRepairCheckRunner.PublishTiming(workspace, _store, request.Key, observation.Pair.Goal, receipt?.Timing);
+        }
+        return outcome;
+    }
 
     private void ObserveClassifiedAttribution(Goal goal, SoloRepairFinding finding, Guid? pass)
     {
@@ -785,22 +804,28 @@ internal sealed class SoloBaselineRepairCoordinator(
         return resolver.TryResolve(repair, out var evidence) ? evidence!.IntegrateSha : null;
     }
 
-    private SoloRepairCheckReceipt RunSoloRepairCheck(string key, SoloRepairFinding finding, string checkoutSha,
-        string baselineSha, Dictionary<string, SoloRepairCheckRequest> pending, bool runBaseline, bool allowCandidatePass = false)
+    private SoloRepairCheckReceipt RunSoloRepairCheck(string goalId, string key, SoloRepairFinding finding, string checkoutSha,
+        string baselineSha, Dictionary<string, SoloRepairCheckRequest> pending, bool runBaseline, bool allowCandidatePass = false,
+        Goal? gateGoal = null)
     {
         var proofIdentity = SoloBaselineRepairStore.FocusedProofIdentity(key, finding, checkoutSha, baselineSha,
             runBaseline, allowCandidatePass);
-        if (_store.ReadVerifiedCheck(key, proofIdentity) is { } prior) return prior;
+        if (SoloRepairCheckRunner.ReadCompletedCheck(workspace, _store, key, proofIdentity, goalId) is { } prior) return prior;
         if (finding.Request is null)
             return new("unresolved", "An exact focused verifier execution is required.", []);
         var request = new SoloRepairCheckRequest(key, finding, checkoutSha, baselineSha, runBaseline,
-            allowCandidatePass, proofIdentity);
+            allowCandidatePass, proofIdentity, GoalId: goalId)
+        {
+            LinkedBaseline = runBaseline && gateGoal is not null
+                ? SoloAcceptanceFailureReceiptReader.FindLinkedGateBaseline(gateGoal, finding, checkoutSha, baselineSha, allowCandidatePass)
+                : null
+        };
         if (checkAttempts is null)
             return SoloRepairCheckRunner.Run(workspace, _store, verifier, acquireStableSlot, request);
 
         var deadline = SoloBaselineRepairTransitions.Apply(_store, new SoloRepairCheckEvent.Deadline(key), TimeProvider.System);
         if (deadline.IsTerminal)
-            return _store.ReadVerifiedCheck(key, proofIdentity)
+            return SoloRepairCheckRunner.ReadCompletedCheck(workspace, _store, key, proofIdentity, goalId)
                 ?? throw new InvalidOperationException($"Missing terminal Solo repair check {key}.");
 
         pending.TryAdd(key, request);

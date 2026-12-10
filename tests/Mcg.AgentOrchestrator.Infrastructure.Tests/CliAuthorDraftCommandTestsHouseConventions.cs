@@ -4,8 +4,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 public sealed class CliAuthorDraftCommandTestsHouseConventions
 {
     private static readonly string[] HouseChecks =
-        ["numbered-criteria", "developer-deferred-criterion", "build-item-count"];
-    private const string DeferredCriterion = "2. The Developer reports `tests: deferred - ` followed, directly after the hyphen and comma-separated, by every test class it touched or added. The Tester's evidence_request runs them. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+        ["numbered-criteria", "build-item-count"];
     private const string BuildItems = "1. First item.\n2. Second item.\n3. Third item.\n4. Fourth item.";
     private static string HouseDraft => CliAuthorDraftCommandTests.ValidMarkdown.ReplaceLineEndings("\n")
         .Replace("Implement the requested slice.", BuildItems);
@@ -23,7 +22,6 @@ public sealed class CliAuthorDraftCommandTestsHouseConventions
 
     [Theory]
     [InlineData("numbered-criteria", "- The receipt records the result.")]
-    [InlineData("developer-deferred-criterion", "Observed 2 declared criteria")]
     [InlineData("build-item-count", "Observed 5 numbered build items")]
     public void Missing_house_convention_fails_its_check_with_observed_value(
         string checkName, string observedValue)
@@ -31,7 +29,6 @@ public sealed class CliAuthorDraftCommandTestsHouseConventions
         var markdown = checkName switch
         {
             "numbered-criteria" => HouseDraft.Replace("1. The receipt", "- The receipt"),
-            "developer-deferred-criterion" => HouseDraft.Replace(DeferredCriterion + "\n", ""),
             "build-item-count" => HouseDraft.Replace(BuildItems, BuildItems + "\n5. Fifth item."),
             _ => throw new ArgumentOutOfRangeException(nameof(checkName))
         };
@@ -87,17 +84,7 @@ public sealed class CliAuthorDraftCommandTestsHouseConventions
     }
 
     [Fact]
-    public void Deferred_criterion_requires_the_exact_developer_ending()
-    {
-        var markdown = HouseDraft.Replace(DeferredCriterion,
-            DeferredCriterion.Replace("Developer owns; Acceptance executes.", "Reviewer owns; Reviewer executes."));
-        var check = Assert.Single(Run(markdown), check => check.Name == "developer-deferred-criterion");
-        Assert.False(check.Passed);
-        Assert.Contains("Observed 3 declared criteria", check.Detail);
-    }
-
-    [Fact]
-    public void Original_board_fill_sections_fail_all_three_house_checks()
+    public void Original_board_fill_sections_fail_numbering_and_build_item_checks()
     {
         var markdown = "# Original board-fill draft\n## Measured premise\n- Observed in `docs/role-capability-matrix.md:1`.\n" +
             OriginalBoardFillSections + "\n## Scope\nFirst board-fill draft.";
@@ -108,7 +95,6 @@ public sealed class CliAuthorDraftCommandTestsHouseConventions
         Assert.All(checks.Where(check => !HouseChecks.Contains(check.Name) && check.Name != "modification-targets"),
             check => Assert.True(check.Passed, check.Detail));
         Assert.Contains("Observed 6 numbered build items", Assert.Single(checks, check => check.Name == "build-item-count").Detail);
-        Assert.Contains("Observed 7 declared criteria", Assert.Single(checks, check => check.Name == "developer-deferred-criterion").Detail);
     }
 
     private static IReadOnlyList<AuthorBriefDraftCheck> Run(string markdown) =>

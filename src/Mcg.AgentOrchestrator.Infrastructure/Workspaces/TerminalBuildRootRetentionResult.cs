@@ -11,4 +11,5 @@ internal sealed record TerminalBuildRootRetentionResult(
     TerminalBuildRootRetainedBytes RetainedBytes)
 {
     public IReadOnlyDictionary<string, long> ReclaimedBytesByReason { get; init; } = ReadOnlyDictionary<string, long>.Empty;
+    public IReadOnlyList<BuildRootReclaimTarget> Targets { get; init; } = [];
 }

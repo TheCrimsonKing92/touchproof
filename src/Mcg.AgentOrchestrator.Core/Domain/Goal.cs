@@ -348,7 +348,11 @@ public sealed class Goal
     internal GoalStatusChange SetStatus(GoalStatus status)
     {
         var from = Status;
-        if (IsTerminalMetadataStatus(status)) LandingBlocker = null;
+        if (IsTerminalMetadataStatus(status))
+        {
+            LandingBlocker = null;
+            if (CurrentHold?.State == GoalHoldState.StrandedVerifyingRepeated) ClearHold();
+        }
         if (IsExplicitlyParked)
         {
             // Ordinary progress cannot release an explicit operator disposition. Retain the
@@ -382,6 +386,7 @@ public sealed class Goal
         {
             ParkedLifecycleStatus = lifecycle;
             Status = GoalStatus.Parked;
+            if (CurrentHold?.State == GoalHoldState.StrandedVerifyingRepeated) ClearHold();
         }
         else
         {

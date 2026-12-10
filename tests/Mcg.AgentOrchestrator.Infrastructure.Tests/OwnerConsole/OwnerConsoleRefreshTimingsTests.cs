@@ -40,7 +40,7 @@ public sealed class OwnerConsoleRefreshTimingsTests
         Assert.Equal(2, await timings.TimeAsync("latest-tick", () =>
         { clock.Advance(2); return Task.FromResult(2); }));
 
-        Assert.Equal("board=0/0ms gate-progress=2/10ms gate-motion=0/0ms latest-tick=1/2ms decisions=0/0ms lifecycle-tail=0/0ms landed-today=0/0ms activity=0/0ms render=0/0ms",
+        Assert.Equal("board=0/0ms gate-progress=2/10ms gate-motion=0/0ms latest-tick=1/2ms decisions=0/0ms lifecycle-tail=0/0ms landed-today=0/0ms activity=0/0ms board-fill-mode=0/0ms render=0/0ms",
             CallTimes(timings));
     }
 
@@ -60,7 +60,7 @@ public sealed class OwnerConsoleRefreshTimingsTests
             : Assert.Throws<InvalidOperationException>(() => timings.Time("board", Fail));
 
         Assert.Same(failure, observed);
-        Assert.Equal("board=1/7ms gate-progress=0/0ms gate-motion=0/0ms latest-tick=0/0ms decisions=0/0ms lifecycle-tail=0/0ms landed-today=0/0ms activity=0/0ms render=0/0ms",
+        Assert.Equal("board=1/7ms gate-progress=0/0ms gate-motion=0/0ms latest-tick=0/0ms decisions=0/0ms lifecycle-tail=0/0ms landed-today=0/0ms activity=0/0ms board-fill-mode=0/0ms render=0/0ms",
             CallTimes(timings));
     }
 

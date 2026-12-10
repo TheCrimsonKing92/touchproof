@@ -171,9 +171,8 @@ public sealed class ConductorContinuitySupervisorDeliberateHoldProbeTests(ITestO
                 classifyRisk: _ => ChangeRiskTier.Behavior, getLandingFileScopes: goal => paths[goal.Id],
                 isVerificationGateSatisfied: _ => true, gateReadyCandidateProjector: projector,
                 parallelAcceptanceAttemptCoordinator: coordinator,
-                runAcceptanceCohort: (_, _, _) => throw new InvalidOperationException("Unexpected cohort admission"),
                 runMergeTrain: (_, _, _) => throw new InvalidOperationException("Unexpected train admission"), utcNow: now);
-            Assert.True(Driver.AcceptanceCohortsEnabled);
+            Assert.True(Driver.MergeTrainsEnabled);
         }
 
         private sealed class LoopClock(Func<DateTimeOffset> now) : IClock { public DateTimeOffset UtcNow => now(); }

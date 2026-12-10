@@ -18,6 +18,8 @@ internal sealed partial class ConductorStewardHost
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly ConductorStewardCaseDSources? _caseDSources;
     private readonly ConductorStewardCaseG? _caseG;
+    private readonly Dictionary<GoalId, (string Head, DateTimeOffset QuietSince, string Reason)> _caseGSkips = [];
+    private bool _caseGTriggersSuperseded;
     private Func<(ConductorBatchLoop.LiveAcceptanceCensus Census, int Width)>? _captureAcceptanceOccupants;
     private Func<Goal, int>? _getAcceptanceSlotCount;
     private readonly CancellationTokenSource _shutdown = new();
@@ -140,7 +142,9 @@ internal sealed partial class ConductorStewardHost
                 caseGReads.InUnreconciledGroupedGate,
                 caseGReads.HasLandingEvidence,
                 caseDSources.ResolveHead,
-                beginTick: caseGReads.BeginTick));
+                beginTick: caseGReads.BeginTick,
+                latestSoloAttempt: goalId => solo.TryReadLatest(
+                    goalId.Value, ConductorParallelAcceptanceAttemptCoordinator.GateDispatchKind)));
         if (policy is not null)
             host.UseAcceptanceOccupants(() =>
                 (LiveAcceptanceOccupantListing.CaptureStewardAcceptanceOccupants(solo.GetAllCapacityReservingAttempts,
@@ -148,11 +152,23 @@ internal sealed partial class ConductorStewardHost
         return host;
     }
 
-    internal IReadOnlySet<GoalId> ServiceTick(AgentOrchestratorKernel kernel, string? onlyGoalId = null)
+    internal void SupersedeLegacyCaseG()
+    {
+        if (_caseGTriggersSuperseded) return;
+        foreach (var closed in _triggers.SupersedePendingCaseG())
+            Record(closed.Trigger, "superseded", "superseded-by-conductor-regate", null);
+        _caseGTriggersSuperseded = true;
+    }
+
+    internal IReadOnlySet<GoalId> ServiceTick(AgentOrchestratorKernel kernel, string? onlyGoalId = null,
+        Action<OperatorIntentRecord>? onCaseGRegate = null)
     {
         _kernel = kernel;
         var changed = new HashSet<GoalId>();
+        SupersedeLegacyCaseG();
         StewardOwnerQuestionHoldReconciler.Reconcile(kernel, _conduct, onlyGoalId, changed);
+        if (_caseG is not null)
+            ReconcileCaseGHolds(kernel, onlyGoalId, changed);
         if (!Enabled) return changed;
         (_model as IConductorModelBindingRefresh)?.RefreshBindings();
         var now = _utcNow();
@@ -160,28 +176,37 @@ internal sealed partial class ConductorStewardHost
         if (_caseG is not null)
         {
             _caseG.BeginTick();
-            var openCaseGGoals = _triggers.OpenCaseGGoalIds();
             Func<Goal, bool?>? acceptanceHold = null;
+            Func<Goal, bool?>? freshAcceptanceHold = null;
             if (_captureAcceptanceOccupants is { } capture)
             {
-                var occupancy = new Lazy<(ConductorBatchLoop.LiveAcceptanceCensus Census, int Width)>(() =>
+                (ConductorBatchLoop.LiveAcceptanceCensus Census, int Width) Capture()
                 {
                     var snapshot = capture();
                     if (snapshot.Census.CaptureFailure is { } failure)
                         _conduct.Append("steward", null, $"case=G reason=live-census-unavailable " +
                             $"error={ConductorBatchLoop.SanitizeReason(failure.Message)}");
                     return snapshot;
-                });
-                acceptanceHold = goal =>
+                }
+                static bool? Queued(Goal goal, (ConductorBatchLoop.LiveAcceptanceCensus Census, int Width) occupancy,
+                    Func<Goal, int>? slotCount)
                 {
-                    var (census, width) = occupancy.Value;
-                    var slotCount = _getAcceptanceSlotCount?.Invoke(goal) ?? width;
-                    return ConductorStewardCaseG.IsQueuedBehindOtherOccupants(goal.Id, census, Math.Min(width, slotCount));
-                };
+                    var (census, width) = occupancy;
+                    return ConductorStewardCaseG.IsQueuedBehindOtherOccupants(goal.Id, census,
+                        Math.Min(width, slotCount?.Invoke(goal) ?? width));
+                }
+                var occupancy = new Lazy<(ConductorBatchLoop.LiveAcceptanceCensus Census, int Width)>(Capture);
+                acceptanceHold = goal => Queued(goal, occupancy.Value, _getAcceptanceSlotCount);
+                freshAcceptanceHold = goal => Queued(goal, Capture(), _getAcceptanceSlotCount);
             }
             foreach (var goal in kernel.Goals.Where(goal => !goal.IsTerminal &&
+                         goal.CurrentHold?.State != GoalHoldState.StrandedVerifyingRepeated &&
                          (onlyGoalId is null || goal.Id.Value == onlyGoalId)))
-                ServiceCaseG(kernel, goal, now, changed, openCaseGGoals.Contains(goal.Id.Value), acceptanceHold);
+            foreach (var detection in _caseG.Detect(goal, now, acceptanceHold))
+            {
+                var intent = ServiceCaseG(kernel, goal, detection, changed, freshAcceptanceHold);
+                if (intent is not null) onCaseGRegate?.Invoke(intent);
+            }
         }
         foreach (var expired in _triggers.ExpireStale(now.AddMinutes(-15)))
             Record(expired.Trigger, "model-failure", "timeout", null);
@@ -263,79 +288,92 @@ internal sealed partial class ConductorStewardHost
         return changed;
     }
 
-    private void ServiceCaseG(AgentOrchestratorKernel kernel, Goal goal, DateTimeOffset now,
-        HashSet<GoalId> changed, bool hasOpenTrigger, Func<Goal, bool?>? acceptanceHold)
+    private OperatorIntentRecord? ServiceCaseG(AgentOrchestratorKernel kernel, Goal goal,
+        ConductorStewardTrigger detection, HashSet<GoalId> changed, Func<Goal, bool?>? freshAcceptanceHold)
     {
-        var detected = _caseG!.Detect(goal, now, hasOpenTrigger, acceptanceHold, out var hold);
-        if (hasOpenTrigger && hold != ConductorStewardCaseGHold.None)
+        OperatorIntentRecord? intent;
+        try
         {
-            var reason = hold == ConductorStewardCaseGHold.LiveGate ? "live-gate-started" : "queued-behind-occupants";
-            foreach (var closed in _triggers.CloseOpenCaseG(goal.Id.Value))
-                Record(closed.Trigger, "no-action", reason, null);
-            return;
-        }
-        foreach (var trigger in detected)
-        {
-            if (!_triggers.NeedsInspection(trigger.GoalId, trigger.TaskId, trigger.CandidateSha, trigger.Kind))
-                continue;
-            var stored = _triggers.Observe(trigger);
-            if (stored.Status == "serviced" && stored.Outcome == "route-applied" &&
-                trigger.OccurredAt > stored.FirstOccurrence && !stored.RepeatQuestionRaised)
-            {
-                Question(kernel, goal, trigger,
-                    "The same recovery trigger recurred after a Steward retry. Owner decision required.",
-                    trigger.EvidenceReferences, changed);
-                _triggers.MarkRepeatQuestionRaised(stored.Key);
-                continue;
-            }
-            if (stored.Status != "pending") continue;
-            OperatorIntentRecord? intent = null;
-            string? skipReason;
-            try
-            {
-                var version = _version(goal.Id);
-                if (version is null)
-                {
-                    _triggers.MarkServiced(stored.Key, "no-action", null);
-                    Record(trigger, "no-action", "goal-version-unavailable", null);
-                    continue;
-                }
-                var task = goal.Tasks.Single(item => item.Id.Value == trigger.TaskId);
-                var payload = new AdjudicateOperatorIntentPayload("reopen-regate",
-                    ConductorStewardCaseG.ComposeNote(trigger, trigger.WorkerResult),
-                    trigger.EvidenceReferences.Append($"steward-trigger={stored.Key}").ToArray(),
-                    version.Value, _workingDirectory(goal), Reversibility: "reversible-with-cost",
-                    Precedent: $"steward-case=G trigger={trigger.Identity}",
-                    Precondition: AdjudicationPrecondition.Capture(goal, task));
-                skipReason = ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, _utcNow(), _version);
-                if (skipReason is not null)
-                    _triggers.MarkServiced(stored.Key, "no-action", null);
-                else
-                {
-                    var intentId = Guid.NewGuid().ToString("N");
-                    intent = _intents.EnqueueAsync(new OperatorIntentRecord(
-                        intentId, $"steward-{stored.Key}", OperatorIntentVerbs.Adjudicate,
-                        trigger.GoalId, trigger.TaskId, JsonSerializer.Serialize(payload, _json), [],
-                        "steward", "conductor-steward", OperatorIntentAdjudication.StewardAssurance,
-                        now, ActorKind: OperatorActorKind.Agent)).GetAwaiter().GetResult();
-                    _triggers.MarkServiced(stored.Key, "route-submitted", intent.Id);
-                }
-            }
-            catch (Exception ex)
-            {
-                // A deterministic trigger must not remain available to the model-round claimer.
-                _triggers.MarkServiced(stored.Key, "no-action", null);
-                Record(trigger, "no-action", $"case-G-failure:{ex.GetType().Name}", null);
-                continue;
-            }
+            // The conductor loop lease serializes writers. Durable intent identities also
+            // reserve an in-flight application across checkpoints and conductor restarts.
+            var prefix = $"{ConductorStewardCaseG.Channel}:{detection.GoalId}:{detection.CandidateSha.ToLowerInvariant()}:";
+            var key = FormattableString.Invariant($"{prefix}{detection.OccurredAt:O}");
+            var prior = _intents.ListForGoalByIdempotencyPrefixAsync(detection.GoalId, prefix).GetAwaiter().GetResult()
+                .Where(ConductorStewardCaseG.IsConductorRegate).ToArray();
+            if (prior.Any(record => record.Status is OperatorIntentStatus.Pending or OperatorIntentStatus.Claimed))
+                return null;
+            var applied = prior.Where(record => record.Status == OperatorIntentStatus.Applied).ToArray();
+            var version = _version(goal.Id);
+            var task = goal.Tasks.Single(item => item.Id.Value == detection.TaskId);
+            var now = _utcNow();
+            var payload = version is null ? null : new AdjudicateOperatorIntentPayload("reopen-regate",
+                ConductorStewardCaseG.ComposeNote(detection, detection.WorkerResult),
+                detection.EvidenceReferences, version.Value, _workingDirectory(goal), Reversibility: "reversible-with-cost",
+                Precedent: $"{ConductorStewardCaseG.ConductorPrecedentPrefix}{detection.CandidateSha}",
+                Precondition: AdjudicationPrecondition.Capture(goal, task));
+            var admission = payload is null ? "goal-version-unavailable" :
+                ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, now, _version);
+            var skipReason = _caseG!.Recheck(goal, task, detection, now, freshAcceptanceHold) ?? admission;
             if (skipReason is not null)
             {
-                _conduct.Append("steward-skip", trigger.GoalId,
-                    $"trigger={trigger.Identity} case={trigger.CaseLetter} candidate={trigger.CandidateSha} reason={skipReason}");
-                continue;
+                RecordCaseGSkip(goal.Id, detection, skipReason);
+                return null;
             }
-            // Logging failure must not erase the submitted remedy's reconciliation identity.
-            Record(trigger, "reopen-regate", "reopen-regate-submitted", intent!.Id);
+
+            if (applied.Length >= 2)
+            {
+                var number = TaskDisplayNumber.Resolve(goal, task.Id);
+                var goalPrefix = ConductorBatchLoop.ShortGoalId(goal.Id.Value);
+                var blocker = $"branch-head={detection.CandidateSha} regates=adjudicate-{applied[0].Id},adjudicate-{applied[1].Id}. " +
+                    $"To release this hold, use adjudicate --goal {goalPrefix} {number} reopen-regate, " +
+                    $"adjudicate --goal {goalPrefix} {number} route --cause <cause>, " +
+                    $"adjudicate --goal {goalPrefix} {number} close, park-goal, or abandon-goal.";
+                kernel.ObserveGoalHold(goal.Id, GoalHoldState.StrandedVerifyingRepeated, blocker, now,
+                    TimeSpan.MaxValue, stableIdentity: prefix);
+                changed.Add(goal.Id);
+                _conduct.Append(ConductorStewardCaseG.Channel, goal.Id.Value, $"kind=hold {blocker}");
+                return null;
+            }
+
+            if (prior.Any(record => record.IdempotencyKey == key)) return null;
+            intent = _intents.EnqueueAsync(new OperatorIntentRecord(
+                Guid.NewGuid().ToString("N"), key, OperatorIntentVerbs.Adjudicate,
+                detection.GoalId, detection.TaskId, JsonSerializer.Serialize(payload, _json), [],
+                ConductorStewardCaseG.Actor, ConductorStewardCaseG.Channel, OperatorIntentAdjudication.StewardAssurance,
+                now, ActorKind: OperatorActorKind.Agent)).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            RecordCaseGSkip(goal.Id, detection, $"case-G-failure:{ex.GetType().Name}");
+            return null;
+        }
+
+        _caseGSkips.Remove(goal.Id);
+        _conduct.Append(ConductorStewardCaseG.Channel, goal.Id.Value,
+            $"kind=reopen-regate case=G reason=reopen-regate-submitted candidate={detection.CandidateSha} intent={intent.Id}");
+        return intent;
+    }
+
+    private void RecordCaseGSkip(GoalId goalId, ConductorStewardTrigger detection, string reason)
+    {
+        var skip = (detection.CandidateSha, detection.OccurredAt, reason);
+        if (_caseGSkips.TryGetValue(goalId, out var previous) && previous == skip) return;
+        _conduct.Append(ConductorStewardCaseG.Channel, goalId.Value,
+            FormattableString.Invariant($"kind=skip case=G candidate={detection.CandidateSha} quiet-since={detection.OccurredAt:O} reason={reason}"));
+        _caseGSkips[goalId] = skip;
+    }
+
+    private void ReconcileCaseGHolds(AgentOrchestratorKernel kernel, string? onlyGoalId, HashSet<GoalId> changed)
+    {
+        foreach (var goal in kernel.Goals)
+        {
+            if ((onlyGoalId is not null && goal.Id.Value != onlyGoalId) ||
+                goal.CurrentHold is not { State: GoalHoldState.StrandedVerifyingRepeated } hold) continue;
+            var reason = _caseG!.HoldReleaseReason(goal, hold);
+            if (reason is null) continue;
+            kernel.ClearGoalHold(goal.Id);
+            changed.Add(goal.Id);
+            _conduct.Append(ConductorStewardCaseG.Channel, goal.Id.Value, $"kind=hold-released reason={reason}");
         }
     }
 

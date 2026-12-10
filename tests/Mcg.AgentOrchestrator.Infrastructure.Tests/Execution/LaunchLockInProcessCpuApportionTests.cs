@@ -72,7 +72,7 @@ public sealed class LaunchLockInProcessCpuApportionTests
     }
 
     private static string Row(string name, string cpu) =>
-        $"LAUNCH_LOCK_CPU_BY_CLASS pid=42 class={name} child_cpu_ms=0.000 inproc_cpu_ms_apportioned={cpu}";
+        $"LAUNCH_LOCK_CPU_BY_CLASS pid=42 class={name} child_cpu_ms=0.000 inproc_cpu_ms_apportioned={cpu} child_kernel_ms=unknown";
 
     private sealed class FakeClock
     {

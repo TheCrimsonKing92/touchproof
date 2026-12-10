@@ -113,11 +113,6 @@ internal sealed partial class ConductorDriver
     private readonly IGoalLifecycleEventWriter? _cohortEventWriter;
     private readonly CohortAcceptanceStore? _cohortAcceptanceStore;
     private readonly MergeTrainAcceptanceStore? _mergeTrainAcceptanceStore;
-    private readonly Func<
-        ConductorAcceptanceCohortSelection,
-        IReadOnlyList<Goal>,
-        ConductorAutonomyPolicy,
-        ConductorAcceptanceCohortRunResult>? _runAcceptanceCohortOverride;
     private readonly ConcurrentDictionary<string, CohortGateRun> _cohortGateRuns = new(StringComparer.Ordinal);
     private Action<Action> _startCohortGateBackground;
     private readonly Func<
@@ -145,8 +140,6 @@ internal sealed partial class ConductorDriver
     internal Func<IEnumerable<Goal>, IReadOnlyList<string>>? RefreshHeldGateReceipts { get; set; }
     internal readonly ConductorParallelAcceptanceAttemptCoordinator _focusedEvidenceAttemptCoordinator;
     private readonly bool _parallelAcceptanceEnabled;
-    private readonly List<(ConductorLandingReceipt Receipt, string CohortId, string ReceiptId)>
-        _pendingRecoveredLandingReceipts = [];
     private readonly List<(ConductorLandingReceipt Receipt, string TrainId, string ReceiptId)>
         _pendingRecoveredMergeTrainLandingReceipts = [];
     private Action<ConductorLandingReceipt>? _successfulLandingSink;
@@ -163,31 +156,19 @@ internal sealed partial class ConductorDriver
         set
         {
             _successfulLandingSink = value;
-            if (value is null ||
-                (_pendingRecoveredLandingReceipts.Count == 0 &&
-                 _pendingRecoveredMergeTrainLandingReceipts.Count == 0))
+            if (value is null || _pendingRecoveredMergeTrainLandingReceipts.Count == 0)
             {
                 return;
-            }
-            foreach (var pending in _pendingRecoveredLandingReceipts)
-            {
-                value(pending.Receipt);
             }
             foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts)
             {
                 value(pending.Receipt);
-            }
-            foreach (var pending in _pendingRecoveredLandingReceipts
-                         .DistinctBy(item => item.CohortId))
-            {
-                _cohortAcceptanceStore?.CompleteLandingEffects(pending.CohortId, pending.ReceiptId);
             }
             foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts
                          .DistinctBy(item => item.TrainId))
             {
                 _mergeTrainAcceptanceStore?.CompleteLandingEffects(pending.TrainId, pending.ReceiptId);
             }
-            _pendingRecoveredLandingReceipts.Clear();
             _pendingRecoveredMergeTrainLandingReceipts.Clear();
         }
     }
@@ -910,7 +891,6 @@ internal sealed partial class ConductorDriver
                 GoalWorktrees.TryResolve(dir, goal.Id) ?? dir,
                 project, requestedClass,
                 worktree => GoalAcceptanceEvidenceBundleBuilder.GetChangedFiles(worktree, workspace.IntegrationBranch)).KeptSiblings);
-        RecoverCohortLandingEffects(kernel, workspace, eventWriter, _cohortAcceptanceStore);
         RecoverMergeTrainLandingEffects(kernel, workspace, eventWriter, _mergeTrainAcceptanceStore);
     }
 
@@ -1014,11 +994,6 @@ internal sealed partial class ConductorDriver
         Func<Goal, string, string, IReadOnlyList<string>>? resolveFindingEvidenceSiblingClasses = null,
         Func<Goal, bool>? isVerificationGateSatisfied = null,
         GateReadyCandidateProjector? gateReadyCandidateProjector = null,
-        Func<
-            ConductorAcceptanceCohortSelection,
-            IReadOnlyList<Goal>,
-            ConductorAutonomyPolicy,
-            ConductorAcceptanceCohortRunResult>? runAcceptanceCohort = null,
         Func<
             ConductorMergeTrainSelection,
             IReadOnlyList<Goal>,
@@ -1161,7 +1136,6 @@ internal sealed partial class ConductorDriver
         _prepareRecoveryFailureSourceChangedPaths = goal => () => _getLandingFileScopes(goal);
         _isVerificationGateSatisfied = isVerificationGateSatisfied ?? (_ => false);
         _gateReadyCandidateProjector = gateReadyCandidateProjector;
-        _runAcceptanceCohortOverride = runAcceptanceCohort;
         _startCohortGateBackground = action =>
         {
             _ = Task.Run(action);
@@ -1349,11 +1323,6 @@ internal sealed partial class ConductorDriver
             ? normalized
             : normalized[..maxLength] + "...";
     }
-
-    internal bool AcceptanceCohortsEnabled =>
-        GroupedAcceptanceAdmission.IsEnabled(_cohortWorkspace, _runAcceptanceCohortOverride is not null,
-            _cohortKernel is not null && _cohortWorkspace is not null &&
-            _cohortAcceptanceVerifier is not null && _cohortAcceptanceStore is not null);
 
     private ConductorAdvanceResult ExecuteDispatchAndStart(
         Goal goal,

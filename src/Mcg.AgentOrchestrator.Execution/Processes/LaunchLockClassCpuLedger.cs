@@ -76,14 +76,21 @@ internal sealed class LaunchLockClassCpuLedger
         lock (gate) Get(key).PendingChildren++;
     }
 
-    internal void CompleteChild(string key, TimeSpan? cpu)
+    internal void CompleteChild(string key, TimeSpan? cpu, long? kernelMilliseconds)
     {
         lock (gate)
         {
             var counters = Get(key);
             counters.PendingChildren--;
             if (cpu is null || cpu.Value < TimeSpan.Zero) counters.ChildIncomplete = true;
-            else counters.Child += cpu.Value.TotalMilliseconds;
+            else
+            {
+                counters.Child += cpu.Value.TotalMilliseconds;
+                if (kernelMilliseconds is { } measured)
+                    counters.ChildKernel = (counters.ChildKernel ?? 0) + measured;
+                else
+                    counters.ChildKernelIncomplete = true;
+            }
         }
     }
 
@@ -95,7 +102,7 @@ internal sealed class LaunchLockClassCpuLedger
             return classes.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Where(pair => !pair.Value.ChildIncomplete && pair.Value.PendingChildren == 0)
                 .Select(pair => FormattableString.Invariant(
-                    $"LAUNCH_LOCK_CPU_BY_CLASS pid={processId} class={LaunchLockTelemetry.FormatKey(pair.Key)} child_cpu_ms={pair.Value.Child:F3} inproc_cpu_ms_apportioned={pair.Value.InProcess:F3}"))
+                    $"LAUNCH_LOCK_CPU_BY_CLASS pid={processId} class={LaunchLockTelemetry.FormatKey(pair.Key)} child_cpu_ms={pair.Value.Child:F3} inproc_cpu_ms_apportioned={pair.Value.InProcess:F3} child_kernel_ms={pair.Value.FormatChildKernel()}"))
                 .ToArray();
         }
     }
@@ -107,6 +114,12 @@ internal sealed class LaunchLockClassCpuLedger
         internal int PendingChildren;
         internal bool ChildIncomplete;
         internal double Child;
+        internal bool ChildKernelIncomplete;
+        internal decimal? ChildKernel;
         internal double InProcess;
+
+        internal string FormatChildKernel() => ChildKernelIncomplete
+            ? "unknown"
+            : ChildKernel?.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
     }
 }

@@ -37,7 +37,6 @@ public sealed class ConductorBatchLoopTestsTrainStartWidthOccupancy : Acceptance
                 MergeTrainsFeatureEnabled = true
             };
             Assert.True(driver.MergeTrainsEnabled);
-            Assert.True(driver.AcceptanceCohortsEnabled);
             Assert.All(goals, goal => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
                 driver.ProjectGateReadyCandidate(goal, ConductorAutonomyPolicy.Permissive)));
             var starts = new BackgroundGateStartHarness();

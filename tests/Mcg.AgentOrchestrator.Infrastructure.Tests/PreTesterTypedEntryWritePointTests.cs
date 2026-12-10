@@ -17,11 +17,11 @@ public sealed class PreTesterTypedEntryWritePointTests
         var goal = kernel.CreateGoal("Typed write points", [tester]);
         string[] selections = ["Core.Tests:FirstTests", "Core.Tests:SecondTests"];
         string[] notRun = ["MissingTests"];
-        PreTesterStartedEvidence.RecordStarted(Candidate, "receipt", selections, notRun,
+        var expected = new PreTesterEvidenceEntry("started", Candidate, "receipt", selections, notRun, null, []);
+        PreTesterStartedEvidence.RecordStarted(expected,
             (entry, message) => kernel.RecordFindingEvidenceRequest(goal.Id, tester.Id, entry, message));
 
         var started = Assert.Single(goal.Timeline.Where(evt => evt.Kind == ProgressKind.FindingEvidenceRequestRecorded));
-        var expected = new PreTesterEvidenceEntry("started", Candidate, "receipt", selections, notRun, null, []);
         AssertEntry(started, expected);
         Assert.True(PreTesterStartedEvidence.TryAbandon(started.PreTesterEvidence,
             PreTesterStartedEvidence.MalformedSelectionName,
@@ -93,11 +93,13 @@ public sealed class PreTesterTypedEntryWritePointTests
             var started = Assert.IsType<PreTesterEvidenceEntry>(entries[2].PreTesterEvidence);
             Assert.NotEqual("old-receipt", started.ReceiptId);
             AssertEntry(entries[2], new("started", Candidate, started.ReceiptId,
-                ["Infrastructure.Tests:DeclaredTests"], [], null, []));
+                ["Infrastructure.Tests:DeclaredTests"], [], null, [],
+                DiffSelections: [], DeclaredSelections: ["Infrastructure.Tests:DeclaredTests"]));
             var run = Assert.IsType<PreTesterEvidenceEntry>(entries[3].PreTesterEvidence);
             Assert.False(string.IsNullOrWhiteSpace(run.ResultPath));
             AssertEntry(entries[3], new("green", Candidate, started.ReceiptId,
-                ["Infrastructure.Tests:DeclaredTests"], [], run.ResultPath, []));
+                ["Infrastructure.Tests:DeclaredTests"], [], run.ResultPath, [],
+                DiffSelections: [], DeclaredSelections: ["Infrastructure.Tests:DeclaredTests"]));
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -113,6 +115,8 @@ public sealed class PreTesterTypedEntryWritePointTests
         Assert.Equal(expected.ResultPath, entry.ResultPath);
         Assert.Equal(expected.FailingTests, entry.FailingTests);
         Assert.Equal(expected.AbandonmentReason, entry.AbandonmentReason);
+        Assert.Equal(expected.DiffSelections, entry.DiffSelections);
+        Assert.Equal(expected.DeclaredSelections, entry.DeclaredSelections);
         Assert.Equal(PreTesterEvidenceIndexLines.FormatMarker(expected), evt.Message);
     }
 }

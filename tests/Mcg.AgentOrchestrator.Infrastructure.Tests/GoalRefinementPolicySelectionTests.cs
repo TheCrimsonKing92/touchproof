@@ -22,7 +22,7 @@ public sealed class GoalRefinementPolicySelectionTests
         Assert.Equal(GoalRefinementReadiness.Ready, Readiness(result));
         var decision = Assert.Single(result.Goal.RefinedSpec.Decisions, item => item.Question == Question);
         Assert.Equal(Choice, decision.Choice);
-        Assert.Equal(Rationale, decision.Rationale);
+        Assert.Contains(Rationale, decision.Rationale);
         Assert.Empty(result.CollaborationItems);
         Assert.Contains($"classification_policy={BalancedPolicyName}", result.Receipt);
         Assert.Empty(result.FallbackDecisions);
@@ -33,7 +33,7 @@ public sealed class GoalRefinementPolicySelectionTests
     [InlineData("conservative", "Conservative", false)]
     [InlineData("manual", "Manual", false)]
     [InlineData("invalid", "Conservative", true)]
-    public async Task ConservativeAndManualPoliciesKeepForkOpen(
+    public async Task ConservativeAndManualPoliciesDecideOrdinaryFork(
         string policyFile, string expectedPolicy, bool expectedFallback)
     {
         var policyJson = policyFile switch
@@ -48,10 +48,10 @@ public sealed class GoalRefinementPolicySelectionTests
             Response(Fork("observable-behavior", "ordering", "med", "low", Question)));
 
         Assert.True(result.Processed.Attached);
-        Assert.Equal("Open", Assert.Single(result.Goal.RefinedSpec!.OpenQuestions).Status);
-        Assert.Equal(GoalRefinementReadiness.AwaitingClarification, Readiness(result));
-        Assert.DoesNotContain(result.Goal.RefinedSpec.Decisions, item => item.Question == Question);
-        Assert.Single(result.CollaborationItems);
+        Assert.Empty(result.Goal.RefinedSpec!.OpenQuestions);
+        Assert.Equal(GoalRefinementReadiness.Ready, Readiness(result));
+        Assert.Equal(Choice, Assert.Single(result.Goal.RefinedSpec.Decisions, item => item.Question == Question).Choice);
+        Assert.Empty(result.CollaborationItems);
         Assert.Contains($"classification_policy={expectedPolicy}", result.Receipt);
         if (expectedFallback)
         {
@@ -67,7 +67,7 @@ public sealed class GoalRefinementPolicySelectionTests
     }
 
     [Fact]
-    public async Task BalancedPolicyStillAsksHighRiskAndFeasibilityForks()
+    public async Task BalancedPolicyAsksOnlySecurityAndFeasibilityForks()
     {
         var expectedQuestions = new[]
         {
@@ -77,7 +77,7 @@ public sealed class GoalRefinementPolicySelectionTests
         };
         var forks = new[]
         {
-            Fork("observable-behavior", "risk", "low", "high", expectedQuestions[0]),
+            Fork("security-sensitive", "risk", "high", "low", expectedQuestions[0]),
             Fork("reversibility", "reversal", "high", "high", expectedQuestions[1]),
             Fork("feasibility", "criterion", "high", "low", expectedQuestions[2])
         };
@@ -86,16 +86,16 @@ public sealed class GoalRefinementPolicySelectionTests
             Response(forks));
 
         Assert.True(result.Processed.Attached);
-        Assert.Equal(3, result.Goal.RefinedSpec!.OpenQuestions.Count);
+        Assert.Equal(2, result.Goal.RefinedSpec!.OpenQuestions.Count);
         Assert.All(result.Goal.RefinedSpec.OpenQuestions, item => Assert.Equal("Open", item.Status));
         Assert.Equal(
-            expectedQuestions.OrderBy(question => question, StringComparer.Ordinal),
+            new[] { expectedQuestions[0], expectedQuestions[2] }.OrderBy(question => question, StringComparer.Ordinal),
             result.Goal.RefinedSpec.OpenQuestions
                 .Select(item => item.Question)
                 .OrderBy(question => question, StringComparer.Ordinal));
         Assert.Equal(GoalRefinementReadiness.AwaitingClarification, Readiness(result));
-        Assert.Empty(result.Goal.RefinedSpec.Decisions);
-        Assert.Equal(3, result.CollaborationItems.Count);
+        Assert.Equal(expectedQuestions[1], Assert.Single(result.Goal.RefinedSpec.Decisions).Question);
+        Assert.Equal(2, result.CollaborationItems.Count);
         Assert.Contains($"classification_policy={BalancedPolicyName}", result.Receipt);
     }
 

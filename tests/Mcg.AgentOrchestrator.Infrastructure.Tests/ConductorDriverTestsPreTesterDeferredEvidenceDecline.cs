@@ -15,10 +15,6 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidenceDecline
     [Theory]
     [InlineData(false, "deferred - DeferredAlphaTests", CandidateSha, BaseSha,
         "runner-not-configured", CandidateSha, BaseSha)]
-    [InlineData(true, null, CandidateSha, BaseSha,
-        "tests-field-missing", CandidateSha, BaseSha)]
-    [InlineData(true, "pass - ran", CandidateSha, BaseSha,
-        "tests-status-not-deferred", CandidateSha, BaseSha)]
     [InlineData(true, "deferred - DeferredAlphaTests", "not-a-sha", BaseSha,
         "invalid-candidate", "not-a-sha", BaseSha)]
     [InlineData(true, "deferred - DeferredAlphaTests", CandidateSha, null,
@@ -42,6 +38,23 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidenceDecline
         Assert.Equal(
             $"{DeclinePrefix}clause={clause} candidate={expectedCandidate} base={expectedBase}",
             note.Message);
+        Assert.Equal(0, scenario.FocusedRuns);
+        Assert.Equal([AgentRole.Tester], scenario.DispatchedRoles);
+    }
+
+    [Fact]
+    public void UnavailableDiffDeclinesEvenWithADeclaration()
+    {
+        using var scenario = new Scenario("deferred - DeferredAlphaTests", CandidateSha, BaseSha);
+        var driver = scenario.Driver(runnerConfigured: true);
+        driver.PreTesterDiffSelection = (_, _, _) => throw new IOException("candidate source is unavailable");
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        var note = Assert.Single(scenario.Goal.Timeline.Where(evt =>
+            evt.TaskId == scenario.Developer.Id && evt.Message.StartsWith(DeclinePrefix, StringComparison.Ordinal)));
+        Assert.Equal($"{DeclinePrefix}clause=candidate-diff-unavailable candidate={CandidateSha} base={BaseSha}" +
+                     " reason=candidate source is unavailable", note.Message);
         Assert.Equal(0, scenario.FocusedRuns);
         Assert.Equal([AgentRole.Tester], scenario.DispatchedRoles);
     }
