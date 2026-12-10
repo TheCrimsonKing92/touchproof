@@ -6,8 +6,14 @@ public static class GoalBranchMainMerge
 {
     public static GoalWorktreeRebaseResult TryMergeMainIntoGoalBranch(
         string executionDirectory, GoalId goalId,
-        AdditiveConflictMergeOptions? additiveMerge = null, string? trunkBranch = null)
+        AdditiveConflictMergeOptions? additiveMerge = null, string? trunkBranch = null) =>
+        TryMergeMainIntoGoalBranch(executionDirectory, goalId, additiveMerge, trunkBranch, out _);
+
+    internal static GoalWorktreeRebaseResult TryMergeMainIntoGoalBranch(
+        string executionDirectory, GoalId goalId, AdditiveConflictMergeOptions? additiveMerge, string? trunkBranch,
+        out GoalWorktrees.PendingAdditiveMergeValidation? pending)
     {
+        pending = null;
         var branch = GoalWorktrees.BranchName(goalId);
         var hasBranch = GoalWorktrees.HasBranch(executionDirectory, goalId);
         var baseBranch = CurrentBranchName(executionDirectory) ?? TrunkBranchName.Resolve(trunkBranch);
@@ -20,6 +26,10 @@ public static class GoalBranchMainMerge
         if (worktree is null)
             return new(GoalWorktreeRebaseStatus.MissingWorktree, branch,
                 $"Goal branch {branch} has no registered worktree.", [], $"workspace create {prefix}");
+
+        if (GoalWorktrees.TryResumeAdditiveMergeWithCurrentTrunk(worktree, branch, baseBranch,
+                trunkBranch ?? baseBranch, goalId, out pending) is { } resumed)
+            return resumed;
 
         if (GitCli.IsWorktreeDirty(worktree))
             return new(GoalWorktreeRebaseStatus.DirtyWorktree, branch,

@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class NonHomeCompletionBuild
 {
-    internal static CompletionBuildPlacementResult Run(CompletionBuildEvidenceOperation operation, string receiptPath)
+    internal static CompletionBuildPlacementResult Run(CompletionBuildEvidenceOperation operation, string receiptPath,
+        DotnetBuildStorageRoot storageRoot)
     {
         var root = operation.WorktreeRoot;
         var targets = operation.BuildTargets!;
@@ -18,9 +19,8 @@ internal static class NonHomeCompletionBuild
         if (!selection.WithRequiredProjects(operation.Projects).Order(StringComparer.Ordinal)
                 .SequenceEqual(targets.Order(StringComparer.Ordinal)))
             return new(CompletionBuildEvidencePhase.StaleCandidate, -1, "Selected targets changed before completion build.", "", "");
-        var storage = DotnetBuildStorageLayout.CaptureStorageRoot();
         var environment = DotnetBuildEnvironmentManager.CreateAttempt(new GoalId(operation.GoalId),
-            "completion-build-" + operation.Id, storageRoot: storage, repositoryRoot: root);
+            "completion-build-" + operation.Id, storageRoot: storageRoot, repositoryRoot: root);
         var acquisition = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(environment, Remaining(),
             claimant: new BuildPermitClaimant($"completion-build:{operation.Id}",
                 BuildPermitClaimantKind.WorkerBuild, Environment.ProcessId, OwnerBound: true));
@@ -35,8 +35,7 @@ internal static class NonHomeCompletionBuild
         var gcEnvironment = BuildGcEnvironment.ForStatePath(operation.StatePath);
         for (var index = 0; index < targets.Count; index++)
         {
-            if (!WorktreeTreeDigest.TryCompute(root, out var digest, out _) || digest != operation.TreeDigest)
-                return new(CompletionBuildEvidencePhase.StaleCandidate, -1, "Candidate changed during completion build.", "", "");
+            if (CheckCandidate() is { } candidateFailure) return candidateFailure;
             var target = targets[index];
             var info = WorkerBuildRequestHost.BuildStartInfo(root, target, "Debug", slot.Environment.Arguments, tempRoot, gcEnvironment);
             var stdout = Path.Combine(logRoot, $"{index}.out.log");
@@ -58,16 +57,27 @@ internal static class NonHomeCompletionBuild
             logs.Add(stdout);
         }
 
-        if (!WorktreeTreeDigest.TryCompute(root, out var finalDigest, out _) || finalDigest != operation.TreeDigest)
-            return new(CompletionBuildEvidencePhase.StaleCandidate, -1, "Candidate changed during completion build.", "", "");
+        if (CheckCandidate() is { } finalCandidateFailure) return finalCandidateFailure;
         var summaryPath = operation.ResultPath + ".stdout";
         var summary = "PASS build: 0 errors; targets=" + string.Join(", ", targets);
         File.WriteAllLines(summaryPath, logs.Prepend(summary));
         WriteReceipt(operation, receiptPath, summaryPath);
         var verdict = WorkerBuildReceipt.Evaluate(receiptPath, root);
         if (!verdict.Matches || WorkerBuildReceiptCoverage.FindMissingProjects(operation.Projects, verdict.Projects).Count != 0)
-            throw new IOException("Completion build did not produce exact required receipt coverage: " + verdict.Reason);
+            throw new IOException("Completion build did not produce exact required receipt coverage: " + verdict.Reason +
+                (verdict.Detail is { } detail ? "; " + detail : ""));
         return new(CompletionBuildEvidencePhase.Success, 0, summary, summary, "");
+
+        CompletionBuildPlacementResult? CheckCandidate()
+        {
+            var available = WorktreeTreeDigest.TryCompute(root, out var digest, out var reason, out var failure);
+            if (failure?.ScanDeadline is not null)
+                return new(CompletionBuildEvidencePhase.ApparatusFailure, -1,
+                    WorktreeTreeDigestFailure.WithDetail(reason, failure), "", "");
+            if (!available || digest != operation.TreeDigest)
+                return new(CompletionBuildEvidencePhase.StaleCandidate, -1, "Candidate changed during completion build.", "", "");
+            return null;
+        }
 
         TimeSpan Remaining()
         {

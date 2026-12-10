@@ -382,6 +382,30 @@ public static partial class GoalWorktrees
                 $"workspace create {Prefix(goalId)}");
         }
 
+        if (TryResumeAdditiveMergeWithCurrentTrunk(worktreePath, branch, baseBranch,
+                trunkBranch ?? baseBranch, goalId, out var pending) is { } resumed)
+        {
+            if (resumed.Status != GoalWorktreeRebaseStatus.Rebased)
+                return resumed;
+
+            if (pending!.RatchetOnly)
+            {
+                return new(GoalWorktreeRebaseStatus.Failed, branch,
+                    $"Saved ratchet merge for {branch} still requires a build check and evidence rebind before Developer dispatch.",
+                    [], null);
+            }
+
+            try
+            {
+                pending.Complete();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return AdditiveMergeValidationFailure(branch, goalId, exception.Message);
+            }
+            return resumed;
+        }
+
         if (GitCli.IsWorktreeDirty(worktreePath))
         {
             return new GoalWorktreeRebaseResult(

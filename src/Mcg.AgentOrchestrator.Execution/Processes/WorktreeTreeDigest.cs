@@ -17,7 +17,30 @@ internal static class WorktreeTreeDigest
         out WorktreeTreeDigestFailure? failure,
         Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep>? gitRunner = null,
         Action<string>? temporaryRootObserver = null,
-        Func<string, string?>? environment = null)
+        Func<string, string?>? environment = null,
+        bool useCachedDigest = true,
+        bool isReceiptCandidate = true)
+    {
+        var evaluation = gitRunner is null && temporaryRootObserver is null && environment is null
+            ? SweepReceiptDigestEvaluation.ForRoot(worktreeRoot) : null;
+        if (isReceiptCandidate && useCachedDigest && evaluation?.CachedDigest is { } cached)
+        {
+            (digest, reason, failure) = (cached.Digest, cached.Reason, cached.Failure);
+            return cached.Succeeded;
+        }
+        var started = isReceiptCandidate ? evaluation?.GetTimestamp() ?? 0 : 0;
+        SweepReceiptDigestEvaluation.ComputationObserved.Value?.Invoke(worktreeRoot);
+        var succeeded = Compute(worktreeRoot, out digest, out reason, out failure,
+            gitRunner, temporaryRootObserver, environment);
+        evaluation?.Record(new(succeeded, digest, reason, failure), started, useCachedDigest, isReceiptCandidate);
+        return succeeded;
+    }
+
+    private static bool Compute(string worktreeRoot, out string digest, out string reason,
+        out WorktreeTreeDigestFailure? failure,
+        Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep>? gitRunner,
+        Action<string>? temporaryRootObserver,
+        Func<string, string?>? environment)
     {
         digest = string.Empty;
         reason = "digest-unavailable";
@@ -37,13 +60,20 @@ internal static class WorktreeTreeDigest
                 ? WorktreeCleanTreeFastPath.TryLocateObjects(worktreeRoot, readEnvironment) : null;
             string? dirtyStatus = null;
             WorktreeChangeSetScanner.Result? dirtyChangeSet = null;
+            WorktreeScanDeadlineFailure? scanDeadline = null;
             var resolveHeadTree = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
             if (objectsDirectory is not null && WorktreeCleanTreeFastPath.TryMatchClean(
-                worktreeRoot, readEnvironment, run, resolveHeadTree, out var treeId, out dirtyStatus, out dirtyChangeSet))
+                worktreeRoot, readEnvironment, run, resolveHeadTree, out var treeId, out dirtyStatus,
+                out dirtyChangeSet, out scanDeadline))
             {
                 digest = $"{Algorithm}:{treeId.ToLowerInvariant()}";
                 reason = "matched";
                 return true;
+            }
+            if (scanDeadline is not null)
+            {
+                failure = WorktreeTreeDigestFailure.FromScanDeadline(scanDeadline);
+                return false;
             }
             string dirtyTreeId;
             if (dirtyChangeSet is not null

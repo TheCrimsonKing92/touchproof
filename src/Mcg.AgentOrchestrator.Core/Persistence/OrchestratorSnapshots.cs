@@ -367,7 +367,8 @@ public sealed record TaskProcessResourceAccountingSnapshot(
     long PeakMemoryBytes,
     long IoBytes,
     bool Reaped = false,
-    string AccountingSource = "live");
+    string AccountingSource = "live",
+    long? KernelMilliseconds = null);
 
 public sealed record ProgressEventSnapshot(
     string GoalId,
@@ -387,7 +388,9 @@ public sealed record ProgressEventSnapshot(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     PreReviewMappingSuppressionReceipt? PreReviewMappingSuppression = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    TaskRetryCauseReceipt? TaskRetryCause = null);
+    TaskRetryCauseReceipt? TaskRetryCause = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    ProviderUnavailableHoldReceipt? ProviderUnavailableHold = null);
 
 public sealed record HumanInputRequestSnapshot(
     string Id,

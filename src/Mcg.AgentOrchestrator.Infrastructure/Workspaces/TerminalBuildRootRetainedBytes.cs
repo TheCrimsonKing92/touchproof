@@ -7,8 +7,10 @@ internal sealed class TerminalBuildRootRetainedBytes
 {
     internal enum Category { NotTerminal, RegisteredOwner, LiveOwner, Window }
 
-    internal readonly record struct Measurement(long? Bytes, bool Complete)
+    internal readonly record struct Measurement(long? Bytes, bool Complete, long? Files = null)
     {
+        internal (long Files, long Bytes) TargetSize => (Files ?? 0, Bytes ?? 0);
+
         public string Format() => Bytes is { } bytes
             ? (Complete ? "" : ">=") + bytes.ToString(CultureInfo.InvariantCulture)
             : "unknown";
@@ -52,44 +54,13 @@ internal sealed class TerminalBuildRootRetainedBytes
     public string FormatReceiptFields(long? budget) => FormattableString.Invariant(
         $"size-budget-bytes={budget?.ToString(CultureInfo.InvariantCulture) ?? "none"} goal-root-bytes={_total.Format()} retained-not-terminal-bytes={Get(Category.NotTerminal).Format()} retained-window-bytes={Get(Category.Window).Format()} retained-owner-bytes={Owners().Format()} incomplete-roots={IncompleteRoots}");
 
-    public static Measurement Measure(string root)
+    public static Measurement Measure(string root) => Measure(root, DirectorySizeWalker.Default);
+
+    internal static Measurement Measure(string root, DirectorySizeWalker walker)
     {
-        long bytes = 0;
-        var complete = true;
-        var observed = false;
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.TryPop(out var directory))
-        {
-            try
-            {
-                // Check every directory again on entry, including the discovered root.
-                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
-                foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
-                {
-                    try
-                    {
-                        var attributes = File.GetAttributes(entry);
-                        if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
-                        if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
-                        else
-                        {
-                            bytes = checked(bytes + new FileInfo(entry).Length);
-                            observed = true;
-                        }
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        complete = false;
-                    }
-                }
-                observed = true; // An empty, readable directory is a measured zero.
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                complete = false;
-            }
-        }
-        return new(observed || complete ? bytes : null, complete);
+        var walk = walker.MeasureDirectory(root);
+        return walk.Observed || walk.Complete
+            ? new(walk.Bytes, walk.Complete, walk.Files)
+            : new(null, false);
     }
 }

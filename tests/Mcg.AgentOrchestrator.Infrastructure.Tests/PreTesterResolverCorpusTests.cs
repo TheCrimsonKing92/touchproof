@@ -17,13 +17,13 @@ public sealed class PreTesterResolverCorpusTests(ITestOutputHelper output)
     [Fact]
     public void ReplaysSealedCorpusWithIndependentlyStagedFullApps()
     {
-        var repository = VerifiedRepositoryRoot.Find();
+        using var fixture = new PreTesterReverseDependencySelectionFixture();
+        var repository = PrepareReplayRepository(VerifiedRepositoryRoot.Find(), fixture.Root);
         Assert.Equal(PreTesterResolverCorpus.OracleResolverBlob,
             Git(repository, "rev-parse", $"{PreTesterResolverCorpus.OracleRevision}:{ResolverPath}"));
         Assert.Equal(ReplayOracleResolverBlob, Git(repository, "rev-parse", $"{ReplayOracleRevision}:{ResolverPath}"));
         Git(repository, "merge-base", "--is-ancestor", PreTesterResolverCorpus.OracleRevision, ReplayOracleRevision);
 
-        using var fixture = new PreTesterReverseDependencySelectionFixture();
         var corpus = MakeCorpus(fixture.Root);
         var seal = Receipt(corpus);
         var digest = Assert.IsType<string>(seal.Sha256);
@@ -85,6 +85,19 @@ public sealed class PreTesterResolverCorpusTests(ITestOutputHelper output)
         output.WriteLine($"Staged replay corpus={digest} receipt={Sha256(receipt)} window={result.WindowId} rows={result.Comparisons.Length}");
         output.WriteLine($"Candidate {result.Candidate.Revision} App={result.Candidate.AppSha256}");
         output.WriteLine($"Oracle {result.Oracle.Revision} App={result.Oracle.AppSha256}");
+    }
+
+    private static string PrepareReplayRepository(string source, string root)
+    {
+        var repository = Path.Combine(root, "replay-source.git");
+        Git(root, "init", "--bare", "--quiet", "--template=", repository);
+        var sourceObjects = Git(source, "rev-parse", "--path-format=absolute", "--git-path", "objects");
+        File.WriteAllText(Path.Combine(repository, "objects", "info", "alternates"), sourceObjects + "\n");
+
+        // The optimization was archived outside the integrated history. Import its exact commits over the shared base.
+        var bundle = Path.Combine(AppContext.BaseDirectory, "TestData", "Fixtures", "PreTesterResolverCorpus", "optimized-resolver.bundle");
+        Git(repository, "bundle", "unbundle", bundle);
+        return repository;
     }
 
     private static PreTesterResolverCorpus.ReplayBuild StageApp(

@@ -26,6 +26,7 @@ internal static class AcceptanceBalancedLanePacker
             .GroupBy(CollectionGroup, StringComparer.Ordinal)
             .Select(group => new
             {
+                Name = group.First().Collection ?? group.First().FullName,
                 Members = group.Select(item => item.FullName).Order(StringComparer.Ordinal).ToArray(),
                 Known = group.All(item => known.ContainsKey(item.FullName)),
                 Seconds = group.Sum(item => known.GetValueOrDefault(item.FullName, estimate)),
@@ -37,6 +38,7 @@ internal static class AcceptanceBalancedLanePacker
         var members = Enumerable.Range(0, Math.Min(settings.LaneCount, units.Length)).Select(_ => new List<string>()).ToArray();
         var totals = new double[members.Length];
         var walls = members.Select(_ => new List<AcceptanceLaneWallModel.Unit>()).ToArray();
+        var recordedUnits = members.Select(_ => new List<AcceptanceBalancedLaneUnit>()).ToArray();
         var wallPredictions = new double[members.Length];
         var knownLaneCount = Math.Min(settings.LaneCount, units.Count(unit => unit.Known));
         foreach (var unit in units.OrderByDescending(item => item.Known)
@@ -52,11 +54,17 @@ internal static class AcceptanceBalancedLanePacker
             members[index].AddRange(unit.Members);
             totals[index] += unit.Seconds;
             walls[index].Add(unit.Wall);
+            recordedUnits[index].Add(new(unit.Name, unit.Wall.RunsAlone ? "collection" : "class",
+                unit.Members, unit.Seconds, model.Predict([unit.Wall])));
             wallPredictions[index] = model.Predict(walls[index]);
         }
         return new(settings.HistoryWindow, estimate, members.Select((list, index) =>
             new AcceptanceBalancedLanePrediction($"{settings.LaneNamePrefix} {index + 1}", totals[index], list.ToArray())
-                { PredictedWallSeconds = model.Predict(walls[index]) }).ToArray(),
+            {
+                PredictedWallSeconds = model.Predict(walls[index]),
+                Units = recordedUnits[index].OrderByDescending(unit => unit.PredictedSeconds)
+                    .ThenBy(unit => unit.Name, StringComparer.Ordinal).ThenBy(unit => unit.Kind, StringComparer.Ordinal).ToArray()
+            }).ToArray(),
             settings.ResidualLaneName, []);
     }
 

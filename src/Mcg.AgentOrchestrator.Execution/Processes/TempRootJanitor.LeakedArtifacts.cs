@@ -29,7 +29,6 @@ internal static partial class TempRootJanitor
         var held = 0;
         var failed = 0;
         var entriesEnumerated = 0;
-        Action countEntry = () => entriesEnumerated++;
         var locations = new[] { tempRoot, orchestratorTempParent,
             Path.Combine(orchestratorTempParent, "acceptance-capture"),
             Path.Combine(orchestratorTempParent, "worktree-digest") }
@@ -68,24 +67,18 @@ internal static partial class TempRootJanitor
                         var info = new DirectoryInfo(path);
                         if ((info.Attributes & FileAttributes.ReparsePoint) != 0) { failed++; continue; }
                         var newest = NewestTime(info.CreationTimeUtc, info.LastWriteTimeUtc);
-                        long folderBytes = 0;
                         var files = new List<string>();
-                        foreach (var entry in EnumerateSafeDescendants(path, countEntry))
+                        var walk = DirectorySizeWalker.Default.MeasureDirectory(path, entry =>
                         {
-                            var attributes = File.GetAttributes(entry);
-                            if ((attributes & FileAttributes.Directory) != 0)
-                            {
-                                var child = new DirectoryInfo(entry);
-                                newest = NewestTime(newest, child.CreationTimeUtc, child.LastWriteTimeUtc);
-                            }
-                            else
-                            {
-                                var child = new FileInfo(entry);
-                                newest = NewestTime(newest, child.CreationTimeUtc, child.LastWriteTimeUtc);
-                                folderBytes += child.Length;
-                                files.Add(entry);
-                            }
-                        }
+                            entriesEnumerated++;
+                            if (entry.IsReparsePoint)
+                                throw new IOException("Digest folder contains a reparse point.");
+                            newest = NewestTime(newest, entry.CreationTimeUtc, entry.LastWriteTimeUtc);
+                            if (!entry.IsDirectory) files.Add(entry.Path!);
+                            return true;
+                        }, stopOnFailure: true);
+                        walk.FirstFailure?.Throw();
+                        if (walk.ReparsePoints != 0) { failed++; continue; }
                         if (newest > cutoff) { fresh++; continue; }
                         var leases = new List<FileStream>();
                         try
@@ -101,7 +94,7 @@ internal static partial class TempRootJanitor
                         if (deletion.Status == TempRootJanitorDeleteStatus.Deleted)
                         {
                             removedFolders++;
-                            bytes += folderBytes;
+                            bytes += walk.Bytes;
                         }
                         else if (deletion.Status == TempRootJanitorDeleteStatus.Failed)
                         {
@@ -122,22 +115,4 @@ internal static partial class TempRootJanitor
 
     private static bool IsSharingViolation(int? hresult) =>
         hresult is { } value && (value & 0xffff) is 32 or 33;
-
-    private static IEnumerable<string> EnumerateSafeDescendants(string root, Action countEntry)
-    {
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.Count > 0)
-        {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(pending.Pop(), "*", SearchOption.TopDirectoryOnly))
-            {
-                countEntry();
-                var attributes = File.GetAttributes(entry);
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("Digest folder contains a reparse point.");
-                yield return entry;
-                if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
-            }
-        }
-    }
 }

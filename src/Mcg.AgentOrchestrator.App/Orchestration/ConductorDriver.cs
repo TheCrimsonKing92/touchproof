@@ -129,7 +129,7 @@ internal sealed partial class ConductorDriver
     private readonly Func<Goal, GoalEvidenceLeaseFact?>? _tryRecoverTerminalDeveloperIntegrationLease;
     private readonly Func<Goal, ReconcileAcceptanceLeaseState?> _getEvidenceMutationLease;
     private readonly Func<Goal, (string? BranchHeadSha, string? MainHeadSha)> _resolveAcceptanceHeads;
-    private readonly Func<DateTimeOffset> _utcNow;
+    internal readonly Func<DateTimeOffset> _utcNow;
     internal readonly string? _executionDirectory;
     private readonly string _integrationBranch;
     private readonly ConductorParallelAcceptanceAttemptCoordinator _parallelAcceptanceAttemptCoordinator;
@@ -137,6 +137,7 @@ internal sealed partial class ConductorDriver
     internal PullRequestDeliveryTracker? PullRequestDeliveryTracker { get; set; }
     internal AwaitingVerificationGateAttention? AwaitingVerificationGateAttention { get; set; }
     internal StalledEvidenceWaitAttention? StalledEvidenceWaitAttention { get; set; }
+    internal PlannerBriefAmendmentHoldStalledAttention? PlannerBriefAmendmentHoldStalledAttention { get; set; }
     internal Func<IEnumerable<Goal>, IReadOnlyList<string>>? RefreshHeldGateReceipts { get; set; }
     internal readonly ConductorParallelAcceptanceAttemptCoordinator _focusedEvidenceAttemptCoordinator;
     private readonly bool _parallelAcceptanceEnabled;
@@ -349,9 +350,7 @@ internal sealed partial class ConductorDriver
             try
             {
                 result = new GoalDispatchOperations().StartSubscriptionReadyTasks(
-                    kernel,
-                    workspace,
-                    goal,
+                    kernel, workspace, goal,
                     agents,
                     profiles,
                     providers ?? new InMemoryModelProviderRegistry([]),
@@ -360,7 +359,8 @@ internal sealed partial class ConductorDriver
                     readCurrentInterruptedDispatchState: readCurrentInterruptedDispatchState,
                     conductorPolicy: policy,
                     recordDurableGoalBaseline: RecordDurableGoalBaseline,
-                    excludedTaskIds: GetUnchangedCandidateExclusions(goal), admitProviderBudgetProbe: true, utcNow: _utcNow);
+                    excludedTaskIds: GetUnchangedCandidateExclusions(goal), admitProviderBudgetProbe: true, utcNow: _utcNow,
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow));
             }
             catch (DispatchRecordWriteException ex)
             {
@@ -420,13 +420,13 @@ internal sealed partial class ConductorDriver
             try
             {
                 result = new GoalDispatchOperations().StartDispatches(
-                    kernel,
-                    workspace,
-                    goal,
+                    kernel, workspace, goal,
+                    profiles: profiles,
                     checkpointBeforeWorkerStart: FindingEvidenceContinuationCoordinator.FindingEvidenceDispatchCheckpoint(this, dispatchCheckpoint),
                     readCurrentInterruptedDispatchState: readCurrentInterruptedDispatchState,
                     conductorPolicy: policy,
-                    recordDurableGoalBaseline: RecordDurableGoalBaseline);
+                    recordDurableGoalBaseline: RecordDurableGoalBaseline,
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow));
             }
             catch (DispatchRecordWriteException ex) when (ex.PreservesAuthoritativeState)
             {
@@ -1195,7 +1195,7 @@ internal sealed partial class ConductorDriver
 
     internal static DispatchStartOutcome ClassifySubscriptionStartForConductor(SubscriptionStartResult result)
     {
-        if (DispatchStartClassifier.ClassifyProcessStart(result.Processes) is { } outcome)
+        if (DispatchStartClassifier.ClassifyProcessStart(result.Processes, FormatReadyBlockedDiagnostic) is { } outcome)
             return outcome;
 
         var reason = result.Dispatches.Count == 0
@@ -1207,7 +1207,7 @@ internal sealed partial class ConductorDriver
     }
 
     internal static DispatchStartOutcome ClassifyRecordedDispatchStartForConductor(ProcessBatchExecutionResult result) =>
-        DispatchStartClassifier.ClassifyRecordedStart(result);
+        DispatchStartClassifier.ClassifyRecordedStart(result, FormatReadyBlockedDiagnostic);
 
     internal Func<Goal, SoloAcceptanceConsumptionContext?>? SoloAcceptanceContextReader { get; set; }
     internal EnvironmentContractGate? EnvironmentGate { get; set; }

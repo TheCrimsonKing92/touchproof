@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class RelaunchBuildCacheRetention
@@ -84,29 +86,26 @@ internal static class RelaunchBuildCacheRetention
 
     private static bool IsStale(string cache, DateTimeOffset now, out long bytes)
     {
-        var pending = new Stack<FileSystemInfo>();
-        pending.Push(new DirectoryInfo(cache));
+        if (!Directory.Exists(cache)) throw new IOException("Cache freshness cannot be established.");
+        var lockPath = Path.Combine(cache, RelaunchBuildCacheIdentity.LockFileName);
         DateTime? newest = null;
-        bytes = 0;
-        while (pending.TryPop(out var entry))
+        var walk = DirectorySizeWalker.Default.MeasureDirectory(cache, entry =>
         {
-            entry.Refresh();
-            if (!entry.Exists || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (entry.IsReparsePoint)
                 throw new IOException("Cache freshness cannot be established.");
-            if (entry is DirectoryInfo directory)
-            {
-                foreach (var child in directory.EnumerateFileSystemInfos()) pending.Push(child);
-            }
-            else if (!IsLockFile(entry, cache))
-            {
-                newest = newest is null || entry.LastWriteTimeUtc > newest.Value ? entry.LastWriteTimeUtc : newest;
-                bytes += ((FileInfo)entry).Length;
-            }
-        }
+            if (entry.IsDirectory || IsLockPath(entry.Path!, lockPath)) return false;
+            newest = newest is null || entry.LastWriteTimeUtc > newest.Value ? entry.LastWriteTimeUtc : newest;
+            return true;
+        }, stopOnFailure: true);
+        walk.FirstFailure?.Throw();
+        if (walk.ReparsePoints != 0) throw new IOException("Cache freshness cannot be established.");
+        bytes = walk.Bytes;
         return newest is not null && newest.Value < now.UtcDateTime - TimeSpan.FromDays(2);
     }
 
     private static bool IsLockFile(FileSystemInfo entry, string cache) => entry is FileInfo &&
-        entry.FullName.Equals(Path.Combine(cache, RelaunchBuildCacheIdentity.LockFileName),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        IsLockPath(entry.FullName, Path.Combine(cache, RelaunchBuildCacheIdentity.LockFileName));
+
+    private static bool IsLockPath(string path, string lockPath) =>
+        path.Equals(lockPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

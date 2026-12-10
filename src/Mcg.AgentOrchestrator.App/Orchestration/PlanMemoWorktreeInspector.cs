@@ -8,10 +8,12 @@ internal static class PlanMemoWorktreeInspector
     internal sealed record Inspection(bool IsDirty, IReadOnlyList<string> IgnoredFiles, string Head);
 
     internal static bool TryInspect(string worktree, HashSet<string> changedPaths, Func<string, string?> environment,
-        [NotNullWhen(true)] out Inspection? inspection, [NotNullWhen(false)] out string? declineReason)
+        [NotNullWhen(true)] out Inspection? inspection, [NotNullWhen(false)] out string? declineReason,
+        out WorktreeScanDeadlineFailure? deadline)
     {
         inspection = null;
         declineReason = null;
+        deadline = null;
         if (changedPaths.Any(path => Path.IsPathRooted(path) || !WorktreeDirtyTreeHasher.ValidPath(path)))
         {
             declineReason = "changed-path-invalid";
@@ -27,7 +29,8 @@ internal static class PlanMemoWorktreeInspector
 
         // Decline when the scanner cannot prove the HEAD listing from the index alone.
         if (!WorktreeChangeSetScanner.TryScan(worktree, environment, resolveHeadTree,
-            static _ => null, out var scan, path => IsIgnoredPlanningPath(path, changedPaths)))
+            static _ => null, out var scan, out deadline, path => IsIgnoredPlanningPath(path, changedPaths),
+            site: nameof(PlanMemoWorktreeInspector)))
         {
             declineReason = "scanner:" + (WorktreeChangeSetScanner.LastDeclineReason ?? "unknown");
             return false;

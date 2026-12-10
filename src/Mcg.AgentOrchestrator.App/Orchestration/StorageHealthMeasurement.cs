@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using System.IO.Enumeration;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -87,66 +87,9 @@ internal static class StorageHealthMeasurement
 
     internal static (long Bytes, long Files) Measure(string path, ref long unreadable)
     {
-        try
-        {
-            var root = new FileInfo(path);
-            var attributes = root.Attributes;
-            // FileInfo reports a missing path through the all-bits-set attribute value.
-            if (attributes == (FileAttributes)(-1))
-            {
-                unreadable++;
-                return (0, 0);
-            }
-            if ((attributes & FileAttributes.ReparsePoint) != 0) return (0, 0);
-            if ((attributes & FileAttributes.Directory) == 0) return (root.Length, 1);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            unreadable++;
-            return (0, 0);
-        }
-
-        var options = new EnumerationOptions
-        {
-            RecurseSubdirectories = false,
-            IgnoreInaccessible = false,
-            AttributesToSkip = FileAttributes.ReparsePoint
-        };
-        long bytes = 0;
-        long files = 0;
-        var pending = new Stack<string>();
-        pending.Push(path);
-        while (pending.TryPop(out var directory))
-        {
-            List<(string? Directory, long Length)> children;
-            try
-            {
-                // Count and queue children only after the directory listing succeeds in full.
-                children = new FileSystemEnumerable<(string? Directory, long Length)>(directory,
-                    static (ref FileSystemEntry entry) => entry.IsDirectory
-                        ? (entry.ToFullPath(), 0L)
-                        : (null, entry.Length), options).ToList();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                unreadable++;
-                continue;
-            }
-
-            foreach (var child in children)
-            {
-                if (child.Directory is { } childDirectory)
-                {
-                    pending.Push(childDirectory);
-                }
-                else
-                {
-                    bytes += child.Length;
-                    files++;
-                }
-            }
-        }
-        return (bytes, files);
+        var walk = DirectorySizeWalker.Default.Measure(path, discardPartialListing: true);
+        unreadable += walk.Unreadable;
+        return (walk.Bytes, walk.Files);
     }
 
     private static string[] Children(string directory, ref long unreadable)

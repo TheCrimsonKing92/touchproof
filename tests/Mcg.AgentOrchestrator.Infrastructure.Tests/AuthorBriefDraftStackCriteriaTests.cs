@@ -20,12 +20,12 @@ public sealed class AuthorBriefDraftStackCriteriaTests
     [Theory]
     [InlineData(null)]
     [InlineData(Toolchain.Dotnet)]
-    public void Render_HouseStack_PreservesVerbatimCriterion(Toolchain? stack)
+    public void Render_HouseStack_EndsCriteriaWithReviewerCriterion(Toolchain? stack)
     {
         var prompt = Render(stack).ReplaceLineEndings("\n");
 
-        Assert.Contains("The last two acceptance criteria are the following house Developer deferred-tests criterion, copied character for character, followed by one single-sentence Reviewer criterion:\n" +
-            HouseCriterion + "\nKeep What to build", prompt);
+        Assert.Contains("The last acceptance criterion is one single-sentence Reviewer criterion.\nKeep What to build", prompt);
+        Assert.DoesNotContain(HouseCriterion, prompt);
         Assert.DoesNotContain(FormerTesterSentence, prompt);
         Assert.DoesNotContain("The acceptance manifest checks pass", prompt);
         Assert.DoesNotContain(GoNote, prompt);
@@ -87,31 +87,25 @@ public sealed class AuthorBriefDraftStackCriteriaTests
 
     [Theory]
     [MemberData(nameof(Stacks))]
-    public void Run_EveryStack_RequiresItsStandingCriterion(Toolchain? stack)
+    public void Run_OnlyManifestStacksRequireAStandingDeveloperCriterion(Toolchain? stack)
     {
-        var expected = stack is null or Toolchain.Dotnet ? HouseCriterion :
+        var expected = stack is null or Toolchain.Dotnet ? null :
             stack == Toolchain.Go ? GoCriterion : NeutralCriterion;
         foreach (var criterion in new[] { HouseCriterion, GoCriterion, NeutralCriterion })
         {
             var check = Check(criterion, stack);
-            Assert.Equal(criterion == expected, check.Passed);
-            if (!check.Passed && stack is not (null or Toolchain.Dotnet))
-                Assert.Contains(expected, check.Detail);
+            Assert.Equal(expected is null || criterion == expected, check.Passed);
+            if (expected is not null && !check.Passed) Assert.Contains(expected, check.Detail);
         }
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData(Toolchain.Dotnet)]
-    public void Run_HouseStack_PreservesPredicateAndDetails(Toolchain? stack)
+    public void Run_HouseStack_PassesWithOnlyAReviewerCriterion(Toolchain? stack)
     {
-        var present = Check("Any text containing tests: deferred - ExampleTests. Developer owns; Acceptance executes. TEST-VERIFIABLE.   ", stack);
-        Assert.True(present.Passed, present.Detail);
-        Assert.Equal("Developer deferred-tests criterion present.", present.Detail);
-
-        var absent = Check(GoCriterion, stack);
-        Assert.False(absent.Passed);
-        Assert.Equal("Observed 1 declared criteria; none contains tests: deferred - and ends with Developer owns; Acceptance executes. TEST-VERIFIABLE.", absent.Detail);
+        var check = Check("Scope reviewed. Reviewer owns; Reviewer executes. TEST-VERIFIABLE.", stack);
+        Assert.True(check.Passed, check.Detail);
     }
 
     [Theory]
@@ -128,11 +122,11 @@ public sealed class AuthorBriefDraftStackCriteriaTests
     }
 
     [Theory]
-    [MemberData(nameof(Stacks))]
-    public void Run_EveryStack_AllowsStandingCriterionBeforeAnotherCriterion(Toolchain? stack)
+    [InlineData(Toolchain.Go)]
+    [InlineData(Toolchain.Node)]
+    public void Run_ManifestStacksAllowStandingCriterionBeforeAnotherCriterion(Toolchain stack)
     {
-        var criterion = stack is null or Toolchain.Dotnet ? HouseCriterion :
-            stack == Toolchain.Go ? GoCriterion : NeutralCriterion;
+        var criterion = stack == Toolchain.Go ? GoCriterion : NeutralCriterion;
         var check = Check(criterion + "\n2. Scope reviewed. Reviewer owns; Reviewer executes. TEST-VERIFIABLE.", stack);
 
         Assert.True(check.Passed, check.Detail);

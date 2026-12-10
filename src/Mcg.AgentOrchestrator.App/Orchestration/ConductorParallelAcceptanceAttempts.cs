@@ -2912,10 +2912,17 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     }
 
     internal ConductorParallelAcceptanceAttempt? TryReadLatest(string goalId) =>
-        ReadLatest(_rootDirectory, goalId, _utcNow);
+        TryReadLatest(goalId, kind: null);
+
+    internal ConductorParallelAcceptanceAttempt? TryReadLatest(string goalId, string? kind) =>
+        ReadLatest(_rootDirectory, goalId, _utcNow, kind);
+
+    internal static bool HasUnreconciledTerminalArtifact(ConductorParallelAcceptanceAttempt attempt) =>
+        !IsReconciled(attempt) &&
+        (File.Exists(attempt.ResultPath) || File.Exists(attempt.MetadataPath + AttemptRecordGroup.SettlementSuffix));
 
     internal static ConductorParallelAcceptanceAttempt? ReadLatest(
-        string rootDirectory, string goalId, Func<DateTimeOffset> utcNow)
+        string rootDirectory, string goalId, Func<DateTimeOffset> utcNow, string? kind = null)
     {
         var directory = Path.Combine(rootDirectory, goalId);
         if (!Directory.Exists(directory))
@@ -2957,7 +2964,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     Detail: ex.Message);
             }
 
-            if (attempt is null)
+            if (attempt is null || (kind is not null && !string.Equals(attempt.Kind, kind, StringComparison.Ordinal)))
             {
                 continue;
             }

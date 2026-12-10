@@ -51,6 +51,29 @@ public sealed class FailedRoundCheckpointPreDispatchTests
     }
 
     [Fact]
+    public void FailedEdits_ScanDeadline_HoldsAndPreservesCheckpointReceipt()
+    {
+        using var f = FailedFixture();
+        var before = FailedRoundCheckpointFixture.Git(f.Worktree, "rev-parse", "HEAD");
+        var receipt = Assert.IsType<FailedRoundCheckpointReceipt>(f.Worker.DispatchHistory[^1].FailedRoundCheckpointReceipt);
+        using var deadline = WorktreeScanDeadline.UseFactory((path, site) =>
+            path == f.Worktree && site == "DispatchWorktreeCommitter.InspectGoalWorktreeCore"
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0) : null);
+
+        string? reason = null;
+        var advance = f.Driver(_ => Assert.Fail("Expired checkpoint inspection must hold dispatch."),
+            value => reason = value).AdvanceOnce(f.Goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.IsType<ConductorAdvanceOutcome.Escalated>(advance.Outcome);
+        Assert.NotNull(reason);
+        Assert.Contains("scan-deadline; entries=0; elapsed_ms=60000", reason);
+        Assert.Equal(before, FailedRoundCheckpointFixture.Git(f.Worktree, "rev-parse", "HEAD"));
+        var dispatch = f.Worker.DispatchHistory[^1];
+        Assert.Equal(receipt, dispatch.FailedRoundCheckpointReceipt);
+        Assert.Null(dispatch.FailedRoundCheckpointDecision);
+    }
+
+    [Fact]
     public void FailedEdits_ExtraPath_HoldsWithPathsAndUnchangedHead()
     {
         using var f = FailedFixture();

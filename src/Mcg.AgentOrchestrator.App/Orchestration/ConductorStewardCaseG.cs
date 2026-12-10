@@ -10,7 +10,8 @@ internal sealed class ConductorStewardCaseG(
     Func<Goal, bool>? hasLandingEvidence,
     Func<Goal, string?>? head,
     Func<GoalId, bool>? queuedBehindOtherOccupants = null,
-    Action? beginTick = null)
+    Action? beginTick = null,
+    Func<GoalId, ConductorParallelAcceptanceAttempt?>? latestSoloAttempt = null)
 {
     internal static readonly TimeSpan QuietThreshold = TimeSpan.FromMinutes(30);
     internal const string Actor = "conductor";
@@ -35,7 +36,17 @@ internal sealed class ConductorStewardCaseG(
         goal.Tasks.All(item => item.Status is WorkTaskStatus.Completed or WorkTaskStatus.Cancelled) &&
         LastCompleted(goal)?.Id == task.Id &&
         goal.Timeline.Count > 0 &&
-        now - goal.Timeline.Max(item => item.OccurredAt) >= QuietThreshold;
+        IsQuiet(goal.Timeline.Max(item => item.OccurredAt), now);
+
+    private static bool IsQuiet(DateTimeOffset quietSince, DateTimeOffset now) =>
+        now - quietSince >= QuietThreshold;
+
+    private static (DateTimeOffset At, string Source) QuietSince(Goal goal, ConductorParallelAcceptanceAttempt? attempt)
+    {
+        var timelineAt = goal.Timeline.Max(item => item.OccurredAt);
+        return attempt?.CompletedAt is { } endedAt && endedAt > timelineAt
+            ? (endedAt, "attempt-end") : (timelineAt, "timeline");
+    }
 
     internal IReadOnlyList<ConductorStewardTrigger> Detect(Goal goal, DateTimeOffset now,
         Func<Goal, bool?>? acceptanceHold = null)
@@ -43,19 +54,22 @@ internal sealed class ConductorStewardCaseG(
         var task = LastCompleted(goal);
         if (task is null || !IsStranded(goal, task, now)) return [];
         string? sha;
+        DateTimeOffset quietSince;
+        string quietSinceSource;
         try
         {
-            if (GateSkipReason(goal, acceptanceHold) is not null) return [];
+            var attempt = latestSoloAttempt?.Invoke(goal.Id);
+            (quietSince, quietSinceSource) = QuietSince(goal, attempt);
+            if (!IsQuiet(quietSince, now) || GateSkipReason(goal, acceptanceHold, attempt) is not null) return [];
             sha = head?.Invoke(goal);
         }
         catch { return []; }
         if (string.IsNullOrWhiteSpace(sha)) return [];
 
-        var quietSince = goal.Timeline.Max(item => item.OccurredAt);
         var counts = string.Join(", ", Enum.GetValues<WorkTaskStatus>()
             .Select(status => $"{status}={goal.Tasks.Count(item => item.Status == status)}"));
         var evidence = FormattableString.Invariant(
-            $"Goal {goal.Id.Value}: quiet-since={quietSince:O}; minutes quiet={Math.Floor((now - quietSince).TotalMinutes)}; threshold={QuietThreshold.TotalMinutes} minutes; tasks [{counts}]; no live acceptance attempt; no unreconciled grouped gate; no landing evidence.");
+            $"Goal {goal.Id.Value}: quiet-since={quietSince:O}; quiet-since-source={quietSinceSource}; minutes quiet={Math.Floor((now - quietSince).TotalMinutes)}; threshold={QuietThreshold.TotalMinutes} minutes; tasks [{counts}]; no live acceptance attempt; no unreconciled grouped gate; no landing evidence.");
         var output = task.LastVerification?.AuthoritativeStandardOutput ??
             task.LastVerification?.StandardOutput ?? string.Empty;
         var start = output.LastIndexOf("WORKER_RESULT:", StringComparison.Ordinal);
@@ -72,20 +86,28 @@ internal sealed class ConductorStewardCaseG(
         DateTimeOffset now, Func<Goal, bool?>? acceptanceHold)
     {
         if (goal.IsTerminal) return "goal-terminal";
-        if (!IsStranded(goal, task, now) || goal.Timeline.Max(item => item.OccurredAt) != detection.OccurredAt)
+        if (!IsStranded(goal, task, now)) return "not-stranded";
+        var attempt = latestSoloAttempt?.Invoke(goal.Id);
+        var (quietSince, _) = QuietSince(goal, attempt);
+        if (!IsQuiet(quietSince, now) || quietSince != detection.OccurredAt)
             return "not-stranded";
 
         BeginTick(); // Grouped attempts may have changed since detection.
-        return GateSkipReason(goal, acceptanceHold) ??
+        return GateSkipReason(goal, acceptanceHold, attempt) ??
             (string.Equals(head?.Invoke(goal), detection.CandidateSha, StringComparison.OrdinalIgnoreCase)
                 ? null : "head-changed");
     }
 
-    private string? GateSkipReason(Goal goal, Func<Goal, bool?>? acceptanceHold)
+    internal string? GateSkipReason(Goal goal, Func<Goal, bool?>? acceptanceHold,
+        ConductorParallelAcceptanceAttempt? attempt)
     {
         if (hasLiveAcceptanceAttempt is null || inUnreconciledGroupedGate is null || hasLandingEvidence is null)
             return "gate-state-unavailable";
-        if (hasLiveAcceptanceAttempt(goal.Id) || inUnreconciledGroupedGate(goal.Id)) return "live-gate";
+        var hasLiveGate = hasLiveAcceptanceAttempt(goal.Id);
+        if (attempt is { Kind: ConductorParallelAcceptanceAttemptCoordinator.GateDispatchKind } &&
+            ConductorParallelAcceptanceAttemptCoordinator.HasUnreconciledTerminalArtifact(attempt))
+            return "unreconciled-solo-gate";
+        if (hasLiveGate || inUnreconciledGroupedGate(goal.Id)) return "live-gate";
         if (hasLandingEvidence(goal)) return "landing-evidence";
         var queued = acceptanceHold is null ? queuedBehindOtherOccupants?.Invoke(goal.Id) ?? false : acceptanceHold(goal);
         return queued switch { true => "queued-gate", null => "live-census-unavailable", _ => null };
