@@ -108,6 +108,10 @@ internal sealed partial class ConductorTickStepLedger
     private static readonly AsyncLocal<ConductorTickStepLedger?> Current = new();
     private readonly Func<TimeSpan> _cpu;
     private readonly Action<string>? _probe;
+    private readonly Func<string, bool>? _hasRunningDispatch;
+    private IDisposable? _worktreeScanActivation;
+    private WorktreeScanCache? _worktreeScanCache;
+    private ConductorBatchLoop.DiagnosticTimer? _worktreeScanTimer;
     private readonly int _ownerThread = Environment.CurrentManagedThreadId;
     private readonly object _gate = new();
     private readonly Dictionary<string, (long Ticks, long WallTicks, long Calls, long InclusiveTicks, long InclusiveWallTicks)> _steps = new(StringComparer.Ordinal);
@@ -134,18 +138,49 @@ internal sealed partial class ConductorTickStepLedger
         }
     });
 
-    internal ConductorTickStepLedger(Func<TimeSpan> cpu, Action<string>? probe = null)
+    internal ConductorTickStepLedger(Func<TimeSpan> cpu, Action<string>? probe = null,
+        Func<string, bool>? hasRunningDispatch = null)
     {
         _cpu = cpu;
         _probe = probe;
+        _hasRunningDispatch = hasRunningDispatch;
     }
 
     internal IDisposable Activate()
     {
         var previous = Current.Value;
+        _worktreeScanCache = new(_hasRunningDispatch);
+        _worktreeScanActivation = _worktreeScanCache.Activate();
         lock (_gate) _active = true;
         Current.Value = this;
         return new Lifetime(this, previous);
+    }
+
+    internal void StartWorktreeScanTiming() => _worktreeScanTimer = ConductorBatchLoop.StartDiagnosticTimer();
+
+    internal static void PublishTick(BatchTickSummary summary, GoalSnapshotByteAccounting snapshotBytes,
+        Action<BatchTickSummary>? onTick, bool pendingReadWork)
+    {
+        var lines = summary.ProgressLines as List<string> ?? (summary.ProgressLines ?? []).ToList();
+        Current.Value?.EmitWorktreeScans(summary.Tick, lines);
+        ConductorTickPusher.Publish(summary with { ProgressLines = lines }, snapshotBytes, onTick, pendingReadWork);
+    }
+
+    internal void EmitWorktreeScans(int tick, List<string>? lines = null)
+    {
+        if (FinishWorktreeScans() is { } record)
+            ConductorBatchLoop.EmitProgress(ConductorBatchLoop.FormatPhaseTiming(tick, "worktree-scan",
+                _worktreeScanTimer!.Elapsed, $"worktree_scan={record}"), lines);
+    }
+
+    private string? FinishWorktreeScans()
+    {
+        var activation = Interlocked.Exchange(ref _worktreeScanActivation, null);
+        if (activation is null) return null;
+        activation.Dispose();
+        var record = _worktreeScanCache!.Format();
+        _worktreeScanCache = null;
+        return record;
     }
 
     internal static T Measure<T>(string name, Func<T> action)
@@ -597,8 +632,32 @@ internal sealed partial class ConductorTickStepLedger
     {
         public void Dispose()
         {
+            ledger.FinishWorktreeScans();
             lock (ledger._gate) ledger._active = false;
             Current.Value = previous;
+        }
+    }
+}
+
+internal sealed class ConductorTickGitScope(IDisposable scope, GitLaunchWindowCensus.Window? window,
+    ConductorTickStepLedger ledger, int tick) : IDisposable
+{
+    internal static bool HasRunningDispatch(AgentOrchestratorKernel kernel, string root)
+    {
+        var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        return kernel.Goals.Where(GoalLiveDispatchPredicate.HasLiveDispatch).Any(goal => goal.Tasks.Any(task =>
+            task.LastProcess is { WorkingDirectory: { Length: > 0 } directory } &&
+            WorktreeScanCache.ResolvePhysicalRoot(directory) is { } current &&
+            (current.Equals(root, StringComparison.Ordinal) || current.StartsWith(prefix, StringComparison.Ordinal))));
+    }
+
+    public void Dispose()
+    {
+        try { ledger.EmitWorktreeScans(tick); }
+        finally
+        {
+            try { window?.Dispose(); }
+            finally { scope.Dispose(); }
         }
     }
 }

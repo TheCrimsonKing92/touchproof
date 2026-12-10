@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -24,19 +25,15 @@ internal sealed partial class ConductorBatchLoop
         return this;
     }
 
-    private IDisposable BeginTickCpuAndStepLedger()
+    private IDisposable BeginTickCpuAndStepLedger(AgentOrchestratorKernel kernel, int tick)
     {
         BeginTickCpuAccounting();
-        _stepLedger = new(ReadProcessCpu, _stepProbe);
+        _stepLedger = new(ReadProcessCpu, _stepProbe, root => ConductorTickGitScope.HasRunningDispatch(kernel, root));
         var scope = ActivateDiagnosticTime(_stepLedger.Activate());
         _tickGitWindow = _gitCensus?.OpenWindow("tick");
         _tickGitTimer = _gitCensus is null ? null : StartDiagnosticTimer();
-        return new TickGitScope(scope, _tickGitWindow);
-    }
-
-    private sealed class TickGitScope(IDisposable scope, GitLaunchWindowCensus.Window? window) : IDisposable
-    {
-        public void Dispose() { window?.Dispose(); scope.Dispose(); }
+        _stepLedger.StartWorktreeScanTiming();
+        return new ConductorTickGitScope(scope, _tickGitWindow, _stepLedger, tick);
     }
     private string FormatWalkSteps(TimeSpan elapsed, TimeSpan cpu) => _stepLedger!.FormatWalk(elapsed, cpu) + _stepLedger.FormatWalkSubsteps();
     private void AddLedgerPhaseTimings(List<string> lines, int tick, string phase, TimeSpan elapsed, string detail, long cpuMs)

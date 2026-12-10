@@ -694,8 +694,7 @@ internal sealed partial class ConductorBatchLoop
         }
 
         void PublishTick(BatchTickSummary summary, GoalSnapshotByteAccounting snapshotBytes, bool activationSweepFollows = false) =>
-            ConductorTickPusher.Publish(summary, snapshotBytes, onTick, pendingReadWork: activationSweepFollows && _workspace is not null);
-
+            ConductorTickStepLedger.PublishTick(summary, snapshotBytes, onTick, pendingReadWork: activationSweepFollows && _workspace is not null);
         while (true)
         {
             if (observeTickWithoutDispatch is not null)
@@ -717,6 +716,7 @@ internal sealed partial class ConductorBatchLoop
                     break;
                 }
                 using (var observationBytes = GoalSnapshotByteAccounting.Begin())
+                using (BeginTickCpuAndStepLedger(kernel, totalTicks + 1))
                 {
                     observeTickWithoutDispatch();
                     PublishTick(new BatchTickSummary(++totalTicks, 0, 0, 0, 0, 0, WatchSleeping: true), observationBytes);
@@ -810,7 +810,7 @@ internal sealed partial class ConductorBatchLoop
 
             var nextTick = totalTicks + 1;
             using var tickSnapshotBytes = GoalSnapshotByteAccounting.Begin();
-            using var tickStepLedger = BeginTickCpuAndStepLedger();
+            using var tickStepLedger = BeginTickCpuAndStepLedger(kernel, nextTick);
             if (reloadPolicy is not null)
             {
                 try
