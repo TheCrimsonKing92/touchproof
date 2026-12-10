@@ -17,12 +17,16 @@ public sealed class GoalBuildRootIndexSourceGuardTests
     [InlineData("Directory.CreateDirectory(Paths.NestedRoot());", false)]
     [InlineData("Make(artifacts);", false)]
     [InlineData("var goals = Path.Combine(storage, \"goals\"); Directory.CreateDirectory(Path.Combine(goals, prefix));", false)]
+    [InlineData("Directory.CreateDirectory(Path.Join(storage, \"goals\", prefix));", false)]
+    [InlineData("var goals = System.IO.Path.Join(storage, \"goals\"); Make(Path.Join(goals, prefix));", false)]
     [InlineData("if (enabled) GoalBuildRootIndex.EnsureRecorded(index, root, id, repo, () => {}); Make(artifacts);", false)]
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, otherRoot, otherId, repo, () => Make(artifacts));", false)]
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, root, id, repo, () => Directory.CreateDirectory(artifacts));", true)]
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, RootForBuild(), id, repo, () => new DirectoryInfo(RootForBuild()).CreateSubdirectory(\"artifacts\"));", true)]
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, Paths.NestedRoot(), id, repo, () => Directory.CreateDirectory(Paths.NestedRoot()));", true)]
     [InlineData("GoalBuildRootIndex.RecordOwner(index, root, id, repo, start, () => Make(artifacts));", true)]
+    [InlineData("GoalBuildRootIndex.EnsureRecorded(index, Path.Combine(storage, \"goals\", prefix), id, repo, () => Directory.CreateDirectory(Path.Join(storage, \"goals\", prefix)));", true)]
+    [InlineData("Directory.CreateDirectory(string.Join(\"goals\", parts));", true)]
     [InlineData("var store = StatePath(root); Make(store);", true)]
     public void Guard_requires_registration_on_the_creation_path(string body, bool passes)
     {
@@ -191,15 +195,16 @@ public sealed class GoalBuildRootIndexSourceGuardTests
                     return From(member.Expression);
                 case InvocationExpressionSyntax call:
                     var args = call.ArgumentList.Arguments;
-                    if (IsRootPath(call))
+                    if (CallName(call) is "GoalRoot" or "GoalArtifactsPath" or "LeaseDirectory")
+                        return args.FirstOrDefault()?.Expression.WithoutTrivia().ToString() ?? "<goals-folder>";
+                    if (IsPathJoin(call))
                     {
-                        var goal = CallName(call) == "Combine"
-                            ? args.SkipWhile(arg => arg.Expression.ToString() != "\"goals\"").Skip(1).FirstOrDefault()
-                            : args.FirstOrDefault();
-                        return goal?.Expression.WithoutTrivia().ToString() ?? "<goals-folder>";
+                        var goalComponents = args.SkipWhile(arg => arg.Expression is not LiteralExpressionSyntax { Token.ValueText: "goals" }).ToArray();
+                        if (goalComponents.Length != 0)
+                            return goalComponents.ElementAtOrDefault(1)?.Expression.WithoutTrivia().ToString() ?? "<goals-folder>";
                     }
-                    if (call.Expression.ToString() is "Path.Combine" or "Path.Join" or "Path.GetFullPath" or "Path.GetDirectoryName"
-                        or "System.IO.Path.Combine" or "System.IO.Path.Join" or "System.IO.Path.GetFullPath" or "System.IO.Path.GetDirectoryName")
+                    if (IsPathJoin(call) || call.Expression.ToString() is "Path.GetFullPath" or "Path.GetDirectoryName"
+                        or "System.IO.Path.GetFullPath" or "System.IO.Path.GetDirectoryName")
                         return args.Select(arg => From(arg.Expression)).FirstOrDefault(origin => origin is not null);
 
                     // Follow a helper's returned path. A method receiving a goal-root argument
@@ -248,9 +253,9 @@ public sealed class GoalBuildRootIndexSourceGuardTests
         return bindings;
     }
 
-    private static bool IsRootPath(InvocationExpressionSyntax call) =>
-        CallName(call) is "GoalRoot" or "GoalArtifactsPath" or "LeaseDirectory" ||
-        CallName(call) == "Combine" && call.ArgumentList.Arguments.Any(arg => arg.Expression.ToString() == "\"goals\"");
+    private static bool IsPathJoin(InvocationExpressionSyntax call) => call.Expression.ToString() is
+        "Path.Combine" or "Path.Join" or "System.IO.Path.Combine" or "System.IO.Path.Join"
+        or "global::System.IO.Path.Combine" or "global::System.IO.Path.Join";
 
     private static string CallName(InvocationExpressionSyntax call) => call.Expression switch
     {
