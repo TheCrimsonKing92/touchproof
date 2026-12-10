@@ -151,7 +151,7 @@ internal sealed class ExperimentFlagIntentHandler(string experimentStorePath, st
     {
         if (candidate.Current == desired) return true;
         if (candidate.Executors is not null)
-            WriteAtomically(executorsPath, candidate.Executors, temporary =>
+            AtomicFile.WriteAllBytes(executorsPath, candidate.Executors, flushToDisk: true, validateTemporary: temporary =>
             {
                 var configuration = RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(temporary);
                 if (configuration.DisabledReason is not null || configuration.FocusedEvidence.FaultReason is not null ||
@@ -162,24 +162,8 @@ internal sealed class ExperimentFlagIntentHandler(string experimentStorePath, st
         {
             var json = ExperimentPolicyPropertyRewrite.Rewrite(candidate.Json!, target.PropertyName, desired);
             ConductorAutonomyPolicy.ParseJson(json);
-            WriteAtomically(policyPath, Encoding.UTF8.GetBytes(json));
+            AtomicFile.WriteAllBytes(policyPath, Encoding.UTF8.GetBytes(json), flushToDisk: true);
         }
         return false;
-    }
-
-    private static void WriteAtomically(string path, byte[] bytes, Action<string>? validate = null)
-    {
-        var temporary = path + "." + Guid.NewGuid().ToString("n") + ".tmp";
-        try
-        {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
-            validate?.Invoke(temporary);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 }
