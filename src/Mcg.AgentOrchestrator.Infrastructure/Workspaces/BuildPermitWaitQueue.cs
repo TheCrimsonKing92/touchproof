@@ -229,10 +229,18 @@ public sealed class BuildPermitWaitQueue
 
     private static bool IsProcessAlive(int pid)
     {
-        try { using var process = Process.GetProcessById(pid); return !process.HasExited; }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
-        catch (System.ComponentModel.Win32Exception) { return true; }
+        switch (ProcessLivenessProbe.Probe(pid))
+        {
+            case ProcessLiveness.Live:
+                return true;
+            case ProcessLiveness.Exited:
+                return false;
+            case ProcessLiveness.Unknown:
+                Trace.TraceWarning($"{nameof(BuildPermitWaitQueue)}: liveness unknown for pid {pid}. Preserving the wait ticket.");
+                return true;
+            default:
+                throw new InvalidOperationException("Unexpected process liveness result.");
+        }
     }
 
     internal static Waiter? CreateWaiter(BuildPermitClaimant? claimant, DotnetBuildStorageRoot storageRoot,
