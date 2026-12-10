@@ -94,7 +94,7 @@ internal static partial class CliCommandHandlers
             .Where(c =>
                 c.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase) ||
                 ClarificationId(c, identityUniverse).StartsWith(id, StringComparison.OrdinalIgnoreCase) ||
-                ClarificationTopicId(c.CorrelationKey!).StartsWith(id, StringComparison.OrdinalIgnoreCase))
+                AttentionClarificationIdentity.TopicId(c.CorrelationKey!).StartsWith(id, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         if (matches.Count > 1)
@@ -122,30 +122,10 @@ internal static partial class CliCommandHandlers
         return matches.Count == 1 ? matches[0] : null;
     }
 
-    // Use the complete trailing topic segment when its shape is unambiguous to the CLI parser. For a true
-    // topic collision or a single-token topic, display the full correlation key as the stable escape hatch.
-    // The identity universe includes resolved history, so answering a peer never changes the remaining id.
     internal static string ClarificationId(
         CollaborationItem clarification,
-        IReadOnlyList<CollaborationItem> identityUniverse)
-    {
-        var correlationKey = clarification.CorrelationKey!;
-        var topicId = ClarificationTopicId(correlationKey);
-        var collides = identityUniverse.Any(other =>
-            !string.Equals(other.CorrelationKey, correlationKey, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(
-                ClarificationTopicId(other.CorrelationKey!),
-                topicId,
-                StringComparison.OrdinalIgnoreCase));
-        return collides || !IsSelfDescribingClarificationTopicId(topicId) ? correlationKey : topicId;
-    }
-
-    private static string ClarificationTopicId(string correlationKey) =>
-        correlationKey[(correlationKey.LastIndexOf(':') + 1)..];
-
-    private static bool IsSelfDescribingClarificationTopicId(string topicId) =>
-        (topicId.Length <= 8 && topicId.All(Uri.IsHexDigit)) ||
-        topicId.Contains('-', StringComparison.Ordinal);
+        IReadOnlyList<CollaborationItem> identityUniverse) =>
+        AttentionClarificationIdentity.DisplayId(clarification.CorrelationKey!, identityUniverse.Select(other => other.CorrelationKey!));
 
     private static bool? TryExecuteSystemCommand(string command, IReadOnlyList<string> parts, CliExecutionContext context)
     {

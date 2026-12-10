@@ -141,6 +141,24 @@ internal static class AttentionReadGoalSelection
     }
 }
 
+internal static class AttentionClarificationIdentity
+{
+    // Full keys disambiguate colliding or single-token topics. Include resolved items when checking
+    // for collisions so answering one clarification does not change the displayed id of another.
+    internal static string DisplayId(string correlationKey, IEnumerable<string> identityKeys)
+    {
+        var topicId = TopicId(correlationKey);
+        var collides = identityKeys.Any(other =>
+            !string.Equals(other, correlationKey, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(TopicId(other), topicId, StringComparison.OrdinalIgnoreCase));
+        var selfDescribing = (topicId.Length <= 8 && topicId.All(Uri.IsHexDigit)) ||
+            topicId.Contains('-', StringComparison.Ordinal);
+        return collides || !selfDescribing ? correlationKey : topicId;
+    }
+
+    internal static string TopicId(string correlationKey) => correlationKey[(correlationKey.LastIndexOf(':') + 1)..];
+}
+
 internal static class AttentionShowParkedState
 {
     private static string ParkedAttentionResolution(Goal goal) => goal.Timeline
@@ -210,7 +228,7 @@ internal static class AttentionShowParkedState
         OrchestratorWorkspace workspace, IReadOnlyCollection<Goal> goals, CollaborationItemStore store,
         IReadOnlyDictionary<string, string> parkedResolutions, DateTimeOffset now)
     {
-        var resolvedIds = parkedResolutions.Count == 0 ? [] : store.GetAttentionQueueAsync().GetAwaiter().GetResult()
+        var resolvedIds = parkedResolutions.Count == 0 ? [] : store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
             .Where(item => item.GoalId is not null && parkedResolutions.ContainsKey(item.GoalId))
             .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         if (resolvedIds.Count == 0)
