@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../tools/Mcg.TestAnalyzers/src/Mcg.TestAnalyzers.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
+    <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
+    <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+    <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/AssemblyTempRedirect.cs" Link="AssemblyTempRedirect.cs" />
+    <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/AssemblyTempRootOwnership.cs" Link="AssemblyTempRootOwnership.cs" />
+    <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/ChildControlOutputFlood.cs" Link="ChildControlOutputFlood.cs" />
+    <Compile Include="../Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs" Link="VerifiedRepositoryRoot.cs" />
+  </ItemGroup>
+</Project>

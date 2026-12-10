@@ -3968,19 +3968,17 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
     private static bool IsProcessAlive(int processId)
     {
-        if (processId <= 0)
+        switch (ProcessLivenessProbe.Probe(processId))
         {
-            return false;
-        }
-
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch
-        {
-            return false;
+            case ProcessLiveness.Live:
+                return true;
+            case ProcessLiveness.Exited:
+                return false;
+            case ProcessLiveness.Unknown:
+                Trace.TraceWarning($"{nameof(ConductorParallelAcceptanceAttemptCoordinator)}: liveness unknown for pid {processId}. Preserving the acceptance attempt.");
+                return true;
+            default:
+                throw new InvalidOperationException("Unexpected process liveness result.");
         }
     }
 
