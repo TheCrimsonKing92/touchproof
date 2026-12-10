@@ -1854,7 +1854,7 @@ public sealed partial class BackgroundDispatchRunner
         GoalId goalId,
         TaskId taskId,
         TaskProcessResourceAccounting accounting) =>
-        $"RESOURCE goal={goalId.Value[..8]} task={taskId.Value[..8]} cpu_ms={accounting.CpuMilliseconds} peak_mem_bytes={accounting.PeakMemoryBytes} io_bytes={accounting.IoBytes} accounting_source={accounting.AccountingSource}{(accounting.Reaped ? " reaped=true" : string.Empty)}";
+        $"RESOURCE goal={goalId.Value[..8]} task={taskId.Value[..8]} cpu_ms={accounting.CpuMilliseconds} peak_mem_bytes={accounting.PeakMemoryBytes} io_bytes={accounting.IoBytes} accounting_source={accounting.AccountingSource}{(accounting.Reaped ? " reaped=true" : string.Empty)} kernel_ms={accounting.KernelMilliseconds?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}";
 
     internal readonly record struct WrapperExitReconciliationEvidence(
         int ObservedRootExitCode,
