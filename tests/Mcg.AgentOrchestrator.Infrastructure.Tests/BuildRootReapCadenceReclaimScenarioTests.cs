@@ -16,7 +16,7 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
     private DotnetBuildStorageRoot Storage => new(Path.Combine(fixture, "storage"));
 
     [Fact]
-    public void Sweep_reclaims_at_the_interval_and_terminal_trigger_while_protecting_live_roots()
+    public void Sweep_reclaims_on_owner_exit_and_terminal_transition_while_protecting_live_roots()
     {
         StateDbMigrations.EnsureUpToDate(Db);
         var projects = new OrchestratorProjectRegistry(Path.Combine(fixture, "registry"), Path.Combine(fixture, "data"));
@@ -28,14 +28,15 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
         var activeSnapshot = TerminalBuildRootRetentionScenarioTests.Snapshot(active.Root);
         var parkedSnapshot = TerminalBuildRootRetentionScenarioTests.Snapshot(parked.Root);
 
+        GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        var thirdOwnerExited = false;
         TerminalGoalSweepOwnedRootResult Sweep(bool transitioned = false) =>
-            TerminalGoalSweep.ReapOwnedBuildRoots(Db, reclaimGoalRoots: false,
-                tempRoot: Path.Combine(fixture, "temp"), clock: clock, sweepState: state,
-                storageRoot: Storage, orchestratorTempParent: Path.Combine(fixture, "orchestrator-temp"),
-                goals: [(transitioning.Id, transitioned), (active.Id, false), (parked.Id, false)],
-                reapCore: () => TerminalGoalSweep.ReapOwnedBuildRootsCore(Db, Storage, state,
-                    _ => false, usesSharedStorageRoot: true, canonicalRepoRoot: Repo, projectRegistry: projects,
-                    reclaimGoalRoots: false, policy: policy, timeProvider: clock, useIncrementalRetainedBytes: true));
+            TerminalGoalSweep.ReapOwnedBuildRootsCore(Db, Storage, state,
+                pid => (pid == 3 && !thirdOwnerExited) || pid is 5 or 6,
+                usesSharedStorageRoot: true, canonicalRepoRoot: Repo, projectRegistry: projects,
+                reclaimGoalRoots: false, policy: policy, timeProvider: clock,
+                goals: [(transitioning.Id, transitioned ? GoalStatus.Completed : GoalStatus.Active),
+                    (active.Id, GoalStatus.Active), (parked.Id, GoalStatus.Parked)]);
 
         void AssertProtected()
         {
@@ -49,26 +50,23 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
         Assert.True(Directory.Exists(transitioning.Root));
         AssertProtected();
 
-        clock.Advance(TimeSpan.FromMinutes(1));
         var skipped = Sweep();
         Assert.Null(skipped.BuildRootRetentionSummary);
         Assert.Equal(0, skipped.RemovedCount);
         Assert.True(Directory.Exists(initiallyTerminal[2].Root));
         AssertProtected();
 
-        clock.Advance(TimeSpan.FromMinutes(4));
+        thirdOwnerExited = true;
         Assert.Contains("reclaimed=1", Sweep().BuildRootRetentionSummary);
         Assert.False(Directory.Exists(initiallyTerminal[2].Root));
         Assert.True(Directory.Exists(transitioning.Root));
         AssertProtected();
 
         MarkCompleted(transitioning.Id);
-        clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Contains("reclaimed=1", Sweep(transitioned: true).BuildRootRetentionSummary);
         Assert.False(Directory.Exists(transitioning.Root));
         AssertProtected();
 
-        clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Null(Sweep(transitioned: true).BuildRootRetentionSummary);
         AssertProtected();
     }
@@ -81,6 +79,7 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
         File.WriteAllBytes(Path.Combine(root, "payload.bin"), new byte[1000]);
         var leasePath = Path.Combine(root, "lease", "lease.json");
         var lease = JsonNode.Parse(File.ReadAllText(leasePath))!;
+        lease["ownerProcessId"] = number;
         lease["lastUsedAt"] = clock.GetUtcNow().AddDays(-10);
         File.WriteAllText(leasePath, lease.ToJsonString());
         TerminalBuildRootRetentionScenarioTests.InsertGoal(Db, id.Value, status.ToString(), clock.GetUtcNow().AddDays(-10));
@@ -99,7 +98,6 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
 
     public void Dispose()
     {
-        state.RetainedBytes.Dispose();
         while (DotnetBuildEnvironmentManager.DrainOwnedRunRootWriteFailures(25, Storage).Count == 25) { }
         Directory.Delete(fixture, recursive: true);
     }

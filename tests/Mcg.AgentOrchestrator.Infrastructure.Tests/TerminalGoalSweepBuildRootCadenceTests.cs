@@ -7,48 +7,25 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class TerminalGoalSweepBuildRootCadenceTests : IDisposable
 {
     private readonly DirectoryInfo fixture = Directory.CreateTempSubdirectory("build-root-cadence-");
-    private readonly TerminalGoalSweep.OwnedRootSweepState state = new();
-    private readonly SweepClock clock = new();
 
     [Fact]
-    public void Sweep_runs_at_the_boundary_and_early_once_for_coalesced_transitions()
+    public void Sweep_coalesces_goal_transitions_on_the_same_tick()
     {
-        var calls = 0;
-        TerminalGoalSweepOwnedRootResult Reap()
-        {
-            calls++;
-            return new(1, 0, 1, 0, []);
-        }
+        using var indexed = new GoalBuildRootFixture();
+        var first = GoalBuildRootFixture.Id(1);
+        var second = GoalBuildRootFixture.Id(2);
+        indexed.CreateRoot(first, 1001, register: true);
+        indexed.CreateRoot(second, 1002, register: true);
+        (GoalId, GoalStatus)[] active = [(first, GoalStatus.Active), (second, GoalStatus.Active)];
+        (GoalId, GoalStatus)[] terminal = [(first, GoalStatus.Completed), (second, GoalStatus.Cancelled)];
 
-        var first = new GoalId("11111111000000000000000000000000");
-        var second = new GoalId("22222222000000000000000000000000");
-        (GoalId, bool)[] active = [(first, false), (second, false)];
-        (GoalId, bool)[] terminal = [(first, true), (second, true)];
-        Assert.Equal(1, Sweep(Reap, active).ProcessedCount);
-        clock.Advance(TimeSpan.FromMinutes(1));
-        var skipped = Sweep(Reap, active);
-        Assert.Equal(0, skipped.ProcessedCount);
-        Assert.Empty(skipped.ReclaimedGoalRoots!);
-        Assert.Empty(skipped.GoalRootReclaimFailures!);
-        clock.Advance(TimeSpan.FromSeconds(239));
-        Sweep(Reap, active);
-        Assert.Equal(1, calls);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        Sweep(Reap, active);
-        Assert.Equal(2, calls);
-
-        clock.Advance(TimeSpan.FromMinutes(1));
-        Sweep(Reap, terminal);
-        Assert.Equal(3, calls);
-        clock.Advance(TimeSpan.FromMinutes(4));
-        Sweep(Reap, terminal);
-        Assert.Equal(3, calls);
-        clock.Advance(TimeSpan.FromMinutes(1));
-        Sweep(Reap, terminal);
-        Assert.Equal(4, calls);
-
-        Sweep(Reap, terminal, reclaimGoalRoots: true);
-        Assert.Equal(5, calls);
+        Assert.Equal(0, indexed.Tick(active, LiveOwner).GoalRootsExamined);
+        var unchanged = indexed.Tick(active, LiveOwner);
+        Assert.Equal(0, unchanged.GoalRootsExamined);
+        Assert.Empty(unchanged.ReclaimedGoalRoots!);
+        Assert.Empty(unchanged.GoalRootReclaimFailures!);
+        Assert.Equal(2, indexed.Tick(terminal, LiveOwner).GoalRootsExamined);
+        Assert.Equal(0, indexed.Tick(terminal, LiveOwner).GoalRootsExamined);
     }
 
     [Fact]
@@ -58,21 +35,22 @@ public sealed class TerminalGoalSweepBuildRootCadenceTests : IDisposable
         var db = Path.Combine(fixture.FullName, "checkpoint.db");
         var repository = InfrastructureTestSupport.CreateMigratedStateRepository(db);
         var kernel = new AgentOrchestratorKernel();
-        var goal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, AgentCatalog.Default().Agents, "Checkpoint cadence fixture");
+        var goal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, AgentCatalog.Default().Agents, "Checkpoint sweep fixture");
+        using var indexed = new GoalBuildRootFixture();
+        indexed.CreateRoot(goal.Id, 1001, register: true);
         await repository.SaveAsync(kernel);
         var baselines = new Dictionary<string, GoalSnapshot> { [goal.Id.Value] = kernel.ExportGoalSnapshot(goal.Id) };
 
         var goalReloads = new Dictionary<string, ConductorGoalReloadObservation>();
         var reloadEvictions = new Dictionary<string, GoalStatus>();
-        TerminalGoalSweepOwnedRootResult Tick(params string[] heldIds) => Sweep(
-            () => new(1, 0, 0, 0, []), TerminalGoalSweep.ObserveConductorBuildRootGoals(
-                kernel, goalReloads, reloadEvictions, heldIds.ToHashSet(StringComparer.Ordinal), state.BuildRootGate));
+        TerminalGoalSweepOwnedRootResult Tick(params string[] heldIds) => indexed.Tick(
+            TerminalGoalSweep.ObserveConductorBuildRootGoals(kernel, goalReloads, reloadEvictions,
+                heldIds.ToHashSet(StringComparer.Ordinal), indexed.State.BuildRootTrigger), LiveOwner);
 
-        Assert.Equal(1, Tick().ProcessedCount);
-        clock.Advance(TimeSpan.FromMinutes(1));
-        Assert.Equal(0, Tick().ProcessedCount);
+        Assert.Equal(0, Tick().GoalRootsExamined);
+        Assert.Equal(0, Tick().GoalRootsExamined);
 
-        kernel.CancelGoal(goal.Id, "Checkpoint cadence fixture");
+        kernel.CancelGoal(goal.Id, "Checkpoint sweep fixture");
         var requests = CliPersistentStateRunner.BuildConductLoopCheckpointRequests(
             kernel, [goal.Id], baselines, repository, db, containTransientBaselineLoads: true, out var holds);
         Assert.Empty(holds);
@@ -84,20 +62,22 @@ public sealed class TerminalGoalSweepBuildRootCadenceTests : IDisposable
         Assert.Equal(1, kernel.EvictTerminalGoalAggregates([goal.Id]));
         Assert.Empty(kernel.Goals);
 
-        Assert.Equal(0, Tick(goal.Id.Value).ProcessedCount);
-        Assert.Equal(1, Tick().ProcessedCount);
-        Assert.Equal(0, Tick().ProcessedCount);
+        Assert.Equal(0, Tick(goal.Id.Value).GoalRootsExamined);
+        Assert.Equal(1, Tick().GoalRootsExamined);
+        Assert.Equal(0, Tick().GoalRootsExamined);
     }
 
     [Fact]
     public void Sweep_measures_cpu_once_on_admission_and_records_zero_calls_on_skip()
     {
+        using var indexed = new GoalBuildRootFixture();
+        var goal = GoalBuildRootFixture.Id(1);
+        indexed.CreateRoot(goal, 1001, register: true);
+        indexed.StoreGoal(goal, GoalStatus.Active);
+        indexed.Tick([(goal, GoalStatus.Active)], LiveOwner);
+        indexed.ChangeGoal(goal, GoalStatus.Parked);
         var cpu = TimeSpan.Zero;
-        TerminalGoalSweepOwnedRootResult Reap()
-        {
-            cpu += TimeSpan.FromMilliseconds(7);
-            return new(1, 0, 1, 0, []);
-        }
+        indexed.Files.OnSizeWalk = () => cpu += TimeSpan.FromMilliseconds(7);
 
         string Tick()
         {
@@ -105,7 +85,7 @@ public sealed class TerminalGoalSweepBuildRootCadenceTests : IDisposable
             GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, AgentCatalog.Default().Agents, "Build-root sweep fixture");
             var loop = new ConductorBatchLoop(measuredSweep: _ =>
             {
-                var result = ConductorTickStepLedger.Measure("owned-root-reap", () => Sweep(Reap));
+                var result = ConductorTickStepLedger.Measure("owned-root-reap", () => indexed.Tick([(goal, GoalStatus.Parked)], LiveOwner));
                 return new TerminalGoalSweepResult([]) { OwnedRoots = result };
             }, processCpuTime: () => cpu);
             var tick = ConductorBatchLoopTestsStepLedger.OneTick(
@@ -114,20 +94,7 @@ public sealed class TerminalGoalSweepBuildRootCadenceTests : IDisposable
         }
 
         Assert.Contains(",owned-root-build-roots:7:1,", Tick());
-        clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Contains(",owned-root-build-roots:0:0,", Tick());
-    }
-
-    [Fact]
-    public void Sweep_counts_failed_attempts_toward_the_configured_interval()
-    {
-        var expected = new InvalidOperationException("build-root fixture failure");
-        Assert.Same(expected, Assert.Throws<InvalidOperationException>(() =>
-            Sweep(() => throw expected, intervalSeconds: 30)));
-        clock.Advance(TimeSpan.FromSeconds(29));
-        Assert.Equal(0, Sweep(() => throw expected, intervalSeconds: 30).ProcessedCount);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.Equal(1, Sweep(() => new(1, 0, 0, 0, []), intervalSeconds: 30).ProcessedCount);
     }
 
     [Fact]
@@ -140,13 +107,8 @@ public sealed class TerminalGoalSweepBuildRootCadenceTests : IDisposable
             (policy with { BuildRootReapIntervalSeconds = 0 }).ToJson()));
     }
 
-    private TerminalGoalSweepOwnedRootResult Sweep(Func<TerminalGoalSweepOwnedRootResult> reap,
-        IEnumerable<(GoalId, bool)>? goals = null, bool reclaimGoalRoots = false, int intervalSeconds = 300) =>
-        TerminalGoalSweep.ReapOwnedBuildRoots(Path.Combine(fixture.FullName, "unused.db"), reclaimGoalRoots,
-            tempRoot: Path.Combine(fixture.FullName, "temp"), clock: clock, sweepState: state,
-            storageRoot: new DotnetBuildStorageRoot(Path.Combine(fixture.FullName, "storage")),
-            orchestratorTempParent: Path.Combine(fixture.FullName, "orchestrator-temp"),
-            goals: goals, buildRootReapIntervalSeconds: intervalSeconds, reapCore: reap);
+    private static TerminalBuildRootOwnerInspection LiveOwner(int _, DateTimeOffset? __) =>
+        new(TerminalBuildRootOwnerLiveness.Live, "fixture owner lives");
 
     public void Dispose() => fixture.Delete(recursive: true);
 

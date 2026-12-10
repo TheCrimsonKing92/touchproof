@@ -98,6 +98,14 @@ internal sealed class GoalBuildRootFixture : IDisposable
 
     internal static GoalId Id(int number) => new($"{number:x8}000000000000000000000000");
 
+    internal static GoalBuildRootIndex IndexExistingRoots(string db, DotnetBuildStorageRoot storage)
+    {
+        StateDbMigrations.EnsureUpToDate(db);
+        var index = new GoalBuildRootIndex(db);
+        index.Reconcile(storage, SystemGoalBuildRootFileSystem.Instance);
+        return index;
+    }
+
     internal string CreateRoot(GoalId id, int pid, bool register, bool writeLease = true)
     {
         var root = DotnetBuildStorageLayout.GoalRoot(id, Storage);
@@ -161,6 +169,7 @@ internal sealed class GoalBuildRootFixture : IDisposable
         internal List<string> Listings { get; } = [];
         internal List<string> LeaseReads { get; } = [];
         internal List<string> SizeWalks { get; } = [];
+        internal Action? OnSizeWalk { get; set; }
 
         public IReadOnlyList<string> ListGoalRoots(string folder)
         {
@@ -177,6 +186,7 @@ internal sealed class GoalBuildRootFixture : IDisposable
         public TerminalBuildRootRetainedBytes.Measurement Measure(string root)
         {
             SizeWalks.Add(root);
+            OnSizeWalk?.Invoke();
             return SystemFiles.Measure(root);
         }
 

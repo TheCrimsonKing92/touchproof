@@ -44,23 +44,23 @@ internal sealed class GoalBuildRootReclaimer(
                     "orphan-goal unreferenced", outcome, reason, size.Files, size.Bytes));
 
             var lease = files.ReadLease(root);
-            if (lease is null || !row.Matches(lease) || ownedRoots.ReadRegisteredPaths([root]).Contains(root))
+            if (lease is null || !row.HasOwner || !row.Matches(lease) || ownedRoots.ReadRegisteredPaths([root]).Contains(root))
             {
-                Record(BuildRootReclaimOutcome.Kept, lease is null ? "lease-unreadable" :
+                Record(BuildRootReclaimOutcome.Kept, lease is null || !row.HasOwner ? "lease-unreadable" :
                     !row.Matches(lease) ? "lease-changed" : "registered-owned-root");
                 continue;
             }
             var inspection = _inspectOwner(lease.ProcessId, lease.StartedAt);
             observation = inspection.Evidence;
+            var measured = files.Measure(root);
+            size = measured.TargetSize;
+            index.RecordSize(row, measured);
             if (inspection.ProtectsRoot)
             {
                 Record(BuildRootReclaimOutcome.Kept, "owner-live");
                 continue;
             }
 
-            var measured = files.Measure(root);
-            size = measured.TargetSize;
-            index.RecordSize(row, measured);
             var keptReason = "lease-changed";
             try
             {
@@ -72,10 +72,15 @@ internal sealed class GoalBuildRootReclaimer(
                         keptReason = "lease-unreadable";
                         return false;
                     }
-                    if (current != lease || ownedRoots.ReadRegisteredPaths([root]).Contains(root))
-                        return false;
                     var owner = _inspectOwner(current.ProcessId, current.StartedAt);
                     observation = owner.Evidence;
+                    if (current != lease)
+                        return false;
+                    if (ownedRoots.ReadRegisteredPaths([root]).Contains(root))
+                    {
+                        keptReason = "registered-owned-root";
+                        return false;
+                    }
                     if (owner != inspection || owner.ProtectsRoot)
                     {
                         keptReason = "owner-changed";

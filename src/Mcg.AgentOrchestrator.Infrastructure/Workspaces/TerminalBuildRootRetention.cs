@@ -146,7 +146,7 @@ internal sealed class TerminalBuildRootRetention(
         var candidates = new List<(GoalBuildRootIndexRow Row, TerminalBuildRootRetainedBytes.Measurement Size,
             GoalBuildRootLease Lease, bool WithinWindow, TerminalBuildRootOwnerInspection Inspection)>();
 
-        foreach (var row in indexed)
+        foreach (var row in indexed.OrderBy(row => row.RootPath, StringComparer.Ordinal))
         {
             var root = row.RootPath;
             var prefix = Path.GetFileName(root);
@@ -173,7 +173,7 @@ internal sealed class TerminalBuildRootRetention(
                 continue;
             }
 
-            var size = row.LastKnownSize ?? default;
+            var size = row.LastKnownSize;
             if (!GoalBuildRootIndex.IsGoalRoot(storageRoot, root) || !IsContainedDirectory(root) ||
                 (Directory.Exists(reclaimFolder) && !IsContainedDirectory(reclaimFolder)))
             {
@@ -186,11 +186,13 @@ internal sealed class TerminalBuildRootRetention(
             }
             else if (files.ReadLease(root) is not { LastUsed: { } } lease || !row.Matches(lease))
             {
-                SkipTarget(root, "lease unreadable or changed", TerminalBuildRootSkipReason.LeaseUnreadable, size.TargetSize);
+                SkipTarget(root, "lease unreadable or changed", TerminalBuildRootSkipReason.LeaseUnreadable,
+                    size.GetValueOrDefault().TargetSize);
             }
             else if (ownedRoots.ReadRegisteredPaths([root]).Contains(root))
             {
-                SkipTarget(root, "registered owned root", TerminalBuildRootSkipReason.RegisteredOwnedRoot, size.TargetSize);
+                size = row.LastKnownSize ?? MeasureAndRecord(row);
+                SkipTarget(root, "registered owned root", TerminalBuildRootSkipReason.RegisteredOwnedRoot, size.Value.TargetSize);
                 categories[root] = TerminalBuildRootRetainedBytes.Category.RegisteredOwner;
             }
             else
@@ -201,12 +203,12 @@ internal sealed class TerminalBuildRootRetention(
                 var inspection = inspectOwner(lease.ProcessId, lease.StartedAt);
                 if (inspection.ProtectsRoot) categories[root] = TerminalBuildRootRetainedBytes.Category.LiveOwner;
                 else if (withinWindow) categories[root] = TerminalBuildRootRetainedBytes.Category.Window;
-                candidates.Add((row, size, lease, withinWindow, inspection));
+                candidates.Add((row, size.Value, lease, withinWindow, inspection));
             }
-            if (size.Bytes is null && row.LastKnownSize is null && !size.Complete)
-                retained.AddUnmeasuredRoot();
+            if (size is { } measurement)
+                roots.Add((root, measurement));
             else
-                roots.Add((root, size));
+                retained.AddUnmeasuredRoot();
         }
 
         var remainingBytes = roots.Sum(root => root.Size.Bytes ?? 0);
@@ -232,12 +234,12 @@ internal sealed class TerminalBuildRootRetention(
                 var observation = inspection.Evidence;
                 bool ConfirmOwner()
                 {
-                    if (files.ReadLease(root) is { } currentLease && currentLease == lease &&
-                        !ownedRoots.ReadRegisteredPaths([root]).Contains(root))
+                    if (files.ReadLease(root) is { } currentLease)
                     {
                         var currentInspection = inspectOwner(currentLease.ProcessId, currentLease.StartedAt);
                         observation = currentInspection.Evidence;
-                        if (currentInspection == inspection && !currentInspection.ProtectsRoot)
+                        if (currentLease == lease && currentInspection == inspection && !currentInspection.ProtectsRoot &&
+                            !ownedRoots.ReadRegisteredPaths([root]).Contains(root))
                             return true;
                     }
                     SkipTarget(root, observation, TerminalBuildRootSkipReason.OwnerLive, size.TargetSize);
