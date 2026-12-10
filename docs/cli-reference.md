@@ -23,6 +23,25 @@ produces `verdict=insufficient-data`. Old rows without attempt identity or git d
 count as measured gates. Run ten real gates after landing before using the verdict to
 decide whether to replace the dominant git read paths.
 
+## Lane wall prediction
+
+`gate-stats lane-prediction [--last <n>] [--json]` compares recorded Balanced lane
+wall predictions with first-run receipts from the same attempts. It reads the newest
+10 attempts with Balanced lanes by default. Separate diagnostics identify missing or
+unusable plans encountered along the way and missing, ambiguous, or unusable receipts.
+
+Each lane shows predicted and actual wall seconds, the actual-to-predicted ratio, and the
+largest recorded packing unit by predicted serial seconds. A unit is either a whole
+collection or a single class. Historical plans without unit metadata show `unrecorded`.
+Rerun wall seconds are listed separately by run ordinal. Each gate reports independent
+predicted and actual maxima, including ties. The actual maximum is marked incomplete
+when any planned lane lacks a usable first-run receipt.
+
+Text output uses tab-separated fields. JSON returns an array with lane records, summary
+fields, and structured diagnostics. Entries with no lanes carry diagnostics. Report-wide
+diagnostics, including `no-eligible-gates`, have a null gate ID. Unavailable numeric
+values are null in JSON.
+
 ## Integration scope authorization
 
 `integration-scope <goal-prefix> <round-id> <full-original-sha> <full-main-sha> <approve|original-only|revoke> --text-file <reason-path> --idempotency-key <key> [--path <exact-file> ...] [--approval <intent-id>] [--json]`

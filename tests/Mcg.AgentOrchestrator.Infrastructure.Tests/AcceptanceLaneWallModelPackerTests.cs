@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: pure packing and a uniquely owned temporary history store.
@@ -33,6 +34,35 @@ public sealed class AcceptanceLaneWallModelPackerTests
             string Owner(string name) => Assert.Single(layout.Lanes.Where(lane => lane.Members.Contains(name))).Name;
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void Pack_RecordsCollectionAndClassUnitsPerLane()
+    {
+        AcceptanceTestClassDescriptor[] classes = [new("Fixture.A", "Serial"), new("Fixture.B", "Serial"), new("Fixture.C", null)];
+        var medians = new Dictionary<string, double> { ["Fixture.A"] = 100, ["Fixture.B"] = 100, ["Fixture.C"] = 150 };
+        var inputs = new Dictionary<string, AcceptanceLaneWallModel.Input> { ["Fixture.C"] = new(150, 420, 2) };
+        var layout = AcceptanceBalancedLanePacker.Pack(classes, medians, new() { LaneCount = 1 }, inputs);
+        var plan = new AcceptanceGateLanePlan(AcceptanceGateLanePlan.CurrentSchemaVersion, "attempt", [], [], layout);
+        var restored = JsonSerializer.Deserialize<AcceptanceGateLanePlan>(plan.ToJson(), AcceptanceGateLanePlan.JsonOptions);
+        var lane = Assert.Single(restored!.BalancedLayout!.Lanes);
+        Assert.Equal(350, lane.PredictedSeconds);
+        Assert.Equal(410, lane.PredictedWallSeconds);
+        Assert.Collection(lane.Units!, collection =>
+        {
+            Assert.Equal("Serial", collection.Name);
+            Assert.Equal("collection", collection.Kind);
+            Assert.Equal(["Fixture.A", "Fixture.B"], collection.Members);
+            Assert.Equal(200, collection.PredictedSeconds);
+            Assert.Equal(200, collection.PredictedWallSeconds);
+        }, testClass =>
+        {
+            Assert.Equal("Fixture.C", testClass.Name);
+            Assert.Equal("class", testClass.Kind);
+            Assert.Equal(["Fixture.C"], testClass.Members);
+            Assert.Equal(150, testClass.PredictedSeconds);
+            Assert.Equal(210, testClass.PredictedWallSeconds);
+        });
     }
 
     [Fact]

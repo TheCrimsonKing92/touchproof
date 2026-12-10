@@ -16,7 +16,12 @@ internal sealed record AcceptanceBalancedLanePrediction(string Name, double Pred
     IReadOnlyList<string> Members)
 {
     public double PredictedWallSeconds { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AcceptanceBalancedLaneUnit>? Units { get; init; }
 }
+
+internal sealed record AcceptanceBalancedLaneUnit(string Name, string Kind, IReadOnlyList<string> Members,
+    double PredictedSeconds, double PredictedWallSeconds);
 
 internal sealed record AcceptanceBalancedLaneExpansion(IReadOnlyList<AcceptanceTestLane> Lanes,
     AcceptanceBalancedLaneLayout? Layout)
