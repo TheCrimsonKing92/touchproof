@@ -155,7 +155,8 @@ internal static class GoalDrainPlanner
 
         var blockedProvider = tasks
             .Select(task => InventoryModelAssignment.Parse(task.AssignedAgentId)?.Provider ??
-                agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId)?.Model.ProviderName)
+                (agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) ??
+                    AssignedAgentResolver.FindOmittedDefaultSeat(task, agents))?.Model.ProviderName)
             .FirstOrDefault(provider => !policy.AllowsProvider(provider));
         if (blockedProvider is not null)
         {

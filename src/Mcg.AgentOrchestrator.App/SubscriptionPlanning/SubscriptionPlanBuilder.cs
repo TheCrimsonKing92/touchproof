@@ -248,6 +248,25 @@ public static class SubscriptionPlanBuilder
             : explicitAssignment?.ToDispatchAgent() ?? agents.FirstOrDefault(candidate => candidate.Id == task.AssignedAgentId);
         if (agent is null)
         {
+            if (AssignedAgentResolver.FindOmittedDefaultSeat(task, agents) is { } omittedSeat &&
+                DispatchReadinessRules.IsSubscriptionStartCandidate(task, now ?? DateTimeOffset.UtcNow) &&
+                task.LastVerification?.Succeeded is not true &&
+                DispatchReadinessRules.IsRefinementEligible(goal, task) &&
+                DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length == 0)
+            {
+                // Dispatch owns the status check and decides whether to hold, substitute, or resume.
+                return new SubscriptionPlanItem(
+                    taskNumber, task.Id.Value, task.RequiredRole, task.Status,
+                    OutputTextPreview.CreateSummary(task.Description).Text,
+                    omittedSeat.Id.Value, omittedSeat.Name, omittedSeat.Model.ProviderName,
+                    omittedSeat.Model.ModelName, omittedSeat.ExecutionPolicy,
+                    omittedSeat.Subscription?.WorkerProfileName, omittedSeat.Subscription?.ModelAlias,
+                    ProfileExists: false, ProfileIsResolvable: false, ProfileIsEchoOnly: false,
+                    ProfileIsPatchCapable: false, CanPrepare: false,
+                    Detail: "The assigned default seat is absent from the roster. Dispatch will evaluate provider availability.",
+                    CanAttemptSubscriptionSubstitution: true);
+            }
+
             var detail = explicitAssignment is null
                 ? $"Assigned agent '{task.AssignedAgentId.Value}' was not found in the agent catalog."
                 : $"{DispatchAssignmentHoldCode.InventoryAssignmentIneligible}: {InventoryAssignedDispatchAgents.IneligibleMessage(explicitAssignment)}";
