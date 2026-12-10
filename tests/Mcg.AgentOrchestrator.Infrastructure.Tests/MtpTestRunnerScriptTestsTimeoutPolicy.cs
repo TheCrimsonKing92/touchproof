@@ -27,7 +27,8 @@ public sealed class MtpTestRunnerScriptTestsTimeoutPolicy
     {
         var root = MtpTestRunnerScriptTests.RepositoryRoot();
         var module = Path.Combine(root, "scripts", "MtpTestRunner.psm1").Replace("'", "''", StringComparison.Ordinal);
-        var command = $"Import-Module '{module}' -Force; " +
+        var command = "$ErrorActionPreference = 'Stop'; " +
+            $"Import-Module '{module}' -Force; " +
             "$policies = @(); $policies += Get-MtpTimeoutPolicy -TestHostTimeoutSeconds 42; " +
             string.Concat(extraGraceValues.Select(value =>
                 $"$env:MCG_MTP_TEST_GRACEFUL_EXIT_SECONDS = '{value}'; $policies += Get-MtpTimeoutPolicy -TestHostTimeoutSeconds 42; ")) +
@@ -38,11 +39,9 @@ public sealed class MtpTestRunnerScriptTestsTimeoutPolicy
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command }
         };
-        startInfo.ArgumentList.Add("-NoProfile");
-        startInfo.ArgumentList.Add("-Command");
-        startInfo.ArgumentList.Add(command);
         startInfo.Environment.Remove("MCG_MTP_TEST_TIMEOUT_SIGNAL_PATH");
         startInfo.Environment.Remove("MCG_MTP_TEST_GRACEFUL_EXIT_SECONDS");
         if (signalPath is not null)
@@ -55,6 +54,7 @@ public sealed class MtpTestRunnerScriptTestsTimeoutPolicy
         }
         var result = MtpTestRunnerScriptTests.Run(startInfo);
         Xunit.Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
+        Xunit.Assert.False(string.IsNullOrWhiteSpace(result.Stdout), $"Expected timeout policy JSON. {result.Stderr}");
         return JsonDocument.Parse(result.Stdout.Trim());
     }
 

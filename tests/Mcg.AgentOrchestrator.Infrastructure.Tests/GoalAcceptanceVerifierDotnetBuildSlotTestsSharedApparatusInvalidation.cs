@@ -265,7 +265,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSharedApparatusInv
             Enumerable.Range(1, 4).Select(number => new
             {
                 name = $"Apparatus shard {number}",
-                filter = $"FullyQualifiedName=ApparatusShard{number}Tests"
+                filter = $"FullyQualifiedName~ApparatusShard{number}Tests"
             }));
         File.WriteAllText(path, manifest.ToJsonString());
         return root;
