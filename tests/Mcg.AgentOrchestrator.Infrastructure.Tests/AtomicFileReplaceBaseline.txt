@@ -1,10 +1,7 @@
 src/Mcg.AgentOrchestrator.App/Application/OwnerConsoleNewsRecord.cs|1
-src/Mcg.AgentOrchestrator.App/Cli/ConductorPolicyLastValidSnapshot.cs|1
 src/Mcg.AgentOrchestrator.App/Cli/HermesAcpCliCommand.cs|1
-src/Mcg.AgentOrchestrator.App/Cli/ProjectCliCommand.cs|1
 src/Mcg.AgentOrchestrator.App/Cli/ProjectInstallManifestCommand.cs|1
 src/Mcg.AgentOrchestrator.App/Cli/ProjectRefreshManifestCommand.cs|1
-src/Mcg.AgentOrchestrator.App/Cli/ShadowStartRunRegistry.cs|1
 src/Mcg.AgentOrchestrator.App/Console/OwnerConsoleAgentsSettingsStore.cs|1
 src/Mcg.AgentOrchestrator.App/Console/OwnerConsolePolicySettingsStore.cs|1
 src/Mcg.AgentOrchestrator.App/Console/OwnerConsoleSoundCommand.cs|1

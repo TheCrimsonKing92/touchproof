@@ -1933,12 +1933,12 @@ internal static partial class StorageRetentionMaintenance
             }
 
             if (candidate.OwnerProcessId is int ownerProcessId &&
-                IsProcessAlive(ownerProcessId, processHasExitedForTests))
+                GetMtpOwnerRetentionReason(ownerProcessId, processHasExitedForTests) is { } reason)
             {
                 decisions.Add(UnattributedDecision(
                     candidate,
                     EvidenceRetentionAction.Preserved,
-                    "mtp-unattributed-owner-is-live"));
+                    reason));
                 continue;
             }
 
@@ -2022,30 +2022,36 @@ internal static partial class StorageRetentionMaintenance
             BytesReclaimed: bytesReclaimed,
             FailureExceptionType: failureExceptionType);
 
-    private static bool IsProcessAlive(int processId, Func<int, bool>? processHasExitedForTests)
+    private static string? GetMtpOwnerRetentionReason(int processId, Func<int, bool>? processHasExitedForTests)
+    {
+        var liveness = processHasExitedForTests is null
+            ? ProcessLivenessProbe.Probe(processId)
+            : ReadMtpOwnerLivenessForTests(processId, processHasExitedForTests);
+        return liveness switch
+        {
+            ProcessLiveness.Live => "mtp-unattributed-owner-is-live",
+            ProcessLiveness.Exited => null,
+            ProcessLiveness.Unknown => "mtp-unattributed-owner-liveness-unknown",
+            _ => throw new InvalidOperationException("Unexpected process liveness result.")
+        };
+    }
+
+    private static ProcessLiveness ReadMtpOwnerLivenessForTests(int processId, Func<int, bool> readHasExited)
     {
         if (processId <= 0)
-        {
-            return false;
-        }
+            return ProcessLiveness.Exited;
 
         try
         {
-            if (processHasExitedForTests is not null)
-            {
-                return !processHasExitedForTests(processId);
-            }
-
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
+            return readHasExited(processId) ? ProcessLiveness.Exited : ProcessLiveness.Live;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            return false;
+            return ProcessLiveness.Exited;
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            return true;
+            return ProcessLiveness.Live;
         }
     }
 
