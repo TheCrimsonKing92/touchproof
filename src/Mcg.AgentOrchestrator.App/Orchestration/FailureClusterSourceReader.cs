@@ -94,9 +94,9 @@ internal static class FailureClusterSourceReader
         try
         {
             // Same strictly read-only connection policy as CliOwnerDigestRetryIntents; all intent verbs count.
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-            connection.Open();
+            using var connection = SqliteStoreConnectionPolicy.Open(
+                path, readOnly: true, SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+                operationTag: "FailureClusterSourceReader.ReadTouches", busyTimeoutMilliseconds: 0);
             using var schema = connection.CreateCommand();
             schema.CommandText = "SELECT COUNT(*) FROM pragma_table_info('operator_intents') WHERE name = 'actor'";
             var hasActor = Convert.ToInt64(schema.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
