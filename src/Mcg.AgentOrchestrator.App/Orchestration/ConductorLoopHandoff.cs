@@ -1326,18 +1326,14 @@ internal static partial class ConductorLoopHandoff
         $"legacyTimeoutSeconds={(int)Math.Ceiling(timeout.TotalSeconds)} " +
         $"hardTimeoutSeconds={(int)Math.Ceiling(hardTimeout.TotalSeconds)}";
 
-    private static bool IsProcessAlive(int processId)
-    {
-        try
+    private static bool IsProcessAlive(int processId) =>
+        ProcessLivenessProbe.Probe(processId) switch
         {
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+            ProcessLiveness.Live => true,
+            ProcessLiveness.Exited => false,
+            ProcessLiveness.Unknown => true, // Keep waiting for handoff evidence.
+            _ => throw new InvalidOperationException("Unexpected process liveness result.")
+        };
 
     private static long GetConductEventCursor(ConductLoopHandoffOptions options)
     {

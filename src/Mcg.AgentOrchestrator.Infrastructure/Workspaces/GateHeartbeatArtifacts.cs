@@ -276,14 +276,17 @@ public static class GateHeartbeatArtifacts
             return true;
         }
 
-        try
+        switch (ProcessLivenessProbe.Probe(processId.Value))
         {
-            using var process = Process.GetProcessById(processId.Value);
-            return !process.HasExited;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            return false;
+            case ProcessLiveness.Live:
+                return true;
+            case ProcessLiveness.Exited:
+                return false;
+            case ProcessLiveness.Unknown:
+                Trace.TraceWarning($"{nameof(GateHeartbeatArtifacts)}: liveness unknown for pid {processId}. Preserving the gate heartbeat.");
+                return true;
+            default:
+                throw new InvalidOperationException("Unexpected process liveness result.");
         }
     }
 

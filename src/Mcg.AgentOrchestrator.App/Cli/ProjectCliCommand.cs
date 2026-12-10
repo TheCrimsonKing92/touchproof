@@ -151,17 +151,7 @@ internal static class ProjectCliCommand
                 // An unavailable previous snapshot does not prevent fresh discovery.
             }
         }
-        var temporaryPath = Path.Combine(workspaceDirectory, $".project-model-{Guid.NewGuid():N}.tmp");
-        try
-        {
-            File.WriteAllText(temporaryPath, ProjectModelJson.Serialize(model));
-            File.Move(temporaryPath, modelPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
+        AtomicFile.WriteAllText(modelPath, ProjectModelJson.Serialize(model));
 
         output.WriteLine($"Project model: {modelPath}");
         var branch = model.IntegrationBranch;

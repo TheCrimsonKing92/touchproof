@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -497,24 +498,19 @@ public sealed class BacklogIntakeRecordStore
     }
 
     private static bool IsProcessAlive(int pid)
-        => IsProcessAlive(pid, ReadHasExited);
-
-    internal static bool IsProcessAlive(int pid, Func<int, bool> readHasExited)
     {
-        try
+        switch (ProcessLivenessProbe.Probe(pid))
         {
-            return !readHasExited(pid);
+            case ProcessLiveness.Live:
+                return true;
+            case ProcessLiveness.Exited:
+                return false;
+            case ProcessLiveness.Unknown:
+                Trace.TraceWarning($"{nameof(BacklogIntakeRecordStore)}: liveness unknown for pid {pid}. Preserving the intake owner.");
+                return true;
+            default:
+                throw new InvalidOperationException("Unexpected process liveness result.");
         }
-        catch (Exception exception) when (ProcessProbeFailure.IsNotLive(exception))
-        {
-            return false;
-        }
-    }
-
-    private static bool ReadHasExited(int pid)
-    {
-        using var process = System.Diagnostics.Process.GetProcessById(pid);
-        return process.HasExited;
     }
 
     private static void RunNonQuery(SqliteConnection conn, string sql)

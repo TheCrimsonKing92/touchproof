@@ -119,6 +119,7 @@ public sealed class GateStatsHostMeasurementReadTests
     [Fact(Skip = "Requires Windows launch-lock telemetry.", SkipUnless = nameof(IsWindows))]
     public async Task ContendedChild_ReportsTheEstablishedWaitForItsClass()
     {
+        using var capture = LaunchLockTelemetry.BeginCapture();
         var attribution = LaunchLockTelemetry.Attribution;
         var className = Assert.IsType<string>(Xunit.TestContext.Current.TestClass?.TestClassName);
         var before = attribution.Snapshot().SingleOrDefault(row => row.Key == className);
@@ -162,40 +163,28 @@ public sealed class GateStatsHostMeasurementReadTests
             completed.SetResult();
         }) { IsBackground = true };
 
-        long heldTicks = 0;
+        bool blocked;
         lock (HandleListProcessLauncher.InheritanceLock)
         {
             launcher.Start();
             // The observer runs immediately before the monitor acquisition on this dedicated thread.
-            var blocked = SpinWait.SpinUntil(() => completed.Task.IsCompleted ||
+            Assert.True(SpinWait.SpinUntil(() => completed.Task.IsCompleted ||
                 (Volatile.Read(ref requestingLock) && (launcher.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0),
-                HangTimeout) && !completed.Task.IsCompleted;
-            if (blocked)
-            {
-                var blockedAt = Stopwatch.GetTimestamp();
-                SpinWait.SpinUntil(() => Stopwatch.GetElapsedTime(blockedAt) >= TimeSpan.FromMilliseconds(300));
-                heldTicks = Stopwatch.GetTimestamp() - blockedAt;
-            }
+                HangTimeout), "Launch thread never reached the inheritance lock or completed.");
+            blocked = !completed.Task.IsCompleted;
         }
         await completed.Task.WaitAsync(HangTimeout);
-        Assert.True(heldTicks > 0, "Launch thread did not block on the inheritance lock after the observer signaled.");
+        Assert.True(blocked, "Launch thread did not block on the inheritance lock after the observer signaled.");
 
         var after = Assert.Single(attribution.Snapshot(), row => row.Key == className);
         Assert.Equal((before?.Launches ?? 0) + 1, after.Launches);
+        var expectedWaitTicks = (before?.WaitTicksTotal ?? 0) + Assert.Single(capture.Samples).WaitTicks;
+        Assert.Equal(expectedWaitTicks, after.WaitTicksTotal);
+
         var line = Assert.Single(LaunchLockTelemetry.FormatByClass([after], Environment.ProcessId));
         Assert.Contains($" class={LaunchLockTelemetry.FormatKey(className)} ", line, StringComparison.Ordinal);
-        var previousTotal = before is null ? 0 : ReadWaitTotal(
-            Assert.Single(LaunchLockTelemetry.FormatByClass([before], Environment.ProcessId)));
-        var minimumMs = decimal.Floor(heldTicks * 1_000_000m / Stopwatch.Frequency) / 1000;
-        Assert.True(ReadWaitTotal(line) - previousTotal >= minimumMs,
-            $"Expected at least {minimumMs} ms of additional class wait. Receipt: {line}");
-    }
-
-    private static decimal ReadWaitTotal(string line)
-    {
-        const string key = "wait_ms_total=";
-        var token = Assert.Single(line.Split(' '), field => field.StartsWith(key, StringComparison.Ordinal));
-        return decimal.Parse(token.AsSpan(key.Length), CultureInfo.InvariantCulture);
+        var expectedWaitMs = (expectedWaitTicks * 1000.0 / Stopwatch.Frequency).ToString("F3", CultureInfo.InvariantCulture);
+        Assert.Contains($" wait_ms_total={expectedWaitMs} ", line, StringComparison.Ordinal);
     }
 
     private static string ClassLine(string name, string wait = "", int pid = 42) =>

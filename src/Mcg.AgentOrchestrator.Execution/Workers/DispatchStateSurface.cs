@@ -392,18 +392,14 @@ public sealed class DispatchStateSurface
             $"dirty_worktree={dirty} reason={recovery.Reason}";
     }
 
-    private static bool IsProcessAlive(int processId)
-    {
-        try
+    private static bool IsProcessAlive(int processId) =>
+        ProcessLivenessProbe.Probe(processId) switch
         {
-            using var process = System.Diagnostics.Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+            ProcessLiveness.Live => true,
+            ProcessLiveness.Exited => false,
+            ProcessLiveness.Unknown => true, // The recorded identity filter still runs.
+            _ => throw new InvalidOperationException("Unexpected process liveness result.")
+        };
 
     private static long SafeFileLength(string path)
     {

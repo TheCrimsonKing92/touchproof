@@ -16,9 +16,8 @@ public sealed class ProcessProbeAccessDeniedTests
 
         Assert.False(DispatchProcessRecoveryService.IsStillRunning(414, ReadHasExited));
         Assert.False(WorkerProcessJobs.IsProcessRunning(414, ReadHasExited));
-        Assert.False(BacklogIntakeRecordStore.IsProcessAlive(414, ReadHasExited));
         Assert.Empty(new SystemTrialProcessInventory(ReadHasExited).FindSurvivors([414]));
-        Assert.Equal(4, reads);
+        Assert.Equal(3, reads);
     }
 
     [Fact]
@@ -51,7 +50,6 @@ public sealed class ProcessProbeAccessDeniedTests
         Assert.Equal(!hasExited,
             DispatchProcessRecoveryService.IsStillRunning(414, _ => hasExited));
         Assert.Equal(!hasExited, WorkerProcessJobs.IsProcessRunning(414, _ => hasExited));
-        Assert.Equal(!hasExited, BacklogIntakeRecordStore.IsProcessAlive(414, _ => hasExited));
         var survivors = new SystemTrialProcessInventory(_ => hasExited).FindSurvivors([414, 414]);
         Assert.Equal(hasExited ? Array.Empty<int>() : [414], survivors);
     }

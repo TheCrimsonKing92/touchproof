@@ -880,8 +880,18 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
 
     private static bool IsProcessAlive(int pid)
     {
-        try { using var process = Process.GetProcessById(pid); return !process.HasExited; }
-        catch (Exception exception) when (ProcessProbeFailure.IsNotLive(exception)) { return false; }
+        switch (ProcessLivenessProbe.Probe(pid))
+        {
+            case ProcessLiveness.Live:
+                return true;
+            case ProcessLiveness.Exited:
+                return false;
+            case ProcessLiveness.Unknown:
+                Trace.TraceWarning($"{nameof(ConductorGroupedGateAttemptCoordinator)}: liveness unknown for pid {pid}. Preserving the grouped gate attempt.");
+                return true;
+            default:
+                throw new InvalidOperationException("Unexpected process liveness result.");
+        }
     }
 
     private static bool StopIdentityRevalidated(ConductorGroupedGateAttempt attempt)

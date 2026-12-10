@@ -55,16 +55,12 @@ internal static class StoppedGoalTaskClosure
                 : []);
     }
 
-    private static bool IsProcessAlive(int processId)
-    {
-        try
+    private static bool IsProcessAlive(int processId) =>
+        ProcessLivenessProbe.Probe(processId) switch
         {
-            using var process = System.Diagnostics.Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch (Exception exception) when (ProcessProbeFailure.IsNotLive(exception))
-        {
-            return false;
-        }
-    }
+            ProcessLiveness.Live => true,
+            ProcessLiveness.Exited => false,
+            ProcessLiveness.Unknown => true, // Keep the task open.
+            _ => throw new InvalidOperationException("Unexpected process liveness result.")
+        };
 }
