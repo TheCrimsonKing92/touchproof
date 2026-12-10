@@ -106,6 +106,7 @@ internal sealed partial class ConductorBatchLoop
     private static readonly AsyncLocal<RetryDiagnosticCoalescer?> CurrentRetryDiagnostics = new();
 
     private readonly Func<AgentOrchestratorKernel, DateTimeOffset, IReadOnlyList<GoalId>>? _providerHoldProbe;
+    internal ConductorApiHoldIdentityMigration HoldIdentityMigration { get; init; } = new();
 
     public ConductorBatchLoop(
         Action<AgentOrchestratorKernel>? sweep = null,
@@ -1012,10 +1013,10 @@ internal sealed partial class ConductorBatchLoop
                 sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals);
             var verifiedGoalIdsAtTickStart = scopedGoals.Where(goal => goal.Status == GoalStatus.Verified)
                 .Select(goal => goal.Id).ToHashSet();
-            var preWalkIntentChangedGoalIds = new HashSet<GoalId>(hostedChangedGoalIds);
-            preWalkIntentChangedGoalIds.UnionWith(intentBoundary.ChangedGoalIds);
-            var unpersistedIntentGoalIds = hostedChangedGoalIds
-                .Concat(intentBoundary.ChangedGoalIds.Except(intentBoundary.DurableGoalIds)).ToHashSet();
+            var preWalkIntentChangedGoalIds = hostedChangedGoalIds.Concat(intentBoundary.ChangedGoalIds).ToHashSet();
+            var changedGoalIds = RunJanitorialPhase("api-hold-identity-migration", nextTick,
+                () => HoldIdentityMigration.Apply(kernel))?.ToHashSet() ?? [];
+            changedGoalIds.UnionWith(hostedChangedGoalIds.Concat(intentBoundary.ChangedGoalIds.Except(intentBoundary.DurableGoalIds)));
 
             var parkedExcludedCount = scopedGoals.Count(g => g.Status == GoalStatus.Parked);
             var terminalExcludedCount = scopedGoals.Count(ConductorWorkingSet.IsPreWalkExcludedTerminalGoal);
@@ -1050,7 +1051,7 @@ internal sealed partial class ConductorBatchLoop
                     !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
-                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0)
+                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0)
                 {
                     totalTicks++;
                     var intentTickLines = new List<string>();
@@ -1062,10 +1063,10 @@ internal sealed partial class ConductorBatchLoop
                     EmitProgress(
                         $"TICK_END tick={totalTicks} advanced=0 held={preWalkIntentChangedGoalIds.Count} escalated=0 done=0",
                         intentTickLines);
-                    var intentStatePersisted = unpersistedIntentGoalIds.Count == 0;
-                    if (unpersistedIntentGoalIds.Count > 0 && checkpointGoalTick is not null)
+                    var intentStatePersisted = changedGoalIds.Count == 0;
+                    if (changedGoalIds.Count > 0 && checkpointGoalTick is not null)
                     {
-                        var requested = unpersistedIntentGoalIds.ToArray();
+                        var requested = changedGoalIds.ToArray();
                         var durable = ApplyCheckpointOutcomes(
                             checkpointGoalTick(kernel, requested),
                             requested,
@@ -1077,32 +1078,32 @@ internal sealed partial class ConductorBatchLoop
                         if (durable.Count > 0)
                             CompletePersistedOperatorIntents(durable, intentTickLines);
                     }
-                    else if (unpersistedIntentGoalIds.Count > 0 && persistGoalTick is not null)
+                    else if (changedGoalIds.Count > 0 && persistGoalTick is not null)
                     {
                         PersistGoalTickOrThrow(
                             persistGoalTick,
                             kernel,
-                            unpersistedIntentGoalIds.ToArray(),
+                            changedGoalIds.ToArray(),
                             totalTicks,
                             intentTickLines,
                             busyWriteDelay);
                         intentStatePersisted = true;
                     }
-                    else if (unpersistedIntentGoalIds.Count > 0)
+                    else if (changedGoalIds.Count > 0)
                     {
                         intentStatePersisted = TryPersistTick(
                             persistTick,
                             kernel,
                             totalTicks,
-                            ResolveGoalContext(unpersistedIntentGoalIds, onlyGoalId),
+                            ResolveGoalContext(changedGoalIds, onlyGoalId),
                             "operator-intent",
                             intentTickLines,
                             busyWriteDelay);
                     }
 
-                    if (checkpointGoalTick is null && intentStatePersisted && unpersistedIntentGoalIds.Count > 0)
+                    if (checkpointGoalTick is null && intentStatePersisted && changedGoalIds.Count > 0)
                     {
-                        CompletePersistedOperatorIntents(unpersistedIntentGoalIds, intentTickLines);
+                        CompletePersistedOperatorIntents(changedGoalIds, intentTickLines);
                     }
 
                     totalHeld += preWalkIntentChangedGoalIds.Count;
@@ -1251,9 +1252,7 @@ internal sealed partial class ConductorBatchLoop
                     (onlyGoalId is null || goal.Id.Value == onlyGoalId) &&
                     !ConductorWorkingSet.IsTerminalGoal(goal));
                 foreach (var line in preTickTimingLines)
-                {
                     EmitProgress(line);
-                }
                 StopLoop(
                     remainingNonTerminalGoals == 0 ? "all-terminal" : "no-recheckable-work",
                     remainingNonTerminalGoals == 0 ? null : $"nonTerminalGoals={remainingNonTerminalGoals}");
@@ -1265,18 +1264,19 @@ internal sealed partial class ConductorBatchLoop
             var tickLines = new List<string>();
             ConductorTickStepLedger.Measure("admission-pre-batch", () =>
             {
-                foreach (var line in preTickTimingLines)
-                {
+                foreach (var line in preTickTimingLines.Concat(preWalkIntentLines))
                     EmitProgress(line, tickLines);
-                }
-                foreach (var line in preWalkIntentLines)
-                {
-                    EmitProgress(line, tickLines);
-                }
             });
             var changedGoalLines = new List<string>();
             var goalProgressFields = new Dictionary<string, GoalProgressEventFields?>();
-            var changedGoalIds = ConductorTickStepLedger.Measure("admission-pre-batch", () => new HashSet<GoalId>(unpersistedIntentGoalIds.Concat(GoalKernelChange.ChangedSince(kernel, sweepResult?.ReloadBaseline ?? preSweepBaseline, checkpointHeldGoals.Keys, sweepTerminalizedGoalIds)).Concat(GoalEffectivePriorityIndex.ApplyPending(kernel.Goals, line => EmitProgress(line, tickLines), _utcNow, _priorityStarvationGuard.BeginTick(kernel, totalTicks), recordDecision: kernel.RecordGoalPolicyDecision))));
+            ConductorTickStepLedger.Measure("admission-pre-batch", () =>
+            {
+                changedGoalIds.UnionWith(GoalKernelChange.ChangedSince(kernel, sweepResult?.ReloadBaseline ?? preSweepBaseline,
+                    checkpointHeldGoals.Keys, sweepTerminalizedGoalIds));
+                changedGoalIds.UnionWith(GoalEffectivePriorityIndex.ApplyPending(kernel.Goals,
+                    line => EmitProgress(line, tickLines), _utcNow, _priorityStarvationGuard.BeginTick(kernel, totalTicks),
+                    recordDecision: kernel.RecordGoalPolicyDecision));
+            });
             var liveChangeSnapshots = new Dictionary<(string Worktree, string? BaseCommit), DispatchLiveChangeSnapshot>();
             DispatchLiveChangeSnapshot LiveChangesFor(TaskSpec task)
             {

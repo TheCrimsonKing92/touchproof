@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Xml;
+using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32.SafeHandles;
@@ -65,8 +68,24 @@ internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IRe
     SoloAcceptanceArtifact? Proof = null)
 {
     public bool LaneEnvironmentVerified { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoloRepairCheckTiming? Timing { get; init; }
 }
-internal sealed record SoloRepairVerifierResult(string Identity, SoloRepairCheckReceipt Receipt, bool ProjectBound = false);
+internal sealed record SoloRepairVerifierResult(string Identity, SoloRepairCheckReceipt Receipt, bool ProjectBound = false)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoloRepairCheckTiming? Timing { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoloRepairLinkedBaseline? LinkedBaseline { get; init; }
+    public string? ReceiptSource { get; init; }
+    public string? CandidateReceiptSource { get; init; }
+}
+
+internal sealed record SoloRepairCheckTiming(string Host, string LeaseWaitMs, string PreparationMs,
+    SoloRepairArmTiming Candidate, SoloRepairArmTiming Baseline, bool Shared);
+internal sealed record SoloRepairArmTiming(string TotalMs, string BuildMs, string TestMs, string Status);
+internal sealed record SoloRepairLinkedBaseline(SoloAcceptanceFailureReceipt GateReceipt, SoloRepairFinding Finding,
+    string CheckoutSha, string BaselineSha, bool AllowCandidatePass, string CheckName, string Host);
 
 internal sealed class SoloBaselineRepairStore
 {
@@ -908,7 +927,7 @@ internal sealed class SoloBaselineRepairStore
             if (recorded?.Proof is { } proof && proof.Path == path &&
                 ReadRecordedAttributionResult(path, proof.Sha256) is { } result)
             {
-                if (result.Identity != identity) continue;
+                if (SelectionIdentity(result.Identity) != SelectionIdentity(identity)) continue;
                 // The old unresolved envelope lacks the evidence required to promote it to a verified pass.
                 if (!legacy.AllowCandidatePass && result.Receipt.Outcome == "unresolved" &&
                     result.Receipt.Detail == CandidateDidNotConfirm(candidate, ExactIdentityPassed))
@@ -1099,7 +1118,16 @@ internal sealed class SoloBaselineRepairStore
         ? Key("focused-repair-validation-v1", key, checkout, main, finding.Project, finding.Identity)
         : Key("focused-repair-result-v1", key, checkout, main,
             runBaseline.ToString(), allowCandidatePass.ToString(), finding.RequestIdentity, finding.Check, finding.Identity,
-            finding.Project, finding.BaselineCheck);
+            finding.Project, finding.BaselineCheck) + (runBaseline ? GateOrigin(finding) : "");
+
+    // The request carries the original proof binding independently of an unstaged envelope.
+    // Keep the selection component compatible with receipts written before gate reuse.
+    private static string GateOrigin(SoloRepairFinding finding) =>
+        finding.Proof is { } proof && Path.GetFileName(proof.Path) == "proof.json"
+            ? "." + Key("solo-gate-origin-v1", finding.Attempt, finding.Candidate, finding.Main, proof.Path, proof.Sha256)
+            : "";
+
+    private static string SelectionIdentity(string identity) => identity.Split('.', 2)[0];
 
     internal SoloRepairCheckReceipt? ReadVerifiedCheck(string key, string identity) =>
         VerifyCheckReceipt(key, identity, ReadCheck(key));
@@ -1127,7 +1155,8 @@ internal sealed class SoloBaselineRepairStore
     internal static SoloRepairCheckReceipt ReadVerifierResult(string path, string root, string identity, string? expectedDigest = null)
     {
         var (result, digest) = ReadVerifierEnvelope(path, expectedDigest);
-        if (result.Identity != identity)
+        var selection = SelectionIdentity(identity);
+        if (SelectionIdentity(result.Identity) != selection)
             throw new InvalidDataException("The focused verifier result does not match its repair request.");
         var prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         foreach (var artifact in result.Receipt.Artifacts.Concat(result.Receipt.CandidateArtifacts ?? []))
@@ -1143,8 +1172,178 @@ internal sealed class SoloBaselineRepairStore
             : new SoloRepairCheckReceipt("unresolved", "The retained focused result predates test-project binding.", []);
         if (receipt.Outcome != "unresolved" && !receipt.LaneEnvironmentVerified)
             receipt = new("unresolved", "The retained focused result predates lane environment verification.", []);
-        return receipt with { Proof = new(path, digest) };
+        if (result.LinkedBaseline is { } link)
+        {
+            var key = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)));
+            var origin = identity[selection.Length..];
+            if (link.GateReceipt is null || link.Finding is null ||
+                (origin.Length == 0 ? expectedDigest is null : origin != GateOrigin(link.Finding)) ||
+                !AttributionRequests(link.GateReceipt.GoalId, link.Finding, link.CheckoutSha, link.BaselineSha)
+                    .Contains((key, link.AllowCandidatePass)) ||
+                SelectionIdentity(FocusedProofIdentity(key, link.Finding, link.CheckoutSha, link.BaselineSha,
+                    true, link.AllowCandidatePass)) != selection ||
+                receipt.Outcome is not ("introduced" or "passed") || receipt.CandidateArtifacts is not { Count: > 0 } candidate ||
+                receipt.Artifacts.Count != 0)
+                throw InvalidGateLink();
+            var baseline = ReadLinkedGateBaseline(link);
+            var execution = ReadRepairExecutionHost(result.CandidateReceiptSource, candidate,
+                link.Finding.Identity, receipt.Outcome == "introduced" ? "Failed" : "Passed");
+            if (!SameExecutionHost(link.Host, baseline.Host) ||
+                !SameExecutionHost(baseline.Host, execution.Host) ||
+                !SameExecutionComputer(baseline.Computer, execution.Computer))
+                throw InvalidGateLink();
+            receipt = receipt with { Artifacts = baseline.Artifacts };
+        }
+        return receipt with { Proof = new(path, digest), Timing = result.Timing };
     }
+
+    internal static (IReadOnlyList<SoloAcceptanceArtifact> Artifacts, string Host, string Computer) ReadLinkedGateBaseline(SoloRepairLinkedBaseline link)
+    {
+        var outer = link.GateReceipt;
+        var finding = link.Finding;
+        if (outer is not { ContractVersion: 1, CaptureError: null, Evidence: not null } || string.IsNullOrWhiteSpace(outer.GoalId) ||
+            string.IsNullOrWhiteSpace(outer.AttemptId) || string.IsNullOrWhiteSpace(outer.CandidateTreeSha) ||
+            outer.AttemptId != finding.Attempt || outer.CandidateSha != finding.Candidate ||
+            outer.MainSha != finding.Main || outer.MainSha != link.BaselineSha || outer.BaselineSha != link.BaselineSha ||
+            outer.BaselineSha != finding.Baseline || outer.Evidence != finding.Proof ||
+            string.IsNullOrWhiteSpace(finding.Project) || string.IsNullOrWhiteSpace(finding.Identity))
+            throw InvalidGateLink();
+
+        var root = Path.GetFullPath(outer.ResultsRoot);
+        var proofPath = Path.GetFullPath(outer.Evidence.Path);
+        if (Path.GetFileName(Path.TrimEndingDirectorySeparator(root)) != "solo-failure" ||
+            proofPath != Path.Combine(root, "proof.json") ||
+            File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint) ||
+            File.GetAttributes(proofPath).HasFlag(FileAttributes.ReparsePoint))
+            throw InvalidGateLink();
+        var bytes = File.ReadAllBytes(proofPath);
+        if (Digest(bytes) != outer.Evidence.Sha256) throw InvalidGateLink();
+        using var document = JsonDocument.Parse(bytes);
+        var proof = document.RootElement;
+        if (GateRecord<SoloAcceptanceFailureReceipt>(proof, "Identity") !=
+                (outer with { Evidence = outer.Evidence with { Sha256 = "" } }))
+            throw InvalidGateLink();
+
+        var bindings = GateArray(proof, "Bindings").Where(binding =>
+            GateText(binding, "CheckName") == finding.Check && GateText(binding, "TestIdentity") == finding.Identity).ToArray();
+        if (bindings is not [var bind] || GateText(bind, "BaselineCheckName") != link.CheckName)
+            throw InvalidGateLink();
+        var arm = GateProperty(proof, "Baseline");
+        if (GateRecord<FindingEvidenceArm>(arm, "Arm") != FindingEvidenceArm.Baseline ||
+            GateText(arm, "Sha") != link.BaselineSha || !GateTrue(arm, "Accepted"))
+            throw InvalidGateLink();
+        var retained = GateArray(proof, "BaselineChecks");
+        var checks = retained.Where(item => GateText(GateProperty(item, "Check"), "Name") == link.CheckName).ToArray();
+        var armChecks = GateArray(arm, "Checks").Where(item => GateText(item, "Name") == link.CheckName).ToArray();
+        if (checks is not [var evidence] || armChecks is not [var check] ||
+            !JsonElement.DeepEquals(check, GateProperty(evidence, "Check")) ||
+            !GateTrue(check, "Passed") || GateTrue(check, "Advisory") || GateTrue(check, "TestResultIsExplicitCrossAttemptReuse") ||
+            GateInteger(check, "ExecutedTestCount") is not > 0 || GateInteger(check, "ExitCode") != 0 ||
+            GateProperty(check, "LaneToolResolution").ValueKind != JsonValueKind.Object ||
+            GateText(GateProperty(check, "LaneToolResolution"), "MissingTool") is not null ||
+            GateText(check, "TestProjectPath")?.Replace('\\', '/') != finding.Project.Replace('\\', '/'))
+            throw InvalidGateLink();
+
+        var baselineRoot = Path.Combine(root, "baseline");
+        if (File.GetAttributes(baselineRoot).HasFlag(FileAttributes.ReparsePoint)) throw InvalidGateLink();
+        var artifacts = ReadGateArtifacts(evidence);
+        foreach (var sibling in retained.SelectMany(ReadGateArtifacts).Except(artifacts))
+            if (Digest(File.ReadAllBytes(sibling.Path)) != sibling.Sha256) throw InvalidGateLink();
+        var runs = artifacts.Select(artifact => ReadLinkedTrx(artifact, finding.Identity, "Passed", requireAllPassed: true)).ToArray();
+        var rowCount = runs.Sum(run => run.RowCount);
+        var exact = runs.SelectMany(run => run.Computers).ToArray();
+        if (rowCount != GateInteger(check, "ExecutedTestCount") ||
+            (GateInteger(check, "DiscoveredTestCount") is { } discovered && rowCount != discovered) ||
+            (GateProperty(check, "FailingTestIdentities") is { ValueKind: JsonValueKind.Array } failures && failures.GetArrayLength() != 0) ||
+            exact is not [var computer] || string.IsNullOrWhiteSpace(computer))
+            throw InvalidGateLink();
+        var host = RemoteRepairHost(GateText(check, "ResultSummary")) ?? computer;
+        return (artifacts, host, computer);
+
+        SoloAcceptanceArtifact[] ReadGateArtifacts(JsonElement item)
+        {
+            var files = GateRecord<SoloAcceptanceArtifact[]>(item, "Artifacts") ?? throw InvalidGateLink();
+            foreach (var artifact in files)
+            {
+                if (artifact is null || artifact.Sha256 is not { Length: 64 } || !artifact.Sha256.All(Uri.IsHexDigit) ||
+                    Path.GetFullPath(artifact.Path) != Path.Combine(baselineRoot, artifact.Sha256 + ".trx") ||
+                    File.GetAttributes(artifact.Path).HasFlag(FileAttributes.ReparsePoint))
+                    throw InvalidGateLink();
+            }
+            return files;
+        }
+    }
+
+    internal static (string? Host, string? Computer) ReadRepairExecutionHost(string? source, IReadOnlyList<SoloAcceptanceArtifact> artifacts,
+        string identity, string outcome)
+    {
+        var rows = artifacts.SelectMany(artifact => ReadLinkedTrx(artifact, identity, outcome).Computers).ToArray();
+        return rows is [var computer] ? (RemoteRepairHost(source) ?? computer, computer) : default;
+    }
+
+    internal static string? RemoteRepairHost(string? source) =>
+        source?.StartsWith("remote-executor=", StringComparison.Ordinal) == true
+            ? source.Split(" remote-red failing=", 2, StringSplitOptions.None)[0] : null;
+
+    internal static bool SameExecutionHost(string expected, string? actual) =>
+        !string.IsNullOrWhiteSpace(expected) && !string.IsNullOrWhiteSpace(actual) &&
+        string.Equals(expected, actual, RemoteRepairHost(expected) is null ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    internal static bool SameExecutionComputer(string? expected, string? actual) =>
+        !string.IsNullOrWhiteSpace(expected) && !string.IsNullOrWhiteSpace(actual) &&
+        string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
+
+    private static (IReadOnlyList<string?> Computers, int RowCount) ReadLinkedTrx(
+        SoloAcceptanceArtifact artifact, string identity, string outcome, bool requireAllPassed = false)
+    {
+        var bytes = File.ReadAllBytes(artifact.Path);
+        if (Digest(bytes) != artifact.Sha256) throw InvalidGateLink();
+        using var stream = new MemoryStream(bytes, writable: false);
+        XDocument document;
+        try { document = XDocument.Load(stream); }
+        catch (XmlException ex) { throw new InvalidDataException("Invalid linked solo gate TRX.", ex); }
+        if (document.Root?.Name.LocalName != "TestRun" || string.IsNullOrWhiteSpace((string?)document.Root.Attribute("id")))
+            throw InvalidGateLink();
+        var definitions = document.Descendants().Where(element => element.Name.LocalName == "UnitTest")
+            .ToLookup(element => (string?)element.Attribute("id"), StringComparer.OrdinalIgnoreCase);
+        var exact = new List<string?>();
+        var rowCount = 0;
+        foreach (var row in document.Descendants().Where(element => element.Name.LocalName == "UnitTestResult"))
+        {
+            rowCount++;
+            var id = (string?)row.Attribute("testId");
+            var matches = definitions[id].ToArray();
+            var actual = (string?)row.Attribute("outcome");
+            if (string.IsNullOrWhiteSpace(id) || matches is not [var definition] || (requireAllPassed && actual != "Passed"))
+                throw InvalidGateLink();
+            if (AcceptanceTrxTestIdentityResolver.Resolve(row, definition) != identity) continue;
+            if (actual != outcome) throw InvalidGateLink();
+            exact.Add((string?)row.Attribute("computerName"));
+        }
+        return (exact, rowCount);
+    }
+
+    private static JsonElement GateProperty(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) ? property : default;
+
+    private static T? GateRecord<T>(JsonElement value, string name) =>
+        GateProperty(value, name) is { ValueKind: not JsonValueKind.Undefined } property
+            ? property.Deserialize<T>() : throw InvalidGateLink();
+
+    private static JsonElement.ArrayEnumerator GateArray(JsonElement value, string name) =>
+        GateProperty(value, name) is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray() : throw InvalidGateLink();
+
+    private static string? GateText(JsonElement value, string name) =>
+        GateProperty(value, name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
+
+    private static int? GateInteger(JsonElement value, string name) =>
+        GateProperty(value, name) is { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out var integer)
+            ? integer : null;
+
+    private static bool GateTrue(JsonElement value, string name) =>
+        GateProperty(value, name).ValueKind == JsonValueKind.True;
+
+    private static InvalidDataException InvalidGateLink() => new("The linked solo gate baseline could not be authenticated.");
 
     private static (SoloRepairVerifierResult Result, string Digest) ReadVerifierEnvelope(string path, string? expectedDigest)
     {
@@ -1165,6 +1364,7 @@ internal sealed class SoloBaselineRepairStore
     {
         private readonly string[] _envelopes;
         private readonly SortedDictionary<string, FileStamp> _files = new(StringComparer.Ordinal);
+        private readonly bool _hasLinkedEvidence;
 
         private EvidenceFiles(string[] envelopes)
         {
@@ -1183,7 +1383,16 @@ internal sealed class SoloBaselineRepairStore
                 if (attributes.HasFlag(FileAttributes.Directory))
                     _files[path] = default;
                 else
+                {
                     roots.Add(Path.GetDirectoryName(path)!);
+                    if (Path.GetFileName(path) is "focused-result.json" or "focused-result.json.tmp" &&
+                        ReadVerifierEnvelope(path, null).Result.LinkedBaseline is not null)
+                    {
+                        // This snapshot owns repair directories. Linked evidence needs a fresh gate-proof read.
+                        _hasLinkedEvidence = true;
+                        return;
+                    }
+                }
             }
 
             foreach (var root in roots)
@@ -1192,8 +1401,13 @@ internal sealed class SoloBaselineRepairStore
 
         internal static EvidenceFiles? Capture(IEnumerable<string> envelopes)
         {
-            try { return new(envelopes.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).ToArray()); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            try
+            {
+                var files = new EvidenceFiles(envelopes.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).ToArray());
+                return files._hasLinkedEvidence ? null : files;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+                ArgumentException or NotSupportedException or JsonException)
             {
                 return null;
             }

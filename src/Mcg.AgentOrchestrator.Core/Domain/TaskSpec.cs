@@ -1261,6 +1261,7 @@ public sealed partial class TaskSpec
         SubscriptionRetryAfter = null;
         LastDispatch = dispatch;
         _dispatchHistory.Add(dispatch);
+        DispatchHoldIdentityRevision++;
         OperatorRoutingNoteLedger.CommitDelivery(this, dispatch.DispatchedAt);
         PendingPreDispatchIntegrationReceipt = null;
         LastProcess = null;
@@ -1302,6 +1303,8 @@ public sealed partial class TaskSpec
         LastDispatch = dispatch;
         if (_dispatchHistory.Count > 0)
         {
+            if (!string.Equals(_dispatchHistory[^1].ClaudeApiHoldIdentity, dispatch.ClaudeApiHoldIdentity, StringComparison.Ordinal))
+                DispatchHoldIdentityRevision++;
             _dispatchHistory[^1] = dispatch;
         }
     }
@@ -1412,6 +1415,35 @@ public sealed partial class TaskSpec
         _dispatchHistory[index] = updated;
         if (index == _dispatchHistory.Count - 1)
             LastDispatch = updated;
+    }
+
+    // Changes when an attempt is added or its hold identity changes.
+    internal int DispatchHoldIdentityRevision { get; private set; }
+
+    internal bool TryReplaceDispatchClaudeApiHoldIdentity(DateTimeOffset dispatchedAt, string identity)
+    {
+        EnsureTaskHistory();
+        var match = -1;
+        for (var index = 0; index < _dispatchHistory.Count; index++)
+        {
+            if (_dispatchHistory[index].DispatchedAt != dispatchedAt)
+                continue;
+            if (match >= 0)
+                return false;
+            match = index;
+        }
+
+        if (match < 0 || string.Equals(_dispatchHistory[match].ClaudeApiHoldIdentity, identity, StringComparison.Ordinal))
+            return false;
+
+        var dispatch = _dispatchHistory[match];
+        var updated = dispatch with { ClaudeApiHoldIdentity = identity };
+        _dispatchHistory[match] = updated;
+        DispatchHoldIdentityRevision++;
+        if (match == _dispatchHistory.Count - 1 && ReferenceEquals(LastDispatch, dispatch))
+            LastDispatch = updated;
+
+        return true;
     }
 
     internal bool TrySetDispatchReachCheck(DateTimeOffset dispatchedAt, IReadOnlyList<DeveloperReachCheckEntry> entries)
