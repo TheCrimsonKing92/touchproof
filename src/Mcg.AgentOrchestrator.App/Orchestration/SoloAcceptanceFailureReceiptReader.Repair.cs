@@ -230,6 +230,63 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             ReadArtifact(rerun, receipt.ResultsRoot);
     }
 
+    internal static SoloRepairLinkedBaseline? FindLinkedGateBaseline(Goal goal, SoloRepairFinding finding,
+        string candidate, string main, bool allowCandidatePass)
+    {
+        if (finding.Main != main || finding.Proof is null || finding.Request is null) return null;
+        try
+        {
+            var (receipt, proof) = ReadGateProofForFinding(goal, finding);
+            if (receipt is null || proof is null || receipt.GoalId != goal.Id.Value || receipt.Evidence != finding.Proof ||
+                !TryReadBoundBaseline(proof, finding, out var baseline, out _) ||
+                !baseline.Check.Passed || !Usable(baseline.Check) ||
+                !MatchesRepairProject(finding.Project, baseline.Check.TestProjectPath))
+                return null;
+            var rows = ReadRows(baseline, receipt.ResultsRoot).ValidateRows();
+            if (ReadExactRow(rows, finding.Identity)?.Value.Outcome != "Passed" ||
+                rows.Any(row => row.Value.Outcome != "Passed"))
+                return null;
+            var selection = finding with { CandidateArtifacts = [], BaselineArtifacts = [] };
+            var link = new SoloRepairLinkedBaseline(receipt, selection, candidate, main, allowCandidatePass, baseline.Check.Name, "");
+            return link with { Host = SoloBaselineRepairStore.ReadLinkedGateBaseline(link).Host };
+        }
+        catch (Exception ex) when (IsRepairEvidenceError(ex)) { return null; }
+    }
+
+    private static (SoloAcceptanceFailureReceipt? Receipt, SoloAcceptanceFailureEvidence? Proof) ReadGateProofForFinding(
+        Goal goal, SoloRepairFinding finding)
+    {
+        if (goal.LatestAcceptanceFailure?.AttemptId == finding.Attempt)
+        {
+            var (receipt, proof, _) = ReadProof(goal, null, retainUnresolvedIdentities: true);
+            return (receipt, proof);
+        }
+
+        // A newer gate can replace the goal's summary. The retained finding still binds the original bytes.
+        if (finding.Proof is not { } artifact || Path.GetFileName(artifact.Path) != "proof.json") return (null, null);
+        var root = Path.GetDirectoryName(Path.GetFullPath(artifact.Path))!;
+        if (Path.GetFileName(root) != "solo-failure") return (null, null);
+        var retained = JsonSerializer.Deserialize<SoloAcceptanceFailureEvidence>(ReadArtifact(artifact, root));
+        return (retained?.Identity is { } inner ? inner with { Evidence = artifact } : null, retained);
+    }
+
+    private static bool TryReadBoundBaseline(SoloAcceptanceFailureEvidence proof, SoloRepairFinding finding,
+        out SoloAcceptanceCheckEvidence baseline, out string reason)
+    {
+        baseline = null!;
+        reason = SoloHoldReasons.TestBindingMismatch;
+        if (proof.Bindings.Where(b => b.CheckName == finding.Check && b.TestIdentity == finding.Identity).ToArray() is not [var binding] ||
+            proof.BaselineChecks.Where(b => b.Check.Name == binding.BaselineCheckName).ToArray() is not [var retained])
+            return false;
+        reason = SoloHoldReasons.BaselineResultMismatch;
+        var armCheck = proof.Baseline.Checks.Single(b => b.Name == binding.BaselineCheckName);
+        if (JsonSerializer.Serialize(armCheck) != JsonSerializer.Serialize(retained.Check) ||
+            !RepairCheckNameMatches(finding, binding.BaselineCheckName))
+            return false;
+        baseline = retained;
+        return true;
+    }
+
     private static SoloRepairFinding ReadRepairFinding(SoloAcceptanceCheckEvidence item, string identity,
         SoloRepairFinding finding, SoloAcceptanceFailureReceipt receipt, SoloAcceptanceFailureEvidence proof,
         string currency, Lazy<ILookup<string, TrxRow>> candidateRows,
@@ -255,17 +312,10 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             (proof.Baseline.Disposition == FindingEvidenceArmDisposition.ApparatusFailure &&
              !CanPartitionBaselineApparatusFailure(proof.Baseline.Checks)))
             return finding with { Reason = SoloHoldReasons.BaselineUnavailable };
-        var bindings = proof.Bindings.Where(b => b.CheckName == check.Name && b.TestIdentity == identity).ToArray();
         var attributions = check.FailingTestAttributions?.Where(a => a.TestIdentity == identity).ToArray();
-        if (bindings.Length != 1 || attributions is not { Length: 1 }) return finding;
-        var baselineName = bindings[0].BaselineCheckName;
-        var baselines = proof.BaselineChecks.Where(b => b.Check.Name == baselineName).ToArray();
-        if (baselines.Length != 1) return finding;
-        var baseline = baselines[0];
-        var armCheck = proof.Baseline.Checks.Single(b => b.Name == baselineName);
-        if (JsonSerializer.Serialize(armCheck) != JsonSerializer.Serialize(baseline.Check) ||
-            !RepairCheckNameMatches(finding, baselineName))
-            return finding with { Reason = SoloHoldReasons.BaselineResultMismatch };
+        if (attributions is not { Length: 1 }) return finding;
+        if (!TryReadBoundBaseline(proof, finding, out var baseline, out var reason)) return finding with { Reason = reason };
+        var baselineName = baseline.Check.Name;
 
         finding = finding with { ProofBaselineCheck = baselineName == finding.BaselineCheck ? null : baselineName,
             BaselineArtifacts = baseline.Artifacts };
