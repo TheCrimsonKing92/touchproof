@@ -166,7 +166,7 @@ public static partial class GoalWorktrees
             if (owner is null) individualFiles.Add(changed);
             else pending.Enqueue(owner);
         }
-        using (var reader = new BaseClosureBatchReader(worktreePath))
+        using (var reader = new CandidateBlobBatchReader(worktreePath))
         {
             while (pending.TryDequeue(out var project))
             {
@@ -203,7 +203,7 @@ public static partial class GoalWorktrees
         return true;
     }
 
-    private sealed class BaseClosureBatchReader(string directory) : IDisposable
+    internal sealed class CandidateBlobBatchReader(string directory) : IDisposable
     {
         private readonly BlockingCollection<Request> requests = new();
         private HandleListLaunchedProcess? process;
@@ -256,11 +256,11 @@ public static partial class GoalWorktrees
                 process = suppressed
                     ? HandleListProcessLauncher.StartSuppressed(info, entry: LaunchLockEntryPoint.GitCli)
                     : HandleListProcessLauncher.Start(info, LaunchLockEntryPoint.GitCli);
-            if (process is null) throw new IOException("Unable to start base closure reader.");
+            if (process is null) throw new IOException("Unable to start candidate blob reader.");
             completion?.Started();
             if (GitCli.LaunchObserver is { } observer) GitCli.NotifyLaunch(observer, args);
-            errors = new Thread(DrainErrors) { IsBackground = true, Name = "base-closure-stderr" };
-            protocol = new Thread(Run) { IsBackground = true, Name = "base-closure-protocol" };
+            errors = new Thread(DrainErrors) { IsBackground = true, Name = "candidate-blob-stderr" };
+            protocol = new Thread(Run) { IsBackground = true, Name = "candidate-blob-protocol" };
             errors.Start();
             protocol.Start();
         }

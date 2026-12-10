@@ -40,7 +40,8 @@ public sealed class ProcessSpawningCollectionSplitTests
     [Xunit.Theory]
     [Xunit.InlineData(typeof(ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy))]
     [Xunit.InlineData(typeof(ConductorDriverTestsPreReviewTesterInsertion))]
-    public void PreReviewDriver_RequiredSelector_HasExplicitParallelMembership(Type testClass)
+    [Xunit.InlineData(typeof(ConductorDriverTestsPreTesterDiffSelection))]
+    public void RequiredDriverSelectorHasExplicitParallelMembership(Type testClass)
     {
         var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot())
             .InfrastructureTestLanes;

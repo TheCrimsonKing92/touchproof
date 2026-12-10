@@ -9,13 +9,17 @@ public sealed record PreTesterEvidenceEntry(
     IReadOnlyList<string> NotRun,
     string? ResultPath,
     IReadOnlyList<string> FailingTests,
-    string? AbandonmentReason = null)
+    string? AbandonmentReason = null,
+    IReadOnlyList<string>? DiffSelections = null,
+    IReadOnlyList<string>? DeclaredSelections = null)
 {
     public bool Equals(PreTesterEvidenceEntry? other) => other is not null &&
         Outcome == other.Outcome && CandidateSha == other.CandidateSha && ReceiptId == other.ReceiptId &&
         ResultPath == other.ResultPath && AbandonmentReason == other.AbandonmentReason &&
         Selections.SequenceEqual(other.Selections) && NotRun.SequenceEqual(other.NotRun) &&
-        FailingTests.SequenceEqual(other.FailingTests);
+        FailingTests.SequenceEqual(other.FailingTests) &&
+        SameOrigins(DiffSelections, other.DiffSelections) &&
+        SameOrigins(DeclaredSelections, other.DeclaredSelections);
 
     public override int GetHashCode()
     {
@@ -25,8 +29,15 @@ public sealed record PreTesterEvidenceEntry(
         foreach (var value in Selections) hash.Add(value);
         foreach (var value in NotRun) hash.Add(value);
         foreach (var value in FailingTests) hash.Add(value);
+        if (DiffSelections is not null)
+            foreach (var value in DiffSelections) hash.Add(value);
+        if (DeclaredSelections is not null)
+            foreach (var value in DeclaredSelections) hash.Add(value);
         return hash.ToHashCode();
     }
+
+    private static bool SameOrigins(IReadOnlyList<string>? left, IReadOnlyList<string>? right) =>
+        left is null ? right is null : right is not null && left.SequenceEqual(right);
 }
 
 public static class PreTesterEvidenceIndexLines
@@ -40,6 +51,8 @@ public static class PreTesterEvidenceIndexLines
         $"receipt_id={entry.ReceiptId}; selections={EncodeList(entry.Selections)}; " +
         $"not_run={EncodeList(entry.NotRun)}; result_path={Uri.EscapeDataString(entry.ResultPath ?? "none")}; " +
         $"failing_tests={EncodeList(entry.FailingTests)}" +
+        (entry.DiffSelections is null ? "" : "; diff_selections=" + EncodeList(entry.DiffSelections)) +
+        (entry.DeclaredSelections is null ? "" : "; declared_selections=" + EncodeList(entry.DeclaredSelections)) +
         (entry.AbandonmentReason is null ? "" : "; abandoned_reason=" + entry.AbandonmentReason);
 
     public static PreTesterEvidenceEntry? Parse(string message)
@@ -61,7 +74,9 @@ public static class PreTesterEvidenceIndexLines
         return new PreTesterEvidenceEntry(
             outcome, sha, receipt ?? "none", Values(fields, "selections"),
             Values(fields, "not_run"), path == "none" ? null : Uri.UnescapeDataString(path ?? string.Empty),
-            Values(fields, "failing_tests"));
+            Values(fields, "failing_tests"),
+            DiffSelections: fields.ContainsKey("diff_selections") ? Values(fields, "diff_selections") : null,
+            DeclaredSelections: fields.ContainsKey("declared_selections") ? Values(fields, "declared_selections") : null);
     }
 
     public static PreTesterEvidenceEntry? Latest(Goal goal, TaskId testerTaskId, string? candidateSha)
