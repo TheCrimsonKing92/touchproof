@@ -591,6 +591,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     private readonly GateBuildSlotWait? _gateBuildSlotWait;
     private readonly (Assembly App, Assembly Infrastructure)? _verifierAssembliesForTests;
     private readonly Func<string, string[], GitCli.GitResult>? _candidateIdentityGitForTests;
+    private readonly Action<string, PassedReceiptReplayVerdict>? _replayVerdictObservedForTests;
     private long _settledCensusSkipCount;
     internal long SettledCensusSkipCount => Interlocked.Read(ref _settledCensusSkipCount);
 
@@ -633,7 +634,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         Func<IDictionary<string, string?>>? createGateToolEnvironmentForTests = null,
         GateBuildSlotWait? gateBuildSlotWait = null,
         (Assembly App, Assembly Infrastructure)? verifierAssembliesForTests = null,
-        Func<string, string[], GitCli.GitResult>? candidateIdentityGitForTests = null)
+        Func<string, string[], GitCli.GitResult>? candidateIdentityGitForTests = null,
+        Action<string, PassedReceiptReplayVerdict>? replayVerdictObservedForTests = null)
     {
         if (runInline && attemptCompletionGateForTests is not null)
         {
@@ -648,6 +650,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         _createGateToolEnvironmentForTests = createGateToolEnvironmentForTests;
         _verifierAssembliesForTests = verifierAssembliesForTests;
         _candidateIdentityGitForTests = candidateIdentityGitForTests;
+        _replayVerdictObservedForTests = replayVerdictObservedForTests;
         _executionDirectory = executionDirectory;
         _stateDirectory = stateDirectory;
         _projectName = projectName;
@@ -1046,12 +1049,19 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             _gateBuildSlotWait?.Release(candidate.Goal.Id);
 
         PreReviewEvidenceRelaunchProvenance? relaunchProvenance = null;
+        (string PriorAttemptId, PassedReceiptReplayVerdict.Rejection Failure)? replayRejection = null;
         if (current is not null && IsReconciled(current))
         {
             if (TryHoldRefusedCarryRelaunch(
                     current, candidate, policy, dispatchKind,
                     out var refusedCarryDecision))
                 return refusedCarryDecision;
+
+            if (TryReusePassedReconciledAttempt(current, candidate, dispatchKind, focusedEvidenceRequest, requestContext,
+                    out var replayFailure) is { } reused)
+                return reused;
+            if (replayFailure is not null)
+                replayRejection = (current.AttemptId, replayFailure);
 
             if (current.RegateRequestedAt is not null ||
                 current.Outcome == ConductorParallelAcceptanceAttemptOutcome.StaleCandidate &&
@@ -1076,12 +1086,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     focusedEvidenceRequest,
                     requestContext,
                     stableSlotExhaustionPolicy,
-                    successor);
-            }
-
-            if (TryReusePassedReconciledAttempt(current, candidate, dispatchKind, focusedEvidenceRequest, requestContext) is { } reused)
-            {
-                return reused;
+                    successor,
+                    replayRejection: replayRejection);
             }
 
             if (RetainedFailedFocusedEvidenceReader.TryRead(current, candidate, dispatchKind, focusedEvidenceRequest, requestContext) is { } retained) return retained;
@@ -1161,7 +1167,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             focusedEvidenceRequest,
             requestContext,
             stableSlotExhaustionPolicy,
-            relaunchProvenance: relaunchProvenance);
+            relaunchProvenance: relaunchProvenance,
+            replayRejection: replayRejection);
     }
 
     private static bool MatchesCandidate(
@@ -1677,7 +1684,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         ConductorFocusedEvidenceRequestContext? requestContext,
         AcceptanceStableSlotExhaustionPolicy stableSlotExhaustionPolicy,
         ConductorParallelAcceptanceAttempt? reservedAttempt = null,
-        PreReviewEvidenceRelaunchProvenance? relaunchProvenance = null)
+        PreReviewEvidenceRelaunchProvenance? relaunchProvenance = null,
+        (string PriorAttemptId, PassedReceiptReplayVerdict.Rejection Failure)? replayRejection = null)
     {
         if (reservedAttempt is null)
             HoldGateForBuildSlot(candidate, dispatchKind, stableSlotExhaustionPolicy);
@@ -1717,6 +1725,15 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 _conductEventLogWriter?.AppendRequired(PreReviewEvidenceRelaunchProvenance.EventKind,
                     attempt.GoalId, provenance.EventDetail(attempt), attempt.StartedAt,
                     $"evidence:{attempt.AttemptId}:relaunch-provenance");
+            if (replayRejection is { } rejection)
+                _conductEventLogWriter?.AppendRequired("gate-receipt-replay-rejected", attempt.GoalId,
+                    JsonSerializer.Serialize(new
+                    {
+                        attempt = attempt.AttemptId, priorAttempt = rejection.PriorAttemptId,
+                        predicate = rejection.Failure.Predicate.ToString(), expected = rejection.Failure.Expected,
+                        actual = rejection.Failure.Actual, path = rejection.Failure.Path
+                    }),
+                    attempt.StartedAt, $"evidence:{attempt.AttemptId}:replay-rejection");
             WriteHeartbeat(attempt, "starting");
             File.AppendAllText(attempt.StdoutPath, $"{attempt.Kind} attempt {attempt.AttemptId} started for {attempt.GoalPrefix} slot-{attempt.SlotIndex}{Environment.NewLine}");
 

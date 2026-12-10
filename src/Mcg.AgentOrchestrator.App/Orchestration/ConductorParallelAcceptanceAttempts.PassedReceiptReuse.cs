@@ -13,8 +13,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     internal bool HasPassedReconciledReceipt(string goalId) =>
-        TryReadLatest(goalId) is { Outcome: ConductorParallelAcceptanceAttemptOutcome.Passed,
-            ReconciledAt: not null, RegateRequestedAt: null };
+        TryReadLatest(goalId) is { RegateRequestedAt: null } attempt &&
+        PassedReceiptReplayVerdict.IsPassedReconciled(attempt);
 
     // Historical proof can defer scheduling across main drift, but cannot authorize
     // landing. Keep the existing receipt and test-evidence checks under writer custody.
@@ -28,13 +28,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         var latest = TryReadLatest(goalId);
         if (latest is null) return null;
         var attempt = ReadCanonicalAttempt(latest.MetadataPath, goalId);
-        if (!HasReplayProof(attempt, candidate.Goal) || !HasSameReplayScope(attempt, candidate) ||
-            !string.Equals(attempt.BranchHeadSha, candidate.BranchHeadSha, StringComparison.OrdinalIgnoreCase))
-            return null;
-        var original = ConductorParallelAcceptanceCandidate.Create(candidate.Goal, attempt.SlotIndex,
-            attempt.ScopePaths!, attempt.BranchHeadSha, attempt.MainHeadSha);
-        var run = ReadPassedReplayRun(attempt, original);
-        return run is not null && HasPassingReplayTestEvidence(attempt, run.Acceptance!) ? attempt : null;
+        return EvaluatePassedReceipt(attempt, candidate, PassedReceiptReplayPairPolicy.BranchOnly).Replayable
+            ? attempt : null;
     }
 
     internal bool TryInvalidatePassedReceipt(Goal goal, string expectedAttemptId, string expectedCandidate,
@@ -71,11 +66,6 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         attempt.GoalId == goal.Id.Value && attempt.Kind == GateDispatchKind && attempt.AttemptId == delivery.GateAttemptId &&
         string.Equals(attempt.BranchHeadSha, delivery.PushedCommit, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(attempt.BranchHeadSha, candidate, StringComparison.OrdinalIgnoreCase);
-
-    private static bool HasSameReplayScope(ConductorParallelAcceptanceAttempt attempt,
-        ConductorParallelAcceptanceCandidate candidate) =>
-        attempt.ScopePaths is not null && attempt.ScopePaths.Order(StringComparer.OrdinalIgnoreCase).SequenceEqual(
-            candidate.ScopePaths.Order(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
 
     // Evidence satisfaction is deliberately absent: answering an operator wait must not
     // invalidate the gate that created it. Changes to the obligations themselves do.
@@ -124,8 +114,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         Func<ConductorParallelAcceptanceAttemptDecision, bool>? reconcileEvidence = null)
     {
         var goalId = currentCandidate.Goal.Id.Value;
-        if (TryReadLatest(goalId) is not { Outcome: ConductorParallelAcceptanceAttemptOutcome.Passed,
-                ReconciledAt: not null } observed)
+        var observed = TryReadLatest(goalId);
+        if (observed is null || !PassedReceiptReplayVerdict.IsPassedReconciled(observed))
             return null;
         var directory = Path.Combine(_rootDirectory, goalId);
         using var custody = _tryAcquireAttemptWriterLease(directory, TimeSpan.Zero);
@@ -150,38 +140,21 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                             new("mainHeadSha", attempt.MainHeadSha ?? string.Empty)]))
                 });
         }
-        if (!HasReplayProof(attempt, currentCandidate.Goal) || attempt.ScopePaths is null)
-            return null;
-        var original = ConductorParallelAcceptanceCandidate.Create(currentCandidate.Goal, attempt.SlotIndex,
-            attempt.ScopePaths, attempt.BranchHeadSha, attempt.MainHeadSha);
-        if (!HasSameReplayScope(attempt, currentCandidate))
-            return null;
-        if ((!string.Equals(attempt.BranchHeadSha, currentCandidate.BranchHeadSha, StringComparison.OrdinalIgnoreCase) ||
-             !string.Equals(attempt.MainHeadSha, currentCandidate.MainHeadSha, StringComparison.OrdinalIgnoreCase)) &&
-            _executionDirectory is not null &&
-            GoalOperationJournal.HasRefusedCarryHoldForPair(_executionDirectory, currentCandidate.Goal, attempt))
-            return null;
-        // A branch-only change is new work, not a main-advance carry candidate.
-        if (string.Equals(attempt.MainHeadSha, currentCandidate.MainHeadSha, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(attempt.BranchHeadSha, currentCandidate.BranchHeadSha, StringComparison.OrdinalIgnoreCase))
-            return null;
-        var run = ReadPassedReplayRun(attempt, original);
-        if (run is null)
-            return null;
-        var decision = ConductorParallelAcceptanceAttemptDecision.Completed(attempt, run);
-        if (!CanReplay(attempt, currentCandidate.Goal))
+        var verdict = EvaluatePassedReceipt(attempt, currentCandidate, PassedReceiptReplayPairPolicy.MainAdvanceCarry);
+        if (verdict.PendingGateEvidence is { } pending)
         {
-            // Binding-only repairs can leave gate-owned evidence Pending. Validate the
-            // complete exact-pair proof under writer custody before the kernel consumes it.
-            // Main-advance carry and mismatched bindings remain on their existing paths.
-            if (!MatchesCandidate(attempt, currentCandidate, GateDispatchKind, null, null) ||
-                !HasPassingReplayTestEvidence(attempt, run.Acceptance!) ||
-                reconcileEvidence is null || !reconcileEvidence(decision))
-                return null;
+            var replay = ConductorParallelAcceptanceAttemptDecision.Completed(attempt, verdict.Run!);
+            var failure = reconcileEvidence?.Invoke(replay) == true
+                ? PassedReceiptReplayVerdict.CheckAfterReconciliation(attempt, currentCandidate.Goal)
+                : pending;
+            if (failure is not null)
+                verdict = PassedReceiptReplayVerdict.Rejected(failure);
         }
-        // Reconciliation never authorizes landing with an outstanding gate obligation.
-        if (!CanReplay(attempt, currentCandidate.Goal))
+
+        _replayVerdictObservedForTests?.Invoke("landing", verdict);
+        if (!verdict.Replayable)
             return null;
+        var decision = ConductorParallelAcceptanceAttemptDecision.Completed(attempt, verdict.Run!);
         var result = apply(decision);
         if (result?.Outcome is ConductorAdvanceOutcome.Executed { Description: var message } &&
             message.StartsWith("Landed:", StringComparison.Ordinal))
@@ -189,111 +162,36 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         return result;
     }
 
-    private ConductorParallelAcceptanceRunResult? ReadPassedReplayRun(
-        ConductorParallelAcceptanceAttempt attempt, ConductorParallelAcceptanceCandidate original)
-    {
-        var directory = Path.Combine(_rootDirectory, attempt.GoalId);
-        ConductorParallelAcceptanceRunArtifact? artifact;
-        try
-        {
-            // Registration, not serialized paths, owns the receipt location.
-            var resultText = ReadAllTextSharedWithRetry(Path.Combine(directory, attempt.AttemptId + ".result.json"));
-            if (attempt.ReplayResultFingerprint is null || HashReplayResult(resultText) != attempt.ReplayResultFingerprint)
-                return null;
-            artifact = JsonSerializer.Deserialize<ConductorParallelAcceptanceRunArtifact>(resultText, JsonOptions);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
-        if (artifact is not { Kind: "accepted", Acceptance: { Passed: true } acceptance } ||
-            acceptance.RequiredUnmetCriteria.Count > 0 ||
-            !string.Equals(artifact.BranchHeadSha, attempt.BranchHeadSha, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(artifact.MainHeadSha, attempt.MainHeadSha, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(acceptance.BranchHeadSha, attempt.BranchHeadSha, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(acceptance.MainHeadSha, attempt.MainHeadSha, StringComparison.OrdinalIgnoreCase))
-            return null;
-        return ConductorParallelAcceptanceRunResult.Accepted(original, acceptance);
-    }
-
     private static bool HasReplayProof(ConductorParallelAcceptanceAttempt attempt, Goal goal) =>
-        attempt.GoalId == goal.Id.Value && attempt.Kind == GateDispatchKind &&
-        attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.Passed &&
-        attempt.ReconciledAt is not null && attempt.SupersededBy is null &&
-        attempt.RegateRequestedAt is null &&
-        attempt.ReplayLandedAt is null &&
-        !string.IsNullOrWhiteSpace(attempt.BranchHeadSha) && !string.IsNullOrWhiteSpace(attempt.MainHeadSha) &&
-        attempt.ReplayContextFingerprint is not null &&
-        attempt.ReplayContextFingerprint == BuildReplayContextFingerprint(goal);
+        PassedReceiptReplayVerdict.HasReplayProof(attempt, goal);
 
-    private static bool CanReplay(ConductorParallelAcceptanceAttempt attempt, Goal goal) =>
-        HasReplayProof(attempt, goal) &&
-        !goal.GetOutstandingCriterionEvidenceObligations(attempt.BranchHeadSha).Any(obligation =>
-            obligation.Owner is not (CriterionEvidenceOwner.Operator or CriterionEvidenceOwner.Worker) ||
-            obligation.RequiredScope == CriterionEvidenceScopes.FullAcceptanceGate);
-
-    private static bool HasPassingReplayTestEvidence(
-        ConductorParallelAcceptanceAttempt attempt, AcceptanceVerificationSummary acceptance)
-    {
-        if (acceptance.FailedChecks is { Count: > 0 } ||
-            attempt.TestResultPaths is not { Count: > 0 } paths ||
-            acceptance.TestResultPaths is null ||
-            !paths.SequenceEqual(acceptance.TestResultPaths, StringComparer.OrdinalIgnoreCase))
-            return false;
-        try
-        {
-            string ResolvePath(string path) => Path.IsPathFullyQualified(path)
-                ? path : Path.GetFullPath(path, Path.GetDirectoryName(attempt.MetadataPath)!);
-            // Advisory failures do not fail the gate. Their ownership comes from the
-            // content-bound canonical result, never from a receipt filename.
-            var advisoryPaths = acceptance.AdvisoryUnmetCriteria
-                .SelectMany(check => check.TestResultPaths ?? [])
-                .Select(ResolvePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var path in paths)
-            {
-                if (string.IsNullOrWhiteSpace(path)) return false;
-                var fullPath = ResolvePath(path);
-                // Inspect individually: the aggregate inspector tolerates a missing
-                // path when another exists. Every retained replay receipt is required.
-                var trx = AcceptanceShardCompletionAdjudicator.InspectTrxCompletion([fullPath]);
-                var completion = AcceptanceShardCompletionAdjudicator.DecideTestShard(false, 0, trx);
-                if (!completion.Passed && !(advisoryPaths.Contains(fullPath) &&
-                    completion.FailedPredicate is AcceptanceShardCompletionPredicates.FailingTrx or
-                        AcceptanceShardCompletionPredicates.AssemblyCleanupFailure))
-                    return false;
-            }
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or ArgumentException)
-        {
-            return false;
-        }
-    }
+    private PassedReceiptReplayVerdict EvaluatePassedReceipt(ConductorParallelAcceptanceAttempt attempt,
+        ConductorParallelAcceptanceCandidate candidate, PassedReceiptReplayPairPolicy pairPolicy) =>
+        PassedReceiptReplayVerdict.Evaluate(attempt, candidate, pairPolicy,
+            // Registration owns the result location.
+            Path.Combine(_rootDirectory, attempt.GoalId, attempt.AttemptId + ".result.json"),
+            ReadAllTextSharedWithRetry, HashReplayResult, JsonOptions,
+            () => SameFocusedEvidenceRequest(attempt, null, null) && attempt.FindingRoundFingerprint is null,
+            () => _executionDirectory is not null &&
+                GoalOperationJournal.HasRefusedCarryHoldForPair(_executionDirectory, candidate.Goal, attempt));
 
     private ConductorParallelAcceptanceAttemptDecision? TryReusePassedReconciledAttempt(
         ConductorParallelAcceptanceAttempt attempt,
         ConductorParallelAcceptanceCandidate candidate,
         string dispatchKind,
         string? focusedEvidenceRequest,
-        ConductorFocusedEvidenceRequestContext? requestContext)
+        ConductorFocusedEvidenceRequestContext? requestContext,
+        out PassedReceiptReplayVerdict.Rejection? failure)
     {
-        if (!CanReplay(attempt, candidate.Goal) || !HasSameReplayScope(attempt, candidate) ||
-            !string.Equals(dispatchKind, GateDispatchKind, StringComparison.Ordinal) ||
-            focusedEvidenceRequest is not null || requestContext is not null ||
-            string.IsNullOrWhiteSpace(candidate.BranchHeadSha) ||
-            string.IsNullOrWhiteSpace(candidate.MainHeadSha) ||
-            !MatchesCandidate(attempt, candidate, dispatchKind, focusedEvidenceRequest, requestContext))
-        {
+        failure = null;
+        if (!PassedReceiptReplayVerdict.IsGateReceipt(attempt))
             return null;
-        }
 
-        var effectiveCandidate = ConductorParallelAcceptanceCandidate.Create(
-            candidate.Goal,
-            attempt.SlotIndex,
-            attempt.ScopePaths ?? candidate.ScopePaths,
-            attempt.BranchHeadSha,
-            attempt.MainHeadSha);
-        var run = ReadPassedReplayRun(attempt, effectiveCandidate);
-        return run is null ? null : ConductorParallelAcceptanceAttemptDecision.Completed(attempt, run);
+        var verdict = dispatchKind == GateDispatchKind && focusedEvidenceRequest is null && requestContext is null
+            ? EvaluatePassedReceipt(attempt, candidate, PassedReceiptReplayPairPolicy.Exact)
+            : PassedReceiptReplayVerdict.IncompatibleDispatch(dispatchKind);
+        _replayVerdictObservedForTests?.Invoke("launch", verdict);
+        failure = verdict.Failure;
+        return verdict.Replayable ? ConductorParallelAcceptanceAttemptDecision.Completed(attempt, verdict.Run!) : null;
     }
 }
