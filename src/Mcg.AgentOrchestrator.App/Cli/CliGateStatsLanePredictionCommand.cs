@@ -15,7 +15,7 @@ internal static class CliGateStatsLanePredictionCommand
     {
         var (last, json) = ParseArguments(args);
         var reports = new List<GateReport>();
-        var selected = SelectPlans(orchestratorDirectory, last, out var missingPlans);
+        var selected = SelectPlans(orchestratorDirectory, last);
         var goals = selected.Where(item => item.Lanes.Length > 0).Select(item => item.Attempt.GoalId)
             .ToHashSet(StringComparer.Ordinal);
         var receipts = ReadReceipts(receiptPath, goals, out var receiptDiagnostic);
@@ -28,7 +28,6 @@ internal static class CliGateStatsLanePredictionCommand
                 CompareLanes(attempt, plannedLanes, receipts[attempt.GoalId], diagnostics);
             reports.Add(new(attempt.Id, attempt.GoalId, lanes, diagnostics.ToArray()));
         }
-        if (missingPlans > 0) reports.Add(new(null, null, [], [new(AttemptWithoutLanePlan, Count: missingPlans)]));
         if (receiptDiagnostic is not null) reports.Add(new(null, null, [], [receiptDiagnostic]));
         if (goals.Count == 0) reports.Add(new(null, null, [], [new("no-eligible-gates")]));
 
@@ -52,23 +51,14 @@ internal static class CliGateStatsLanePredictionCommand
     }
 
     private static List<(Attempt Attempt, PlannedLane[] Lanes, Diagnostic? Diagnostic)> SelectPlans(
-        string directory, int last, out int missingPlans)
+        string directory, int last)
     {
         var selected = new List<(Attempt, PlannedLane[], Diagnostic?)>();
-        missingPlans = 0;
         foreach (var attempt in DiscoverAttempts(directory))
         {
-            if (!attempt.HasLanePlan)
-            {
-                missingPlans++;
-                continue;
-            }
-            var (lanes, diagnostic) = ReadPlan(attempt);
-            if (diagnostic?.Reason == AttemptWithoutLanePlan)
-            {
-                missingPlans++;
-                continue;
-            }
+            var (lanes, diagnostic) = attempt.HasLanePlan
+                ? ReadPlan(attempt)
+                : (Array.Empty<PlannedLane>(), new Diagnostic(AttemptWithoutLanePlan));
             selected.Add((attempt, lanes, diagnostic));
             if (lanes.Length > 0 && --last == 0) break;
         }
@@ -245,14 +235,24 @@ internal static class CliGateStatsLanePredictionCommand
         IEnumerable<Receipt> receipts, List<Diagnostic> diagnostics)
     {
         var planned = plannedLanes.ToDictionary(lane => lane.Name, StringComparer.Ordinal);
+        var balancedPrefixes = planned.Keys.Select(NumberedLanePrefix).OfType<string>()
+            .SelectMany(prefix => new[] { prefix, prefix + " selected" }).ToHashSet(StringComparer.Ordinal);
         var receiptGroups = receipts
             .Where(receipt => receipt.AttemptId is { } id ? id == attempt.Id :
                 receipt.RecordedAt > attempt.Start && (attempt.NextStart is null || receipt.RecordedAt < attempt.NextStart))
             .Select(receipt => (Name: planned.ContainsKey(receipt.Lane) ? receipt.Lane : ReceiptLaneName(receipt.Lane), Receipt: receipt))
-            .Where(item => item.Receipt.AttemptId is not null || planned.ContainsKey(item.Name))
+            .Where(item => planned.ContainsKey(item.Name) || (item.Receipt.AttemptId is not null &&
+                NumberedLanePrefix(item.Name) is { } prefix && balancedPrefixes.Contains(prefix)))
             .ToLookup(item => item.Name, item => item.Receipt, StringComparer.Ordinal);
         return planned.Keys.Union(receiptGroups.Select(group => group.Key), StringComparer.Ordinal).Order(StringComparer.Ordinal)
             .Select(name => Compare(name, planned.GetValueOrDefault(name), receiptGroups[name], diagnostics)).ToArray();
+    }
+
+    private static string? NumberedLanePrefix(string name)
+    {
+        var separator = name.LastIndexOf(' ');
+        return separator > 0 && int.TryParse(name.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture,
+            out var ordinal) && ordinal > 0 ? name[..separator] : null;
     }
 
     private static string ReceiptLaneName(string checkName)
