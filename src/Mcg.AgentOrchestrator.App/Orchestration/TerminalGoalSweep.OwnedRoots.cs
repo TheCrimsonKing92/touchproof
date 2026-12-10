@@ -257,7 +257,7 @@ internal static partial class TerminalGoalSweep
                     retentionSummary = new TerminalBuildRootRetention(storageRoot, registry,
                         goalOwnerInspection,
                         timeProvider ?? TimeProvider.System,
-                        useIncrementalRetainedBytes && maxBytes is null ? state.RetainedBytes.ForStorage(storageRoot) : null)
+                        useIncrementalRetainedBytes ? state.RetainedBytes.ForStorage(storageRoot) : null)
                         .Run(read.ReadableFacts, retentionDays, MaxTerminalBuildRootReclaimsPerSweep, maxBytes).SummaryLine;
                 if (retentionDays > 0 && SchemaBehindGoalIdReader.TryReadAll(read.Unavailable, out var fallbackIds))
                 {

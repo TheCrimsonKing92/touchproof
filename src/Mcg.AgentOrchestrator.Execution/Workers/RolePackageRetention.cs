@@ -47,10 +47,16 @@ internal static class RolePackageRetention
             var now = clock.UtcNow;
             var sequence = Math.Max(manifest.NextSequence, retained.Select(item => item.Sequence).DefaultIfEmpty(0).Max() + 1);
             var destination = TaskDirectory(storeRoot, goalId, taskId);
-            var files = Directory.EnumerateFiles(packageDirectory, "*", SearchOption.AllDirectories)
-                .Where(file => !Path.GetRelativePath(packageDirectory, file)
-                    .Equals(LinkedBacklogRecordEvidence.FileName, StringComparison.OrdinalIgnoreCase)).ToArray();
-            var bytes = files.Sum(file => new FileInfo(file).Length);
+            var files = new List<string>();
+            var walk = DirectorySizeWalker.Default.MeasureDirectory(packageDirectory, entry =>
+            {
+                if (entry.IsDirectory || entry.IsReparsePoint || Path.GetRelativePath(packageDirectory, entry.Path!)
+                    .Equals(LinkedBacklogRecordEvidence.FileName, StringComparison.OrdinalIgnoreCase)) return false;
+                files.Add(entry.Path!);
+                return true;
+            }, stopOnFailure: true);
+            walk.FirstFailure?.Throw();
+            var bytes = walk.Bytes;
 
             if (bytes > byteBudget)
             {
@@ -145,8 +151,12 @@ internal static class RolePackageRetention
                     recorded?.RetainedAt ?? new DateTimeOffset(Directory.GetLastWriteTimeUtc(path)));
             }).ToList();
 
-    private static long DirectoryBytes(string path) => Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
-        .Sum(file => new FileInfo(file).Length);
+    private static long DirectoryBytes(string path)
+    {
+        var walk = DirectorySizeWalker.Default.MeasureDirectory(path, stopOnFailure: true);
+        walk.FirstFailure?.Throw();
+        return walk.Bytes;
+    }
 
     private static void WriteManifest(string goalDirectory, Manifest manifest)
     {

@@ -92,7 +92,7 @@ public sealed class StorageHealthMeasurementParityTests
         Assert.Equal((reference, referenceUnreadable), (actual, actualUnreadable));
     }
 
-    private static async Task CreateJunction(string link, string target)
+    internal static async Task CreateJunction(string link, string target)
     {
         var startInfo = new ProcessStartInfo
         {
