@@ -190,6 +190,7 @@ public sealed class GuardShapedTestClassificationArchitectureTests
         new("VerificationCommandAdviceCharacterizationTests", "Pins verification command advice to its owner and former caller."),
         new("VerifiedGateStartExecutorBoundaryTests", "Checks gate-start delegation in the named landing and executor sources."),
         new("VerifyingAttemptExecutorBoundaryTests", "Checks attempt effect delegation in the named landing and executor sources."),
+        new("WallClockEnforcementTests", "Requires built outputs for every manifest test project and runs in the local acceptance lane."),
         new("WorkerAdoptionCensusBoundaryTests", "Checks the named read-only worker adoption census and CLI boundary."),
         new("WorkerAdoptionTransferBoundaryTests", "Checks the named worker adoption transfer and CLI mutation boundary."),
         new("WorkerBuildAnalyzerPropertiesTests", "Checks analyzer settings at the worker build and executor script boundaries."),
