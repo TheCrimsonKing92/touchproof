@@ -367,7 +367,7 @@ public sealed class DotnetProjectDiscoveryAdapter : IProjectDiscoveryAdapter
                 .Order(StringComparer.Ordinal).ToArray();
             if (projectFiles.Length > 0)
                 return new(projectFiles, projectFiles);
-            if (!WorktreeTreeDigest.TryCompute(root, out var digest, out var reason, out var failure))
+            if (!WorktreeTreeDigest.TryCompute(root, out var digest, out var reason, out var failure, isReceiptCandidate: false))
                 return new([], [], Error: WorktreeTreeDigestFailure.WithDetail(reason, failure));
             return new([], [], AbsenceProof: $"root={root}; tree_digest={digest}; tracked_root_solutions=0; tracked_projects=0; " +
                 $"excluded_directories={string.Join(",", exclusions.Order(StringComparer.Ordinal))}; reparse_points=excluded");

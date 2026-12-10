@@ -80,8 +80,13 @@ public static class SubscriptionPromptCostGuard
             .Select(item => item.TaskId)
             .ToHashSet();
 
-        var candidates = goal.Tasks
-            .Where(task => readyTaskIds.Contains(task.Id) && (onlyTask is null || task.Id == onlyTask.Id))
+        return EvaluatePreparedBatchStart(goal, goal.Tasks.Where(task =>
+            readyTaskIds.Contains(task.Id) && (onlyTask is null || task.Id == onlyTask.Id)));
+    }
+
+    internal static PaidSubscriptionPromptRisk? EvaluatePreparedBatchStart(Goal goal, IEnumerable<TaskSpec> preparedTasks)
+    {
+        var candidates = preparedTasks
             .Where(task => task.LastDispatch is not null &&
                 task.LastDispatch.PromptCharacterCount is not null &&
                 !string.IsNullOrWhiteSpace(task.LastDispatch.ProviderName) &&
@@ -144,13 +149,14 @@ public static class SubscriptionPromptCostGuard
     // flag; the non-anomalous risk is still surfaced in the plan as an advisory, not a gate.
     public static void ThrowIfConfirmationRequired(PaidSubscriptionPromptRisk? risk, bool confirmed)
     {
-        if (risk is null || !risk.IsAnomalous || confirmed)
+        if (GetConfirmationFailure(risk, confirmed) is { } failure)
         {
-            return;
+            throw new InvalidOperationException(failure);
         }
-
-        throw new InvalidOperationException(BuildCliMessage(risk));
     }
+
+    internal static string? GetConfirmationFailure(PaidSubscriptionPromptRisk? risk, bool confirmed) =>
+        !confirmed && risk is { IsAnomalous: true } ? BuildCliMessage(risk) : null;
 
     public static string BuildInlineLabel(PaidSubscriptionPromptRisk risk)
     {

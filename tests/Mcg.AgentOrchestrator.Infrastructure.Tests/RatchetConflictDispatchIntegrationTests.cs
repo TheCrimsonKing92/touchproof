@@ -35,6 +35,69 @@ public sealed class RatchetConflictDispatchIntegrationTests
         Assert.Empty(Git(fixture.Worktree, "status", "--porcelain=v1"));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void RatchetRetryRequiresCurrentTrunk(bool advanceBeforeBuild, bool advanceDuringBuild)
+    {
+        var (kernel, goal) = SimpleGoal();
+        using var fixture = new AdditiveConflictGitFixture(RatchetFiles(), goal.Id);
+        var scans = 0;
+        using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+            root == fixture.Worktree && site == "GoalWorktrees.RunAdditiveGit" && ++scans == 2
+                ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0)
+                : null);
+        var builtHeads = new List<string>();
+        var integration = new RatchetConflictDispatchIntegration(kernel, fixture.Repository, TrunkBranchName.Default,
+            Path.Combine(fixture.Repository, ".orchestrator/logs/conduct-events.log"), path =>
+            {
+                builtHeads.Add(Git(path, "rev-parse", "HEAD").Trim());
+                if (advanceDuringBuild)
+                    AdvanceTrunk();
+                return new(true, 0, "build passes");
+            });
+
+        var pending = integration.IntegrateMainBeforeDeveloperDispatch(goal);
+        Assert.False(pending.CanDispatch);
+        Assert.Contains("scan-deadline", pending.Message);
+        Assert.Empty(builtHeads);
+        var candidate = Git(fixture.Worktree, "rev-parse", "HEAD").Trim();
+        if (advanceBeforeBuild)
+            AdvanceTrunk();
+
+        var resumed = integration.IntegrateMainBeforeDeveloperDispatch(goal);
+        if (advanceBeforeBuild)
+        {
+            Assert.Equal(DeveloperBranchIntegrationStatus.Failed, resumed.Status);
+            Assert.False(resumed.CanDispatch);
+            Assert.Contains("Saved ratchet merge is behind", resumed.Message);
+            Assert.Empty(builtHeads);
+            Assert.Equal(fixture.OriginalHead, Git(fixture.Worktree, "rev-parse", "HEAD").Trim());
+            Assert.Null(GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree));
+            return;
+        }
+
+        if (advanceDuringBuild)
+        {
+            Assert.Equal(DeveloperBranchIntegrationStatus.Failed, resumed.Status);
+            Assert.False(resumed.CanDispatch);
+            Assert.Contains("built ratchet merge contains current", resumed.Message);
+            Assert.Equal(candidate, Assert.Single(builtHeads));
+            Assert.Equal(candidate, GoalWorktrees.PendingAdditiveMergeValidation.Read(fixture.Worktree)?.CandidateHead);
+            return;
+        }
+
+        Assert.Equal(DeveloperBranchIntegrationStatus.Integrated, resumed.Status);
+        Assert.Equal(fixture.OriginalHead, resumed.OriginalCandidateSha);
+        Assert.Equal(candidate, resumed.ResultingCandidateSha);
+        Assert.Equal(candidate, Assert.Single(builtHeads));
+        Assert.Equal(3, scans);
+
+        void AdvanceTrunk() =>
+            Git(fixture.Repository, "commit", "--allow-empty", "-m", "Main advanced while validation was pending");
+    }
+
     [Fact]
     public void FailedBuild_RestoresOriginalHeadAndIncludesBuildOutput()
     {

@@ -2,8 +2,11 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record WorktreeTreeDigestFailure(
     string Step, int ExitCode, bool TimedOut, string? ExceptionType, string? StandardErrorFirstLine,
-    string? TimeoutKind = null, string? ExceptionMessage = null)
+    string? TimeoutKind = null, string? ExceptionMessage = null, WorktreeScanDeadlineFailure? ScanDeadline = null)
 {
+    internal static WorktreeTreeDigestFailure FromScanDeadline(WorktreeScanDeadlineFailure deadline) =>
+        new(WorktreeScanDeadlineFailure.Kind, -1, false, null, null, ScanDeadline: deadline);
+
     internal static WorktreeTreeDigestFailure FromStep(string step, WorktreeTreeDigestGitStep result) =>
         new(step, result.ExitCode, result.TimedOut, null, FirstLine(result.StandardErrorFirstLine), result.TimeoutKind);
 
@@ -23,6 +26,8 @@ internal sealed record WorktreeTreeDigestFailure(
     internal string Describe()
     {
         var description = $"step={FirstLine(Step)} exit={ExitCode}";
+        if (ScanDeadline is { } deadline)
+            description += $" entries={deadline.EntriesObserved} elapsed_ms={deadline.ElapsedMs}";
         if (TimedOut)
         {
             description += " timed-out=true";

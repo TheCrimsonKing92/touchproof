@@ -190,7 +190,8 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
 
         Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment,
             (_, _) => throw new InvalidOperationException("The scan reached HEAD lookup."),
-            _ => throw new InvalidOperationException("The scan reached the HEAD listing."), out _));
+            _ => throw new InvalidOperationException("The scan reached the HEAD listing."), out _, out var deadline));
+        Assert.Null(deadline);
         Assert.EndsWith(": " + reason, WorktreeChangeSetScanner.LastDeclineReason);
     }
 
@@ -209,7 +210,8 @@ public sealed class WorktreeChangeSetConfigRelevanceTests
 
         Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment,
             (_, _) => throw new InvalidOperationException("The scan reached HEAD lookup."),
-            _ => throw new InvalidOperationException("The scan reached the HEAD listing."), out _));
+            _ => throw new InvalidOperationException("The scan reached the HEAD listing."), out _, out var deadline));
+        Assert.Null(deadline);
         Assert.EndsWith($": unmodeled config setting: {section}.header", WorktreeChangeSetScanner.LastDeclineReason);
     }
 

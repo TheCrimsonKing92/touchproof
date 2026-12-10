@@ -16,7 +16,16 @@ public sealed record ProgressEvent(
     PreTesterEvidenceEntry? PreTesterEvidence = null,
     FindingEvidenceRequestReceipt? FindingEvidenceRequest = null,
     PreReviewMappingSuppressionReceipt? PreReviewMappingSuppression = null,
-    TaskRetryCauseReceipt? TaskRetryCause = null);
+    TaskRetryCauseReceipt? TaskRetryCause = null,
+    ProviderUnavailableHoldReceipt? ProviderUnavailableHold = null);
+
+public sealed record ProviderUnavailableHoldReceipt(
+    AgentId? AssignedAgentId,
+    string Provider,
+    string ProfileName,
+    ProviderConnectionResult State,
+    DateTimeOffset? ObservedAt,
+    string Fix);
 
 // Facts captured when a failure is recorded, before its diagnostic text is composed.
 public sealed record ProgressFailurePayload(string Kind, string? Rule, IReadOnlyList<ProgressFailureEvidence> Evidence)

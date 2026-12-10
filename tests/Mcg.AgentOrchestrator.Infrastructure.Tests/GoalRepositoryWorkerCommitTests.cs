@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -51,7 +52,8 @@ public sealed class GoalRepositoryWorkerCommitTests : GoalWorktreeTestBase
                 return new GitCli.GitResult(0, arguments[0] == "branch"
                     ? GoalRepositoryWorktreeLayout.BranchName(goal.Id, target.Key) : string.Empty, string.Empty);
             });
-            Assert.Empty(BackgroundDispatchRunner.CommitRepositoryWorktreeEdits(goal, task, true, WorkerOutput, string.Empty, committer));
+            Assert.Empty(BackgroundDispatchRunner.CommitRepositoryWorktreeEdits(goal, task, true, WorkerOutput, string.Empty, committer, out var deadline));
+            Assert.Null(deadline);
             Assert.Equal(targets.Select(target => target.WorktreePath).Order(), commands.Select(command => command.Directory).Distinct().Order());
             Assert.DoesNotContain(commands, command => command.Operation is "add" or "commit");
             foreach (var target in targets)
@@ -62,9 +64,9 @@ public sealed class GoalRepositoryWorkerCommitTests : GoalWorktreeTestBase
             commands.Clear();
             var undeclared = new AgentOrchestratorKernel().CreateGoal("Undeclared",
                 [new TaskSpec(TaskId.New(), "Implement change", AgentRole.Developer)]);
-            Assert.Empty(BackgroundDispatchRunner.CommitRepositoryWorktreeEdits(undeclared, task, true, WorkerOutput, string.Empty, committer));
+            Assert.Empty(BackgroundDispatchRunner.CommitRepositoryWorktreeEdits(undeclared, task, true, WorkerOutput, string.Empty, committer, out _));
             Assert.Empty(BackgroundDispatchRunner.CommitRepositoryWorktreeEdits(goal,
-                new TaskSpec(TaskId.New(), "Review", AgentRole.Reviewer), true, WorkerOutput, string.Empty, committer));
+                new TaskSpec(TaskId.New(), "Review", AgentRole.Reviewer), true, WorkerOutput, string.Empty, committer, out _));
             Assert.Empty(commands);
         });
     }
@@ -79,6 +81,38 @@ public sealed class GoalRepositoryWorkerCommitTests : GoalWorktreeTestBase
             Assert.Contains("Commit-on-behalf guards refused repository edits.", task.LastVerification.StandardError);
             Assert.Equal(seeds["second"], RunGitOutput(paths["second"], "rev-parse", "HEAD"));
             Assert.Equal("M seed.txt", RunGitOutput(paths["second"], "status", "--porcelain"));
+        });
+    }
+
+    [Theory]
+    [InlineData("second", 1)]
+    [InlineData("second", 2)]
+    [InlineData("second", 3)]
+    [InlineData("default", 2)]
+    public void CompletionDefersWhenAPreOrPostCommitInspectionExpires(string repository, int expiringInspection)
+    {
+        RunScenario(WorkerOutput, (_, task, paths, seeds) =>
+        {
+            Assert.Null(task.LastVerification);
+            if (expiringInspection == 1)
+                Assert.Equal(seeds[repository], RunGitOutput(paths[repository], "rev-parse", "HEAD"));
+            else
+                Assert.Equal(seeds[repository], RunGitOutput(paths[repository], "rev-parse", "HEAD^"));
+        }, complete: (kernel, goal, runner, paths) =>
+        {
+            var affectedRoot = paths[repository];
+            var inspections = 0;
+            using var deadline = WorktreeScanDeadline.UseFactory((root, site) =>
+                root == affectedRoot && site == "DispatchWorktreeCommitter.InspectGoalWorktreeCore" &&
+                ++inspections == expiringInspection ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(0) : null);
+            var sweep = TerminalGoalSweep.Run(kernel, goal.Repositories!.CheckoutRoots["default"], TrunkBranchName.Default,
+                dispatchRunner: runner);
+            var line = Assert.Single(sweep.Events);
+            var task = goal.Tasks.Single();
+            Assert.Equal(expiringInspection, inspections);
+            Assert.Equal($"SWEEP_SCAN_DEADLINE kind=scan-deadline goal={goal.Id.Value} task={task.Id.Value} " +
+                $"dispatch={BackgroundDispatchRunner.BuildDispatchId(goal.Id, task.Id, task.LastDispatch!)} " +
+                $"worktree={JsonSerializer.Serialize(affectedRoot)} entries=0 elapsed_ms=60000", line);
         });
     }
 
@@ -115,7 +149,8 @@ public sealed class GoalRepositoryWorkerCommitTests : GoalWorktreeTestBase
 
     private static void RunScenario(string output,
         Action<Goal, TaskSpec, IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, string>> assertOutcome,
-        Action<IReadOnlyDictionary<string, string>>? beforeRefresh = null)
+        Action<IReadOnlyDictionary<string, string>>? beforeRefresh = null,
+        Action<AgentOrchestratorKernel, Goal, BackgroundDispatchRunner, IReadOnlyDictionary<string, string>>? complete = null)
     {
         var roots = new Dictionary<string, string>();
         try
@@ -152,7 +187,11 @@ public sealed class GoalRepositoryWorkerCommitTests : GoalWorktreeTestBase
             kernel.RecordTaskProcessStarted(goal.Id, task.Id, new TaskProcessRecord(999999, "codex exec prompt",
                 paths["default"], stdout, stderr, exit, dispatchedAt, null, null));
             beforeRefresh?.Invoke(paths);
-            new BackgroundDispatchRunner(clock, isStillRunning: _ => false).RefreshLatestProcess(kernel, goal.Id, task.Id);
+            var runner = new BackgroundDispatchRunner(clock, isStillRunning: _ => false);
+            if (complete is null)
+                runner.RefreshLatestProcess(kernel, goal.Id, task.Id);
+            else
+                complete(kernel, goal, runner, paths);
             assertOutcome(goal, task, paths, seeds);
             foreach (var entry in secondaryRoots)
             {

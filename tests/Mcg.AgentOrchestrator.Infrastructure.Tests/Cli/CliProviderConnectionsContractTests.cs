@@ -155,6 +155,7 @@ public sealed class CliProviderConnectionsContractTests
                 observation => observation.ExecutionContext == ProviderConnectionContext.Host);
             Assert.Equal(ProviderConnectionResult.Unsupported, persisted.Result);
             Assert.Equal(host.GetProperty("observedAt").GetDateTimeOffset(), persisted.ObservedAt);
+            Assert.False(File.Exists(workspace.AgentCatalogPath));
         }
         finally { Directory.Delete(root, recursive: true); }
     }
