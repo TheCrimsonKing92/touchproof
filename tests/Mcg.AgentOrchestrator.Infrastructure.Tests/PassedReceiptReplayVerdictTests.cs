@@ -148,6 +148,42 @@ public sealed class PassedReceiptReplayVerdictTests(ITestOutputHelper output) : 
     }
 
     [Fact]
+    public void SupersededAttemptWithVerifierResultRecordsRepeatRunOnce()
+    {
+        using var scene = new Scene();
+        scene.ChangeProofInput("replay-context");
+        var gate = new ConductorParallelAcceptanceAttemptCompletionGateForTests();
+        var coordinator = scene.CreateCoordinator(gate);
+        var started = scene.EvaluateLaunch(coordinator);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, started.Kind);
+        Assert.True(coordinator.RequestSupersededMainStop(started.Attempt, Changed));
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Running,
+            coordinator.ObserveExistingAttempt(started.Attempt, scene.Candidate).Kind);
+        Assert.Empty(scene.ReadEvents("gate-receipt-repeat-run-completed"));
+
+        gate.CompleteAllForTests();
+
+        Assert.Equal(1, scene.VerifierInvocations);
+        var restarted = scene.CreateCoordinator(gate);
+        var stored = scene.ReadLatest(restarted);
+        Assert.Equal(started.Attempt.AttemptId, stored.AttemptId);
+        Assert.Equal(Changed, stored.SupersedingMainHeadSha);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, stored.Outcome);
+
+        var completed = restarted.ObserveExistingAttempt(stored, scene.Candidate);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, completed.Kind);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Faulted, completed.Attempt.Outcome);
+        Assert.True(Assert.IsType<AcceptanceExecutionIdentityChangedException>(completed.Run?.Exception).IsChangedIdentity);
+        Assert.Equal(VerifierElapsedMilliseconds, AssertRepeatRun(scene, stored));
+
+        var reobserved = scene.CreateCoordinator(gate).ObserveExistingAttempt(stored, scene.Candidate);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, reobserved.Kind);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Faulted, reobserved.Attempt.Outcome);
+        AssertRepeatRun(scene, stored);
+        Assert.Equal(2, scene.AttemptCount);
+    }
+
+    [Fact]
     public void DurableEarlyCompletionDoesNotReportVerifierWork()
     {
         using var scene = new Scene();

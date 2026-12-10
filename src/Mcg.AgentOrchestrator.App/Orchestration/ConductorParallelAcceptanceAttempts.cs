@@ -830,8 +830,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
         if (current.SupersedingMainHeadSha is not null)
         {
-            return TryCompleteSupersededAttempt(current, candidate) ??
-                ConductorParallelAcceptanceAttemptDecision.Running(current);
+            var superseded = TryCompleteSupersededAttempt(current, candidate);
+            return superseded is { Kind: ConductorParallelAcceptanceAttemptDecisionKind.Completed }
+                ? EnsureRepeatRunMeasurement(superseded)
+                : superseded ?? ConductorParallelAcceptanceAttemptDecision.Running(current);
         }
 
         if (IsCapacityReservingInvalidatedAttempt(current))
@@ -2771,15 +2773,21 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             WriteAttemptFile(updated);
         }
 
-        var decision = ConductorParallelAcceptanceAttemptDecision.Completed(updated, run);
-        if (!updated.ReplayRejectedVerifierResultRecorded)
+        return EnsureRepeatRunMeasurement(ConductorParallelAcceptanceAttemptDecision.Completed(updated, run));
+    }
+
+    private ConductorParallelAcceptanceAttemptDecision EnsureRepeatRunMeasurement(
+        ConductorParallelAcceptanceAttemptDecision decision)
+    {
+        var attempt = decision.Attempt;
+        if (decision.RepeatRunMeasurement is not null || !attempt.ReplayRejectedVerifierResultRecorded)
             return decision;
 
-        var measurement = GateReceiptRepeatRunMeasurement.FromCompletedAttempt(updated);
+        var measurement = GateReceiptRepeatRunMeasurement.FromCompletedAttempt(attempt);
         // Leave the result unreconciled if the required append needs to be retried.
         if (_conductEventLogWriter?.AppendRequired(GateReceiptRepeatRunMeasurement.EventKind,
-                updated.GoalId, measurement.EventDetail(), updated.CompletedAt, measurement.EventId) == false)
-            return ConductorParallelAcceptanceAttemptDecision.Running(updated);
+                attempt.GoalId, measurement.EventDetail(), attempt.CompletedAt, measurement.EventId) == false)
+            return ConductorParallelAcceptanceAttemptDecision.Running(attempt);
 
         return decision with { RepeatRunMeasurement = measurement };
     }
