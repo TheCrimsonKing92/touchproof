@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Mcg.AgentOrchestrator.Core;
 
-internal readonly record struct OneLineTextOptions(
+internal sealed record OneLineTextOptions(
     bool CollapseCrLf = true,
     bool ReplaceTab = true,
     bool ReplaceNel = true,
@@ -13,7 +13,7 @@ internal static class OneLineText
 {
     internal static string Flatten(string value, OneLineTextOptions? options = null)
     {
-        var settings = options ?? new OneLineTextOptions(CollapseCrLf: true);
+        var settings = options ?? new OneLineTextOptions();
         if (settings.MaxLength is < 0)
             throw new ArgumentOutOfRangeException(nameof(options));
 

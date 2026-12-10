@@ -5,6 +5,7 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal enum LogRotationState { NotNeeded, Rotated, Failed }
 
+// ArchivePath is set when the active file was archived, including after best-effort pruning fails.
 internal readonly record struct LogRotationResult(
     LogRotationState State, string? ArchivePath = null, Exception? Failure = null)
 {
@@ -21,7 +22,8 @@ internal static class LogRotation
     internal static LogRotationResult RotateTimestamped(
         string activePath, long maxBytes, Func<DateTimeOffset> timestamp,
         int? keep = null, Action? beforeArchive = null, string? archiveExtension = null,
-        Action<string, string>? move = null, Action<string>? delete = null)
+        Action<string, string>? move = null, Action<string>? delete = null,
+        bool continueOnPruneDeleteFailure = false)
     {
         if (!NeedsRotation(activePath, maxBytes))
             return new(LogRotationState.NotNeeded);
@@ -38,25 +40,29 @@ internal static class LogRotation
         return Archive(archivePath, () =>
         {
             (move ?? File.Move)(activePath, archivePath);
-            if (keep is { } count)
+            if (keep is not { } count)
+                return null;
+
+            try
             {
-                try
+                var expired = TimestampedArchivesToPrune(activePath, count, archiveExtension);
+                if (!continueOnPruneDeleteFailure)
                 {
                     // If the new archive also expires, delete it last so it is available for rollback.
                     var archiveName = Path.GetFileName(archivePath);
-                    foreach (var file in TimestampedArchivesToPrune(activePath, count, archiveExtension)
-                                 .OrderBy(file => string.Equals(file.Name, archiveName, StringComparison.Ordinal)))
-                        (delete ?? File.Delete)(file.FullName);
+                    expired = expired.OrderBy(file => string.Equals(file.Name, archiveName, StringComparison.Ordinal));
                 }
-                catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+                return DeleteExpiredArchives(expired, delete ?? File.Delete, continueOnPruneDeleteFailure);
+            }
+            catch (Exception failure) when (!continueOnPruneDeleteFailure &&
+                                            failure is IOException or UnauthorizedAccessException)
+            {
+                try { File.Move(archivePath, activePath); }
+                catch (Exception restoreFailure) when (restoreFailure is IOException or UnauthorizedAccessException)
                 {
-                    try { File.Move(archivePath, activePath); }
-                    catch (Exception restoreFailure) when (restoreFailure is IOException or UnauthorizedAccessException)
-                    {
-                        failure.Data["ActiveLogRestoreFailure"] = restoreFailure;
-                    }
-                    throw;
+                    failure.Data["ActiveLogRestoreFailure"] = restoreFailure;
                 }
+                throw;
             }
         });
     }
@@ -79,16 +85,29 @@ internal static class LogRotation
                     File.Move(previous, NumberedPath(activePath, index + 1));
             }
             File.Move(activePath, archivePath);
+            return null;
         });
     }
 
     internal static void PruneTimestampedArchives(string activePath, int keep, string? archiveExtension = null)
     {
-        foreach (var file in TimestampedArchivesToPrune(activePath, keep, archiveExtension))
+        _ = DeleteExpiredArchives(TimestampedArchivesToPrune(activePath, keep, archiveExtension),
+            File.Delete, continueOnDeleteFailure: true);
+    }
+
+    private static Exception? DeleteExpiredArchives(
+        IEnumerable<FileInfo> expired, Action<string> delete, bool continueOnDeleteFailure)
+    {
+        Exception? firstFailure = null;
+        foreach (var file in expired)
         {
-            try { file.Delete(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            try { delete(file.FullName); }
+            catch (Exception ex) when (continueOnDeleteFailure && ex is IOException or UnauthorizedAccessException)
+            {
+                firstFailure ??= ex;
+            }
         }
+        return firstFailure;
     }
 
     private static IEnumerable<FileInfo> TimestampedArchivesToPrune(
@@ -108,12 +127,14 @@ internal static class LogRotation
     private static string NumberedPath(string path, int index) =>
         path + "." + index.ToString(CultureInfo.InvariantCulture);
 
-    private static LogRotationResult Archive(string archivePath, Action operation)
+    private static LogRotationResult Archive(string archivePath, Func<Exception?> operation)
     {
         try
         {
-            operation();
-            return new(LogRotationState.Rotated, archivePath);
+            var pruneFailure = operation();
+            return pruneFailure is null
+                ? new(LogRotationState.Rotated, archivePath)
+                : new(LogRotationState.Failed, archivePath, pruneFailure);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -5,7 +5,10 @@ public sealed class OneLineTextTests
     [Fact]
     public void Defaults_flatten_control_characters_and_keep_quotes()
     {
-        Assert.Equal("a b c d e f\"", OneLineText.Flatten("a\rb\nc\r\nd\te\u0085f\""));
+        const string input = "a\rb\nc\r\nd\te\u0085f\"";
+        const string expected = "a b c d e f\"";
+        Assert.Equal(expected, OneLineText.Flatten(input));
+        Assert.Equal(expected, OneLineText.Flatten(input, new()));
     }
 
     [Fact]

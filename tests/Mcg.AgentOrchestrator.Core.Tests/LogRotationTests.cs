@@ -76,6 +76,37 @@ public sealed class LogRotationTests : IDisposable
     }
 
     [Fact]
+    public void Best_effort_pruning_reports_the_failure_and_removes_other_expired_archives()
+    {
+        var path = Path.Combine(_root.FullName, "events.log");
+        var blocked = Path.Combine(_root.FullName, "events-20261210122945.log");
+        var expired = Path.Combine(_root.FullName, "events-20261210122845.log");
+        File.WriteAllText(path, "before");
+        File.WriteAllText(blocked, "blocked");
+        File.WriteAllText(expired, "expired");
+        File.SetLastWriteTimeUtc(path, Stamp.UtcDateTime);
+        File.SetLastWriteTimeUtc(blocked, Stamp.AddMinutes(-1).UtcDateTime);
+        File.SetLastWriteTimeUtc(expired, Stamp.AddMinutes(-2).UtcDateTime);
+        var failure = new IOException("injected timestamped archive deletion failure");
+
+        var result = LogRotation.RotateTimestamped(path, 1, () => Stamp, keep: 1, delete: archive =>
+        {
+            if (archive == blocked)
+                throw failure;
+            File.Delete(archive);
+        }, continueOnPruneDeleteFailure: true);
+
+        Assert.Equal(LogRotationState.Failed, result.State);
+        Assert.Same(failure, result.Failure);
+        var archived = Assert.IsType<string>(result.ArchivePath);
+        Assert.Equal("before", File.ReadAllText(archived));
+        Assert.Equal("blocked", File.ReadAllText(blocked));
+        Assert.False(File.Exists(expired));
+        File.AppendAllText(path, "after");
+        Assert.Equal("after", File.ReadAllText(path));
+    }
+
+    [Fact]
     public void Timing_move_failure_preserves_all_eight_retained_archives()
     {
         var path = Path.Combine(_root.FullName, "cli-timing.jsonl");

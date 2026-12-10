@@ -21,7 +21,11 @@ internal static class CliTimingLogWriter
             if (!acquired) return;
             var line = JsonSerializer.Serialize(record) + Environment.NewLine;
             Directory.CreateDirectory(directory);
-            LogRotation.RotateTimestamped(path, 1_048_576, static () => DateTimeOffset.UtcNow, keep: 8).ThrowOnFailure();
+            var rotation = LogRotation.RotateTimestamped(path, 1_048_576, static () => DateTimeOffset.UtcNow,
+                keep: 8, continueOnPruneDeleteFailure: true);
+            // A failed deletion of an expired archive still allows the timing record to be written.
+            if (rotation.ArchivePath is null)
+                rotation.ThrowOnFailure();
             File.AppendAllText(path, line);
         }
         finally { if (acquired) mutex.ReleaseMutex(); }

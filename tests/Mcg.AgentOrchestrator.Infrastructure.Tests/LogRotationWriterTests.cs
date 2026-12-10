@@ -114,6 +114,33 @@ public sealed class LogRotationWriterTests : IDisposable
     }
 
     [Fact]
+    public void Timing_writer_appends_when_an_expired_archive_is_locked()
+    {
+        RequireWindows();
+        var seed = new string('x', CliThreshold);
+        File.WriteAllText(TimingPath, seed);
+        File.SetLastWriteTimeUtc(TimingPath, Stamp.UtcDateTime);
+        var archives = Enumerable.Range(0, 9)
+            .Select(index => Path.Combine(_root.FullName, $"cli-timing-2000010100000{index}.jsonl"))
+            .ToArray();
+        foreach (var archive in archives)
+        {
+            File.WriteAllText(archive, "old");
+            File.SetLastWriteTimeUtc(archive, Stamp.AddMinutes(-1).UtcDateTime);
+        }
+        using var blocker = HoldWithoutDeleteShare(archives[1]);
+
+        CliTimingLogWriter.Append(_root.FullName, new { timestamp = Stamp, marker = "appended" });
+
+        Assert.Contains("appended", File.ReadAllText(TimingPath), StringComparison.Ordinal);
+        Assert.True(File.Exists(archives[1]));
+        Assert.False(File.Exists(archives[0]));
+        var newArchive = Assert.Single(_root.GetFiles("cli-timing-*.jsonl"),
+            archive => !archives.Contains(archive.FullName));
+        Assert.Equal(seed, File.ReadAllText(newArchive.FullName));
+    }
+
+    [Fact]
     public void Startup_sweep_archive_failure_is_contained_and_leaves_active_file_writable()
     {
         RequireWindows();
