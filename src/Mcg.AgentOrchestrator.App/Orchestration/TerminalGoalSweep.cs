@@ -1741,16 +1741,12 @@ internal static partial class TerminalGoalSweep
     private static int CountGlobalStaleTerminalExclusions(IEnumerable<TerminalGoalSweepGoalResult> results) =>
         results.Sum(goal => goal.Blockers.Count(blocker => blocker.Kind == "stale-terminal-excluded"));
 
-    private static bool IsProcessAlive(int processId)
-    {
-        try
+    private static bool IsProcessAlive(int processId) =>
+        ProcessLivenessProbe.Probe(processId) switch
         {
-            using var process = System.Diagnostics.Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch (Exception exception) when (ProcessProbeFailure.IsNotLive(exception))
-        {
-            return false;
-        }
-    }
+            ProcessLiveness.Live => true,
+            ProcessLiveness.Exited => false,
+            ProcessLiveness.Unknown => true, // Keep the live-dispatch blocker.
+            _ => throw new InvalidOperationException("Unexpected process liveness result.")
+        };
 }

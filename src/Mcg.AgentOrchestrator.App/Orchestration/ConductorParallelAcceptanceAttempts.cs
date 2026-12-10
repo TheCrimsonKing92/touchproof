@@ -317,6 +317,11 @@ internal sealed record ConductorParallelAcceptanceAttempt(
     // Invalidating landing authority does not turn a successful gate into a failed attempt.
     public DateTimeOffset? RegateRequestedAt { get; init; }
     public string? ReplayResultFingerprint { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReplayRejectedPriorAttemptId { get; init; }
+    // Durable passed-result recovery can also reconstruct an early result that skipped verification.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplayRejectedVerifierResultRecorded { get; init; }
     public string? FocusedExecutionBasisIdentity { get; init; }
     public FindingEvidenceReceipt? OriginalFocusedReceipt { get; init; }
     public SourceRevertedCandidateObservation? PartialSourceRevertCandidate { get; init; }
@@ -369,6 +374,8 @@ internal sealed record ConductorParallelAcceptanceAttemptDecision(
     ConductorParallelAcceptanceAttempt Attempt,
     ConductorParallelAcceptanceRunResult? Run = null)
 {
+    public GateReceiptRepeatRunMeasurement? RepeatRunMeasurement { get; init; }
+
     public static ConductorParallelAcceptanceAttemptDecision Started(ConductorParallelAcceptanceAttempt attempt) =>
         new(ConductorParallelAcceptanceAttemptDecisionKind.Started, attempt);
 
@@ -379,6 +386,11 @@ internal sealed record ConductorParallelAcceptanceAttemptDecision(
         ConductorParallelAcceptanceAttempt attempt,
         ConductorParallelAcceptanceRunResult run) =>
         new(ConductorParallelAcceptanceAttemptDecisionKind.Completed, attempt, run);
+
+    public static ConductorParallelAcceptanceAttemptDecision Replayed(
+        ConductorParallelAcceptanceAttempt attempt,
+        ConductorParallelAcceptanceRunResult run) =>
+        Completed(attempt, run) with { RepeatRunMeasurement = GateReceiptRepeatRunMeasurement.Zero(attempt.AttemptId) };
 
     public static ConductorParallelAcceptanceAttemptDecision TerminalWithoutRun(
         ConductorParallelAcceptanceAttempt attempt) =>
@@ -818,8 +830,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
         if (current.SupersedingMainHeadSha is not null)
         {
-            return TryCompleteSupersededAttempt(current, candidate) ??
-                ConductorParallelAcceptanceAttemptDecision.Running(current);
+            var superseded = TryCompleteSupersededAttempt(current, candidate);
+            return superseded is { Kind: ConductorParallelAcceptanceAttemptDecisionKind.Completed }
+                ? EnsureRepeatRunMeasurement(superseded)
+                : superseded ?? ConductorParallelAcceptanceAttemptDecision.Running(current);
         }
 
         if (IsCapacityReservingInvalidatedAttempt(current))
@@ -1120,6 +1134,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         if (current is not null && !IsReconciled(current))
         {
             var terminal = TryCompleteRunningAttempt(current, candidate);
+            if (terminal?.Kind == ConductorParallelAcceptanceAttemptDecisionKind.Running)
+                return terminal;
+
             if (terminal is { Run: not null })
             {
                 if (!MatchesCandidate(terminal.Attempt, candidate, dispatchKind, focusedEvidenceRequest, requestContext))
@@ -1706,6 +1723,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             requestContext,
             stableSlotExhaustionPolicy,
             relaunchProvenance);
+        if (replayRejection is { } rejectedReplay)
+            attempt = attempt with { ReplayRejectedPriorAttemptId = rejectedReplay.PriorAttemptId };
+
         try
         {
             Persist(attempt);
@@ -2174,6 +2194,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 Detail = AcceptanceRunDetail(run),
                 TestResultPaths = ResultTestPaths(run),
                 ReplayResultFingerprint = resultFingerprint,
+                ReplayRejectedVerifierResultRecorded = current.ReplayRejectedPriorAttemptId is not null && run.Acceptance is not null,
                 EffectiveManifestIdentity = preReviewManifestIdentity ?? current.EffectiveManifestIdentity,
                 OriginalFocusedReceipt = originalFocusedReceipt
             }, run));
@@ -2552,8 +2573,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 }
 
                 var run = FromArtifact(candidate, artifact);
-                var completed = PersistResultCandidate(attempt, run);
-                return ConductorParallelAcceptanceAttemptDecision.Completed(completed, run);
+                return PersistResultCandidate(attempt, run, verifierResultRecorded: run.Acceptance is not null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
             {
@@ -2714,15 +2734,16 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 BranchHeadSha: latest.BranchHeadSha,
                 MainHeadSha: latest.MainHeadSha,
                 TestResultPaths: latest.TestResultPaths));
-        var completed = PersistResultCandidate(latest, run);
-        decision = ConductorParallelAcceptanceAttemptDecision.Completed(completed, run);
+        decision = PersistResultCandidate(latest, run, verifierResultRecorded: latest.ReplayRejectedVerifierResultRecorded);
         return true;
     }
 
-    private ConductorParallelAcceptanceAttempt PersistResultCandidate(
+    private ConductorParallelAcceptanceAttemptDecision PersistResultCandidate(
         ConductorParallelAcceptanceAttempt attempt,
-        ConductorParallelAcceptanceRunResult run)
+        ConductorParallelAcceptanceRunResult run,
+        bool verifierResultRecorded)
     {
+        ConductorParallelAcceptanceAttempt updated;
         lock (MetadataWriteGate)
         {
             var current = (TryReadAttemptFile(attempt.MetadataPath) ?? attempt) with
@@ -2731,13 +2752,13 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             };
             if (!string.Equals(current.AttemptId, attempt.AttemptId, StringComparison.Ordinal))
             {
-                return current;
+                return ConductorParallelAcceptanceAttemptDecision.Completed(current, run);
             }
 
             var outcome = current.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running
                 ? OutcomeFor(run, current.Kind)
                 : current.Outcome;
-            var updated = WithTerminalTransientFailure(current, current with
+            updated = WithTerminalTransientFailure(current, current with
             {
                 BranchHeadSha = run.Candidate.BranchHeadSha,
                 MainHeadSha = run.Candidate.MainHeadSha,
@@ -2745,8 +2766,74 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 CompletedAt = current.CompletedAt ?? _utcNow(),
                 LastHeartbeatAt = _utcNow(),
                 Detail = current.Detail ?? AcceptanceRunDetail(run),
-                TestResultPaths = ResultTestPaths(run) ?? current.TestResultPaths
+                TestResultPaths = ResultTestPaths(run) ?? current.TestResultPaths,
+                ReplayRejectedVerifierResultRecorded = current.ReplayRejectedVerifierResultRecorded ||
+                    (current.ReplayRejectedPriorAttemptId is not null && verifierResultRecorded)
             }, run);
+            WriteAttemptFile(updated);
+        }
+
+        return EnsureRepeatRunMeasurement(ConductorParallelAcceptanceAttemptDecision.Completed(updated, run));
+    }
+
+    private ConductorParallelAcceptanceAttemptDecision EnsureRepeatRunMeasurement(
+        ConductorParallelAcceptanceAttemptDecision decision)
+    {
+        var attempt = decision.Attempt;
+        if (decision.RepeatRunMeasurement is not null)
+            return decision;
+
+        if (!attempt.ReplayRejectedVerifierResultRecorded &&
+            attempt.ReplayRejectedPriorAttemptId is not null &&
+            attempt.SupersedingMainHeadSha is not null)
+        {
+            // The stopped holder may have published its result before it wrote terminal metadata.
+            attempt = RecoverSupersededVerifierResult(attempt);
+        }
+
+        if (!attempt.ReplayRejectedVerifierResultRecorded)
+            return decision;
+
+        var measurement = GateReceiptRepeatRunMeasurement.FromCompletedAttempt(attempt);
+        // Leave the result unreconciled if the required append needs to be retried.
+        if (_conductEventLogWriter?.AppendRequired(GateReceiptRepeatRunMeasurement.EventKind,
+                attempt.GoalId, measurement.EventDetail(), attempt.CompletedAt, measurement.EventId) == false)
+            return ConductorParallelAcceptanceAttemptDecision.Running(attempt);
+
+        return decision with { Attempt = attempt, RepeatRunMeasurement = measurement };
+    }
+
+    private ConductorParallelAcceptanceAttempt RecoverSupersededVerifierResult(
+        ConductorParallelAcceptanceAttempt attempt)
+    {
+        ConductorParallelAcceptanceRunArtifact? artifact;
+        try
+        {
+            artifact = JsonSerializer.Deserialize<ConductorParallelAcceptanceRunArtifact>(
+                ReadAllTextSharedWithRetry(attempt.ResultPath), JsonOptions);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return attempt;
+        }
+        catch (JsonException ex)
+        {
+            TryAppendAttemptLog(attempt.StderrPath, $"Could not recover superseded verifier result: {ex.Message}{Environment.NewLine}");
+            return attempt;
+        }
+
+        if (artifact is not { Kind: "accepted", Acceptance: not null })
+            return attempt;
+
+        lock (MetadataWriteGate)
+        {
+            var current = ReadCanonicalAttempt(attempt.MetadataPath, attempt.GoalId);
+            if (current.AttemptId != attempt.AttemptId)
+                throw new InvalidDataException("Superseded acceptance attempt changed before verifier result recovery.");
+            if (current.ReplayRejectedVerifierResultRecorded)
+                return current;
+
+            var updated = current with { ReplayRejectedVerifierResultRecorded = true };
             WriteAttemptFile(updated);
             return updated;
         }
@@ -3881,19 +3968,17 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
     private static bool IsProcessAlive(int processId)
     {
-        if (processId <= 0)
+        switch (ProcessLivenessProbe.Probe(processId))
         {
-            return false;
-        }
-
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch
-        {
-            return false;
+            case ProcessLiveness.Live:
+                return true;
+            case ProcessLiveness.Exited:
+                return false;
+            case ProcessLiveness.Unknown:
+                Trace.TraceWarning($"{nameof(ConductorParallelAcceptanceAttemptCoordinator)}: liveness unknown for pid {processId}. Preserving the acceptance attempt.");
+                return true;
+            default:
+                throw new InvalidOperationException("Unexpected process liveness result.");
         }
     }
 
