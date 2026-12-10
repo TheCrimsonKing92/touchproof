@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -35,27 +36,18 @@ internal static class ConductorPolicyLastValidSnapshot
     internal static string? Write(string orchestratorDirectory, ConductorAutonomyPolicy policy)
     {
         var path = PathFor(orchestratorDirectory);
-        string? temporaryPath = null;
         try
         {
             var json = Serialize(policy);
             if (File.Exists(path) && string.Equals(File.ReadAllText(path), json, StringComparison.Ordinal))
                 return null;
 
-            temporaryPath = path + $".{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(temporaryPath, json);
-            File.Move(temporaryPath, path, overwrite: true);
+            AtomicFile.WriteAllText(path, json);
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return $"POLICY_SNAPSHOT_WRITE_FAILED path={path} reason={ex.Message.ReplaceLineEndings(" ")}";
-        }
-        finally
-        {
-            if (temporaryPath is not null)
-                try { File.Delete(temporaryPath); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 

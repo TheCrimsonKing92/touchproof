@@ -70,7 +70,6 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
     internal const string InboundEnvironmentVariable = "MCG_ORCHESTRATOR_SUPERVISOR_HANDOFF_RECORD";
     private readonly string _directory;
     private readonly string _leasePath;
-    private readonly IConductLockPidProbe _probe = new ConductLockPidProbe();
     private readonly Dictionary<int, DateTimeOffset> _launched = [];
     private readonly Action<int>? _leaseRetryDelay;
     internal const int LeaseOpenAttempts = 40;
@@ -168,11 +167,25 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
         return launched;
     }
 
-    public bool IsAlive(ConductorSupervisorProcessIdentity process) =>
-        _probe.IsSameProcess(process.ProcessId, process.StartedAt);
+    public bool IsAlive(ConductorSupervisorProcessIdentity process)
+    {
+        switch (ProcessLivenessProbe.Probe(process.ProcessId, process.StartedAt))
+        {
+            case ProcessLiveness.Live:
+                return true;
+            case ProcessLiveness.Exited:
+                return false;
+            case ProcessLiveness.Unknown:
+                Trace.TraceWarning($"{nameof(SystemConductorSupervisorHandoffSeam)}: liveness unknown for pid {process.ProcessId}. Preserving supervisor ownership.");
+                return true;
+            default:
+                throw new InvalidOperationException("Unexpected process liveness result.");
+        }
+    }
 
     public bool IsRunning(int processId) =>
-        _launched.TryGetValue(processId, out var startedAt) && _probe.IsSameProcess(processId, startedAt);
+        _launched.TryGetValue(processId, out var startedAt) &&
+        IsAlive(new ConductorSupervisorProcessIdentity(processId, startedAt));
 
     public ConductorSupervisorProcessIdentity Identify(int processId)
     {
