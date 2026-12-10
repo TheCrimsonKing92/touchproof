@@ -72,16 +72,12 @@ internal sealed class HostAttributionStore(string path)
         if (!dropped)
             return;
 
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        AtomicFile.Write(path, stream =>
         {
-            File.WriteAllLines(temporary, retained);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
+            using var writer = new StreamWriter(stream, leaveOpen: true);
+            foreach (var line in retained)
+                writer.WriteLine(line);
+        });
     }
 
     private static bool IsRecent(string line, DateTimeOffset oldest)

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -12,7 +13,8 @@ internal sealed class TrialHarnessComparison(
     private const int MaximumWorkerResultInspectionBytes = 1024 * 1024;
     internal const int MaximumRetainedDiagnosticBytes = 64 * 1024;
     private const string DiagnosticEncoding = "binary; source expected utf-8";
-    private readonly Action<string, byte[]> _publishBytes = publishBytes ?? PublishBytesAtomically;
+    private readonly Action<string, byte[]> _publishBytes =
+        publishBytes ?? ((path, bytes) => AtomicFile.WriteAllBytes(path, bytes));
 
     private static readonly JsonSerializerOptions ReceiptJson = new(JsonSerializerDefaults.Web)
     {
@@ -499,23 +501,6 @@ internal sealed class TrialHarnessComparison(
                 "teardown-copy",
                 state.Paths.TeardownReceiptPath,
                 ex.Message);
-        }
-    }
-
-    private static void PublishBytesAtomically(string destinationPath, byte[] bytes)
-    {
-        var temporaryPath = $"{destinationPath}.tmp-{Guid.NewGuid():N}";
-        try
-        {
-            File.WriteAllBytes(temporaryPath, bytes);
-            File.Move(temporaryPath, destinationPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
         }
     }
 

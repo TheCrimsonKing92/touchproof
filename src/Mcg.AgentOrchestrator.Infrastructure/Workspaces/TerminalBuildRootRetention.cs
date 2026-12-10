@@ -11,8 +11,11 @@ internal sealed class TerminalBuildRootRetention(
     Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> inspectOwner,
     TimeProvider timeProvider,
     Func<string, TerminalBuildRootRetainedBytes.Measurement>? measureRoot = null,
-    DirectorySizeWalker? walker = null)
+    DirectorySizeWalker? walker = null,
+    BuildRootLastKnownSizes? lastKnownSizes = null)
 {
+    private readonly BuildRootLastKnownSizes _lastKnownSizes = lastKnownSizes ?? new();
+
     public TerminalBuildRootRetentionResult Run(
         IReadOnlyList<StoredGoalRetentionFact> goals, int retentionDays, int maxReclaims, long? maxBytes = null)
     {
@@ -85,18 +88,31 @@ internal sealed class TerminalBuildRootRetention(
             }
         }
 
-        string[] Children(string folder)
+        string[] Children(string folder, out bool listed)
         {
+            listed = false;
+            FileAttributes? attributes = null;
             try
             {
-                if (Directory.Exists(folder) && !IsContainedDirectory(folder))
+                attributes = File.GetAttributes(folder);
+                if ((attributes.Value & FileAttributes.Directory) == 0)
+                {
+                    listed = true;
+                    return [];
+                }
+                if (!IsContainedDirectory(folder))
                 {
                     Skip(TerminalBuildRootSkipReason.NotContained);
                     return [];
                 }
-                return Directory.Exists(folder)
-                    ? Directory.GetDirectories(folder).OrderBy(path => path, StringComparer.Ordinal).ToArray()
-                    : [];
+                var children = Directory.GetDirectories(folder).OrderBy(path => path, StringComparer.Ordinal).ToArray();
+                listed = true;
+                return children;
+            }
+            catch (Exception ex) when (attributes is null && ex is (DirectoryNotFoundException or FileNotFoundException))
+            {
+                listed = true;
+                return [];
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -105,7 +121,7 @@ internal sealed class TerminalBuildRootRetention(
             }
         }
 
-        foreach (var leftover in Children(reclaimFolder))
+        foreach (var leftover in Children(reclaimFolder, out _))
         {
             if (!IsContainedDirectory(leftover))
                 Skip(TerminalBuildRootSkipReason.NotContained);
@@ -120,39 +136,66 @@ internal sealed class TerminalBuildRootRetention(
 
         var sizeWalker = walker ?? DirectorySizeWalker.Default;
         var measure = measureRoot ?? (root => TerminalBuildRootRetainedBytes.Measure(root, sizeWalker));
-        var roots = Children(Path.Combine(storageRoot.RootPath, "goals"))
-            .Select(root => (Root: root, Size: measure(root))).ToArray();
-        var remainingBytes = roots.Sum(root => root.Size.Bytes ?? 0);
+        TerminalBuildRootRetainedBytes.Measurement MeasureAndRecord(string root)
+        {
+            var size = measure(root);
+            _lastKnownSizes.Record(root, size);
+            return size;
+        }
+
+        TerminalBuildRootRetainedBytes.Measurement ReuseOrMeasure(string root) =>
+            _lastKnownSizes.TryGet(root, out var size) ? size : MeasureAndRecord(root);
+
+        var goalsFolder = Path.Combine(storageRoot.RootPath, "goals");
+        var children = Children(goalsFolder, out var goalsListed);
+        if (goalsListed) _lastKnownSizes.RetainOnly(goalsFolder, children);
+        var roots = new List<(string Root, TerminalBuildRootRetainedBytes.Measurement Size)>(children.Length);
         var categories = new Dictionary<string, TerminalBuildRootRetainedBytes.Category>();
         var removed = new HashSet<string>(StringComparer.Ordinal);
         var candidates = new List<(string Root, TerminalBuildRootRetainedBytes.Measurement Size,
             string GoalId, GoalLeaseOwner Lease, bool WithinWindow, TerminalBuildRootOwnerInspection Inspection)>();
 
-        foreach (var (root, size) in roots)
+        foreach (var root in children)
         {
             var prefix = Path.GetFileName(root);
-            // The first three decisions intentionally inspect only stored facts, not root contents.
-            if (!byPrefix.TryGetValue(prefix, out var facts))
-                Skip(TerminalBuildRootSkipReason.GoalNotStored);
-            else if (facts.Select(fact => fact.GoalId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 1)
-                Skip(TerminalBuildRootSkipReason.GoalPrefixAmbiguous);
-            else if (facts.Any(fact => fact.Status is not (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded)))
+            if (!byPrefix.TryGetValue(prefix, out var facts) ||
+                facts.Select(fact => fact.GoalId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 1)
             {
+                Skip(facts is null ? TerminalBuildRootSkipReason.GoalNotStored : TerminalBuildRootSkipReason.GoalPrefixAmbiguous);
+                if (_lastKnownSizes.TryGet(root, out var lastKnownSize))
+                    roots.Add((root, lastKnownSize));
+                else
+                    retained.AddUnmeasuredRoot();
+                continue;
+            }
+
+            TerminalBuildRootRetainedBytes.Measurement size;
+            if (facts.Any(fact => fact.Status is not (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded)))
+            {
+                size = ReuseOrMeasure(root);
                 Skip(TerminalBuildRootSkipReason.GoalNotTerminal);
                 categories[root] = TerminalBuildRootRetainedBytes.Category.NotTerminal;
             }
             else if (!IsContainedDirectory(root) ||
                 (Directory.Exists(reclaimFolder) && !IsContainedDirectory(reclaimFolder)))
+            {
+                size = MeasureAndRecord(root);
                 Skip(TerminalBuildRootSkipReason.NotContained);
+            }
             else if (!TryReadLease(root, facts[0].GoalId, out var lease))
+            {
+                size = MeasureAndRecord(root);
                 SkipTarget(root, "lease unreadable", TerminalBuildRootSkipReason.LeaseUnreadable, size.TargetSize);
+            }
             else if (ownedRoots.ReadRegisteredPaths([root]).Contains(root))
             {
+                size = ReuseOrMeasure(root);
                 SkipTarget(root, "registered owned root", TerminalBuildRootSkipReason.RegisteredOwnedRoot, size.TargetSize);
                 categories[root] = TerminalBuildRootRetainedBytes.Category.RegisteredOwner;
             }
             else
             {
+                size = MeasureAndRecord(root);
                 var withinWindow = retentionDays > 0 &&
                     (lease.LastUsed > cutoff || facts.Any(fact => fact.UpdatedAt is null || fact.UpdatedAt > cutoff));
                 var inspection = inspectOwner(lease.ProcessId, lease.StartedAt);
@@ -160,8 +203,10 @@ internal sealed class TerminalBuildRootRetention(
                 else if (withinWindow) categories[root] = TerminalBuildRootRetainedBytes.Category.Window;
                 candidates.Add((root, size, facts[0].GoalId, lease, withinWindow, inspection));
             }
+            roots.Add((root, size));
         }
 
+        var remainingBytes = roots.Sum(root => root.Size.Bytes ?? 0);
         foreach (var candidate in candidates.OrderBy(value => value.Lease.LastUsed)
                      .ThenBy(value => value.Root, StringComparer.Ordinal))
         {
@@ -215,6 +260,7 @@ internal sealed class TerminalBuildRootRetention(
                     continue;
                 attempts++;
                 var liveSize = TerminalBuildRootRetainedBytes.Measure(root, sizeWalker);
+                _lastKnownSizes.Record(root, liveSize);
                 if (!liveSize.Complete)
                 {
                     if (ageEligible)
@@ -239,6 +285,7 @@ internal sealed class TerminalBuildRootRetention(
                     SkipTarget(root, observation, TerminalBuildRootSkipReason.Held, size.TargetSize);
                     continue;
                 }
+                _lastKnownSizes.Forget(root);
                 if (Remove(renamed, root, ageEligible ? "age" : "size-budget", observation, policy,
                         liveSize.TargetSize, size.TargetSize))
                 {

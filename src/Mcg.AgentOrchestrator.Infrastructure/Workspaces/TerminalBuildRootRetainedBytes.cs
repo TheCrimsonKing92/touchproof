@@ -32,13 +32,18 @@ internal sealed class TerminalBuildRootRetainedBytes
     public long? OwnerBytes => Owners().Bytes;
     public int IncompleteRoots { get; private set; }
 
+    internal void AddUnmeasuredRoot() => AddToTotal(new(null, false));
+
     public void Add(Measurement size, Category? category)
     {
-        _total = _rootCount++ == 0 ? size : _total.Plus(size);
+        AddToTotal(size);
         if (!size.Complete) IncompleteRoots++;
         if (category is { } value)
             _categories[value] = _categories.TryGetValue(value, out var previous) ? previous.Plus(size) : size;
     }
+
+    private void AddToTotal(Measurement size) =>
+        _total = _rootCount++ == 0 ? size : _total.Plus(size);
 
     private Measurement Get(Category category) => _categories.GetValueOrDefault(category, new(0, true));
 

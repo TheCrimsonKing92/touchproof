@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -26,7 +27,6 @@ internal static class GateLaneBaselineStore
     internal static string? TryAppend(string worktreePath, string lane, Run run, bool passed)
     {
         if (!passed) return null;
-        string? temporary = null;
         var acquired = false;
         Mutex? mutex = null;
         try
@@ -42,16 +42,12 @@ internal static class GateLaneBaselineStore
             var history = store.Lanes.GetValueOrDefault(lane) ?? [];
             history.Add(run with { Tests = LaneTestDurationSnapshot.Bound(run.Tests) });
             store.Lanes[lane] = history.TakeLast(MaximumRuns).ToList();
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(store, JsonOptions));
-            File.Move(temporary, path, overwrite: true);
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(store, JsonOptions));
             return null;
         }
         catch (Exception error) { return "baseline-write:" + error.GetType().Name; }
         finally
         {
-            try { if (temporary is not null && File.Exists(temporary)) File.Delete(temporary); } catch (Exception) { }
             try { if (acquired) mutex!.ReleaseMutex(); } catch (Exception) { }
             mutex?.Dispose();
         }
