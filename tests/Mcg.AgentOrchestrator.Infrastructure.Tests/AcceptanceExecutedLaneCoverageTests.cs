@@ -59,6 +59,15 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             Assert.Contains(name, afterPool);
         }
 
+        var replayVerdictClass = typeof(PassedReceiptReplayVerdictTests).FullName!;
+        Assert.DoesNotContain(replayVerdictClass, beforePool);
+        Assert.DoesNotContain(replayVerdictClass, afterPool);
+        var replayVerdictLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(currentLanes, replayVerdictClass));
+        Assert.Equal("Dotnet build slots", replayVerdictLane.Name);
+        Assert.Contains("xunit:" + TestCollections.DotnetBuildSlots, replayVerdictLane.ExclusiveResourceKeys);
+        var configuredReplayVerdictLane = Assert.Single(current.InfrastructureTestLanes, lane => lane.Name == replayVerdictLane.Name);
+        Assert.Contains($"*{replayVerdictClass}*", AcceptanceLaneMembership.MatchingIncludePatterns(configuredReplayVerdictLane, replayVerdictClass));
+
         var expectedPool = beforePool.Except(tagged.Append(registryClass).Append(executionScopeClass)).Union(moved)
             .ToHashSet(StringComparer.Ordinal);
         var unexpected = afterPool.Except(expectedPool, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
