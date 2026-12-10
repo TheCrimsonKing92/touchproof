@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
@@ -5,6 +8,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class FocusedEvidenceExecution
 {
+    internal const string ArmTimingPhase = "focused-arm-timing";
     internal delegate Task<FocusedEvidenceArmRunResult> FocusedEvidenceArmRunner(
         FindingEvidenceArm arm,
         string sha,
@@ -177,7 +181,8 @@ internal static class FocusedEvidenceExecution
 
         try
         {
-            candidate = retained?.Arms?.Single(arm => arm.Arm == FindingEvidenceArm.Candidate) ?? await runFocusedEvidenceArm(
+            candidate = retained?.Arms?.Single(arm => arm.Arm == FindingEvidenceArm.Candidate) ??
+                await MeasureArm(FindingEvidenceArm.Candidate, () => runFocusedEvidenceArm(
                 FindingEvidenceArm.Candidate,
                 candidateSha,
                 worktreePath,
@@ -189,7 +194,7 @@ internal static class FocusedEvidenceExecution
                 executionEnvironment: null,
                 cancellationToken: executionOwner.CancellationToken,
                 continueAfterFailure: true,
-                executionOwner: executionOwner).ConfigureAwait(false);
+                executionOwner: executionOwner)).ConfigureAwait(false);
         }
         catch (Exception ex) when (runBaselineArm)
         {
@@ -249,7 +254,7 @@ internal static class FocusedEvidenceExecution
         FocusedEvidenceArmRunResult baseline;
         try
         {
-            baseline = await runBaselineFocusedEvidenceArm(
+            baseline = await MeasureArm(FindingEvidenceArm.Baseline, () => runBaselineFocusedEvidenceArm(
                 worktreePath,
                 baselineSha,
                 goalId,
@@ -259,7 +264,7 @@ internal static class FocusedEvidenceExecution
                 stableSlotLease,
                 executionOwner.CancellationToken,
                 executionOwner: executionOwner,
-                partitionCandidateOnlySelections: true).ConfigureAwait(false);
+                partitionCandidateOnlySelections: true)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -290,6 +295,74 @@ internal static class FocusedEvidenceExecution
 
         return await addSourceRevertedEvidence(evidence, negativeControl, worktreePath, goalId,
             focusedChecks, coverage, stableSlotIndex, stableSlotLease, executionOwner, baselineSha, revertPaths, mutation, declaredPaths).ConfigureAwait(false);
+
+        async Task<FocusedEvidenceArmRunResult> MeasureArm(FindingEvidenceArm arm, Func<Task<FocusedEvidenceArmRunResult>> run)
+        {
+            var startedAt = DateTimeOffset.UtcNow;
+            var started = Stopwatch.GetTimestamp();
+            FocusedEvidenceArmRunResult? result = null;
+            try
+            {
+                result = await run().ConfigureAwait(false);
+                return result;
+            }
+            finally
+            {
+                var elapsed = Stopwatch.GetElapsedTime(started);
+                var observed = DateTimeOffset.UtcNow;
+                try
+                {
+                    executionOwner.ReportProgress(new(goalId?.Value, ArmTimingPhase, arm.ToString(), stableSlotIndex,
+                        Environment.ProcessId, null, startedAt, observed, observed, elapsed, 0, string.Empty,
+                        PhaseBreakdown: ReadArmPhaseBreakdown(result?.Checks, elapsed),
+                        Outcome: result is null ? "partial" : "executed"));
+                }
+                catch
+                {
+                    // Progress reporting cannot replace the arm result or its exception.
+                }
+            }
+        }
+    }
+
+    internal static AcceptanceGatePhaseBreakdown? ReadArmPhaseBreakdown(
+        IReadOnlyList<AcceptanceCheckResult>? checks, TimeSpan elapsed)
+    {
+        if (checks is not { Count: > 0 }) return null;
+        var samples = checks.Select(ReadCheckPhases).ToArray();
+        var phases = new List<AcceptanceGatePhaseDuration>(2);
+        AddMeasuredPhase("build", samples.Select(sample => sample.Build));
+        AddMeasuredPhase("test", samples.Select(sample => sample.Test));
+        if (phases.Count == 0) return null;
+        // The splits describe measured check work. Arm wall time also includes checkout,
+        // scheduling and receipt work, and multiple checks can overlap.
+        var measured = TimeSpan.FromTicks(phases.Sum(phase => phase.Duration.Ticks));
+        return new(ArmTimingPhase, "executed", elapsed, TimeSpan.Zero, measured,
+            elapsed > measured ? elapsed - measured : TimeSpan.Zero, phases);
+
+        void AddMeasuredPhase(string name, IEnumerable<TimeSpan?> durations)
+        {
+            var observed = durations.ToArray();
+            if (observed.All(duration => duration.HasValue))
+                phases.Add(new(name, TimeSpan.FromTicks(observed.Sum(duration => duration!.Value.Ticks))));
+        }
+
+        static (TimeSpan? Build, TimeSpan? Test) ReadCheckPhases(AcceptanceCheckResult check)
+        {
+            if (check.FailureClassification == AcceptanceFailureClassifications.BuildPhaseTimeout &&
+                check.DurationMilliseconds is >= 0 and var milliseconds)
+                return (TimeSpan.FromMilliseconds(milliseconds), null);
+            if (check.CompletionDecision?.TimedOut != true) return default;
+            // The MTP timeout receipt emits whole seconds and uses zero when no sample exists.
+            var match = Regex.Match(check.ResultSummary ?? "",
+                @"^build-phase elapsed: ([0-9]+)s; test-phase elapsed: ([0-9]+)s(?:;|$)",
+                RegexOptions.CultureInvariant);
+            return match.Success ? (ReadSeconds(match.Groups[1]), ReadSeconds(match.Groups[2])) : default;
+        }
+
+        static TimeSpan? ReadSeconds(Group group) =>
+            int.TryParse(group.ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
+                ? TimeSpan.FromSeconds(seconds) : null;
     }
 
     internal static async Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmAsync(

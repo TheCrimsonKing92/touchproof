@@ -48,7 +48,11 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.Contains($"*{executionScopeClass}*", AcceptanceLaneMembership.MatchingIncludePatterns(configuredRegistryLane, executionScopeClass));
 
         var currentLanes = AcceptanceLaneMembership.ResolveOwnedCollections(current.InfrastructureTestLanes, classes);
-        foreach (var fixtureClass in new[] { typeof(GateStatsHostMeasurementReadTests), typeof(TaskResourceKernelTimeTests) })
+        foreach (var fixtureClass in new[]
+        {
+            typeof(GateStatsHostMeasurementReadTests), typeof(TaskResourceKernelTimeTests),
+            typeof(ConductorApiHoldIdentityMigrationTests), typeof(ConductorApiHoldIdentityMigrationTickTests),
+        })
         {
             var name = fixtureClass.FullName!;
             Assert.Equal("Remainder", Assert.Single(AcceptanceLaneMembership.LanesIncluding(currentLanes, name)).Name);
