@@ -21,7 +21,7 @@ internal static class LogRotation
     internal static LogRotationResult RotateTimestamped(
         string activePath, long maxBytes, Func<DateTimeOffset> timestamp,
         int? keep = null, Action? beforeArchive = null, string? archiveExtension = null,
-        Action<string, string>? move = null)
+        Action<string, string>? move = null, Action<string>? delete = null)
     {
         if (!NeedsRotation(activePath, maxBytes))
             return new(LogRotationState.NotNeeded);
@@ -35,10 +35,32 @@ internal static class LogRotation
         for (var index = 1; File.Exists(archivePath); index++)
             archivePath = Path.Combine(directory, $"{stem}-{stamp}-{index}{extension}");
 
-        var result = Archive(archivePath, () => (move ?? File.Move)(activePath, archivePath));
-        if (result.State == LogRotationState.Rotated && keep is { } count)
-            PruneTimestampedArchives(activePath, count, archiveExtension);
-        return result;
+        return Archive(archivePath, () =>
+        {
+            if (keep is { } count)
+            {
+                // Rank the pending archive as if it had moved, but leave the active log in place
+                // until pruning the existing archives succeeds.
+                var active = new FileInfo(activePath);
+                var discardActive = false;
+                foreach (var file in TimestampedArchivesToPrune(
+                             activePath, count, archiveExtension, (active, Path.GetFileName(archivePath))))
+                {
+                    if (ReferenceEquals(file, active))
+                        discardActive = true;
+                    else
+                        (delete ?? File.Delete)(file.FullName);
+                }
+
+                if (discardActive)
+                {
+                    File.Delete(activePath);
+                    return;
+                }
+            }
+
+            (move ?? File.Move)(activePath, archivePath);
+        });
     }
 
     internal static LogRotationResult RotateNumbered(
@@ -64,16 +86,26 @@ internal static class LogRotation
 
     internal static void PruneTimestampedArchives(string activePath, int keep, string? archiveExtension = null)
     {
-        var directory = Path.GetDirectoryName(activePath) ?? ".";
-        var pattern = $"{Path.GetFileNameWithoutExtension(activePath)}-*{archiveExtension ?? Path.GetExtension(activePath)}";
-        foreach (var file in new DirectoryInfo(directory).EnumerateFiles(pattern)
-                     .OrderByDescending(file => file.LastWriteTimeUtc)
-                     .ThenByDescending(file => file.Name, StringComparer.Ordinal)
-                     .Skip(Math.Max(0, keep)))
+        foreach (var file in TimestampedArchivesToPrune(activePath, keep, archiveExtension))
         {
             try { file.Delete(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    private static IEnumerable<FileInfo> TimestampedArchivesToPrune(
+        string activePath, int keep, string? archiveExtension, (FileInfo File, string ArchiveName)? pending = null)
+    {
+        var directory = Path.GetDirectoryName(activePath) ?? ".";
+        var pattern = $"{Path.GetFileNameWithoutExtension(activePath)}-*{archiveExtension ?? Path.GetExtension(activePath)}";
+        var archives = new DirectoryInfo(directory).EnumerateFiles(pattern);
+        if (pending is { } archive)
+            archives = archives.Append(archive.File);
+
+        return archives.OrderByDescending(file => file.LastWriteTimeUtc)
+            .ThenByDescending(file => pending is { } candidate && ReferenceEquals(file, candidate.File)
+                ? candidate.ArchiveName : file.Name, StringComparer.Ordinal)
+            .Skip(Math.Max(0, keep));
     }
 
     private static bool NeedsRotation(string path, long maxBytes) =>

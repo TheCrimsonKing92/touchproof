@@ -26,6 +26,48 @@ public sealed class LogRotationTests : IDisposable
     }
 
     [Fact]
+    public void Timestamped_retention_can_expire_the_pending_archive()
+    {
+        var path = Path.Combine(_root.FullName, "events.log");
+        var retained = Path.Combine(_root.FullName, "events-20261210122945.log");
+        File.WriteAllText(path, "older record");
+        File.WriteAllText(retained, "newer record");
+        File.SetLastWriteTimeUtc(path, Stamp.AddMinutes(-2).UtcDateTime);
+        File.SetLastWriteTimeUtc(retained, Stamp.AddMinutes(-1).UtcDateTime);
+
+        var result = LogRotation.RotateTimestamped(path, 1, () => Stamp, keep: 1);
+
+        Assert.Equal(LogRotationState.Rotated, result.State);
+        Assert.Equal(retained, Assert.Single(_root.GetFiles()).FullName);
+        Assert.Equal("newer record", File.ReadAllText(retained));
+    }
+
+    [Fact]
+    public void Timestamped_prune_failure_returns_original_error_and_keeps_log_writable()
+    {
+        var path = Path.Combine(_root.FullName, "events.log");
+        var expired = Path.Combine(_root.FullName, "events-20261210122945.log");
+        File.WriteAllText(path, "before");
+        File.WriteAllText(expired, "expired record");
+        File.SetLastWriteTimeUtc(path, Stamp.UtcDateTime);
+        File.SetLastWriteTimeUtc(expired, Stamp.AddMinutes(-1).UtcDateTime);
+        var failure = new IOException("injected timestamped archive deletion failure");
+
+        var result = LogRotation.RotateTimestamped(path, 1, () => Stamp, keep: 1, delete: archive =>
+        {
+            Assert.Equal(expired, archive);
+            throw failure;
+        });
+
+        Assert.Equal(LogRotationState.Failed, result.State);
+        Assert.Same(failure, result.Failure);
+        Assert.Equal("expired record", File.ReadAllText(expired));
+        Assert.Equal("before", File.ReadAllText(path));
+        File.AppendAllText(path, " after");
+        Assert.Equal("before after", File.ReadAllText(path));
+    }
+
+    [Fact]
     public void Below_threshold_skips_archive_preparation()
     {
         var path = Path.Combine(_root.FullName, "small.log");
