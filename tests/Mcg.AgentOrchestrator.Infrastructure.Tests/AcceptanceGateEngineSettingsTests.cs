@@ -1025,16 +1025,16 @@ public sealed class AcceptanceGateEngineSettingsTests
 
             Xunit.Assert.DoesNotContain(
                 ordinaryChange,
-                check => check.Name.EndsWith(": Mtp managed project rebuild", StringComparison.Ordinal));
+                check => check.Name.EndsWith(": MtpManagedProjectRebuild 1", StringComparison.Ordinal));
             Xunit.Assert.Contains(
                 buildSystemChange,
-                check => check.Name.EndsWith(": Mtp managed project rebuild", StringComparison.Ordinal));
+                check => check.Name.EndsWith(": MtpManagedProjectRebuild 1", StringComparison.Ordinal));
             Xunit.Assert.Contains(
                 ordinaryChange,
-                check => check.Name.EndsWith(": Process spawning", StringComparison.Ordinal));
+                check => check.Name.EndsWith(": ProcessSpawningSerialized 1", StringComparison.Ordinal));
             Xunit.Assert.Contains(
                 buildSystemChange,
-                check => check.Name.EndsWith(": Process spawning", StringComparison.Ordinal));
+                check => check.Name.EndsWith(": ProcessSpawningSerialized 1", StringComparison.Ordinal));
         }
         finally
         {

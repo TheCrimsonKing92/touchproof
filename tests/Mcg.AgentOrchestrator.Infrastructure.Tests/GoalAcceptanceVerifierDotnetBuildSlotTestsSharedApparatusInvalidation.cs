@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
@@ -13,7 +14,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSharedApparatusInv
         TestOverrides.ResolveShardCoreBudgetForTests = () => 2;
         TestOverrides.PartitionVerdictWithinAttemptRerunEnabled = true;
         SetPartitionVerdictKeyHooks("shared-loss-tree", "shared-loss-main", "shared-loss-candidate");
-        var root = CreateCheckedInManifestShapeWorkspace();
+        var root = CreateApparatusLossWorkspace();
         var attemptPrefix = Path.Combine(root, "attempt", "shared-loss-attempt");
         var receiptPath = TempRootApparatusLossReceiptStore.ResolvePath(attemptPrefix)!;
         var sharedRoot = Path.Combine(root, "owned-temp-parent");
@@ -150,7 +151,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSharedApparatusInv
         TestOverrides.ResolveShardCoreBudgetForTests = () => 1;
         TestOverrides.PartitionVerdictWithinAttemptRerunEnabled = false;
         SetPartitionVerdictKeyHooks("sequential-tree", "sequential-main", "sequential-candidate");
-        var root = CreateCheckedInManifestShapeWorkspace();
+        var root = CreateApparatusLossWorkspace();
         var attemptPrefix = Path.Combine(root, "attempt", "sequential-loss-attempt");
         var receiptPath = TempRootApparatusLossReceiptStore.ResolvePath(attemptPrefix)!;
         var sharedRoot = Path.Combine(root, "owned-temp-parent");
@@ -252,6 +253,22 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSharedApparatusInv
             ResetPartitionVerdictKeyHooks();
             DeleteDirectoryWithRetry(root);
         }
+    }
+
+    private static string CreateApparatusLossWorkspace()
+    {
+        var root = CreateCheckedInManifestShapeWorkspace();
+        var path = Path.Combine(root, "config", "acceptance-manifest.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(path))!;
+        // Keep both admitted and pending shards available regardless of the shipped lane allocation.
+        manifest["engine"]!["infrastructureTestLanes"] = JsonSerializer.SerializeToNode(
+            Enumerable.Range(1, 4).Select(number => new
+            {
+                name = $"Apparatus shard {number}",
+                filter = $"FullyQualifiedName=ApparatusShard{number}Tests"
+            }));
+        File.WriteAllText(path, manifest.ToJsonString());
+        return root;
     }
 
     [Xunit.Fact(DisplayName = "RunProcessAsync Windows shell carries MTP test-host identity", Timeout = TestHangGuard.WholeTestMilliseconds)]

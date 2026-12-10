@@ -22,7 +22,7 @@ public sealed class AcceptanceIsolationConstraintLaneTests
             public class NewlyTaggedIsolationTests { [Xunit.Fact] public void Runs() {} }
             """
         ]));
-        var classes = AcceptanceTestClassSourceScanner.Scan(root).Append(addition).ToArray();
+        var classes = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(manifest, root).Append(addition).ToArray();
 
         var expanded = AcceptanceBalancedLaneExpander.Expand(manifest.InfrastructureTestLanes, classes,
             new Dictionary<string, double>(), pool);

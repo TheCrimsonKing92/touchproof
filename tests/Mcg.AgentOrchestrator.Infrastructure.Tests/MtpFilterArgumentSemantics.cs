@@ -6,7 +6,7 @@ internal static class MtpFilterArgumentSemantics
 {
     private static readonly string[] KnownOptions =
     [
-        "--filter-class", "--filter-not-class", "--filter-method", "--filter-not-method", "--filter-not-trait"
+        "--filter-class", "--filter-not-class", "--filter-method", "--filter-not-method", "--filter-trait", "--filter-not-trait"
     ];
 
     internal static IReadOnlyList<MtpTestRunnerScriptTests.ManagedTestDescriptor> ReadHostCatalog(string json)
@@ -40,13 +40,9 @@ internal static class MtpFilterArgumentSemantics
         IReadOnlyList<MtpTestRunnerScriptTests.ManagedTestDescriptor> catalog)
     {
         var options = Parse(arguments);
-        var includesClass = options.Where(option => option.Kind == "--filter-class").ToArray();
-        var includesMethod = options.Where(option => option.Kind == "--filter-method").ToArray();
-        var excludes = options.Where(option => option.Kind is not ("--filter-class" or "--filter-method")).ToArray();
-        return catalog.Where(test =>
-            (includesClass.Length == 0 || includesClass.Any(option => Matches(test.TypeName, option.Value))) &&
-            (includesMethod.Length == 0 || includesMethod.Any(option => Matches(test.TypeName + "." + test.MethodName, option.Value))) &&
-            excludes.All(option => !MatchesOption(test, option)))
+        var includes = options.Where(option => IsInclusion(option.Kind)).GroupBy(option => option.Kind).ToArray();
+        var excludes = options.Where(option => !IsInclusion(option.Kind)).ToArray();
+        return SelectInclusions(catalog, includes).Where(test => excludes.All(option => !MatchesOption(test, option)))
             .ToArray();
     }
 
@@ -72,19 +68,23 @@ internal static class MtpFilterArgumentSemantics
         IReadOnlyList<MtpTestRunnerScriptTests.ManagedTestDescriptor> catalog)
     {
         var options = Parse(arguments);
-        var includesClass = options.Where(option => option.Kind == "--filter-class").ToArray();
-        var includesMethod = options.Where(option => option.Kind == "--filter-method").ToArray();
-        var positivelySelected = catalog.Where(test =>
-            (includesClass.Length == 0 || includesClass.Any(option => Matches(test.TypeName, option.Value))) &&
-            (includesMethod.Length == 0 || includesMethod.Any(option => Matches(test.TypeName + "." + test.MethodName, option.Value)))).ToArray();
+        var includes = options.Where(option => IsInclusion(option.Kind)).GroupBy(option => option.Kind).ToArray();
+        var positivelySelected = SelectInclusions(catalog, includes).ToArray();
         if (positivelySelected.Length == 0)
         {
             return false;
         }
-        return options.Where(option => option.Kind.StartsWith("--filter-not-", StringComparison.Ordinal))
+        return options.Where(option => !IsInclusion(option.Kind))
             .GroupBy(option => option.Kind, StringComparer.Ordinal)
             .All(group => group.Any(option => positivelySelected.Any(test => MatchesOption(test, option))));
     }
+
+    private static bool IsInclusion(string kind) => kind is "--filter-class" or "--filter-method" or "--filter-trait";
+
+    private static IEnumerable<MtpTestRunnerScriptTests.ManagedTestDescriptor> SelectInclusions(
+        IReadOnlyList<MtpTestRunnerScriptTests.ManagedTestDescriptor> catalog,
+        IGrouping<string, (string Kind, string Value)>[] includes) =>
+        catalog.Where(test => includes.All(group => group.Any(option => MatchesOption(test, option))));
 
     private static (string Kind, string Value)[] Parse(IReadOnlyList<string> arguments)
     {
@@ -110,7 +110,7 @@ internal static class MtpFilterArgumentSemantics
         {
             "--filter-class" or "--filter-not-class" => Matches(test.TypeName, option.Value),
             "--filter-method" or "--filter-not-method" => Matches(test.TypeName + "." + test.MethodName, option.Value),
-            "--filter-not-trait" => MatchesTrait(test, option.Value),
+            "--filter-trait" or "--filter-not-trait" => MatchesTrait(test, option.Value),
             _ => throw new InvalidOperationException($"Unknown MTP filter option: {option.Kind}")
         };
 

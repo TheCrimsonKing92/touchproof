@@ -114,7 +114,7 @@ public sealed class MtpManagedFilterDiscoveryTests
         Assert.True(representatives.Length < configuredCount, "Discovery representatives must be fewer than manifest filters.");
         Assert.Empty(MtpFilterArgumentSemantics.UncoveredSignatures(signatures, representatives.Select(item => item.Signature)));
         foreach (var requiredKind in new[]
-                 { "--filter-class", "--filter-not-class", "--filter-method", "--filter-not-method", "--filter-not-trait" })
+                 { "--filter-class", "--filter-not-class", "--filter-method", "--filter-not-method", "--filter-trait", "--filter-not-trait" })
         {
             Assert.Contains(representatives, item => item.Arguments.Contains(requiredKind, StringComparer.Ordinal));
         }

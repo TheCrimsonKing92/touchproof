@@ -20,6 +20,7 @@ public sealed class AcceptanceTestClassSourceScannerRepositoryBaselineTests(ITes
         var trees = Measure("tree_materialisation", () => files.Select(GetTree).ToArray());
         var baseline = Measure("legacy_scan", () => LegacyScan(trees.Select(tree => tree.GetRoot()).ToArray()));
         var actual = Measure("scanner_scan", () => AcceptanceTestClassSourceScanner.ScanSyntaxTreesForTests(trees));
+        Assert.Equal(0, scannerParses.Count);
         var phase = Stopwatch.StartNew();
         Assert.NotEmpty(baseline);
         var byName = actual.ToDictionary(item => item.FullName, StringComparer.Ordinal);
@@ -37,13 +38,15 @@ public sealed class AcceptanceTestClassSourceScannerRepositoryBaselineTests(ITes
 
         var settings = AcceptanceGateEngineSettings.Load(root);
         var poolSettings = Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool);
+        var eligible = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
+        var eligibleNames = eligible.Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
         // Give the legacy census the same trait metadata to isolate the effect of derived-fact discovery.
-        var baselineWithTraits = baseline.Select(previous => previous with
+        var baselineWithTraits = baseline.Where(previous => eligibleNames.Contains(previous.FullName)).Select(previous => previous with
             { Constraint = byName[previous.FullName].Constraint }).ToArray();
         phase.Restart();
         var before = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, baselineWithTraits,
             new Dictionary<string, double>(), poolSettings);
-        var after = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, actual,
+        var after = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, eligible,
             new Dictionary<string, double>(), poolSettings);
         WritePhase("pool_expansion", phase);
         phase.Restart();
@@ -71,7 +74,6 @@ public sealed class AcceptanceTestClassSourceScannerRepositoryBaselineTests(ITes
             Assert.Equal(1, requests[files[index]]);
             Assert.Same(trees[index], snapshot.GetSyntaxTree(files[index]));
         }
-        Assert.Equal(0, scannerParses.Count);
         output.WriteLine($"SCAN_BASELINE_COUNTS files={files.Length} trees={trees.Length} scanner_parses={scannerParses.Count} baseline_classes={baseline.Length} actual_classes={actual.Count}");
 
         SyntaxTree GetTree(string path)

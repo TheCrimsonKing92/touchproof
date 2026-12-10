@@ -10,7 +10,7 @@ public sealed class AcceptanceManifestDeadLaneTests
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         var settings = AcceptanceGateEngineSettings.Load(root);
-        var classes = AcceptanceTestClassSourceScanner.Scan(root);
+        var classes = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
         Assert.NotEmpty(classes);
         var expanded = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, classes,
             new Dictionary<string, double>(), Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool));
@@ -26,7 +26,8 @@ public sealed class AcceptanceManifestDeadLaneTests
         const string name = "Unused hand partition";
         AcceptanceTestLane[] lanes = [.. settings.InfrastructureTestLanes,
             new(name, "FullyQualifiedName~SyntheticUnusedTests")];
-        var expanded = AcceptanceBalancedLaneExpander.Expand(lanes, AcceptanceTestClassSourceScanner.Scan(root),
+        var expanded = AcceptanceBalancedLaneExpander.Expand(lanes,
+            AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root),
             new Dictionary<string, double>(), Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool));
 
         Assert.Equal("Unused declaration: " + name,

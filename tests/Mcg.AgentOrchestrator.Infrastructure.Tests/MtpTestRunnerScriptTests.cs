@@ -897,8 +897,9 @@ public sealed class MtpTestRunnerScriptTests
         Xunit.Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
         using var document = JsonDocument.Parse(result.Stdout.Trim());
         var partitionFilters = document.RootElement.GetProperty("filters").EnumerateArray()
-            .Select((item, index) => new AcceptanceTestLane($"local filter {index}", item.GetString()!)).ToArray();
-        Xunit.Assert.NotEmpty(AcceptanceLaneMembership.LanesIncluding(partitionFilters, typeof(CliHelpTests).FullName!));
+            .Select(item => item.GetString()!).ToArray();
+        var cliHelp = new ManagedTestDescriptor("", "", typeof(CliHelpTests).FullName!, "", []);
+        Xunit.Assert.Single(partitionFilters, filter => ManagedFilterExpressionEvaluator.Evaluate(filter, cliHelp));
         var partitionNames = document.RootElement.GetProperty("names").EnumerateArray().Select(item => item.GetString()).ToArray();
         Xunit.Assert.DoesNotContain("Dashboard", partitionNames);
     }
@@ -2142,16 +2143,19 @@ public sealed class MtpTestRunnerScriptTests
                 ("FullyQualifiedName", "!~") => !Contains(_test.TypeName, value),
                 ("Name", "~") => Contains(_test.MethodName, value),
                 ("Name", "!~") => !Contains(_test.MethodName, value),
-                ("Category", "!=") => !_test.Traits.Any(trait =>
-                    trait.Key.Equals("Category", StringComparison.OrdinalIgnoreCase) &&
-                    trait.Value.Equals(value, StringComparison.OrdinalIgnoreCase)),
+                ("Isolation", "=") => HasTrait(property, value),
+                ("Category" or "Isolation", "!=") => !HasTrait(property, value),
                 _ => throw new InvalidOperationException($"Unsupported manifest predicate '{predicate}' in '{_filter}'.")
             };
         }
 
+        private bool HasTrait(string property, string value) => _test.Traits.Any(trait =>
+            trait.Key.Equals(property, StringComparison.OrdinalIgnoreCase) &&
+            trait.Value.Equals(value, StringComparison.OrdinalIgnoreCase));
+
         private static (string Property, string Operation, string Value) SplitPredicate(string predicate)
         {
-            foreach (var operation in new[] { "!~", "!=", "~" })
+            foreach (var operation in new[] { "!~", "!=", "~", "=" })
             {
                 var operatorIndex = predicate.IndexOf(operation, StringComparison.Ordinal);
                 if (operatorIndex > 0 && operatorIndex + operation.Length < predicate.Length)
