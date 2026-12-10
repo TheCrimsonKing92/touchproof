@@ -50,6 +50,44 @@ public sealed class GateStatsLanePredictionTests : CliTaskQueryTestSupport, IDis
     }
 
     [Fact]
+    public void SelectedExecution_ReportsSkippedExecutedAndMissingLanes()
+    {
+        WritePlan(Newer, ["Balanced 2", "Balanced selected 1"],
+            [new("Balanced 1", AcceptanceGateLaneSkip.LaneNotSelected)],
+            new("Enforce", "selected", null, null, [], [], [], [], 1, 1, 1, 1, 0, false, Applied: true),
+            Lane("Balanced 1", 100, "Fixture.A"), Lane("Balanced 2", 80, "Fixture.B"));
+        Receipt("infrastructure tests: Balanced 1", 55_000, "2026-12-09T13:15:00Z", Newer);
+        Receipt("infrastructure tests: Balanced selected 1", 72_000, "2026-12-09T13:20:00Z", Newer);
+        Receipt("infrastructure tests: Balanced selected 1", 90_000, "2026-12-09T13:25:00Z");
+
+        WritePlan(Older, Lane("Balanced 1", 100, "Fixture.A"), Lane("Balanced 2", 80, "Fixture.B"));
+        Receipt("infrastructure tests: Balanced 1", 120_000, "2026-12-09T12:15:00Z", Older);
+        Receipt("infrastructure tests: Balanced 2", 40_000, "2026-12-09T12:20:00Z", Older);
+
+        var report = Report("--last", "2");
+        Assert.Contains($"gate={Newer}\tlane=Balanced 1\tpredicted_wall_seconds=100\tactual_wall_seconds=-\t", report);
+        Assert.Contains($"gate={Newer}\tdiagnostic=lane-not-executed\tlane=Balanced 1\treason=selected-execution-lane-not-selected", report);
+        Assert.DoesNotContain($"gate={Newer}\tdiagnostic=lane-receipt-missing\tlane=Balanced 1", report);
+        Assert.Contains($"gate={Newer}\tlane=Balanced selected 1\tpredicted_wall_seconds=-\tactual_wall_seconds=72\tratio=n/a", report);
+        Assert.Contains($"gate={Newer}\tdiagnostic=no-prediction-for-executed-lane\tlane=Balanced selected 1", report);
+        Assert.Contains($"gate={Newer}\tlane=Balanced 2\tpredicted_wall_seconds=80\tactual_wall_seconds=-\t", report);
+        Assert.Contains($"gate={Newer}\tdiagnostic=lane-receipt-missing\tlane=Balanced 2", report);
+        Assert.Contains("\tmax_actual_lane=Balanced selected 1\tmax_actual_wall_seconds=72\tmax_actual_incomplete=true", report);
+        Assert.Contains($"gate={Older}\tlane=Balanced 1\tpredicted_wall_seconds=100\tactual_wall_seconds=120\tratio=1.2\t", report);
+        Assert.Contains($"gate={Older}\tlane=Balanced 2\tpredicted_wall_seconds=80\tactual_wall_seconds=40\tratio=0.5\t", report);
+
+        using var json = JsonDocument.Parse(Report("--last", "2", "--json"));
+        var selected = json.RootElement[0];
+        var executed = selected.GetProperty("lanes")[2];
+        Assert.Equal("Balanced selected 1", executed.GetProperty("lane").GetString());
+        Assert.Equal(JsonValueKind.Null, executed.GetProperty("predictedWallSeconds").ValueKind);
+        Assert.Equal(72, executed.GetProperty("actualWallSeconds").GetDouble());
+        var skipped = selected.GetProperty("diagnostics")[0];
+        Assert.Equal("lane-not-executed", skipped.GetProperty("reason").GetString());
+        Assert.Equal("selected-execution-lane-not-selected", skipped.GetProperty("skipReason").GetString());
+    }
+
+    [Fact]
     public void LargestUnit_CollectionSumExceedsClasses_NamesCollection()
     {
         WritePackedPlan("Serial");
@@ -64,10 +102,13 @@ public sealed class GateStatsLanePredictionTests : CliTaskQueryTestSupport, IDis
     }
 
     [Fact]
-    public void Last_MissingPlanAndAmbiguousReceipt_ReportsReasonsAndKeepsEligibleGate()
+    public void Last_CountsAttemptsWithoutPlansAndKeepsEligibleGate()
     {
         WritePlan(Newer, Lane("Balanced 1", 100, "Fixture.A"), Lane("Balanced 2", 100, "Fixture.B"));
         File.WriteAllText(Path.Combine(AttemptDirectory, Latest + ".result.json"), "{}");
+        const string MetadataOnly = "a123bcde-0-20261209150000000-12345678901234567890123456789012";
+        File.WriteAllText(Path.Combine(AttemptDirectory, MetadataOnly + ".attempt.json"), "{}");
+        File.WriteAllText(Path.Combine(AttemptDirectory, Older + ".result.json"), "{}");
         Receipt("Balanced 1", 40_000, "2026-12-09T13:10:00Z");
         Receipt("Balanced 1", null, "2026-12-09T13:11:00Z", Newer);
         Receipt("Balanced 2", 60_000, "2026-12-09T14:00:00Z"); // At the next attempt's start.
@@ -75,10 +116,24 @@ public sealed class GateStatsLanePredictionTests : CliTaskQueryTestSupport, IDis
         Receipt("Balanced 2", 80_000, "2026-12-09T13:00:00Z"); // At this attempt's start.
 
         var report = Report("--last", "1");
-        Assert.StartsWith($"gate={Latest}\tdiagnostic=missing-lane-plan{Environment.NewLine}gate={Newer}\tlane=Balanced 1", report);
+        Assert.StartsWith($"gate={Newer}\tlane=Balanced 1", report);
+        Assert.DoesNotContain($"gate={Latest}", report);
+        Assert.DoesNotContain($"gate={MetadataOnly}", report);
+        Assert.DoesNotContain($"gate={Older}", report);
+        Assert.Equal("diagnostic=attempt-without-lane-plan\tcount=2",
+            Assert.Single(report.Split(Environment.NewLine), line => line.Contains("attempt-without-lane-plan")));
         Assert.Contains($"gate={Newer}\tdiagnostic=lane-receipt-ambiguous\tlane=Balanced 1\tcount=2", report);
         Assert.Contains($"gate={Newer}\tdiagnostic=lane-receipt-missing\tlane=Balanced 2", report);
         Assert.Contains("\tmax_predicted_lane=Balanced 1,Balanced 2\tmax_predicted_wall_seconds=100\tmax_actual_lane=-", report);
+
+        using var json = JsonDocument.Parse(Report("--last", "1", "--json"));
+        var reports = json.RootElement;
+        Assert.Equal(2, reports.GetArrayLength());
+        Assert.Equal(Newer, reports[0].GetProperty("gate").GetString());
+        Assert.Equal(JsonValueKind.Null, reports[1].GetProperty("gate").ValueKind);
+        var missing = Assert.Single(reports[1].GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("attempt-without-lane-plan", missing.GetProperty("reason").GetString());
+        Assert.Equal(2, missing.GetProperty("count").GetInt32());
     }
 
     [Fact]
@@ -134,11 +189,15 @@ public sealed class GateStatsLanePredictionTests : CliTaskQueryTestSupport, IDis
         WritePlan(Newer, layout.Lanes.ToArray());
     }
 
-    private void WritePlan(string id, params AcceptanceBalancedLanePrediction[] lanes)
+    private void WritePlan(string id, params AcceptanceBalancedLanePrediction[] lanes) =>
+        WritePlan(id, lanes.Select(lane => lane.Name).ToArray(), [], null, lanes);
+
+    private void WritePlan(string id, string[] scheduled, AcceptanceGateLaneSkip[] skipped,
+        AcceptanceSelectedExecutionRecord? selected, params AcceptanceBalancedLanePrediction[] lanes)
     {
         Directory.CreateDirectory(AttemptDirectory);
-        var plan = new AcceptanceGateLanePlan(AcceptanceGateLanePlan.CurrentSchemaVersion, id, [], [],
-            new(10, 30, lanes, "Residual", []));
+        var plan = new AcceptanceGateLanePlan(AcceptanceGateLanePlan.CurrentSchemaVersion, id, scheduled, skipped,
+            new(10, 30, lanes, "Residual", [])) { SelectedExecution = selected };
         File.WriteAllText(Path.Combine(AttemptDirectory, id + AcceptanceGateLanePlan.ArtifactSuffix), plan.ToJson());
     }
 

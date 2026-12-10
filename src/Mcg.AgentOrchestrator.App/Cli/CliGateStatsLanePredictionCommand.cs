@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -7,14 +8,14 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 internal static class CliGateStatsLanePredictionCommand
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-    private const string MetadataSuffix = ".attempt.json";
-    private static readonly string[] AttemptSuffixes = [AcceptanceGateLanePlan.ArtifactSuffix, ".result.json", MetadataSuffix];
+    private const string AttemptWithoutLanePlan = "attempt-without-lane-plan";
+    private static readonly string[] AttemptSuffixes = [AcceptanceGateLanePlan.ArtifactSuffix, ".result.json", ".attempt.json"];
 
     internal static void Execute(IReadOnlyList<string> args, string orchestratorDirectory, string receiptPath, TextWriter output)
     {
         var (last, json) = ParseArguments(args);
         var reports = new List<GateReport>();
-        var selected = SelectPlans(orchestratorDirectory, last);
+        var selected = SelectPlans(orchestratorDirectory, last, out var missingPlans);
         var goals = selected.Where(item => item.Lanes.Length > 0).Select(item => item.Attempt.GoalId)
             .ToHashSet(StringComparer.Ordinal);
         var receipts = ReadReceipts(receiptPath, goals, out var receiptDiagnostic);
@@ -23,9 +24,11 @@ internal static class CliGateStatsLanePredictionCommand
         {
             var diagnostics = new List<Diagnostic>();
             if (diagnostic is not null) diagnostics.Add(diagnostic);
-            var lanes = plannedLanes.Select(lane => Compare(attempt, lane, receipts[attempt.GoalId], diagnostics)).ToArray();
+            LaneReport[] lanes = plannedLanes.Length == 0 ? [] :
+                CompareLanes(attempt, plannedLanes, receipts[attempt.GoalId], diagnostics);
             reports.Add(new(attempt.Id, attempt.GoalId, lanes, diagnostics.ToArray()));
         }
+        if (missingPlans > 0) reports.Add(new(null, null, [], [new(AttemptWithoutLanePlan, Count: missingPlans)]));
         if (receiptDiagnostic is not null) reports.Add(new(null, null, [], [receiptDiagnostic]));
         if (goals.Count == 0) reports.Add(new(null, null, [], [new("no-eligible-gates")]));
 
@@ -48,13 +51,24 @@ internal static class CliGateStatsLanePredictionCommand
         return (last ?? 10, json);
     }
 
-    private static List<(Attempt Attempt, PlannedLane[] Lanes, Diagnostic? Diagnostic)> SelectPlans(string directory, int last)
+    private static List<(Attempt Attempt, PlannedLane[] Lanes, Diagnostic? Diagnostic)> SelectPlans(
+        string directory, int last, out int missingPlans)
     {
         var selected = new List<(Attempt, PlannedLane[], Diagnostic?)>();
+        missingPlans = 0;
         foreach (var attempt in DiscoverAttempts(directory))
         {
-            if (!attempt.HasReportEvidence) continue;
+            if (!attempt.HasLanePlan)
+            {
+                missingPlans++;
+                continue;
+            }
             var (lanes, diagnostic) = ReadPlan(attempt);
+            if (diagnostic?.Reason == AttemptWithoutLanePlan)
+            {
+                missingPlans++;
+                continue;
+            }
             selected.Add((attempt, lanes, diagnostic));
             if (lanes.Length > 0 && --last == 0) break;
         }
@@ -77,7 +91,7 @@ internal static class CliGateStatsLanePredictionCommand
                 .Where(file => file.Suffix is not null)
                 .GroupBy(file => file.Name[..^file.Suffix!.Length], StringComparer.Ordinal)
                 .Select(group => new Attempt(Path.GetFileName(goal), group.Key, Path.Combine(goal, group.Key),
-                    AttemptStart(group.Key), null, group.Any(file => file.Suffix != MetadataSuffix)))
+                    AttemptStart(group.Key), null, group.Any(file => file.Suffix == AcceptanceGateLanePlan.ArtifactSuffix)))
                 .OrderByDescending(attempt => attempt.Start).ToArray();
 
             DateTimeOffset? next = null;
@@ -121,25 +135,46 @@ internal static class CliGateStatsLanePredictionCommand
             var lanes = Field(layout, "lanes");
             if (lanes.ValueKind != JsonValueKind.Array) return ([], new("malformed-balanced-layout"));
 
+            var scheduled = ReadScheduledLanes(Field(plan, "scheduled"));
+            var skipped = ReadSkippedLanes(Field(plan, "skipped"));
             var planned = new List<PlannedLane>();
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var lane in lanes.EnumerateArray())
             {
                 var name = String(lane, "name");
                 if (string.IsNullOrWhiteSpace(name) || !names.Add(name)) return ([], new("invalid-planned-lane-name"));
-                planned.Add(new(name, Seconds(Field(lane, "predictedWallSeconds")), LargestUnit(Field(lane, "units"))));
+                planned.Add(new(name, Seconds(Field(lane, "predictedWallSeconds")), LargestUnit(Field(lane, "units")),
+                    scheduled.Contains(name), skipped.GetValueOrDefault(name)));
             }
             return planned.Count == 0
                 ? ([], new("no-balanced-lanes"))
-                : (planned.OrderBy(lane => lane.Name, StringComparer.Ordinal).ToArray(), null);
+                : (planned.ToArray(), null);
         }
-        catch (FileNotFoundException) { return ([], new("missing-lane-plan")); }
-        catch (DirectoryNotFoundException) { return ([], new("missing-lane-plan")); }
+        catch (FileNotFoundException) { return ([], new(AttemptWithoutLanePlan)); }
+        catch (DirectoryNotFoundException) { return ([], new(AttemptWithoutLanePlan)); }
         catch (JsonException) { return ([], new("malformed-lane-plan")); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return ([], new("lane-plan-unreadable"));
         }
+    }
+
+    private static HashSet<string> ReadScheduledLanes(JsonElement scheduled)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (scheduled.ValueKind != JsonValueKind.Array) return names;
+        foreach (var lane in scheduled.EnumerateArray())
+            if (lane.ValueKind == JsonValueKind.String && lane.GetString() is { } name) names.Add(name);
+        return names;
+    }
+
+    private static Dictionary<string, string> ReadSkippedLanes(JsonElement skipped)
+    {
+        var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (skipped.ValueKind != JsonValueKind.Array) return reasons;
+        foreach (var lane in skipped.EnumerateArray())
+            if (String(lane, "name") is { } name && String(lane, "reason") is { } reason) reasons.TryAdd(name, reason);
+        return reasons;
     }
 
     private static Unit? LargestUnit(JsonElement units)
@@ -206,47 +241,75 @@ internal static class CliGateStatsLanePredictionCommand
         return receipts.ToLookup(row => row.GoalId, StringComparer.Ordinal);
     }
 
-    private static LaneReport Compare(Attempt attempt, PlannedLane lane, IEnumerable<Receipt> receipts, List<Diagnostic> diagnostics)
+    private static LaneReport[] CompareLanes(Attempt attempt, PlannedLane[] plannedLanes,
+        IEnumerable<Receipt> receipts, List<Diagnostic> diagnostics)
     {
-        var matches = receipts.Where(receipt =>
-            (receipt.Lane == lane.Name || receipt.Lane.EndsWith(": " + lane.Name, StringComparison.Ordinal)) &&
-            (receipt.AttemptId is { } id ? id == attempt.Id :
-                receipt.RecordedAt > attempt.Start && (attempt.NextStart is null || receipt.RecordedAt < attempt.NextStart)))
-            .ToLookup(receipt => receipt.RunOrdinal);
+        var planned = plannedLanes.ToDictionary(lane => lane.Name, StringComparer.Ordinal);
+        var receiptGroups = receipts
+            .Where(receipt => receipt.AttemptId is { } id ? id == attempt.Id :
+                receipt.RecordedAt > attempt.Start && (attempt.NextStart is null || receipt.RecordedAt < attempt.NextStart))
+            .Select(receipt => (Name: planned.ContainsKey(receipt.Lane) ? receipt.Lane : ReceiptLaneName(receipt.Lane), Receipt: receipt))
+            .Where(item => item.Receipt.AttemptId is not null || planned.ContainsKey(item.Name))
+            .ToLookup(item => item.Name, item => item.Receipt, StringComparer.Ordinal);
+        return planned.Keys.Union(receiptGroups.Select(group => group.Key), StringComparer.Ordinal).Order(StringComparer.Ordinal)
+            .Select(name => Compare(name, planned.GetValueOrDefault(name), receiptGroups[name], diagnostics)).ToArray();
+    }
+
+    private static string ReceiptLaneName(string checkName)
+    {
+        // The ledger records the check name, which can include the project prefix.
+        var separator = checkName.LastIndexOf(": ", StringComparison.Ordinal);
+        return separator < 0 ? checkName : checkName[(separator + 2)..];
+    }
+
+    private static LaneReport Compare(string name, PlannedLane? lane, IEnumerable<Receipt> receipts, List<Diagnostic> diagnostics)
+    {
+        var predicted = lane?.PredictedWallSeconds;
+        var largest = lane?.Largest;
+        if (lane?.SkipReason is { } skipReason)
+        {
+            diagnostics.Add(new("lane-not-executed", name, SkipReason: skipReason));
+            return new(name, predicted, null, null, "lane-not-executed",
+                largest?.Name ?? "unrecorded", largest?.Kind ?? "unrecorded", largest?.Seconds, []);
+        }
+
+        var matches = receipts.ToLookup(receipt => receipt.RunOrdinal);
         var firstRuns = matches[0].ToArray();
         var invalidRun = matches[null].Any();
         var actual = !invalidRun && firstRuns is [var first] ? first.WallSeconds : null;
         var actualReason = invalidRun ? "lane-receipt-invalid-run-ordinal" : firstRuns.Length switch
         {
-            0 => "lane-receipt-missing",
+            0 when lane is { Scheduled: true } => "lane-receipt-missing",
+            0 when lane is not null => "lane-not-scheduled",
+            0 => "lane-first-run-unavailable",
             > 1 => "lane-receipt-ambiguous",
             _ => actual is null ? "lane-receipt-wall-unavailable" : null
         };
         if (actualReason is not null)
-            diagnostics.Add(new(actualReason, lane.Name, firstRuns.Length > 1 ? firstRuns.Length : null));
-        if (lane.PredictedWallSeconds is null) diagnostics.Add(new("predicted-wall-unavailable", lane.Name));
-        if (lane.Largest is null) diagnostics.Add(new("largest-unit-unrecorded", lane.Name));
+            diagnostics.Add(new(actualReason, name, firstRuns.Length > 1 ? firstRuns.Length : null));
+        var predictionReason = lane is null ? "no-prediction-for-executed-lane" : "predicted-wall-unavailable";
+        if (predicted is null) diagnostics.Add(new(predictionReason, name));
+        if (lane is not null && largest is null) diagnostics.Add(new("largest-unit-unrecorded", name));
 
-        var ratio = lane.PredictedWallSeconds > 0 && actual is { } wall
-            ? wall / lane.PredictedWallSeconds.Value : (double?)null;
+        var ratio = predicted > 0 && actual is { } wall ? wall / predicted.Value : (double?)null;
         if (ratio is { } value && !double.IsFinite(value)) ratio = null;
-        var ratioReason = ratio.HasValue ? null : actualReason ?? (lane.PredictedWallSeconds switch
+        var ratioReason = ratio.HasValue ? null : actualReason ?? (predicted switch
         {
-            null => "predicted-wall-unavailable",
+            null => predictionReason,
             0 => "predicted-wall-zero",
             _ => "ratio-out-of-range"
         });
-        if (ratioReason is "predicted-wall-zero" or "ratio-out-of-range") diagnostics.Add(new(ratioReason, lane.Name));
+        if (ratioReason is "predicted-wall-zero" or "ratio-out-of-range") diagnostics.Add(new(ratioReason, name));
         var reruns = new List<Rerun>();
         foreach (var run in matches.Where(group => group.Key > 0).OrderBy(group => group.Key))
         {
             var candidates = run.ToArray();
             if (candidates is [var rerun] && rerun.WallSeconds is { } seconds) reruns.Add(new(run.Key!.Value, seconds));
             else diagnostics.Add(new(candidates.Length > 1 ? "rerun-receipt-ambiguous" : "rerun-receipt-wall-unavailable",
-                lane.Name, candidates.Length, run.Key));
+                name, candidates.Length, run.Key));
         }
-        return new(lane.Name, lane.PredictedWallSeconds, actual, ratio, ratioReason,
-            lane.Largest?.Name ?? "unrecorded", lane.Largest?.Kind ?? "unrecorded", lane.Largest?.Seconds, reruns.ToArray());
+        return new(name, predicted, actual, ratio, ratioReason,
+            largest?.Name ?? "unrecorded", largest?.Kind ?? "unrecorded", largest?.Seconds, reruns.ToArray());
     }
 
     private static void WriteText(IEnumerable<GateReport> reports, TextWriter output)
@@ -272,7 +335,8 @@ internal static class CliGateStatsLanePredictionCommand
                 output.WriteLine(gate + $"diagnostic={item.Reason}" +
                     (item.Lane is { } lane ? $"\tlane={Cell(lane)}" : "") +
                     (item.Count is { } count ? FormattableString.Invariant($"\tcount={count}") : "") +
-                    (item.RunOrdinal is { } ordinal ? FormattableString.Invariant($"\trun_ordinal={ordinal}") : ""));
+                    (item.RunOrdinal is { } ordinal ? FormattableString.Invariant($"\trun_ordinal={ordinal}") : "") +
+                    (item.SkipReason is { } reason ? $"\treason={Cell(reason)}" : ""));
         }
     }
 
@@ -293,13 +357,15 @@ internal static class CliGateStatsLanePredictionCommand
     private static string LaneNames(string[] names) => names.Length == 0 ? "-" : string.Join(",", names.Select(Cell));
 
     private sealed record Attempt(string GoalId, string Id, string Prefix, DateTimeOffset? Start, DateTimeOffset? NextStart,
-        bool HasReportEvidence);
-    private sealed record PlannedLane(string Name, double? PredictedWallSeconds, Unit? Largest);
+        bool HasLanePlan);
+    private sealed record PlannedLane(string Name, double? PredictedWallSeconds, Unit? Largest, bool Scheduled,
+        string? SkipReason);
     private sealed record Unit(string Name, string Kind, double Seconds);
     private sealed record Receipt(string GoalId, string Lane, string? AttemptId, DateTimeOffset? RecordedAt,
         int? RunOrdinal, double? WallSeconds);
     private sealed record Rerun(int RunOrdinal, double WallSeconds);
-    private sealed record Diagnostic(string Reason, string? Lane = null, int? Count = null, int? RunOrdinal = null);
+    private sealed record Diagnostic(string Reason, string? Lane = null, int? Count = null, int? RunOrdinal = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SkipReason = null);
     private sealed record LaneReport(string Lane, double? PredictedWallSeconds, double? ActualWallSeconds,
         double? Ratio, string? RatioUnavailableReason, string LargestUnit, string LargestUnitKind,
         double? LargestUnitSeconds, Rerun[] Reruns);
