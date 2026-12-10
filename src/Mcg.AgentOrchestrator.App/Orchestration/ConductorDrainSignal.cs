@@ -52,16 +52,7 @@ internal sealed class ConductorDrainSignal(string path, TimeProvider clock, bool
 
     internal static void Write(string path, double timeoutSeconds)
     {
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new Request(timeoutSeconds)));
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(new Request(timeoutSeconds)));
     }
 
     private bool IsPending()

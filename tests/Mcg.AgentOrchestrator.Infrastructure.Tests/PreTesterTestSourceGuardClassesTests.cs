@@ -96,8 +96,8 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
         Assert.Equal(guardNames.Length + SharedNames.Length, selected.Count);
         try
         {
-            // Include DirectorySizeWalkSourceGuardTests in the previous 60-class budget.
-            Assert.InRange(selected.Count, 1, 61);
+            // Include AtomicFileGuardTests in the previous 61-class budget.
+            Assert.InRange(selected.Count, 1, 62);
         }
         catch
         {

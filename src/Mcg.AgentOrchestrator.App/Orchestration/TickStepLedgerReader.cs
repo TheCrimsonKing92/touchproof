@@ -12,13 +12,14 @@ internal static class TickStepLedgerReader
     {
         ["prewalk_steps"] = ConductorTickStepLedger.PrewalkNames,
         ["sweep_steps"] = ConductorTickStepLedger.SweepNames,
+        ["owned_root_reap_steps"] = ConductorTickStepLedger.OwnedRootSubStepNames,
         ["kernel_reload_steps"] = ConductorTickStepLedger.KernelReloadNames,
         ["admission_steps"] = ConductorTickStepLedger.AdmissionNames,
         ["board_fill_steps"] = ConductorTickStepLedger.BoardFillNames
     };
 
     internal static IReadOnlyList<string> StepNames { get; } =
-        Array.AsReadOnly(StepGroups.Values.SelectMany(names => names).ToArray());
+        Array.AsReadOnly(StepGroups.Values.SelectMany(names => names).Distinct(StringComparer.Ordinal).ToArray());
 
     internal static IReadOnlyList<TickStepObservation> Read(string logPath, DateTimeOffset? earliest = null)
     {
