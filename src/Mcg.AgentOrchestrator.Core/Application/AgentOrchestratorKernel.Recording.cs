@@ -1539,21 +1539,19 @@ public sealed partial class AgentOrchestratorKernel
         GoalId goalId,
         TaskId taskId,
         DateTimeOffset dispatchedAt,
-        WorkerContextPackageReceipt receipt)
-    {
-        var goal = GetGoal(goalId);
-        goal.FindTask(taskId).SetDispatchContextPackageReceipt(dispatchedAt, receipt);
-    }
+        WorkerContextPackageReceipt receipt) =>
+        GetTask(goalId, taskId).SetDispatchContextPackageReceipt(dispatchedAt, receipt);
 
     public void RecordDispatchProviderUsage(
         GoalId goalId,
         TaskId taskId,
         DateTimeOffset dispatchedAt,
-        DispatchProviderUsage usage)
-    {
-        var goal = GetGoal(goalId);
-        goal.FindTask(taskId).SetDispatchProviderUsage(dispatchedAt, usage);
-    }
+        DispatchProviderUsage usage) =>
+        GetTask(goalId, taskId).SetDispatchProviderUsage(dispatchedAt, usage);
+
+    internal bool ReplaceDispatchClaudeApiHoldIdentity(
+        GoalId goalId, TaskId taskId, DateTimeOffset dispatchedAt, string identity) =>
+        GetTask(goalId, taskId).TryReplaceDispatchClaudeApiHoldIdentity(dispatchedAt, identity);
 
     public void RecordTaskDispatch(
         GoalId goalId,
