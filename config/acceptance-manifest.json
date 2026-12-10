@@ -22,6 +22,7 @@
       "host:ProcessSpawningHostBound": "Serialises the host-bound lane's breakaway Job Objects, console parents and capture files, which depend on the local host session.",
       "xunit:ProcessSpawningProcessLocal": "Serialises thread-pool saturation and test hooks that live inside a single test-host process, with child settings and temporary roots isolated per child.",
       "xunit:DotnetBuildSlots": "Serialises build-slot leases on the isolated dotnet root that each test-host process claims for itself; the root and its held-lease count live inside a single test-host process, so the key orders tests within a host and does not protect a resource shared between the Dotnet build slots lane and its local-only split.",
+      "host:WallClockManifestOutputs": "Keeps the wall-clock enforcement check with the local build slot whose manifest project outputs it reads.",
       "host:DotnetBuildSlotsHostOnly": "Serialises the local-only build-slot lane's access to the real local-host build environment used by DotnetBuildEnvironmentManagerTestsLocalHostOnly.",
       "xunit:GoalAcceptanceVerifier": "Serialises nested acceptance and build activity under the IsolatedDotnetRootFixture root, whose ownership and lease state live inside a single test-host process with a separate root claimed per process.",
       "xunit:JobAccounting": "Serialises worker Job Object accounting registries that live inside a single test-host process and the fake worker and slot-pinned gate processes they account for."
@@ -347,6 +348,26 @@
         ]
       },
       {
+        "project": "tests/Mcg.TestAnalyzers.Tests/Mcg.TestAnalyzers.Tests.csproj",
+        "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
+        "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
+        "arguments": [
+          "{executable}",
+          "--no-ansi",
+          "--progress",
+          "off",
+          "--results-directory",
+          "{resultsDirectory}",
+          "--report-trx",
+          "--report-trx-filename",
+          "{trxFileName}",
+          "--long-running",
+          "120",
+          "--minimum-expected-tests",
+          "1"
+        ]
+      },
+      {
         "project": "tests/Mcg.ConductorHeapOwnerReport.Tests/Mcg.ConductorHeapOwnerReport.Tests.csproj",
         "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
         "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
@@ -456,6 +477,14 @@
       "type": "dotnet-test",
       "runner": "mtp",
       "project": "tests/Mcg.ConductorHeapOwnerReport.Tests/Mcg.ConductorHeapOwnerReport.Tests.csproj",
+      "arguments": [ "--verbosity", "minimal" ]
+    },
+    {
+      "name": "wall-clock analyzer tests",
+      "type": "dotnet-test",
+      "runner": "mtp",
+      "project": "tests/Mcg.TestAnalyzers.Tests/Mcg.TestAnalyzers.Tests.csproj",
+      "exclusiveResourceKeys": [ "host:WallClockManifestOutputs" ],
       "arguments": [ "--verbosity", "minimal" ]
     },
     {
