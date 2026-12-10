@@ -18,7 +18,9 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
     string? BuildRootRetentionSummary = null,
     string? UnstoredBuildRootRetentionSummary = null,
     string? TreeOutputStoreRetentionSummary = null,
-    int ForeignRowsReconciledCount = 0)
+    int ForeignRowsReconciledCount = 0,
+    int GoalRootsExamined = 0,
+    IReadOnlyList<GoalBuildRootIndexRow>? GoalRootIndexDefects = null)
 {
     private const string ObserveOnlyPrefix = "observe-only unregistered build root: ";
     internal IReadOnlyList<string> OperatorEvents
@@ -47,6 +49,11 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
             if (GoalRootReclaimFailures is not null)
                 events.AddRange(GoalRootReclaimFailures.Select(failure =>
                     $"SWEEP_GOAL_ROOT_RECLAIM_FAILED detail=\"{Sanitize(failure)}\""));
+            if (GoalRootIndexDefects is not null)
+                events.AddRange(GoalRootIndexDefects.Select(row =>
+                    $"SWEEP_GOAL_ROOT_UNINDEXED path=\"{Sanitize(row.RootPath)}\" goal={row.GoalId ?? "unknown"} " +
+                    $"owner_pid={row.ProcessId?.ToString() ?? "unknown"} owner_started_at={row.StartedAt?.ToString("O") ?? "unknown"} " +
+                    $"ownership={(row.HasOwner ? "resolved" : "unresolved")}"));
             if (OrphanFixtureEvents is not null)
                 events.AddRange(OrphanFixtureEvents);
             if (BuildRootRetentionSummary is not null)
@@ -68,20 +75,25 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
 internal static partial class TerminalGoalSweep
 {
     internal const int MaxOwnedBuildRootsPerSweep = 25;
-    internal const int MaxTerminalBuildRootReclaimsPerSweep = 2;
-    internal const long MaxUnstoredBuildRootReclaimBytesPerSweep = 1_073_741_824;
-    private static readonly OwnedRootSweepState s_ownedRootState = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, OwnedRootSweepState> s_ownedRootStates =
+        new(GoalBuildRootIndex.PathComparer);
+
+    private static OwnedRootSweepState GetOwnedRootSweepState(string stateDbPath, DotnetBuildStorageRoot storage) =>
+        s_ownedRootStates.GetOrAdd(Path.GetFullPath(stateDbPath) + "|" + storage.RootPath, _ => new());
 
     internal sealed class OwnedRootSweepState
     {
         internal long ReapCursor;
         internal int ObservationCursor;
-        internal string? UnstoredRetentionCursor;
         internal readonly OwnedRunRootObservationLedger ObservationLedger = new();
         internal readonly TempJanitorCadenceGate TempJanitorGate = new(TempJanitorCadenceGate.DefaultInterval);
-        internal readonly BuildRootReapCadenceGate BuildRootGate = new();
-        internal readonly BuildRootRetainedByteCache RetainedBytes = new();
-        internal readonly BuildRootLastKnownSizes LastKnownBuildRootSizes = new();
+        internal BuildRootChangeTrigger BuildRootTrigger = new();
+        internal readonly object GoalRootGate = new();
+        internal GoalBuildRootIndex? Index;
+        internal bool StartupReconciled;
+        internal IReadOnlySet<string> ReconciledPaths = new HashSet<string>(GoalBuildRootIndex.PathComparer);
+        internal bool RunRootsInitialized;
+        internal IReadOnlyList<GoalBuildRootIndexRow> PendingDefects = [];
     }
 
     internal static TerminalGoalSweepOwnedRootResult ReapOwnedBuildRoots(
@@ -92,23 +104,21 @@ internal static partial class TerminalGoalSweep
         OwnedRootSweepState? sweepState = null,
         DotnetBuildStorageRoot? storageRoot = null,
         string? orchestratorTempParent = null,
-        IEnumerable<(GoalId Id, bool IsTerminal)>? goals = null,
-        int buildRootReapIntervalSeconds = ConductorAutonomyPolicy.DefaultBuildRootReapIntervalSeconds,
-        Func<TerminalGoalSweepOwnedRootResult>? reapCore = null)
+        IEnumerable<(GoalId Id, GoalStatus Status)>? goals = null,
+        IGoalBuildRootFileSystem? goalRootFiles = null,
+        Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectGoalOwner = null,
+        ConductorAutonomyPolicy? policy = null, bool beginConductorStartup = false)
     {
-        var state = sweepState ?? s_ownedRootState;
+        var storage = storageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot();
+        var state = sweepState ?? GetOwnedRootSweepState(stateDbPath, storage);
         var janitorClock = clock ?? TimeProvider.System;
-        var result = state.BuildRootGate.RunIfDue(
-            janitorClock, TimeSpan.FromSeconds(buildRootReapIntervalSeconds), reclaimGoalRoots, goals,
-            () => ConductorTickStepLedger.Measure("owned-root-build-roots", () => ExecuteOwnedBuildRootReap(
-                reapCore ?? (() => ReapOwnedBuildRootsCore(stateDbPath,
-                    storageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), state,
-                    usesSharedStorageRoot: true, reclaimGoalRoots: reclaimGoalRoots,
-                    requireSharedRootOwnership: reclaimGoalRoots, useIncrementalRetainedBytes: storageRoot is null)),
-                writeFailureScope: storageRoot)));
-        var cadenceReport = result is null ? "build-root-reap skipped=cadence " : "";
-        result ??= new TerminalGoalSweepOwnedRootResult(0, 0, 0, 0, [],
-            ReclaimedGoalRoots: [], GoalRootReclaimFailures: []);
+        var result = ConductorTickStepLedger.Measure("owned-root-build-roots", () => ExecuteOwnedBuildRootReap(
+            () => ReapOwnedBuildRootsCore(stateDbPath, storage, state, usesSharedStorageRoot: storageRoot is null,
+                reclaimGoalRoots: reclaimGoalRoots, requireSharedRootOwnership: storageRoot is null,
+                policy: policy, timeProvider: clock, inspectGoalOwner: inspectGoalOwner, goals: goals,
+                goalRootFiles: goalRootFiles, reconcileAtStartup: reclaimGoalRoots,
+                beginConductorStartup: beginConductorStartup),
+            writeFailureScope: storageRoot));
 
         var artifactReport = "temp-artifact-janitor skipped=cadence";
         if (state.TempJanitorGate.TryBeginPass(janitorClock))
@@ -128,8 +138,8 @@ internal static partial class TerminalGoalSweep
             });
         }
 
-        var observation = $"owned-root-reap roots_examined={result.ProcessedCount} roots_removed={result.RemovedCount} " +
-            $"foreign_rows_reconciled={result.ForeignRowsReconciledCount} {cadenceReport}{artifactReport}";
+        var observation = $"owned-root-reap roots_examined={result.ProcessedCount + result.GoalRootsExamined} roots_removed={result.RemovedCount} " +
+            $"foreign_rows_reconciled={result.ForeignRowsReconciledCount} {artifactReport}";
         return result with
         {
             ObserveOnlyReports = [.. result.ObserveOnlyReports, observation],
@@ -183,12 +193,63 @@ internal static partial class TerminalGoalSweep
         bool reclaimGoalRoots = true, bool requireSharedRootOwnership = false,
         ConductorAutonomyPolicy? policy = null, TimeProvider? timeProvider = null,
         bool useIncrementalRetainedBytes = false,
-        Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectGoalOwner = null)
+        Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectGoalOwner = null,
+        IEnumerable<(GoalId Id, GoalStatus Status)>? goals = null,
+        IGoalBuildRootFileSystem? goalRootFiles = null, bool reconcileAtStartup = false,
+        bool beginConductorStartup = false)
     {
-        ArgumentNullException.ThrowIfNull(storageRoot);
-        ArgumentNullException.ThrowIfNull(state);
-        if (!File.Exists(stateDbPath) || !StateDbMigrations.IsUpToDate(stateDbPath))
-            return new TerminalGoalSweepOwnedRootResult(0, 0, 0, 0, []);
+        lock (state.GoalRootGate)
+        {
+            if (beginConductorStartup)
+            {
+                state.Index = null;
+                state.BuildRootTrigger = new();
+                state.StartupReconciled = false;
+            }
+
+            if (state.Index is null)
+            {
+                if (!File.Exists(stateDbPath) || !StateDbMigrations.IsUpToDate(stateDbPath))
+                    return new(0, 0, 0, 0, []);
+                state.Index = new GoalBuildRootIndex(stateDbPath);
+            }
+
+            var index = state.Index;
+            var files = goalRootFiles ?? SystemGoalBuildRootFileSystem.Instance;
+            var inspect = inspectGoalOwner ?? (isOwnerRunning is null
+                ? TerminalBuildRootOwnerIdentity.Inspect
+                : TerminalBuildRootOwnerIdentity.FromRunningProbe(isOwnerRunning));
+            var repo = canonicalRepoRoot ?? OrchestratorWorkspace.ResolveRepoRoot();
+            var hasAuthority = !requireSharedRootOwnership ||
+                GoalBuildRootIndex.SamePath(Path.GetFullPath(stateDbPath),
+                    Path.GetFullPath(OrchestratorWorkspace.ForDirectory(repo).SqliteStatePath));
+            if (reconcileAtStartup && hasAuthority && !state.StartupReconciled)
+            {
+                (state.ReconciledPaths, state.PendingDefects) = index.Reconcile(storageRoot, files);
+                state.StartupReconciled = true;
+            }
+            var indexed = index.ReadAll(storageRoot);
+            var selected = state.BuildRootTrigger.Select(indexed, goals ?? [], state.ReconciledPaths, inspect);
+            if (state.ReconciledPaths.Count != 0)
+                state.ReconciledPaths = new HashSet<string>(GoalBuildRootIndex.PathComparer);
+            var result = ReapChangedBuildRoots(stateDbPath, storageRoot, state, usesSharedStorageRoot,
+                projectRegistry, reclaimGoalRoots && hasAuthority, policy, timeProvider, inspect, repo, index, indexed, selected, files);
+            result = result with { GoalRootsExamined = selected.Count, GoalRootIndexDefects = state.PendingDefects };
+            state.PendingDefects = [];
+            return result;
+        }
+    }
+
+    private static TerminalGoalSweepOwnedRootResult ReapChangedBuildRoots(
+        string stateDbPath, DotnetBuildStorageRoot storageRoot, OwnedRootSweepState state,
+        bool usesSharedStorageRoot, OrchestratorProjectRegistry? projectRegistry,
+        bool reclaimGoalRoots, ConductorAutonomyPolicy? policy, TimeProvider? timeProvider,
+        Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> goalOwnerInspection, string repoRoot,
+        GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> indexed,
+        IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files)
+    {
+        if (selected.Count == 0 && state.RunRootsInitialized)
+            return new(0, 0, 0, 0, []);
 
         var registry = new OwnedRunRootRegistry(stateDbPath);
         var processInspector = new SystemOwnedRunRootProcessInspector();
@@ -208,17 +269,18 @@ internal static partial class TerminalGoalSweep
             .Reconcile(MaxOwnedBuildRootsPerSweep);
 
         GoalBuildRootReclaimResult reclaimed = new([], []);
-        var goalOwnerInspection = inspectGoalOwner ?? (isOwnerRunning is null
-            ? TerminalBuildRootOwnerIdentity.Inspect
-            : TerminalBuildRootOwnerIdentity.FromRunningProbe(isOwnerRunning));
         string? discoveryFailure = null;
-        var repoRoot = canonicalRepoRoot ?? OrchestratorWorkspace.ResolveRepoRoot();
-        var hasReclaimAuthority = !requireSharedRootOwnership ||
-            string.Equals(Path.GetFullPath(stateDbPath),
-                Path.GetFullPath(OrchestratorWorkspace.ForDirectory(repoRoot).SqliteStatePath),
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-        var sharedStores = !reclaimGoalRoots || !hasReclaimAuthority ? null : usesSharedStorageRoot
-            ? GetSharedGoalStorePaths(stateDbPath, out discoveryFailure, canonicalRepoRoot, projectRegistry)
+        var selectedPaths = selected.Select(row => row.RootPath).ToHashSet(GoalBuildRootIndex.PathComparer);
+        var absent = selected.Where(row => GoalBuildRootIndex.IsGoalRoot(storageRoot, row.RootPath) &&
+            index.WithCurrent(row, () => IsAbsent(row.RootPath))).ToArray();
+        foreach (var row in absent)
+        {
+            index.Remove(row);
+            selectedPaths.Remove(row.RootPath);
+        }
+
+        var sharedStores = !reclaimGoalRoots || selectedPaths.Count == 0 ? null : usesSharedStorageRoot
+            ? GetSharedGoalStorePaths(stateDbPath, out discoveryFailure, repoRoot, projectRegistry)
             : [stateDbPath];
         if (sharedStores is null)
         {
@@ -228,19 +290,22 @@ internal static partial class TerminalGoalSweep
         else if (TryReadGoalIds(sharedStores, out var storedGoalIds, out var readFailure))
         {
             reclaimed = new GoalBuildRootReclaimer(storageRoot, registry, repoRoot, goalOwnerInspection)
-                .Reclaim(storedGoalIds, MaxOwnedBuildRootsPerSweep);
+                .Reclaim(storedGoalIds, selectedPaths.Count, index,
+                    selected.Where(row => selectedPaths.Contains(row.RootPath)).ToArray(), files);
+            selectedPaths.ExceptWith(reclaimed.ReclaimedRoots);
         }
         else
             reclaimed = new GoalBuildRootReclaimResult([], [readFailure!]);
         string? retentionSummary = null;
-        string? unstoredRetentionSummary = null;
         var retentionPolicy = policy ?? LoadBuildRootRetentionPolicy(stateDbPath);
         var retentionDays = retentionPolicy?.BuildRootRetentionDays ?? 0;
         var maxBytes = retentionPolicy?.TerminalBuildRootMaxBytes;
-        if (retentionDays > 0 || maxBytes is not null)
+        if (selectedPaths.Count > 0 && (retentionDays > 0 || maxBytes is not null))
         {
-            var retentionStores = GetSharedGoalStorePaths(stateDbPath, out var retentionDiscoveryFailure,
-                canonicalRepoRoot, projectRegistry);
+            string? retentionDiscoveryFailure = null;
+            var retentionStores = usesSharedStorageRoot
+                ? GetSharedGoalStorePaths(stateDbPath, out retentionDiscoveryFailure, repoRoot, projectRegistry)
+                : [stateDbPath];
             if (retentionStores is not null)
             {
                 var read = PerStoreGoalRetentionFactsReader.Read(retentionStores,
@@ -255,28 +320,20 @@ internal static partial class TerminalGoalSweep
                     },
                     path => GoalStoreReadFailureLabeler.Describe(path, repoRoot, projectRegistry));
                 if (read.Unavailable.Count == 0 || read.ReadableStoreCount > 0)
-                    retentionSummary = new TerminalBuildRootRetention(storageRoot, registry,
-                        goalOwnerInspection,
-                        timeProvider ?? TimeProvider.System,
-                        useIncrementalRetainedBytes ? state.RetainedBytes.ForStorage(storageRoot) : null,
-                        lastKnownSizes: state.LastKnownBuildRootSizes)
-                        .Run(read.ReadableFacts, retentionDays, MaxTerminalBuildRootReclaimsPerSweep, maxBytes).SummaryLine;
-                if (retentionDays > 0 && SchemaBehindGoalIdReader.TryReadAll(read.Unavailable, out var fallbackIds))
                 {
-                    var unstored = new UnstoredGoalBuildRootRetention(storageRoot, registry,
-                        goalOwnerInspection, timeProvider ?? TimeProvider.System)
-                        .Run(read.ReadableFacts.Select(fact => fact.GoalId).Concat(fallbackIds).ToArray(), retentionStores,
-                            retentionDays, MaxOwnedBuildRootsPerSweep, MaxUnstoredBuildRootReclaimBytesPerSweep, state.UnstoredRetentionCursor);
-                    state.UnstoredRetentionCursor = unstored.NextCursor;
-                    unstoredRetentionSummary = unstored.SummaryLine;
+                    var retiredPaths = absent.Select(row => row.RootPath).Concat(reclaimed.ReclaimedRoots)
+                        .ToHashSet(GoalBuildRootIndex.PathComparer);
+                    retentionSummary = new TerminalBuildRootRetention(storageRoot, registry, goalOwnerInspection,
+                        timeProvider ?? TimeProvider.System)
+                        .Run(read.ReadableFacts, retentionDays, selectedPaths.Count, maxBytes, index,
+                            indexed.Where(row => !retiredPaths.Contains(row.RootPath)).ToArray(),
+                            selectedPaths, files).SummaryLine;
                 }
                 if (read.Unavailable.Count > 0)
                 {
                     retentionSummary = read.ReadableStoreCount > 0
                         ? BuildRootRetentionAvailabilitySummary.Partial(retentionSummary!, read.Unavailable)
                         : BuildRootRetentionAvailabilitySummary.NoneReadable(retentionDays, read.Unavailable);
-                    if (unstoredRetentionSummary is not null)
-                        retentionSummary = retentionSummary.Replace(" unstored-skipped=goal-store-unavailable", "", StringComparison.Ordinal);
                 }
             }
             else if (retentionStores is not null || retentionDiscoveryFailure is not null)
@@ -287,12 +344,13 @@ internal static partial class TerminalGoalSweep
         var observer = new OwnedRunRootObserver(
             registry,
             storageRoot,
-            new SystemOwnedRunRootDirectoryEnumerator(),
+            new RunRootDirectoryEnumerator(),
             state.ObservationLedger);
         var observation = observer.ObserveUnregisteredRoots(
             Volatile.Read(ref state.ObservationCursor),
             MaxOwnedBuildRootsPerSweep);
         Volatile.Write(ref state.ObservationCursor, observation.NextCursor);
+        state.RunRootsInitialized = true;
         return new TerminalGoalSweepOwnedRootResult(
             reap.ProcessedCount,
             reap.RemovedCount,
@@ -302,9 +360,30 @@ internal static partial class TerminalGoalSweep
             ReclaimedGoalRoots: reclaimed.ReclaimedRoots,
             GoalRootReclaimFailures: reclaimed.Failures,
             BuildRootRetentionSummary: retentionSummary,
-            UnstoredBuildRootRetentionSummary: unstoredRetentionSummary,
             TreeOutputStoreRetentionSummary: treeOutputStoreRetention.SummaryLine,
             ForeignRowsReconciledCount: foreignRows.ReconciledCount);
+    }
+
+    private static bool IsAbsent(string path)
+    {
+        try { _ = File.GetAttributes(path); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+
+    private sealed class RunRootDirectoryEnumerator : IOwnedRunRootDirectoryEnumerator
+    {
+        public OwnedRunRootDirectoryPage EnumerateBuildRoots(string storageRoot, int afterIndex, int maxRoots)
+        {
+            try
+            {
+                var roots = Directory.EnumerateDirectories(Path.Combine(storageRoot, "runs"))
+                    .Skip(afterIndex).Take(maxRoots + 1).ToArray();
+                return roots.Length > maxRoots ? new(roots[..maxRoots], afterIndex + maxRoots) : new(roots, 0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new([], 0); }
+        }
     }
 
     private static ConductorAutonomyPolicy? LoadBuildRootRetentionPolicy(string stateDbPath)

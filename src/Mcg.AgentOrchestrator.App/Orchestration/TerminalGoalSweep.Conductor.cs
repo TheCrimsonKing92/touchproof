@@ -20,6 +20,8 @@ internal static partial class TerminalGoalSweep
         BackgroundDispatchRunner dispatchRunner,
         SweepReceiptDigestMetrics receiptDigests)
     {
+        // Retained for the existing caller. Build-root admission depends on state changes.
+        _ = buildRootReapIntervalSeconds;
         receiptDigests.CollectRefresh(() =>
         {
             var operations = new GoalDispatchOperations();
@@ -31,13 +33,14 @@ internal static partial class TerminalGoalSweep
         });
 
         var buildRootGoals = ObserveConductorBuildRootGoals(
-            kernel, goalReloads, evictedGoals, checkpointHeldGoalIds, s_ownedRootState.BuildRootGate);
+            kernel, goalReloads, evictedGoals, checkpointHeldGoalIds,
+            GetOwnedRootSweepState(workspace.SqliteStatePath, DotnetBuildEnvironmentManager.CaptureStorageRoot()).BuildRootTrigger);
 
         TerminalGoalSweepResult Sweep(SweepReceiptDigestMetrics? earlierDigests = null) =>
             ConductorTickStepLedger.Measure("terminal-sweep-run", () => Run(
                 kernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, cache: cache,
                 cleanupHooks: cleanupHooks, dispatchRunner: dispatchRunner, workspace: workspace,
-                buildRootReapIntervalSeconds: buildRootReapIntervalSeconds, buildRootGoalObservation: buildRootGoals,
+                reclaimGoalRoots: true, buildRootGoalObservation: buildRootGoals,
                 receiptDigests: earlierDigests));
 
         var terminalSweep = Sweep(receiptDigests);
@@ -47,33 +50,31 @@ internal static partial class TerminalGoalSweep
         return (terminalSweep, remediation);
     }
 
-    internal static (GoalId Id, bool IsTerminal)[] ObserveConductorBuildRootGoals(
+    internal static (GoalId Id, GoalStatus Status)[] ObserveConductorBuildRootGoals(
         AgentOrchestratorKernel kernel,
         IReadOnlyDictionary<string, ConductorGoalReloadObservation> goalReloads,
         IReadOnlyDictionary<string, GoalStatus> evictedGoals,
         IReadOnlySet<string> checkpointHeldGoalIds,
-        BuildRootReapCadenceGate gate)
+        BuildRootChangeTrigger trigger)
     {
         // Checkpoint eviction leaves terminal metadata even when the next reload omits the goal.
         // Probe only ids the gate saw live. Current reload and aggregate observations take precedence.
-        var checkpointedTerminals = gate.SnapshotPreviouslyLiveGoals()
-            .Where(id => kernel.TryGetKnownDependencyGoalStatus(id, out var status) &&
-                Enum.TryParse<GoalStatus>(status, out var parsedStatus) && IsTerminalSweepStatus(parsedStatus))
-            .Select(id => (Id: id, IsTerminal: true));
+        var checkpointedTerminals = trigger.SnapshotPreviouslyLiveGoals()
+            .Select(id => (Id: id, Status: kernel.TryGetKnownDependencyGoalStatus(id, out var status) &&
+                Enum.TryParse<GoalStatus>(status, out var parsedStatus) ? (GoalStatus?)parsedStatus : null))
+            .Where(goal => goal.Status is { } status && IsTerminalSweepStatus(status))
+            .Select(goal => (goal.Id, Status: goal.Status!.Value));
 
-        // The sweep and its remediation retry share this pre-reconciliation observation.
-        return goalReloads.Where(pair =>
-                pair.Value is ConductorGoalReloadObservation.Terminal terminal &&
-                IsTerminalSweepStatus(terminal.Status))
-            .Select(pair => (Id: new GoalId(pair.Key), IsTerminal: true))
+        return goalReloads.Where(pair => pair.Value is ConductorGoalReloadObservation.Terminal)
+            .Select(pair => (Id: new GoalId(pair.Key), ((ConductorGoalReloadObservation.Terminal)pair.Value).Status))
             .Concat(ObserveBuildRootGoals(kernel, evictedGoals))
             .Concat(checkpointedTerminals)
             .Where(goal => !checkpointHeldGoalIds.Contains(goal.Id.Value))
             .ToArray();
     }
 
-    private static IEnumerable<(GoalId Id, bool IsTerminal)> ObserveBuildRootGoals(
+    private static IEnumerable<(GoalId Id, GoalStatus Status)> ObserveBuildRootGoals(
         AgentOrchestratorKernel kernel, IReadOnlyDictionary<string, GoalStatus>? evicted = null) =>
-        (evicted?.Select(pair => (new GoalId(pair.Key), IsTerminalSweepStatus(pair.Value))) ?? [])
-        .Concat(kernel.Goals.Select(goal => (goal.Id, IsTerminalSweepStatus(goal.Status))));
+        (evicted?.Select(pair => (new GoalId(pair.Key), pair.Value)) ?? [])
+        .Concat(kernel.Goals.Select(goal => (goal.Id, goal.Status)));
 }

@@ -430,8 +430,7 @@ internal static partial class TerminalGoalSweep
         bool reclaimGoalRoots = false,
         BackgroundDispatchRunner? dispatchRunner = null,
         OrchestratorWorkspace? workspace = null,
-        int buildRootReapIntervalSeconds = ConductorAutonomyPolicy.DefaultBuildRootReapIntervalSeconds,
-        IEnumerable<(GoalId Id, bool IsTerminal)>? buildRootGoalObservation = null,
+        IEnumerable<(GoalId Id, GoalStatus Status)>? buildRootGoalObservation = null,
         SweepReceiptDigestMetrics? receiptDigests = null)
     {
         var runTiming = System.Diagnostics.Stopwatch.StartNew();
@@ -471,7 +470,7 @@ internal static partial class TerminalGoalSweep
         var ownedRootTiming = System.Diagnostics.Stopwatch.StartNew();
         var ownedRoots = ConductorTickStepLedger.Measure("owned-root-reap", () => ReapOwnedBuildRoots(
             workspace.SqliteStatePath, reclaimGoalRoots, goals: buildRootGoalObservation ?? ObserveBuildRootGoals(kernel),
-            buildRootReapIntervalSeconds: buildRootReapIntervalSeconds));
+            beginConductorStartup: reclaimGoalRoots && buildRootGoalObservation is null));
         ownedRootTiming.Stop();
         var gitIndexTiming = System.Diagnostics.Stopwatch.StartNew();
         using var branchFactIndex = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner, cache?.BranchContentStates, cache?.GitFactSnapshots);
