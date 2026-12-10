@@ -2780,7 +2780,18 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         ConductorParallelAcceptanceAttemptDecision decision)
     {
         var attempt = decision.Attempt;
-        if (decision.RepeatRunMeasurement is not null || !attempt.ReplayRejectedVerifierResultRecorded)
+        if (decision.RepeatRunMeasurement is not null)
+            return decision;
+
+        if (!attempt.ReplayRejectedVerifierResultRecorded &&
+            attempt.ReplayRejectedPriorAttemptId is not null &&
+            attempt.SupersedingMainHeadSha is not null)
+        {
+            // The stopped holder may have published its result before it wrote terminal metadata.
+            attempt = RecoverSupersededVerifierResult(attempt);
+        }
+
+        if (!attempt.ReplayRejectedVerifierResultRecorded)
             return decision;
 
         var measurement = GateReceiptRepeatRunMeasurement.FromCompletedAttempt(attempt);
@@ -2789,7 +2800,43 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 attempt.GoalId, measurement.EventDetail(), attempt.CompletedAt, measurement.EventId) == false)
             return ConductorParallelAcceptanceAttemptDecision.Running(attempt);
 
-        return decision with { RepeatRunMeasurement = measurement };
+        return decision with { Attempt = attempt, RepeatRunMeasurement = measurement };
+    }
+
+    private ConductorParallelAcceptanceAttempt RecoverSupersededVerifierResult(
+        ConductorParallelAcceptanceAttempt attempt)
+    {
+        ConductorParallelAcceptanceRunArtifact? artifact;
+        try
+        {
+            artifact = JsonSerializer.Deserialize<ConductorParallelAcceptanceRunArtifact>(
+                ReadAllTextSharedWithRetry(attempt.ResultPath), JsonOptions);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return attempt;
+        }
+        catch (JsonException ex)
+        {
+            TryAppendAttemptLog(attempt.StderrPath, $"Could not recover superseded verifier result: {ex.Message}{Environment.NewLine}");
+            return attempt;
+        }
+
+        if (artifact is not { Kind: "accepted", Acceptance: not null })
+            return attempt;
+
+        lock (MetadataWriteGate)
+        {
+            var current = ReadCanonicalAttempt(attempt.MetadataPath, attempt.GoalId);
+            if (current.AttemptId != attempt.AttemptId)
+                throw new InvalidDataException("Superseded acceptance attempt changed before verifier result recovery.");
+            if (current.ReplayRejectedVerifierResultRecorded)
+                return current;
+
+            var updated = current with { ReplayRejectedVerifierResultRecorded = true };
+            WriteAttemptFile(updated);
+            return updated;
+        }
     }
 
     private const string ProcessHandleFaultKind = "process-handle-fault";

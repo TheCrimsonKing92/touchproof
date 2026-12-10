@@ -184,6 +184,51 @@ public sealed class PassedReceiptReplayVerdictTests(ITestOutputHelper output) : 
     }
 
     [Fact]
+    public void SupersededAttemptRecoversPublishedVerifierResultAfterRestart()
+    {
+        using var scene = new Scene();
+        scene.ChangeProofInput("replay-context");
+        var gate = new ConductorParallelAcceptanceAttemptCompletionGateForTests();
+        ConductorParallelAcceptanceAttemptDecision? recovered = null;
+        var coordinator = scene.CreateCoordinator(gate, resultPublishedForTests: published =>
+        {
+            var restarted = scene.CreateCoordinator(gate, isProcessAlive: _ => false);
+            var pending = scene.ReadLatest(restarted);
+            Assert.Equal(published.AttemptId, pending.AttemptId);
+            Assert.Equal(Changed, pending.SupersedingMainHeadSha);
+            Assert.Equal(scene.Receipt.AttemptId, pending.ReplayRejectedPriorAttemptId);
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, pending.Outcome);
+            Assert.Null(pending.CompletedAt);
+            Assert.False(pending.ReplayRejectedVerifierResultRecorded);
+            Assert.True(File.Exists(pending.ResultPath));
+            Assert.False(File.Exists(pending.ExitCodePath));
+            recovered = restarted.ObserveExistingAttempt(pending, scene.Candidate);
+        });
+        var started = scene.EvaluateLaunch(coordinator, verifierPassed: false);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, started.Kind);
+        Assert.True(coordinator.RequestSupersededMainStop(started.Attempt, Changed));
+
+        gate.CompleteAllForTests();
+
+        var completed = Assert.IsType<ConductorParallelAcceptanceAttemptDecision>(recovered);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, completed.Kind);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Faulted, completed.Attempt.Outcome);
+        Assert.True(Assert.IsType<AcceptanceExecutionIdentityChangedException>(completed.Run?.Exception).IsChangedIdentity);
+        Assert.Equal(started.Attempt.AttemptId, completed.Attempt.AttemptId);
+        Assert.Equal(1, scene.VerifierInvocations);
+
+        var nextCoordinator = scene.CreateCoordinator(gate, isProcessAlive: _ => false);
+        var stored = scene.ReadLatest(nextCoordinator);
+        Assert.True(stored.ReplayRejectedVerifierResultRecorded);
+        Assert.Equal(VerifierElapsedMilliseconds, AssertRepeatRun(scene, stored));
+        var reobserved = nextCoordinator.ObserveExistingAttempt(stored, scene.Candidate);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, reobserved.Kind);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Faulted, reobserved.Attempt.Outcome);
+        AssertRepeatRun(scene, stored);
+        Assert.Equal(2, scene.AttemptCount);
+    }
+
+    [Fact]
     public void DurableEarlyCompletionDoesNotReportVerifierWork()
     {
         using var scene = new Scene();
@@ -364,12 +409,15 @@ public sealed class PassedReceiptReplayVerdictTests(ITestOutputHelper output) : 
             ConductorParallelAcceptanceAttemptCompletionGateForTests? completionGate = null,
             bool journalBindingHold = false,
             Action? beforeRequiredEventDrain = null,
-            ConductorParallelAcceptanceTryRunPreSlot? tryRunPreSlot = null) =>
+            ConductorParallelAcceptanceTryRunPreSlot? tryRunPreSlot = null,
+            Func<int, bool>? isProcessAlive = null,
+            Action<ConductorParallelAcceptanceAttempt>? resultPublishedForTests = null) =>
             new(_attemptsRoot, TrunkBranchName.Default, executionDirectory: journalBindingHold ? _root : null,
-                utcNow: () => _clock, isProcessAlive: _ => true, runInline: completionGate is null,
+                utcNow: () => _clock, isProcessAlive: isProcessAlive ?? (_ => true), runInline: completionGate is null,
                 tryRunPreSlot: tryRunPreSlot, attemptCompletionGateForTests: completionGate,
                 acquireStableSlotLease: (_, _) => null,
                 conductEventLogWriter: new ConductEventLogWriter(_eventPath, beforeRequiredEventDrain: beforeRequiredEventDrain),
+                resultPublishedForTests: resultPublishedForTests,
                 replayVerdictObservedForTests: (path, verdict) => Verdicts.Add((path, verdict)));
 
         public ConductorParallelAcceptanceAttemptDecision EvaluateLaunch(
