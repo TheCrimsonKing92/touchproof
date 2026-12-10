@@ -143,7 +143,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         var verdict = EvaluatePassedReceipt(attempt, currentCandidate, PassedReceiptReplayPairPolicy.MainAdvanceCarry);
         if (verdict.PendingGateEvidence is { } pending)
         {
-            var replay = ConductorParallelAcceptanceAttemptDecision.Completed(attempt, verdict.Run!);
+            var replay = ConductorParallelAcceptanceAttemptDecision.Replayed(attempt, verdict.Run!);
             var failure = reconcileEvidence?.Invoke(replay) == true
                 ? PassedReceiptReplayVerdict.CheckAfterReconciliation(attempt, currentCandidate.Goal)
                 : pending;
@@ -154,7 +154,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         _replayVerdictObservedForTests?.Invoke("landing", verdict);
         if (!verdict.Replayable)
             return null;
-        var decision = ConductorParallelAcceptanceAttemptDecision.Completed(attempt, verdict.Run!);
+        var decision = ConductorParallelAcceptanceAttemptDecision.Replayed(attempt, verdict.Run!);
         var result = apply(decision);
         if (result?.Outcome is ConductorAdvanceOutcome.Executed { Description: var message } &&
             message.StartsWith("Landed:", StringComparison.Ordinal))
@@ -192,6 +192,6 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             : PassedReceiptReplayVerdict.IncompatibleDispatch(dispatchKind);
         _replayVerdictObservedForTests?.Invoke("launch", verdict);
         failure = verdict.Failure;
-        return verdict.Replayable ? ConductorParallelAcceptanceAttemptDecision.Completed(attempt, verdict.Run!) : null;
+        return verdict.Replayable ? ConductorParallelAcceptanceAttemptDecision.Replayed(attempt, verdict.Run!) : null;
     }
 }
