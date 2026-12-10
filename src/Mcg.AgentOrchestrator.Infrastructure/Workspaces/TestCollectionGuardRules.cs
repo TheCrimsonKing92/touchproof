@@ -9,6 +9,7 @@ internal static class TestCollectionGuardRules
     public const string IsolatedCollectionRule = "isolated-collection";
     internal const string ExemptionsRelativePath = "config/isolated-collection-exemptions.json";
     internal const string DotnetBuildSlotsLaneName = "Dotnet build slots";
+    internal const string DotnetBuildSlotsConstraint = "DotnetBuildSlots";
     internal const string DotnetBuildSlotsCollection = "DotnetBuildSlots";
 
     private const string ExplicitPlacementHint =
@@ -67,6 +68,15 @@ internal static class TestCollectionGuardRules
                 $"Add [Xunit.Collection(\"{isolatedCollection}\")] or a named exemption with a reason in {ExemptionsRelativePath}."))
             .ToArray();
     }
+
+    internal static IReadOnlyList<TestCollectionGuardViolation> FindUnisolatedDotnetBuildSlotClasses(
+        IReadOnlyList<AcceptanceTestClassDescriptor> descriptors, IEnumerable<string> exemptClassNames) =>
+        FindUnisolatedClasses(descriptors.Where(item => item.Constraint == DotnetBuildSlotsConstraint),
+                item => item.Collection == DotnetBuildSlotsCollection, exemptClassNames)
+            .Select(item => new TestCollectionGuardViolation(IsolatedCollectionRule, item.FullName, item.Collection,
+                [], [DotnetBuildSlotsConstraint],
+                $"Add [Xunit.Collection(\"{DotnetBuildSlotsCollection}\")] or a named exemption with a reason in {ExemptionsRelativePath}."))
+            .ToArray();
 
     // Reflected guards can supply their existing set-based isolation predicate after resolving lane members.
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> FindUnisolatedClasses(

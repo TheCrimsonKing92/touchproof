@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSharedApparatusInvalidation
     : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

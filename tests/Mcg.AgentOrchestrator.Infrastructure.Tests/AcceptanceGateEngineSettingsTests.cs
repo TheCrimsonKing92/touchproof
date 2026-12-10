@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
 [LiveTreeStructural]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class AcceptanceGateEngineSettingsTests
 {
     private GoalAcceptanceVerifierTestOverrides TestOverrides { get; } = new();
@@ -101,8 +102,8 @@ public sealed class AcceptanceGateEngineSettingsTests
         Xunit.Assert.Equal(3, settings.MaxConcurrentShards);
     }
 
-    [Xunit.Fact(DisplayName = "AcceptanceGateEngine_checked_in_manifest_splits_heavy_lanes_without_narrowing_coverage")]
-    public void AcceptanceGateEngineCheckedInManifestSplitsHeavyLanesWithoutNarrowingCoverage()
+    [Xunit.Fact(DisplayName = "AcceptanceGateEngine_checked_in_manifest_uses_constraints")]
+    public void AcceptanceGateEngineCheckedInManifestUsesConstraints()
     {
         var repositoryRoot = InfrastructureTestSupport.FindRepositoryRoot();
         var settings = AcceptanceGateEngineSettings.Load(repositoryRoot);
@@ -111,46 +112,12 @@ public sealed class AcceptanceGateEngineSettingsTests
         Xunit.Assert.Equal(5, settings.MaxConcurrentShards);
         Xunit.Assert.Equal(5, settings.PartitionVerdictFullRerunEveryN);
         Xunit.Assert.Equal(AcceptanceGateEngineSettings.DefaultOutputCaptureLimitBytes, settings.OutputCaptureLimitBytes);
-        Xunit.Assert.NotEmpty(settings.InfrastructureTestLanes);
+        Xunit.Assert.Empty(settings.InfrastructureTestLanes);
+        Xunit.Assert.NotEmpty(settings.BalancedLanePool!.IsolationConstraints!);
+        Xunit.Assert.NotEmpty(startupContract.InfrastructureLaneNames);
         using var manifestDocument = System.Text.Json.JsonDocument.Parse(
             File.ReadAllText(Path.Combine(repositoryRoot, "config", "acceptance-manifest.json")));
         Xunit.Assert.Equal(manifestDocument.RootElement.GetProperty("checks").GetArrayLength(), startupContract.ManifestCheckCount);
-        var manifestLanes = manifestDocument.RootElement
-            .GetProperty("engine")
-            .GetProperty("infrastructureTestLanes")
-            .EnumerateArray()
-            .ToArray();
-        Xunit.Assert.Equal(manifestLanes.Length, settings.InfrastructureTestLanes.Count);
-        Xunit.Assert.Equal(
-            manifestLanes.Select(lane => lane.GetProperty("name").GetString()),
-            settings.InfrastructureTestLanes.Select(lane => lane.Name));
-        Xunit.Assert.All(
-            manifestLanes,
-            lane => Xunit.Assert.True(
-                lane.TryGetProperty("estimatedSerialSeconds", out _),
-                $"Checked-in lane '{lane.GetProperty("name").GetString()}' must explicitly declare a serial-duration estimate."));
-        Xunit.Assert.All(
-            settings.InfrastructureTestLanes,
-            lane => Xunit.Assert.True(
-                lane.EstimatedSerialSeconds > 0 && double.IsFinite(lane.EstimatedSerialSeconds),
-                $"Checked-in lane '{lane.Name}' must carry a positive finite serial-duration estimate."));
-        var scannedClasses = AcceptanceTestClassSourceScanner.Scan(repositoryRoot);
-        Xunit.Assert.NotEmpty(scannedClasses);
-        Xunit.Assert.Empty(AcceptanceManifestLaneInvariants.FindViolations(settings.InfrastructureTestLanes, scannedClasses));
-        var partitionLaneNames = manifestDocument.RootElement.GetProperty("engine")
-            .GetProperty("localTestPartitions").EnumerateArray()
-            .SelectMany(partition => partition.GetProperty("laneNames").EnumerateArray())
-            .Select(name => name.GetString()!).ToArray();
-        var runnableTypes = typeof(AcceptanceGateEngineSettingsTests).Assembly.GetTypes()
-            .Where(IsRunnableTestClass).ToArray();
-        LanePlacementAssertions.AssertGroup(
-            settings.InfrastructureTestLanes,
-            ["Worker profiles", "Worker dispatch fixtures A", "Worker dispatch fixtures B", "Worker dispatch fixtures C"],
-            partitionLaneNames, runnableTypes);
-        LanePlacementAssertions.AssertGroup(
-            settings.InfrastructureTestLanes,
-            ["Goal acceptance verifier", "Goal acceptance build slots A", "Goal acceptance build slots B", "Goal acceptance build slots C"],
-            partitionLaneNames, runnableTypes);
 
         const string providerProject =
             "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProviderEnvironment/" +
@@ -261,49 +228,6 @@ public sealed class AcceptanceGateEngineSettingsTests
         {
             Directory.Delete(root, recursive: true);
         }
-    }
-
-    [Xunit.Fact(DisplayName = "AcceptanceGateEngine_checked_in_lanes_partition_every_runnable_class")]
-    public void AcceptanceGateEngineCheckedInLanesPartitionEveryRunnableClass()
-    {
-        var settings = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot());
-        var runnableClasses = typeof(AcceptanceGateEngineSettingsTests).Assembly
-            .GetTypes()
-            .Where(IsRunnableTestClass)
-            .OrderBy(type => type.FullName, StringComparer.Ordinal)
-            .ToArray();
-
-        AssertLanePartitionInvariants(settings, runnableClasses);
-    }
-
-    [Xunit.Theory]
-    [Xunit.InlineData("unowned-key")]
-    [Xunit.InlineData("unshared-collection")]
-    [Xunit.InlineData("missing-host-key")]
-    public void LocalHostSplit_InvalidSharedBuildSlotKey_RejectsPartition(string mutation)
-    {
-        var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot())
-            .InfrastructureTestLanes.Select(lane =>
-                mutation == "unowned-key" && lane.Name == "Dotnet build slots"
-                    ? lane with { OwnedCollections = [] }
-                    : mutation == "missing-host-key" && lane.Name == "Dotnet build slots local-only"
-                        ? lane with { ExclusiveResourceKeys = ["xunit:DotnetBuildSlots"] }
-                        : lane).ToArray();
-        var runnableClasses = typeof(AcceptanceGateEngineSettingsTests).Assembly.GetTypes()
-            .Where(IsRunnableTestClass)
-            .Where(type => type != typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout) &&
-                type != typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure) &&
-                type != typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffBreakawayFallback))
-            .Where(type => mutation != "unshared-collection" ||
-                type.GetCustomAttribute<Xunit.CollectionAttribute>(inherit: true)?.Name !=
-                    TestCollections.DotnetBuildEnvironmentManagerStaticHooks ||
-                type == typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLockAttribution))
-            .ToArray();
-        var error = Xunit.Assert.Throws<InvalidDataException>(() => AssertLanePartitionInvariants(
-            new AcceptanceGateEngineSettings { InfrastructureTestLanes = lanes }, runnableClasses));
-
-        Xunit.Assert.Contains("Acceptance lane 'Dotnet build slots local-only'", error.Message);
-        Xunit.Assert.Contains("exclusive resource key 'xunit:DotnetBuildSlots'", error.Message);
     }
 
     [Xunit.Fact(DisplayName = "AcceptanceGateEngine_lane_partition_rejects_duplicate_assignment")]
@@ -445,12 +369,8 @@ public sealed class AcceptanceGateEngineSettingsTests
             .Where(attribute => attribute is { DisableParallelization: true })
             .Select(attribute => attribute!.Name)
             .ToHashSet(StringComparer.Ordinal);
-        var resolvedLanes = AcceptanceLaneMembership.ResolveOwnedCollections(
-            settings.InfrastructureTestLanes, testAssembly.GetTypes()
-                .Where(IsRunnableTestClass)
-                .Select(type => new AcceptanceTestClassDescriptor(type.FullName ?? type.Name,
-                    type.GetCustomAttribute<Xunit.CollectionAttribute>(inherit: true)?.Name))
-                .ToArray());
+        var resolvedLanes = AcceptanceInfrastructureLaneResolver.ResolveExecution(
+            settings, InfrastructureTestSupport.FindRepositoryRoot()).Lanes;
         var mappedTestClasses = testAssembly
             .GetTypes()
             .Where(IsRunnableTestClass)
@@ -489,20 +409,6 @@ public sealed class AcceptanceGateEngineSettingsTests
                 .Select(entry => entry.Lane)
                 .DistinctBy(lane => lane.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            if (collection.Key == TestCollections.JobAccounting)
-            {
-                // Owner-approved key removal applies only to these three process-isolated lanes.
-                string[] splitLaneNames = ["Goal acceptance build slots A", "Goal acceptance build slots B",
-                    "Goal acceptance build slots C"];
-                var splitLanes = lanes.Where(lane => splitLaneNames.Contains(lane.Name, StringComparer.Ordinal))
-                    .ToArray();
-                Xunit.Assert.Equal(splitLaneNames.Order(StringComparer.Ordinal),
-                    splitLanes.Select(lane => lane.Name).Order(StringComparer.Ordinal));
-                Xunit.Assert.All(splitLanes, lane => Xunit.Assert.Empty(lane.ExclusiveResourceKeys));
-                lanes = lanes.Except(splitLanes).ToArray();
-                var verifier = Xunit.Assert.Single(lanes, lane => lane.Name == "Goal acceptance verifier");
-                Xunit.Assert.Contains("xunit:JobAccounting", verifier.ExclusiveResourceKeys);
-            }
             if (lanes.Length < 2 || processLocalCollections.Contains(collection.Key))
             {
                 continue;

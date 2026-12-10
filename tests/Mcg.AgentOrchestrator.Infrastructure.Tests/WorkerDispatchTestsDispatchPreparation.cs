@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Text.Json;
 
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestSupport
 {
     [Xunit.Theory]

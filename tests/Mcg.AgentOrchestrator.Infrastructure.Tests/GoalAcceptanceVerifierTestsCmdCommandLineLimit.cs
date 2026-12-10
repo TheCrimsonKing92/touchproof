@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsCmdCommandLineLimit : GoalAcceptanceVerifierTestBase
 {
     [Fact]

@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 using static ConductorDriverTests;
 
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsUnappliedExitStream : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsUnappliedExitStream(ITestOutputHelper output) : base(output)

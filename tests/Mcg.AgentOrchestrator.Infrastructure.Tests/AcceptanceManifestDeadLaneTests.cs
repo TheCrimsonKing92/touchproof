@@ -3,15 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: immutable manifest/source reads and in-memory mutations only.
 public sealed class AcceptanceManifestDeadLaneTests
 {
-    private static readonly string[] LiveReaderExemptions =
-    [
-        // TestCollectionGuardRules.FindLaneViolations needs the raw complement;
-        // AcceptanceBalancedLanePoolSettings.Validate requires the pool-eligible lane.
-        "Remainder",
-        // ImpactReplayExecutionSource.IsDefaultFloor and ExperimentReplaySelection.IsFloor
-        // use this lane's name and filter to preserve the process-spawning selection floor.
-        "Process spawning parallel"
-    ];
+    private static readonly string[] LiveReaderExemptions = [];
 
     [Fact]
     public void ShippedManifest_EveryDeclarationIsExecutedOrHasALiveReader()

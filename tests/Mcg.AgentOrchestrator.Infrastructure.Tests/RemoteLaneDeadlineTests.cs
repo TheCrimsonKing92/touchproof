@@ -4,6 +4,7 @@ using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.Accept
 
 // Scenario-owned roots, injected clocks/executors, and leased build slots.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class RemoteLaneDeadlineTests
 {
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromMinutes(40);

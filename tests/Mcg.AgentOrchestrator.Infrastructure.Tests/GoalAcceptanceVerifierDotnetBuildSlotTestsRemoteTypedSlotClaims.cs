@@ -6,6 +6,7 @@ using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.Accept
 
 // Parallel safe: private repositories, executors and overrides; gate runs own stable-slot leases.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteTypedSlotClaims
 {
     [Fact]

@@ -8,6 +8,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class MtpTestRunnerScriptTests
 {
     private static readonly AsyncLocal<InvocationCounterScope?> ActiveInvocationCounters = new();
@@ -185,22 +186,15 @@ public sealed class MtpTestRunnerScriptTests
     [Xunit.Fact]
     public void ManagedProjectRebuildCasesRouteOnlyToBuildSystemChangeLane()
     {
-        var lanes = AcceptanceGateEngineSettings.Load(RepositoryRoot()).InfrastructureTestLanes;
-        var descriptors = new[]
-        {
-            new AcceptanceTestClassDescriptor(typeof(MtpTestRunnerScriptTests).FullName!, TestCollections.ProcessSpawning),
-            new AcceptanceTestClassDescriptor(typeof(MtpTestRunnerScriptTestsManagedProjectRebuild).FullName!, TestCollections.ProcessSpawning)
-        };
-        var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, descriptors);
-        var rebuildLane = Xunit.Assert.Single(resolved, lane => lane.Name == "Mtp managed project rebuild");
-        Xunit.Assert.True(rebuildLane.RequiresBuildSystemChange);
-        var rebuildMatches = AcceptanceLaneMembership.LanesIncluding(resolved,
-            typeof(MtpTestRunnerScriptTestsManagedProjectRebuild).FullName!);
-        Xunit.Assert.Contains(rebuildMatches, lane => lane.Name == rebuildLane.Name);
-        Xunit.Assert.DoesNotContain(rebuildMatches, lane => lane.Name == "Process spawning");
-        var ordinaryMatches = AcceptanceLaneMembership.LanesIncluding(resolved, typeof(MtpTestRunnerScriptTests).FullName!);
-        Xunit.Assert.Contains(ordinaryMatches, lane => lane.Name == "Process spawning");
-        Xunit.Assert.DoesNotContain(ordinaryMatches, lane => lane.Name == rebuildLane.Name);
+        var root = RepositoryRoot();
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(AcceptanceGateEngineSettings.Load(root), root).Lanes;
+        var rebuild = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes,
+            typeof(MtpTestRunnerScriptTestsManagedProjectRebuild).FullName!));
+        Assert.Equal("MtpManagedProjectRebuild 1", rebuild.Name);
+        Assert.True(rebuild.RequiresBuildSystemChange);
+        var ordinary = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, typeof(MtpTestRunnerScriptTests).FullName!));
+        Assert.Equal("ProcessSpawningSerialized 1", ordinary.Name);
+        Assert.False(ordinary.RequiresBuildSystemChange);
     }
 
     private static (string Project, string TestClass) InlineDataPair(System.Reflection.CustomAttributeData attribute)
@@ -910,39 +904,27 @@ public sealed class MtpTestRunnerScriptTests
     }
 
     [Xunit.Fact]
-    public void LocalPartitions_CollectionOwners_KeepEveryScannedMember()
+    public void LocalPartitions_ConstraintPredicatesTranslateToManagedArguments()
     {
         var root = RepositoryRoot();
         var module = Path.Combine(root, "scripts", "MtpTestRunner.psm1").Replace("'", "''", StringComparison.Ordinal);
         var manifest = Path.Combine(root, "config", "acceptance-manifest.json").Replace("'", "''", StringComparison.Ordinal);
         var command = $"$ErrorActionPreference = 'Stop'; Import-Module '{module}' -Force; " +
-            $"$manifest = Read-MtpTestManifest '{manifest}'; " +
-            $"$partitions = @(Get-MtpLocalPartitions $manifest -RepositoryRoot '{root.Replace("'", "''")}'); " +
-            "$conductor = @($partitions | Where-Object Name -eq 'Conductor')[0]; " +
-            "$result = @{ lanes = @($conductor.Lanes | ForEach-Object { @{ name = $_.name; filter = $_.filter } }); " +
-            "filters = @($conductor.Filters) }; $result | ConvertTo-Json -Depth 5 -Compress";
+            $"$partitions = @(Get-MtpLocalPartitions (Read-MtpTestManifest '{manifest}')); " +
+            "$result = foreach ($partition in $partitions) { " +
+            "foreach ($filter in $partition.Filters) { " +
+            "@{ Name = $partition.Name; Args = @(ConvertTo-MtpFilterArguments $filter) } } }; " +
+            "ConvertTo-Json -InputObject @($result) -Compress";
         var result = RunPowerShellCommand(root, command);
         Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
         using var document = JsonDocument.Parse(result.Stdout.Trim());
-        var classes = AcceptanceTestClassSourceScanner.Scan(root);
-        Assert.NotEmpty(classes);
-        var owners = AcceptanceGateEngineSettings.Load(root).InfrastructureTestLanes
-            .Where(AcceptanceLaneMembership.IsFilterlessCollectionOwner).ToArray();
-        Assert.NotEmpty(owners);
-        var partitionLanes = document.RootElement.GetProperty("filters").EnumerateArray()
-            .Select((item, index) => new AcceptanceTestLane($"partition filter {index}", item.GetString()!)).ToArray();
-        foreach (var owner in owners)
-        {
-            var lane = Assert.Single(document.RootElement.GetProperty("lanes").EnumerateArray(),
-                item => item.GetProperty("name").GetString() == owner.Name);
-            var matches = AcceptanceLaneMembership.CreateClassMatcher(new(owner.Name, lane.GetProperty("filter").GetString()!));
-            var expected = classes.Where(item => item.Collection is not null && owner.OwnedCollections.Contains(item.Collection))
-                .Select(item => item.FullName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            Assert.NotEmpty(expected);
-            Assert.Equal(expected, classes.Where(item => matches(item.FullName)).Select(item => item.FullName)
-                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
-            Assert.All(expected, name => Assert.NotEmpty(AcceptanceLaneMembership.LanesIncluding(partitionLanes, name)));
-        }
+        var lanes = document.RootElement.EnumerateArray().ToArray();
+        Assert.Contains(lanes, lane => lane.GetProperty("Name").GetString() == "WorkerDispatch" &&
+            lane.GetProperty("Args").EnumerateArray().Select(item => item.GetString())
+                .SequenceEqual(["--filter-trait", "Isolation=EnvMutation", "--filter-not-trait", "Category=HostIntegration"]));
+        Assert.Contains(lanes, lane => lane.GetProperty("Name").GetString() == "Remainder" &&
+            lane.GetProperty("Args").EnumerateArray().Chunk(2).Any(pair =>
+                pair[0].GetString() == "--filter-not-trait" && pair[1].GetString() == "Isolation=EnvMutation"));
     }
 
     [Xunit.Fact]
@@ -3141,8 +3123,9 @@ public sealed class MtpTestRunnerScriptTests
 // - Mcg.AgentOrchestrator.Infrastructure.Tests: ProcessStartInfoSourceGuardTests.
 // - Mcg.AgentOrchestrator.Infrastructure.ProviderEnvironment.Tests: ProviderDefaultTests.
 // - Mcg.AgentOrchestrator.Infrastructure.Cli.Tests: CliArgumentNormalizationTests.
-[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Collection("MtpManagedProjectRebuild")]
 [Xunit.Trait("Category", "AcceptanceOptIn")]
+[Xunit.Trait("Isolation", "MtpManagedProjectRebuild")]
 public sealed class MtpTestRunnerScriptTestsManagedProjectRebuild
 {
     [Xunit.Theory(DisplayName = "Managed_MTP_runner_executes_large_repository_test_projects_after_isolated_build")]

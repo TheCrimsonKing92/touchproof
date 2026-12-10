@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Probe = SourceRevertedDeclaredProbeFixture;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSourceRevertedDeclaredSet : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Fact]

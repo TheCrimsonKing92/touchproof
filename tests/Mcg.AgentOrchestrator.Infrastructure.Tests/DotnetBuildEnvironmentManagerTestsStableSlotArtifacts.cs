@@ -8,6 +8,7 @@ using Microsoft.Win32.SafeHandles;
 using static DotnetBuildEnvironmentManagerTests;
 
 [Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsStableSlotArtifacts : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Xunit.Fact]

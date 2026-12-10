@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStaleProcessReconcile : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsStaleProcessReconcile(ITestOutputHelper output) : base(output)

@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests.ProcessTreeGuiSuppressionTests;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class ProcessErrorModeEventObserverTests : IDisposable
 {
     private static readonly TimeSpan DeadlockGuard = TimeSpan.FromSeconds(30);

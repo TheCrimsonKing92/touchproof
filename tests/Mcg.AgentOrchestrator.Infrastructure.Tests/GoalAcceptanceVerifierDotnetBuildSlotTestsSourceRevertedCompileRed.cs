@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSourceRevertedCompileRed : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string CompilerOutput = "error CS1061: Other has no AddedMember\nerror CS0246: AddedType could not be found";

@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static RemoteLaneTakeoverGateFixture;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTests
 {
     private const string LocalSelector = "Lane0Tests.Executes";

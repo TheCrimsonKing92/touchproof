@@ -8,6 +8,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerProcessJobsTests : IDisposable
 {
     private const string NegativeWaitAssertionExemption = "test-design-discipline: allow-negative-wait";

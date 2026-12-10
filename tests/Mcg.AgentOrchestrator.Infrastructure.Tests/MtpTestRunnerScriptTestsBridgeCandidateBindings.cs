@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class MtpTestRunnerScriptTestsBridgeCandidateBindings
 {
     [Xunit.Fact]

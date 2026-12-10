@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Uses the same stable-slot and verifier override isolation as the existing claim tests.
 [Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorSlots : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Fact]

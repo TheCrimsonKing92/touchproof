@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class ConductorLoopHandoffTests
 {
     [Fact(DisplayName = "ConductorLoopHandoff_real_successor_process_signals_readiness_before_incumbent_returns")]

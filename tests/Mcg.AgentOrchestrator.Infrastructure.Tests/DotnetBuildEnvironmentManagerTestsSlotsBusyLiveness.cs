@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsSlotsBusyLiveness : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Fact]

@@ -62,25 +62,22 @@ public sealed class SlotFixtureCollectionGuardTests
         Assert.Empty(StaleExceptions(CollectionExceptions, candidates, users));
         Assert.Empty(users.Where(type => DeclaredCollection(type) != TestCollections.JobAccounting &&
             !CollectionExceptions.ContainsKey(type.Name)));
-        var lanes = AcceptanceGateEngineSettings.Load(repository).InfrastructureTestLanes;
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(AcceptanceGateEngineSettings.Load(repository), repository).Lanes;
         foreach (var user in users.Where(type => DeclaredCollection(type) == TestCollections.JobAccounting))
             Assert.Contains(AcceptanceLaneMembership.LanesIncluding(lanes, user.FullName!),
-                lane => lane.Name is "Goal acceptance build slots A" or "Goal acceptance build slots B" or
-                    "Goal acceptance build slots C" or "Goal acceptance verifier");
+                lane => lane.Name.StartsWith("GoalAcceptanceVerifier ", StringComparison.Ordinal));
     }
 
     [Xunit.Fact]
     public void Scenario_users_declare_job_accounting_and_use_build_slot_lane()
     {
         var repository = VerifiedRepositoryRoot.Find();
-        var lanes = AcceptanceGateEngineSettings.Load(repository).InfrastructureTestLanes;
-        var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, repository);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(AcceptanceGateEngineSettings.Load(repository), repository).Lanes;
         foreach (var type in ScenarioUsers)
         {
             Assert.Equal(TestCollections.JobAccounting, DeclaredCollection(type));
-            foreach (var membership in new[] { lanes, resolved })
-                Assert.Equal("Goal acceptance build slots C", Assert.Single(
-                    AcceptanceLaneMembership.LanesIncluding(membership, type.FullName!)).Name);
+            Assert.StartsWith("GoalAcceptanceVerifier ", Assert.Single(
+                AcceptanceLaneMembership.LanesIncluding(lanes, type.FullName!)).Name);
         }
     }
 
@@ -92,10 +89,6 @@ public sealed class SlotFixtureCollectionGuardTests
         Assert.All(candidates, type => Assert.False(IsLiveTestClass(type)));
         var violations = FindViolations(candidates, typeof(GoalAcceptanceVerifierDotnetBuildSlotTests), _ => null);
         Assert.Equal(new[] { typeof(Controls.NestedSlotUser), typeof(Controls.UnattributedSlotUser) }, violations);
-        // The lane-contract guard enumerates hidden classes too, even though xunit cannot discover them.
-        var lanes = AcceptanceGateEngineSettings.Load(VerifiedRepositoryRoot.Find()).InfrastructureTestLanes;
-        Assert.Equal("Goal acceptance build slots C", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(Controls.GoalAcceptanceVerifierDotnetBuildSlotTestsAttributedSlotUser).FullName!)).Name);
         var stale = new Dictionary<string, (string, string)>
         {
             ["MissingUser"] = ("OtherCollection", "Synthetic missing class.")
@@ -218,6 +211,7 @@ public sealed class SlotFixtureCollectionGuardTests
         }
 
         [Xunit.Collection(TestCollections.JobAccounting)]
+        [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
         public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsAttributedSlotUser : SyntheticSlotFixture
         {
             [Xunit.Fact] public void Sample() { }

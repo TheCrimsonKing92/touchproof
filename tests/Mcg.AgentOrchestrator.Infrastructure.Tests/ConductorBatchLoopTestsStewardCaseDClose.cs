@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
 // Parallel-safe: all stores and files belong to a unique StewardCaseDHarness root.
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStewardCaseDClose
 {
     [Xunit.Fact]

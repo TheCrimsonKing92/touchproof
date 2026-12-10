@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class MtpTestRunnerScriptTestsTimeoutPolicy
 {
     [Xunit.Fact]

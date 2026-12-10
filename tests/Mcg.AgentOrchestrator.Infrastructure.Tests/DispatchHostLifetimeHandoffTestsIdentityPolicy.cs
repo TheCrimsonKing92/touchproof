@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 [Xunit.Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class DispatchHostLifetimeHandoffTestsIdentityPolicy
 {
     private static readonly ConcurrentDictionary<string, int> ReservedPids = new(StringComparer.Ordinal);

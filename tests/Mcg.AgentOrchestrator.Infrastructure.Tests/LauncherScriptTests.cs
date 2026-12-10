@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 
 [Xunit.Collection("ProcessSpawning")]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class LauncherScriptTests
 {
     internal static readonly TimeSpan RealProcessFileHangGuard = TimeSpan.FromSeconds(60);

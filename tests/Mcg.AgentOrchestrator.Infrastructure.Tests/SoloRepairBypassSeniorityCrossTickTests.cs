@@ -9,6 +9,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorCrossTickTests;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
 [Xunit.Trait("Category", "CrossTick")]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class SoloRepairBypassSeniorityCrossTickTests
 {
     private const string Bypass = "reason=parallel-acceptance-stalled-oldest-bypass";

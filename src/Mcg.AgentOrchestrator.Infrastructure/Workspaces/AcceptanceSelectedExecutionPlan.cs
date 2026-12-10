@@ -286,6 +286,10 @@ internal sealed record AcceptanceSelectedExecutionPlan(
     }
 
     internal static bool IsDefaultFloor(string name) =>
+        name.StartsWith("ProcessSpawningSerialized ", StringComparison.Ordinal) ||
+        name.StartsWith("ProcessSpawningHostBound ", StringComparison.Ordinal) ||
+        name.StartsWith("ProcessSpawningProcessLocal ", StringComparison.Ordinal) ||
+        name.StartsWith("MtpManagedProjectRebuild ", StringComparison.Ordinal) ||
         name.StartsWith("Process spawning", StringComparison.Ordinal) ||
         name.StartsWith("Isolated process spawning", StringComparison.Ordinal) ||
         name is "Chaos gate" or "Remainder merge train and ratchet";

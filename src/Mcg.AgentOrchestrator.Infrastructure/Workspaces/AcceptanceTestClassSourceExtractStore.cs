@@ -11,7 +11,7 @@ internal sealed class AcceptanceTestClassSourceExtractStore(string directory)
     internal const string DirectoryName = "acceptance-test-class-source-extracts";
     // Bump on changes to serialized extract/ancestry records OR extraction semantics in
     // AcceptanceTestClassSourceScanner and AcceptanceTestClassSourceScannerFactAncestry.
-    internal const int ExtractorVersion = 2;
+    internal const int ExtractorVersion = 3;
 
     internal static AcceptanceTestClassSourceExtractStore? Resolve(string worktreePath)
     {
@@ -73,8 +73,9 @@ internal sealed class AcceptanceTestClassSourceExtractStore(string directory)
         if (extract?.Constants is null || extract.Classes is null ||
             extract.Constants.Any(item => item is null || item.Key is null || item.Value is null) ||
             extract.Classes.Any(item => item is null || item.FullName is null || item.ShortName is null ||
-                !IsUsableExpression(item.Collection) || item.IsolationTraits is null ||
-                !item.IsolationTraits.All(IsUsableExpression))) return false;
+                !IsUsableExpression(item.Collection) || item.Traits is null ||
+                !item.Traits.All(trait => trait is not null && IsUsableExpression(trait.Key) &&
+                    IsUsableExpression(trait.Value)))) return false;
         var ancestry = extract.Ancestry;
         return ancestry is not null && ancestry.Classes is not null && ancestry.GlobalUsings is not null &&
             ancestry.GlobalUsings.All(IsUsableUsing) && ancestry.Classes.All(item =>

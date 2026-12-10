@@ -2,7 +2,8 @@ using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static DotnetBuildEnvironmentManagerTests;
 
-[Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks)]
+[Xunit.Collection("DotnetBuildSlotsHostOnly")]
+[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
 public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLockAttribution : DotnetBuildEnvironmentManagerRootedTestBase
 {
     public static bool RestartManagerAvailable =>

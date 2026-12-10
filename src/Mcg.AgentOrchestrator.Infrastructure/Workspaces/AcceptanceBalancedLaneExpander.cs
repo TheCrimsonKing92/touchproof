@@ -21,7 +21,7 @@ internal static class AcceptanceBalancedLaneExpander
                 HistoryWindow = settings.HistoryWindow,
                 DefaultClassSecondsWhenNoHistory = settings.DefaultClassSecondsWhenNoHistory
             }, modelInputs).Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
-                constraint.ExclusiveResourceKeys, lane.PredictedSeconds)));
+                constraint.ExclusiveResourceKeys, lane.PredictedSeconds, constraint.RequiresBuildSystemChange)));
         var layout = AcceptanceBalancedLanePacker.Pack(pool, medians, settings, modelInputs);
         var balanced = layout.Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
             settings.ExclusiveResourceKeys, lane.PredictedSeconds));
@@ -40,7 +40,9 @@ internal static class AcceptanceBalancedLaneExpander
         var pool = new List<AcceptanceTestClassDescriptor>();
         var constraints = (settings.IsolationConstraints ?? []).ToDictionary(constraint => constraint.Name,
             _ => new List<AcceptanceTestClassDescriptor>(), StringComparer.Ordinal);
-        foreach (var item in classes.DistinctBy(item => item.FullName).OrderBy(item => item.FullName, StringComparer.Ordinal))
+        var orderedClasses = classes.DistinctBy(item => item.FullName)
+            .OrderBy(item => item.FullName, StringComparer.Ordinal).ToArray();
+        foreach (var item in orderedClasses)
         {
             var owners = AcceptanceLaneMembership.LanesIncluding(constrained, item.FullName);
             if (item.Constraint is { } name)
@@ -54,6 +56,15 @@ internal static class AcceptanceBalancedLaneExpander
             }
             if (owners.Count > 1) throw new InvalidDataException($"Test class '{item.FullName}' has multiple constrained lanes.");
             if (owners.Count == 0) pool.Add(item);
+        }
+        foreach (var collection in orderedClasses.Where(item => item.Collection is not null)
+                     .GroupBy(item => item.Collection, StringComparer.Ordinal))
+        {
+            if (!collection.Any(item => item.Constraint is not null) ||
+                collection.Select(item => item.Constraint).Distinct(StringComparer.Ordinal).Count() == 1) continue;
+            var placements = collection.Select(item => $"'{item.FullName}' → '{item.Constraint ?? settings.LaneNamePrefix}'");
+            throw new InvalidDataException(
+                $"Collection '{collection.Key}' has conflicting isolation destinations: {string.Join(", ", placements)}.");
         }
         return (constrained, pool, constraints);
     }
@@ -72,9 +83,10 @@ internal static class AcceptanceBalancedLaneExpander
     }
 
     internal static AcceptanceTestLane CreateMemberLane(string name, IEnumerable<string> members,
-        AcceptanceBalancedLanePoolSettings settings, IReadOnlyList<string> exclusiveResourceKeys, double predictedSeconds = 0) =>
+        AcceptanceBalancedLanePoolSettings settings, IReadOnlyList<string> exclusiveResourceKeys,
+        double predictedSeconds = 0, bool requiresBuildSystemChange = false) =>
         CreateLane(name, string.Join('|', members.Select(member => "FullyQualifiedName=" + member)),
-            settings, exclusiveResourceKeys, predictedSeconds);
+            settings, exclusiveResourceKeys, predictedSeconds) with { RequiresBuildSystemChange = requiresBuildSystemChange };
 
     private static AcceptanceTestLane CreateLane(string name, string filter,
         AcceptanceBalancedLanePoolSettings settings, IReadOnlyList<string> exclusiveResourceKeys, double predictedSeconds = 0) =>

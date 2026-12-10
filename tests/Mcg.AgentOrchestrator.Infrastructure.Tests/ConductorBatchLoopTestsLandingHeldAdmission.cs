@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // The collection isolates the process-wide occupied-width probe.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsLandingHeldAdmission : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsLandingHeldAdmission(ITestOutputHelper output) : base(output) { }

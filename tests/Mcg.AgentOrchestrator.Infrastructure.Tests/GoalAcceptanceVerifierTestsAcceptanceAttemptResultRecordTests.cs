@@ -7,6 +7,7 @@ using Xunit;
 
 // Serial verifier lane: fixture owns its git repo; Crosswalk fixture scopes/restores the prefix env var.
 [Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsAcceptanceAttemptResultRecordTests
 {
     [Theory]
