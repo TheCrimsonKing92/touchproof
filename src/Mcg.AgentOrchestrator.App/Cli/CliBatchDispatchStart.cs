@@ -77,7 +77,7 @@ internal static class CliBatchDispatchStart
         }
     }
 
-    internal static bool StartPrepared(CliExecutionContext context)
+    internal static bool StartPrepared(CliExecutionContext context, IReadOnlySet<TaskId> refreshedTaskIds)
     {
         var started = new Mcg.AgentOrchestrator.App.Application.GoalDispatchOperations().StartDispatches(
             context.Kernel,
@@ -90,7 +90,8 @@ internal static class CliBatchDispatchStart
             checkpointBeforeWorkerStart: (kernel, goalId, taskId, phase) =>
                 ConductorBatchLoop.PersistCriticalDispatchStartOrThrow(
                     context.PersistCriticalGoalCheckpoint, kernel, goalId, taskId, phase),
-            recordDurableGoalBaseline: context.RecordDurableGoalBaseline);
+            recordDurableGoalBaseline: context.RecordDurableGoalBaseline,
+            taskIdsToStart: refreshedTaskIds);
         DispatchResultTextView.PrintProcessBatchResult(context.CurrentGoal!, started);
         if (started.StartFailures?.FirstOrDefault() is { } batchStartFailure)
         {

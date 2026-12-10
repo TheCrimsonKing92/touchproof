@@ -79,9 +79,11 @@ public static partial class GoalWorktrees
         var oldHead = original.Output.Trim();
         GoalWorktreeRebaseResult? result = null;
         string? mergeSha = null;
+        PendingAdditiveMergeValidation? pending = null;
+        WorktreeScanDeadlineFailure? scanDeadline = null;
         if (!CompleteGit(original) || oldHead.Length == 0 ||
             !TryEnsureNoGitOperation(worktreePath, (dir, args) => RunAdditiveGit(dir, args), out _) ||
-            !IsAdditiveCheckoutClean(worktreePath, branch, oldHead))
+            !IsAdditiveCheckoutClean(worktreePath, branch, oldHead, out scanDeadline))
         {
             reason = "rebase-abort-unverified";
             result = AdditiveMergeRecoveryFailure(branch, goalId, reason);
@@ -123,8 +125,14 @@ public static partial class GoalWorktrees
                                         if (materialized.Status == GoalWorktreeRebaseStatus.Rebased)
                                         {
                                             SourceSizeRatchetRetightener.RetightenAndCommit(worktreePath, integratedMain, Prefix(goalId));
-                                            if (IsAdditiveCheckoutClean(worktreePath, branch, ResolveRequiredRef(worktreePath, "HEAD")))
-                                                result = materialized with { Detail = "additive-conflict-auto-merge" };
+                                            var candidate = ResolveRequiredRef(worktreePath, "HEAD");
+                                            pending = PendingAdditiveMergeValidation.Record(worktreePath, oldHead, candidate,
+                                                ratchetOnly: files is [SourceSizeRatchet.SourcePath]);
+                                            if (IsAdditiveCheckoutClean(worktreePath, branch, candidate, out scanDeadline))
+                                            {
+                                                pending.Complete();
+                                                result = materialized with { Detail = AdditiveMergeCompletedDetail };
+                                            }
                                         }
                                     }
                                 }
@@ -140,15 +148,23 @@ public static partial class GoalWorktrees
                 reason = "integration-failed";
             }
 
-            if (result is null)
+            if (result is null && scanDeadline is null)
             {
                 // A commit can have succeeded before later validation failed. Reset also covers that case.
                 _ = RunAdditiveGit(worktreePath, "merge", "--abort");
                 var reset = RunAdditiveGit(worktreePath, "reset", "--hard", oldHead);
-                if (!CompleteGit(reset) || !IsAdditiveCheckoutClean(worktreePath, branch, oldHead) ||
+                if (!CompleteGit(reset) || !IsAdditiveCheckoutClean(worktreePath, branch, oldHead, out scanDeadline) ||
                     !TryEnsureNoGitOperation(worktreePath, (dir, args) => RunAdditiveGit(dir, args), out _))
                     result = AdditiveMergeRecoveryFailure(branch, goalId, reason);
+                else
+                    pending?.Complete();
             }
+        }
+
+        if (scanDeadline is not null)
+        {
+            reason = WorktreeScanDeadlineFailure.Kind;
+            result = AdditiveMergeValidationFailure(branch, goalId, scanDeadline.Describe());
         }
 
         var merged = result?.Status == GoalWorktreeRebaseStatus.Rebased;
@@ -171,15 +187,29 @@ public static partial class GoalWorktrees
 
     private static bool CompleteGit(GitCli.GitResult result) => result.Succeeded && !result.DrainTimedOut;
 
-    internal static bool IsAdditiveCheckoutClean(string path, string branch, string head)
+    internal static bool IsAdditiveCheckoutClean(string path, string branch, string head) =>
+        IsAdditiveCheckoutClean(path, branch, head, out _);
+
+    private static bool IsAdditiveCheckoutClean(string path, string branch, string head,
+        out WorktreeScanDeadlineFailure? scanDeadline) =>
+        TryReadCleanAdditiveHead(path, branch, out var currentHead, out scanDeadline) && currentHead == head;
+
+    private static bool TryReadCleanAdditiveHead(string path, string branch, out string head,
+        out WorktreeScanDeadlineFailure? scanDeadline)
     {
-        var status = WorktreeChangeSetScanner.TryReadStatusOutput(path, "GoalWorktrees.RunAdditiveGit",
-            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: true, out var scanned)
-            ? scanned : RunAdditiveGit(path, "status", "--porcelain=v1", "-z", "--untracked-files=all");
+        head = string.Empty;
+        if (!WorktreeChangeSetScanner.TryReadStatusOutput(path, "GoalWorktrees.RunAdditiveGit",
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: true, out var status, out scanDeadline))
+        {
+            if (scanDeadline is not null)
+                return false;
+            status = RunAdditiveGit(path, "status", "--porcelain=v1", "-z", "--untracked-files=all");
+        }
         var currentHead = RunAdditiveGit(path, "rev-parse", "HEAD");
         var currentBranch = RunAdditiveGit(path, "symbolic-ref", "--short", "HEAD");
+        head = currentHead.Output.Trim();
         return CompleteGit(status) && FilterInternalArtifactStatusEntries(status.Output).Length == 0 && CompleteGit(currentHead) &&
-            currentHead.Output.Trim() == head && CompleteGit(currentBranch) && currentBranch.Output.Trim() == branch;
+            CompleteGit(currentBranch) && currentBranch.Output.Trim() == branch;
     }
 
     private static bool TryPrepareAdditiveMerge(

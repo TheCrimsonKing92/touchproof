@@ -85,6 +85,13 @@ public sealed record AgentCatalog(IReadOnlyList<AgentDefinition> Agents)
         return new AgentCatalog(agents);
     }
 
+    public static AgentCatalog ComposeForAvailableProviders(bool openAi, bool anthropic, AgentCatalog? llamaCpp) =>
+        new([
+            .. openAi ? Default().Agents : [],
+            .. anthropic ? AnthropicDefault().Agents : [],
+            .. llamaCpp?.Agents ?? []
+        ]);
+
     public static AgentCatalog Default()
     {
         static ModelProfile OpenAiBase() =>
@@ -250,6 +257,29 @@ public static class AgentCatalogStore
             File.Replace(tmp, path, bak);
         else
             File.Move(tmp, path);
+    }
+
+    public static bool TryCreateNew(string path, AgentCatalog catalog)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(catalog, _jsonOptions));
+            try
+            {
+                File.Move(tmp, path, overwrite: false);
+                return true;
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                return false;
+            }
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
     }
 
     private static AgentCatalog? TryDeserialize(string path)

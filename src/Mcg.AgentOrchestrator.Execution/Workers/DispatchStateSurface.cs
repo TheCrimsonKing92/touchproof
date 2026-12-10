@@ -262,9 +262,13 @@ public sealed class DispatchStateSurface
             return new DispatchWorktreeState(workingDirectory, true, false, null, null, null, [], "not a git worktree");
         }
 
-        var status = WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchStateSurface.InspectWorktree",
-            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var scanned)
-            ? scanned : GitCli.Run(workingDirectory, "status", "--short", "--untracked-files=all");
+        if (!WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchStateSurface.InspectWorktree",
+            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status, out var deadline))
+        {
+            if (deadline is not null)
+                return new DispatchWorktreeState(workingDirectory, true, true, null, null, null, [], deadline.Describe());
+            status = GitCli.Run(workingDirectory, "status", "--short", "--untracked-files=all");
+        }
         var head = GitCli.Run(workingDirectory, "rev-parse", "--short", "HEAD");
         int? commitsAfterDispatch = null;
         if (dispatchedAt is not null)

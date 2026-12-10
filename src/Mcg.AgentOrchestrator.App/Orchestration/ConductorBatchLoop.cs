@@ -106,6 +106,7 @@ internal sealed partial class ConductorBatchLoop
     private static readonly AsyncLocal<RetryDiagnosticCoalescer?> CurrentRetryDiagnostics = new();
 
     private readonly Func<AgentOrchestratorKernel, DateTimeOffset, IReadOnlyList<GoalId>>? _providerHoldProbe;
+    internal ConductorApiHoldIdentityMigration HoldIdentityMigration { get; init; } = new();
 
     public ConductorBatchLoop(
         Action<AgentOrchestratorKernel>? sweep = null,
@@ -353,6 +354,7 @@ internal sealed partial class ConductorBatchLoop
         (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain)? deferredSelfRelaunch = null;
         int? selfRelaunchRetryAfterTick = null;
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
+        var relaunchGateAdmission = new ConductorRelaunchDrainGateAdmission();
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
             ResolveRelaunchDrainCap(_readRelaunchDrainCap()));
         ConductorUpgradeDrainEpisode? upgradeDrain = null;
@@ -519,8 +521,10 @@ internal sealed partial class ConductorBatchLoop
                 }
             }
 
+            var drainAdmittedLiveGates = relaunchGateAdmission.CountLive(driver);
             var drainHold = new ConductorSelfRelaunchDrainHold(
-                activeDispatches.Value > 0 && !capDecision.Detach && !capDecision.AlreadyDetached, liveGates, drainElapsed);
+                activeDispatches.Value > 0 && !capDecision.Detach && !capDecision.AlreadyDetached, liveGates, drainElapsed,
+                relaunchGateAdmission.AdmittedCount, drainAdmittedLiveGates);
             if (drainHold.ShouldWait)
             {
                 if (drainHold.TimedOut && upgradeDrain?.Current is not
@@ -531,6 +535,7 @@ internal sealed partial class ConductorBatchLoop
                     selfRelaunchRetryAfterTick = totalTicks + 1;
                     (pendingSelfRelaunch, upgradeDrain) = (null, null);
                     selfRelaunchDrainStartedAt = null;
+                    relaunchGateAdmission.Reset();
                 }
                 if (pendingSelfRelaunch is not null)
                 {
@@ -622,6 +627,7 @@ internal sealed partial class ConductorBatchLoop
 
             (pendingSelfRelaunch, upgradeDrain) = (null, null);
             selfRelaunchDrainStartedAt = null;
+            relaunchGateAdmission.Reset();
             selfRelaunchDrainCap.Reset();
             canaryDrain.ResetAfterDeclinedHandoff();
             return new(SelfRelaunchDrainDisposition.Proceed);
@@ -912,7 +918,44 @@ internal sealed partial class ConductorBatchLoop
                         drainIntentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
                             escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
                         foreach (var line in drainIntentBoundary.Lines) EmitProgress(line);
+                        intentBoundary = drainIntentBoundary;
                     }
+                    if (drainOutcome?.HeldForRunningDispatches == true && selfRelaunchDrainStartedAt is { } drainStartedAt)
+                        RunJanitorialPhase("self-relaunch-drain-admission", nextTick, () =>
+                        {
+                            bool WithinDrainAdmissionWindow(int liveGates = 0) => ConductorRelaunchDrainGateAdmission.Decide(
+                                ConductorRelaunchDrainGateAdmission.WorkersOnlyHold(kernel, onlyGoalId), liveGates,
+                                upgradeDrain is not null, selfRelaunchDrainCap.Detached, _utcNow() - drainStartedAt, selfRelaunchDrainCap.Cap);
+                            if (!driver.ParallelAcceptanceEnabled || upgradeDrain is not null || watchSleep.IsStopRequested() ||
+                                !WithinDrainAdmissionWindow(_countLiveGroupedGates()) ||
+                                ConductorRelaunchDrainGateAdmission.HasLiveGates(driver, kernel.Goals))
+                                return false;
+                            var scoped = ConductorWorkingSet.SelectPreWalkGoals(kernel.Goals, onlyGoalId, intentBoundary,
+                                sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals)
+                                .Where(goal => goal.Status == GoalStatus.Verified).ToArray();
+                            var eligibleForGate = ConductorRelaunchDrainGateAdmission.SelectCandidates(driver, scoped,
+                                goal => !intentBoundary.ChangedGoalIds.Contains(goal.Id) && ConductorWorkingSet.IsLoopEligibleGoal(goal, driver, goalProjectionCache));
+                            if (eligibleForGate.Length == 0) return false;
+                            var admission = new ConductorAcceptanceAdmissionHold(_workspace?.OrchestratorDirectory ?? leaseDirectory,
+                                _utcNow, line => EmitProgress(line), () => CountActiveAcceptanceForRestart(kernel, driver), nextTick);
+                            bool Suppress() => admission.Suppress(isDeferringMaxDurationStop, false) ||
+                                !WithinDrainAdmissionWindow() || watchSleep.IsStopRequested();
+                            if (Suppress()) { admission.Acknowledge(); return false; }
+                            List<string> lines = [];
+                            relaunchGateAdmission.Run(driver, eligibleForGate, _utcNow(), () =>
+                            {
+                                using var memo = driver.BeginTestImpactPlanTick();
+                                driver.BeginTick(kernel, nextTick);
+                                RunParallelAcceptanceBatch(eligibleForGate, scoped, scoped.Select(goal => goal.Id).ToHashSet(),
+                                    intentBoundary.ChangedGoalIds, kernel, driver, policy, completedGoals, escalatedGoals,
+                                    nextTick, lines, [], Suppress, drainAdmissionOnly: true);
+                            });
+                            admission.Acknowledge();
+                            foreach (var line in lines) EmitProgress(line);
+                            return TryPersistCheckpoint(persistTick, persistGoalTick, kernel, nextTick, onlyGoalId,
+                                "self-relaunch-drain-admission", null, busyWriteDelay,
+                                checkpointGoalTick: checkpointGoalTick, checkpointHeldGoalIds: checkpointHeldGoals);
+                        });
                     resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId);
                     continue;
                 }
@@ -1012,10 +1055,10 @@ internal sealed partial class ConductorBatchLoop
                 sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals);
             var verifiedGoalIdsAtTickStart = scopedGoals.Where(goal => goal.Status == GoalStatus.Verified)
                 .Select(goal => goal.Id).ToHashSet();
-            var preWalkIntentChangedGoalIds = new HashSet<GoalId>(hostedChangedGoalIds);
-            preWalkIntentChangedGoalIds.UnionWith(intentBoundary.ChangedGoalIds);
-            var unpersistedIntentGoalIds = hostedChangedGoalIds
-                .Concat(intentBoundary.ChangedGoalIds.Except(intentBoundary.DurableGoalIds)).ToHashSet();
+            var preWalkIntentChangedGoalIds = hostedChangedGoalIds.Concat(intentBoundary.ChangedGoalIds).ToHashSet();
+            var changedGoalIds = RunJanitorialPhase("api-hold-identity-migration", nextTick,
+                () => HoldIdentityMigration.Apply(kernel))?.ToHashSet() ?? [];
+            changedGoalIds.UnionWith(hostedChangedGoalIds.Concat(intentBoundary.ChangedGoalIds.Except(intentBoundary.DurableGoalIds)));
 
             var parkedExcludedCount = scopedGoals.Count(g => g.Status == GoalStatus.Parked);
             var terminalExcludedCount = scopedGoals.Count(ConductorWorkingSet.IsPreWalkExcludedTerminalGoal);
@@ -1034,8 +1077,7 @@ internal sealed partial class ConductorBatchLoop
             var admissionClock = StartDiagnosticTimer();
             var admissionCpuStart = ReadProcessCpu();
             var admissionHold = new ConductorAcceptanceAdmissionHold(_workspace?.OrchestratorDirectory ?? leaseDirectory,
-                _utcNow, line => EmitProgress(line), () =>
-                { var active = ConductorMaxDurationSnapshotBuilder.Build(kernel, driver, null, null); return active.Failure is null ? active.Attempts.Count : -1; }, nextTick);
+                _utcNow, line => EmitProgress(line), () => CountActiveAcceptanceForRestart(kernel, driver), nextTick);
             var hasParkedAcceptanceToReconcile = ConductorTickStepLedger.Measure("admission-pre-batch", () => scopedGoals.Any(goal => goal.IsExplicitlyParked &&
                 driver.ParallelAcceptanceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value]).Count > 0));
             if (!drain.IsDraining && eligible.Length == 0 && !hasParkedAcceptanceToReconcile)
@@ -1050,7 +1092,7 @@ internal sealed partial class ConductorBatchLoop
                     !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
-                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0)
+                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0)
                 {
                     totalTicks++;
                     var intentTickLines = new List<string>();
@@ -1062,10 +1104,10 @@ internal sealed partial class ConductorBatchLoop
                     EmitProgress(
                         $"TICK_END tick={totalTicks} advanced=0 held={preWalkIntentChangedGoalIds.Count} escalated=0 done=0",
                         intentTickLines);
-                    var intentStatePersisted = unpersistedIntentGoalIds.Count == 0;
-                    if (unpersistedIntentGoalIds.Count > 0 && checkpointGoalTick is not null)
+                    var intentStatePersisted = changedGoalIds.Count == 0;
+                    if (changedGoalIds.Count > 0 && checkpointGoalTick is not null)
                     {
-                        var requested = unpersistedIntentGoalIds.ToArray();
+                        var requested = changedGoalIds.ToArray();
                         var durable = ApplyCheckpointOutcomes(
                             checkpointGoalTick(kernel, requested),
                             requested,
@@ -1077,32 +1119,32 @@ internal sealed partial class ConductorBatchLoop
                         if (durable.Count > 0)
                             CompletePersistedOperatorIntents(durable, intentTickLines);
                     }
-                    else if (unpersistedIntentGoalIds.Count > 0 && persistGoalTick is not null)
+                    else if (changedGoalIds.Count > 0 && persistGoalTick is not null)
                     {
                         PersistGoalTickOrThrow(
                             persistGoalTick,
                             kernel,
-                            unpersistedIntentGoalIds.ToArray(),
+                            changedGoalIds.ToArray(),
                             totalTicks,
                             intentTickLines,
                             busyWriteDelay);
                         intentStatePersisted = true;
                     }
-                    else if (unpersistedIntentGoalIds.Count > 0)
+                    else if (changedGoalIds.Count > 0)
                     {
                         intentStatePersisted = TryPersistTick(
                             persistTick,
                             kernel,
                             totalTicks,
-                            ResolveGoalContext(unpersistedIntentGoalIds, onlyGoalId),
+                            ResolveGoalContext(changedGoalIds, onlyGoalId),
                             "operator-intent",
                             intentTickLines,
                             busyWriteDelay);
                     }
 
-                    if (checkpointGoalTick is null && intentStatePersisted && unpersistedIntentGoalIds.Count > 0)
+                    if (checkpointGoalTick is null && intentStatePersisted && changedGoalIds.Count > 0)
                     {
-                        CompletePersistedOperatorIntents(unpersistedIntentGoalIds, intentTickLines);
+                        CompletePersistedOperatorIntents(changedGoalIds, intentTickLines);
                     }
 
                     totalHeld += preWalkIntentChangedGoalIds.Count;
@@ -1251,9 +1293,7 @@ internal sealed partial class ConductorBatchLoop
                     (onlyGoalId is null || goal.Id.Value == onlyGoalId) &&
                     !ConductorWorkingSet.IsTerminalGoal(goal));
                 foreach (var line in preTickTimingLines)
-                {
                     EmitProgress(line);
-                }
                 StopLoop(
                     remainingNonTerminalGoals == 0 ? "all-terminal" : "no-recheckable-work",
                     remainingNonTerminalGoals == 0 ? null : $"nonTerminalGoals={remainingNonTerminalGoals}");
@@ -1265,18 +1305,19 @@ internal sealed partial class ConductorBatchLoop
             var tickLines = new List<string>();
             ConductorTickStepLedger.Measure("admission-pre-batch", () =>
             {
-                foreach (var line in preTickTimingLines)
-                {
+                foreach (var line in preTickTimingLines.Concat(preWalkIntentLines))
                     EmitProgress(line, tickLines);
-                }
-                foreach (var line in preWalkIntentLines)
-                {
-                    EmitProgress(line, tickLines);
-                }
             });
             var changedGoalLines = new List<string>();
             var goalProgressFields = new Dictionary<string, GoalProgressEventFields?>();
-            var changedGoalIds = ConductorTickStepLedger.Measure("admission-pre-batch", () => new HashSet<GoalId>(unpersistedIntentGoalIds.Concat(GoalKernelChange.ChangedSince(kernel, sweepResult?.ReloadBaseline ?? preSweepBaseline, checkpointHeldGoals.Keys, sweepTerminalizedGoalIds)).Concat(GoalEffectivePriorityIndex.ApplyPending(kernel.Goals, line => EmitProgress(line, tickLines), _utcNow, _priorityStarvationGuard.BeginTick(kernel, totalTicks), recordDecision: kernel.RecordGoalPolicyDecision))));
+            ConductorTickStepLedger.Measure("admission-pre-batch", () =>
+            {
+                changedGoalIds.UnionWith(GoalKernelChange.ChangedSince(kernel, sweepResult?.ReloadBaseline ?? preSweepBaseline,
+                    checkpointHeldGoals.Keys, sweepTerminalizedGoalIds));
+                changedGoalIds.UnionWith(GoalEffectivePriorityIndex.ApplyPending(kernel.Goals,
+                    line => EmitProgress(line, tickLines), _utcNow, _priorityStarvationGuard.BeginTick(kernel, totalTicks),
+                    recordDecision: kernel.RecordGoalPolicyDecision));
+            });
             var liveChangeSnapshots = new Dictionary<(string Worktree, string? BaseCommit), DispatchLiveChangeSnapshot>();
             DispatchLiveChangeSnapshot LiveChangesFor(TaskSpec task)
             {
@@ -2386,7 +2427,8 @@ internal sealed partial class ConductorBatchLoop
         int tick,
         List<string> changedGoalLines,
         HashSet<GoalId> changedGoalIds,
-        Func<bool> suppressNewAcceptanceAdmission)
+        Func<bool> suppressNewAcceptanceAdmission,
+        bool drainAdmissionOnly = false)
     {
         var configuredAcceptanceWidth = policy.AcceptanceWidth;
         if (configuredAcceptanceWidth < ConductorAutonomyPolicy.MinimumAcceptanceWidth)
@@ -2398,34 +2440,36 @@ internal sealed partial class ConductorBatchLoop
             configuredAcceptanceWidth, tick, changedGoalLines));
         ConductorTickStepLedger.Measure("activation-probe-record", () => RecordActivationAdmissionWaitingForProbe(state));
         if (state.CapacityStateUnavailable) return state.Results;
-
-        ConductorTickStepLedger.Measure("attempt-reconcile", () => ReconcileParallelAcceptanceAttempts(state, scopedGoals, kernel, driver, policy, tick, changedGoalLines, changedGoalIds));
+        if (!drainAdmissionOnly)
+            ConductorTickStepLedger.Measure("attempt-reconcile", () => ReconcileParallelAcceptanceAttempts(state, scopedGoals, kernel, driver, policy, tick, changedGoalLines, changedGoalIds));
         ConductorTickStepLedger.Measure("grouped-admission-prep", () => PrepareGroupedAcceptanceAdmission(
             state, eligible, scopedGoals, verifiedGoalIdsAtTickStart, preWalkIntentChangedGoalIds,
             kernel, driver, policy, completedGoals, escalatedGoals, tick, changedGoalLines, changedGoalIds,
-            suppressNewAcceptanceAdmission));
-        ConductorTickStepLedger.Measure("candidate-supersession", () => _candidateSupersessionTick.Apply(
-            kernel, driver, CandidateSupersessionStop, _operatorIntents?.GateCancellation,
-            line => RecordParallelAcceptanceProgress(line, changedGoalLines), changedGoalIds));
+            suppressNewAcceptanceAdmission, drainAdmissionOnly));
+        if (!drainAdmissionOnly)
+            ConductorTickStepLedger.Measure("candidate-supersession", () => _candidateSupersessionTick.Apply(
+                kernel, driver, CandidateSupersessionStop, _operatorIntents?.GateCancellation,
+                line => RecordParallelAcceptanceProgress(line, changedGoalLines), changedGoalIds));
         var (priorityOccupantsBefore, priorityResultsBefore, priorityBaseOrder) = ConductorTickStepLedger.Measure("priority-order", () =>
             (GoalPriorityStarvationGuard.GateOccupants(state.LiveAttempts.Select(attempt => attempt.GoalId), driver),
              state.Results.Keys.ToHashSet(StringComparer.Ordinal), GoalSchedulingOrder.BaseAcceptance(state.OrderedEligible)));
-        RunJanitorialPhase("selected-execution-backstop-admission", tick, () =>
-        {
-            _selectedExecutionBackstop?.ServiceAsync().GetAwaiter().GetResult();
-            return true;
-        });
+        if (!drainAdmissionOnly)
+            RunJanitorialPhase("selected-execution-backstop-admission", tick, () =>
+            {
+                _selectedExecutionBackstop?.ServiceAsync().GetAwaiter().GetResult();
+                return true;
+            });
         if (!suppressNewAcceptanceAdmission())
-            ConductorTickStepLedger.Measure("merge-train", () => { if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressNewAcceptanceAdmission(), DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted)) AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines); });
-        ConductorTickStepLedger.Measure("pair-cohort", () => AdmitPairCohort(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds,
-            suppressNewAcceptanceAdmission));
-        ConductorTickStepLedger.Measure("hold-cohort-members", () => HoldCohortMembers(state, driver, policy, tick, changedGoalLines));
+            ConductorTickStepLedger.Measure("merge-train", () => { if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressNewAcceptanceAdmission(), DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted)) AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly); });
+        ConductorTickStepLedger.Measure("pair-cohort", () => AdmitPairCohort(state, kernel, driver, policy, tick, changedGoalLines,
+            suppressNewAcceptanceAdmission, drainAdmissionOnly));
+        ConductorTickStepLedger.Measure("hold-cohort-members", () => HoldCohortMembers(state.OrderedEligible, state.Results, driver, policy, tick, changedGoalLines));
         if (suppressNewAcceptanceAdmission()) return state.Results;
         ConductorTickStepLedger.Measure("hold-lone-ready", () => HoldLoneReadyGoalForInReviewCohortPartner(kernel, scopedGoals, state.OrderedEligible, state.ProductionCandidates,
             state.AcceptanceCensus, driver, policy, state.Results, tick, changedGoalLines));
         if (!suppressNewAcceptanceAdmission())
             ConductorTickStepLedger.Measure("solo-admission", () => AdmitSoloAcceptance(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds,
-                suppressNewAcceptanceAdmission));
+                suppressNewAcceptanceAdmission, drainAdmissionOnly));
         ConductorTickStepLedger.Measure("priority-guard", () => _priorityStarvationGuard.ObserveGateTick(state.OrderedEligible, priorityBaseOrder, priorityOccupantsBefore, GoalPriorityStarvationGuard.GateOccupants(state.LiveAttempts.Select(attempt => attempt.GoalId), driver).Concat(state.Results.Where(pair => pair.Value.SlotIndex is not null && !priorityResultsBefore.Contains(pair.Key)).Select(pair => pair.Key)).ToHashSet(StringComparer.Ordinal), tick, changedGoalIds, changedGoalLines.Add));
         ConductorTickStepLedger.Measure("deferral-summary", () =>
         {
@@ -2435,7 +2479,7 @@ internal sealed partial class ConductorBatchLoop
                     tick, state.ConfiguredAcceptanceWidth, state.DeferredByAdmission), changedGoalLines);
             }
         });
-        if (_mainFullVerification is { } mainVerification && !suppressNewAcceptanceAdmission())
+        if (!drainAdmissionOnly && _mainFullVerification is { } mainVerification && !suppressNewAcceptanceAdmission())
             RunJanitorialPhase("main-full-verification-admission", tick, () => mainVerification.Service(
                 Math.Max(state.DeferredByAdmission, state.Results.Values.Count(entry =>
                     entry.Result.Outcome is ConductorAdvanceOutcome.Held { Owner: ConductorHoldOwner.AcceptanceQueue })),
@@ -2445,6 +2489,12 @@ internal sealed partial class ConductorBatchLoop
     }
 
     private static string BoundSingleLine(string value) => ConductorDiagnosticText.BoundSingleLine(value);
+
+    private static int CountActiveAcceptanceForRestart(AgentOrchestratorKernel kernel, ConductorDriver driver)
+    {
+        var active = ConductorMaxDurationSnapshotBuilder.Build(kernel, driver, null, null);
+        return active.Failure is null ? active.Attempts.Count : -1;
+    }
 
     private static ConductorAdvanceResult EscalateParallelAcceptanceSafely(
         ConductorDriver driver,

@@ -84,8 +84,7 @@ internal static class AuthorBriefDraftPrompt
         When the item names a goal it builds on that has not landed, draft against that goal's brief and criteria for the parts it provides.
         Write those premise bullets as provided-by-<goal-prefix>: <claim> without a HEAD citation, and return the goal prefixes in dependsOnGoals (6 to 32 hexadecimal characters each).
         Never return a refused result solely because that dependency has not landed.
-        {{stackCriteria.Introduction}}
-        {{stackCriteria.Criterion}}{{(stackCriteria.WorkerNote is { } note ? Environment.NewLine + note : "")}}
+        {{stackCriteria.Introduction}}{{(stackCriteria.Criterion is { } criterion ? Environment.NewLine + criterion : "")}}{{(stackCriteria.WorkerNote is { } note ? Environment.NewLine + note : "")}}
         Keep What to build to at most four numbered items.
         Unless the backlog item is tagged measure, never draft work that only adds timers, counters or census output; propose the fix that measurement would inform, or return kind stale with staleKind refused and a reason saying the item needs a fix design.
         When drafting a cost brief and no listed metric measures what the goal changes, declare `metric: none; reason: <why no closed-set metric measures this>` as the only metric line under `## Outcome metric`. Never pick the nearest listed metric. A correctness-only goal carries no cost metric line. The listed metrics are {{string.Join(", ", CostGoalOutcomeMetric.MetricNames)}}. For a non-none declaration, copy "{{CostGoalOutcomeProtocol.Sentence}}" unchanged below the metric line and retain it when applying the prose rules below.
