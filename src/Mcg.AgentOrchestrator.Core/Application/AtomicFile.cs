@@ -10,6 +10,7 @@ public static class AtomicFile
     internal const int MaxTotalRetryWaitMilliseconds = 1000;
 
     private const int ErrorAccessDenied = 5;
+    private const int AccessDeniedHResult = unchecked((int)0x80070005);
     private const int ErrorSharingViolation = 32;
     private const int ErrorFileExists = 80;
     private const int ErrorAlreadyExists = 183;
@@ -100,7 +101,7 @@ public static class AtomicFile
         {
             try
             {
-                File.Move(temporaryPath, targetPath, overwrite: true);
+                MoveOverwriting(temporaryPath, targetPath);
                 return;
             }
             catch (IOException error) when (
@@ -112,6 +113,20 @@ public static class AtomicFile
                 retryObserver?.Invoke(attempt);
                 Thread.Sleep(RenameRetryDelayMilliseconds);
             }
+        }
+    }
+
+    private static void MoveOverwriting(string temporaryPath, string targetPath)
+    {
+        try
+        {
+            File.Move(temporaryPath, targetPath, overwrite: true);
+        }
+        catch (UnauthorizedAccessException error) when (
+            OperatingSystem.IsWindows() && error.HResult == AccessDeniedHResult)
+        {
+            // Windows can report a destination held without delete sharing as access denied.
+            throw new IOException(error.Message, error) { HResult = error.HResult };
         }
     }
 

@@ -54,7 +54,7 @@ public sealed class AtomicFileTests
             var error = Assert.Throws<IOException>(() => AtomicFile.Write(path, stream => stream.Write("new"u8),
                 flushToDisk: false, validateTemporary: null, retryObserver: retries.Add));
 
-            Assert.Equal(32, error.HResult & 0xFFFF);
+            Assert.Contains(error.HResult & 0xFFFF, new[] { 5, 32 });
             Assert.Equal(Enumerable.Range(1, AtomicFile.MaxRenameAttempts - 1), retries);
             Assert.Equal(AtomicFile.MaxTotalRetryWaitMilliseconds,
                 retries.Count * AtomicFile.RenameRetryDelayMilliseconds);
