@@ -23,6 +23,69 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
     }
 
     [Fact]
+    public void BudgetPasses_NotTerminalRoot_WalkedAtMostOnceAndBytesReportedOnBothPasses()
+    {
+        var active = CreateRoot("11111111000000000000000000000000", GoalStatus.Active);
+        var expectedBytes = TreeBytes(active.Path);
+        var traversals = new List<string>();
+        var walker = new DirectorySizeWalker(traversals.Add);
+        var lastKnownSizes = new BuildRootLastKnownSizes();
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var result = Retention(null, walker, lastKnownSizes).Run([active.Fact],
+                retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+
+            Assert.Empty(result.ReclaimedRoots);
+            Assert.Equal(expectedBytes, result.RetainedBytes.NotTerminalBytes);
+            Assert.Equal(expectedBytes, result.RetainedBytes.GoalRootBytes);
+            Assert.Contains(FormattableString.Invariant($" retained-not-terminal-bytes={expectedBytes} "), result.SummaryLine);
+        }
+
+        Assert.Equal(active.Path, Assert.Single(traversals));
+    }
+
+    [Fact]
+    public void BudgetPasses_TerminalCandidateWalkedLiveBeforeDetach_RegisteredRootNotRewalked()
+    {
+        var terminal = CreateRoot("11111111000000000000000000000000", GoalStatus.Completed);
+        var registered = CreateRoot("22222222000000000000000000000000", GoalStatus.Completed);
+        var terminalBytes = TreeBytes(terminal.Path);
+        var registeredBytes = TreeBytes(registered.Path);
+        var registry = Registry();
+        registry.Register(registered.Path, OwnedRunRootPurpose.RunAttempt,
+            new SpawnProcessIdentity(999999, Now, Path.Combine(_temp.FullName, "dotnet.exe")),
+            registered.Fact.GoalId, null, Now);
+        var traversals = new List<(string Root, bool Exists)>();
+        var walker = new DirectorySizeWalker(path => traversals.Add((path, Directory.Exists(path))));
+        var lastKnownSizes = new BuildRootLastKnownSizes();
+
+        var first = Retention(null, walker, lastKnownSizes, registry).Run([terminal.Fact, registered.Fact],
+            retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+
+        Assert.Equal(new[] { (terminal.Path, true), (registered.Path, true), (terminal.Path, true) }, traversals);
+        Assert.Equal(terminal.Path, Assert.Single(first.ReclaimedRoots));
+        Assert.Equal(terminalBytes, first.BytesReclaimed);
+        Assert.False(Directory.Exists(terminal.Path));
+        var reclaimed = Assert.Single(first.Targets, target => target.Outcome == BuildRootReclaimOutcome.Reclaimed);
+        Assert.Equal("size-budget", reclaimed.Reason);
+        Assert.Equal(registeredBytes, first.RetainedBytes.RegisteredOwnerBytes);
+
+        traversals.Clear();
+        var second = Retention(null, walker, lastKnownSizes, registry).Run([terminal.Fact, registered.Fact],
+            retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+
+        Assert.Empty(traversals);
+        Assert.Empty(second.ReclaimedRoots);
+        Assert.True(Directory.Exists(registered.Path));
+        Assert.Equal(registeredBytes, second.RetainedBytes.RegisteredOwnerBytes);
+        Assert.Equal(registeredBytes, second.RetainedBytes.GoalRootBytes);
+        var kept = Assert.Single(second.Targets);
+        Assert.Equal(BuildRootReclaimOutcome.Kept, kept.Outcome);
+        Assert.Equal(registeredBytes, kept.ByteCount);
+    }
+
+    [Fact]
     public void BudgetPass_StaleCacheAndIncompleteLiveMeasurement_KeepsRootWithExistingReason()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory ACLs.");
@@ -144,6 +207,9 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
     private static string[] TreeDirectories(string root) =>
         [root, .. Directory.GetDirectories(root, "*", SearchOption.AllDirectories)];
 
+    private static long TreeBytes(string root) => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+        .Sum(path => new FileInfo(path).Length);
+
     private (string Path, StoredGoalRetentionFact Fact) CreateRoot(string id, GoalStatus status)
     {
         var root = DotnetBuildEnvironmentManager.CreateAttempt(new GoalId(id), "acceptance",
@@ -154,12 +220,16 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
     }
 
     private TerminalBuildRootRetention Retention(
-        Func<string, TerminalBuildRootRetainedBytes.Measurement> measure, DirectorySizeWalker walker)
+        Func<string, TerminalBuildRootRetainedBytes.Measurement>? measure, DirectorySizeWalker walker,
+        BuildRootLastKnownSizes? lastKnownSizes = null, OwnedRunRootRegistry? registry = null) =>
+        new(Storage, registry ?? Registry(), TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false),
+            new FixedTimeProvider(), measure, walker, lastKnownSizes);
+
+    private OwnedRunRootRegistry Registry()
     {
         var database = Path.Combine(_temp.FullName, "state.db");
         StateDbMigrations.EnsureUpToDate(database);
-        return new(Storage, new OwnedRunRootRegistry(database),
-            TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), new FixedTimeProvider(), measure, walker);
+        return new(database);
     }
 
     private sealed class FixedTimeProvider : TimeProvider
