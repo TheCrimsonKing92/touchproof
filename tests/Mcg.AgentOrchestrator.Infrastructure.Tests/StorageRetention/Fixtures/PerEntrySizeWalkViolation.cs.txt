@@ -1,0 +1,18 @@
+internal static class PerEntrySizeWalkViolation
+{
+    internal static long Measure(string root)
+    {
+        long bytes = 0;
+        foreach (var path in Descendants(root))
+            bytes += EntrySizeProbe.ReadLength(path);
+        return bytes;
+    }
+
+    private static IEnumerable<string> Descendants(string root) =>
+        Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories);
+}
+
+internal static class EntrySizeProbe
+{
+    internal static long ReadLength(string path) => new FileInfo(path).Length;
+}
