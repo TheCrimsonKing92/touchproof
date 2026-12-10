@@ -54,7 +54,7 @@ public sealed class GateStatsLaunchesBySiteTests : CliTaskQueryTestSupport
         Assert.True(CliReadOnlyCommandRunner.IsReadOnlyCommand(args));
         Assert.True(CliGateStatsQueryCommand.IsGateStatsQueryCommand(args));
         var output = CaptureConsole(() => CliGateStatsQueryCommand.Execute(args, fixture.Workspace));
-        Assert.Equal(string.Join(Environment.NewLine, fixture.Report(flags)) + Environment.NewLine, output);
+        Assert.Equal(fixture.Report(flags), DetailLines(output));
         Assert.Contains("gate-stats launches [--last <n>] [--top <k>] [--by-site [--class <name>]]",
             CliCommandHelp.GateStatsUsage);
     }
@@ -68,7 +68,7 @@ public sealed class GateStatsLaunchesBySiteTests : CliTaskQueryTestSupport
         var original = fixture.Report();
         Assert.Equal(new[]
         {
-            "class=A\tgates=1\tlaunches=3\tgit_cli_launches=2\tcreate_ms_total=1.000", "attempts=1\tskipped=0"
+            "class=A\tgates=1\tlaunches=3\tgit_cli_launches=2\tcreate_ms_total=1.000\twait_ms_total=unknown\twait_max_ms=unknown", "attempts=1\tskipped=0"
         }, original);
         Assert.Equal(new[] { "attempts=1\tskipped=0" }, fixture.Report("--by-site"));
         File.AppendAllLines(path, [Line("A", "Helper.Git", "status", 3), "LAUNCH_LOCK_BY_SITE invalid"]);
@@ -155,9 +155,13 @@ public sealed class GateStatsLaunchesBySiteTests : CliTaskQueryTestSupport
         {
             using var output = new StringWriter();
             CliGateStatsLaunchesCommand.Execute(["gate-stats", "launches", .. flags], Workspace.OrchestratorDirectory, output);
-            return output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+            return DetailLines(output.ToString());
         }
 
         public void Dispose() => Directory.Delete(Root, recursive: true);
     }
+
+    private static string[] DetailLines(string output) => output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+        .Where(line => !line.StartsWith("Whole-attempt launch-lock wait", StringComparison.Ordinal) &&
+                       !line.StartsWith("attempt=", StringComparison.Ordinal)).ToArray();
 }

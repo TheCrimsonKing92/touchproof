@@ -105,8 +105,8 @@ internal static class AcceptanceCommandResultSummary
         bool accountingExpected)
     {
         var receipt = accounting is null
-            ? accountingExpected ? "RESOURCE phase=gate cpu_ms=0 peak_mem_bytes=0 io_bytes=0 accounting_source=accounting-unavailable" : null
-            : $"RESOURCE phase=gate cpu_ms={accounting.CpuMilliseconds} peak_mem_bytes={accounting.PeakMemoryBytes} io_bytes={accounting.IoBytes} accounting_source={accounting.AccountingSource}";
+            ? accountingExpected ? "RESOURCE phase=gate cpu_ms=0 peak_mem_bytes=0 io_bytes=0 accounting_source=accounting-unavailable kernel_ms=unknown" : null
+            : $"RESOURCE phase=gate cpu_ms={accounting.CpuMilliseconds} peak_mem_bytes={accounting.PeakMemoryBytes} io_bytes={accounting.IoBytes} accounting_source={accounting.AccountingSource} kernel_ms={accounting.KernelMilliseconds?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}";
         if (receipt is null)
         {
             return summary;

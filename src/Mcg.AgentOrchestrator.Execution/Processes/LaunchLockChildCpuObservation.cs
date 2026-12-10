@@ -30,7 +30,10 @@ internal sealed class LaunchLockChildCpuObservation : WaitHandle
     internal void Credit()
     {
         if (GetProcessTimes(SafeWaitHandle, out _, out _, out var kernel, out var user))
-            token.Exited(TimeSpan.FromTicks(kernel + user));
+        {
+            var cpu = JobAccountingTimeConverter.Convert(user, kernel);
+            token.Exited(TimeSpan.FromTicks(cpu.CpuMilliseconds * TimeSpan.TicksPerMillisecond), cpu.KernelMilliseconds);
+        }
         else { token.Exited(null); LaunchLockChildCpuTracker.ReportFailure(); }
     }
 

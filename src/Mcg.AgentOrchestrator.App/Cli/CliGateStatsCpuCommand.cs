@@ -48,11 +48,12 @@ internal static class CliGateStatsCpuCommand
             {
                 if (!line.StartsWith("LAUNCH_LOCK_CPU_BY_CLASS", StringComparison.Ordinal)) continue;
                 hasCpuLine = true;
-                if (!TryParse(line, out var name, out var child, out var inProcess)) { skipped++; continue; }
+                if (!TryParse(line, out var name, out var child, out var inProcess, out var childKernel)) { skipped++; continue; }
                 if (!totals.TryGetValue(name, out var total)) totals.Add(name, total = new());
                 total.Attempts.Add(attempt.Key);
                 total.Child += child;
                 total.InProcess += inProcess;
+                total.ChildKernel += childKernel;
             }
             if (!hasCpuLine) skipped++;
         }
@@ -60,7 +61,7 @@ internal static class CliGateStatsCpuCommand
         foreach (var pair in totals.OrderByDescending(pair => pair.Value.Child)
                      .ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(flags.GetValueOrDefault("--top", 20)))
             output.WriteLine(FormattableString.Invariant(
-                $"class={pair.Key}\tgates={pair.Value.Attempts.Count}\tchild_cpu_ms={pair.Value.Child:F3}\tinproc_active_share_ms={pair.Value.InProcess:F3}"));
+                $"class={pair.Key}\tgates={pair.Value.Attempts.Count}\tchild_cpu_ms={pair.Value.Child:F3}\tinproc_active_share_ms={pair.Value.InProcess:F3}\tchild_kernel_ms={CliGateStatsLaunchesCommand.FormatMilliseconds(pair.Value.ChildKernel)}"));
         output.WriteLine(FormattableString.Invariant($"attempts={attempts.Length}\tskipped={skipped}"));
     }
 
@@ -71,12 +72,13 @@ internal static class CliGateStatsCpuCommand
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; return []; }
     }
 
-    private static bool TryParse(string line, out string name, out double child, out double inProcess)
+    private static bool TryParse(string line, out string name, out double child, out double inProcess, out double? childKernel)
     {
         name = "";
         child = inProcess = 0;
+        childKernel = null;
         var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length != 5 || tokens[0] != "LAUNCH_LOCK_CPU_BY_CLASS" ||
+        if (tokens.Length < 5 || tokens[0] != "LAUNCH_LOCK_CPU_BY_CLASS" ||
             !tokens[1].StartsWith("pid=", StringComparison.Ordinal) ||
             !int.TryParse(tokens[1].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0 ||
             !tokens[2].StartsWith("class=", StringComparison.Ordinal) || tokens[2].Length <= 6 ||
@@ -84,6 +86,13 @@ internal static class CliGateStatsCpuCommand
             !ReadCpu(tokens[3], "child_cpu_ms=", out child) ||
             !ReadCpu(tokens[4], "inproc_cpu_ms_apportioned=", out inProcess)) return false;
         name = tokens[2][6..];
+        foreach (var token in tokens.Skip(5))
+        {
+            if (token != "child_kernel_ms" && !token.StartsWith("child_kernel_ms=", StringComparison.Ordinal))
+                return false;
+        }
+        if (tokens.Length == 6 && ReadCpu(tokens[5], "child_kernel_ms=", out var kernel))
+            childKernel = kernel;
         return true;
     }
 
@@ -100,5 +109,6 @@ internal static class CliGateStatsCpuCommand
         internal HashSet<string> Attempts { get; } = new(StringComparer.Ordinal);
         internal double Child;
         internal double InProcess;
+        internal double? ChildKernel = 0;
     }
 }

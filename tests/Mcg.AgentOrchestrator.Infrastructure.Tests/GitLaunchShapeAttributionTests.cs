@@ -155,7 +155,9 @@ public sealed class GitLaunchShapeAttributionTests : IDisposable
         CliCommandHelp.ThrowIfInvalidFlags(args);
         using var output = new StringWriter();
         CliGateStatsLaunchesCommand.Execute(args, root, output);
-        return output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        return output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith("Whole-attempt launch-lock wait", StringComparison.Ordinal) &&
+                           !line.StartsWith("attempt=", StringComparison.Ordinal)).ToArray();
     }
 
     public void Dispose() => SharedTestSupport.RemoveTempDirectory(root);

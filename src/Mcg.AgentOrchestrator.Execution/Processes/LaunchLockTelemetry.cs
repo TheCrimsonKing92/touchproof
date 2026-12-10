@@ -114,7 +114,7 @@ internal sealed class LaunchLockCounters
         return 0;
     }
 
-    private static void UpdateMax(ref long target, long value)
+    internal static void UpdateMax(ref long target, long value)
     {
         var current = Interlocked.Read(ref target);
         while (value > current)
@@ -126,7 +126,8 @@ internal sealed class LaunchLockCounters
     }
 }
 
-internal sealed record LaunchLockClassSnapshot(string Key, long Launches, long CreateTicksTotal, long[] ByEntry);
+internal sealed record LaunchLockClassSnapshot(
+    string Key, long Launches, long CreateTicksTotal, long[] ByEntry, long WaitTicksTotal = 0, long WaitMaxTicks = 0);
 
 // Optional process-lifetime attribution. Tests use private instances rather than changing the live provider.
 internal sealed class LaunchLockAttribution
@@ -165,15 +166,15 @@ internal sealed class LaunchLockAttribution
     }
 
     internal void Record(LaunchLockEntryPoint entry, long createTicks)
-        => RecordCore(entry, createTicks, capture: false);
+        => RecordCore(entry, createTicks, 0, capture: false);
 
-    internal void RecordWithSite(LaunchLockEntryPoint entry, long createTicks)
-        => RecordCore(entry, createTicks, capture: true);
+    internal void RecordWithSite(LaunchLockEntryPoint entry, long createTicks, long waitTicks)
+        => RecordCore(entry, createTicks, waitTicks, capture: true);
 
     internal void Record(LaunchLockEntryPoint entry, long createTicks, LaunchLockSite site)
-        => RecordCore(entry, createTicks, capture: false, site);
+        => RecordCore(entry, createTicks, 0, capture: false, site);
 
-    private void RecordCore(LaunchLockEntryPoint entry, long createTicks, bool capture, LaunchLockSite? site = null)
+    private void RecordCore(LaunchLockEntryPoint entry, long createTicks, long waitTicks, bool capture, LaunchLockSite? site = null)
     {
         var currentProvider = Volatile.Read(ref provider);
         if (currentProvider is null) return;
@@ -182,7 +183,7 @@ internal sealed class LaunchLockAttribution
         catch { return; } // Diagnostics must never prevent a process launch.
         if (key is null) return;
         var current = counters.GetOrAdd(key, static _ => new ClassCounters());
-        current.Record(entry, createTicks);
+        current.Record(entry, createTicks, waitTicks);
         current.Images.RecordCurrent();
         if (capture)
         {
@@ -210,6 +211,8 @@ internal sealed class LaunchLockAttribution
         private readonly long[] byEntry = new long[Enum.GetValues<LaunchLockEntryPoint>().Length];
         private long launches;
         private long createTicksTotal;
+        private long waitTicksTotal;
+        private long waitMaxTicks;
         private readonly ConcurrentDictionary<LaunchLockSite, long> sites = new();
 
         internal void RecordSite(LaunchLockSite site) => sites.AddOrUpdate(site, 1, static (_, count) => count + 1);
@@ -221,10 +224,13 @@ internal sealed class LaunchLockAttribution
         internal IEnumerable<LaunchLockSiteSnapshot> ShapeSnapshot(string key) =>
             sites.Select(pair => new LaunchLockSiteSnapshot(key, pair.Key, pair.Value));
 
-        internal void Record(LaunchLockEntryPoint entry, long createTicks)
+        internal void Record(LaunchLockEntryPoint entry, long createTicks, long waitTicks)
         {
+            waitTicks = Math.Max(0, waitTicks);
             Interlocked.Increment(ref byEntry[(int)entry]);
             Interlocked.Add(ref createTicksTotal, Math.Max(0, createTicks));
+            Interlocked.Add(ref waitTicksTotal, waitTicks);
+            LaunchLockCounters.UpdateMax(ref waitMaxTicks, waitTicks);
             Interlocked.Increment(ref launches);
         }
 
@@ -232,7 +238,8 @@ internal sealed class LaunchLockAttribution
         {
             var entries = new long[byEntry.Length];
             for (var i = 0; i < entries.Length; i++) entries[i] = Interlocked.Read(ref byEntry[i]);
-            return new(key, Interlocked.Read(ref launches), Interlocked.Read(ref createTicksTotal), entries);
+            return new(key, Interlocked.Read(ref launches), Interlocked.Read(ref createTicksTotal), entries,
+                Interlocked.Read(ref waitTicksTotal), Interlocked.Read(ref waitMaxTicks));
         }
     }
 }
@@ -258,7 +265,7 @@ internal static class LaunchLockTelemetry
         LaunchLockEntryPoint entry, long waitTicks, long holdTicks, long createTicks = 0)
     {
         process.Record(entry, waitTicks, holdTicks, createTicks);
-        attribution.RecordWithSite(entry, createTicks);
+        attribution.RecordWithSite(entry, createTicks, waitTicks);
         var capture = ActiveCapture.Value;
         if (capture is not null)
         {
@@ -269,7 +276,6 @@ internal static class LaunchLockTelemetry
 
     internal static string FormatSummary(LaunchLockSnapshot snapshot, int processId)
     {
-        static string Ms(long ticks) => (ticks * 1000.0 / Stopwatch.Frequency).ToString("F3", CultureInfo.InvariantCulture);
         var entries = Enum.GetValues<LaunchLockEntryPoint>();
         var byEntry = new StringBuilder();
         for (var i = 0; i < entries.Length; i++)
@@ -285,6 +291,8 @@ internal static class LaunchLockTelemetry
                $"hold_p95_ms={Ms(snapshot.HoldP95Ticks)} hold_max_ms={Ms(snapshot.HoldMaxTicks)} " +
                $"create_ms_total={Ms(snapshot.CreateTicksTotal)} by_entry={byEntry}";
     }
+
+    private static string Ms(long ticks) => (ticks * 1000.0 / Stopwatch.Frequency).ToString("F3", CultureInfo.InvariantCulture);
 
     internal static IEnumerable<string> FormatTeardownLines(
         LaunchLockSnapshot snapshot, LaunchLockAttribution? attribution, int processId)
@@ -329,7 +337,7 @@ internal static class LaunchLockTelemetry
             var byEntry = string.Join(',', Enum.GetValues<LaunchLockEntryPoint>().Select((entry, index) =>
                 $"{entry}:{snapshot.ByEntry[index].ToString(CultureInfo.InvariantCulture)}"));
             yield return FormattableString.Invariant(
-                $"LAUNCH_LOCK_BY_CLASS pid={processId} class={key} launches={snapshot.Launches} create_ms_total={snapshot.CreateTicksTotal * 1000.0 / Stopwatch.Frequency:F3} by_entry={byEntry}");
+                $"LAUNCH_LOCK_BY_CLASS pid={processId} class={key} launches={snapshot.Launches} create_ms_total={Ms(snapshot.CreateTicksTotal)} by_entry={byEntry} wait_ms_total={Ms(snapshot.WaitTicksTotal)} wait_max_ms={Ms(snapshot.WaitMaxTicks)}");
         }
     }
 

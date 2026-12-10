@@ -101,10 +101,10 @@ internal sealed class LaunchLockChildCpuTracker(LaunchLockClassCpuLedger ledger)
     internal sealed class Token(LaunchLockClassCpuLedger ledger, string key)
     {
         private int completed;
-        internal void Exited(TimeSpan? cpu)
+        internal void Exited(TimeSpan? cpu, long? kernelMilliseconds = null)
         {
             if (Interlocked.Exchange(ref completed, 1) != 0) return;
-            ledger.CompleteChild(key, cpu);
+            ledger.CompleteChild(key, cpu, kernelMilliseconds);
         }
     }
 }

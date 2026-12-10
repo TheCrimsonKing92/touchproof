@@ -13,6 +13,7 @@ public sealed class FixtureGitHelperFunnelRoutingTests
         {
             using var fixture = new SoloAttributedFailureRouteFixture();
             Assert.Equal("2", fixture.Git("rev-list", "--count", "HEAD"));
+            fixture.Git("rev-list", "--max-count=2", "HEAD");
             return Snapshot(fixture.Repo, "main", "candidate");
         }, ["config-set", "config-set", "add-all", "commit-message", "rev-parse",
             "checkout-new", "add-paths", "commit-message", "rev-parse"], "rev-list");

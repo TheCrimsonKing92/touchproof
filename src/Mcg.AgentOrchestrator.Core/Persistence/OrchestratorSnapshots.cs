@@ -367,7 +367,8 @@ public sealed record TaskProcessResourceAccountingSnapshot(
     long PeakMemoryBytes,
     long IoBytes,
     bool Reaped = false,
-    string AccountingSource = "live");
+    string AccountingSource = "live",
+    long? KernelMilliseconds = null);
 
 public sealed record ProgressEventSnapshot(
     string GoalId,

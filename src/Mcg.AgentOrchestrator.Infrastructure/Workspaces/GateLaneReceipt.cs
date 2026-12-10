@@ -4,7 +4,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record GateLaneReceipt(
     string LaneName, int RunOrdinal, GateLoadSample WallMilliseconds,
-    GateLoadSample CpuMilliseconds, GateLoadSample PeakMemoryBytes,
+    GateLoadSample CpuMilliseconds, GateLoadSample PeakMemoryBytes, GateLoadSample IoBytes,
     string? AccountingSource, GateLoadSample HostAvailableMemoryMb)
 {
     internal static GateLaneReceipt FromSummary(
@@ -37,6 +37,7 @@ internal sealed record GateLaneReceipt(
 
         return new(laneName, runOrdinal,
             wall < TimeSpan.Zero ? GateLoadSample.Unavailable("invalid-wall-ms") : GateLoadSample.Available(wall.TotalMilliseconds),
-            Read("cpu_ms", "invalid-cpu-ms"), Read("peak_mem_bytes", "invalid-peak-mem-bytes"), source, memory);
+            Read("cpu_ms", "invalid-cpu-ms"), Read("peak_mem_bytes", "invalid-peak-mem-bytes"),
+            Read("io_bytes", "invalid-io-bytes"), source, memory);
     }
 }
