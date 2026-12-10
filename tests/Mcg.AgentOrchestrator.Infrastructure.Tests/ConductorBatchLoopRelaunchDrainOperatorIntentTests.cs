@@ -35,7 +35,7 @@ public sealed class ConductorBatchLoopRelaunchDrainOperatorIntentTests(ITestOutp
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void DrainAndHandoff_SkipDispatchGatesAndLaterIntent()
+    public void DrainAndHandoff_AfterCapSkipsDispatchGatesAndLaterIntent()
     {
         var result = RunScenario(dispatchHandlingChanged: true);
 
@@ -142,6 +142,7 @@ public sealed class ConductorBatchLoopRelaunchDrainOperatorIntentTests(ITestOutp
             var drainPolls = 0;
             var sleeps = 0;
             var workQueued = false;
+            Goal? queued = null;
             var rebuildAtHandoff = false;
             OperatorIntentStatus? observedStatus = null;
             var rebuiltAtObservation = false;
@@ -196,9 +197,13 @@ public sealed class ConductorBatchLoopRelaunchDrainOperatorIntentTests(ITestOutp
                                 startsAtDrain = starts;
                                 admissionsAtDrain = admissions;
                                 store.EnqueueAsync(Retry(target, "during-drain", now)).GetAwaiter().GetResult();
-                                var queued = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Queued worker");
+                                queued = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Queued worker");
+                            }
+                            if (drainPolls == 3)
+                            {
+                                // The gate becomes ready on the poll that reaches the admission cutoff.
                                 var gate = CreateVerifiedSimpleGoal(kernel, "Queued acceptance");
-                                workQueued = queued.Tasks.Single().Status == WorkTaskStatus.Assigned &&
+                                workQueued = queued!.Tasks.Single().Status == WorkTaskStatus.Assigned &&
                                     gate.Tasks.Single().Status == WorkTaskStatus.Completed;
                             }
                             if (drainPolls == 2)

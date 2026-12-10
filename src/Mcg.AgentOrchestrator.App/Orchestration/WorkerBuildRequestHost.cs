@@ -634,9 +634,14 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             if (latestKernel.GetTask(new GoalId(_reference.GoalId), new TaskId(_reference.TaskId)).Status == WorkTaskStatus.Cancelled)
             { stopCause = StopCause.DispatchCancelled; throw new OperationCanceledException("Dispatch cancelled."); }
             var latest = WorkerBuildInvocationOperations.RequireOrigin(latestKernel, _reference, _host, true);
-            if (validateCandidate && (!WorktreeTreeDigest.TryCompute(root, out var currentDigest, out _) || currentDigest != invocation.TreeDigest ||
+            if (!validateCandidate) return;
+
+            var available = WorktreeTreeDigest.TryCompute(root, out var currentDigest, out var currentReason, out var currentFailure);
+            if (currentFailure?.ScanDeadline is { } deadline)
+                throw new CompletionBuildScanDeadlineException(deadline, WorktreeTreeDigestFailure.WithDetail(currentReason, currentFailure));
+            if (!available || currentDigest != invocation.TreeDigest ||
                 WorkerBuildProjectScope.Resolve(root, requested,
-                    expectedMetadataDigest: latest.LastDispatch!.WorkerBuildScope!.MetadataDigest).Identity != invocation.ScopeIdentity))
+                    expectedMetadataDigest: latest.LastDispatch!.WorkerBuildScope!.MetadataDigest).Identity != invocation.ScopeIdentity)
                 throw new WorkerBuildCandidateChangedException();
         }
         void StopChild()
