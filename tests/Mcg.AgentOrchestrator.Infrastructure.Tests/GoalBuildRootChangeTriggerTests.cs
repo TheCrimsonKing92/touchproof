@@ -102,6 +102,40 @@ public sealed class GoalBuildRootChangeTriggerTests
     }
 
     [Fact]
+    public void Owner_exit_drains_capped_work_on_the_next_tick_without_examining_unrelated_roots()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var goals = Enumerable.Range(1, TerminalGoalSweep.MaxTerminalBuildRootReclaimsPerSweep + 1)
+            .Select(number => (GoalBuildRootFixture.Id(number), GoalStatus.Completed)).ToList();
+        var roots = goals.Select(goal =>
+        {
+            fixture.StoreGoal(goal.Item1, goal.Item2);
+            return fixture.CreateRoot(goal.Item1, 1001, register: true);
+        }).ToArray();
+        var unrelated = GoalBuildRootFixture.Id(100);
+        var unrelatedRoot = fixture.CreateRoot(unrelated, 1002, register: true);
+        fixture.StoreGoal(unrelated, GoalStatus.Active);
+        goals.Add((unrelated, GoalStatus.Active));
+        var ended = false;
+        TerminalBuildRootOwnerInspection Inspect(int pid, DateTimeOffset? start) =>
+            pid == 1001 && ended ? new(TerminalBuildRootOwnerLiveness.Gone, "fixture owner exited") : Live(pid, start);
+
+        fixture.Tick(goals, Inspect);
+        ended = true;
+        fixture.Tick(goals, Inspect);
+        var pending = Assert.Single(roots, Directory.Exists);
+
+        fixture.Files.Clear();
+        Assert.Equal(1, fixture.Tick(goals, Inspect).GoalRootsExamined);
+        Assert.False(Directory.Exists(pending));
+        Assert.True(Directory.Exists(unrelatedRoot));
+        Assert.All(fixture.Files.LeaseReads, path => Assert.Equal(pending, path));
+        Assert.All(fixture.Files.SizeWalks, path => Assert.Equal(pending, path));
+        Assert.Empty(fixture.Files.Listings);
+        Assert.Equal(0, fixture.Tick(goals, Inspect).GoalRootsExamined);
+    }
+
+    [Fact]
     public void Unknown_owner_is_rechecked_without_file_work_until_it_resolves()
     {
         using var fixture = new GoalBuildRootFixture();

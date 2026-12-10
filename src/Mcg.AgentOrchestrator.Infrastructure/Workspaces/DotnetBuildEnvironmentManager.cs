@@ -211,7 +211,11 @@ public static class DotnetBuildEnvironmentManager
         };
     }
 
-    internal static DotnetBuildEnvironment ResolveGoalEnvironment(GoalId goalId, DotnetBuildStorageRoot? storageRoot = null)
+    internal static DotnetBuildEnvironment ResolveGoalEnvironment(GoalId goalId, DotnetBuildStorageRoot? storageRoot = null) =>
+        ResolveGoalEnvironment(goalId, storageRoot, GoalBuildRootRepository());
+
+    internal static DotnetBuildEnvironment ResolveGoalEnvironment(GoalId goalId, DotnetBuildStorageRoot? storageRoot,
+        string repositoryRoot)
     {
         storageRoot ??= CaptureStorageRoot();
         ArgumentNullException.ThrowIfNull(goalId);
@@ -222,8 +226,7 @@ public static class DotnetBuildEnvironmentManager
         var artifactsPath = Path.Combine(root, "artifacts");
         var buildPermitIndex = BuildSlotIndex(Prefix(goalId));
         var executionLockPath = BuildSlotExecutionLockPath(buildPermitIndex, storageRoot);
-        var repositoryRoot = GoalBuildRootRepository();
-        GoalBuildRootIndex.EnsureRecorded(GoalBuildRootIndex.ForCreation(storageRoot), root, goalId, repositoryRoot, () =>
+        GoalBuildRootIndex.EnsureRecorded(GoalBuildRootIndex.ForCreation(repositoryRoot), root, goalId, repositoryRoot, () =>
         {
             Directory.CreateDirectory(leaseDirectory);
             Directory.CreateDirectory(artifactsPath);
@@ -486,7 +489,7 @@ public static class DotnetBuildEnvironmentManager
         var root = GoalRoot(goalId, storageRoot);
         var rotatedRoot = Path.Combine(root, "rotated-leases");
         var target = Path.Combine(rotatedRoot, $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Sanitize(reason)}");
-        var index = GoalBuildRootIndex.ForCreation(storageRoot);
+        var index = GoalBuildRootIndex.ForCreation();
         GoalBuildRootIndex.EnsureRecorded(index, root, goalId, GoalBuildRootRepository(),
             () => Directory.CreateDirectory(rotatedRoot));
         try
@@ -1028,7 +1031,7 @@ public static class DotnetBuildEnvironmentManager
         var executionLockPath = BuildSlotExecutionLockPath(buildPermitIndex, storageRoot);
         var canonicalRepository = GoalBuildRootRepository(repositoryRoot);
         var staleLockCleared = false;
-        GoalBuildRootIndex.RecordOwner(GoalBuildRootIndex.ForCreation(storageRoot, repositoryRoot), root,
+        GoalBuildRootIndex.RecordOwner(GoalBuildRootIndex.ForCreation(repositoryRoot), root,
             goalId, canonicalRepository, ownerProcessStartedAt, () =>
         {
             Directory.CreateDirectory(leaseDirectory);

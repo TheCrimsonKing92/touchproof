@@ -26,7 +26,6 @@ internal sealed class GoalBuildRootIndex(string stateDbPath)
 {
     internal static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-    internal static readonly AsyncLocal<Func<DotnetBuildStorageRoot, GoalBuildRootIndex?>?> CreationIndexOverride = new();
     private readonly Lazy<bool> _initialized = new(() =>
     {
         using var connection = StateDbConnectionFactory.Open(stateDbPath, StateDbConnectionProfile.ReadWrite);
@@ -60,19 +59,23 @@ internal sealed class GoalBuildRootIndex(string stateDbPath)
     internal static bool IsGoalRoot(DotnetBuildStorageRoot storage, string path) =>
         PathComparer.Equals(Path.GetDirectoryName(path), GoalsFolder(storage));
 
-    internal static GoalBuildRootIndex? ForCreation(DotnetBuildStorageRoot storage,
-        string? repositoryRoot = null, string? explicitStatePath = null)
+    internal static GoalBuildRootIndex? ForCreation(string? repositoryRoot = null, string? explicitStatePath = null)
     {
-        if (CreationIndexOverride.Value is { } factory)
-            return factory(storage);
-        if (explicitStatePath is null && !PathComparer.Equals(storage.RootPath, DotnetBuildStorageLayout.CaptureStorageRoot().RootPath))
-            return null;
-        var repository = Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT");
-        if (string.IsNullOrWhiteSpace(repository))
-            repository = repositoryRoot ?? Environment.CurrentDirectory;
-        var path = explicitStatePath ?? Path.Combine(Path.GetFullPath(repository), ".orchestrator", "state.db");
-        return File.Exists(path) && (StateDbWriteSession.IsActiveFor(path) || StateDbMigrations.IsUpToDate(path))
-            ? new(path) : null;
+        static string StatePath(string repository) => Path.Combine(Path.GetFullPath(repository), ".orchestrator", "state.db");
+        static GoalBuildRootIndex? OpenIfReady(string path) =>
+            File.Exists(path) && (StateDbWriteSession.IsActiveFor(path) || StateDbMigrations.IsUpToDate(path))
+                ? new(path) : null;
+
+        if (explicitStatePath is not null)
+            return OpenIfReady(explicitStatePath);
+        if (!string.IsNullOrWhiteSpace(repositoryRoot) && OpenIfReady(StatePath(repositoryRoot)) is { } repositoryIndex)
+            return repositoryIndex;
+
+        // Callers building inside a checkout can name it as the lease repository while the
+        // orchestrator's store lives in the configured repository.
+        var configuredRepository = Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT");
+        return OpenIfReady(StatePath(string.IsNullOrWhiteSpace(configuredRepository)
+            ? Environment.CurrentDirectory : configuredRepository));
     }
 
     internal static void RecordOwner(GoalBuildRootIndex? index, string root, GoalId goalId, string repositoryRoot,

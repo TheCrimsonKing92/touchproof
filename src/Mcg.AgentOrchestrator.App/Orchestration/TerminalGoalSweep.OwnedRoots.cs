@@ -233,10 +233,12 @@ internal static partial class TerminalGoalSweep
             var selected = state.BuildRootTrigger.Select(indexed, goals ?? [], state.ReconciledPaths, inspect);
             if (state.ReconciledPaths.Count != 0)
                 state.ReconciledPaths = new HashSet<string>(GoalBuildRootIndex.PathComparer);
+            var deferred = new List<GoalBuildRootIndexRow>();
             TerminalGoalSweepOwnedRootResult Reap() => ReapChangedBuildRoots(stateDbPath, storageRoot, state,
                 usesSharedStorageRoot, projectRegistry, reclaimGoalRoots && hasAuthority, policy, timeProvider,
-                inspect, repo, index, indexed, selected, files);
+                inspect, repo, index, indexed, selected, files, deferred.Add);
             var result = selected.Count == 0 ? Reap() : ConductorTickStepLedger.Measure("owned-root-build-roots", Reap);
+            state.BuildRootTrigger.ContinueDeferred(deferred);
             result = result with { GoalRootsExamined = selected.Count, GoalRootIndexDefects = state.PendingDefects };
             state.PendingDefects = [];
             return result;
@@ -249,7 +251,8 @@ internal static partial class TerminalGoalSweep
         bool reclaimGoalRoots, ConductorAutonomyPolicy? policy, TimeProvider? timeProvider,
         Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> goalOwnerInspection, string repoRoot,
         GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> indexed,
-        IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files)
+        IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files,
+        Action<GoalBuildRootIndexRow> defer)
     {
 
         var registry = new OwnedRunRootRegistry(stateDbPath);
@@ -292,7 +295,7 @@ internal static partial class TerminalGoalSweep
         {
             reclaimed = new GoalBuildRootReclaimer(storageRoot, registry, repoRoot, goalOwnerInspection)
                 .Reclaim(storedGoalIds, MaxOwnedBuildRootsPerSweep, index,
-                    selected.Where(row => selectedPaths.Contains(row.RootPath)).ToArray(), files);
+                    selected.Where(row => selectedPaths.Contains(row.RootPath)).ToArray(), files, defer);
             selectedPaths.ExceptWith(reclaimed.ReclaimedRoots);
         }
         else
@@ -329,7 +332,7 @@ internal static partial class TerminalGoalSweep
                         timeProvider ?? TimeProvider.System)
                         .Run(read.ReadableFacts, retentionDays, MaxTerminalBuildRootReclaimsPerSweep, maxBytes, index,
                             indexed.Where(row => !retiredPaths.Contains(row.RootPath)).ToArray(),
-                            selectedPaths, files).SummaryLine;
+                            selectedPaths, files, defer).SummaryLine;
                 }
                 if (read.Unavailable.Count > 0)
                 {

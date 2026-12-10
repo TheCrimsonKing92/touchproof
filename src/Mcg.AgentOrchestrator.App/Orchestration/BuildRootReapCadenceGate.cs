@@ -8,6 +8,14 @@ internal sealed class BuildRootChangeTrigger
     private Dictionary<string, GoalStatus> _goals = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<(int Pid, DateTimeOffset Start), TerminalBuildRootOwnerInspection> _owners = [];
     private Dictionary<string, string> _revisions = new(GoalBuildRootIndex.PathComparer);
+    private readonly Dictionary<string, string> _deferred = new(GoalBuildRootIndex.PathComparer);
+
+    internal void ContinueDeferred(IEnumerable<GoalBuildRootIndexRow> rows)
+    {
+        _deferred.Clear();
+        foreach (var row in rows)
+            _deferred[row.RootPath] = row.Revision;
+    }
 
     internal GoalId[] SnapshotPreviouslyLiveGoals()
         => _goals.Where(pair => !IsTerminal(pair.Value)).Select(pair => new GoalId(pair.Key)).ToArray();
@@ -42,8 +50,11 @@ internal sealed class BuildRootChangeTrigger
             var initiallyTerminal = newRevision && !_goals.ContainsKey(goalId) &&
                 observedGoals.TryGetValue(goalId, out var status) && IsTerminal(status);
             var ownerEnded = !current.ProtectsRoot && (newRevision || !hadOwner || prior.ProtectsRoot);
+            // A per-sweep cap can spread one change over multiple ticks. Carry only the
+            // revision that was deferred, so a replacement cannot inherit old work.
+            var pending = _deferred.TryGetValue(row.RootPath, out var deferredRevision) && deferredRevision == row.Revision;
             if (!reconciledPaths.Contains(row.RootPath) && current.Liveness != TerminalBuildRootOwnerLiveness.Unknown &&
-                (changedGoals.Contains(goalId) || initiallyTerminal || ownerEnded))
+                (changedGoals.Contains(goalId) || initiallyTerminal || ownerEnded || pending))
                 selected.Add(row);
         }
 

@@ -14,30 +14,18 @@ public sealed class GoalBuildRootIndexRegistrationTests
     {
         using var fixture = new GoalBuildRootFixture();
         var goal = GoalBuildRootFixture.Id(1);
-        var previous = GoalBuildRootIndex.CreationIndexOverride.Value;
-        GoalBuildRootIndex.CreationIndexOverride.Value = _ => fixture.Index;
-        try
-        {
-            var environment = createLease
-                ? DotnetBuildEnvironmentManager.CreateAttempt(goal, "test", storageRoot: fixture.Storage, repositoryRoot: fixture.Repo)
-                : DotnetBuildEnvironmentManager.ResolveGoalEnvironment(goal, fixture.Storage);
-            var row = Assert.Single(new GoalBuildRootIndex(fixture.Db).ReadAll(fixture.Storage));
-            Assert.Equal(environment.RootPath, row.RootPath);
-            Assert.Equal(goal.Value, row.GoalId);
-            Assert.Equal(Environment.ProcessId, row.ProcessId);
-            Assert.Equal(TerminalBuildRootOwnerIdentity.CurrentProcessStartedAt, row.StartedAt);
-            Assert.True(row.HasOwner);
+        Assert.NotEqual(DotnetBuildStorageLayout.CaptureStorageRoot().RootPath, fixture.Storage.RootPath);
+        var environment = Create(fixture, goal, createLease);
+        var row = Assert.Single(new GoalBuildRootIndex(fixture.Db).ReadAll(fixture.Storage));
+        Assert.Equal(environment.RootPath, row.RootPath);
+        Assert.Equal(goal.Value, row.GoalId);
+        Assert.Equal(fixture.Repo, row.RepositoryRoot);
+        Assert.Equal(Environment.ProcessId, row.ProcessId);
+        Assert.Equal(TerminalBuildRootOwnerIdentity.CurrentProcessStartedAt, row.StartedAt);
+        Assert.True(row.HasOwner);
 
-            if (createLease)
-                DotnetBuildEnvironmentManager.CreateAttempt(goal, "retry", storageRoot: fixture.Storage, repositoryRoot: fixture.Repo);
-            else
-                DotnetBuildEnvironmentManager.ResolveGoalEnvironment(goal, fixture.Storage);
-            Assert.Equal(row.Revision, Assert.Single(fixture.Index.ReadAll(fixture.Storage)).Revision);
-        }
-        finally
-        {
-            GoalBuildRootIndex.CreationIndexOverride.Value = previous;
-        }
+        Create(fixture, goal, createLease);
+        Assert.Equal(row.Revision, Assert.Single(fixture.Index.ReadAll(fixture.Storage)).Revision);
     }
 
     [Theory]
@@ -56,26 +44,16 @@ public sealed class GoalBuildRootIndexRegistrationTests
                 """;
             command.ExecuteNonQuery();
         }
-        var previous = GoalBuildRootIndex.CreationIndexOverride.Value;
-        GoalBuildRootIndex.CreationIndexOverride.Value = _ => fixture.Index;
-        try
-        {
-            var goal = GoalBuildRootFixture.Id(2);
-            var error = Assert.Throws<SqliteException>(() =>
-            {
-                if (createLease)
-                    DotnetBuildEnvironmentManager.CreateAttempt(goal, "test", storageRoot: fixture.Storage);
-                else
-                    DotnetBuildEnvironmentManager.ResolveGoalEnvironment(goal, fixture.Storage);
-            });
-            Assert.Contains("fixture rejects goal root", error.Message);
-            Assert.Empty(fixture.Index.ReadAll(fixture.Storage));
-        }
-        finally
-        {
-            GoalBuildRootIndex.CreationIndexOverride.Value = previous;
-        }
+        var goal = GoalBuildRootFixture.Id(2);
+        var error = Assert.Throws<SqliteException>(() => Create(fixture, goal, createLease));
+        Assert.Contains("fixture rejects goal root", error.Message);
+        Assert.Empty(fixture.Index.ReadAll(fixture.Storage));
     }
+
+    private static DotnetBuildEnvironment Create(GoalBuildRootFixture fixture, GoalId goal, bool createLease) =>
+        createLease
+            ? DotnetBuildEnvironmentManager.CreateAttempt(goal, "test", storageRoot: fixture.Storage, repositoryRoot: fixture.Repo)
+            : DotnetBuildEnvironmentManager.ResolveGoalEnvironment(goal, fixture.Storage, repositoryRoot: fixture.Repo);
 }
 
 internal sealed class GoalBuildRootFixture : IDisposable

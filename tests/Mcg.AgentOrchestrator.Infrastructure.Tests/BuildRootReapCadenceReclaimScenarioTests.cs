@@ -18,7 +18,6 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
     [Fact]
     public void Sweep_reclaims_on_owner_exit_and_terminal_transition_while_protecting_live_roots()
     {
-        StateDbMigrations.EnsureUpToDate(Db);
         var projects = new OrchestratorProjectRegistry(Path.Combine(fixture, "registry"), Path.Combine(fixture, "data"));
         var policy = ConductorAutonomyPolicy.Conservative with { BuildRootRetentionDays = 3 };
         var initiallyTerminal = Enumerable.Range(1, 3).Select(index => Seed(index, GoalStatus.Completed)).ToArray();
@@ -29,6 +28,8 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
         var parkedSnapshot = TerminalBuildRootRetentionScenarioTests.Snapshot(parked.Root);
 
         GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        foreach (var goal in initiallyTerminal.Concat([transitioning, active, parked]))
+            TerminalBuildRootRetentionScenarioTests.InsertGoal(Db, goal.Id.Value, goal.Status.ToString(), clock.GetUtcNow().AddDays(-10));
         var thirdOwnerExited = false;
         TerminalGoalSweepOwnedRootResult Sweep(bool transitioned = false) =>
             TerminalGoalSweep.ReapOwnedBuildRootsCore(Db, Storage, state,
@@ -71,7 +72,7 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
         AssertProtected();
     }
 
-    private (GoalId Id, string Root) Seed(int number, GoalStatus status)
+    private (GoalId Id, string Root, GoalStatus Status) Seed(int number, GoalStatus status)
     {
         var id = new GoalId($"{number:00000000}000000000000000000000000");
         var root = DotnetBuildEnvironmentManager.CreateAttempt(id, "acceptance",
@@ -82,8 +83,7 @@ public sealed class BuildRootReapCadenceReclaimScenarioTests : IDisposable
         lease["ownerProcessId"] = number;
         lease["lastUsedAt"] = clock.GetUtcNow().AddDays(-10);
         File.WriteAllText(leasePath, lease.ToJsonString());
-        TerminalBuildRootRetentionScenarioTests.InsertGoal(Db, id.Value, status.ToString(), clock.GetUtcNow().AddDays(-10));
-        return (id, root);
+        return (id, root, status);
     }
 
     private void MarkCompleted(GoalId id)

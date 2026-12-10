@@ -491,7 +491,7 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
 
         void CreateResultDirectory() =>
             GoalBuildRootIndex.EnsureRecorded(
-                GoalBuildRootIndex.ForCreation(storageRoot, explicitStatePath: operation.StatePath),
+                GoalBuildRootIndex.ForCreation(explicitStatePath: operation.StatePath),
                 root, goal.Id, operation.ExecutionDirectory, () => Directory.CreateDirectory(Path.Combine(root, relativeResultDirectory)));
 
         try

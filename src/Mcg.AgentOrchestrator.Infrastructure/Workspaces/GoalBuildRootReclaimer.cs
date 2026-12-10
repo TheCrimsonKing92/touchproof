@@ -18,7 +18,8 @@ internal sealed class GoalBuildRootReclaimer(
         inspectOwner ?? TerminalBuildRootOwnerIdentity.Inspect;
 
     public GoalBuildRootReclaimResult Reclaim(IReadOnlySet<string> storedGoalIds, int maxReclaims,
-        GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files)
+        GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files,
+        Action<GoalBuildRootIndexRow>? defer = null)
     {
         ArgumentNullException.ThrowIfNull(storedGoalIds);
         ArgumentOutOfRangeException.ThrowIfNegative(maxReclaims);
@@ -29,13 +30,16 @@ internal sealed class GoalBuildRootReclaimer(
             .Select(id => id[..8]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var row in selected.OrderBy(row => row.RootPath, StringComparer.Ordinal))
         {
-            if (reclaimed.Count >= maxReclaims)
-                break;
             var root = row.RootPath;
             if (!GoalBuildRootIndex.IsGoalRoot(storageRoot, root) ||
                 !GoalBuildRootIndex.SamePath(row.RepositoryRoot, owningRepositoryRoot) ||
                 storedPrefixes.Contains(Path.GetFileName(root)))
                 continue;
+            if (reclaimed.Count >= maxReclaims)
+            {
+                defer?.Invoke(row);
+                continue;
+            }
 
             var size = row.LastKnownSize?.TargetSize ?? default;
             var observation = "lease unreadable";

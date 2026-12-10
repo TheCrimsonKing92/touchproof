@@ -15,7 +15,7 @@ internal sealed class TerminalBuildRootRetention(
     public TerminalBuildRootRetentionResult Run(
         IReadOnlyList<StoredGoalRetentionFact> goals, int retentionDays, int maxReclaims, long? maxBytes,
         GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> indexed,
-        IReadOnlySet<string> selected, IGoalBuildRootFileSystem files)
+        IReadOnlySet<string> selected, IGoalBuildRootFileSystem files, Action<GoalBuildRootIndexRow>? defer = null)
     {
         var skipped = new Dictionary<TerminalBuildRootSkipReason, int>();
         var reclaimed = new List<string>();
@@ -227,7 +227,10 @@ internal sealed class TerminalBuildRootRetention(
             else if (!ageEligible && !sizeEligible)
                 KeepIneligible(root, inspection.Evidence, withinWindow, size.TargetSize);
             else if (attempts >= maxReclaims)
+            {
                 SkipTarget(root, inspection.Evidence, TerminalBuildRootSkipReason.BudgetExhausted, size.TargetSize);
+                defer?.Invoke(row);
+            }
             else
             {
                 var renamed = Path.Combine(reclaimFolder, $"{Path.GetFileName(root)}-{timeProvider.GetUtcNow().UtcTicks}");
