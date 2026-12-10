@@ -129,7 +129,7 @@ public sealed class TerminalGoalSweepReceiptDigestTests
 
                 Assert.True(deadlineScanStarted);
                 Assert.False(launchedScanFallback);
-                Assert.True(GitCli.Run(firstRoot, "status", "--short").Succeeded);
+                Assert.True(InfrastructureTestSupport.RunFixtureGit(firstRoot, ["status", "--short"]).Succeeded);
                 Assert.True(launchedScanFallback);
             }
 
