@@ -1,0 +1,66 @@
+using Mcg.AgentOrchestrator.Core;
+
+public sealed class LogRotationTests : IDisposable
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("log-rotation-");
+    private static readonly DateTimeOffset Stamp = new(2026, 12, 10, 12, 30, 45, TimeSpan.Zero);
+
+    [Fact]
+    public void Timestamped_rotation_uses_collision_suffix_and_keeps_newest_archives()
+    {
+        var path = Path.Combine(_root.FullName, "events.log");
+        var collision = Path.Combine(_root.FullName, "events-20261210123045.log");
+        var newest = Path.Combine(_root.FullName, "events-20261210123045-1.log");
+        File.WriteAllText(path, "first record");
+        File.WriteAllText(collision, "earlier archive");
+        File.SetLastWriteTimeUtc(collision, Stamp.AddMinutes(-1).UtcDateTime);
+        File.SetLastWriteTimeUtc(path, Stamp.UtcDateTime);
+
+        var result = LogRotation.RotateTimestamped(path, 1, () => Stamp, keep: 1);
+
+        Assert.Equal(LogRotationState.Rotated, result.State);
+        Assert.Equal(newest, result.ArchivePath);
+        Assert.Equal("first record", File.ReadAllText(newest));
+        Assert.False(File.Exists(collision));
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void Below_threshold_skips_archive_preparation()
+    {
+        var path = Path.Combine(_root.FullName, "small.log");
+        File.WriteAllText(path, "a");
+        var prepared = false;
+
+        var result = LogRotation.RotateTimestamped(path, 2, () => Stamp,
+            beforeArchive: () => prepared = true);
+
+        Assert.Equal(LogRotationState.NotNeeded, result.State);
+        Assert.False(prepared);
+        Assert.Equal("a", File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("conduct-events.log")]
+    [InlineData("change-stream.log")]
+    [InlineData("cli-timing.jsonl")]
+    [InlineData("orphan-sweep-outcomes.log")]
+    public void Archive_io_failure_returns_original_error_and_keeps_the_active_log_writable(string name)
+    {
+        var path = Path.Combine(_root.FullName, name);
+        File.WriteAllText(path, "before");
+        var failure = new IOException("injected archive failure");
+
+        var result = name == "orphan-sweep-outcomes.log"
+            ? LogRotation.RotateNumbered(path, 1, 8, delete: _ => throw failure)
+            : LogRotation.RotateTimestamped(path, 1, () => Stamp, move: (_, _) => throw failure);
+
+        Assert.Equal(LogRotationState.Failed, result.State);
+        Assert.Same(failure, result.Failure);
+        Assert.Equal("before", File.ReadAllText(path));
+        File.AppendAllText(path, " after");
+        Assert.Equal("before after", File.ReadAllText(path));
+    }
+
+    public void Dispose() => _root.Delete(recursive: true);
+}

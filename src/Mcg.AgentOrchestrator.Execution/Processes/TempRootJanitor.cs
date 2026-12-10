@@ -490,91 +490,38 @@ internal static partial class TempRootJanitor
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         var cleared = 0;
-        var retryDelay = InitialDeleteRetryDelay;
-        Exception? lastFailure = null;
-        var attemptLimit = retryTransientFailures ? DeleteAttemptLimit : 2;
-        for (var attempt = 1; attempt <= attemptLimit; attempt++)
+        var attempts = 0;
+        var retry = retryTransientFailures
+            ? new DirectoryRemovalRetry(DeleteAttemptLimit, InitialDeleteRetryDelay, DoubleDelay: true)
+            : new DirectoryRemovalRetry(2, TimeSpan.Zero, RetryIoFailures: false);
+        try
         {
-            try
-            {
-                Directory.Delete(path, recursive: true);
-                return Deleted(path, cleared, attempt);
-            }
-            catch (DirectoryNotFoundException)
-            {
-                return AlreadyAbsent(path, cleared, attempt);
-            }
-            catch (Exception ex) when (IsFileSystemFailure(ex))
-            {
-                lastFailure = ex;
-                if (attempt == 1 && (retryTransientFailures || ex is UnauthorizedAccessException))
-                {
-                    try
-                    {
-                        // A recursive delete can surface either UnauthorizedAccessException or
-                        // IOException after encountering read-only or partially removed descendants.
-                        // Clear attributes once, then use the same bounded retry path for both.
-                        cleared = ClearReadOnlyAttributes(path);
-                    }
-                    catch (Exception clearException) when (IsFileSystemFailure(clearException))
-                    {
-                        // Preserve the delete exception as the authoritative failure. A partial
-                        // attribute clear can still make a later attempt succeed.
-                    }
-                }
-
-                var shouldRetry = attempt < attemptLimit &&
-                    (retryTransientFailures || ex is UnauthorizedAccessException);
-                if (shouldRetry)
-                {
-                    if (retryTransientFailures)
-                    {
-                        delayAction!(retryDelay);
-                        retryDelay += retryDelay;
-                    }
-                    continue;
-                }
-
-                return Failed(path, ex, FindFirstRemainingPath(path), cleared, attempt);
-            }
+            RecursiveDirectoryRemoval.Delete(path, out cleared, out attempts, retry,
+                delayAction is null ? null : (_, delay) => delayAction(delay));
+            return Deleted(path, cleared, attempts);
         }
-
-        throw new InvalidOperationException(
-            $"Temp-root deletion exhausted its retry loop without a result for '{path}'.",
-            lastFailure);
-    }
-
-    private static int ClearReadOnlyAttributes(string root)
-    {
-        if (!Directory.Exists(root))
+        catch (DirectoryNotFoundException)
         {
-            return 0;
+            return AlreadyAbsent(path, cleared, attempts);
         }
-
-        var cleared = 0;
-        foreach (var path in Directory.EnumerateFileSystemEntries(
-                     root,
-                     "*",
-                     SearchOption.AllDirectories).Prepend(root))
+        catch (Exception ex) when (IsFileSystemFailure(ex))
         {
-            var attributes = File.GetAttributes(path);
-            if ((attributes & FileAttributes.ReadOnly) == 0)
-            {
-                continue;
-            }
-
-            File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
-            cleared++;
+            return Failed(path, ex, FindFirstRemainingPath(path), cleared, attempts);
         }
-
-        return cleared;
     }
 
     private static string? FindFirstRemainingPath(string root)
     {
         try
         {
-            return Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                return root;
+            return Directory.EnumerateFileSystemEntries(root, "*", new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                    IgnoreInaccessible = false
+                })
                 .OrderByDescending(path => path.Length)
                 .FirstOrDefault() ?? root;
         }
