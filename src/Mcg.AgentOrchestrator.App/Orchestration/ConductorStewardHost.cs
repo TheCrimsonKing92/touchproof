@@ -142,7 +142,9 @@ internal sealed partial class ConductorStewardHost
                 caseGReads.InUnreconciledGroupedGate,
                 caseGReads.HasLandingEvidence,
                 caseDSources.ResolveHead,
-                beginTick: caseGReads.BeginTick));
+                beginTick: caseGReads.BeginTick,
+                latestSoloAttempt: goalId => solo.TryReadLatest(
+                    goalId.Value, ConductorParallelAcceptanceAttemptCoordinator.GateDispatchKind)));
         if (policy is not null)
             host.UseAcceptanceOccupants(() =>
                 (LiveAcceptanceOccupantListing.CaptureStewardAcceptanceOccupants(solo.GetAllCapacityReservingAttempts,
