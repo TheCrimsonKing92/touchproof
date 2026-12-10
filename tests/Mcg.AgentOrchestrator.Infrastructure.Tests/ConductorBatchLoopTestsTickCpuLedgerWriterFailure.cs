@@ -38,19 +38,27 @@ public sealed class ConductorBatchLoopTestsTickCpuLedgerWriterFailure(ITestOutpu
         Directory.CreateDirectory(root);
         var (kernel, _) = SimpleGoal("CPU accounting dispatch");
         var cpu = TimeSpan.Zero;
+        var clock = new ConductorTickPhaseRemainderTests.FixtureClock();
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             dispatchAndStart: goal =>
             {
                 cpu += TimeSpan.FromMilliseconds(25);
+                clock.Advance(25);
                 return DispatchStartOutcome.Started([Assert.Single(goal.Tasks)]);
             });
         BatchTickSummary? captured = null;
         new ConductorBatchLoop(
             workspace: OrchestratorWorkspace.ForDirectory(root), loadTrxCoherenceVerdicts: _ => { },
             utcNow: () => new DateTimeOffset(2026, 10, 10, 0, 0, 0, TimeSpan.Zero),
-            measuredSweep: _ => { cpu += TimeSpan.FromMilliseconds(40); return null; },
-            processCpuTime: () => cpu).Run(
+            measuredSweep: _ =>
+            {
+                cpu += TimeSpan.FromMilliseconds(40);
+                clock.Advance(40);
+                return null;
+            },
+            processCpuTime: () => cpu,
+            janitorialTimestamp: clock.JanitorialTimestamp).WithDiagnosticTimeProvider(clock).Run(
                 kernel, driver, ConductorAutonomyPolicy.Conservative, Path.Combine(root, "stop"),
                 maxIterations: 1, onTick: tick => captured = tick);
         Assert.NotNull(captured);
