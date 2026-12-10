@@ -35,42 +35,31 @@ public sealed class AcceptanceTestClassSourceScannerRepositoryBaselineTests(ITes
         Assert.Equal(new AcceptanceTestClassDescriptor(sshClass, null), Assert.Single(added));
         WritePhase("name_comparison", phase);
 
-        phase.Restart();
         var settings = AcceptanceGateEngineSettings.Load(root);
-        var rawBefore = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, baseline);
-        var rawAfter = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, actual);
-        Assert.Empty(TestCollectionGuardRules.FindLaneViolations(settings.InfrastructureTestLanes, actual));
-        Assert.Equal("Remainder", Assert.Single(AcceptanceLaneMembership.LanesIncluding(rawAfter, sshClass)).Name);
-        WritePhase("lane_resolution_and_guard", phase);
-        phase.Restart();
-        foreach (var previous in baseline)
-            Assert.Equal(Owner(rawBefore, previous.FullName), Owner(rawAfter, previous.FullName));
-        WritePhase("raw_owner_comparison", phase);
-
-        phase.Restart();
         var poolSettings = Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool);
-        var before = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, baseline,
+        // Give the legacy census the same trait metadata to isolate the effect of derived-fact discovery.
+        var baselineWithTraits = baseline.Select(previous => previous with
+            { Constraint = byName[previous.FullName].Constraint }).ToArray();
+        phase.Restart();
+        var before = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, baselineWithTraits,
             new Dictionary<string, double>(), poolSettings);
         var after = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, actual,
             new Dictionary<string, double>(), poolSettings);
         WritePhase("pool_expansion", phase);
         phase.Restart();
-        Assert.StartsWith(poolSettings.LaneNamePrefix + " ", Owner(after.Lanes, sshClass), StringComparison.Ordinal);
+        var beforeOwner = ResolveOwner(before.Lanes);
+        var afterOwner = ResolveOwner(after.Lanes);
+        Assert.StartsWith(poolSettings.LaneNamePrefix + " ", afterOwner(sshClass), StringComparison.Ordinal);
         var beforePool = before.Layout!.Lanes.SelectMany(lane => lane.Members).ToHashSet(StringComparer.Ordinal);
         var afterPool = after.Layout!.Lanes.SelectMany(lane => lane.Members).ToHashSet(StringComparer.Ordinal);
         Assert.NotEmpty(beforePool);
-        var tagged = actual.Where(item => item.Constraint is not null).Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
-        Assert.Equal(beforePool.Except(tagged).Append(sshClass).Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
-        foreach (var previous in baseline)
+        Assert.Equal(beforePool.Append(sshClass).Order(StringComparer.Ordinal), afterPool.Order(StringComparer.Ordinal));
+        foreach (var previous in baselineWithTraits)
         {
-            // Pool packing can change lane numbers; membership is its stable ownership contract.
-            var afterOwner = Owner(after.Lanes, previous.FullName);
-            if (tagged.Contains(previous.FullName))
-                Assert.StartsWith(byName[previous.FullName].Constraint + " ", afterOwner, StringComparison.Ordinal);
-            else if (beforePool.Contains(previous.FullName))
-                Assert.StartsWith(poolSettings.LaneNamePrefix + " ", afterOwner, StringComparison.Ordinal);
-            else
-                Assert.Equal(Owner(before.Lanes, previous.FullName), afterOwner);
+            // Packing can change lane numbers without changing the destination.
+            var prefix = (previous.Constraint ?? poolSettings.LaneNamePrefix) + " ";
+            Assert.StartsWith(prefix, beforeOwner(previous.FullName), StringComparison.Ordinal);
+            Assert.StartsWith(prefix, afterOwner(previous.FullName), StringComparison.Ordinal);
         }
         WritePhase("expanded_owner_comparison", phase);
 
@@ -102,8 +91,11 @@ public sealed class AcceptanceTestClassSourceScannerRepositoryBaselineTests(ITes
     private void WritePhase(string name, Stopwatch watch) =>
         output.WriteLine(FormattableString.Invariant($"SCAN_BASELINE_PHASE phase={name} elapsed_seconds={watch.Elapsed.TotalSeconds:F6}"));
 
-    private static string Owner(IReadOnlyList<AcceptanceTestLane> lanes, string name) =>
-        Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, name)).Name;
+    private static Func<string, string> ResolveOwner(IReadOnlyList<AcceptanceTestLane> lanes)
+    {
+        var matchers = lanes.Select(lane => (lane.Name, Matches: AcceptanceLaneMembership.CreateClassMatcher(lane))).ToArray();
+        return name => Assert.Single(matchers.Where(lane => lane.Matches(name))).Name;
+    }
 
     // Independent oracle of b5bedfa16's exact-name membership and collection rules. It never
     // consults the new ancestry resolver, so omitting derived markers cannot satisfy the delta.

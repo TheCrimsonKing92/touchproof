@@ -10,7 +10,19 @@ public sealed class ProcessLaneSliceManifestTests
     [Fact]
     public void Manifest_MovedLanesRetired_HasNoViolations()
     {
-        Assert.Empty(Violations(ReadManifest()));
+        var manifest = ReadManifest();
+        Assert.Empty(Violations(manifest));
+
+        var root = InfrastructureTestSupport.FindRepositoryRoot();
+        var settings = AcceptanceGateEngineSettings.Parse(manifest.ToJsonString());
+        var shardedClasses = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
+        var executionClasses = AcceptanceTestClassSourceScanner.ScanProject(root, AcceptancePolicyShardPlanner.ExecutionTestsProject);
+        Assert.NotEmpty(shardedClasses);
+        foreach (var name in MovedTypes)
+        {
+            Assert.Contains(executionClasses, item => item.FullName == name);
+            Assert.DoesNotContain(shardedClasses, item => item.FullName == name);
+        }
     }
 
     [Fact]
